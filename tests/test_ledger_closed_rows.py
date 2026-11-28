@@ -96,13 +96,20 @@ class LedgerClosedRows(unittest.TestCase):
                       text)
         self.assertNotIn("more:", text)
 
-    def test_explain_of_a_closed_pr_still_prints_its_history_rows(self):
-        self.run_row(7, "fixer", "failed", "conflict needs a person")
+    def test_explain_of_a_closed_pr_prints_every_history_row_and_its_post_listing_failure(self):
+        # One PR's own rows are the mixed ledger explain reads: more than a cap of rows from
+        # before the listing (history) and a failure created after it (unknown, so listed).
+        for n in range(views.RUNS_CAP + 5):
+            self.run_row(7, "reviewer", "waiting", f"held: ci {n}")
         self.run_row(9, "reviewer", "uncertain", "worker lost")
         self.record_listing([])
+        self.run_row(7, "fixer", "failed", "conflict needs a person", created=time.time() + 50)
         rows, text = self.printed(7)
-        self.assertEqual(rows, [])
-        self.assertIn("fixer #7 @ aaaaaaa failed — conflict needs a person; PR #7 is not open", text)
+        self.assertEqual([(r["pr"], r["state"]) for r in rows], [(7, "failed")])
+        self.assertIn("fixer #7 @ aaaaaaa failed", text)
+        # Every history row, past the cap too: the old capped read printed only 100.
+        self.assertEqual(text.count("PR #7 is not open (merged or closed): history"), views.RUNS_CAP + 5)
+        self.assertIn("held: ci 0; PR #7 is not open", text)
         rows, text = self.printed(9)
         self.assertEqual([(r["pr"], r["state"]) for r in rows], [(9, "uncertain")])
         self.assertNotIn("history", text)
@@ -110,18 +117,24 @@ class LedgerClosedRows(unittest.TestCase):
     # -- #2731: CLOSED_SQL's created-after-listing guard -----------------------------------------
 
     def test_a_failure_created_after_the_listing_stays_in_status_and_the_desktop(self):
-        listing = self.record_listing([])
+        # An open PR's older failure, then more than a cap of closed rows, then the listing,
+        # then a failure on an unlisted PR: unknown, not closed, so every reader keeps it, and
+        # the CLI keeps the open failure behind the closed rows too.
+        self.run_row(7, "fixer", "failed", "conflict needs a person")
+        for pr in range(100, 100 + views.RUNS_CAP + 5):
+            self.run_row(pr, "reviewer", "waiting", "held: ci")
+        listing = self.record_listing([7])
         self.run_row(8, "fixer", "failed", "conflict needs a person", created=time.time() + 50)
         self.assertEqual([(r["pr"], r["state"]) for r in self.sup.status(REPO, listing=listing)],
-                         [(8, "failed")])
+                         [(7, "failed"), (8, "failed")])
         with self.sup._connect() as con:
-            self.assertEqual([r["pr"] for r in views.open_runs(con, self.loop)], [8])
+            self.assertEqual([r["pr"] for r in views.open_runs(con, self.loop)], [7, 8])
         with mock.patch.object(run_supervisor, "production_ledger", return_value=self.db):
             self.assertEqual([r["state"] for r in desktop_api.pr_view("widgets", 8)["stuck"]],
                              ["failed"])
         rows, text = self.printed()
-        self.assertEqual([r["pr"] for r in rows], [8])
-        self.assertNotIn("history", text)
+        self.assertEqual([r["pr"] for r in rows], [7, 8])
+        self.assertIn(f"{views.RUNS_CAP + 5} waiting turn(s) on closed PRs, history", text)
 
     def test_closed_sql_and_closed_history_agree_over_a_table_of_rows(self):
         at = self.clock + 1000
