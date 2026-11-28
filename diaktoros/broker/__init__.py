@@ -15,7 +15,7 @@ import re
 import sys
 import time
 
-from .. import gh, hostdirs
+from .. import gh, github_app, hostdirs
 
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
@@ -76,16 +76,16 @@ def _denied(message: str, why: str) -> BrokerDenied:
     return BrokerDenied(f"{message}: {why}" if why else message)
 
 
-
 def _verify_identities(loop: dict, identities: tuple, names: str, *,
                        denied: type[Exception] = BrokerDenied, fetch=None) -> None:
     """The four-identity rule for the accounts a write depends on: distinct logins (in any case),
     each mapped to its own credential file, with a token that is there, resolving to that very
     account, and no two to one principal. ``names`` says who, for the denial. ``trusted_fetch``
     shares it (#1498): ``denied`` is the exception raised, ``fetch(identity)`` the transport
-    ``gh.principal`` reads that account through (``None``: its own). A principal that can't be
-    read at all is ``BrokerUnchecked`` when ``denied`` is ``BrokerDenied`` (#1704): the check
-    failed, not the policy; any other ``denied`` is raised for it as before."""
+    ``gh.principal`` reads that account through (``None``: its own). A GitHub read the check
+    could not make (a principal, an App's token mint, #2750) is ``BrokerUnchecked`` when ``denied``
+    is ``BrokerDenied`` (#1704): the check failed, not the policy; else ``denied`` as before."""
+    unchecked = BrokerUnchecked if denied is BrokerDenied else denied
     if (not all(isinstance(i, str) and i for i in identities)
             or len({i.casefold() for i in identities}) != len(identities)):
         raise denied(f"{names} must use distinct identities")
@@ -99,12 +99,13 @@ def _verify_identities(loop: dict, identities: tuple, names: str, *,
         try:
             if not gh.token(loop, identity):
                 raise denied(f"empty token for {identity}")
-        except gh.GitHubError as exc:
+        except github_app.AppError as exc:     # an App's token is minted over the network
+            raise unchecked(f"could not mint a token for {identity}") from exc
+        except gh.GitHubError as exc:          # no token file: the operator's to fix
             raise denied(f"missing token for {identity}") from exc
         account = gh.principal(loop, identity, None if fetch is None else fetch(identity))
         if account is None:
-            raise (BrokerUnchecked if denied is BrokerDenied else denied)(
-                "token principal cannot be verified")
+            raise unchecked("token principal cannot be verified")
         if (not isinstance(account, dict) or type(account.get("id")) is not int
                 or not isinstance(account.get("login"), str)
                 or account["login"].casefold() != identity.casefold()):
@@ -444,14 +445,13 @@ def authorize_triage(loop: dict, *, repo: str, number: int) -> str:
     if type(number) is not int or number <= 0:
         raise BrokerDenied("invalid issue number")
     login = config.triage_login(loop)
-    reader = str(loop.get("read_token") or "")
-    if not login:
-        raise BrokerDenied("no triage identity distinct from the reader")
+    if not login:              # triage off, or no ``triage.login`` and no reviewer seat login
+        raise BrokerDenied("no triage identity configured")
     if gh.credential_path(loop, login) is None:
         raise BrokerDenied("triage credential mapping required")
     # Distinct from the reader in any case: ``_verify_identities`` is the one place that decides
     # it, for triage as for every writer (#1499).
-    _verify_identities(loop, (reader, login), "the reader and triage")
+    _verify_identities(loop, (str(loop.get("read_token") or ""), login), "the reader and triage")
     try:
         issue_inputs.triage_issue(loop, number)
     except run_supervisor.RetryableError as exc:

@@ -25,7 +25,7 @@ reports gates, as everywhere else. GitHub branch protection is not read; ``merge
 """
 from __future__ import annotations
 
-from . import ci, config, explain, gate, gh, stale_approval, transition
+from . import ci, config, explain, gate, gh, ruled_unchecked, stale_approval, transition
 from .gate import failures as gate_failures
 
 # GitHub mergeable_state values that leave a PR mergeable (``unstable`` is only a non-required
@@ -326,11 +326,11 @@ def acting(loop: dict, number: int, head: str, reviews: list | None,
     """What still holds a head approved on the adjudicator's ACCEPT (#905), and how the sweep's
     acting on an ACCEPT at this head stands; ``explain`` reads the same. ``reviews`` is the PR's
     review list and ``latest`` the head's effective verdict (None: unknown). A change request
-    GitHub still counts, or an uncertain or denied step with its reason, keeps the check red.
-    Once the reviewer itself approves, the record no longer holds the head (that approval lifts
-    the reviewer's own request), but where the sweep acted, every other account's change request
-    GitHub still counts does. The sweep keeps a record per ruling: any of them may be unconfirmed,
-    but only the newest ruling's denial stands (a later ACCEPT is acted on afresh)."""
+    GitHub still counts, an uncertain or denied step, or one waiting on a check the broker could
+    not make (``ruled_unchecked``, #2751), each with its reason, keeps the check red. Once the
+    reviewer approves, the record no longer holds the head (that approval lifts its own request),
+    but where the sweep acted, every other account's change request GitHub counts does. A record
+    per ruling: any may be unconfirmed, but only the newest ruling's denial stands (#905)."""
     from .run_supervisor import production_ledger, views
     on_ruling = gate.is_ruled_approval(latest, loop)
     db = production_ledger()
@@ -355,7 +355,7 @@ def acting(loop: dict, number: int, head: str, reviews: list | None,
                 found.append((FAILURE, f"the {what} on the adjudicator's ACCEPT was not made: "
                                        f"{row.get('error') or 'no reason recorded'}; a person "
                                        "decides"))
-    return found
+    return found + [(FAILURE, why) for why in ruled_unchecked.waiting(loop, number, head, newest)]
 
 
 def unlifted(reviews: list) -> list[str]:
