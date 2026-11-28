@@ -107,7 +107,7 @@ class AWaitThatLasts(Unchecked):
             self.sweep()
         self.assertIsNone(self.row())
         lines = self.merge_check_lines()
-        self.assertTrue(any("approval on the adjudicator's ACCEPT waits" in line
+        self.assertTrue(any("approval on the adjudicator's ACCEPT has waited" in line
                             and "could not mint a token for reader" in line for line in lines), lines)
 
     def test_past_the_bound_the_step_is_denied_with_its_reason(self):
@@ -133,14 +133,19 @@ class AWaitThatLasts(Unchecked):
         self.assertIsNone(self.row())                      # one failure after a quiet spell
         self.assertGreater(self.entry()["since"], stale)
 
-    def test_a_wait_for_another_step_or_ruling_starts_afresh(self):
-        old = time.time() - 2 * ruled_unchecked.WAIT_MAX_S
-        with self.mint_fails():
-            self.sweep()
-            self.entry(since=old, last=time.time() - 60, ruling="an-earlier-ruling")
-            self.sweep()
-        self.assertIsNone(self.row())
-        self.assertGreater(self.entry()["since"], old)
+    def test_a_wait_for_another_head_step_or_ruling_starts_afresh(self):
+        # #2769 F4: each of the three keys on its own; none inherits the old entry's deadline.
+        for key, other in (("head", "c" * 40), ("step", "dismiss"), ("ruling", "an-earlier-ruling")):
+            with self.subTest(key=key):
+                self.setUp()
+                old = time.time() - 2 * ruled_unchecked.WAIT_MAX_S
+                with self.mint_fails():
+                    self.sweep()
+                    self.entry(since=old, last=time.time() - 60, **{key: other})
+                    self.sweep()
+                self.assertIsNone(self.row())              # not denied on the old deadline
+                self.assertGreater(self.entry()["since"], old)
+                self.assertNotEqual(self.entry()[key], other)   # the entry is this wait's own
 
     def test_a_passed_check_ends_the_wait(self):
         def unchecked(*_a, **_k):

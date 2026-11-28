@@ -8,7 +8,8 @@ sweep. One that lasts (a revoked or expired token, an App key GitHub refuses) wo
 
 So the wait is remembered, one entry per PR in the loop's state dir (``FILE``): the head, ruling
 and step that waits, when its failures began, the last one's time and reason. The merge check
-names that reason while it waits (``waiting_lines``, read by ``ready.acting``). Once the same step has
+names that reason while the step is still pending (``waiting_lines``, read by ``ready.acting``, whose
+lines ``assess_kinds`` puts before the verdict, so a commit status's one line shows it). Once the same step has
 failed for ``WAIT_MAX_S``, the bound the moved-head wait already has (``CI_WAIT_MAX_S``), it is
 refused instead: ``denied`` with the reason, so the merge check shows it and a person fixes the
 credential (or a new ACCEPT acts afresh). A check that passes, or a gap of over ``WAIT_MAX_S``
@@ -18,7 +19,7 @@ from __future__ import annotations
 
 import time
 
-from . import broker
+from . import broker, config
 from .run_supervisor import CI_WAIT_MAX_S
 
 WAIT_MAX_S = CI_WAIT_MAX_S
@@ -88,20 +89,30 @@ def _clear(loop: dict, number: int) -> None:
             st.kv_set(path, data)
 
 
-def waiting_lines(loop: dict, number: int, head: str, ruling: str | None) -> list[str]:
+def waiting_lines(loop: dict, number: int, head: str, ruling: str | None,
+                  record: dict | None = None) -> list[str]:
     """Why a step of acting on ``ruling`` at ``head`` still waits on a broker check it could not
-    make, for the merge check: one line, or none."""
+    make, for the merge check: one line, or none. ``record`` is that ruling's row of acting on it
+    (``views.ruled_approvals``): a wait counts only for a step still ``pending`` there, with
+    ``adjudicator_approves`` on, so a step since denied, posted or switched off shows none
+    (#2769 F2). A wait whose sweeps stopped stays shown, with when it was last tried (F1's note):
+    the hour's bound only counts while sweeps run, and the cause must not vanish with them."""
     st, path = _store(loop)
     entry = _waits(st, path).get(str(number))
     if (not isinstance(entry, dict) or (entry.get("head"), entry.get("ruling")) != (head, ruling)
-            or entry.get("step") not in _WHAT or not _recent(entry, time.time())
-            or not _number(entry.get("since"))):
+            or entry.get("step") not in _WHAT or not config.adjudicator_approves(loop)
+            or ((record or {}).get(entry["step"]) or "pending") != "pending"
+            or not _number(entry.get("since")) or not _number(entry.get("last"))):
         return []
-    minutes = max(0, int((time.time() - float(entry["since"])) // 60))
-    return [f"the {_WHAT[entry['step']]} on the adjudicator's ACCEPT waits: the broker's check "
-            f"could not be made ({str(entry.get('why') or 'no reason recorded')[:160]}) for "
-            f"{minutes} of the {WAIT_MAX_S // 60} minutes after which it is refused, for a "
-            "person; check the adjudicator's, reader's and seats' credentials"]
+    now = time.time()
+    minutes, ago = (max(0, int((now - float(entry[k])) // 60)) for k in ("since", "last"))
+    late = (f"; last tried {ago} minutes ago, and the hour counts only while sweeps run"
+            if not _recent(entry, now) else "")
+    # The reason ends the line: a commit status keeps a long line's start and end (#2313).
+    return [f"the {_WHAT[entry['step']]} on the adjudicator's ACCEPT has waited {minutes} of the "
+            f"{WAIT_MAX_S // 60} minutes after which it is refused, for a person{late}; check the "
+            "adjudicator's, reader's and seats' credentials: the broker's check could not be made: "
+            f"{str(entry.get('why') or 'no reason recorded')[:160]}"]
 
 
 def _number(value) -> bool:
