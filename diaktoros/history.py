@@ -74,6 +74,7 @@ def collect(loop: dict, db: Path, number: int, offline: bool, redact) -> dict:
     for event in events:
         event["text"] = _PATH.sub(_path_tail, redact(event.get("text") or ""))
     data["rounds"] = _rounds([e for e in events if e.get("shown", True)])
+    _merge_only(loop, data["rounds"], offline, data["gaps"])
     data["findings"] = _findings(tracked, number, data["rounds"], github.get("reviews") or [],
                                  rulings, disputes)
     pr = github.get("pr") or {}
@@ -222,6 +223,22 @@ def _rounds(events: list) -> list:
         rounds[head].append(e)
     return [{"round": i, "head": head, "events": sorted(rounds[head], key=lambda e: e["at"])}
             for i, head in enumerate(heads, 1)]
+
+
+def _merge_only(loop: dict, rounds: list, offline: bool, gaps: list) -> None:
+    """#2743: a later round's head that only merged the base, by the check the sweep, the gates
+    and the claims use (``merge_only.lookup``): ``merge_only_from`` is the head it merged from,
+    ``""`` when it is not one, was not read (``--offline``) or its read failed (a gap)."""
+    from . import merge_only
+    with merge_only.decision():
+        for rnd in rounds:
+            found = (merge_only.lookup(loop, rnd["head"])
+                     if not offline and rnd["round"] > 1 and rnd["head"] else "")
+            if found == merge_only.UNKNOWN:
+                gaps.append(f"whether round {rnd['round']}'s head only merged the base is "
+                            "unread (a GitHub read failed)")
+                found = ""
+            rnd["merge_only_from"] = found
 
 
 def _findings(tracked: dict, number: int, rounds: list, reviews: list,

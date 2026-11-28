@@ -1102,6 +1102,9 @@ class ClaimAndLaunch(TurnHolds):
         names = ci_fix.failing(state, config.required_checks(loop))
         if not names:
             raise ValueError('CI no longer failing at this head')
+        if ci_fix.base_red(loop, row['head'], names):
+            # The base it merged turned red on these checks while the turn waited (#2743 F1).
+            raise ValueError(ci_fix.BASE_ENDED)
         prompt = turn_prompts.ci_fix_prompt(loop, row, state, names)
         return _Launch(prompt, broker_ipc.RunScope(
             row["repo"], row["pr"], row["head"], row["seat"], head["ref"], row['id'],

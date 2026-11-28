@@ -20,6 +20,9 @@ from .state import ledger
 # The ledger turn key of a CI-fix turn. One head, one key, so one turn per head.
 KEY = "cifix:"
 LIVE = ("pending", "claimed", "launching", "running", "waiting", "uncertain")
+# The error of a CI-fix turn the launch ended because the base it merged turned red on the same
+# checks while it waited (#2743 review, F1): it ran nothing, so it spends none of the budget.
+BASE_ENDED = "CI red on the base this head only merged: the base's failure, not a CI fix"
 JOBS_MAX = 3            # failing jobs whose logs are fetched for one turn
 TAIL_LINES = 60         # the last lines of each log
 LINE_MAX = 300
@@ -44,11 +47,22 @@ def rows(repo: str, pr: int, db=None) -> list:
     try:
         with ledger.connect(path, timeout=ledger.LOCK_WAIT_S, row_factory=sqlite3.Row) as con:
             return list(con.execute(
-                "SELECT head, state, push_confirmed FROM runs WHERE repo=? AND pr=? "
+                "SELECT head, state, push_confirmed, COALESCE(error, '') AS error "
+                "FROM runs WHERE repo=? AND pr=? "
                 "AND seat='fixer' "
                 "AND turn_key LIKE ? ORDER BY created, id", (repo, pr, KEY + "%")).fetchall())
     except sqlite3.Error:
         return []
+
+
+def ended_on_base(row) -> bool:
+    """Whether this CI-fix run was ended at launch as the base's red (``BASE_ENDED``)."""
+    return BASE_ENDED in str((row["error"] if "error" in row.keys() else "") or "")
+
+
+def spent(rows_: list) -> int:
+    """The CI fixes of ``ci_fix_cap`` these runs spent: all but those ended on the base's red."""
+    return sum(1 for r in rows_ if not ended_on_base(r))
 
 
 def failing(state: ci.CIState | None, required) -> list[str]:
@@ -67,9 +81,9 @@ def fixable(loop: dict, author: str) -> bool:
 
 def base_red(loop: dict, head: str, failed: list[str]) -> str:
     """#2743: the base commit a merge-only ``head`` merged, when every one of its ``failed``
-    checks is red there too: the base's failure, not the PR's, so no CI-fix turn is spent on it
-    (``main_red`` is the base's notice). ``""`` otherwise, and when a read fails: the red head is
-    then the fixer's, as before."""
+    checks is red there too: the base's failure, not the PR's, so no CI-fix turn is spent on it.
+    The ``ci_failed`` notice names that commit; ``main_red`` stays main's tip's (#2743 decision).
+    ``""`` otherwise, and when a read fails: the red head is then the fixer's, as before."""
     from . import merge_only
     base = merge_only.merged_base(loop, head) if failed else None
     if not base:
@@ -115,7 +129,7 @@ def fixer_first(loop: dict, *, number: int, head: str, author: str, failed: list
     at_head = [r for r in earlier if r["head"] == head]
     if at_head:
         return any(r["state"] in LIVE for r in at_head)
-    action, why = decide(loop, used=len(earlier))
+    action, why = decide(loop, used=spent(earlier))
     if action != "queue":
         return False
     from . import gate
@@ -206,7 +220,7 @@ def still_red(loop: dict, state: ci.CIState | None, number: int, db=None) -> str
     head, and the failing jobs' logs, so its one verdict can say why the fixes did not take.
     '' when the head is not red or no CI-fix turn ran on the PR."""
     names = failing(state, config.required_checks(loop))
-    used = len(rows(loop["repo"], number, db))
+    used = spent(rows(loop["repo"], number, db))
     if not names or not used:
         return ""
     return (f"\n\n## CI is still red after {used} CI-fix turn(s) (host fact)\n\n"
@@ -328,9 +342,12 @@ def _plan(loop: dict, number: int, head: str, failed: list[str]) -> tuple[str, s
     """``("queue"|"review"|"base"|"", why)`` for this red head: ``""`` when its turn already
     exists, ``"base"`` when the base is red on the same checks (``base_red``)."""
     earlier = rows(loop["repo"], number)
-    if any(r["head"] == head for r in earlier):
+    at_head = [r for r in earlier if r["head"] == head]
+    if at_head and not all(map(ended_on_base, at_head)):
         return "", ""                              # one turn per head, whatever came of it
     if base := base_red(loop, head, failed):
         return "base", base_red_why(base, failed)  # #2743: the base's red, not the PR's
-    return decide(loop, used=len(earlier))
+    if at_head:
+        return "", ""                              # its turn ended on the base's red, now gone
+    return decide(loop, used=spent(earlier))
 

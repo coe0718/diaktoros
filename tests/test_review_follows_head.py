@@ -208,6 +208,21 @@ class SweepDeliversIt(fg.Base):
             self.sweep([asked])
         self.assertEqual(self.kicks, [])
 
+    def test_a_change_request_then_two_base_merges_then_a_sweep_delivers_nothing(self):
+        # #2700's whole sequence (#2743 review of #2771, F3): changes requested at OLD, then two
+        # merges of the base (OLD -> MID -> HEAD), each leaving the PR's diff as it was. The
+        # change request carries over both, so the sweep delivers no review at HEAD.
+        from diaktoros import merge_only
+        self.arm()
+        self.moved = OLD
+        mid = "9" * 40
+        asked = {**fg.verdict(), "commit_id": OLD}
+        links = {fg.HEAD: mid, mid: OLD}
+        with mock.patch.object(merge_only, "lookup",
+                               side_effect=lambda loop, head: links.get(head, "")):
+            self.sweep([asked])
+        self.assertEqual(self.kicks, [])
+
     def test_a_merge_only_read_that_recovers_mid_sweep_delivers_nothing(self):
         # Review round 3, F5: GitHub failing, then recovering, inside one sweep of the PR.
         from diaktoros import merge_only

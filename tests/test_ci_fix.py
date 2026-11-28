@@ -206,6 +206,16 @@ class Worker(sm.Worker):
         self.assertEqual((seen, row[0]), ({}, "failed"))
         self.assertIn("no longer failing", row[1])
 
+    def test_a_base_turned_red_while_it_waited_ends_it_unspent(self):
+        # #2743 review, F1: queued while the base it merged was green or unreadable, the turn
+        # finds it red on the same checks at launch. It runs nothing and spends no CI fix.
+        with mock.patch("diaktoros.merge_only.merged_base", return_value="e" * 40):
+            seen, row, _ = self.fix_run(RED)
+        self.assertEqual((seen, row[0]), ({}, "failed"))
+        self.assertIn(ci_fix.BASE_ENDED, row[1])
+        runs = ci_fix.rows("acme/widgets", 7, self.root / "ledger.sqlite")
+        self.assertEqual((len(runs), ci_fix.spent(runs)), (1, 0))
+
     def test_the_setting_is_rechecked_before_launch(self):
         seen, row, _ = self.fix_run(RED, {"fix_ci": False})
         self.assertEqual((seen, row[0]), ({}, "failed"))
@@ -310,6 +320,25 @@ class Sweep(unittest.TestCase):
             states[base] = ci.CIState(passed=["tests (3.11)"])
             notices, queued = self.run_sweep(state=read)
             self.assertEqual(len(queued), 1)
+
+    def test_a_turn_ended_on_the_base_spends_no_budget_and_keeps_the_base_notice(self):
+        # #2743 review, F1: a turn the launch ended on the base's red is no CI fix spent. While
+        # the base stays red the notice still names it; once it is green, no second turn at the
+        # head, and the next head's turn is numbered without it.
+        base, head = "e" * 40, self.PRS[0]["head"]["sha"]
+        ended = {"head": head, "state": "failed", "error": ci_fix.BASE_ENDED}
+        states = {base: RED}
+        read = lambda loop, sha: states.get(sha, RED)              # noqa: E731
+        with mock.patch("diaktoros.merge_only.merged_base", return_value=base):
+            notices, queued = self.run_sweep(rows=[ended], state=read)
+            self.assertEqual(queued, [])
+            self.assertIn("the base:", notices[0][1]["next_turn"])
+            states[base] = ci.CIState(passed=["tests (3.11)"])
+            notices, queued = self.run_sweep(rows=[ended], state=read)
+            self.assertEqual(queued, [])
+        with mock.patch("diaktoros.merge_only.merged_base", return_value=None):
+            notices, queued = self.run_sweep(rows=[{**ended, "head": "o" * 40}])
+        self.assertIn("CI fix 1 of", notices[0][1]["next_turn"])
 
 
 class Hold(unittest.TestCase):
