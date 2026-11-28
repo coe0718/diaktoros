@@ -946,23 +946,23 @@ class ClaimAndLaunch(TurnHolds):
           the rule a redelivered event for it meets (``intake.redelivery_refusal``: never one
           that may have written, an operator's cancel, a fix not admitted, or one at
           ``MAX_REARMS``), and a worker is started for it;
-        - a holder that rule refuses is left as it is, and this run's error names why and that
-          ``hermes dk retry`` re-arms it."""
+        - a holder that rule refuses is left as it is; this run's error names why and what recovers
+          it: ``retry --loop … --pr … --seat issue_fixer``, or ``continue`` if it may have written (#2742)."""
         from . import intake
         row, base = turn.row, turn.loop['base']
         state, note, rearmed = holder['state'], '', False
         if state in run_supervisor.REARMABLE:
-            refused = intake.redelivery_refusal(con, holder,
-                                                admitted=bool(holder['push_admitted']),
-                                                production=bool(self.production_config),
-                                                seat=holder['seat'])
+            refused = intake.redelivery_refusal(con, holder, admitted=bool(holder['push_admitted']),
+                                                production=bool(self.production_config), seat=holder['seat'])
             if refused is None:
                 self._rearm(con, holder['id'], reset=False)
-                rearmed = True
-                note = f"; it was {state} and is re-armed in this one's place"
+                rearmed, note = True, f"; it was {state} and is re-armed in this one's place"
             else:
-                note = (f"; it is {state} and not re-armed ({refused}): "
-                        f"`hermes dk retry {holder['id']}` re-arms it")
+                lid, rid = turn.loop['id'], holder['id']
+                step = (f"`hermes dk continue --loop {lid} --run {rid}` finishes only the missing stage"
+                        if run_supervisor.write_evidence(con, rid) else
+                        f"`hermes dk retry --loop {lid} --pr {holder['pr']} --seat issue_fixer` re-arms it")
+                note = f"; it is {state} and not re-armed ({refused}): {step}"
         con.execute("COMMIT")
         if rearmed:
             self._spawn()
@@ -1267,8 +1267,8 @@ class ClaimAndLaunch(TurnHolds):
         if wrote is not None:
             return (f"{killed} after it wrote ({wrote}) — final: never replayed; a new head "
                     "gets a fresh turn")
-        flag = {'reviewer': '--reviewer-turn-budget',
-                'fixer': '--fixer-turn-budget'}.get(turn.row['seat'], '--turn-budget')
+        flag = {'reviewer': '--reviewer-turn-budget', 'fixer': '--fixer-turn-budget',
+                'issue_fixer': '--fixer-turn-budget'}.get(turn.row['seat'], '--turn-budget')
         return (f"{killed} — raise turn_budget_s (hermes dk set --loop "
                 f"{turn.loop['id']} {flag} N), then `retry`")
 

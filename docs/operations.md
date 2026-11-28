@@ -503,7 +503,7 @@ as in seconds, and names that command for a closed account, or the cap setting t
 daily cap (#619). The observer's `held` notice names the same remedy.
 Daily caps reset at local midnight; zero removes the cap. An armed scheduling path must
 still resume work. Status shows reviewer/fixer daily counts and every closed usage window held for the reviewer, fixer, adjudicator or triage profile (a triage seat's window is listed too, though triage has no daily counts there); `triage --loop` shows triage settings.
-Issue fixes have concurrency one, their own daily cap (`triage.fix_daily_turns`, default 10, and issue fixes are always capped), and the loop-wide turn budget. Raising
+Issue fixes have concurrency one, their own daily cap (`triage.fix_daily_turns`, default 10, and issue fixes are always capped), and the fixer's turn budget (else the loop's, #2754). Raising
 concurrency increases aggregate model/storage use, not individual turn speed.
 
 ## Issue triage

@@ -759,8 +759,8 @@ def next_step(row: dict, loop_id: str = 'LOOP') -> str:
                  f"--pr {row['pr']} --seat {row['seat']}")
         if row['state'] == 'failed' and BUDGET_KILL in (row['error'] or ''):
             # The same budget would run out again (#49): raise it first; the re-arm takes it.
-            flag = {'reviewer': '--reviewer-turn-budget', 'fixer': '--fixer-turn-budget'}.get(
-                row['seat'], '--turn-budget')
+            flag = {'reviewer': '--reviewer-turn-budget', 'fixer': '--fixer-turn-budget',
+                    'issue_fixer': '--fixer-turn-budget'}.get(row['seat'], '--turn-budget')
             return (f"no external write — raise the turn budget (now "
                     f"{int(row.get('budget') or 0) or '?'}s): hermes dk set --loop "
                     f"{loop_id} {flag} N, then {rearm}")
