@@ -316,7 +316,17 @@ class ShowTests(_Base):
                        'import sys\ncmd = "run"\nsetattr(sys.modules[__name__], key, "dk")\n'
                        'note = f"hermes {cmd} fixer-push"\n',
                        'import sys\ncmd = "run"\nsys.modules[__name__].cmd = "dk"\n'
-                       'note = f"hermes {cmd} fixer-push"\n'):
+                       'note = f"hermes {cmd} fixer-push"\n',
+                       # #2784 review F3: dynamic code may bind any name.
+                       'cmd = "run"\nexec("cmd = \\"dk\\"")\nnote = f"hermes {cmd} fixer-push"\n',
+                       # #2784 review F1: the issue's rule drops every name once the source
+                       # touches the namespace at all, a write to another name or a read too.
+                       'cmd = "run"\nglobals()["other"] = 1\nnote = f"hermes {cmd} fixer-push"\n',
+                       'cmd = "run"\nseen = globals()["cmd"]\nnote = f"hermes {cmd} fixer-push"\n',
+                       'cmd = "run"\nseen = vars().get("cmd")\nnote = f"hermes {cmd} fixer-push"\n',
+                       'import sys\ncmd = "run"\nmod = sys.modules[__name__]\n'
+                       'note = f"hermes {cmd} fixer-push"\n',
+                       'cmd = "run"\nsetattr(obj, "other", 1)\nnote = f"hermes {cmd} fixer-push"\n'):
             with self.subTest(source):
                 lines = [n for n, line in enumerate(source.splitlines(), 1) if "fixer-push" in line]
                 self.assertEqual(self.hand_spelled(source), lines)
@@ -350,8 +360,19 @@ class ShowTests(_Base):
         # (change_proof.apply_tests) runs the tests above against the base's scan. It fails if
         # the scan goes back into this module, where it was.
         import _base_proof
+        import audit_args
         import hint_spelling
         _base_proof.assert_taken_from_the_base(self, hint_spelling.__file__)
+        # #2784 review F2: and so does the binding count it imports, which was under tests/.
+        _base_proof.assert_taken_from_the_base(self, audit_args.__file__)
+
+    def test_a_namespace_free_source_keeps_its_names(self):
+        # #2668: the namespace rule only fires on a namespace touch, so a plain known name and
+        # a `re.compile` (no dynamic code) still read as their string and stay unflagged.
+        for source in ('cmd = "run"\nnote = f"hermes {cmd} fixer-push"\n',
+                       'import re\ncmd = "run"\nP = re.compile("x")\nnote = f"hermes {cmd} fixer-push"\n'):
+            with self.subTest(source):
+                self.assertEqual(self.hand_spelled(source), [])
 
     @staticmethod
     def inline_fixer_push(text: str) -> list[str]:

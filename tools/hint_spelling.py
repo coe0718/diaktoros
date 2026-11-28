@@ -23,18 +23,15 @@ It sits here, outside ``tests/``, so the host's base-failure proof (``change_pro
 a PR's test paths onto the base) runs a PR's tests against the base's scan and not the PR's
 (#1973; #2662 review F3): with the scan inside the test file, every regression passed on the base
 too. Its regression tests stay in ``tests/test_show.py``. Standard library only, plus
-``tests/_audit_args.py`` for the binding count (#2668): that one helper is the head's in a base
-proof, so a PR that changes it is proved against its own copy.
+``tools/audit_args.py`` (beside it, also off the test paths, #2784 review F2) for the binding
+count (#2668).
 """
 from __future__ import annotations
 
 import ast
 import re
-import sys
-from pathlib import Path
 
-sys.path.append(str(Path(__file__).resolve().parents[1] / "tests"))
-from _audit_args import ANY, module_bindings  # noqa: E402
+from audit_args import ANY, module_bindings, touches_namespace
 
 MARKER = "\x00"
 _GAP = f"[\\s{MARKER}]*"
@@ -52,12 +49,15 @@ def string_names(tree) -> dict[str, str]:
     ``+=``, ``for``, ``with``, ``except``, ``import``, a walrus, a ``match`` capture, ``del``,
     or a declaration ``global``/``nonlocal``, is unknown and stays a marker: it may hold
     ``dk`` where it is read. So does a write through the module namespace (#2668), counted as
-    the audit guard counts it (``_audit_args.module_bindings``, #2587): ``globals()["cmd"] = …``,
+    the audit guard counts it (``audit_args.module_bindings``, #2587): ``globals()["cmd"] = …``,
     ``setattr(sys.modules[__name__], "cmd", …)`` or ``mod.cmd = …`` binds ``cmd`` again, and a
     write whose name cannot be read (``globals().update(…)``, ``vars()`` passed on, a
-    ``setattr`` of a computed name, ``exec``) leaves no name known at all."""
+    ``setattr`` of a computed name, ``exec``) leaves no name known at all. Coarser still, as the
+    issue asks: a source that calls or names ``globals``, ``locals``, ``vars`` or ``setattr``
+    at all, or touches ``sys.modules`` (``audit_args.touches_namespace``), even only to read,
+    leaves no name known, the behaviour before #2662."""
     bindings = module_bindings([tree])
-    if bindings[ANY]:
+    if bindings[ANY] or touches_namespace(tree):
         return {}
     bindings.update(node.arg for node in ast.walk(tree) if isinstance(node, ast.arg))
     return {node.targets[0].id: node.value.value for node in tree.body
