@@ -476,6 +476,8 @@ class LaunchPathRefuses(pc.Base):
         def fetch(loop, path, method="GET", body=None, login=None):
             if path == "/user":
                 return {"login": login, "id": {"read": 1, "review": 2, "fix": 3}[login]}, ""
+            if _ci_green.closing_query(path, body):     # #2310: a reader query sent as a POST
+                return _ci_green.no_closing_issues(), ""
             if method == "POST" and path == f"/repos/{REPO}/pulls/7/reviews":
                 posts.append(body)
                 return {"id": 19}, ""

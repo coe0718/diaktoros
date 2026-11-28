@@ -71,6 +71,7 @@ class Fixture:
                    "base": {"ref": "main", "sha": "d" * 40, "repo": {"full_name": "acme/widgets"}}}
         self.ids = {"reader": 1, "reviewer": 2, "fixer": 3}
         self.calls = []
+        self.graphql_reads = []   # (path, body) of each GraphQL query, a read (``calls`` has the rest)
         self.probe = {"readable": [], "network": False, "dns": False, "cargo": True,
                       "hermes": True, "env": []}
         self.sandbox_paths = []
@@ -80,6 +81,10 @@ class Fixture:
         self.runtime_file.chmod(0o600)
 
     def fetch(self, loop, path, method="GET", body=None, login=None):
+        if selftest._graphql_read(path, method, body):     # #2310: the PR's closing issues
+            self.graphql_reads.append((path, body))
+            return {"data": {"repository": {"pullRequest": {
+                "closingIssuesReferences": {"nodes": []}}}}}, ""
         self.calls.append((method, path, login))
         if method != "GET":
             raise AssertionError("selftest attempted a GitHub write")
@@ -489,6 +494,27 @@ class ChecklistTests(SelftestBase):
                                verdict="APPROVE", body="ok")
         self.assertNotIn("POST", {method for method, _, _ in self.fx.calls})
         self.assertIs(gh.fetch.side_effect.__self__, self.fx)  # original restored
+
+    def test_graphql_reads_pass_and_graphql_writes_are_refused(self):
+        # #2310: the closing issues are read by a GraphQL query, which GitHub takes as a POST.
+        from diaktoros import issue_facts
+        read = {"query": issue_facts._CLOSING_QUERY % issue_facts.REFERENCED_MAX,
+                "variables": {"owner": "acme", "name": "widgets", "number": 7}}
+        writes = {"mutation": {"query": "mutation{addComment(input:{}){clientMutationId}}"},
+                  "anonymous": {"query": "{viewer{login}} mutation{x}"},
+                  "named query hiding a mutation": {"query": "query q{a} mutation m{b}"},
+                  "extra key": {**read, "operationName": "x"},
+                  "not a dict": "query{viewer{login}}"}
+        with selftest.github_read_only():
+            gh.api(self.fx.loop, "/graphql", method="POST", body=read, login="reviewer")
+            for name, body in writes.items():
+                with self.subTest(name), self.assertRaises(selftest.WriteBlocked):
+                    gh.api(self.fx.loop, "/graphql", method="POST", body=body, login="reviewer")
+            with self.assertRaises(selftest.WriteBlocked):
+                gh.api(self.fx.loop, "/repos/acme/widgets/issues/7/comments", method="POST",
+                       body=read, login="reviewer")
+        self.assertEqual([path for path, _ in self.fx.graphql_reads], ["/graphql"])
+        self.assertNotIn("POST", {method for method, _, _ in self.fx.calls})
 
     def test_stub_environment_is_a_failure(self):
         with mock.patch.dict(os.environ, {"DIAKTOROS_GH_STUB": "/bin/true"}):

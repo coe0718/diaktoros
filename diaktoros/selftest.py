@@ -148,12 +148,29 @@ def _from_doctor(report: Report, step: str, check) -> None:
 
 # -- GitHub: GET only --------------------------------------------------------------------------
 
+_GRAPHQL_WRITE = re.compile(r"\b(?:mutation|subscription)\b", re.IGNORECASE)
+
+
+def _graphql_read(path: object, method: object, body: object) -> bool:
+    """True for a GraphQL read: a POST to ``/graphql`` whose body is one ``query`` document (and
+    its variables) naming no ``mutation`` or ``subscription``. GitHub takes every GraphQL call as
+    a POST, the reads too (``issue_facts`` reads the PR's closing issues so, #2310)."""
+    if str(path) != "/graphql" or str(method).upper() != "POST" or not isinstance(body, dict):
+        return False
+    query = body.get("query")
+    return (set(body) <= {"query", "variables"} and isinstance(query, str)
+            and re.match(r"\s*query\b", query) is not None and not _GRAPHQL_WRITE.search(query))
+
+
 @contextmanager
 def github_read_only():
-    """Refuse any non-GET GitHub call for the duration, whatever code path makes it."""
+    """Refuse any GitHub write for the duration, whatever code path makes it: every call but a
+    GET with no body, or a GraphQL read (``_graphql_read``)."""
     original = gh.fetch
 
     def guarded(loop, path, method="GET", body=None, login=None):
+        if _graphql_read(path, method, body):
+            return original(loop, path, method, body, login)
         if str(method).upper() != "GET" or body is not None:
             raise WriteBlocked(f"selftest refused a GitHub {method} to {path}")
         return original(loop, path, method, body, login)
