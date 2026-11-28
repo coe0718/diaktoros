@@ -130,6 +130,21 @@ def ci_wait_expired(row) -> bool:
     return time.time() - row['created'] >= run_supervisor.CI_WAIT_MAX_S
 
 
+def unsettled_ci(checks, after_ci: bool) -> str:
+    """Which hold other than red CI the gated ``checks`` keep on a reviewer turn still inside
+    its CI wait (#374, #241): "cancelled" or "missing" while no check failed, "pending" while
+    one runs and ``review_after_ci`` is on, else "". The worker's hold (``_ci_hold_reason``)
+    and ``explain``'s reading of a red hold whose checks changed since (#1123 review F3) both
+    ask it here, so they cannot disagree."""
+    if not checks.failed and checks.cancelled:
+        return "cancelled"
+    if not checks.failed and checks.missing:
+        return "missing"
+    if after_ci and checks.pending:
+        return "pending"
+    return ""
+
+
 def _ci_hold_text(head: str, checks, fixing: bool, red: bool, review_only: bool) -> str:
     """The hold's one line, from the gated ``checks`` that decided it."""
     from .. import ci

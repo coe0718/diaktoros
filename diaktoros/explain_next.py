@@ -7,7 +7,7 @@ It reads only ``c``, so it decides nothing ``explain`` did not already read.
 """
 from __future__ import annotations
 
-from . import config, explain, gate, pr_hold, review_asks, transition
+from . import config, explain, explain_red_ci, gate, pr_hold, review_asks, transition
 
 
 def next_step(c) -> tuple[str, str]:
@@ -18,46 +18,7 @@ def next_step(c) -> tuple[str, str]:
     c.verdict_at = f"the reviewer's verdict at head {c.short} (round {(c.spent or 0) + 1} of {c.cap}) — "
     return (_next_unread(c) or _next_approval(c) or _next_person(c) or _next_ruling(c)
             or _next_review_only(c) or _next_push_off(c) or _next_escalation(c)
-            or _next_red_ci(c) or _next_lock(c) or _next_run(c))
-
-
-def _next_red_ci(c) -> tuple[str, str] | None:
-    """Next event while failed required checks hold the reviewer's turn at this head (#1110,
-    #1123): a re-run or a push, never the verdict its seat lock or in-flight mark would suggest.
-    The step is the ``ci_failed`` notice's, with the checks failing now (``explain_facts`` reads
-    CI under this hold, review F1/F2). Once none fails the held turn's own CI poll lifts it:
-    that is a wait, not a step for you."""
-    if not c.red_hold:
-        return None
-    from . import ci_fix, run_supervisor
-    if c.red_now == "settled":
-        return "wait", (f"the reviewer's held turn at head {c.short} re-reads CI on its next poll "
-                        f"(every {run_supervisor.CI_POLL_S}s while a worker lingers; the watchdog "
-                        "sweep is the backstop) and starts the review: no required check fails "
-                        "now (a re-run passed or is running), so nothing is yours to do; if it "
-                        f"stays held, `hermes dk status --loop {c.loop['id']}` shows its row")
-    return "operator", (f"{ci_fix.red_hold_step(c.red_failed)} at head {c.short}: the reviewer's "
-                        f"turn is held, nothing spent — {_red_ci_source(c)}")
-
-
-def _red_ci_source(c) -> str:
-    """Where the failed checks named come from: the head's CI as read now, or, when it could
-    not be read, the hold's recorded line, said to be the last poll's."""
-    if c.red_now == "red":
-        return "CI read now"
-    return f"CI unreadable now; the hold as last recorded: {c.red_hold}"
-
-
-def red_ci_blocker(c) -> str:
-    """``explain``'s blocker line for the red-CI hold (#1123), agreeing with ``_next_red_ci``."""
-    if c.red_now == "settled":
-        return (f"the review at head {c.short} was held for red CI, which no longer fails — "
-                f"the held turn's next CI poll lifts it")
-    if c.red_now == "red":
-        from . import ci
-        return (f"red CI holds the review at head {c.short} — {len(c.red_failed)} required "
-                f"check(s) failed ({ci._names(c.red_failed)})")
-    return f"red CI holds the review at head {c.short} — {_red_ci_source(c)}"
+            or explain_red_ci.next_step(c) or _next_lock(c) or _next_run(c))
 
 
 def _next_unread(c) -> tuple[str, str] | None:

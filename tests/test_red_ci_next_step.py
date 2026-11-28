@@ -125,6 +125,56 @@ class Explain(fg.Base):
             self.assertIn(f'"{name}"', report["next"]["action"])
         self.assertIn("6 required check(s) failed", " ".join(report["blockers"]))
 
+    def assert_still_held(self, report, kind: str, says: str):
+        nxt = report["next"]
+        self.assertEqual(nxt["kind"], kind, nxt)
+        self.assertIn(says, nxt["action"])
+        self.assertNotIn("nothing is yours to do", nxt["action"])
+        self.assertNotIn("starts the review:", nxt["action"])
+        self.assertFalse(any("lifts it" in b for b in report["blockers"]), report["blockers"])
+
+    def test_a_cancelled_rerun_still_holds_and_is_the_operators(self):
+        # Review F3: the old red row, CI now cancelled: the worker holds it, nobody lifts it.
+        hold_reviewer(config.host_path("ledger"), fg.REPO, 7, fg.HEAD)
+        report, _ = self.explain_live(ci.CIState(cancelled=["verticals"]))
+        self.assert_still_held(report, "operator",
+                               're-run the cancelled required check(s) ("verticals")')
+        self.assertIn(f'the review at head {fg.HEAD[:7]}, held for red CI, is now held for 1 '
+                      f'required check(s) cancelled ("verticals")', report["blockers"])
+
+    def test_a_missing_required_check_still_holds_and_is_the_operators(self):
+        # Review F3: nothing reported for the required check: check its name.
+        hold_reviewer(config.host_path("ledger"), fg.REPO, 7, fg.HEAD)
+        report, _ = self.explain_live(ci.CIState())
+        self.assert_still_held(report, "operator",
+                               'check the required check name(s) ("verticals")')
+
+    def test_a_pending_rerun_under_review_after_ci_is_a_wait_for_it(self):
+        # Review F3: with review_after_ci on, a running re-run holds the review; the next poll
+        # may find it still pending, so no promise that it starts the review.
+        hold_reviewer(config.host_path("ledger"), fg.REPO, 7, fg.HEAD)
+        self.loop = {**self.loop, "review_after_ci": True}
+        report, _ = self.explain_live(ci.CIState(pending=["verticals"]))
+        self.assert_still_held(report, "wait", 'required check(s) ("verticals") still running')
+
+    def test_a_pending_rerun_without_review_after_ci_is_settled(self):
+        # The worker reviews over a running check when review_after_ci is off: settled.
+        hold_reviewer(config.host_path("ledger"), fg.REPO, 7, fg.HEAD)
+        report, _ = self.explain_live(ci.CIState(pending=["verticals"]))
+        self.assertEqual(report["next"]["kind"], "wait")
+        self.assertIn("nothing is yours to do", report["next"]["action"])
+
+    def test_past_the_ci_wait_a_cancelled_check_no_longer_holds(self):
+        # turns.ci_wait_expired: past CI_WAIT_MAX_S only red holds, so explain agrees.
+        db = config.host_path("ledger")
+        hold_reviewer(db, fg.REPO, 7, fg.HEAD)
+        from diaktoros import run_supervisor
+        with ledger.connect(db) as con:
+            con.execute("UPDATE runs SET created=? WHERE delivery=?",
+                        (time.time() - run_supervisor.CI_WAIT_MAX_S - 60, "d-review"))
+        report, _ = self.explain_live(ci.CIState(cancelled=["verticals"]))
+        self.assertIn("nothing is yours to do", report["next"]["action"])
+
     def test_unreadable_ci_falls_back_to_the_recorded_hold_and_says_so(self):
         line = hold_reviewer(config.host_path("ledger"), fg.REPO, 7, fg.HEAD)
         report, _ = self.explain_live(None)
