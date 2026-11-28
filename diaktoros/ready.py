@@ -329,7 +329,7 @@ def acting(loop: dict, number: int, head: str, reviews: list | None,
     on a check the broker could not make (``ruled_unchecked``, #2751), each with its reason, keeps
     the check red. Once the reviewer approves, the record no longer holds the head, but where the
     sweep acted, every other account's change request GitHub counts does. Any ruling's record may be
-    unconfirmed; only the newest's denial stands (#905). ``assess_kinds`` puts these first (#2769)."""
+    unconfirmed; only the newest's denial stands (#905). These go first, the unlifted request last (#2769)."""
     from .run_supervisor import production_ledger, views
     on_ruling = gate.is_ruled_approval(latest, loop)
     db = production_ledger()
@@ -338,11 +338,10 @@ def acting(loop: dict, number: int, head: str, reviews: list | None,
         return [(FAILURE, f"{gate.reviewer_login(r) or '?'}'s changes-requested review "
                           f"{r.get('id')} still blocks GitHub's merge until it is dismissed")
                 for r in gate.blocking_reviews(reviews or [])] if rows or error else []
-    found = [(FAILURE, line) for line in unlifted(reviews or [])] if on_ruling else []
+    lifted = [(FAILURE, line) for line in unlifted(reviews or [])] if on_ruling else []
     if error:
-        return found + ([(FAILURE, f"the record of acting on the ACCEPT can't be read "
-                                   f"({error[:120]})")] if on_ruling else [])
-    newest = (views.ruling_row(db, loop["repo"], number) or {}).get("run_id")
+        return [(FAILURE, f"the record of acting on the ACCEPT can't be read ({error[:120]})")] + lifted if on_ruling else []
+    found, newest = [], (views.ruling_row(db, loop["repo"], number) or {}).get("run_id")
     for row in rows:
         for step, what in (("approve", "approval"), ("dismiss", "dismissal")):
             state = row.get(step)
@@ -355,7 +354,8 @@ def acting(loop: dict, number: int, head: str, reviews: list | None,
                                        f"{row.get('error') or 'no reason recorded'}; a person "
                                        "decides"))
     mine = next((row for row in rows if row.get("ruling") == newest), {})
-    return found + [(FAILURE, why) for why in ruled_unchecked.waiting_lines(loop, number, head, newest, mine)]
+    waits = [(FAILURE, why) for why in ruled_unchecked.waiting_lines(loop, number, head, newest, mine)]
+    return found + waits + lifted
 
 
 def unlifted(reviews: list) -> list[str]:

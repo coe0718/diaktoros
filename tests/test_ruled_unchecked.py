@@ -147,11 +147,36 @@ class AWaitThatLasts(Unchecked):
                 self.assertGreater(self.entry()["since"], old)
                 self.assertNotEqual(self.entry()[key], other)   # the entry is this wait's own
 
+    def test_another_prs_failure_keeps_this_prs_stale_wait(self):
+        # #2769 F5: only a PR's own gap starts its wait afresh; another PR's failure erases nothing.
+        stale = time.time() - 3 * ruled_unchecked.WAIT_MAX_S
+        with self.mint_fails():
+            self.sweep()
+        self.entry(since=stale, last=stale)
+        with mock.patch.object(broker, "authorize_adjudicator", side_effect=broker.BrokerUnchecked("x")):
+            self.assertIsNone(ruled_unchecked.adjudicator_or_wait(self.loop, **{**self.args(), "number": 8}))
+        self.assertEqual((self.entry()["since"], self.entry()["last"]), (stale, stale))
+        [line] = [line for line in self.merge_check_lines() if "has waited" in line]
+        self.assertIn("last tried 180 minutes ago", line)
+        self.assertIn("could not mint a token for reader", line)
+
+    def test_only_the_most_recently_tried_waits_are_kept(self):
+        unchecked = mock.patch.object(broker, "authorize_adjudicator",
+                                      side_effect=broker.BrokerUnchecked("x"))
+        with unchecked, mock.patch.object(ruled_unchecked, "KEEP", 2):
+            for number in (1, 2, 3):
+                ruled_unchecked.adjudicator_or_wait(self.loop, **{**self.args(), "number": number})
+        st, path = ruled_unchecked._store(self.loop)
+        self.assertEqual(sorted(st.kv_get(path, {})), ["2", "3"])
+
+    def args(self):
+        return {"number": 7, "head": sweep_tests.fg.HEAD, "branch": "b", "run": "r", "step": "approve",
+                "log": lambda _m: None}
+
     def test_a_passed_check_ends_the_wait(self):
         def unchecked(*_a, **_k):
             raise broker.BrokerUnchecked("cannot verify live PR")
-        args = {"number": 7, "head": sweep_tests.fg.HEAD, "branch": "b", "run": "r", "step": "approve",
-                "log": lambda _m: None}
+        args = self.args()
         with mock.patch.object(broker, "authorize_adjudicator", side_effect=unchecked):
             self.assertIsNone(ruled_unchecked.adjudicator_or_wait(self.loop, **args))
         self.entry(since=time.time() - 2 * ruled_unchecked.WAIT_MAX_S)

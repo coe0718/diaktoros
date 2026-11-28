@@ -10,7 +10,8 @@ failing) drives the real sweep, then:
 - F2: a wait no longer shown once acting on the ACCEPT is switched off, or once the step is
   denied for another reason (a human_paths file) before the broker is asked again.
 - F3: the dismissal's own wait: it waits, then dismisses once GitHub mints again, and is denied
-  with the reason once the failure lasts past the bound.
+  with the reason once the failure lasts past the bound; a PAT status names both before the
+  change request still to dismiss (round 2's F1).
 """
 from __future__ import annotations
 
@@ -129,6 +130,28 @@ class Dismissal(Through):
         self.assertIn("could not be made for 60 minutes or more", row["error"])
         self.assertIn(CAUSE, row["error"])
         self.assertEqual(self.waits(), [])
+
+    def test_a_pat_status_names_the_dismissals_wait_then_its_denial(self):
+        # #2769 F1 (round 2): once the approval is visible, the unlifted request follows the
+        # dismissal's own wait and denial, so a PAT status's one line names their cause.
+        self.sweep()
+        with self.mint_fails():
+            self.sweep()
+            status = self.posted()["description"]
+            self.assertTrue(status.startswith(
+                "Not mergeable: the dismissal on the adjudicator's ACCEPT has wai"), status)
+            self.assertTrue(status.endswith(CAUSE), status)
+            self.entry(since=time.time() - ruled_unchecked.WAIT_MAX_S - 1, last=time.time() - 60)
+            self.sweep()
+        self.assertEqual(self.row()["dismiss"], "denied")
+        status = self.posted()["description"]
+        self.assertTrue(status.startswith("Not mergeable: the dismissal on the adjudicator's ACCEPT was not"))
+        self.assertIn(CAUSE, status)
+        self.assertNotIn("still blocks GitHub's merge", status)
+        bullets = [line for line in self.posted(app=True)["output"]["summary"].splitlines()
+                   if line.startswith("- ")]
+        self.assertIn("dismissal on the adjudicator's ACCEPT was not made", bullets[0])
+        self.assertTrue(any("still blocks GitHub's merge" in line for line in bullets[1:]), bullets)
 
 
 def load_tests(loader, tests, pattern):
