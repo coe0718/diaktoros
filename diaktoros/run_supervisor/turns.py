@@ -947,8 +947,8 @@ class ClaimAndLaunch(TurnHolds):
           that may have written, an operator's cancel, a fix not admitted, or one at
           ``MAX_REARMS``), and a worker is started for it;
         - a holder that rule refuses is left as it is; this run's error names why and what recovers
-          it: ``retry --loop … --pr … --seat issue_fixer``, or ``continue`` if it may have written (#2742)."""
-        from . import intake
+          it (``holder_recovery.step``, #2742)."""
+        from . import holder_recovery, intake
         row, base = turn.row, turn.loop['base']
         state, note, rearmed = holder['state'], '', False
         if state in run_supervisor.REARMABLE:
@@ -958,11 +958,7 @@ class ClaimAndLaunch(TurnHolds):
                 self._rearm(con, holder['id'], reset=False)
                 rearmed, note = True, f"; it was {state} and is re-armed in this one's place"
             else:
-                lid, rid = turn.loop['id'], holder['id']
-                step = (f"`hermes dk continue --loop {lid} --run {rid}` finishes only the missing stage"
-                        if run_supervisor.write_evidence(con, rid) else
-                        f"`hermes dk retry --loop {lid} --pr {holder['pr']} --seat issue_fixer` re-arms it")
-                note = f"; it is {state} and not re-armed ({refused}): {step}"
+                note = f"; it is {state} and not re-armed ({refused}): {holder_recovery.step(con, turn.loop['id'], holder)}"
         con.execute("COMMIT")
         if rearmed:
             self._spawn()

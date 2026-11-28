@@ -2152,6 +2152,8 @@ hermes dk retry --loop "<loop-id>" --pr 12 --seat fixer
 ```
 
 It selects the newest offerable ledger head (a GitHub PR read breaks a supersession tie).
+`--run` re-arms that one run instead, at its own head, whatever else is newer: the form a
+superseded issue fix's error names for the run that holds the tip (#2742).
 It can re-arm `failed`, `waiting`, push-policy-cancelled and [`cancel`](#cancel)led turns, and a
 reviewer turn stopped for the shadow review it owes and could not have (see
 [shadow](configuration.md)), not arbitrary cancellations. `status`, `explain` and the Desktop's
@@ -2182,6 +2184,7 @@ hermes dk retry --loop "<loop-id>" --seat fixer --clear-hold
 | `--loop` | `LOOP` | **required** | loop id (its config file name; `list` shows them) |
 | `--pr` | `PR` |  | the pull request whose failed run to re-arm (required unless --clear-hold) |
 | `--seat` | `reviewer` \| `fixer` \| `adjudicator` \| `triage` \| `issue_fixer` \| `shadow` |  | only that seat's run (default: whichever failed at the PR's newest head; a shadow run only when named) |
+| `--run` | `RUN` |  | only this run of the PR (`status` lists it), at its own head (#2742) |
 | `--clear-hold` |  |  | with --seat: reopen the account that seat draws on (a provider outage or usage-window hold) and run its held turns now, e.g. after switching its model; with --pr, then re-arm that PR's run too |
 <!-- /flags -->
 

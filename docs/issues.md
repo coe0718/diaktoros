@@ -169,9 +169,13 @@ is the issue's fix at this base. The queued work is never dropped with it: when 
 failed or been cancelled, it is re-armed in this one's place by the rule a redelivered event
 meets (never one that may have written, was cancelled by an operator, or has used its re-arms),
 and a worker is started for it. When that rule refuses, the cancelled run's error says why and
-names what recovers the run at the tip: `hermes dk retry --loop <loop-id> --pr N --seat
-issue_fixer` re-arms it, or, when it may have written (which `retry` refuses), `hermes dk
-continue --loop <loop-id> --run <run-id>` finishes only the missing stage (#2742).
+names what recovers the run at the tip (#2742). With nothing written,
+`hermes dk retry --loop <loop-id> --pr N --seat issue_fixer --run <run-id>` re-arms that run,
+not whichever run of the issue is newest. When it may have written, `retry` refuses it: for a
+branch and PR fix recorded as pushed, opened or uncertain, `hermes dk continue --loop <loop-id>
+--run <run-id> --dry-run` compares the records with GitHub and names the one safe next step
+(`continue` takes only that step, and never pushes); any other write is reconciled by hand from
+those same `--dry-run` facts, and nothing re-arms it.
 
 If a fix is possible, the broker:
 
