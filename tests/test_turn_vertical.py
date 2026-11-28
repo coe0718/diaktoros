@@ -129,6 +129,9 @@ class WholeTurn(unittest.TestCase):
             try:
                 with mock.patch.object(trusted_fetch, 'stage', side_effect=stage), \
                      mock.patch.object(gh, 'api', side_effect=_ci_green.green(api)), \
+                     mock.patch.object(gh, 'pr_files_read', return_value=([{
+                         'filename': 'src/lib.rs', 'status': 'added', 'additions': 1,
+                         'deletions': 0, 'patch': '@@ -0,0 +1 @@\n+#[test]'}], '')), \
                      mock.patch.object(contained, 'run', side_effect=isolated_run):
                     rc = trusted_turn.run_turn(loop, scope, source=SOURCE, venv=venv,
                          runtime=runtime, rust=RUST,
