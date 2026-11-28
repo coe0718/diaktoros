@@ -14,6 +14,9 @@ failed for ``WAIT_MAX_S``, the bound the moved-head wait already has (``CI_WAIT_
 refused instead: ``denied`` with the reason, so the merge check shows it and a person fixes the
 credential (or a new ACCEPT acts afresh). A check that passes, or a gap of over ``WAIT_MAX_S``
 between two failures, starts the count again, so one failure after a quiet spell never refuses.
+A wait that cannot be recorded, or one a passed check cannot clear, is refused at once with that
+cause (#2769 F7): a wait nothing remembers is never bounded, and a kept start would refuse the
+next failure too soon.
 """
 from __future__ import annotations
 
@@ -53,14 +56,18 @@ def adjudicator_or_wait(loop: dict, *, number: int, head: str, branch: str, run:
         if time.time() - since < WAIT_MAX_S:
             log(f"#{number} @ {head[:7]}: the {_WHAT[step]} on the ACCEPT waits: {exc}")
             return None
-        _clear(loop, number)
+        _clear(loop, number, log)
         raise broker.BrokerDenied(
             f"the broker's check could not be made for {WAIT_MAX_S // 60} minutes "
             f"or more: {exc}") from exc
     except broker.BrokerDenied:
-        _clear(loop, number)
+        _clear(loop, number, log)
         raise
-    _clear(loop, number)
+    try:
+        _clear(loop, number)
+    except Exception as exc:  # noqa: BLE001 - a kept start would refuse the next failure too soon
+        raise broker.BrokerDenied(f"the broker's check passed, but its earlier wait could not be "
+                                  f"cleared ({type(exc).__name__}: {exc})"[:200]) from exc
     return login
 
 
@@ -78,19 +85,31 @@ def _note(loop: dict, number: int, key: dict, why: str) -> float:
                 and all(entry.get(k) == v for k, v in key.items()))
         since = float(entry["since"]) if same and _number(entry.get("since")) else now
         data[str(number)] = {**key, "since": since, "last": now, "why": why[:200]}
-        st.kv_set(path, data)
+        try:
+            st.kv_set_strict(path, data)
+        except Exception as exc:  # noqa: BLE001 - an unrecorded wait would be pending for good
+            raise broker.BrokerDenied(f"the wait could not be recorded ({type(exc).__name__}: "
+                                      f"{exc}), so it has no bound: {why}"[:200]) from exc
     return since
 
 
-def _clear(loop: dict, number: int) -> None:
-    """The check passed or was refused for this PR: no wait of its stands."""
+def _clear(loop: dict, number: int, log=None) -> None:
+    """The check passed or was refused for this PR: no wait of its stands. A failed write raises,
+    or with ``log`` (the step is refused anyway, and a refused step's wait is never shown) is
+    logged."""
     st, path = _store(loop)
     if str(number) not in _waits(st, path):
         return
     with st.locked():
         data = _waits(st, path)
-        if data.pop(str(number), None) is not None:
-            st.kv_set(path, data)
+        if data.pop(str(number), None) is None:
+            return
+        try:
+            st.kv_set_strict(path, data)
+        except Exception as exc:  # noqa: BLE001
+            if log is None:
+                raise
+            log(f"#{number}: the wait on the broker's check could not be cleared: {exc}")
 
 
 def waiting_lines(loop: dict, number: int, head: str, ruling: str | None,
