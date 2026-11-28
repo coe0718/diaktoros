@@ -15,6 +15,8 @@ from test_reviewer_verdict_only import VerdictOnlyBrokerTests as Base, HEAD, REP
 BODY = "looks fine\nNot verified: nothing"
 WITH = "looks fine\nInteractions: runs after ci.approval_refusal; neither refuses the other\n" \
        "Not verified: nothing"
+# The heading form the prompt asks for: the label alone, the list on the lines below (vex F1).
+HEADED = "looks fine\nInteractions:\n- CI runs first; no conflict\nNot verified: nothing"
 
 
 def flat(text: str) -> str:
@@ -26,7 +28,11 @@ class Rule(unittest.TestCase):
         for body in (WITH, "**Interactions:** none, docs only", "- Interactions: x"):
             with self.subTest(body=body):
                 self.assertTrue(broker.has_interactions(body))
-        for body in ("", "Interactions:", "Interactions:\n", "no Interactions: here"):
+        for body in (HEADED, "## Interactions:\n\n1. gate runs first", "**Interactions:**\n- x"):
+            with self.subTest(body=body):
+                self.assertTrue(broker.has_interactions(body))
+        for body in ("", "Interactions:", "Interactions:\n", "no Interactions: here",
+                     "Interactions:\nNot verified: nothing", "Interactions:\n\n## Verdict\nok"):
             with self.subTest(body=body):
                 self.assertFalse(broker.has_interactions(body))
 
@@ -72,12 +78,41 @@ class Entry(Base):
                                "previous_filename": "diaktoros/safe_push.py"}], "APPROVE", BODY)
         self.assertIn("Interactions:", got.get("error", ""))
 
+    def resubmit(self, files, first, second):
+        """Send ``first`` then ``second`` to one broker for a PR listing ``files``: a refused
+        review leaves the capability unspent, so the seat may resubmit in the same turn."""
+        server = self.start(broker_ipc.RunScope(REPO, 7, HEAD, "reviewer", "fix-7"))
+        with mock.patch.object(gh, "pr_files_read", return_value=(files, "")):
+            first_got = self.send(server, "APPROVE", body=first)
+            return first_got, self.send(server, "APPROVE", body=second)
+
     def test_broker_path_review_with_interactions_goes_through(self):
-        _, got = self.review([{"filename": "diaktoros/broker/__init__.py"}], "APPROVE", WITH)
+        # Same broker, same PR: refused without the line (so the check is live), then the same
+        # review with it goes through. Without the check the first send posts, and this is red.
+        for body in (WITH, HEADED):
+            with self.subTest(body=body):
+                self.posts.clear()
+                refused, got = self.resubmit([{"filename": "diaktoros/broker/__init__.py"}],
+                                             BODY, body)
+                self.assertFalse(refused["ok"], refused)
+                self.assertIn("Interactions:", refused["error"])
+                self.assertTrue(got["ok"], got)
+                self.assertEqual([p["event"] for p in self.posts], ["APPROVE"])
+
+    def test_heading_with_the_list_below_goes_through(self):
+        # vex F1: the prompt's heading-and-list form, through the broker, on a broker-path PR.
+        _, got = self.review([{"filename": "diaktoros/ci.py"}], "APPROVE", HEADED)
         self.assertTrue(got["ok"], got)
         self.assertEqual([p["event"] for p in self.posts], ["APPROVE"])
 
     def test_other_paths_need_no_line(self):
+        # The same body is refused once a listed path joins the diff (the check is live: this
+        # goes red without it); on the other paths alone it goes through.
+        _, control = self.review([{"filename": "diaktoros/prompts.py"},
+                                  {"filename": "diaktoros/merge_check.py"}], "APPROVE", BODY)
+        self.assertFalse(control["ok"], control)
+        self.assertIn("diaktoros/merge_check.py", control["error"])
+        self.assertEqual(self.posts, [])
         _, got = self.review([{"filename": "diaktoros/prompts.py"},
                               {"filename": "scripts/observe.py"}], "APPROVE", BODY)
         self.assertTrue(got["ok"], got)

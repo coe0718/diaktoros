@@ -269,7 +269,9 @@ The broker checks the body before spending the review write (#427, #687):
   `diaktoros/findings.py`, `diaktoros/issue_facts.py`, `diaktoros/ci.py`,
   `diaktoros/merge_check.py`, `scripts/gate_*.py` or `scripts/watchdog.py` (a renamed file
   counts by either name), the review needs an `Interactions:` line listing each neighbouring check
-  on the same path, which runs first, and whether either asks for what the other refuses. A
+  on the same path, which runs first, and whether either asks for what the other refuses. The
+  list may follow the label on the same line or sit below a bare `Interactions:` heading (a
+  label followed only by another heading or the `Not verified:` line does not count). A
   review of either verdict without it is refused. The list is fixed in code
   (`broker.INTERACTION_PATHS`), not a setting: it names this plugin's own layout, so in a loop
   over another repository it never fires. A file list that cannot be read needs the line too. A
