@@ -5,7 +5,8 @@ record could not be written, so no POST), the broker withdraws the decline row i
 the POST (``ci_decline.forget``). That delete is best effort. Here it fails (the ledger locked),
 through the real broker on a real socket (``test_ci_decline``'s conflict harness), and the row
 stays: ``explain`` still names no decline, the supervisor counts no write record, ``retry``
-re-arms the run, and the re-armed run's own decline is recorded and posted once.
+re-arms the run, and the re-armed run's own decline is recorded and posted once. A re-armed run
+that answers otherwise (a dispute) drops the stale row as its answers are recorded.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import sqlite3
@@ -57,11 +58,37 @@ class UnpostedDecline(decline_tests.ConflictDecline):
                 self.assertEqual(Supervisor(self.db).retry(self.run_id), "pending")
                 self.re_armed_decline_posts_once()
 
-    def re_armed_decline_posts_once(self):
-        """The worker launches the re-armed run, which declines again: recorded and posted once."""
+    def test_a_re_armed_run_that_disputes_instead_leaves_no_decline(self):
+        """Vex round 1 F1: the stale row must not count once the re-armed run's own answers (a
+        dispute here) replace the 'denied' record: not at the head, in explain or as a record."""
+        denied = mock.patch.object(base.broker_ipc.broker, "authorize",
+                                   side_effect=base.broker_ipc.broker.BrokerDenied("not the fixer"))
+        with denied, mock.patch.object(ci_decline, "forget", side_effect=failing_forget), \
+                self.serving() as server:
+            self.assertFalse(self.decline(server, "needs-a-person", WHY)["ok"])
+        self.assertEqual(self.finish(), ("failed", None))
+        self.assertEqual(Supervisor(self.db).retry(self.run_id), "pending")
+        self.relaunch()
+        with self.serving() as server:
+            disputed = self.send(server, {"operation": "request_review", "body": WHY,
+                                          "verdict": "DISPUTE"})
+            self.assertEqual(disputed["result"]["answers"], "posted", disputed)
+        self.assertEqual((len(self.fake.posts()), self.declines(), self.notices), (1, [], []))
+        self.assertIsNone(ci_decline.at_head(self.db, base.REPO, 7, base.HEAD))
+        self.assertEqual((self.explained(), self.person()), ([], ""))
+        with Supervisor(self.db)._connect() as con:
+            self.assertEqual(decline_tests.run_supervisor.write_records(con, self.run_id),
+                             "dispute recorded")
+
+    def relaunch(self):
+        """The worker launches the re-armed run."""
         with ledger.connect(self.db) as con:
             con.execute("UPDATE runs SET state='running',launch_intent=1 WHERE id=?",
                         (self.run_id,))
+
+    def re_armed_decline_posts_once(self):
+        """The worker launches the re-armed run, which declines again: recorded and posted once."""
+        self.relaunch()
         with self.serving() as server:
             answered = self.decline(server, "needs-a-person", WHY)
             self.assertEqual(answered["result"]["answers"], "posted", answered)

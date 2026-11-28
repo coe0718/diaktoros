@@ -124,6 +124,15 @@ def write_record(con, run_id: str) -> str | None:
     return f"{'conflict-resolution' if row[0] in CONFLICT_KINDS else 'CI-fix'} decline recorded"
 
 
+def drop_stale(con, run_id: str, answers: str) -> None:
+    """In ``begin_answers``' transaction: drop this run's decline unless these answers are its
+    comment. A row an earlier attempt left (its ``forget`` failed) would otherwise count once a
+    re-armed run's dispute or answers replace the 'denied' record it was joined to (#2670)."""
+    row = con.execute("SELECT kind, body FROM declines WHERE run_id=?", (run_id,)).fetchone()
+    if row and (row[0] not in KINDS or comment(row[0], row[1]) != answers):
+        con.execute("DELETE FROM declines WHERE run_id=?", (run_id,))
+
+
 def summary(name: str, body: str) -> str:
     """One line for a notice or ``explain``: the kind, the reason's start, the maintainer's move."""
     reason = " ".join(body.split())
