@@ -5,6 +5,7 @@ one holds the ``<ledger>.linger.<pid>`` mark ``Supervisor.linger_for_ci`` keeps 
 the real ``workers.lingering``); the ledger's rows say nothing about which process that is.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import contextlib
 from contextlib import closing
 import fcntl
 import os
@@ -12,6 +13,7 @@ from pathlib import Path
 import signal
 import sqlite3
 import select
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,6 +26,7 @@ from diaktoros.run_supervisor import workers
 import worker_wait
 
 HANG = "import time; time.sleep(60)"
+HAVE_PS = shutil.which("ps") is not None      # the start-time source without /proc (#2448 F3)
 # What linger_for_ci does around its wait: hold the mark (the real context manager), then wait.
 LINGER = ("import sys, time; from pathlib import Path; "
           "from diaktoros.run_supervisor import workers\n"
@@ -589,13 +592,24 @@ class LingerMark(unittest.TestCase):
             pass
 
 
+def no_proc():
+    """No pidfds and no readable ``/proc/<pid>/stat``, as on macOS (#2448 F3): ``ps`` is all
+    that is left to pin a process with."""
+    stack = contextlib.ExitStack()
+    stack.enter_context(patch("diaktoros.run_supervisor.pidpin._pidfd_open", return_value=None))
+    stack.enter_context(patch.object(run_supervisor, "_pid_start_ticks", lambda pid: None))
+    return stack
+
+
 class SignalPinsTheProcess(unittest.TestCase):
     """#2448: ``signal_lingerer`` signals the process whose mark it checked, never whatever holds
     its PID after that process has been reaped."""
 
     setUp, start, lingerer = (EndLingeringWorkers.setUp, EndLingeringWorkers.start,
                               EndLingeringWorkers.lingerer)
+    ledger, polled_waiting_row = EndLingeringWorkers.ledger, EndLingeringWorkers.polled_waiting_row
     NO_PIDFD = "diaktoros.run_supervisor.pidpin._pidfd_open"   # patched: a kernel without pidfds
+    NO_PS = "diaktoros.run_supervisor.pidpin._ps_start"        # patched: no ps that answers
 
     def reaped_after_the_check(self, proc):
         """A ``_held`` that checks the mark, then kills and reaps the worker before the send."""
@@ -645,12 +659,18 @@ class SignalPinsTheProcess(unittest.TestCase):
             self.assertFalse(workers.signal_lingerer(self.db, proc.pid, signal.SIGTERM))
         self.assertIsNone(proc.poll())
 
+    def no_identity(self):
+        """``no_proc`` with no ``ps`` that answers either: nothing can pin a process."""
+        stack = no_proc()
+        with stack:
+            stack.enter_context(patch(self.NO_PS, return_value=None))
+            return stack.pop_all()
+
     def test_with_no_identity_to_pin_a_reaped_worker_is_not_signalled(self):
-        # #2448 F2: no pidfd and no first start time (macOS, or pidfd_open denied and /proc
-        # unreadable). The held mark proves nothing after the check, so nothing may be sent.
+        # #2448 F2: no pidfd and no start time from /proc or ps. The held mark proves
+        # nothing after the check, so nothing may be sent.
         proc = self.lingerer()
-        with patch(self.NO_PIDFD, return_value=None), \
-                patch.object(run_supervisor, "_pid_start_ticks", lambda pid: None):
+        with self.no_identity():
             result, sent = self.signal_after_reap(proc)
         self.assertEqual(sent, [], "a bare kill went to the reaped worker's PID")
         self.assertFalse(result)
@@ -658,18 +678,78 @@ class SignalPinsTheProcess(unittest.TestCase):
     def test_with_no_identity_to_pin_a_live_worker_is_not_signalled(self):
         # Fail closed: an unpinned process is never signalled, even one that is still marked.
         proc = self.lingerer()
-        with patch(self.NO_PIDFD, return_value=None), \
-                patch.object(run_supervisor, "_pid_start_ticks", lambda pid: None):
+        with self.no_identity():
             self.assertFalse(workers.signal_lingerer(self.db, proc.pid, signal.SIGTERM))
         self.assertIsNone(proc.poll())
 
-    @unittest.skipIf(run_supervisor._pid_start_ticks(os.getpid()) is None,
-                     "no /proc/<pid>/stat here: without pidfds nothing can be pinned")
+    @unittest.skipIf(not HAVE_PS, "no ps here to read a start time")
+    def test_without_pidfds_or_proc_a_live_worker_is_signalled_through_ps(self):
+        # #2448 F3: on macOS (no pidfds, no /proc) the start time comes from ps, so a lingering
+        # worker is still ended, by the entry point and by the cleanup helper the tests use.
+        proc = self.lingerer()
+        with no_proc():
+            self.assertTrue(workers.signal_lingerer(self.db, proc.pid, signal.SIGTERM))
+        self.assertEqual(proc.wait(10), -signal.SIGTERM)
+        self.polled_waiting_row()                       # the ledger the helper scans for marks
+        other = self.lingerer()
+        with no_proc():
+            worker_wait.end_lingering_workers(self.root, settle=0.3)
+        self.assertEqual(other.wait(10), -signal.SIGTERM)
+        worker_wait.wait_for_workers(self.root, timeout=5)
+
+    @unittest.skipIf(not HAVE_PS, "no ps here to read a start time")
+    def test_without_pidfds_or_proc_a_reaped_worker_is_not_signalled(self):
+        proc = self.lingerer()
+        with no_proc():
+            result, sent = self.signal_after_reap(proc)
+        self.assertEqual(sent, [], "a signal went to the reaped worker's PID")
+        self.assertFalse(result)
+
+    def test_without_pidfds_or_proc_a_pid_with_another_ps_start_is_not_signalled(self):
+        # PID reuse, simulated: ps names a different start time before the send.
+        proc = self.lingerer()
+        starts = iter(["Sat Nov 28 10:00:00 2026", "Sat Nov 28 10:00:07 2026"])
+        with no_proc(), patch(self.NO_PS, lambda pid: next(starts)):
+            self.assertFalse(workers.signal_lingerer(self.db, proc.pid, signal.SIGTERM))
+        self.assertIsNone(proc.poll())
+
+    def test_a_proc_pin_is_rechecked_through_proc_not_ps(self):
+        # The recheck asks the pin's source: /proc unreadable at the send is no identity,
+        # even when ps would answer.
+        proc = self.lingerer()
+        ticks = iter([100, None])
+        with patch(self.NO_PIDFD, return_value=None), \
+                patch.object(run_supervisor, "_pid_start_ticks", lambda pid: next(ticks)), \
+                patch(self.NO_PS, return_value="Sat Nov 28 10:00:00 2026"):
+            self.assertFalse(workers.signal_lingerer(self.db, proc.pid, signal.SIGTERM))
+        self.assertIsNone(proc.poll())
+
+    @unittest.skipIf(run_supervisor._pid_start_ticks(os.getpid()) is None and not HAVE_PS,
+                     "no /proc/<pid>/stat or ps here: without pidfds nothing can be pinned")
     def test_without_pidfds_a_live_worker_is_still_signalled(self):
         proc = self.lingerer()
         with patch(self.NO_PIDFD, return_value=None):
             self.assertTrue(workers.signal_lingerer(self.db, proc.pid, signal.SIGTERM))
         self.assertEqual(proc.wait(10), -signal.SIGTERM)
+
+
+@unittest.skipIf(not HAVE_PS, "no ps here to read a start time")
+class SignalsWithoutProc(unittest.TestCase):
+    """#2448 F3: existing signal tests of ``EndLingeringWorkers``, unchanged, run as on macOS
+    (no pidfds, no ``/proc``): ``ps`` pins the worker, so a marked live worker is still
+    signalled and one behind a held gate still is not."""
+
+    setUp, start, lingerer, hung = (EndLingeringWorkers.setUp, EndLingeringWorkers.start,
+                                    EndLingeringWorkers.lingerer, EndLingeringWorkers.hung)
+    ledger, polled_waiting_row = EndLingeringWorkers.ledger, EndLingeringWorkers.polled_waiting_row
+    test_a_signal_is_sent_only_to_a_worker_that_is_still_in_its_wait = \
+        EndLingeringWorkers.test_a_signal_is_sent_only_to_a_worker_that_is_still_in_its_wait
+    test_a_signal_waits_for_the_gate_only_for_a_bounded_time = \
+        EndLingeringWorkers.test_a_signal_waits_for_the_gate_only_for_a_bounded_time
+
+    def run(self, result=None):
+        with no_proc():
+            return super().run(result)
 
 
 if __name__ == "__main__":
