@@ -65,6 +65,25 @@ def fixable(loop: dict, author: str) -> bool:
             and author in {str(x).lower() for x in loop.get("fixers") or []})
 
 
+def base_red(loop: dict, head: str, failed: list[str]) -> str:
+    """#2743: the base commit a merge-only ``head`` merged, when every one of its ``failed``
+    checks is red there too: the base's failure, not the PR's, so no CI-fix turn is spent on it
+    (``main_red`` is the base's notice). ``""`` otherwise, and when a read fails: the red head is
+    then the fixer's, as before."""
+    from . import merge_only
+    base = merge_only.merged_base(loop, head) if failed else None
+    if not base:
+        return ""
+    red = failing(ci.read(loop, base), config.required_checks(loop))
+    return base if set(failed) <= set(red) else ""
+
+
+def base_red_why(base: str, failed: list[str]) -> str:
+    """What a red head ``base_red`` gave to the base says."""
+    return (f"{ci._names(failed)} also red on {base[:7]}, the base commit this head only merged: "
+            "the base's failure, so no CI fix is spent — green once the base is")
+
+
 def decide(loop: dict, *, used: int) -> tuple[str, str]:
     """``("queue", "CI fix N of CAP")`` or ``("review", why)`` for a red head (#539).
 
@@ -290,6 +309,7 @@ def sweep(loop: dict, st, prs: list, log=lambda _msg: None) -> None:
             outcome += f" — {link}"
         nxt = (f"the fixer takes the failure ({why})" if action == "queue" else
                f"you: {why}" if action == "review" else
+               f"the base: {why}" if action == "base" else
                "this head's CI-fix turn is already queued or spent" if can_fix else
                "you: re-run the failed check(s) or push — the review waits for green, since no "
                "fixer takes a review-only PR" if author in config.review_only(loop) else
@@ -305,9 +325,12 @@ def sweep(loop: dict, st, prs: list, log=lambda _msg: None) -> None:
 
 
 def _plan(loop: dict, number: int, head: str, failed: list[str]) -> tuple[str, str]:
-    """``("queue"|"review"|"", why)`` for this red head: ``""`` when its turn already exists."""
+    """``("queue"|"review"|"base"|"", why)`` for this red head: ``""`` when its turn already
+    exists, ``"base"`` when the base is red on the same checks (``base_red``)."""
     earlier = rows(loop["repo"], number)
     if any(r["head"] == head for r in earlier):
         return "", ""                              # one turn per head, whatever came of it
+    if base := base_red(loop, head, failed):
+        return "base", base_red_why(base, failed)  # #2743: the base's red, not the PR's
     return decide(loop, used=len(earlier))
 

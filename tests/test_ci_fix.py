@@ -245,7 +245,8 @@ class Sweep(unittest.TestCase):
         loop = {**LOOP, "reviewers": ["rev"], "unattended_fixer_push": True, "fix_ci": True,
                 "review_only": [], **(loop_extra or {})}
         notices, queued = [], []
-        with mock.patch.object(ci, "read", return_value=state), \
+        read = state if callable(state) else lambda loop, sha: state    # by commit, or one for all
+        with mock.patch.object(ci, "read", side_effect=read), \
              mock.patch.object(ci_fix, "rows", return_value=list(rows)), \
              mock.patch.object(gh, "reviews", return_value=[]), \
              mock.patch("diaktoros.gate.verdicts", return_value=[0] * verdicts), \
@@ -295,6 +296,20 @@ class Sweep(unittest.TestCase):
         self.assertEqual(queued, [])
         self.assertIn("you: CI-fix budget spent (3 of 3)", notices[0][1]["next_turn"])
         self.assertIn("the review waits for green", notices[0][1]["next_turn"])
+
+
+    def test_red_on_the_base_a_merge_only_head_merged_is_the_bases(self):
+        # #2743 part 2: the ci_failed notice names the base; no CI-fix turn is queued.
+        base = "e" * 40
+        states = {base: RED}
+        read = lambda loop, sha: states.get(sha, RED)              # noqa: E731
+        with mock.patch("diaktoros.merge_only.merged_base", return_value=base):
+            notices, queued = self.run_sweep(state=read)
+            self.assertEqual(queued, [])
+            self.assertIn('the base: "tests (3.11)" also red on eeeeeee', notices[0][1]["next_turn"])
+            states[base] = ci.CIState(passed=["tests (3.11)"])
+            notices, queued = self.run_sweep(state=read)
+            self.assertEqual(len(queued), 1)
 
 
 class Hold(unittest.TestCase):

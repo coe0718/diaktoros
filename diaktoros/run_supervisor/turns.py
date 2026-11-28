@@ -130,8 +130,10 @@ def ci_wait_expired(row) -> bool:
     return time.time() - row['created'] >= run_supervisor.CI_WAIT_MAX_S
 
 
-def _ci_hold_text(head: str, checks, fixing: bool, red: bool, review_only: bool) -> str:
-    """The hold's one line, from the gated ``checks`` that decided it."""
+def _ci_hold_text(head: str, checks, fixing: bool, red: bool, review_only: bool,
+                  base: str = "") -> str:
+    """The hold's one line, from the gated ``checks`` that decided it; ``base``: the base commit
+    red on the same checks (``ci_fix.base_red``)."""
     from .. import ci
     return run_supervisor.ci_hold_line(head, (
                f"{len(checks.cancelled)} check(s) cancelled, re-run them on "
@@ -142,6 +144,8 @@ def _ci_hold_text(head: str, checks, fixing: bool, red: bool, review_only: bool)
                f"{len(checks.failed)} {run_supervisor.CI_FAILED_WAIT} "
                f"({ci._names(checks.failed[:5])}); "
                + ("no fixer takes a review-only PR" if review_only else
+                  f"also red on {base[:7]}, the base commit this head only merged: the base's "
+                  "failure" if base else
                   "the fixer's CI fixes are done")
                if red else
                f"{len(checks.missing)} required check(s) never reported "
