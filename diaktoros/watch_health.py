@@ -7,6 +7,7 @@ once the sweep's per-PR reads are in.
 
 from __future__ import annotations
 
+import json
 import re
 import time
 
@@ -107,13 +108,39 @@ def covered_read(loop: dict, failure: dict, heads: dict | None) -> tuple[int, st
 def fixer_holds(loop: dict, number: int) -> bool:
     """Whether the fixer's seat holds PR ``number`` (an unexpired claim in the lock ledger), or
     that cannot be read: unknown counts as held, so it never covers a failed read (#1959). Read
-    with ``live_locks``, which writes nothing, because ``explain`` asks it too."""
+    with ``live_locks``, which writes nothing, because ``explain`` asks it too. ``live_locks``
+    reads a ledger it cannot parse as empty (``_load``), so :func:`_locks_unreadable` first
+    tells an absent or empty file apart from one that is present but unreadable (#2680)."""
     from diaktoros import gate
     try:
-        held = state_mod.state_for(loop).live_locks("fixer")
+        st = state_mod.state_for(loop)
+        if _locks_unreadable(st.locks):
+            return True
+        held = st.live_locks("fixer")
     except Exception:
         return True
     return gate.seat_key(loop, number) in held
+
+
+def _locks_unreadable(path) -> bool:
+    """Whether the lock ledger at ``path`` is present but cannot be read as one (#2680): the
+    file will not read or parse, is not a mapping, or its fixer entry is not a mapping. An
+    absent or empty (whitespace-only) file is a ledger with no claims, not an unreadable one.
+    Only this read-only question is strict: the gate and the drain keep reading such a file as
+    empty (and ``active`` heals it), so this decides only that a failed read is alerted."""
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return False
+    except Exception:
+        return True
+    if not text.strip():
+        return False
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return True
+    return not isinstance(data, dict) or not isinstance(data.get("fixer", {}), dict)
 
 
 def covered_done(loop: dict, failure: dict, watch: dict) -> tuple[int, str] | None:

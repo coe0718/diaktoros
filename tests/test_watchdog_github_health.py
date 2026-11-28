@@ -310,6 +310,22 @@ class CoveredRead(Health):
         self.st.release_if("fixer", "acme/widgets#7")
         self.assertEqual(self.lines(), [], "once the seat is free, the live turn covers it")
 
+    def test_a_corrupt_lock_ledger_is_not_covered(self):
+        # #2680: live_locks reads a ledger it cannot parse as empty, so a corrupt locks.json
+        # used to read as "no fixer claim". Unknown counts as held: alerted, not harmless.
+        self.ledger()
+        self.st.dir.mkdir(parents=True, exist_ok=True)
+        for bad in ("{not json", "[]", '{"fixer": []}'):
+            self.st.locks.write_text(bad)
+            self.assertEqual(len(self.lines()), 1, bad)
+            self.assertIn("started nothing", self.explain(), bad)
+            self.assertNotIn("harmless", self.explain(), bad)
+        self.assertEqual(self.st.locks.read_text(), '{"fixer": []}', "the check writes nothing")
+        for empty in ("", "{}"):
+            self.st.locks.write_text(empty)
+            self.assertEqual(self.lines(), [], f"{empty!r} holds no claim")
+            self.assertIn("harmless", self.explain())
+
 
 class CoveredReadSweep(Health):
     """#1959 end to end: the gate records its event's action with the failed read, the sweep
