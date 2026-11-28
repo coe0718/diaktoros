@@ -22,12 +22,19 @@ What it cannot see: a ``dk`` made at runtime and not preceded by a literal ``her
 It sits here, outside ``tests/``, so the host's base-failure proof (``change_proof``, which copies
 a PR's test paths onto the base) runs a PR's tests against the base's scan and not the PR's
 (#1973; #2662 review F3): with the scan inside the test file, every regression passed on the base
-too. Its regression tests stay in ``tests/test_show.py``. Standard library only.
+too. Its regression tests stay in ``tests/test_show.py``. Standard library only, plus
+``tests/_audit_args.py`` for the binding count (#2668): that one helper is the head's in a base
+proof, so a PR that changes it is proved against its own copy.
 """
 from __future__ import annotations
 
 import ast
 import re
+import sys
+from pathlib import Path
+
+sys.path.append(str(Path(__file__).resolve().parents[1] / "tests"))
+from _audit_args import ANY, module_bindings  # noqa: E402
 
 MARKER = "\x00"
 _GAP = f"[\\s{MARKER}]*"
@@ -44,27 +51,15 @@ def string_names(tree) -> dict[str, str]:
     Every other binding of a name counts against it, so a name also bound as a parameter, by
     ``+=``, ``for``, ``with``, ``except``, ``import``, a walrus, a ``match`` capture, ``del``,
     or a declaration ``global``/``nonlocal``, is unknown and stays a marker: it may hold
-    ``dk`` where it is read."""
-    bindings: dict[str, int] = {}
-
-    def bind(name: str) -> None:
-        bindings[name] = bindings.get(name, 0) + 1
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store | ast.Del):
-            bind(node.id)
-        elif isinstance(node, ast.arg):
-            bind(node.arg)
-        elif isinstance(node, ast.alias):
-            bind((node.asname or node.name).split(".")[0])
-        elif isinstance(node, ast.ExceptHandler | ast.MatchAs | ast.MatchStar) and node.name:
-            bind(node.name)
-        elif isinstance(node, ast.MatchMapping) and node.rest:
-            bind(node.rest)
-        elif isinstance(node, ast.Global | ast.Nonlocal):
-            for name in node.names:
-                bind(name)
-        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-            bind(node.name)
+    ``dk`` where it is read. So does a write through the module namespace (#2668), counted as
+    the audit guard counts it (``_audit_args.module_bindings``, #2587): ``globals()["cmd"] = …``,
+    ``setattr(sys.modules[__name__], "cmd", …)`` or ``mod.cmd = …`` binds ``cmd`` again, and a
+    write whose name cannot be read (``globals().update(…)``, ``vars()`` passed on, a
+    ``setattr`` of a computed name, ``exec``) leaves no name known at all."""
+    bindings = module_bindings([tree])
+    if bindings[ANY]:
+        return {}
+    bindings.update(node.arg for node in ast.walk(tree) if isinstance(node, ast.arg))
     return {node.targets[0].id: node.value.value for node in tree.body
             if isinstance(node, ast.Assign) and len(node.targets) == 1
             and isinstance(node.targets[0], ast.Name) and bindings[node.targets[0].id] == 1

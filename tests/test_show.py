@@ -306,7 +306,17 @@ class ShowTests(_Base):
                        'cmd = "run"\ndef hint():\n    cmd = "dk"\n    return "hermes " + cmd + " fixer-push"\n',
                        'cmd = "run"\nnote = [f"hermes {cmd} fixer-push" for cmd in ks]\n',
                        'cmd = "run"\nif (cmd := arg):\n    note = "hermes %s fixer-push" % cmd\n',
-                       'cmd = "run"\nwith arg as cmd:\n    note = "hermes " + cmd + " fixer-push"\n'):
+                       'cmd = "run"\nwith arg as cmd:\n    note = "hermes " + cmd + " fixer-push"\n',
+                       # #2668: a write through the module namespace rebinds it too.
+                       'cmd = "run"\nglobals()["cmd"] = "dk"\nnote = f"hermes {cmd} fixer-push"\n',
+                       'import sys\ncmd = "run"\nsetattr(sys.modules[__name__], "cmd", "dk")\n'
+                       'note = f"hermes {cmd} fixer-push"\n',
+                       'cmd = "run"\nglobals().update(cmd="dk")\nnote = f"hermes {cmd} fixer-push"\n',
+                       'cmd = "run"\nvars()["cmd"] = "dk"\nnote = f"hermes {cmd} fixer-push"\n',
+                       'import sys\ncmd = "run"\nsetattr(sys.modules[__name__], key, "dk")\n'
+                       'note = f"hermes {cmd} fixer-push"\n',
+                       'import sys\ncmd = "run"\nsys.modules[__name__].cmd = "dk"\n'
+                       'note = f"hermes {cmd} fixer-push"\n'):
             with self.subTest(source):
                 lines = [n for n, line in enumerate(source.splitlines(), 1) if "fixer-push" in line]
                 self.assertEqual(self.hand_spelled(source), lines)
