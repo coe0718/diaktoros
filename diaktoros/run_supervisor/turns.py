@@ -958,7 +958,7 @@ class ClaimAndLaunch(TurnHolds):
                 self._rearm(con, holder['id'], reset=False)
                 rearmed, note = True, f"; it was {state} and is re-armed in this one's place"
             else:
-                note = f"; it is {state} and not re-armed ({refused}): {holder_recovery.step(con, turn.loop['id'], holder)}"
+                note = f"; it is {state} and not re-armed {holder_recovery.step(con, turn.loop['id'], holder, refused)}"
         con.execute("COMMIT")
         if rearmed:
             self._spawn()

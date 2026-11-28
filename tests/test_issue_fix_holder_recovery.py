@@ -115,6 +115,11 @@ class HolderRecovery(refresh.StagesAtCurrentBase):
         self.assertIn("nothing re-arms it", row["error"])
         self.assertIn(f"moves past {refresh.TIP[:7]}", row["error"])
         self.assertNotIn("--run", row["error"])
+        # round 3's F3: the whole error, the redelivery rule's reason included, promises no retry
+        self.assertNotIn("only `hermes dk retry` re-arms it", row["error"])
+        error = row["error"]
+        self.assertEqual(error.count("re-arms it"), error.count("nothing re-arms it"), error)
+        self.assertEqual(error.count("hermes dk retry"), error.count("`hermes dk retry` does not offer"), error)
         with run_supervisor.Supervisor(self.db)._connect() as con:
             pinned = retry_action.plan(con, base.REPO, 12, "issue_fixer", run_id=holder["id"])
         self.assertEqual(pinned["offered"], [])           # what the error says, retry agrees

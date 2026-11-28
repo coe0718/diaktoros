@@ -23,17 +23,25 @@ from __future__ import annotations
 from .. import run_supervisor
 
 
-def step(con, loop_id: str, holder) -> str:
-    """The operator's step for ``holder``, read in the caller's transaction on ``con``."""
-    from .. import continue_run, retry_action
+def step(con, loop_id: str, holder, refused: str) -> str:
+    """Why ``holder`` is not re-armed and the operator's step, read in the caller's transaction
+    on ``con``. ``refused`` is the redelivery rule's reason; where ``retry`` does not offer the
+    holder, its advice after the dash (which can name ``retry``) is left out (#2770 review F3)."""
+    from .. import retry_action
     rid = holder['id']
     if run_supervisor.write_evidence(con, rid) is None:
         if retry_action.offered(holder):
-            return (f"`hermes dk retry --loop {loop_id} --pr {holder['pr']} --seat issue_fixer "
-                    f"--run {rid}` re-arms it")
-        return (f"`hermes dk retry` does not offer a run {holder['state']} this way, so nothing "
-                f"re-arms it and it keeps this tip; a run of the issue once the base moves past "
-                f"{str(holder['head'])[:7]} is not held by it")
+            return (f"({refused}): `hermes dk retry --loop {loop_id} --pr {holder['pr']} --seat "
+                    f"issue_fixer --run {rid}` re-arms it")
+        return (f"({refused.split(' — ')[0]}): `hermes dk retry` does not offer a run "
+                f"{holder['state']} this way, so nothing re-arms it and it keeps this tip; a run of "
+                f"the issue once the base moves past {str(holder['head'])[:7]} is not held by it")
+    return f"({refused}): " + _written(con, loop_id, rid)
+
+
+def _written(con, loop_id: str, rid: str) -> str:
+    """The step for a holder that may have written."""
+    from .. import continue_run
     fix = con.execute("SELECT kind, state FROM issue_fixes WHERE run_id=?", (rid,)).fetchone()
     inspect = f"`hermes dk continue --loop {loop_id} --run {rid} --dry-run`"
     if fix is not None and fix['kind'] == 'pr' and fix['state'] in continue_run.RESUMABLE:
