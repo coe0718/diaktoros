@@ -16,10 +16,13 @@ credential (or a new ACCEPT acts afresh). A check that passes, or a gap of over 
 between two failures, starts the count again, so one failure after a quiet spell never refuses.
 A wait that cannot be recorded, or one a passed check cannot clear, is refused at once with that
 cause (#2769 F7): a wait nothing remembers is never bounded, and a kept start would refuse the
-next failure too soon.
+next failure too soon. That covers a wait file that is there but unreadable (F8), read as empty it
+would hide its starts from the clear and lose other PRs' entries, and a lock not taken (F9).
 """
 from __future__ import annotations
 
+import json
+import os
 import time
 
 from . import broker, config
@@ -37,9 +40,24 @@ def _store(loop: dict):
     return st, st.dir / FILE
 
 
-def _waits(st, path) -> dict:
-    data = st.kv_get(path, {})
-    return data if isinstance(data, dict) else {}
+def _waits(path) -> dict:
+    """For the merge check's line: an unreadable file shows no wait (the next sweep refuses)."""
+    try:
+        return _read_waits(path)
+    except (OSError, ValueError):
+        return {}
+
+
+def _read_waits(path) -> dict:
+    """The waits, strictly (F8): none only when the file is missing; an unreadable or malformed
+    file raises, never reads as empty, so no start is hidden and no other PR's entry is lost."""
+    if not os.path.lexists(path):
+        return {}
+    data = json.loads(path.read_text())
+    if not isinstance(data, dict) or not all(
+            isinstance(entry, dict) and _number(entry.get("last")) for entry in data.values()):
+        raise ValueError(f"{FILE} is malformed")
+    return data
 
 
 def adjudicator_or_wait(loop: dict, *, number: int, head: str, branch: str, run: str, step: str,
@@ -75,21 +93,21 @@ def _note(loop: dict, number: int, key: dict, why: str) -> float:
     """Record one more failure of the check for ``key``; when this run of failures began. Only
     this PR's own entry starts afresh after a gap: another PR's keeps its cause (#2769 F5) until
     it was last tried ``KEEP_S`` ago, so no number of waiting PRs evicts a live wait (F6)."""
-    st, path = _store(loop)
     now = time.time()
-    with st.locked():
-        data = {pr: entry for pr, entry in _waits(st, path).items() if isinstance(entry, dict)
-                and _number(entry.get("last")) and now - float(entry["last"]) <= KEEP_S}
-        entry = data.get(str(number))
-        same = (isinstance(entry, dict) and _recent(entry, now)
-                and all(entry.get(k) == v for k, v in key.items()))
-        since = float(entry["since"]) if same and _number(entry.get("since")) else now
-        data[str(number)] = {**key, "since": since, "last": now, "why": why[:200]}
-        try:
+    try:                      # the lock, the read and the write: any failure leaves no record
+        st, path = _store(loop)
+        with st.locked():
+            data = {pr: entry for pr, entry in _read_waits(path).items()
+                    if now - float(entry["last"]) <= KEEP_S}
+            entry = data.get(str(number))
+            same = (isinstance(entry, dict) and _recent(entry, now)
+                    and all(entry.get(k) == v for k, v in key.items()))
+            since = float(entry["since"]) if same and _number(entry.get("since")) else now
+            data[str(number)] = {**key, "since": since, "last": now, "why": why[:200]}
             st.kv_set_strict(path, data)
-        except Exception as exc:  # noqa: BLE001 - an unrecorded wait would be pending for good
-            raise broker.BrokerDenied(f"the wait could not be recorded ({type(exc).__name__}: "
-                                      f"{exc}), so it has no bound: {why}"[:200]) from exc
+    except Exception as exc:  # noqa: BLE001 - an unrecorded wait would be pending for good
+        raise broker.BrokerDenied(f"the wait could not be recorded ({type(exc).__name__}: "
+                                  f"{exc}), so it has no bound: {why}"[:200]) from exc
     return since
 
 
@@ -97,19 +115,18 @@ def _clear(loop: dict, number: int, log=None) -> None:
     """The check passed or was refused for this PR: no wait of its stands. A failed write raises,
     or with ``log`` (the step is refused anyway, and a refused step's wait is never shown) is
     logged."""
-    st, path = _store(loop)
-    if str(number) not in _waits(st, path):
-        return
-    with st.locked():
-        data = _waits(st, path)
-        if data.pop(str(number), None) is None:
+    try:                      # an unreadable file may hold this PR's start (F8), a lock not
+        st, path = _store(loop)                                 # taken leaves it (F9)
+        if not os.path.lexists(path):
             return
-        try:
-            st.kv_set_strict(path, data)
-        except Exception as exc:  # noqa: BLE001
-            if log is None:
-                raise
-            log(f"#{number}: the wait on the broker's check could not be cleared: {exc}")
+        with st.locked():
+            data = _read_waits(path)
+            if data.pop(str(number), None) is not None:
+                st.kv_set_strict(path, data)
+    except Exception as exc:  # noqa: BLE001
+        if log is None:
+            raise
+        log(f"#{number}: the wait on the broker's check could not be cleared: {exc}")
 
 
 def waiting_lines(loop: dict, number: int, head: str, ruling: str | None,
@@ -120,8 +137,8 @@ def waiting_lines(loop: dict, number: int, head: str, ruling: str | None,
     ``adjudicator_approves`` on, so a step since denied, posted or switched off shows none
     (#2769 F2). A wait whose sweeps stopped stays shown, with when it was last tried (F1's note):
     the hour's bound only counts while sweeps run, and the cause must not vanish with them."""
-    st, path = _store(loop)
-    entry = _waits(st, path).get(str(number))
+    path = _store(loop)[1]
+    entry = _waits(path).get(str(number))
     if (not isinstance(entry, dict) or (entry.get("head"), entry.get("ruling")) != (head, ruling)
             or entry.get("step") not in _WHAT or not config.adjudicator_approves(loop)
             or ((record or {}).get(entry["step"]) or "pending") != "pending"

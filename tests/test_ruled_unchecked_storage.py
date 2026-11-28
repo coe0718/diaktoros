@@ -9,6 +9,7 @@ the write of ``ruled-unchecked.json`` fails, then storage comes back and a new A
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import json
 import sys
 import time
 import unittest
@@ -99,6 +100,67 @@ class Storage(unchecked_tests.Unchecked):
         self.assertTrue(any("could not be cleared" in line for line in self.logged), self.logged)
         [line] = self.denial()
         self.assertIn("no token file", line)
+
+    # Round 5: F8, a wait file that is there but unreadable; F9, a state lock not taken.
+    def corrupt(self, text):
+        path = ruled_unchecked._store(self.loop)[1]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def no_lock(self):
+        return mock.patch.object(LoopState, "locked", side_effect=OSError(28, FULL))
+
+    def test_an_unreadable_wait_file_refuses_a_passed_checks_clear(self):
+        # F8: read as empty, it hid this PR's 58-minute-old start from the clear.
+        with self.mint_fails():
+            self.sweep()
+        self.entry(since=time.time() - ruled_unchecked.WAIT_MAX_S + 120, last=time.time() - 60)
+        path_text = ruled_unchecked._store(self.loop)[1].read_text()[:-9]
+        path = self.corrupt(path_text)
+        self.assertEqual(self.sweep(), [7])                # the check passes; the clear can't read
+        self.approve.assert_not_called()
+        row = self.row()
+        self.assertEqual(row["approve"], "denied")
+        self.assertIn("its earlier wait could not be cleared (JSONDecodeError", row["error"])
+        self.assertNotIn("60 minutes or more", row["error"])
+        self.assertEqual(path.read_text(), path_text)       # nothing overwritten
+        path.unlink()
+        self.a_new_accept_waits_then_approves()
+
+    def test_an_unreadable_or_malformed_wait_file_keeps_other_prs_entries(self):
+        # F8: a failure recorded over an unreadable file would have written only this PR's entry.
+        other = {"head": "h", "ruling": "q", "step": "approve", "why": "w",
+                 "since": time.time() - 600, "last": time.time() - 60}
+        for text in ('{"8": ' + json.dumps(other) + ', "9": "junk"}', '{"8": ' + json.dumps(other)):
+            with self.subTest(text=text[-12:]):
+                self.setUp()
+                path = self.corrupt(text)
+                with self.mint_fails():
+                    self.assertEqual(self.sweep(), [7])
+                row = self.row()
+                self.assertEqual(row["approve"], "denied")
+                self.assertIn("the wait could not be recorded", row["error"])
+                self.assertIn(CAUSE, row["error"])
+                self.assertEqual(path.read_text(), text)    # PR 8's entry is still there
+                [line] = self.denial()
+                self.assertIn("could not be recorded", line)
+
+    def test_a_lock_not_taken_refuses_the_wait_and_the_clear_with_the_cause(self):
+        # F9: the lock's OSError escaped the handler, so the sweep logged it and wrote nothing.
+        with self.mint_fails(), self.no_lock():
+            self.assertEqual(self.sweep(), [7])
+        self.assertIn("the wait could not be recorded (OSError", self.row()["error"])
+        self.assertIsNone(self.entry())
+        self.ruled("ACCEPT")
+        with self.mint_fails():
+            self.sweep()                                   # the new ACCEPT's wait is recorded
+        self.assertEqual(self.entry()["ruling"], f"r{self.n}")
+        with self.no_lock():
+            self.assertEqual(self.sweep(), [7])
+        self.approve.assert_not_called()
+        self.assertIn("its earlier wait could not be cleared (OSError", self.newest()["error"])
+        self.assertEqual(self.newest()["approve"], "denied")
 
 
 def load_tests(loader, tests, pattern):
