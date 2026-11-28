@@ -24,7 +24,7 @@ from .run_supervisor import CI_WAIT_MAX_S
 
 WAIT_MAX_S = CI_WAIT_MAX_S
 FILE = "ruled-unchecked.json"
-KEEP = 200     # entries kept: a closed PR's wait is never cleared by a later sweep
+KEEP_S = 7 * 24 * 3600     # an entry last tried longer ago (a closed PR's, say) is dropped
 _WHAT = {"approve": "approval", "dismiss": "dismissal"}
 
 
@@ -66,19 +66,19 @@ def adjudicator_or_wait(loop: dict, *, number: int, head: str, branch: str, run:
 
 def _note(loop: dict, number: int, key: dict, why: str) -> float:
     """Record one more failure of the check for ``key``; when this run of failures began. Only
-    this PR's own entry starts afresh after a gap: another PR's, however old, keeps its cause
-    (#2769 F5), and only the ``KEEP`` most recently tried are kept."""
+    this PR's own entry starts afresh after a gap: another PR's keeps its cause (#2769 F5) until
+    it was last tried ``KEEP_S`` ago, so no number of waiting PRs evicts a live wait (F6)."""
     st, path = _store(loop)
     now = time.time()
     with st.locked():
-        data = {pr: entry for pr, entry in _waits(st, path).items() if isinstance(entry, dict)}
+        data = {pr: entry for pr, entry in _waits(st, path).items() if isinstance(entry, dict)
+                and _number(entry.get("last")) and now - float(entry["last"]) <= KEEP_S}
         entry = data.get(str(number))
         same = (isinstance(entry, dict) and _recent(entry, now)
                 and all(entry.get(k) == v for k, v in key.items()))
         since = float(entry["since"]) if same and _number(entry.get("since")) else now
         data[str(number)] = {**key, "since": since, "last": now, "why": why[:200]}
-        newest = sorted(data, key=lambda pr: data[pr]["last"] if _number(data[pr].get("last")) else 0)
-        st.kv_set(path, {pr: data[pr] for pr in newest[-KEEP:]})
+        st.kv_set(path, data)
     return since
 
 

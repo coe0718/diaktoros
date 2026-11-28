@@ -160,14 +160,30 @@ class AWaitThatLasts(Unchecked):
         self.assertIn("last tried 180 minutes ago", line)
         self.assertIn("could not mint a token for reader", line)
 
-    def test_only_the_most_recently_tried_waits_are_kept(self):
+    def test_many_waiting_prs_keep_every_live_wait_and_its_bound(self):
+        # #2769 F6: 250 PRs failing in turn, sweep after sweep: none is evicted, each keeps its
+        # start, and each is refused once the bound passes; only an entry a week stale is dropped.
+        prs, t0 = range(1, 251), time.time()
         unchecked = mock.patch.object(broker, "authorize_adjudicator",
                                       side_effect=broker.BrokerUnchecked("x"))
-        with unchecked, mock.patch.object(ruled_unchecked, "KEEP", 2):
-            for number in (1, 2, 3):
-                ruled_unchecked.adjudicator_or_wait(self.loop, **{**self.args(), "number": number})
         st, path = ruled_unchecked._store(self.loop)
-        self.assertEqual(sorted(st.kv_get(path, {})), ["2", "3"])
+        st.kv_set(path, {"999": {"head": "h", "ruling": "r", "step": "approve", "why": "old",
+                                 "since": t0 - ruled_unchecked.KEEP_S - 9,
+                                 "last": t0 - ruled_unchecked.KEEP_S - 9}})
+        with unchecked:
+            for at in (t0, t0 + 1800):
+                with mock.patch.object(ruled_unchecked.time, "time", return_value=at):
+                    for number in prs:
+                        self.assertIsNone(ruled_unchecked.adjudicator_or_wait(
+                            self.loop, **{**self.args(), "number": number}))
+            data = st.kv_get(path, {})
+            self.assertEqual(sorted(data, key=int), [str(n) for n in prs])
+            self.assertEqual({entry["since"] for entry in data.values()}, {t0})
+            with mock.patch.object(ruled_unchecked.time, "time",
+                                   return_value=t0 + ruled_unchecked.WAIT_MAX_S + 1):
+                for number in prs:
+                    with self.assertRaises(broker.BrokerDenied):
+                        ruled_unchecked.adjudicator_or_wait(self.loop, **{**self.args(), "number": number})
 
     def args(self):
         return {"number": 7, "head": sweep_tests.fg.HEAD, "branch": "b", "run": "r", "step": "approve",
