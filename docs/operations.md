@@ -308,9 +308,9 @@ A conflict-resolution turn that cannot resolve a file honestly declines the same
 notice's move is to merge the base by hand, and the watchdog queues no new conflict turn for that
 head for a day. A decline only counts once its comment was posted or its POST's outcome is
 unknown: when the comment is definitely not posted (authorization denied, or its answers record
-could not be written), the decline row is withdrawn, no notice is sent, `explain` names no decline
-and the run fails. When the POST's outcome is unknown, `explain` names the decline and says so
-(#2036): the reason may not be on the PR, so check it there.
+could not be written), no notice is sent, and neither `explain` nor `retry` counts the decline,
+even if its row could not be withdrawn (#2670), and the run fails. When the POST's outcome is
+unknown, `explain` names the decline and says so (#2036): the reason may not be on the PR.
 
 By default the watchdog sweep notices a red check, so a CI-fix turn or a `main_red` notice
 can wait up to a sweep interval. With `ci_webhook` on (#681), GitHub's `check_suite` event
@@ -610,8 +610,8 @@ hermes dk retry --loop "<loop-id>" --pr "<pr-number>" --seat reviewer
 offerable ledgered head. Retry resets automatic retry accounting, uses the current seat
 budget, and requests worker recovery. It only re-arms `failed`/`waiting` pre-write runs, the supported fixer push-policy
 cancellations, or a run an operator cancelled (`hermes dk cancel`); superseded cancellations are refused. Any write-ahead record (a review
-receipt, a push intent or confirmation, a ruling, a dispute, a CI-fix decline, a fixer's
-answers comment, a triage result, an issue fix, or a
+receipt, a push intent or confirmation, a ruling, a dispute, a CI-fix or conflict-resolution
+decline, a fixer's answers comment, a triage result, an issue fix, or a
 reviewer-filed issue whose outcome is unknown) prohibits retry, as does current
 uncertainty or an operator-reconciliation/post-write quarantine history. It is not webhook replay.
 Even a broker record marked denied or nothing is a record, not permission to re-arm, except a

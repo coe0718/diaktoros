@@ -893,9 +893,9 @@ class RunBroker(broker_issues.IssueWrites):
         """After a decline's answers POST (#1526, #2034). A reason that reached (or may have
         reached) the PR is a decline: its one ``ci_declined`` notice and, for a conflict kind, the
         person record. One definitely not posted ('denied', 'unrecorded': no POST was made) is no
-        decline at all: its write-ahead row is withdrawn (``ci_decline.forget``), so ``explain``
-        names no decline and no notice tells a maintainer to act on a reason nobody can read; the
-        run fails with the comment's outcome."""
+        decline at all, for ``explain`` or the supervisor (its answers record says so, #2670): no
+        notice tells a maintainer to act on a reason nobody can read, its row is withdrawn (best
+        effort, ``ci_decline.forget``), and the run fails with the comment's outcome."""
         if not delivered:
             ci_decline.forget(self.scope.ledger_db, self.scope.run_id)
             return
