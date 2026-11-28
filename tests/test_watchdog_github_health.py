@@ -326,6 +326,55 @@ class CoveredRead(Health):
             self.assertEqual(self.lines(), [], f"{empty!r} holds no claim")
             self.assertIn("harmless", self.explain())
 
+    def _reading_locks(self, on_read):
+        """Patch ``Path.read_text`` so each read of locks.json calls ``on_read(real_read)``."""
+        real, locks = pathlib.Path.read_text, self.st.locks
+
+        def read_text(path, *a, **kw):
+            if path == locks:
+                return on_read(lambda: real(path, *a, **kw))
+            return real(path, *a, **kw)
+        return mock.patch.object(pathlib.Path, "read_text", read_text)
+
+    def test_a_ledger_that_cannot_be_read_is_not_covered(self):
+        # #2785 round 1, F2: an I/O error on a present locks.json is unknown, so held.
+        self.ledger()
+        self.st.dir.mkdir(parents=True, exist_ok=True)
+        self.st.locks.write_text("{}")
+
+        def denied(_real):
+            raise PermissionError("locks.json")
+        with self._reading_locks(denied):
+            self.assertEqual(len(self.lines()), 1, "an unreadable ledger is not harmless")
+            self.assertIn("started nothing", self.explain())
+            self.assertNotIn("harmless", self.explain())
+        self.st.locks.unlink()
+        self.assertEqual(self.lines(), [], "an absent ledger holds no claim")
+        self.assertIn("harmless", self.explain())
+
+    def test_the_claim_is_judged_on_the_snapshot_that_was_checked(self):
+        # #2785 round 1, F1: the ledger is read once. A file that held a live fixer claim when
+        # it was read, and was corrupted just after, still counts as held: a second read
+        # (live_locks -> _load) would see the corrupt file as empty and call it covered.
+        self.ledger()
+        self.assertTrue(self.st.acquire("fixer", "acme/widgets#7", head=self.HEAD))
+        reads = []
+
+        def then_corrupt(real):
+            text = real()
+            if not reads:
+                self.st.locks.write_text("{not json")
+            reads.append(text)
+            return text
+        with self._reading_locks(then_corrupt):
+            self.assertTrue(watch_health.fixer_holds(self.loop, 7))
+        self.assertEqual(len(reads), 1, "fixer_holds reads locks.json once")
+        self.st.locks.write_text("")
+        self.assertTrue(self.st.acquire("fixer", "acme/widgets#7", head=self.HEAD))
+        reads.clear()
+        with self._reading_locks(then_corrupt):
+            self.assertEqual(len(self.lines()), 1, "the claim that was read holds the seat")
+
 
 class CoveredReadSweep(Health):
     """#1959 end to end: the gate records its event's action with the failed read, the sweep

@@ -107,40 +107,46 @@ def covered_read(loop: dict, failure: dict, heads: dict | None) -> tuple[int, st
 
 def fixer_holds(loop: dict, number: int) -> bool:
     """Whether the fixer's seat holds PR ``number`` (an unexpired claim in the lock ledger), or
-    that cannot be read: unknown counts as held, so it never covers a failed read (#1959). Read
-    with ``live_locks``, which writes nothing, because ``explain`` asks it too. ``live_locks``
-    reads a ledger it cannot parse as empty (``_load``), so :func:`_locks_unreadable` first
-    tells an absent or empty file apart from one that is present but unreadable (#2680)."""
+    that cannot be read: unknown counts as held, so it never covers a failed read (#1959).
+    ``live_locks`` reads a ledger it cannot parse as empty (``_load``), so this reads locks.json
+    once itself (:func:`_fixer_entries`) and judges the claims of that same snapshot with
+    ``live_entries``, ``live_locks``' own rule: a second read could find a file corrupted after
+    the check (#2680). It writes nothing, because ``explain`` asks it too."""
     from diaktoros import gate
     try:
         st = state_mod.state_for(loop)
-        if _locks_unreadable(st.locks):
+        entries = _fixer_entries(st.locks)
+        if entries is None:
             return True
-        held = st.live_locks("fixer")
+        held = st.live_entries("fixer", entries)
     except Exception:
         return True
     return gate.seat_key(loop, number) in held
 
 
-def _locks_unreadable(path) -> bool:
-    """Whether the lock ledger at ``path`` is present but cannot be read as one (#2680): the
-    file will not read or parse, is not a mapping, or its fixer entry is not a mapping. An
-    absent or empty (whitespace-only) file is a ledger with no claims, not an unreadable one.
-    Only this read-only question is strict: the gate and the drain keep reading such a file as
-    empty (and ``active`` heals it), so this decides only that a failed read is alerted."""
+def _fixer_entries(path) -> dict | None:
+    """The fixer's claims in the lock ledger at ``path``, from one read, or None when the file
+    is present but cannot be read as a ledger (#2680): it will not read or parse, is not a
+    mapping, or its fixer entry is not a mapping. An absent or empty (whitespace-only) file is
+    a ledger with no claims, ``{}``. Only this read-only question is strict: the gate and the
+    drain keep reading such a file as empty (and ``active`` heals it), so this decides only
+    that a failed read is alerted."""
     try:
         text = path.read_text()
     except FileNotFoundError:
-        return False
+        return {}
     except Exception:
-        return True
+        return None
     if not text.strip():
-        return False
+        return {}
     try:
         data = json.loads(text)
     except ValueError:
-        return True
-    return not isinstance(data, dict) or not isinstance(data.get("fixer", {}), dict)
+        return None
+    if not isinstance(data, dict):
+        return None
+    entries = data.get("fixer", {})
+    return entries if isinstance(entries, dict) else None
 
 
 def covered_done(loop: dict, failure: dict, watch: dict) -> tuple[int, str] | None:
