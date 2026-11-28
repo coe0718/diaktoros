@@ -367,6 +367,7 @@ The `observer` block is an optional **delivery-only feed**, not a model seat. It
 | `main_flaked` | With `main_flake_rerun` on, a red main head that looked like a flake was rerun once and passed: once per main head, naming the test(s). Routine tier (#1784). |
 | `granted` | With `review_only_rerequest_grants` on, a maintainer's GitHub re-request granted one more verdict on a review-only PR at its cap: once per head and verdict count, naming who re-requested. Urgent tier (#2496). |
 | `retargeted` | A stacked child retargeted to the base at the same head has its old reviews quarantined and its fresh review queued: once per retarget head. One whose fresh review could not be queued is a `stall`. Routine tier (#2153). |
+| `shadow` | A shadow review ended at a head the reviewer approved (#1424): approved (with the merge check's state; routine tier), disagrees (with whether it was sent for a ruling; urgent tier), or, with `shadow.escalate` on, ended with no verdict (urgent tier). Once per shadow run and outcome; nothing on a head the reviewer did not approve. |
 
 ```bash
 hermes dk set --loop "<loop-id>" --observer-profile "<observer-profile>"
