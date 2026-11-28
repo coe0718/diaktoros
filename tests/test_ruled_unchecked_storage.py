@@ -9,7 +9,9 @@ the write of ``ruled-unchecked.json`` fails, then storage comes back and a new A
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import contextlib
 import json
+import os
 import sys
 import time
 import unittest
@@ -145,6 +147,53 @@ class Storage(unchecked_tests.Unchecked):
                 self.assertEqual(path.read_text(), text)    # PR 8's entry is still there
                 [line] = self.denial()
                 self.assertIn("could not be recorded", line)
+
+    def unreadable(self, error, read=False):
+        """``os.lstat`` (what ``lexists`` and ``Path.lstat`` call) fails with ``error`` for the wait
+        file only, and with ``read`` its ``read_text`` too: a metadata error, not a missing file."""
+        real_lstat, real_read = os.lstat, Path.read_text
+
+        def lstat(path, *a, **kw):
+            if os.fspath(path).endswith(ruled_unchecked.FILE):
+                raise error
+            return real_lstat(path, *a, **kw)
+
+        def read_text(path, *a, **kw):
+            if path.name == ruled_unchecked.FILE:
+                raise error
+            return real_read(path, *a, **kw)
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(os, "lstat", side_effect=lstat))
+        if read:
+            stack.enter_context(mock.patch.object(Path, "read_text", autospec=True,
+                                                  side_effect=read_text))
+        return stack
+
+    def test_a_metadata_error_is_not_a_missing_file_for_the_clear(self):
+        # Round 6's F8: lexists is False on EACCES, so the clear skipped a 58-minute-old start.
+        with self.mint_fails():
+            self.sweep()
+        self.entry(since=time.time() - ruled_unchecked.WAIT_MAX_S + 120, last=time.time() - 60)
+        with self.unreadable(PermissionError(13, "Permission denied")):
+            self.assertEqual(self.sweep(), [7])             # the check passes; the clear can't stat
+        self.approve.assert_not_called()
+        row = self.row()
+        self.assertEqual(row["approve"], "denied")
+        self.assertIn("its earlier wait could not be cleared (PermissionError", row["error"])
+        self.assertNotIn("60 minutes or more", row["error"])
+
+    def test_a_read_error_is_not_a_missing_file_for_the_wait(self):
+        # Round 6's F8: an EIO read is refused, never read as empty and written over PR 8's entry.
+        path = self.corrupt('{"8": {"head": "h", "ruling": "q", "step": "approve", "why": "w", '
+                            f'"since": {time.time() - 600}, "last": {time.time() - 60}}}}}')
+        text = path.read_text()
+        with self.mint_fails(), self.unreadable(OSError(5, "Input/output error"), read=True):
+            self.assertEqual(self.sweep(), [7])
+        row = self.row()
+        self.assertEqual(row["approve"], "denied")
+        self.assertIn("the wait could not be recorded (OSError", row["error"])
+        self.assertIn(CAUSE, row["error"])
+        self.assertEqual(path.read_text(), text)
 
     def test_a_lock_not_taken_refuses_the_wait_and_the_clear_with_the_cause(self):
         # F9: the lock's OSError escaped the handler, so the sweep logged it and wrote nothing.

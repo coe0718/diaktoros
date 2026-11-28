@@ -51,9 +51,11 @@ def _waits(path) -> dict:
 def _read_waits(path) -> dict:
     """The waits, strictly (F8): none only when the file is missing; an unreadable or malformed
     file raises, never reads as empty, so no start is hidden and no other PR's entry is lost."""
-    if not os.path.lexists(path):
+    try:                      # only a missing file: lexists is False on EACCES or EIO too (F8)
+        text = path.read_text()
+    except FileNotFoundError:
         return {}
-    data = json.loads(path.read_text())
+    data = json.loads(text)
     if not isinstance(data, dict) or not all(
             isinstance(entry, dict) and _number(entry.get("last")) for entry in data.values()):
         raise ValueError(f"{FILE} is malformed")
@@ -117,7 +119,9 @@ def _clear(loop: dict, number: int, log=None) -> None:
     logged."""
     try:                      # an unreadable file may hold this PR's start (F8), a lock not
         st, path = _store(loop)                                 # taken leaves it (F9)
-        if not os.path.lexists(path):
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
             return
         with st.locked():
             data = _read_waits(path)
