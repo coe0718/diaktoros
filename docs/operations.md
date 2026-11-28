@@ -271,7 +271,9 @@ The broker checks the body before spending the review write (#427, #687):
   counts by either name), the review needs an `Interactions:` line listing each neighbouring check
   on the same path, which runs first, and whether either asks for what the other refuses. The
   list may follow the label on the same line or sit below a bare `Interactions:` heading (a
-  label followed only by another heading or the `Not verified:` line does not count). A
+  label followed only by another section does not count: a heading, a plain or bold
+  `Requirements`, `Issues filed` or `Verification` label, a verdict word, a finding line such as
+  `F3 [correctness]: …`, or the `Not verified:` line). A
   review of either verdict without it is refused. The list is fixed in code
   (`broker.INTERACTION_PATHS`), not a setting: it names this plugin's own layout, so in a loop
   over another repository it never fires. A file list that cannot be read needs the line too. A

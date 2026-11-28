@@ -228,9 +228,6 @@ INTERACTION_PATHS = (
     "diaktoros/merge_check.py", "scripts/gate_*.py", "scripts/watchdog.py",
 )
 _INTERACTIONS = re.compile(r"^[ \t>*_#-]*Interactions:[ \t*_]*(.*)$", re.IGNORECASE)
-# A line that starts another section rather than filling this one: a Markdown heading, or the
-# `Not verified:` line every review ends with.
-_SECTION_START = re.compile(r"^[ \t>]*(#|[*_]*Not verified:)", re.IGNORECASE)
 INTERACTIONS_REFUSAL = (
     "review has no `Interactions:` line, and this PR changes {names}, where the loop's refusals, "
     "gates and checks live: add one listing each neighbouring check on the same path, which runs "
@@ -243,8 +240,11 @@ def has_interactions(body: str) -> bool:
     the line may follow a list marker or heading, and may carry the list below it).
 
     The prompt asks for an ``Interactions:`` heading with the neighbouring checks listed under
-    it, so a bare label counts when its next non-blank line is its content: anything but a new
-    Markdown heading or the ``Not verified:`` line. An empty label does not count."""
+    it, so a bare label counts when its next non-blank line is its content: anything but the
+    start of another section (``issue_facts.starts_section``: a heading, a ``Requirements`` or
+    other section label, a verdict word, a numbered finding, the ``Not verified:`` line). An
+    empty label does not count."""
+    from .. import issue_facts
     lines = (body or "").splitlines()
     for index, line in enumerate(lines):
         match = _INTERACTIONS.match(line)
@@ -253,7 +253,7 @@ def has_interactions(body: str) -> bool:
         if match.group(1).strip(" \t*_"):
             return True
         below = next((rest for rest in lines[index + 1:] if rest.strip()), "")
-        if below and not _SECTION_START.match(below):
+        if below and not issue_facts.starts_section(below):
             return True
     return False
 

@@ -17,6 +17,12 @@ WITH = "looks fine\nInteractions: runs after ci.approval_refusal; neither refuse
        "Not verified: nothing"
 # The heading form the prompt asks for: the label alone, the list on the lines below (vex F1).
 HEADED = "looks fine\nInteractions:\n- CI runs first; no conflict\nNot verified: nothing"
+# Lines that open another section, so a bare `Interactions:` label right above them is empty
+# (vex F3): the Requirements heading in its plain, bold and `#` forms, other review sections,
+# a verdict word and a finding line.
+EMPTY_BELOW = ("Requirements", "**Requirements**", "Requirements:", "## Requirements",
+               "Requirements (all met)", "Issues filed", "**Verification**", "Verification:",
+               "REQUEST_CHANGES", "F3 [correctness]: x.py:1: wrong", "F2: fixed")
 
 
 def flat(text: str) -> str:
@@ -35,6 +41,17 @@ class Rule(unittest.TestCase):
                      "Interactions:\nNot verified: nothing", "Interactions:\n\n## Verdict\nok"):
             with self.subTest(body=body):
                 self.assertFalse(broker.has_interactions(body))
+        # vex F3: an empty label followed by another section's heading, in the plain or bold
+        # form the prompts use, is still empty.
+        for below in EMPTY_BELOW:
+            with self.subTest(below=below):
+                self.assertFalse(broker.has_interactions(f"ok\nInteractions:\n{below}\n- met"))
+        # A list of checks below the label still counts (F1 stays fixed).
+        for below in ("- requirements check runs after; no conflict",
+                      "Requirements checks run after this one; no conflict",
+                      "**ci.approval_refusal** runs first; no conflict"):
+            with self.subTest(below=below):
+                self.assertTrue(broker.has_interactions(f"ok\nInteractions:\n{below}"))
 
     def test_prompt_names_every_path_the_broker_checks(self):
         # One rule, stated once in code and once to the seat: they must name the same paths.
@@ -104,6 +121,20 @@ class Entry(Base):
         _, got = self.review([{"filename": "diaktoros/ci.py"}], "APPROVE", HEADED)
         self.assertTrue(got["ok"], got)
         self.assertEqual([p["event"] for p in self.posts], ["APPROVE"])
+
+    def test_empty_heading_before_requirements_is_refused(self):
+        # vex F3: `Interactions:` with a plain or bold `Requirements` heading right below it is
+        # an empty section; the live broker refuses it and posts nothing.
+        for below in ("Requirements", "**Requirements**"):
+            with self.subTest(below=below):
+                self.posts.clear()
+                server, got = self.review([{"filename": "diaktoros/ci.py"}], "APPROVE",
+                                          f"ok\nInteractions:\n{below}\n- met\n"
+                                          "Not verified: nothing")
+                self.assertFalse(got["ok"], got)
+                self.assertIn("Interactions:", got["error"])
+                self.assertEqual(self.posts, [])
+                self.assertFalse(server.completed)
 
     def test_other_paths_need_no_line(self):
         # The same body is refused once a listed path joins the diff (the check is live: this

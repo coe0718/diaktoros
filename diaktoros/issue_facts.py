@@ -311,6 +311,25 @@ def referenced_section(loop: dict, number: int, texts: list[str], closing,
             "words.\n\n" + "\n".join(rows))
 
 
+# The start of a review section besides the headings above (#538, vex F3): any ``#`` heading,
+# the plain label of a section the review prompt asks for (alone or with ``:``), the
+# `Not verified:` line, a bare verdict word, or a numbered finding (``F3 [correctness]:``,
+# ``F2: fixed``).
+_SECTION_START = re.compile(
+    r"^[ \t>]*(#|[*_]*Not verified:"
+    r"|[*_]*(Requirements|Issues filed|Issues to file|Maintainers'? points|Verification"
+    r"|Findings|Summary|Verdict)\b[*_]*\s*(:.*)?$"
+    r"|[*_]*(APPROVE|REQUEST_CHANGES)[*_.]*\s*$|[*_]*F\d+\b[*_]*\s*[\[:])", re.IGNORECASE)
+
+
+def starts_section(line: str) -> bool:
+    """Whether ``line`` opens a review section rather than filling the one above it: a
+    ``Requirements`` heading in any form the broker accepts (plain, bold or ``#``, with a note),
+    any other ``#`` or bold-only heading, or ``_SECTION_START``. The broker's ``Interactions:``
+    check (#538) ends a bare label's section with it, so an empty one is not read as filled."""
+    return bool(HEADING.match(line) or _ANY_HEADING.match(line) or _SECTION_START.match(line))
+
+
 def _section(body: str) -> list[str] | None:
     """The ``Requirements`` section's lines, blank ones kept and fenced code blanked
     (``md_fences.unfenced``), or None when there is none."""
