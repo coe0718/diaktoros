@@ -27,7 +27,7 @@ sys.path.insert(0, str(ROOT))
 from diaktoros.state import ledger  # noqa: E402
 from diaktoros.run_supervisor import turn_prompts  # noqa: E402
 from diaktoros import state as state_mod  # noqa: E402
-from diaktoros import (broker, config, fix_hold, gate, gh, observer, run_supervisor,  # noqa: E402
+from diaktoros import (broker, config, fix_hold, gate, gh, issue_facts, observer, run_supervisor,  # noqa: E402
                          seat_model, safe_push, trusted_turn)
 from diaktoros.broker import ipc as broker_ipc  # noqa: E402
 from diaktoros.run_supervisor import Supervisor  # noqa: E402
@@ -600,6 +600,42 @@ class Gate(Base):
         self.assertTrue(path.endswith("/issues/12/comments"))
         self.assertEqual(body, {"body": "PR #5 already fixes this; not handing it to the fixer."})
         self.assertEqual(login, "review")
+
+    def test_2310_the_hand_off_reads_closing_references_as_issue_facts_does(self):
+        # One rule for "this PR closes the issue" (#2310): ``Fixes #012`` closes #12, as the
+        # Requirements check reads it; ``acme/widgets#12x`` and another repository's do not.
+        for body, skipped in (("Fixes acme/widgets#12x", False), ("Fixes other/widgets#12", False),
+                              ("Closes https://github.com/acme/widgets/pull/12", False),
+                              ("Fixes #012", True), ("Closes ACME/Widgets#12", True),
+                              ("Resolves https://github.com/acme/widgets/issues/12", True)):
+            with self.subTest(body):
+                self.open_prs = [{"number": 5, "body": body}]
+                self.enqueued.clear()
+                self.posted.clear()
+                log = self.run_gate(self.labeled())
+                self.assertEqual("PR #5 already fixes it" in log, skipped, log)
+                self.assertEqual(len(self.enqueued), 0 if skipped else 1)
+                self.assertEqual(issue_facts.closing_references(REPO, body) == [12], skipped)
+
+    def test_2310_the_sweep_release_reads_closing_references_as_issue_facts_does(self):
+        for body, skipped in (("Fixes acme/widgets#12x", False), ("Fixes #012", True)):
+            with self.subTest(body):
+                self.origin, self.open_prs = 7, []
+                self.origin_pr = {"number": 7, "state": "open", "merged": False}
+                self.enqueued.clear()
+                self.run_gate(self.labeled())                   # held behind PR #7
+                st = state_mod.state_for(self.loop)
+                self.assertEqual(st.fix_holds(), {12: 7})
+                self.origin_pr = {"number": 7, "state": "closed", "merged": True}
+                self.open_prs = [{"number": 5, "body": body}]   # opened during the wait
+                self.posted.clear()
+                fix_hold.sweep(self.loop, st)
+                self.assertEqual(st.fix_holds(), {})
+                self.assertEqual(self.enqueued,
+                                 [] if skipped else [("issue_fixer", 12, BASE, "issue-fix")])
+                self.assertEqual(
+                    [b["body"] for p, b, _l in self.posted if p.endswith("/issues/12/comments")],
+                    ["PR #5 already fixes this; not handing it to the fixer."] if skipped else [])
 
     def test_unrelated_open_prs_do_not_block_and_an_unreadable_listing_holds(self):
         self.open_prs = [{"number": 3, "body": "Fixes #120"}, {"number": 4, "body": None}]

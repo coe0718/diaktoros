@@ -159,7 +159,10 @@ the first ten), so an issue linked in the "Development" sidebar counts (#2310), 
 closing references in the body: `Fixes #N` (or `Closes`/`Resolves`), `Fixes owner/repo#N` or
 `Fixes https://github.com/owner/repo/issues/N`, for this repository only; another repository's
 issue is never one. When the query fails, or GitHub lists nothing (it lists only a PR into the
-default branch), the body alone decides. Bounds:
+default branch), the body alone decides. The fixer gate's cycle check (#754: a blocking finding
+that names an issue the PR closes goes to a ruling, not a fix round) counts the same issues: it
+sends that query only when a blocking finding names a number the body and the branch don't
+already make the PR's own, and with no answer the body alone decides there too. Bounds:
 at most three issues; title 256 bytes and body 8,000 bytes; the 20 newest maintainer comments,
 4,000 bytes each and 16 KiB in total. Anyone else's comment is not shown. Maintainers' comments
 on the PR itself are read too, so a deferral can live there (#666). Those PR comments, with the

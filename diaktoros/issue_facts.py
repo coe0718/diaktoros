@@ -78,7 +78,7 @@ def closing_references(repo: str, body: object) -> list[int]:
     return found
 
 
-def _linked_numbers(loop: dict, number: int) -> list[int] | None:
+def linked_numbers(loop: dict, number: int) -> list[int] | None:
     """GitHub's ``closingIssuesReferences`` for the PR, this repository's only, as the reader:
     the issues its body closes and those linked in the UI. None when the query fails."""
     from . import gh
@@ -101,7 +101,7 @@ def _linked_numbers(loop: dict, number: int) -> list[int] | None:
 def closing_numbers(loop: dict, number: int, body: str | None = None,
                     linked: bool = True) -> list[int] | None:
     """Issue numbers the PR closes, or None if the PR is unreadable: GitHub's own list
-    (``_linked_numbers``, so a UI-linked issue counts), then the closing references in its body
+    (``linked_numbers``, so a UI-linked issue counts), then the closing references in its body
     (``closing_references``). The body is the fallback when the query fails, and is read even
     when it does not: GitHub lists only a PR into the default branch. At most ``MAX_ISSUES``.
     ``body``: the description already read, so it is not read again. ``linked=False``: the body
@@ -110,7 +110,7 @@ def closing_numbers(loop: dict, number: int, body: str | None = None,
     if body is None:
         return None
     found: list[int] = []
-    for value in [*((_linked_numbers(loop, number) or []) if linked else []),
+    for value in [*((linked_numbers(loop, number) or []) if linked else []),
                   *closing_references(loop["repo"], body)]:
         if value != number and value not in found:
             found.append(value)
@@ -118,12 +118,17 @@ def closing_numbers(loop: dict, number: int, body: str | None = None,
 
 
 def cited_own_work(loop: dict, number: int, pr_body: object, head_ref: object,
-                   review_body: object, known=()) -> list[int]:
+                   review_body: object, known=(), read_linked: bool = False) -> list[int]:
     """#754: the PR's own numbers that a blocking finding names, in order of first mention.
 
-    The PR's own numbers are the PR itself, the issues its body closes (``closing_numbers`` on
-    the body given with ``linked=False``, so nothing is read) and the issue of a ``diaktoros/issue-N`` branch
-    (``config.ISSUE_FIX_BRANCH_RE``). Nothing else: no declared dependency, no ledger, no read.
+    The PR's own numbers are the PR itself, the issues it closes and the issue of a
+    ``diaktoros/issue-N`` branch (``config.ISSUE_FIX_BRANCH_RE``). The issues it closes are the
+    ones ``closing_numbers`` gives the seats' prompts and the Requirements check (#2310): the
+    closing references of the body given and, with ``read_linked``, GitHub's own list
+    (``linked_numbers``, so a UI-linked issue counts). That one reader query is sent only when a
+    blocking finding names a number the body and the branch do not already make the PR's own,
+    so a finding naming nothing else costs no read; a failed query leaves the body to decide.
+    Without ``read_linked`` nothing is read. Nothing else: no declared dependency, no ledger.
     The finding text is the blocking findings in the review's own body (its ``F<n>`` lines
     that are new or still open, as ``findings.parse`` reads them), so a mention in the
     Requirements section or a summary does not count. A number counts only as a literal
@@ -142,7 +147,10 @@ def cited_own_work(loop: dict, number: int, pr_body: object, head_ref: object,
     body = review_body if isinstance(review_body, str) else ""
     blocking = [rest for _, kind, rest in findings.parse(body, known or ())
                 if kind in ("new", "open")]
-    return [value for value in referenced_numbers(blocking, ()) if value in own]
+    named = referenced_numbers(blocking, ())
+    if read_linked and any(value not in own for value in named):
+        own.update(linked_numbers(loop, number) or [])
+    return [value for value in named if value in own]
 
 
 def maintainers_among(loop: dict, comments: list, newest: int | None = COMMENTS_MAX
