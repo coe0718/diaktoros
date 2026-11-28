@@ -76,9 +76,53 @@ class ShadowTurns:
                                                gh.reviews(loop, row['pr']))
         outcome = gate.shadows.shadow_escalation(loop, st, row['pr'], row['head'], reviews,
                                                  db=self.db)
+        turn.escalated = outcome
         if outcome == "new":
             util.log(f"#{row['pr']} @ {row['head'][:7]} shadow review disagrees with the "
                      "approval: sent for a ruling")
+
+    def _shadow_notice(self, turn: _Turn, state: str | None) -> None:
+        """The observer's ``shadow`` notice (#1424), once the shadow's run has ended and the merge
+        check has been refreshed. Sent only when the shadow decides something: the reviewer's
+        effective review at the head is its own standing approval (``gate.shadows.approval_stands``).
+        A recorded APPROVE is routine; a REQUEST_CHANGES (with ``shadow_escalation``'s outcome) and,
+        with ``shadow.escalate`` on, an end with no verdict are urgent. Keyed per run and outcome,
+        so a second finish sends nothing. Best effort."""
+        try:
+            from .. import config, gate, gh, merge_check, observer, state as state_mod, transition
+            row, loop = turn.row, turn.loop
+            if row is None or loop is None or state in gate.shadows.SHADOW_OPEN:
+                return
+            verdict = ''
+            if turn.recorded:
+                got = [r for r in self.shadow_reviews(row['repo'], row['pr']) if r['run_id'] == turn.run_id]
+                verdict = got[-1]['verdict'] if got else ''
+            if not verdict and not config.shadow_escalate(loop):
+                return                       # #218: a shadow with no verdict is only a sample
+            st = state_mod.state_for(loop)
+            reviews = transition.effective_reviews(loop, st, row['pr'], row['head'],
+                                                   gh.reviews(loop, row['pr']))
+            if not gate.shadows.approval_stands(loop, st, row['pr'], row['head'], reviews):
+                return
+            short = row['head'][:7]
+            if verdict == 'APPROVE':
+                kind = 'approved'
+                check = merge_check.posted_state(st, row['pr'], row['head']) or 'not posted'
+                outcome = f"shadow approved @{short} · merge check: {check}"
+            elif verdict == 'REQUEST_CHANGES':
+                kind = 'disagrees'
+                outcome = (f"shadow disagrees @{short} · "
+                           + ("sent for a ruling" if turn.escalated in ('new', 'already')
+                              else f"ruling: {turn.escalated or 'not sent'}"))
+            else:
+                kind = 'no-verdict'
+                outcome = (f"shadow ended {state} with no verdict @{short} · the merge check stays "
+                           f"pending · next: hermes dk retry --loop {loop.get('id')} --pr "
+                           f"{row['pr']} --seat shadow")
+            observer.notify(loop, st, 'shadow', row['pr'], row['head'],
+                            identity=turn.run_id, outcome=outcome[:400], outcome_kind=kind)
+        except Exception:
+            pass                             # a notice never changes the run
 
     def _shadow_ci_gate(self, turn: _Turn) -> None:
         """A shadow review follows the reviewer's CI rules, strictly (#218): it waits, nothing

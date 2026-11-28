@@ -54,7 +54,7 @@ from .util import atomic_write, log, now_iso, register_lock
 EVENTS = ("opened", "handoff", "verdict", "approved", "escalation", "ruling", "stall", "closed",
           "triaged", "fixing", "fixed", "failed", "held", "conflict", "ci_failed", "updated",
           "main_red", "stale_approval", "human_paths", "ready_set", "protection", "ci_declined",
-          "main_flaked", "granted", "retargeted")
+          "main_flaked", "granted", "retargeted", "shadow")
 # The issue-side events (#231) name an issue, not a PR: their link is /issues/N and they carry no
 # head. ``failed`` (any isolated run's first failed attempt, and its final state) names whichever
 # the run was about.
@@ -63,7 +63,9 @@ ISSUE_EVENTS = frozenset({"triaged", "fixing", "fixed"})
 # outcome kinds each may carry. The kind is part of the idempotency key (:func:`key_for`), not
 # something a caller's identity has to remember: a ``fixing`` notice that says the fix was held
 # must not swallow the one that later says it was queued.
-OUTCOME_KINDS = {"fixing": ("queued", "held")}
+OUTCOME_KINDS = {"fixing": ("queued", "held"),
+                 # #1424: what the shadow decided at an approved head under ``shadow.escalate``.
+                 "shadow": ("approved", "disagrees", "no-verdict")}
 
 # Two tiers. Urgent notices are the ones an operator acts on: they always go out at once, even
 # with a digest set, and to ``urgent_route`` when one is configured. Everything else is
@@ -74,11 +76,17 @@ OUTCOME_KINDS = {"fixing": ("queued", "held")}
 URGENT_EVENTS = frozenset({"failed", "held", "escalation", "ruling", "stall", "conflict", "main_red",
                          "stale_approval", "human_paths", "protection", "ci_declined", "granted"})
 ROUTINE_EVENTS = frozenset(EVENTS) - URGENT_EVENTS
+# The outcome kinds of a routine event that the operator acts on all the same (#1424): a shadow
+# review that disagrees with an approval, or ends with no verdict, while ``shadow.escalate`` holds
+# the merge on it. Its approval stays routine.
+URGENT_KINDS = frozenset({("shadow", "disagrees"), ("shadow", "no-verdict")})
 
 
-def is_urgent(event: str, outcome: str = "") -> bool:
-    """Is this notice one the operator acts on (sent at once, to the urgent route if any)?"""
-    return event in URGENT_EVENTS or "uncertain" in str(outcome or "").lower()
+def is_urgent(event: str, outcome: str = "", kind: str = "") -> bool:
+    """Is this notice one the operator acts on (sent at once, to the urgent route if any)?
+    ``kind`` is the notice's outcome kind (``OUTCOME_KINDS``), for ``URGENT_KINDS``."""
+    return (event in URGENT_EVENTS or (event, kind or "") in URGENT_KINDS
+            or "uncertain" in str(outcome or "").lower())
 
 
 # The batched form: one message for many transitions (see ``observer.digest_min``).
@@ -94,7 +102,8 @@ EMOJI = {"opened": "📬", "handoff": "🔧", "verdict": "🔍", "approved": "�
          "triaged": "🏷", "fixing": "🛠", "fixed": "📦", "failed": "❌", "held": "⏸",
          "conflict": "🔀", "ci_failed": "🔴", "updated": "🔁", "main_red": "🚨",
          "stale_approval": "🕸", "human_paths": "🧑", "ready_set": "🚦", "protection": "🛡",
-         "ci_declined": "🙅", "main_flaked": "🎲", "granted": "🎟", "retargeted": "↪️"}
+         "ci_declined": "🙅", "main_flaked": "🎲", "granted": "🎟", "retargeted": "↪️",
+         "shadow": "🌗"}
 LABEL = {"opened": "opened — first look", "handoff": "fix pushed · review requested",
          "verdict": "review posted", "approved": "approved",
          "escalation": "loop stopped — a ruling is needed", "ruling": "adjudicator ruled",
@@ -107,7 +116,8 @@ LABEL = {"opened": "opened — first look", "handoff": "fix pushed · review req
          "ready_set": "ready-to-merge set changed", "protection": "base protection changed",
          "ci_declined": "CI fix declined, no push",
          "main_flaked": "main flaked — rerun green", "granted": "another round granted",
-         "retargeted": "retargeted to its base — fresh review queued"}
+         "retargeted": "retargeted to its base — fresh review queued",
+         "shadow": "shadow review of the approved head"}
 
 # A stale claim may have reached the gateway before its sender died. Never replay it:
 # without a receiver-side idempotency guarantee, a replay can ping twice.
@@ -790,7 +800,7 @@ def notify(loop: dict, st, event: str, number, head: str = "", *, identity: obje
         url = link(loop, number, issue)
         text = f"{summary}\n{url}"
         key = key_for(loop, number, head, event, identity, outcome_kind)
-        urgent = is_urgent(event, outcome)
+        urgent = is_urgent(event, outcome, outcome_kind)
         queued = bool((loop.get("observer") or {}).get("digest_min")) and not urgent
         tag = f"{event}-{number}"
         # Minted here rather than at POST time so the ledger can hold it: this notice's retries are

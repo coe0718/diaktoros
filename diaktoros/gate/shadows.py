@@ -454,6 +454,20 @@ def _shadow_review_and_ruling(loop: dict, number: int, head: str, marker, db=Non
     return row, ruled
 
 
+def approval_stands(loop: dict, st, number: int, head: str, reviews) -> bool:
+    """Whether the reviewer's effective verdict at ``head`` is its own approval (#1706: not the
+    adjudicator's ruled one, #905, which stands over the reviewer's change request) and that
+    approval is not stale (#473, the one test ``ready`` and ``explain`` apply). The approval a
+    shadow review is judged against: ``shadow_escalation`` sends a dissent from it for a ruling,
+    and the shadow's ``shadow`` notice (#1424) is sent only when it holds. ``reviews`` are the
+    effective reviews; unreadable (not a list) is not approved."""
+    if not isinstance(reviews, list):
+        return False
+    if not gate.reviewer_approved(gate.latest_effective_review_at_head(reviews, loop, head), loop):
+        return False
+    return not stale_approval.is_stale(st.watch(), number, head)
+
+
 def shadow_escalation(loop: dict, st, number: int, head: str, reviews, db=None) -> str:
     """Send a head for a ruling when the shadow review disagrees with the reviewer's approval
     (#1004 part 2): ``shadow.escalate`` on, the reviewer's effective verdict at the head
@@ -470,12 +484,8 @@ def shadow_escalation(loop: dict, st, number: int, head: str, reviews, db=None) 
         return "no adjudicator"           # the hold stays; the decision is the operator's
     if not isinstance(reviews, list):
         return "reviews unreadable"
-    # #1706: the reviewer's own approval. The adjudicator's ruled one (#905) stands over the
-    # reviewer's change request, and the ruling prompt would say the reviewer approved.
-    if not gate.reviewer_approved(gate.latest_effective_review_at_head(reviews, loop, head), loop):
+    if not approval_stands(loop, st, number, head, reviews):
         return "not approved"
-    if stale_approval.is_stale(st.watch(), number, head):
-        return "not approved"             # the one test ``ready`` and ``explain`` apply
     from . import shadow_retired      # #2688 review F1: a ruling run that found it agreeing
     marker = shadow_retired.reconcile(loop, st, number, head, st.breach_get(number), db)
     read = _shadow_review_and_ruling(loop, number, head, marker, db)
