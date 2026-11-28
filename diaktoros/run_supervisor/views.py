@@ -65,10 +65,10 @@ def dispute_choices(loop_id: str, pr: int) -> str:
 RUNS_CAP = 100
 
 
-def runs_view(con, repo: str | None = None, pr: int | None = None,
-              head: str | None = None, listing: dict | None = None) -> list[dict]:
+def runs_view(con, repo: str | None = None, pr: int | None = None, head: str | None = None,
+              listing: dict | None = None, closed: bool = False) -> list[dict]:
     """With ``listing`` (a ``fresh_listing``), rows ``closed_history`` calls history are left
-    out before the cap. The newest ``RUNS_CAP`` failed, waiting, uncertain, push-policy-cancelled and
+    out before the cap; with ``closed`` too, only those rows are listed, uncapped. The newest ``RUNS_CAP`` failed, waiting, uncertain, push-policy-cancelled and
     operator-cancelled runs, oldest first, plus every uncertain one past the cap (#1364: it holds
     its seat until reconciled); or with ``head`` all of that head's, uncapped: no other turn, at
     that head or another, pushes a current head's turn out of its reader's list (#2613 review,
@@ -79,13 +79,13 @@ def runs_view(con, repo: str | None = None, pr: int | None = None,
     where, args = attention_where(repo, pr, head)
     if listing is not None:
         # Closed-PR rows leave before the cap, so they never push an open PR's row out (#1364).
-        where, args = f"{where} AND NOT {CLOSED_SQL}", args + closed_args(listing)
+        where, args = f"{where} AND {'' if closed else 'NOT '}{CLOSED_SQL}", args + closed_args(listing)
     # The turn budget (#49) and the dependency prefetch line (#51) are read when the ledger has
     # them; a read-only view never migrates.
     columns = {c[1] for c in con.execute('PRAGMA table_info(runs)')}
     budget = 'r.budget' if 'budget' in columns else 'NULL AS budget'
     deps = 'r.deps' if 'deps' in columns else 'NULL AS deps'
-    if head is None:
+    if head is None and not closed:
         # The newest under the cap, and every uncertain row whatever its age (#1364).
         where, args = (f"{where} AND (r.state='uncertain' OR r.id IN (SELECT r.id FROM runs r "
                        f"WHERE {where} ORDER BY r.created DESC,r.id DESC LIMIT {RUNS_CAP}))",
@@ -174,13 +174,13 @@ ATTENTION_KINDS = ('uncertain', 'failed', 'waiting', 'held by policy', 'cancelle
 
 
 def attention_counts(rows: list[dict]) -> dict[str, int]:
-    """How many of ``rows`` are of each ``ATTENTION_KINDS`` kind, zero kinds left out. A run
-    cancelled by the push or issue-fix policy is ``held by policy``; any other listed cancelled
-    run (an operator's cancel, a stop for an owed shadow) is ``cancelled``."""
+    """How many of ``rows`` are of each ``ATTENTION_KINDS`` kind, zero kinds left out. A run the
+    push or issue-fix policy held (cancelled, or failed before launch: #2723) is ``held by policy``;
+    any other listed cancelled run (an operator's cancel, a stop for an owed shadow) is ``cancelled``."""
     counts: dict[str, int] = {}
     for row in rows:
         kind = row['state']
-        if kind == 'cancelled' and run_supervisor.policy_cancelled(row.get('error')):
+        if kind in ('cancelled', 'failed') and run_supervisor.policy_cancelled(row.get('error')):
             kind = 'held by policy'
         counts[kind] = counts.get(kind, 0) + 1
     return {kind: counts[kind] for kind in ATTENTION_KINDS if kind in counts}
@@ -281,8 +281,8 @@ def read_only_connect(db: str | Path):
     return con
 
 
-def read_only_view(db: str | Path, repo: str, pr: int | None = None,
-                   head: str | None = None, listing: dict | None = None) -> list[dict] | None:
+def read_only_view(db: str | Path, repo: str, pr: int | None = None, head: str | None = None,
+                   listing: dict | None = None, closed: bool = False) -> list[dict] | None:
     """``runs_view`` without writing anything — no schema migration, no WAL creation — for
     ``status``/``explain``. None when the ledger is absent or unreadable."""
     try:
@@ -290,7 +290,7 @@ def read_only_view(db: str | Path, repo: str, pr: int | None = None,
         if con is None:
             return None
         try:
-            return runs_view(con, repo, pr, head, listing)
+            return runs_view(con, repo, pr, head, listing, closed)
         finally:
             con.close()
     except sqlite3.Error:
