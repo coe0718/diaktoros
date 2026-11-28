@@ -65,15 +65,76 @@ class Explain(fg.Base):
         return explain.explain(self.loop, self.st, 7, facts)
 
     def test_explain_names_the_failed_checks_and_the_step(self):
-        line = hold_reviewer(config.host_path("ledger"), fg.REPO, 7, fg.HEAD)
-        report = self.explain()
+        hold_reviewer(config.host_path("ledger"), fg.REPO, 7, fg.HEAD)
+        report, _ = self.explain_live(RED)
         nxt = report["next"]
         self.assertIn(nxt["kind"], explain.EXPLAIN_KINDS)
         self.assertEqual(nxt["kind"], "operator", nxt)
-        self.assertIn(STEP, nxt["action"])
-        self.assertIn('"verticals"', nxt["action"])
+        self.assertIn('re-run the failed check(s) ("verticals") or push — the review waits for '
+                      'green', nxt["action"])
         self.assertNotIn("already marked in flight", nxt["action"])
-        self.assertIn(f"red CI holds the review at head {fg.HEAD[:7]} — {line}", report["blockers"])
+        self.assertIn(f'red CI holds the review at head {fg.HEAD[:7]} — 1 required check(s) '
+                      f'failed ("verticals")', report["blockers"])
+
+    def explain_live(self, now):
+        """``explain_facts`` then ``explain``, the command's own path: GitHub's PR, reviews and
+        hooks are given, and ``ci.read`` returns ``now`` (the head's CI as GitHub has it now)."""
+        from diaktoros import gate
+        with mock.patch.object(gate.gh, "fetch", side_effect=[(self.live, ""), ([], "")]), \
+                mock.patch.object(gate, "hooks_read", return_value=(True, "")), \
+                mock.patch.object(ci, "read", return_value=now) as read:
+            facts = explain.explain_facts(self.loop, 7)
+        return explain.explain(self.loop, self.st, 7, facts), read
+
+    def test_a_passing_rerun_is_a_wait_not_an_operator_step(self):
+        # Review F1: the held row is the last poll's; CI passed since. Nobody need act.
+        hold_reviewer(config.host_path("ledger"), fg.REPO, 7, fg.HEAD)
+        report, read = self.explain_live(ci.CIState(passed=["verticals", "lint"]))
+        read.assert_called_once_with(self.loop, fg.HEAD)
+        nxt = report["next"]
+        self.assertEqual(nxt["kind"], "wait", nxt)
+        self.assertNotIn("re-run the failed", nxt["action"])
+        self.assertIn("next poll", nxt["action"])
+        self.assertFalse(any("red CI holds" in b for b in report["blockers"]), report["blockers"])
+
+    def test_a_changed_failure_names_the_checks_failing_now(self):
+        # Review F1: the failing set changed since the hold was recorded.
+        hold_reviewer(config.host_path("ledger"), fg.REPO, 7, fg.HEAD)
+        self.loop = {**self.loop, "required_checks": ["verticals", "unit"]}
+        report, _ = self.explain_live(ci.CIState(failed=["unit"], passed=["verticals"]))
+        nxt = report["next"]
+        self.assertEqual(nxt["kind"], "operator", nxt)
+        self.assertIn('"unit"', nxt["action"])
+        self.assertNotIn('"verticals"', nxt["action"])
+        self.assertIn(f'red CI holds the review at head {fg.HEAD[:7]} — 1 required check(s) '
+                      f'failed ("unit")', report["blockers"])
+
+    def test_more_than_five_failed_checks_are_all_named(self):
+        # Review F2: the held line lists five; explain names every check failing now.
+        names = [f"check{i}" for i in range(1, 7)]
+        self.loop = {**self.loop, "required_checks": names}
+        db = config.host_path("ledger")
+        line = hold_reviewer(db, fg.REPO, 7, fg.HEAD)
+        six = ci.CIState(failed=names)
+        long_line = sup_turns._ci_hold_text(fg.HEAD, six, fixing=False, red=True, review_only=True)
+        self.assertNotIn('"check6"', long_line)           # the bound the finding names
+        with ledger.connect(db) as con:
+            con.execute("UPDATE runs SET error=? WHERE error=?", (long_line, line))
+        report, _ = self.explain_live(six)
+        for name in names:
+            self.assertIn(f'"{name}"', report["next"]["action"])
+        self.assertIn("6 required check(s) failed", " ".join(report["blockers"]))
+
+    def test_unreadable_ci_falls_back_to_the_recorded_hold_and_says_so(self):
+        line = hold_reviewer(config.host_path("ledger"), fg.REPO, 7, fg.HEAD)
+        report, _ = self.explain_live(None)
+        nxt = report["next"]
+        self.assertEqual(nxt["kind"], "operator", nxt)
+        self.assertIn(f"CI unreadable now; the hold as last recorded: {line}", nxt["action"])
+
+    def test_no_hold_reads_no_ci(self):
+        _, read = self.explain_live(RED)
+        read.assert_not_called()
 
     def test_without_a_red_hold_the_verdict_is_still_next(self):
         # A pending-checks hold, or no row at all, is not the red hold: nothing changes.

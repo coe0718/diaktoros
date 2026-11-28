@@ -256,7 +256,10 @@ not `review_after_ci` is on, on a **review-only** PR and on a fixer's PR once it
 done (#1110). A verdict that only said "CI failed" would spend a round of the cap and close
 that head to re-review. The review starts once the check passes at the same head (re-run it on
 GitHub) or a new head is pushed. The `ci_failed` notice says so, and so do `explain` (its
-next step names the failed checks: re-run them or push) and `ready` (#1123). Only a fixer's PR with
+next step names the failed checks: re-run them or push) and `ready` (#1123). `explain` re-reads
+the head's CI while that hold stands: it names every required check failing now, and once none
+fails it says the held turn's next CI poll starts the review, with nothing for you to do. When CI
+cannot be read it shows the hold as last recorded, which lists at most five checks. Only a fixer's PR with
 `fix_ci` off is still reviewed red, because that verdict is how the fixer hears of it.
 
 ### What every review body needs

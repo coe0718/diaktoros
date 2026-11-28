@@ -339,6 +339,7 @@ def explain_facts(loop: dict, number: int) -> dict:
             ro_conflict = review_only_conflict.assess(loop, number, head, pr)
         except Exception:
             ro_conflict = None
+    red_ci = _red_ci_facts(loop, number, head)          # #1123
     hold, hold_error = pr_hold.read(loop, number)      # #477
     try:
         breach_marker = state_mod.state_for(loop).breach_get(number)
@@ -362,7 +363,23 @@ def explain_facts(loop: dict, number: int) -> dict:
             "pr": pr, "pr_error": pr_error, "reviews": reviews, "reviews_error": reviews_error,
             "armed": armed, "armed_error": armed_error, "read_at": time.time(),
             "chain": chain, "parent_readiness": readiness,
-            "receipts": receipts, "receipts_error": receipts_error}
+            "receipts": receipts, "receipts_error": receipts_error, **red_ci}
+
+
+def _red_ci_facts(loop: dict, number: int, head) -> dict:
+    """The head's CI as it is now, read only while the ledger records a red-CI hold on its
+    reviewer turn (#1123 review F1): the recorded line is the last poll's, and a re-run may have
+    passed since, or the failing set changed. ``{"ci_read": True, "ci": CIState or None}`` (None:
+    unreadable), else ``{}``: no hold, so no CI read."""
+    from .run_supervisor import views
+    if not (isinstance(head, str) and head
+            and views.red_ci_hold(config.host_path("ledger"), loop["repo"], number, head)):
+        return {}
+    from . import ci
+    try:
+        return {"ci_read": True, "ci": ci.read(loop, head)}
+    except Exception:
+        return {"ci_read": True, "ci": None}
 
 
 def _owner_note(loop: dict, failure: dict) -> str:
@@ -611,6 +628,30 @@ def _local_state(c) -> None:
         c.parked, c.ruled = False, None
 
 
+def _red_ci_now(c) -> tuple[str, list[str]]:
+    """What the head's required checks say now, beside a recorded red-CI hold (#1123 review F1):
+    ``("red", failed)`` while required checks still fail (every name, from CI, not the bounded
+    held line, F2), ``("settled", [])`` once none does (a re-run passed or is running: the held
+    turn's next CI poll decides, nobody need act), or ``("unread", [])`` when CI could not be
+    read (``explain_facts`` reads it only under a red hold; a test's facts may carry none)."""
+    if not c.facts.get("ci_read"):
+        return "unread", []
+    from . import ci
+    gating = ci.gating(c.facts.get("ci"), config.required_checks(c.loop))
+    if gating is None:
+        return "unread", []
+    return ("red", list(gating.failed)) if gating.failed else ("settled", [])
+
+
+def _red_hold(c, db) -> None:
+    """The reviewer turn held for failed required checks (#1110), as `status` shows it (#1123):
+    ``c.red_hold`` its recorded line, reconciled with the head's CI as read now in
+    ``c.red_now`` and ``c.red_failed`` (``_red_ci_now``, #1123 review F1/F2)."""
+    from .run_supervisor import views
+    c.red_hold = views.red_ci_hold(db, c.repo, c.number, c.head) if c.head else ""
+    c.red_now, c.red_failed = _red_ci_now(c) if c.red_hold else ("", [])
+
+
 def _seat_needs(c) -> None:
     """Live runs at this head, a dispute, the seat the PR needs next, and the push gate."""
     # A dismissed verdict can lower the live count after a failed POST. The
@@ -625,8 +666,7 @@ def _seat_needs(c) -> None:
     turns = {seat: views.turn_state(db, c.repo, c.number, c.head, seat)
              for seat in ("reviewer", "fixer")} if c.head else {}
     c.ledgered = {seat for seat, turn in turns.items() if turn in LIVE_TURN}
-    # The reviewer turn held for failed required checks (#1110), as `status` shows it (#1123).
-    c.red_hold = views.red_ci_hold(db, c.repo, c.number, c.head) if c.head else ""
+    _red_hold(c, db)
     c.fixer_turn = turns.get("fixer")     # any ledger state: a lock or mark with no run has none
     # Uncertain or ended with no push: not live, whatever lock or mark still stands over it.
     c.fixer_ended = bool(c.fixer_turn) and c.fixer_turn not in run_supervisor.NOT_ENDED
@@ -803,7 +843,7 @@ def _run_blockers(c) -> None:
                           f"`{config.fixer_push_enable_command(c.loop)}`")
     _queue_blockers(c, declined)
     if c.red_hold:                  # #1123: the review waits for green, not for a verdict
-        c.blockers.append(f"red CI holds the review at head {c.short} — {c.red_hold}")
+        c.blockers.append(explain_next.red_ci_blocker(c))
     c.blockers.extend(c.local["stale_queues"])
     for seat in sorted(c.stale_held):
         c.blockers.append(f"{seat} lock targets an older head, not current head {c.short} "
