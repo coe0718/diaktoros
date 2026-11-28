@@ -317,6 +317,9 @@ class ShowTests(_Base):
                        'note = f"hermes {cmd} fixer-push"\n',
                        'import sys\ncmd = "run"\nsys.modules[__name__].cmd = "dk"\n'
                        'note = f"hermes {cmd} fixer-push"\n',
+                       # #2784 review F4: an attribute store with no namespace touch, so only
+                       # module_bindings' attribute-store count (`mod` may be this module) flags it.
+                       'cmd = "run"\nmod.cmd = "dk"\nnote = f"hermes {cmd} fixer-push"\n',
                        # #2784 review F3: dynamic code may bind any name.
                        'cmd = "run"\nexec("cmd = \\"dk\\"")\nnote = f"hermes {cmd} fixer-push"\n',
                        # #2784 review F1: the issue's rule drops every name once the source
