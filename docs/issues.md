@@ -171,7 +171,10 @@ meets (never one that may have written, was cancelled by an operator, or has use
 and a worker is started for it. When that rule refuses, the cancelled run's error says why and
 names what recovers the run at the tip (#2742). With nothing written,
 `hermes dk retry --loop <loop-id> --pr N --seat issue_fixer --run <run-id>` re-arms that run,
-not whichever run of the issue is newest. When it may have written, `retry` refuses it: for a
+not whichever run of the issue is newest, when it is a run `retry` offers. A cancellation `retry`
+does not offer (say, one out of re-arms and then cancelled as ineligible) has no such command:
+nothing re-arms it, and a run of the issue once the base moves past it is not held by it. When it
+may have written, `retry` refuses it: for a
 branch and PR fix recorded as pushed, opened or uncertain, `hermes dk continue --loop <loop-id>
 --run <run-id> --dry-run` compares the records with GitHub and names the one safe next step
 (`continue` takes only that step, and never pushes); any other write is reconciled by hand from

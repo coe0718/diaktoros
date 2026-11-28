@@ -6,7 +6,8 @@ will not re-arm that holder, the cancelled run's error names the operator's step
 the real CLI parser, and drives what it names against the same ledger:
 
 - nothing written: ``retry ... --run <holder>`` plans the holder, even with a newer failed run of
-  the issue at another head, which ``retry`` without ``--run`` would pick instead (F2);
+  the issue at another head, which ``retry`` without ``--run`` would pick instead (F2); a
+  cancellation ``retry`` does not offer is promised no command (round 2's F3);
 - a branch and PR fix recorded pushed: ``continue --dry-run`` finds the missing PR stage (F1);
 - other write evidence (a fixer push with no fix record, a comment fix): the error says nothing
   re-arms it, and ``continue_run.inspect`` agrees there is nothing to finish (F1).
@@ -100,6 +101,23 @@ class HolderRecovery(refresh.StagesAtCurrentBase):
                     "released": None, "message": "x", "rearmed": [], "refused": []}) as perform:
             operations.cmd_retry(args)
         self.assertEqual(perform.call_args.kwargs["run_id"], holder["id"])
+
+    def test_a_cancellation_retry_does_not_offer_is_never_promised_a_retry(self):
+        # #2770 review F3: out of re-arms, then cancelled as ineligible: nothing written, yet
+        # neither redelivery nor ``retry`` takes it, so no command is promised.
+        def out_of_rearms(_sup, holder_id):
+            with ledger.connect(self.db) as con:
+                con.execute("UPDATE runs SET retries=? WHERE id=?", (run_supervisor.MAX_REARMS, holder_id))
+        _launched, row, holder, spawned = self.holder_ended(
+            "cancelled", "issue #12 is closed: no turn launched", then=out_of_rearms)
+        self.assertEqual(spawned, [])
+        self.assertIn(f"{run_supervisor.MAX_REARMS} failed attempts", row["error"])
+        self.assertIn("nothing re-arms it", row["error"])
+        self.assertIn(f"moves past {refresh.TIP[:7]}", row["error"])
+        self.assertNotIn("--run", row["error"])
+        with run_supervisor.Supervisor(self.db)._connect() as con:
+            pinned = retry_action.plan(con, base.REPO, 12, "issue_fixer", run_id=holder["id"])
+        self.assertEqual(pinned["offered"], [])           # what the error says, retry agrees
 
     def test_a_pushed_fix_is_sent_to_a_dry_run_that_finds_its_missing_stage(self):
         _launched, row, holder, _spawned = self.holder_ended(

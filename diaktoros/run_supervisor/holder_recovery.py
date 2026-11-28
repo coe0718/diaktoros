@@ -5,8 +5,12 @@ cancelled before launch (``ClaimAndLaunch._issue_fix_superseded``). When that ho
 re-armed in its place, the cancelled run's error names the operator's step. The step has to be
 one the CLI accepts and one that acts on that holder, never a promise the command cannot keep:
 
-- nothing written: ``retry`` pinned to the holder with ``--run``, since ``retry``'s own selection
-  takes the issue's newest offerable head, which can be another run's;
+- nothing written, and a row ``retry`` offers (``retry_action.offered``): ``retry`` pinned to the
+  holder with ``--run``, since ``retry``'s own selection takes the issue's newest offerable head,
+  which can be another run's;
+- nothing written, but a cancellation ``retry`` does not offer (one out of re-arms and then found
+  ineligible, say): nothing re-arms it, and only a run of the issue once the base moves on is
+  free of it (#2770 review F3);
 - a branch and PR fix recorded as pushed, opened or uncertain (``continue_run.RESUMABLE``):
   ``continue --dry-run``, which compares the records with GitHub and names the one safe next
   step; ``continue`` takes only that step and never pushes;
@@ -21,11 +25,15 @@ from .. import run_supervisor
 
 def step(con, loop_id: str, holder) -> str:
     """The operator's step for ``holder``, read in the caller's transaction on ``con``."""
-    from .. import continue_run
+    from .. import continue_run, retry_action
     rid = holder['id']
     if run_supervisor.write_evidence(con, rid) is None:
-        return (f"`hermes dk retry --loop {loop_id} --pr {holder['pr']} --seat issue_fixer "
-                f"--run {rid}` re-arms it")
+        if retry_action.offered(holder):
+            return (f"`hermes dk retry --loop {loop_id} --pr {holder['pr']} --seat issue_fixer "
+                    f"--run {rid}` re-arms it")
+        return (f"`hermes dk retry` does not offer a run {holder['state']} this way, so nothing "
+                f"re-arms it and it keeps this tip; a run of the issue once the base moves past "
+                f"{str(holder['head'])[:7]} is not held by it")
     fix = con.execute("SELECT kind, state FROM issue_fixes WHERE run_id=?", (rid,)).fetchone()
     inspect = f"`hermes dk continue --loop {loop_id} --run {rid} --dry-run`"
     if fix is not None and fix['kind'] == 'pr' and fix['state'] in continue_run.RESUMABLE:
