@@ -645,6 +645,26 @@ class SignalPinsTheProcess(unittest.TestCase):
             self.assertFalse(workers.signal_lingerer(self.db, proc.pid, signal.SIGTERM))
         self.assertIsNone(proc.poll())
 
+    def test_with_no_identity_to_pin_a_reaped_worker_is_not_signalled(self):
+        # #2448 F2: no pidfd and no first start time (macOS, or pidfd_open denied and /proc
+        # unreadable). The held mark proves nothing after the check, so nothing may be sent.
+        proc = self.lingerer()
+        with patch(self.NO_PIDFD, return_value=None), \
+                patch.object(run_supervisor, "_pid_start_ticks", lambda pid: None):
+            result, sent = self.signal_after_reap(proc)
+        self.assertEqual(sent, [], "a bare kill went to the reaped worker's PID")
+        self.assertFalse(result)
+
+    def test_with_no_identity_to_pin_a_live_worker_is_not_signalled(self):
+        # Fail closed: an unpinned process is never signalled, even one that is still marked.
+        proc = self.lingerer()
+        with patch(self.NO_PIDFD, return_value=None), \
+                patch.object(run_supervisor, "_pid_start_ticks", lambda pid: None):
+            self.assertFalse(workers.signal_lingerer(self.db, proc.pid, signal.SIGTERM))
+        self.assertIsNone(proc.poll())
+
+    @unittest.skipIf(run_supervisor._pid_start_ticks(os.getpid()) is None,
+                     "no /proc/<pid>/stat here: without pidfds nothing can be pinned")
     def test_without_pidfds_a_live_worker_is_still_signalled(self):
         proc = self.lingerer()
         with patch(self.NO_PIDFD, return_value=None):

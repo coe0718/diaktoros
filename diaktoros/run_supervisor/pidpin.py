@@ -13,8 +13,11 @@ process or nothing:
   read from ``/proc/<pid>/stat``), read again just before ``os.kill``: a different start time,
   or none, sends nothing. This narrows the window to the two steps of the recheck and the send,
   but does not close it.
-* Without either (no pidfds and no ``/proc``, e.g. macOS), ``send`` is a plain ``os.kill`` and
-  the window stays as it was. Nothing here can close it there.
+* Without either (no pidfds and no readable ``/proc/<pid>/stat`` when pinned, e.g. macOS, or
+  Linux with pidfd_open denied and the first ``/proc`` read failing), nothing pins the process,
+  so ``send`` sends nothing: it fails closed rather than signal a bare number. There a lingering
+  worker cannot be ended through ``workers.signal_lingerer``; a test's ``wait_for_workers`` then
+  kills it past its timeout and fails, as it does for a worker on a filesystem without ``flock``.
 """
 from __future__ import annotations
 
@@ -86,10 +89,12 @@ class Pinned:
 
     def send(self, sig: int) -> bool:
         """Signal the pinned process, and say whether it was sent. Never another process that
-        has its PID now, where pidfds or ``/proc`` let that be told."""
+        has its PID now: with neither a pidfd nor a start time, nothing is sent."""
         if self.fd is not None:
             return _pidfd_send(self.fd, sig)
-        if self.ticks is not None and run_supervisor._pid_start_ticks(self.pid) != self.ticks:
+        if self.ticks is None:
+            return False                    # no identity was pinned: fail closed (#2448 F2)
+        if run_supervisor._pid_start_ticks(self.pid) != self.ticks:
             return False                    # exited, or its PID now names another process
         try:
             os.kill(self.pid, sig)
