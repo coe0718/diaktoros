@@ -8,7 +8,7 @@ sweep. One that lasts (a revoked or expired token, an App key GitHub refuses) wo
 
 So the wait is remembered, one entry per PR in the loop's state dir (``FILE``): the head, ruling
 and step that waits, when its failures began, the last one's time and reason. The merge check
-names that reason while it waits (``waiting``, read by ``ready.acting``). Once the same step has
+names that reason while it waits (``waiting_lines``, read by ``ready.acting``). Once the same step has
 failed for ``WAIT_MAX_S``, the bound the moved-head wait already has (``CI_WAIT_MAX_S``), it is
 refused instead: ``denied`` with the reason, so the merge check shows it and a person fixes the
 credential (or a new ACCEPT acts afresh). A check that passes, or a gap of over ``WAIT_MAX_S``
@@ -26,22 +26,22 @@ FILE = "ruled-unchecked.json"
 _WHAT = {"approve": "approval", "dismiss": "dismissal"}
 
 
-def _state(loop: dict):
+def _store(loop: dict):
     from .state import LoopState
     st = LoopState(loop)
     return st, st.dir / FILE
 
 
-def _entries(st, path) -> dict:
+def _waits(st, path) -> dict:
     data = st.kv_get(path, {})
     return data if isinstance(data, dict) else {}
 
 
-def authorize(loop: dict, *, number: int, head: str, branch: str, run: str, step: str,
+def adjudicator_or_wait(loop: dict, *, number: int, head: str, branch: str, run: str, step: str,
               log) -> str | None:
     """``broker.authorize_adjudicator`` for ``step`` of acting on ruling ``run`` at ``head``: the
     login, once the check passes; None while a check it could not make waits (logged, and
-    remembered for ``waiting``); ``BrokerDenied`` for a refusal, and for that wait past
+    remembered for ``waiting_lines``); ``BrokerDenied`` for a refusal, and for that wait past
     ``WAIT_MAX_S``, naming the reason and how long it lasted."""
     try:
         login = broker.authorize_adjudicator(loop, repo=loop["repo"], number=number, head=head,
@@ -64,10 +64,10 @@ def authorize(loop: dict, *, number: int, head: str, branch: str, run: str, step
 
 def _note(loop: dict, number: int, key: dict, why: str) -> float:
     """Record one more failure of the check for ``key``; when this run of failures began."""
-    st, path = _state(loop)
+    st, path = _store(loop)
     now = time.time()
     with st.locked():
-        data = {pr: entry for pr, entry in _entries(st, path).items()
+        data = {pr: entry for pr, entry in _waits(st, path).items()
                 if isinstance(entry, dict) and _recent(entry, now)}
         entry = data.get(str(number))
         same = isinstance(entry, dict) and all(entry.get(k) == v for k, v in key.items())
@@ -79,20 +79,20 @@ def _note(loop: dict, number: int, key: dict, why: str) -> float:
 
 def _clear(loop: dict, number: int) -> None:
     """The check passed or was refused for this PR: no wait of its stands."""
-    st, path = _state(loop)
-    if str(number) not in _entries(st, path):
+    st, path = _store(loop)
+    if str(number) not in _waits(st, path):
         return
     with st.locked():
-        data = _entries(st, path)
+        data = _waits(st, path)
         if data.pop(str(number), None) is not None:
             st.kv_set(path, data)
 
 
-def waiting(loop: dict, number: int, head: str, ruling: str | None) -> list[str]:
+def waiting_lines(loop: dict, number: int, head: str, ruling: str | None) -> list[str]:
     """Why a step of acting on ``ruling`` at ``head`` still waits on a broker check it could not
     make, for the merge check: one line, or none."""
-    st, path = _state(loop)
-    entry = _entries(st, path).get(str(number))
+    st, path = _store(loop)
+    entry = _waits(st, path).get(str(number))
     if (not isinstance(entry, dict) or (entry.get("head"), entry.get("ruling")) != (head, ruling)
             or entry.get("step") not in _WHAT or not _recent(entry, time.time())
             or not _number(entry.get("since"))):

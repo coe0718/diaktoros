@@ -355,7 +355,7 @@ def acting(loop: dict, number: int, head: str, reviews: list | None,
                 found.append((FAILURE, f"the {what} on the adjudicator's ACCEPT was not made: "
                                        f"{row.get('error') or 'no reason recorded'}; a person "
                                        "decides"))
-    return found + [(FAILURE, why) for why in ruled_unchecked.waiting(loop, number, head, newest)]
+    return found + [(FAILURE, why) for why in ruled_unchecked.waiting_lines(loop, number, head, newest)]
 
 
 def unlifted(reviews: list) -> list[str]:

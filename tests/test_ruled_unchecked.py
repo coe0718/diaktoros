@@ -54,7 +54,7 @@ class Unchecked(sweep_tests.Base):
         return mock.patch.object(broker.gh, "token", side_effect=token)
 
     def entry(self, **changes):
-        st, path = ruled_unchecked._state(self.loop)
+        st, path = ruled_unchecked._store(self.loop)
         data = st.kv_get(path, {})
         if changes:
             data["7"].update(changes)
@@ -148,12 +148,12 @@ class AWaitThatLasts(Unchecked):
         args = {"number": 7, "head": sweep_tests.fg.HEAD, "branch": "b", "run": "r", "step": "approve",
                 "log": lambda _m: None}
         with mock.patch.object(broker, "authorize_adjudicator", side_effect=unchecked):
-            self.assertIsNone(ruled_unchecked.authorize(self.loop, **args))
+            self.assertIsNone(ruled_unchecked.adjudicator_or_wait(self.loop, **args))
         self.entry(since=time.time() - 2 * ruled_unchecked.WAIT_MAX_S)
         with mock.patch.object(broker, "authorize_adjudicator", return_value="adj"):
-            self.assertEqual(ruled_unchecked.authorize(self.loop, **args), "adj")
+            self.assertEqual(ruled_unchecked.adjudicator_or_wait(self.loop, **args), "adj")
         with mock.patch.object(broker, "authorize_adjudicator", side_effect=unchecked):
-            self.assertIsNone(ruled_unchecked.authorize(self.loop, **args))   # waits, not denied
+            self.assertIsNone(ruled_unchecked.adjudicator_or_wait(self.loop, **args))   # waits, not denied
 
 
 class TriageLogin(unittest.TestCase):

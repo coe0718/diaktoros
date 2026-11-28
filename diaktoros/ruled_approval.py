@@ -363,7 +363,7 @@ def _approve(loop: dict, sup, ruling: dict, number: int, branch: str, target: in
     """The approval step, with the review it overrules recorded first."""
     repo, head, run = loop["repo"], ruling["head"], ruling["run_id"]
     try:
-        login = ruled_unchecked.authorize(loop, number=number, head=head, branch=branch, run=run,
+        login = ruled_unchecked.adjudicator_or_wait(loop, number=number, head=head, branch=branch, run=run,
                                           step="approve", log=log)
     except broker.BrokerDenied as exc:
         sup.ruled_approval_step(repo, number, head, run, "approve", "denied", error=str(exc)[:200])
@@ -399,7 +399,7 @@ def _dismiss(loop: dict, sup, ruling: dict, reviews: list, number: int, branch: 
     if review is None or gh.review_state(review) != "CHANGES_REQUESTED":
         return sup.ruled_approval_step(repo, number, head, run, "dismiss", "none")
     try:
-        login = ruled_unchecked.authorize(loop, number=number, head=head, branch=branch, run=run,
+        login = ruled_unchecked.adjudicator_or_wait(loop, number=number, head=head, branch=branch, run=run,
                                           step="dismiss", log=log)
     except broker.BrokerDenied as exc:
         return sup.ruled_approval_step(repo, number, head, run, "dismiss", "denied",
