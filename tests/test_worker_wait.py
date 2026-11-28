@@ -589,5 +589,68 @@ class LingerMark(unittest.TestCase):
             pass
 
 
+class SignalPinsTheProcess(unittest.TestCase):
+    """#2448: ``signal_lingerer`` signals the process whose mark it checked, never whatever holds
+    its PID after that process has been reaped."""
+
+    setUp, start, lingerer = (EndLingeringWorkers.setUp, EndLingeringWorkers.start,
+                              EndLingeringWorkers.lingerer)
+    NO_PIDFD = "diaktoros.run_supervisor.pidpin._pidfd_open"   # patched: a kernel without pidfds
+
+    def reaped_after_the_check(self, proc):
+        """A ``_held`` that checks the mark, then kills and reaps the worker before the send."""
+        real = workers._held
+
+        def held_then_reaped(mark):
+            held = real(mark)                           # the signaler has seen the mark held...
+            proc.kill()                                 # ...the worker dies (OOM, SIGKILL)...
+            proc.wait(10)                               # ...and is reaped: its PID is free
+            return held
+        return held_then_reaped
+
+    def signal_after_reap(self, proc):
+        """``signal_lingerer`` with the worker reaped after the check; its result, and the
+        SIGTERMs ``os.kill`` was asked to send to the reaped worker's PID."""
+        sent, real_kill = [], os.kill
+
+        def recording_kill(pid, sig):
+            if pid == proc.pid and sig == signal.SIGTERM:      # not the test's own SIGKILL
+                sent.append(sig)
+            return real_kill(pid, sig)
+        with patch.object(workers, "_held", self.reaped_after_the_check(proc)), \
+                patch.object(os, "kill", recording_kill):
+            result = workers.signal_lingerer(self.db, proc.pid, signal.SIGTERM)
+        return result, sent
+
+    def test_a_worker_reaped_between_the_check_and_the_send_is_not_signalled(self):
+        proc = self.lingerer()
+        result, sent = self.signal_after_reap(proc)
+        self.assertEqual(sent, [], "a signal went to the reaped worker's PID")
+        self.assertFalse(result)
+        self.assertEqual(proc.returncode, -signal.SIGKILL)
+
+    def test_without_pidfds_a_reaped_worker_is_not_signalled_either(self):
+        proc = self.lingerer()
+        with patch(self.NO_PIDFD, return_value=None):
+            result, sent = self.signal_after_reap(proc)
+        self.assertEqual(sent, [], "a signal went to the reaped worker's PID")
+        self.assertFalse(result)
+
+    def test_without_pidfds_a_pid_now_held_by_another_process_is_not_signalled(self):
+        # PID reuse, simulated: the start time read before the send is not the pinned one.
+        proc = self.lingerer()
+        ticks = iter([100, 200])
+        with patch(self.NO_PIDFD, return_value=None), \
+                patch.object(run_supervisor, "_pid_start_ticks", lambda pid: next(ticks)):
+            self.assertFalse(workers.signal_lingerer(self.db, proc.pid, signal.SIGTERM))
+        self.assertIsNone(proc.poll())
+
+    def test_without_pidfds_a_live_worker_is_still_signalled(self):
+        proc = self.lingerer()
+        with patch(self.NO_PIDFD, return_value=None):
+            self.assertTrue(workers.signal_lingerer(self.db, proc.pid, signal.SIGTERM))
+        self.assertEqual(proc.wait(10), -signal.SIGTERM)
+
+
 if __name__ == "__main__":
     unittest.main()
