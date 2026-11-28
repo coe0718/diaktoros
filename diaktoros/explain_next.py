@@ -18,7 +18,18 @@ def next_step(c) -> tuple[str, str]:
     c.verdict_at = f"the reviewer's verdict at head {c.short} (round {(c.spent or 0) + 1} of {c.cap}) — "
     return (_next_unread(c) or _next_approval(c) or _next_person(c) or _next_ruling(c)
             or _next_review_only(c) or _next_push_off(c) or _next_escalation(c)
-            or _next_lock(c) or _next_run(c))
+            or _next_red_ci(c) or _next_lock(c) or _next_run(c))
+
+
+def _next_red_ci(c) -> tuple[str, str] | None:
+    """Next event while failed required checks hold the reviewer's turn at this head (#1110,
+    #1123): a re-run or a push, never the verdict its seat lock or in-flight mark would suggest.
+    The held line names the failed checks; the step is the ``ci_failed`` notice's."""
+    if not c.red_hold:
+        return None
+    from . import ci_fix
+    return "operator", (f"{ci_fix.red_hold_step()} at head {c.short}: the reviewer's turn is "
+                        f"held, nothing spent — {c.red_hold}")
 
 
 def _next_unread(c) -> tuple[str, str] | None:

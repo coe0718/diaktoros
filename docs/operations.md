@@ -255,7 +255,8 @@ A **failed** required check holds the review, with nothing spent and no time lim
 not `review_after_ci` is on, on a **review-only** PR and on a fixer's PR once its CI fixes are
 done (#1110). A verdict that only said "CI failed" would spend a round of the cap and close
 that head to re-review. The review starts once the check passes at the same head (re-run it on
-GitHub) or a new head is pushed. The `ci_failed` notice says so. Only a fixer's PR with
+GitHub) or a new head is pushed. The `ci_failed` notice says so, and so do `explain` (its
+next step names the failed checks: re-run them or push) and `ready` (#1123). Only a fixer's PR with
 `fix_ci` off is still reviewed red, because that verdict is how the fixer hears of it.
 
 ### What every review body needs

@@ -352,6 +352,18 @@ NEWEST_TURN = ("SELECT state, turn_key, error FROM runs WHERE repo=? AND pr=? AN
                "seat=? ORDER BY updated DESC, created DESC LIMIT 1")
 
 
+def red_ci_hold(db: str | Path, repo: str, pr: int, head: str) -> str:
+    """The held line of this head's newest reviewer turn when failed required checks hold it
+    (``run_supervisor.waiting_hold`` is ``ci_failed``: a review-only PR, or a fixer's whose CI
+    fixes are done, #1110), else "": no such turn, another hold, or an unreadable ledger.
+    ``explain`` and ``ready`` both ask it here, so they name the hold ``status`` shows (#1123).
+    The newest row is ``turn_state``'s."""
+    row = _one(db, NEWEST_TURN, (repo, pr, head, 'reviewer'))
+    if row and row[0] == 'waiting' and run_supervisor.waiting_hold(row[2]) == 'ci_failed':
+        return str(row[2])
+    return ''
+
+
 def newest_turn(con, repo: str, pr: int, head: str, seat: str):
     """``(state, turn_key, error)`` of ``seat``'s newest row at this PR head by ``updated``, or None:
     the row ``turn_state`` reports. ``explain`` reads its key too, to name which of several turns at

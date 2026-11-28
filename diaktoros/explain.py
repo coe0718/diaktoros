@@ -625,6 +625,8 @@ def _seat_needs(c) -> None:
     turns = {seat: views.turn_state(db, c.repo, c.number, c.head, seat)
              for seat in ("reviewer", "fixer")} if c.head else {}
     c.ledgered = {seat for seat, turn in turns.items() if turn in LIVE_TURN}
+    # The reviewer turn held for failed required checks (#1110), as `status` shows it (#1123).
+    c.red_hold = views.red_ci_hold(db, c.repo, c.number, c.head) if c.head else ""
     c.fixer_turn = turns.get("fixer")     # any ledger state: a lock or mark with no run has none
     # Uncertain or ended with no push: not live, whatever lock or mark still stands over it.
     c.fixer_ended = bool(c.fixer_turn) and c.fixer_turn not in run_supervisor.NOT_ENDED
@@ -800,6 +802,8 @@ def _run_blockers(c) -> None:
                           f"{c.short} starts no fixer turn until the loop opts in — "
                           f"`{config.fixer_push_enable_command(c.loop)}`")
     _queue_blockers(c, declined)
+    if c.red_hold:                  # #1123: the review waits for green, not for a verdict
+        c.blockers.append(f"red CI holds the review at head {c.short} — {c.red_hold}")
     c.blockers.extend(c.local["stale_queues"])
     for seat in sorted(c.stale_held):
         c.blockers.append(f"{seat} lock targets an older head, not current head {c.short} "
