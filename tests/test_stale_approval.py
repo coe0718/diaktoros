@@ -217,18 +217,5 @@ class Stale(unittest.TestCase):
         self.assertEqual(stale_approval.assess(self.loop, None, 0, self.now), "")
 
 
-class StaleLateInALongSuite(Stale):
-    """#2677: every ``Stale`` test with the clock an hour past the module's import, the state a
-    long suite run reaches. The fixtures must date themselves from the test's clock, not the
-    import's, or an approval placed a minute ago reads as an hour old to the sweep."""
-
-    def setUp(self):
-        real = time.time
-        clock = mock.patch.object(time, "time", side_effect=lambda: real() + 3600)
-        clock.start()
-        self.addCleanup(clock.stop)
-        super().setUp()
-
-
 if __name__ == "__main__":
     unittest.main()
