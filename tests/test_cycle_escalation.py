@@ -2,7 +2,8 @@
 
 When a changes-requested verdict's blocking finding (an ``F<n>`` line of the review's own body)
 names, as a literal same-repo ``#N``, the PR itself or an issue it closes (``Closes #N`` in the
-webhook's PR body, or the ``diaktoros/issue-N`` head branch), the fixer gate parks the head for
+webhook's PR body, an issue GitHub's ``closingIssuesReferences`` lists (#2310), or the
+``diaktoros/issue-N`` head branch), the fixer gate parks the head for
 a ruling through ``gate.breach`` instead of queueing a fix round. Anything else (an unrelated
 number, ``#N`` inside a longer number, ``other/repo#N``) falls back to the fixer.
 Driven through ``scripts/gate_fixer.main``; GitHub is mocked, state is real.
@@ -16,7 +17,7 @@ from unittest import mock
 
 import test_escalate as te
 import test_fixer_gating as fg  # noqa: E402
-from diaktoros import explain, findings, gate, issue_facts  # noqa: E402
+from diaktoros import explain, findings, gate, gh, issue_facts  # noqa: E402
 from diaktoros.run_supervisor import turn_prompts  # noqa: E402
 
 HEAD = fg.HEAD
@@ -137,6 +138,49 @@ class Cycle(te.Base):
         self.assertIn("names this PR itself or an issue it closes",
                       turn_prompts.adjudication_situation(marker))
         self.assertIn("#12", turn_prompts.adjudication_reason(marker))
+
+    # -- #2310: an issue linked only in GitHub's sidebar is the PR's own too -----------------
+
+    def graphql(self, *linked, answer=None):
+        """``gh.api`` answering GitHub's closing-issue query with ``linked`` (this repository's
+        issues) or ``answer``; the queries sent are in ``self.queries``."""
+        self.queries = []
+        real = gh.api
+
+        def api(loop, path, method="GET", body=None, login=None):
+            if path == "/graphql":
+                self.queries.append((method, body, login))
+                if answer is not None or not linked:
+                    return answer
+                return {"data": {"repository": {"pullRequest": {"closingIssuesReferences": {
+                    "nodes": [{"number": n, "repository": {"nameWithOwner": fg.REPO}}
+                              for n in linked]}}}}}
+            return real(loop, path, method, body, login)
+        return mock.patch.object(gh, "api", side_effect=api)
+
+    def test_2310_a_finding_naming_a_ui_linked_closing_issue_escalates(self):
+        with self.graphql(12):
+            self.assert_escalated("F1 [requirement]: blocked until #12 is done\n",
+                                  self.pr("no closing line"), "#12")
+        self.assertEqual(len(self.queries), 1)
+        method, body, login = self.queries[0]
+        self.assertEqual((method, login), ("POST", self.loop["read_token"]))
+        self.assertEqual(body["variables"]["number"], 7)
+
+    def test_2310_a_failed_closing_query_leaves_the_body_to_decide(self):
+        with self.graphql(answer={"errors": [{"message": "nope"}]}):
+            self.assert_to_the_fixer("F1: blocked until #12 is done\n", self.pr("no closing line"))
+        with self.graphql(answer={"errors": [{"message": "nope"}]}):
+            self.assert_escalated("F1: blocked until #12 is done\n",
+                                  self.pr("Closes owner/one#12"), "#12")
+
+    def test_2310_no_query_when_the_finding_names_nothing_new(self):
+        with self.graphql(12):
+            self.assert_to_the_fixer("F1: src/a.py:3: off by one\n", self.pr("no closing line"))
+        self.assertEqual(self.queries, [])
+        with self.graphql(12):
+            self.assert_escalated("F1: blocked until #12\n", self.pr("Closes #12"), "#12")
+        self.assertEqual(self.queries, [])
 
 
 class Matcher(unittest.TestCase):

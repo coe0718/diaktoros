@@ -14,6 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from diaktoros import ci, ci_tests, gh, gh_text  # noqa: E402
+import _ci_green  # noqa: E402
 import test_partial_view_no_approve as pv  # noqa: E402
 
 HEAD = pv.HEAD
@@ -220,6 +221,8 @@ class Broker(pv.Broker):
         self.addCleanup(files.stop)
 
     def api(self, loop, path, method="GET", body=None, login=None):
+        if _ci_green.closing_query(path, body):     # #2310: a read, not a review post
+            return _ci_green.no_closing_issues()
         if "/check-runs" in path:
             return None if self.runs is None else {"total_count": len(self.runs),
                                                    "check_runs": self.runs}
@@ -326,6 +329,8 @@ class CITestsBroker(pv.Broker):
         self.addCleanup(files.stop)
 
     def api(self, loop, path, method="GET", body=None, login=None):
+        if _ci_green.closing_query(path, body):     # #2310: a read, not a review post
+            return _ci_green.no_closing_issues()
         if "/check-runs" in path:
             return {"total_count": len(self.runs), "check_runs": self.runs}
         if path.split("?")[0].endswith("/status"):

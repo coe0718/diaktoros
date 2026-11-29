@@ -17,11 +17,13 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from diaktoros import gh  # noqa: E402
+from diaktoros import issue_facts  # noqa: E402
 from diaktoros.broker import ipc as broker_ipc  # noqa: E402
 from scripts import broker_client  # noqa: E402
 
 HEAD = "a" * 40
 REPO = "acme/widgets"
+ORIGINAL_CLOSING = issue_facts.closing_numbers     # setUp stubs it; #2310 runs the real one
 
 
 class BrokerIPCBase(unittest.TestCase):
@@ -152,6 +154,25 @@ class BrokerIPCTests(BrokerIPCBase):
                 response = self.send(server, self.review())
                 self.assertEqual(response, {"ok": True, "result": {"accepted": True}})
                 self.assertIn("POST", [c[1] for c in self.calls])
+
+    def test_a_ui_linked_issue_needs_requirements_through_the_broker(self):
+        # #2310: GitHub's closingIssuesReferences (no reference in the body) reaches the check.
+        outer = gh.api
+        def api(loop, path, method="GET", body=None, login=None):
+            if path == "/graphql":
+                self.calls.append((path, method, body, login))
+                return {"data": {"repository": {"pullRequest": {"closingIssuesReferences": {
+                    "nodes": [{"number": 5, "repository": {"nameWithOwner": REPO}}]}}}}}
+            return outer(loop, path, method=method, body=body, login=login)
+        self.pr = {**self.pr, "body": "just a change"}
+        server = self.start()
+        with mock.patch("diaktoros.issue_facts.closing_numbers", ORIGINAL_CLOSING), \
+                mock.patch.object(gh, "api", side_effect=api):
+            refused = self.send(server, self.review())
+        self.assertFalse(refused["ok"])
+        self.assertIn("#5", refused["error"])
+        self.assertIn("Requirements", refused["error"])
+        self.assertNotIn(("POST", "review"), [(c[1], c[3]) for c in self.calls])
 
     def test_linked_issue_review_without_requirements_is_refused_then_resubmittable(self):
         # #511: through the real request path, for a PR that closes an issue.
