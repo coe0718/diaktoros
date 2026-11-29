@@ -442,7 +442,12 @@ class LoopState(Breaches, FixAsks):
         ``locks.json`` on every question the operator asks, which is a mutation nobody asked for
         and exactly what the acceptance test for a read-only command looks at.
         """
-        entries = self._lock_ledger().get(seat)
+        return self.live_entries(seat, self._lock_ledger().get(seat))
+
+    def live_entries(self, seat: str, entries) -> dict:
+        """The unexpired claims among ``entries``, one seat's value from a lock ledger already
+        read: ``live_locks``' rule, shared with a caller that reads the file itself and must
+        judge the same snapshot it checked (#2680). A value that is not a mapping holds none."""
         if not isinstance(entries, dict):
             return {}
         # ttl_min, raised to the whole worst-case turn — on the budget the claim was taken with,
