@@ -49,8 +49,17 @@ class EveryBuilderCallsTheReader(unittest.TestCase):
         return {name.rsplit("::", 1)[1] for name in self.BUILDERS}
 
     def test_every_prompt_a_seat_is_launched_with_comes_from_a_listed_builder(self):
-        # #515 review F2, round 2: a builder that never calls ``render_isolated`` is still found,
-        # where its prompt is handed to a seat (a worker ``_Launch`` or ``run_turn``).
+        """#515 review F2, round 2: a builder that never calls ``render_isolated`` is still found,
+        where its prompt is handed to a seat (a worker ``_Launch`` or ``run_turn``).
+
+        The scan's limits (tests/_prompt_scan.py): it sees only those two sinks, so a prompt
+        handed to a seat any other way is not checked; it reads source, so a helper reached by
+        a lambda, ``partial``, ``getattr`` or as a passed value is no helper (those launches
+        fail, closed); it follows a local name four assignments deep; a helper is a bare name,
+        package-wide, trusted only when every function of that name returns a sourced prompt on
+        every path (#2737), so recursion with no builder at its root is never trusted; and a
+        prompt counts as sourced when any part of it is (``_nudged(row, launch.prompt)``), so
+        hand-built text joined onto a builder's prompt is not caught here."""
         sinks = launch_sinks(package_trees(), self.builder_names())
         self.assertGreaterEqual(len(sinks), 9, sinks)
         self.assertEqual([where for where, ok in sinks.items() if not ok], [])
@@ -73,6 +82,58 @@ class EveryBuilderCallsTheReader(unittest.TestCase):
         listed = launch_sinks({"diaktoros/other.py": ast.parse(src)},
                               self.builder_names() | {"new_prompt"})
         self.assertTrue(all(listed.values()))
+
+    BRANCHED = ("def new_prompt(loop, row, ci):\n"
+                "    if ci:\n"
+                "        return ci_fix_prompt(loop, row, None, [])\n"
+                "    return 'Issue: ' + row['issue_body']\n"
+                "def launch(self, row):\n"
+                "    return _Launch(new_prompt(self.loop, row, False))\n")
+
+    def test_a_helper_that_hand_builds_a_prompt_on_any_path_fails_the_scan(self):
+        # #2737: a helper calling a listed builder on one branch was trusted on every branch.
+        trees = {**package_trees(), "diaktoros/new.py": ast.parse(self.BRANCHED)}
+        sinks = launch_sinks(trees, self.builder_names())
+        self.assertIs(sinks["diaktoros/new.py::launch::6"], False)
+        fix = "    return ci_fix_prompt(loop, row, None, [])\n"
+        paths = {   # each a way out of new_prompt that hands back no builder's prompt
+            "a local bound on one branch": self.BRANCHED.replace(
+                "        return ci_fix_prompt(loop, row, None, [])\n    return 'Issue: ' + ",
+                "        p = ci_fix_prompt(loop, row, None, [])\n    else:\n        p = ")
+            .replace("['issue_body']\n", "['issue_body']\n    return p\n", 1),
+            "text added to a local": fix.replace("    return", "    p =") + "    p += row['b']\n"
+            "    return p\n",
+            "an implicit None": "    if ci:\n    " + fix,
+            "a bare return": "    if ci:\n        return\n" + fix,
+            "a handler that falls through": "    try:\n    " + fix + "    except KeyError:\n"
+            "        pass\n",
+            "no return": "    ci_fix_prompt(loop, row, None, [])\n    raise ValueError(row['b'])\n",
+            "a generator": "    yield row['b']\n" + fix,
+            "a nested function's return": "    def inner():\n    " + fix + "    return row['b']\n",
+            "a helper with no builder at its root": "    return other(loop, row, ci)\n"
+            "def other(loop, row, ci):\n    ci_fix_prompt(loop, row, None, [])\n"
+            "    return new_prompt(loop, row, ci)\n",
+            "a namesake that hand-builds": fix + "def new_prompt(loop, row, ci):\n"
+            "    ci_fix_prompt(loop, row, None, [])\n    return row['b']\n",
+        }
+        launch = "def launch(self, row):\n    return _Launch(new_prompt(self.loop, row, False))\n"
+        for name, body in paths.items():
+            src = body if name == "a local bound on one branch" else (
+                "def new_prompt(loop, row, ci):\n" + body + launch)
+            with self.subTest(path=name):
+                found = launch_sinks({"diaktoros/new.py": ast.parse(src)}, self.builder_names())
+                self.assertEqual([ok for where, ok in found.items() if "::launch::" in where],
+                                 [False], src)
+        # Every path out sourced: a raise, a try whose handler raises, a nested function's own
+        # return (not the helper's), and a helper of a helper.
+        good = ("def new_prompt(loop, row, ci):\n    def fmt(x):\n        return 'Issue: ' + x\n"
+                "    if not ci:\n        raise ValueError(fmt('x'))\n"
+                "    try:\n        p = ci_fix_prompt(loop, row, None, [])\n"
+                "    except KeyError:\n        raise\n    return p\n"
+                "def outer(loop, row):\n    return new_prompt(loop, row, True)\n" + launch
+                + "def again(self, row):\n    return _Launch(outer(self.loop, row))\n")
+        found = launch_sinks({"diaktoros/new.py": ast.parse(good)}, self.builder_names())
+        self.assertEqual(sorted(found.values()), [True, True], found)
 
 
 if __name__ == "__main__":
