@@ -12,7 +12,7 @@ from . import base_merge, config, gate, gh, pr_hold, review_kick
 from .gate import decisions as gate_decisions
 from .gate import failures as gate_failures
 from . import run_supervisor
-from . import drain, explain_next, situation, transition
+from . import drain, explain_next, explain_red_ci, situation, transition
 from . import state as state_mod
 from .util import iso_at
 
@@ -339,6 +339,7 @@ def explain_facts(loop: dict, number: int) -> dict:
             ro_conflict = review_only_conflict.assess(loop, number, head, pr)
         except Exception:
             ro_conflict = None
+    red_ci = _red_ci_facts(loop, number, head)          # #1123
     hold, hold_error = pr_hold.read(loop, number)      # #477
     try:
         breach_marker = state_mod.state_for(loop).breach_get(number)
@@ -362,7 +363,23 @@ def explain_facts(loop: dict, number: int) -> dict:
             "pr": pr, "pr_error": pr_error, "reviews": reviews, "reviews_error": reviews_error,
             "armed": armed, "armed_error": armed_error, "read_at": time.time(),
             "chain": chain, "parent_readiness": readiness,
-            "receipts": receipts, "receipts_error": receipts_error}
+            "receipts": receipts, "receipts_error": receipts_error, **red_ci}
+
+
+def _red_ci_facts(loop: dict, number: int, head) -> dict:
+    """The head's CI as it is now, read only while the ledger records a red-CI hold on its
+    reviewer turn (#1123 review F1): the recorded line is the last poll's, and a re-run may have
+    passed since, or the failing set changed. ``{"ci_read": True, "ci": CIState or None}`` (None:
+    unreadable), else ``{}``: no hold, so no CI read."""
+    from .run_supervisor import views
+    if not (isinstance(head, str) and head
+            and views.red_ci_hold(config.host_path("ledger"), loop["repo"], number, head)):
+        return {}
+    from . import ci
+    try:
+        return {"ci_read": True, "ci": ci.read(loop, head)}
+    except Exception:
+        return {"ci_read": True, "ci": None}
 
 
 def _owner_note(loop: dict, failure: dict) -> str:
@@ -625,6 +642,7 @@ def _seat_needs(c) -> None:
     turns = {seat: views.turn_state(db, c.repo, c.number, c.head, seat)
              for seat in ("reviewer", "fixer")} if c.head else {}
     c.ledgered = {seat for seat, turn in turns.items() if turn in LIVE_TURN}
+    explain_red_ci.read_hold(c, db)
     c.fixer_turn = turns.get("fixer")     # any ledger state: a lock or mark with no run has none
     # Uncertain or ended with no push: not live, whatever lock or mark still stands over it.
     c.fixer_ended = bool(c.fixer_turn) and c.fixer_turn not in run_supervisor.NOT_ENDED
@@ -800,6 +818,8 @@ def _run_blockers(c) -> None:
                           f"{c.short} starts no fixer turn until the loop opts in — "
                           f"`{config.fixer_push_enable_command(c.loop)}`")
     _queue_blockers(c, declined)
+    if c.red_hold:                  # #1123: the review waits for green, not for a verdict
+        c.blockers.append(explain_red_ci.blocker(c))
     c.blockers.extend(c.local["stale_queues"])
     for seat in sorted(c.stale_held):
         c.blockers.append(f"{seat} lock targets an older head, not current head {c.short} "

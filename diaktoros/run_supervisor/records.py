@@ -12,7 +12,7 @@ import json
 import sqlite3
 import time
 
-from .. import run_supervisor, util
+from .. import ci_decline, run_supervisor, util
 from .shadow_records import ShadowIssueRecords
 
 
@@ -58,9 +58,9 @@ class LedgerRecords(ShadowIssueRecords):
                     or row['state'] not in ('launching', 'running')
                     or (row['push_confirmed'] is None and not answers_only)):
                 raise ValueError('answers run identity unavailable')
-            if con.execute("SELECT 1 FROM fixer_answers WHERE run_id=? AND state!='denied'",
-                           (run_id,)).fetchone():
+            if con.execute("SELECT 1 FROM fixer_answers WHERE run_id=? AND state!='denied'", (run_id,)).fetchone():
                 raise ValueError('answers already recorded')
+            ci_decline.drop_stale(con, run_id, body)  # an earlier attempt's decline is not these answers (#2670)
             now = time.time()
             con.execute('INSERT OR REPLACE INTO fixer_answers(run_id,repo,pr,base,head,body,state,'
                         'error,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?)',
