@@ -367,6 +367,27 @@ class Sweep(unittest.TestCase):
         self.assertIn("the fixer takes the failure", sent[0])
         self.assertIn("also red on eeeeeee", sent[1])
 
+    def test_a_base_turned_red_while_the_fixers_turn_still_waits_is_named_at_once(self):
+        # Review of #2771, round 3, F5: the turn queued while the base read failed is still
+        # pending (or held by pacing) when the base turns red. The sweep names the base now,
+        # through the real observer ledger, not only once the launch ends that turn.
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        st = mock.Mock(observations=Path(tmp.name) / "observations.json")
+        head = self.PRS[0]["head"]["sha"]
+        with mock.patch("diaktoros.merge_only.merged_base", return_value=None):  # unreadable
+            sent, queued = self.run_sweep(st=st)
+        self.assertEqual(len(queued), 1)
+        for state in ("pending", "waiting"):
+            waiting = [{"head": head, "state": state, "error": ""}]
+            with mock.patch("diaktoros.merge_only.merged_base", return_value="e" * 40):
+                more, queued = self.run_sweep(rows=waiting, st=st)
+            self.assertEqual(queued, [])
+            sent += more
+        self.assertEqual(len(sent), 2, sent)
+        self.assertIn("also red on eeeeeee", sent[1])
+
 
 class Hold(unittest.TestCase):
     def test_pending_at_matches_only_a_live_turn_at_the_head(self):

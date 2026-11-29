@@ -346,13 +346,12 @@ def sweep(loop: dict, st, prs: list, log=lambda _msg: None) -> None:
 def _plan(loop: dict, number: int, head: str, failed: list[str]) -> tuple[str, str]:
     """``("queue"|"review"|"base"|"", why)`` for this red head: ``""`` when its turn already
     exists, ``"base"`` when the base is red on the same checks (``base_red``)."""
-    earlier = rows(loop["repo"], number)
-    at_head = [r for r in earlier if r["head"] == head]
-    if at_head and not all(map(ended_on_base, at_head)):
-        return "", ""                              # one turn per head, whatever came of it
+    # The base first (#2743): its red is the base's whatever turn this head has, queued, held or
+    # ended, so the notice names it even while a turn queued before it went red still waits (F5).
     if base := base_red(loop, head, failed):
-        return "base", base_red_why(base, failed)  # #2743: the base's red, not the PR's
-    if at_head:
-        return "", ""                              # its turn ended on the base's red, now gone
+        return "base", base_red_why(base, failed)
+    earlier = rows(loop["repo"], number)
+    if any(r["head"] == head for r in earlier):
+        return "", ""                              # one turn per head, whatever came of it
     return decide(loop, used=spent(earlier))
 
