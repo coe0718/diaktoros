@@ -346,14 +346,14 @@ TURN_BUDGET_RANGE = (60, 14400)
 
 
 def turn_budget(loop: dict, seat: str) -> int:
-    """Seconds one isolated ``seat`` turn may run: the seat's own value, else the loop's.
-
-    Tolerates an un-normalized loop dict (the worker and tests read raw configs): a missing value
-    is the default, never zero. ``normalize`` is where a bad value is refused.
-    """
-    seat_cfg = (loop.get("seats") or {}).get(seat) or {}
-    value = seat_cfg.get("turn_budget_s")
-    if value is None or value == "":
+    """Seconds one isolated ``seat`` turn may run: the seat's own value, else the fixer's for an
+    issue fix (#2754), else the loop's. Tolerates an un-normalized loop dict (the worker and tests
+    read raw configs): a missing value is the default, never zero; ``normalize`` refuses a bad one."""
+    seats = loop.get("seats") or {}
+    own = ((seats.get(name) or {}).get("turn_budget_s")
+           for name in ((seat, "fixer") if seat == "issue_fixer" else (seat,)))
+    value = next((v for v in own if v not in (None, "")), None)
+    if value is None:
         value = loop.get("turn_budget_s")
     if value is None or value == "":
         value = DEFAULT_TURN_BUDGET_S
@@ -521,8 +521,15 @@ def human_path_hits(loop: dict, paths) -> list[str]:
 
     ``fnmatch`` semantics, case-sensitive: ``*`` also crosses ``/``, so ``.github/*`` and
     ``.github/**`` both cover everything below ``.github``."""
+    return path_hits(human_paths(loop), paths)
+
+
+def path_hits(patterns, paths) -> list[str]:
+    """The ``paths`` that match any of the ``patterns``, in order, without repeats.
+
+    ``fnmatch`` semantics, case-sensitive, ``*`` crossing ``/``: the one matcher behind
+    ``human_path_hits`` (#478) and the broker's fixed ``Interactions:`` path list (#538)."""
     import fnmatch
-    patterns = human_paths(loop)
     hits: list[str] = []
     for path in paths:
         if path not in hits and any(fnmatch.fnmatchcase(path, pat) for pat in patterns):

@@ -100,6 +100,14 @@ def base_red_why(base: str, failed: list[str]) -> str:
             "the base's failure, so no CI fix is spent — green once the base is")
 
 
+def red_hold_step(failed: list[str] = ()) -> str:
+    """The next step of a red head whose review is held for it (#1110): the ``ci_failed``
+    notice, the spent CI-fix budget's reason, ``explain`` and ``ready`` all word it here (#1123).
+    ``failed`` names the checks, when the caller has them."""
+    names = f" ({ci._names(list(failed))})" if failed else ""
+    return f"re-run the failed check(s){names} or push — the review waits for green"
+
+
 def decide(loop: dict, *, used: int) -> tuple[str, str]:
     """``("queue", "CI fix N of CAP")`` or ``("review", why)`` for a red head (#539).
 
@@ -110,8 +118,7 @@ def decide(loop: dict, *, used: int) -> tuple[str, str]:
     """
     cap = config.ci_fix_cap(loop)
     if used >= cap:
-        return "review", (f"CI-fix budget spent ({used} of {cap}): re-run the failed "
-                          "check(s) or push — the review waits for green")
+        return "review", f"CI-fix budget spent ({used} of {cap}): {red_hold_step()}"
     return "queue", f"CI fix {used + 1} of {cap}"
 
 
@@ -327,8 +334,8 @@ def sweep(loop: dict, st, prs: list, log=lambda _msg: None) -> None:
                f"you: {why}" if action == "review" else
                f"the base: {why}" if action == "base" else
                "this head's CI-fix turn is already queued or spent" if can_fix else
-               "you: re-run the failed check(s) or push — the review waits for green, since no "
-               "fixer takes a review-only PR" if author in config.review_only(loop) else
+               f"you: {red_hold_step()}, since no fixer takes a review-only PR"
+               if author in config.review_only(loop) else
                "you (CI fixes are off for this loop, or this is not a fixer's PR)")
         # The base's red is another fact than the PR's: its own notice, even after one at this
         # head said the fixer takes it (#2743 review of #2771, F5).

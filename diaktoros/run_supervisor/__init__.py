@@ -21,7 +21,7 @@ import urllib.request
 from .. import hostdirs
 from ..hostdirs import WORKER_ENV, HostStateGone
 
-from .. import util
+from .. import ci_decline, util
 from ..state import ledger
 from ..config import DEFAULT_TURN_BUDGET_S
 from .. import envnames
@@ -587,8 +587,8 @@ def write_records(con, run_id: str) -> str | None:
     - ``review_receipts``: a review receipt claim (reviewer)
     - ``rulings``: a ruling (adjudicator; the optional PR comment follows it)
     - ``disputes``: a recorded dispute
-    - ``declines``: a CI fix's or a conflict turn's recorded decline (#1526, #2034; its answers
-      comment follows it, and the row is withdrawn when that comment was definitely not posted)
+    - ``declines``: a CI fix's or a conflict turn's recorded decline (#1526, #2034), named by its
+      kind; not one whose answers comment was definitely not posted (no row, or 'denied', #2670)
     - ``fixer_answers``: a fixer's answers comment, but not one 'denied' before any POST (#2320):
       'posting' precedes the POST, 'uncertain' is an unknown outcome (reconcile, never replay,
       #1052). It is an answers-only run's (a dispute, a partial view) only write-ahead record
@@ -611,8 +611,8 @@ def write_records(con, run_id: str) -> str | None:
         return 'ruling recorded'
     if con.execute('SELECT 1 FROM disputes WHERE run_id=?', (run_id,)).fetchone():
         return 'dispute recorded'
-    if con.execute('SELECT 1 FROM declines WHERE run_id=?', (run_id,)).fetchone():
-        return 'CI-fix decline recorded'
+    if declined := ci_decline.write_record(con, run_id):
+        return declined
     answers = con.execute("SELECT state FROM fixer_answers WHERE run_id=? AND state!='denied'",
                           (run_id,)).fetchone()
     if answers is not None:

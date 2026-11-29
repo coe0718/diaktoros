@@ -255,7 +255,18 @@ A **failed** required check holds the review, with nothing spent and no time lim
 not `review_after_ci` is on, on a **review-only** PR and on a fixer's PR once its CI fixes are
 done (#1110). A verdict that only said "CI failed" would spend a round of the cap and close
 that head to re-review. The review starts once the check passes at the same head (re-run it on
-GitHub) or a new head is pushed. The `ci_failed` notice says so. Only a fixer's PR with
+GitHub) or a new head is pushed. The `ci_failed` notice says so, and so do `explain` (its
+next step names the failed checks: re-run them or push) and `ready` (#1123). On a fixer's
+merge-only head whose failed checks are all red on the base commit it merged (#2743), `explain`'s
+step names that base commit instead: the head goes green once the base does. `explain` re-reads
+the head's CI while that hold stands: it names the required checks failing now (at most 20 names,
+each cut at 100 characters, then "and N more"). If none fails but one was cancelled or never
+reported, or one is still running with `review_after_ci` on, it says the review is still held
+for that and gives that hold's own step (re-run the cancelled check, check the missing name, or
+wait for the running one), as the worker holds it within its one-hour CI wait. Only once
+nothing holds it does it say the held turn's next CI poll starts the review, with nothing for
+you to do. When CI
+cannot be read it shows the hold as last recorded, which lists at most five checks. Only a fixer's PR with
 `fix_ci` off is still reviewed red, because that verdict is how the fixer hears of it.
 
 ### What every review body needs
@@ -264,6 +275,24 @@ The broker checks the body before spending the review write (#427, #687):
 
 - **`Not verified:` line.** Every review ends with one listing what the reviewer did not check,
   or `Not verified: nothing`. A review without it is refused.
+- **`Interactions:` line on a broker, gate or check change (#538).** When the PR's diff, as
+  GitHub lists it, touches `diaktoros/broker/**`, `diaktoros/gate/**`, `diaktoros/safe_push.py`,
+  `diaktoros/findings.py`, `diaktoros/issue_facts.py`, `diaktoros/ci.py`,
+  `diaktoros/merge_check.py`, `scripts/gate_*.py` or `scripts/watchdog.py` (a renamed file
+  counts by either name), the review needs an `Interactions:` line listing each neighbouring check
+  on the same path, which runs first, and whether either asks for what the other refuses. The
+  list may follow the label on the same line or sit below a bare `Interactions:` heading (a
+  label followed only by another section does not count: a heading, a plain or bold
+  `Requirements`, `Issues filed` or `Verification` label, a verdict word, a finding line such as
+  `F3 [correctness]: …`, or the `Not verified:` line). A
+  review of either verdict without it is refused. The list is fixed in code
+  (`broker.INTERACTION_PATHS`), not a setting: it names this plugin's own layout, so in a loop
+  over another repository it never fires. A file list that cannot be read needs the line too. A
+  PR past GitHub's 3,000-file listing limit is judged on the files GitHub lists, so a path beyond
+  them is not seen (list these paths in `human_paths` as well: that holds such a PR for a
+  person). A PR touching none of those paths needs no line,
+  and neither does a review from a seat the host could not show the whole change (a partial
+  view, which cannot approve anyway).
 - **A test for every fix.** A fix must come with a test that fails without it and passes with it.
   A fix "verified by reading" with no such test is unfinished, and the next review blocks on it;
   if the defect truly cannot be tested in the repository, the fixer's answers must say why.
@@ -308,9 +337,9 @@ A conflict-resolution turn that cannot resolve a file honestly declines the same
 notice's move is to merge the base by hand, and the watchdog queues no new conflict turn for that
 head for a day. A decline only counts once its comment was posted or its POST's outcome is
 unknown: when the comment is definitely not posted (authorization denied, or its answers record
-could not be written), the decline row is withdrawn, no notice is sent, `explain` names no decline
-and the run fails. When the POST's outcome is unknown, `explain` names the decline and says so
-(#2036): the reason may not be on the PR, so check it there.
+could not be written), no notice is sent, and neither `explain` nor `retry` counts the decline,
+even if its row could not be withdrawn (#2670), and the run fails. When the POST's outcome is
+unknown, `explain` names the decline and says so (#2036): the reason may not be on the PR.
 
 By default the watchdog sweep notices a red check, so a CI-fix turn or a `main_red` notice
 can wait up to a sweep interval. With `ci_webhook` on (#681), GitHub's `check_suite` event
@@ -503,7 +532,7 @@ as in seconds, and names that command for a closed account, or the cap setting t
 daily cap (#619). The observer's `held` notice names the same remedy.
 Daily caps reset at local midnight; zero removes the cap. An armed scheduling path must
 still resume work. Status shows reviewer/fixer daily counts and every closed usage window held for the reviewer, fixer, adjudicator or triage profile (a triage seat's window is listed too, though triage has no daily counts there); `triage --loop` shows triage settings.
-Issue fixes have concurrency one, their own daily cap (`triage.fix_daily_turns`, default 10, and issue fixes are always capped), and the loop-wide turn budget. Raising
+Issue fixes have concurrency one, their own daily cap (`triage.fix_daily_turns`, default 10, and issue fixes are always capped), and the fixer's turn budget (else the loop's, #2754). Raising
 concurrency increases aggregate model/storage use, not individual turn speed.
 
 ## Issue triage
@@ -610,8 +639,8 @@ hermes dk retry --loop "<loop-id>" --pr "<pr-number>" --seat reviewer
 offerable ledgered head. Retry resets automatic retry accounting, uses the current seat
 budget, and requests worker recovery. It only re-arms `failed`/`waiting` pre-write runs, the supported fixer push-policy
 cancellations, or a run an operator cancelled (`hermes dk cancel`); superseded cancellations are refused. Any write-ahead record (a review
-receipt, a push intent or confirmation, a ruling, a dispute, a CI-fix decline, a fixer's
-answers comment, a triage result, an issue fix, or a
+receipt, a push intent or confirmation, a ruling, a dispute, a CI-fix or conflict-resolution
+decline, a fixer's answers comment, a triage result, an issue fix, or a
 reviewer-filed issue whose outcome is unknown) prohibits retry, as does current
 uncertainty or an operator-reconciliation/post-write quarantine history. It is not webhook replay.
 Even a broker record marked denied or nothing is a record, not permission to re-arm, except a
