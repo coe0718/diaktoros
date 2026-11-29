@@ -426,8 +426,8 @@ class ShowTests(_Base):
         self.assertEqual((rows["fix_ci"]["value"], rows["fix_ci"]["state"]), (True, "on"))
         self.assertEqual((rows["review_only_cap"]["value"], rows["review_only_cap"]["source"]),
                          (2, "loop file"))
-        self.assertIn("stall", rows["observer.events"]["note"])
-        self.assertEqual(set(rows["observer.events"]["note"].split("hides: ")[1].split(", ")),
+        self.assertIn("stall", rows["observer_events"]["note"])
+        self.assertEqual(set(rows["observer_events"]["note"].split("hides: ")[1].split(", ")),
                          set(observer.EVENTS) - {"opened", "verdict"})
 
     def test_form_value_is_a_note_not_the_effective_value(self):

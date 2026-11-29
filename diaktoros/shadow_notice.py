@@ -1,0 +1,160 @@
+"""The observer's ``shadow`` notice (#1424): what the shadow review decided at an approved head.
+
+Sent only when the shadow decides something: the reviewer's effective review at the head is its
+own standing approval (``gate.shadows.approval_stands``, the rule ``shadow_escalation`` uses). A
+recorded APPROVE is routine and names the merge check's last posted state; a REQUEST_CHANGES is
+urgent and says whether it went for a ruling; with ``shadow.escalate`` on, a run that ended with
+no verdict (failed, cancelled, uncertain) is urgent and says whether the merge check waits on it,
+from ``gate.shadows.shadow_state``, the same source ``ready`` and the merge check read (#1683: only
+a newer reviewer turn's lost shadow holds the head; a single turn's is a note). With escalate off,
+a shadow with no verdict sends nothing (#218: it is only a sample).
+
+Two callers, one rule: the shadow's own finish (``ShadowTurns._shadow_notice``) and the watchdog
+sweep at an approved head (``reconcile``, from ``scripts/watchdog._approved``). The sweep covers
+every end the finish does not see or could not finish: a GitHub read that failed at the finish, a
+run cancelled before launch (``RunIntake.cancel``), a worker lost and its run ended by
+``recover``. The observer key is per run and outcome (``identity=run_id``), so the two never send
+it twice.
+
+The sweep has no time limit (#2773 review 2): a run whose notice was never handed to the observer
+stays owed for as long as the head is open and approved, however long GitHub or the watchdog was
+down. What stops a resend once the observer ledger forgets a delivered notice
+(``observer.RETENTION_S``) is ``FILE``: one entry per PR naming the head and the run whose notice
+the observer's ledger has taken (sent, queued for a digest, or failed and left to its retries). A
+run that owes none is never settled; the sweep re-decides it from local reads only (the reviews
+are the sweep's own). A new head replaces the entry, so the file holds one small entry per PR.
+"""
+from __future__ import annotations
+
+from . import config, gate, gh, merge_check, observer, transition
+
+EVENT = "shadow"
+FILE = "shadow-notices.json"     # {PR: {"head", "run"}}: the run whose notice is settled
+
+
+def read_reviews(loop: dict, st, number: int, head: str):
+    """The effective reviews at ``head``, read live (raises when GitHub cannot be read)."""
+    return transition.effective_reviews(loop, st, number, head, gh.reviews(loop, number))
+
+
+def _ruling_words(escalated: str | None) -> str:
+    """What became of a dissent, from ``shadow_escalation``'s outcome."""
+    if escalated in ("new", "already"):
+        return "sent for a ruling"
+    return f"not sent for a ruling ({escalated or 'not tried'})"
+
+
+def _no_verdict_words(loop: dict, number: int, head: str, state: str, db=None) -> str:
+    """The no-verdict notice's middle: whether the merge check waits on the shadow, as
+    ``shadow_state`` decides it, and the remedy."""
+    kind, held, note = gate.shadows.shadow_state(loop, number, head, db=db)
+    if held:
+        wait = f"the merge check stays {kind or 'pending'}: {held}"
+    else:
+        wait = f"the merge check does not wait on it ({note or 'nothing to wait for'})"
+    if state in ("failed", "cancelled"):
+        nxt = f"hermes dk retry --loop {loop.get('id')} --pr {number} --seat shadow"
+    else:
+        nxt = f"hermes dk explain --loop {loop.get('id')} --pr {number}"
+    return f"next: {nxt} · {wait}"
+
+
+def compose(loop: dict, st, number: int, head: str, state: str, verdict: str,
+            escalated: str | None, db=None) -> tuple[str, str] | None:
+    """``(kind, outcome)`` of the notice for a shadow run that ended ``state`` with ``verdict``
+    (``""`` for none), or None when it sends nothing. Approval is the caller's check."""
+    if state in gate.shadows.SHADOW_OPEN:
+        return None
+    verdict = verdict if verdict in ("APPROVE", "REQUEST_CHANGES") else ""
+    if not verdict and not config.shadow_escalate(loop):
+        return None                          # #218: a shadow with no verdict is only a sample
+    short = head[:7]
+    check = merge_check.posted_state(st, number, head) or "not posted"
+    if verdict == "APPROVE":
+        return "approved", f"shadow approved @{short} · merge check: {check}"
+    if verdict == "REQUEST_CHANGES":
+        return "disagrees", (f"shadow disagrees @{short} · {_ruling_words(escalated)} · "
+                             f"merge check: {check}")
+    return "no-verdict", (f"shadow ended {state} with no verdict @{short} · "
+                          f"{_no_verdict_words(loop, number, head, state, db)}")
+
+
+def _key(loop: dict, number: int, head: str, run_id: str, kind: str) -> str:
+    return observer.key_for(loop, number, head, EVENT, run_id, kind)
+
+
+def send(loop: dict, st, number: int, head: str, run_id: str, state: str, verdict: str,
+         escalated: str | None, reviews, db=None) -> bool:
+    """Send the notice for one ended shadow run, if it owes one: whether it was handed to the
+    observer (its ledger dedups a second call). ``reviews`` are the effective reviews."""
+    if observer.configured(loop) or not observer.subscribes(loop, EVENT):
+        return False
+    got = compose(loop, st, number, head, state, verdict, escalated, db)
+    if got is None or not gate.shadows.approval_stands(loop, st, number, head, reviews):
+        return False
+    kind, outcome = got
+    key = _key(loop, number, head, run_id, kind)
+    if settled(st, number, head, run_id) or observer.recorded(st, key):
+        _settle(st, number, head, run_id)
+        return False                         # already sent (the finish, or an earlier sweep)
+    observer.notify(loop, st, "shadow", number, head, identity=run_id, outcome=outcome[:400],
+                    outcome_kind=kind)
+    if observer.recorded(st, key):
+        _settle(st, number, head, run_id)    # in the observer's ledger: its retries take over
+    return True
+
+
+def settled(st, number: int, head: str, run_id: str) -> bool:
+    """Whether ``FILE`` says this run's notice at ``head`` was already handed to the observer."""
+    with st.locked():
+        data = st.kv_get(st.dir / FILE, {})
+    entry = data.get(str(number)) if isinstance(data, dict) else None
+    return isinstance(entry, dict) and entry.get("head") == head and entry.get("run") == run_id
+
+
+def _settle(st, number: int, head: str, run_id: str) -> None:
+    """Record that this run's notice is settled: the PR's one entry, replaced by a newer one."""
+    with st.locked():
+        data = st.kv_get(st.dir / FILE, {})
+        data = data if isinstance(data, dict) else {}
+        data[str(number)] = {"head": head, "run": run_id}
+        st.kv_set(st.dir / FILE, data)
+
+
+def _newest_ended_run(loop: dict, number: int, head: str, db=None):
+    """``(run_id, state, verdict)`` of the newest shadow run of the head's active reviewer turn
+    (#1683), or None (none, or the ledger cannot be read)."""
+    from . import run_supervisor
+    con = run_supervisor.views.read_only_connect(db or run_supervisor.production_ledger())
+    if con is None:
+        return None
+    try:
+        repo = loop["repo"]
+        turn = gate.shadows._active_turn(con, repo, number, head)
+        scope, args = ("", ()) if turn is None else (" AND turn_key=?", (turn,))
+        row = con.execute("SELECT id, state FROM runs WHERE repo=? AND pr=? AND head=? "
+                          f"AND seat='shadow'{scope} ORDER BY created DESC, updated DESC LIMIT 1",
+                          (repo, number, head, *args)).fetchone()
+        if row is None:
+            return None
+        review = con.execute("SELECT verdict FROM shadow_reviews WHERE run_id=? ORDER BY created "
+                             "DESC LIMIT 1", (row[0],)).fetchone()
+    except Exception:
+        return None
+    finally:
+        con.close()
+    return str(row[0]), str(row[1]), str(review[0]) if review else ""
+
+
+def reconcile(loop: dict, st, number: int, head: str, reviews, escalated: str | None,
+              db=None) -> bool:
+    """The sweep's pass at an approved head: send the notice the newest ended shadow run of the
+    active reviewer turn still owes, however long ago it ended (see the module docstring).
+    ``escalated`` is the sweep's own ``shadow_escalation`` outcome for the head."""
+    run = _newest_ended_run(loop, number, head, db)
+    if run is None:
+        return False
+    run_id, state, verdict = run
+    if settled(st, number, head, run_id):
+        return False                         # handed over already: no GitHub-free work left
+    return send(loop, st, number, head, run_id, state, verdict, escalated, reviews, db)

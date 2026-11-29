@@ -16,16 +16,14 @@ while the parent is not itself ready. PRs that change the same files are merged 
 (lowest number first), each annotated with the one before it, since the later ones need
 re-checking once the earlier one has landed.
 
-The watchdog sweep (``sweep`` below, never ``hermes dk ready`` itself) sends one ``ready_set``
-observer notice when the set changes (#654).
+The watchdog sweep (``sweep`` below, never ``hermes dk ready``) sends one ``ready_set`` notice on a change (#654).
 
-Needs a ``required_checks`` list in the loop to mean "required": with none, every check that
-reports gates, as everywhere else. GitHub branch protection is not read; ``mergeable_state``
-``blocked`` (a protection rule not met) excludes the PR.
+Needs a ``required_checks`` list in the loop to mean "required": with none, every check that reports
+gates, as everywhere else. Branch protection is not read; ``mergeable_state`` ``blocked`` excludes the PR.
 """
 from __future__ import annotations
 
-from . import ci, config, explain, gate, gh, stale_approval, transition
+from . import ci, config, explain, gate, gh, ruled_unchecked, stale_approval, transition
 from .gate import failures as gate_failures
 
 # GitHub mergeable_state values that leave a PR mergeable (``unstable`` is only a non-required
@@ -125,6 +123,7 @@ def assess_kinds(loop: dict, st, pr: dict, reviews, ci_state,
     if author not in config.reviewed_authors(loop):
         add(OUTSIDE, f"author {author or '?'} is not one of this loop's fixers or review-only authors")
 
+    i = len(why)
     if not isinstance(reviews, list):
         add(PENDING, "review list unreadable: approval unknown")
     else:
@@ -143,7 +142,7 @@ def assess_kinds(loop: dict, st, pr: dict, reviews, ci_state,
             approved = True
             if stale_approval.is_stale(st.watch(), number, head):
                 add(FAILURE, stale_approval.line(stale_approval.record(st.watch(), number)))
-    why.extend(acting(loop, number, head, raw, latest))
+    why[i:i] = acting(loop, number, head, raw, latest)
     why.extend(_ci_reasons(loop, st, number, head, ci_state))
 
     if not isinstance(detail, dict):
@@ -338,11 +337,11 @@ def acting(loop: dict, number: int, head: str, reviews: list | None,
     """What still holds a head approved on the adjudicator's ACCEPT (#905), and how the sweep's
     acting on an ACCEPT at this head stands; ``explain`` reads the same. ``reviews`` is the PR's
     review list and ``latest`` the head's effective verdict (None: unknown). A change request
-    GitHub still counts, or an uncertain or denied step with its reason, keeps the check red.
-    Once the reviewer itself approves, the record no longer holds the head (that approval lifts
-    the reviewer's own request), but where the sweep acted, every other account's change request
-    GitHub still counts does. The sweep keeps a record per ruling: any of them may be unconfirmed,
-    but only the newest ruling's denial stands (a later ACCEPT is acted on afresh)."""
+    GitHub still counts, an uncertain or denied step, or the newest ruling's pending step waiting
+    on a check the broker could not make (``ruled_unchecked``, #2751), each with its reason, keeps
+    the check red. Once the reviewer approves, the record no longer holds the head, but where the
+    sweep acted, every other account's change request GitHub counts does. Any ruling's record may be
+    unconfirmed; only the newest's denial stands (#905). These go first, the unlifted request last (#2769)."""
     from .run_supervisor import production_ledger, views
     on_ruling = gate.is_ruled_approval(latest, loop)
     db = production_ledger()
@@ -351,11 +350,10 @@ def acting(loop: dict, number: int, head: str, reviews: list | None,
         return [(FAILURE, f"{gate.reviewer_login(r) or '?'}'s changes-requested review "
                           f"{r.get('id')} still blocks GitHub's merge until it is dismissed")
                 for r in gate.blocking_reviews(reviews or [])] if rows or error else []
-    found = [(FAILURE, line) for line in unlifted(reviews or [])] if on_ruling else []
+    lifted = [(FAILURE, line) for line in unlifted(reviews or [])] if on_ruling else []
     if error:
-        return found + ([(FAILURE, f"the record of acting on the ACCEPT can't be read "
-                                   f"({error[:120]})")] if on_ruling else [])
-    newest = (views.ruling_row(db, loop["repo"], number) or {}).get("run_id")
+        return [(FAILURE, f"the record of acting on the ACCEPT can't be read ({error[:120]})")] + lifted if on_ruling else []
+    found, newest = [], (views.ruling_row(db, loop["repo"], number) or {}).get("run_id")
     for row in rows:
         for step, what in (("approve", "approval"), ("dismiss", "dismissal")):
             state = row.get(step)
@@ -367,7 +365,9 @@ def acting(loop: dict, number: int, head: str, reviews: list | None,
                 found.append((FAILURE, f"the {what} on the adjudicator's ACCEPT was not made: "
                                        f"{row.get('error') or 'no reason recorded'}; a person "
                                        "decides"))
-    return found
+    mine = next((row for row in rows if row.get("ruling") == newest), {})
+    waits = [(FAILURE, why) for why in ruled_unchecked.waiting_lines(loop, number, head, newest, mine)]
+    return found + waits + lifted
 
 
 def unlifted(reviews: list) -> list[str]:

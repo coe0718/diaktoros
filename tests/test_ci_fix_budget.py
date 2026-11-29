@@ -70,13 +70,13 @@ class FixerFirst(unittest.TestCase):
 class ReviewerHold(sm.Worker):
     """The production worker: a reviewer turn on a red fixer's head is held, not launched."""
 
-    def review_turn(self, rows=(), after_ci=True):
+    def review_turn(self, rows=(), after_ci=True, read=lambda loop, sha: RED):
         loop = {**self.loop, "review_after_ci": after_ci, "fix_ci": True,
                 "unattended_fixer_push": True, "fixers": ["fix"]}
         pr = {"number": 7, "head": {"sha": sm.HEAD, "ref": "fix-7"}, "user": {"login": "fix"},
               "state": "open", "draft": False}
         queued = []
-        with mock.patch.object(ci, "read", return_value=RED), \
+        with mock.patch.object(ci, "read", side_effect=read), \
                 mock.patch.object(ci_fix, "rows", return_value=list(rows)), \
                 mock.patch("diaktoros.gate.enqueue_isolated",
                            side_effect=lambda *a, **kw: queued.append(kw) or "enqueued"), \
@@ -109,6 +109,40 @@ class ReviewerHold(sm.Worker):
                     after_ci=after_ci)
                 self.assertEqual((seen, row[0], queued), ({}, "waiting", []))
                 self.assertIn("the fixer's CI fixes are done", row[1])
+
+
+BASE = "e" * 40
+
+
+class BaseRed(sm.Worker):
+    """#2743 part 2: red at a merge-only head on the same checks as the base commit it merged is
+    the base's failure: no CI-fix turn is spent on it, and the review waits for green."""
+
+    red_review_turn = ReviewerHold.review_turn
+
+    def review_turn(self, base_state=RED, merged=BASE, rows=()):
+        states = {BASE: base_state}
+        with mock.patch("diaktoros.merge_only.merged_base",
+                        side_effect=lambda loop, head: merged if head == sm.HEAD else None):
+            return self.red_review_turn(rows=rows, read=lambda loop, sha: states.get(sha, RED))
+
+    def test_red_on_the_base_it_merged_spends_no_ci_fix_and_holds_the_review(self):
+        seen, row, queued = self.review_turn()
+        self.assertEqual((seen, row[0], queued), ({}, "waiting", []))
+        self.assertTrue(row[1].startswith(CI_HOLD))
+        self.assertIn("also red on eeeeeee, the base commit this head only merged", row[1])
+
+    def test_a_base_green_or_red_on_other_checks_leaves_it_the_fixers(self):
+        for base in (ci.CIState(passed=["tests (3.11)", "lint"]),
+                     ci.CIState(failed=["lint"], passed=["tests (3.11)"]), None):
+            with self.subTest(base=base):
+                seen, row, queued = self.review_turn(base_state=base)
+                self.assertIn("the fixer is taking them first", row[1])
+                self.assertEqual(queued, [{"turn_key": ci_fix.KEY}])
+
+    def test_a_head_that_is_not_merge_only_is_the_fixers(self):
+        seen, row, queued = self.review_turn(merged=None)
+        self.assertEqual(queued, [{"turn_key": ci_fix.KEY}])
 
 
 class History(unittest.TestCase):
