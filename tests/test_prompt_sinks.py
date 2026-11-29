@@ -1,6 +1,7 @@
 """#515: every seat prompt builder that carries PR or issue text calls the shared maintainer
 reader (``issue_facts.section``), and every prompt a seat is launched with comes from a listed
-builder. The scans are tests/_prompt_scan.py."""
+builder. The scans are tools/prompt_scan.py, imported when a test runs, so a tree without
+them fails each test that needs them rather than the whole module."""
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import ast
 import inspect
@@ -10,8 +11,13 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from diaktoros.run_supervisor import turn_prompts  # noqa: E402
-from _prompt_scan import builders, launch_sinks, package_trees, scan  # noqa: E402
+
+
+def _scan():
+    import prompt_scan
+    return prompt_scan
 
 
 class EveryBuilderCallsTheReader(unittest.TestCase):
@@ -26,7 +32,7 @@ class EveryBuilderCallsTheReader(unittest.TestCase):
                 "diaktoros/run_supervisor/turn_prompts.py::triage_prompt"}
 
     def test_every_builder_in_the_package_is_listed_and_calls_the_shared_reader(self):
-        found = scan()
+        found = _scan().scan()
         self.assertEqual(set(found), self.BUILDERS)
         self.assertEqual([name for name, ok in found.items() if not ok], [])
 
@@ -35,32 +41,40 @@ class EveryBuilderCallsTheReader(unittest.TestCase):
         skips = ("from .. import prompts\n"
                  "def new_prompt(loop, row):\n"
                  "    return prompts.render_isolated('x', pr=row['pr'])\n")
-        self.assertEqual(builders(skips, "diaktoros/other.py"),
+        self.assertEqual(_scan().builders(skips, "diaktoros/other.py"),
                          {"diaktoros/other.py::new_prompt": False})
         calls = skips.replace("row['pr'])", "row['pr']) + issue_facts.section(loop, 1)")
-        self.assertEqual(builders(calls, "diaktoros/other.py"),
+        self.assertEqual(_scan().builders(calls, "diaktoros/other.py"),
                          {"diaktoros/other.py::new_prompt": True})
         # The triage builder as it stood before #515 review F2 fails it.
         src = inspect.getsource(turn_prompts.triage_prompt).replace(
             "issue_facts.comments_section", "len")
-        self.assertFalse(builders(src, "t")["t::triage_prompt"])
+        self.assertFalse(_scan().builders(src, "t")["t::triage_prompt"])
 
     def builder_names(self) -> set:
         return {name.rsplit("::", 1)[1] for name in self.BUILDERS}
+
+    def sinks(self, trees: dict, extra: set = frozenset()) -> dict:
+        return _scan().launch_sinks(trees, self.builder_names() | extra)
+
+    def new(self, src: str) -> dict:
+        """The sinks of a module ``diaktoros/new.py`` holding ``src``, scanned alone."""
+        return self.sinks({"diaktoros/new.py": ast.parse(src)})
 
     def test_every_prompt_a_seat_is_launched_with_comes_from_a_listed_builder(self):
         """#515 review F2, round 2: a builder that never calls ``render_isolated`` is still found,
         where its prompt is handed to a seat (a worker ``_Launch`` or ``run_turn``).
 
-        The scan's limits (tests/_prompt_scan.py): it sees only those two sinks, so a prompt
+        The scan's limits (tools/prompt_scan.py): it sees only those two sinks, so a prompt
         handed to a seat any other way is not checked; it reads source, so a helper reached by
         a lambda, ``partial``, ``getattr`` or as a passed value is no helper (those launches
-        fail, closed); it follows a local name four assignments deep; a helper is a bare name,
+        fail, closed); it follows a local name four assignments deep, and a parameter is never
+        sourced (a helper that overwrites one and returns it is no helper); a helper is a bare name,
         package-wide, trusted only when every function of that name returns a sourced prompt on
         every path (#2737), so recursion with no builder at its root is never trusted; and a
         prompt counts as sourced when any part of it is (``_nudged(row, launch.prompt)``), so
         hand-built text joined onto a builder's prompt is not caught here."""
-        sinks = launch_sinks(package_trees(), self.builder_names())
+        sinks = self.sinks(_scan().package_trees())
         self.assertGreaterEqual(len(sinks), 9, sinks)
         self.assertEqual([where for where, ok in sinks.items() if not ok], [])
 
@@ -74,13 +88,12 @@ class EveryBuilderCallsTheReader(unittest.TestCase):
                "    return _Launch(prompt, None)\n"
                "def selfcheck(loop, row):\n"
                "    trusted_turn.run_turn(loop, None, prompt=new_prompt(loop, row))\n")
-        trees = {**package_trees(), "diaktoros/other.py": ast.parse(src)}
-        bad = [where for where, ok in launch_sinks(trees, self.builder_names()).items() if not ok]
+        trees = {**_scan().package_trees(), "diaktoros/other.py": ast.parse(src)}
+        bad = [where for where, ok in self.sinks(trees).items() if not ok]
         self.assertEqual(sorted(bad), ["diaktoros/other.py::_prepare_new_launch::5",
                                        "diaktoros/other.py::selfcheck::7"])
         # Once listed, its launches pass here, and the listed-builder test holds it to the reader.
-        listed = launch_sinks({"diaktoros/other.py": ast.parse(src)},
-                              self.builder_names() | {"new_prompt"})
+        listed = self.sinks({"diaktoros/other.py": ast.parse(src)}, {"new_prompt"})
         self.assertTrue(all(listed.values()))
 
     BRANCHED = ("def new_prompt(loop, row, ci):\n"
@@ -92,8 +105,8 @@ class EveryBuilderCallsTheReader(unittest.TestCase):
 
     def test_a_helper_that_hand_builds_a_prompt_on_any_path_fails_the_scan(self):
         # #2737: a helper calling a listed builder on one branch was trusted on every branch.
-        trees = {**package_trees(), "diaktoros/new.py": ast.parse(self.BRANCHED)}
-        sinks = launch_sinks(trees, self.builder_names())
+        trees = {**_scan().package_trees(), "diaktoros/new.py": ast.parse(self.BRANCHED)}
+        sinks = self.sinks(trees)
         self.assertIs(sinks["diaktoros/new.py::launch::6"], False)
         fix = "    return ci_fix_prompt(loop, row, None, [])\n"
         paths = {   # each a way out of new_prompt that hands back no builder's prompt
@@ -121,7 +134,7 @@ class EveryBuilderCallsTheReader(unittest.TestCase):
             src = body if name == "a local bound on one branch" else (
                 "def new_prompt(loop, row, ci):\n" + body + launch)
             with self.subTest(path=name):
-                found = launch_sinks({"diaktoros/new.py": ast.parse(src)}, self.builder_names())
+                found = self.new(src)
                 self.assertEqual([ok for where, ok in found.items() if "::launch::" in where],
                                  [False], src)
         # Every path out sourced: a raise, a try whose handler raises, a nested function's own
@@ -132,8 +145,37 @@ class EveryBuilderCallsTheReader(unittest.TestCase):
                 "    except KeyError:\n        raise\n    return p\n"
                 "def outer(loop, row):\n    return new_prompt(loop, row, True)\n" + launch
                 + "def again(self, row):\n    return _Launch(outer(self.loop, row))\n")
-        found = launch_sinks({"diaktoros/new.py": ast.parse(good)}, self.builder_names())
+        found = self.new(good)
         self.assertEqual(sorted(found.values()), [True, True], found)
+
+    def test_a_helper_that_hands_back_a_parameter_on_any_path_fails_the_scan(self):
+        # #2803 review F1: a parameter was no binding, so a helper that overwrote it with a
+        # builder's prompt on one branch was trusted, though the other returns what was passed.
+        reviewer = ("def new_prompt(loop, row, ci, p):\n"
+                    "    if ci:\n"
+                    "        p = ci_fix_prompt(loop, row, None, [])\n"
+                    "    return p\n"
+                    "def launch(self, row):\n"
+                    "    return _Launch(new_prompt(self.loop, row, False,\n"
+                    "                              'Issue: ' + row['issue_body']))\n")
+        trees = {**_scan().package_trees(), "diaktoros/new.py": ast.parse(reviewer)}
+        self.assertIs(self.sinks(trees)["diaktoros/new.py::launch::6"], False)
+        build = "    ci_fix_prompt(loop, row, None, [])\n"
+        kinds = {"positional": ("p", "p"), "keyword-only": ("*, p", "p=x"),
+                 "positional-only": ("p, /", "x"), "*args": ("*p", "x"), "**kwargs": ("**p", "p=x")}
+        for kind, (param, arg) in kinds.items():
+            with self.subTest(param=kind):
+                src = (f"def new_prompt(loop, row, {param}):\n" + build + "    return p\n"
+                       "def launch(self, row, x):\n"
+                       f"    return _Launch(new_prompt(self.loop, row, {arg}))\n")
+                found = self.new(src)
+                self.assertEqual(list(found.values()), [False], src)
+        # A parameter that only feeds a builder leaves the helper trusted.
+        feeds = ("def new_prompt(loop, row, extra):\n"
+                 "    return ci_fix_prompt(loop, row, extra, [])\n"
+                 "def launch(self, row):\n    return _Launch(new_prompt(self.loop, row, None))\n")
+        found = self.new(feeds)
+        self.assertEqual(list(found.values()), [True])
 
 
 if __name__ == "__main__":

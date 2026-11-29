@@ -1,6 +1,8 @@
-"""The #515 seat-prompt scans that tests/test_maintainer_pr_reviews.py runs: ``builders`` and
-``scan`` find every function that renders an isolated seat prompt, and ``launch_sinks`` every
-place a prompt is handed to a seat, with whether it comes from a listed builder."""
+"""The #515 seat-prompt scans that tests/test_prompt_sinks.py runs: ``builders`` and ``scan``
+find every function that renders an isolated seat prompt, and ``launch_sinks`` every place a
+prompt is handed to a seat, with whether it comes from a listed builder. It lives outside tests/
+so a test of it runs against the scan of the tree it is in, not a copy brought along with the
+test."""
 import ast
 from pathlib import Path
 
@@ -50,19 +52,22 @@ def _call_name(call) -> str:
     return fn.attr if isinstance(fn, ast.Attribute) else fn.id if isinstance(fn, ast.Name) else ""
 
 
-# Binds a name to a value no scan can follow: a loop or ``with`` target, a comprehension's, an
-# ``except … as``, an import, or an annotation with no value.
+# Binds a name to a value no scan can follow: a parameter, a loop or ``with`` target, a
+# comprehension's, an ``except … as``, an import, or an annotation with no value.
 _UNKNOWN = ast.Constant(None)
 
 
 def _assigned(fn) -> dict[str, list]:
     """``name -> [value, ...]`` for every way ``fn`` binds a name: ``=`` (each name of a tuple
     target maps to the whole value), ``+=`` (its right side), ``:=``, an annotated ``=``, and
-    ``_UNKNOWN`` for every binding whose value is not an expression here (#2737)."""
+    ``_UNKNOWN`` for every binding whose value is not an expression here (#2737), a parameter
+    included: what the caller passed is not a sourced prompt (#2803 review F1)."""
     out: dict[str, list] = {}
     for node in ast.walk(fn):
         pairs = []
-        if isinstance(node, ast.Assign):
+        if isinstance(node, ast.arg):
+            out.setdefault(node.arg, []).append(_UNKNOWN)
+        elif isinstance(node, ast.Assign):
             pairs = [(target, node.value) for target in node.targets]
         elif isinstance(node, (ast.AugAssign, ast.AnnAssign, ast.NamedExpr)):
             pairs = [(node.target, node.value or _UNKNOWN)]

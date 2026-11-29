@@ -13,11 +13,11 @@ import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_ho
 import ast
 import importlib
 import pathlib
-import re
 import sys
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tools"))
 from diaktoros import config  # noqa: E402
 
 PACKAGE = pathlib.Path(config.__file__).resolve().parent
@@ -37,37 +37,11 @@ def _top_level_names(path: pathlib.Path) -> set[str]:
     return names
 
 
-def _config_names(tree: ast.Module) -> set[str]:
-    """The local names bound to the config package: ``config`` itself, and any alias an import
-    gives it (``from .. import config as c``, ``import diaktoros.config as c``)."""
-    names = {"config"}
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            names.update(alias.asname for alias in node.names
-                         if alias.asname and alias.name.rsplit(".", 1)[-1] == "config")
-    return names
-
-
 def _moved_references(source: str, moved: set[str]) -> list[str]:
-    """Each executable reference to a moved name through the config package, as ``line: code``:
-    an attribute read (``config.X``, an alias's, or a chain's ``….config.X``) or a getattr-family
-    call naming it in a literal. Read from the AST, so a comment or a string (a docstring
-    included) never counts and an f-string's expressions do (#2741). A name built at run time
-    (``getattr(config, name)``) is out of reach of any static scan."""
-    tree = ast.parse(source)
-    names, out = _config_names(tree), []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute) and node.attr in moved and (
-                (isinstance(node.value, ast.Name) and node.value.id in names)
-                or (isinstance(node.value, ast.Attribute) and node.value.attr == "config")):
-            out.append((node.lineno, ast.unparse(node)))
-        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-              and node.func.id in ("getattr", "hasattr", "setattr", "delattr")
-              and len(node.args) >= 2 and isinstance(node.args[0], ast.Name)
-              and node.args[0].id in names and isinstance(node.args[1], ast.Constant)
-              and node.args[1].value in moved):
-            out.append((node.lineno, ast.unparse(node)))
-    return [f"{line}: {code}" for line, code in sorted(out)]
+    """``tools/config_refs.py``'s scan, imported when a test runs, so a tree without it fails
+    the test that needs it rather than the whole module."""
+    import config_refs
+    return config_refs.moved_references(source, moved)
 
 
 class Split(unittest.TestCase):
@@ -101,6 +75,7 @@ class Split(unittest.TestCase):
         # The forms a `config.X` sweep misses, each of which once kept a test passing while it
         # checked nothing: getattr/hasattr by string (a fallback branch, or None), a chain through
         # another module (`routes.config.guard_network`), and a string patch target.
+        import re
         moved = {name for sub in SUBMODULES for name in _top_level_names(PACKAGE / f"{sub}.py")}
         alt = "|".join(sorted(map(re.escape, moved), key=len, reverse=True))
         pattern = re.compile(rf"""\b(?:getattr|hasattr|setattr|delattr)\(\s*\w*config\w*\s*,\s*["']"""

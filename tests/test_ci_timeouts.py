@@ -16,9 +16,15 @@ WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 # a change to it (review of #2700, F2), as test_run_supervisor_modules does for its shadow rules.
 sys.path.insert(0, str(ROOT / "tools"))
 import workflow_jobs  # noqa: E402
-import workflow_subset  # noqa: E402
 
 jobs, missing = workflow_jobs.jobs, workflow_jobs.missing
+
+
+def unreadable(text: str):
+    """``tools/workflow_subset.py``'s check, imported when a test runs, so a tree without it
+    fails the tests that need it rather than the whole module."""
+    import workflow_subset
+    return workflow_subset.unreadable(text)
 
 
 class Timeouts(unittest.TestCase):
@@ -120,7 +126,7 @@ class Subset(unittest.TestCase):
         }
         for text, reason in cases.items():
             with self.subTest(text=text):
-                self.assertIn(reason, workflow_subset.unreadable(text) or "")
+                self.assertIn(reason, unreadable(text) or "")
 
     def test_the_subset_reads_what_the_real_workflows_write(self):
         # Controls: CRLF, comments, a one-line flow sequence, a quoted job id, and a block
@@ -132,10 +138,10 @@ class Subset(unittest.TestCase):
                      self.JOB.replace("ok:", '"ok":   # c') + '    needs: ["a", b]  # c\n',
                      "# c\n" + self.JOB + "# end\n"):
             with self.subTest(text=text):
-                self.assertIsNone(workflow_subset.unreadable(text))
+                self.assertIsNone(unreadable(text))
         for path in WORKFLOW.parent.glob("*.y*ml"):
             with self.subTest(workflow=path.name):
-                self.assertIsNone(workflow_subset.unreadable(path.read_text()))
+                self.assertIsNone(unreadable(path.read_text()))
 
 
 class RealWorkflow(unittest.TestCase):
