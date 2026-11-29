@@ -110,6 +110,24 @@ def owed_shadow(sup, con, loop, first):
     return owed
 
 
+def owe_shadow_notice(sup, con, st, loop, first, run_id: str) -> None:
+    """Before ``retry`` re-arms a shadow run: the observer notice its end still owes, kept by
+    ``shadow_notice.owe`` (#2802 review F2), since the re-arm overwrites that end. Best effort,
+    as every shadow notice is: a notice never refuses or changes the run."""
+    if first is None or first['seat'] != run_supervisor.SHADOW or st is None or loop is None:
+        return
+    try:
+        from .. import shadow_notice
+        row = con.execute('SELECT state FROM runs WHERE id=?', (run_id,)).fetchone()
+        review = con.execute('SELECT verdict FROM shadow_reviews WHERE run_id=? ORDER BY '
+                             'created DESC LIMIT 1', (run_id,)).fetchone()
+        if row is not None:
+            shadow_notice.owe(loop, st, first['pr'], first['head'], run_id, str(row['state']),
+                              str(review['verdict']) if review else '', db=sup.db)
+    except Exception:
+        pass
+
+
 def policy(first, st) -> tuple[int | None, str]:
     """``(admitted, refusal)``: the push admission ``retry`` writes on a fixer run (None for any
     other seat), and why the retry is refused by policy, ``''`` when it is not. Read under the

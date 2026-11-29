@@ -26,13 +26,21 @@ re-arms the same run id, so a shadow that failed (its no-verdict notice settled)
 recorded a verdict still owes that verdict's notice. A run that owes none is never settled; the
 sweep re-decides it from local reads only (the reviews are the sweep's own). A new head or run
 replaces the entry, so the file holds one small entry per PR.
+
+The same retry overwrites the run's state and verdict, so a notice the ended run still owed (its
+finish's GitHub read failed, or no finish ran: a cancel, a lost worker) would be lost with them
+when the retry comes before the sweep (#2802 review F2). ``owe``, called by ``retry`` before it
+re-arms a shadow run, keeps that run's end in the entry (``owed``: run and kind → state and
+verdict, kept for the head whichever run the entry settles), and ``reconcile`` sends each one owed
+before the run's current end.
 """
 from __future__ import annotations
 
 from . import config, gate, gh, merge_check, observer, transition
 
 EVENT = "shadow"
-FILE = "shadow-notices.json"     # {PR: {"head", "run", "kinds"}}: the run's settled notices
+# {PR: {"head", "run", "kinds", "owed"}}: the run's settled notices, and the ends it owes one for
+FILE = "shadow-notices.json"
 
 
 def read_reviews(loop: dict, st, number: int, head: str):
@@ -107,32 +115,73 @@ def send(loop: dict, st, number: int, head: str, run_id: str, state: str, verdic
     return True
 
 
-def _kinds(entry, head: str, run_id: str) -> list:
-    """The kinds ``entry`` settles for this run at ``head``: none for another head or run."""
-    if not isinstance(entry, dict) or entry.get("head") != head or entry.get("run") != run_id:
-        return []
-    kinds = entry.get("kinds")
-    return [k for k in kinds if isinstance(k, str)] if isinstance(kinds, list) else []
+def _data(st) -> dict:
+    data = st.kv_get(st.dir / FILE, {})
+    return data if isinstance(data, dict) else {}
+
+
+def _entry(data: dict, number: int, head: str, run_id: str) -> dict:
+    """The PR's entry as ``{"head", "run", "kinds", "owed"}`` for this run at ``head``: another
+    head starts it afresh; another run keeps only what is owed at the head (``owe``)."""
+    entry = data.get(str(number))
+    if not isinstance(entry, dict) or entry.get("head") != head:
+        return {"head": head, "run": run_id, "kinds": [], "owed": {}}
+    owed = entry.get("owed")
+    owed = {k: v for k, v in owed.items() if isinstance(v, dict)} if isinstance(owed, dict) else {}
+    kinds = entry.get("kinds") if entry.get("run") == run_id else []
+    return {"head": head, "run": run_id, "owed": owed,
+            "kinds": [k for k in kinds if isinstance(k, str)] if isinstance(kinds, list) else []}
+
+
+def _owed_key(run_id: str, kind: str) -> str:
+    return f"{run_id}:{kind}"
 
 
 def settled(st, number: int, head: str, run_id: str, kind: str) -> bool:
     """Whether ``FILE`` says this run's ``kind`` of notice at ``head`` was already handed to the
     observer."""
     with st.locked():
-        data = st.kv_get(st.dir / FILE, {})
-    return kind in _kinds(data.get(str(number)) if isinstance(data, dict) else None, head, run_id)
+        return kind in _entry(_data(st), number, head, run_id)["kinds"]
 
 
 def _settle(st, number: int, head: str, run_id: str, kind: str) -> None:
     """Record that this run's ``kind`` of notice is settled: the PR's one entry, which a newer
     head or run replaces, and to which another kind of the same run is added."""
     with st.locked():
-        data = st.kv_get(st.dir / FILE, {})
-        data = data if isinstance(data, dict) else {}
-        kinds = _kinds(data.get(str(number)), head, run_id)
-        data[str(number)] = {"head": head, "run": run_id,
-                             "kinds": kinds if kind in kinds else [*kinds, kind]}
+        data = _data(st)
+        entry = _entry(data, number, head, run_id)
+        entry["owed"].pop(_owed_key(run_id, kind), None)
+        if kind not in entry["kinds"]:
+            entry["kinds"].append(kind)
+        data[str(number)] = entry
         st.kv_set(st.dir / FILE, data)
+
+
+def owe(loop: dict, st, number: int, head: str, run_id: str, state: str, verdict: str,
+        db=None) -> None:
+    """Keep the notice an ended shadow run owes, before ``RunIntake.retry`` re-arms it and
+    overwrites its state and verdict (see the module docstring); nothing when it owes none or
+    its notice is settled. ``reconcile`` sends it."""
+    got = compose(loop, st, number, head, state, verdict, None, db)
+    if got is None:
+        return
+    with st.locked():
+        data = _data(st)
+        entry = _entry(data, number, head, run_id)
+        if got[0] in entry["kinds"]:
+            return
+        entry["owed"][_owed_key(run_id, got[0])] = {"run": run_id, "state": state,
+                                                     "verdict": verdict}
+        data[str(number)] = entry
+        st.kv_set(st.dir / FILE, data)
+
+
+def _owed(st, number: int, head: str) -> list:
+    """``[(run_id, state, verdict)]`` the PR's entry keeps owed at ``head`` (``owe``)."""
+    with st.locked():
+        entry = _entry(_data(st), number, head, "")
+    return [(str(end["run"]), str(end.get("state") or ""), str(end.get("verdict") or ""))
+            for end in entry["owed"].values() if isinstance(end.get("run"), str)]
 
 
 def _newest_ended_run(loop: dict, number: int, head: str, db=None):
@@ -165,11 +214,14 @@ def reconcile(loop: dict, st, number: int, head: str, reviews, escalated: str | 
     """The sweep's pass at an approved head: send the notice the newest ended shadow run of the
     active reviewer turn still owes, however long ago it ended (see the module docstring).
     ``escalated`` is the sweep's own ``shadow_escalation`` outcome for the head."""
+    sent = False
+    for run_id, state, verdict in _owed(st, number, head):     # ends a retry overwrote first
+        sent = send(loop, st, number, head, run_id, state, verdict, escalated, reviews, db) or sent
     run = _newest_ended_run(loop, number, head, db)
     if run is None:
-        return False
+        return sent
     run_id, state, verdict = run
     got = compose(loop, st, number, head, state, verdict, escalated, db)
     if got is None or settled(st, number, head, run_id, got[0]):
-        return False                         # owes none, or handed over already
-    return send(loop, st, number, head, run_id, state, verdict, escalated, reviews, db)
+        return sent                          # owes none, or handed over already
+    return send(loop, st, number, head, run_id, state, verdict, escalated, reviews, db) or sent

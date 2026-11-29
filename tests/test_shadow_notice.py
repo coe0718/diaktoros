@@ -107,13 +107,19 @@ class Notice(unittest.TestCase):
         self.assertEqual(self.deliver.call_count, sent)
         self.assertEqual(len(self.notices()), 1)
 
-    def retried(self, submissions, verdict_kind):
+    def retried(self, submissions, verdict_kind, deferred=False):
         """#2799 (F7): a shadow that failed, its no-verdict notice sent, then retried under the
         same run id (``RunIntake.retry``) and recording a verdict: that verdict's notice too,
-        each once, however many times the finish's rule and the sweep see it."""
+        each once, however many times the finish's rule and the sweep see it. ``deferred``: the
+        failure's notice was not sent (the finish's GitHub read failed) when the operator
+        retried, before any sweep (#2802 review F2): the sweep still sends it."""
         self.use(escalate=True)
-        sup, row = self.run_shadow([], rc=1, reviews=[APPROVAL])
+        with mock.patch.object(shadow_notice, "read_reviews",
+                               side_effect=OSError("outage") if deferred else
+                               shadow_notice.read_reviews):
+            sup, row = self.run_shadow([], rc=1, reviews=[APPROVAL])
         self.assertEqual(row["state"], "failed", row)
+        self.assertEqual(len(self.notices()), 0 if deferred else 1)
         with mock.patch.object(config, "by_repo", return_value=self.loop):
             sup.retry(row["id"])
         with mock.patch("diaktoros.gate.breach", return_value="new"):
@@ -132,6 +138,12 @@ class Notice(unittest.TestCase):
 
     def test_a_retried_run_that_dissents_sends_its_urgent_dissent_too(self):
         self.retried(DISSENT, "disagrees")
+
+    def test_a_failure_whose_notice_was_unsent_at_the_retry_is_still_sent(self):
+        for submissions, kind in ((OK, "approved"), (DISSENT, "disagrees")):
+            with self.subTest(verdict=kind):
+                self.setUp()
+                self.retried(submissions, kind, deferred=True)
 
     def test_no_notice_on_a_head_the_reviewer_did_not_approve(self):
         self.run_shadow([{"verdict": "APPROVE", "body": "ok", "authorized": True}],
@@ -257,6 +269,7 @@ class Notice(unittest.TestCase):
         [n] = self.notices()
         self.assertEqual((n["outcome_kind"], n["urgent"], n["identity"]),
                          ("no-verdict", True, run_id))
+        self.assertEqual(self.deliver.call_count, 1)        # delivered once (#2802 review F1)
         self.assertIn(f"shadow ended {state} with no verdict @{SHORT}", n["outcome"])
 
     def test_digest_keeps_what_the_shadow_decided_and_the_check(self):
