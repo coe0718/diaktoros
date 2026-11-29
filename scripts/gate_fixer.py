@@ -342,8 +342,11 @@ def _return_to_author(loop: dict, st, number: int, pr_head: str, prior: int, rev
 
 def _adjudicated_instead(loop: dict, st, number: int, pr_head: str, prior: int) -> None:
     """Silence when this head is already escalated, or when this verdict reaches the cap (the
-    PR is handed to adjudication instead of a fix). Returns only when neither applies."""
-    if gate.escalated(st.breach_get(number), pr_head):
+    PR is handed to adjudication instead of a fix). Returns only when neither applies. An
+    agreeing shadow escalation's hold, whose ruling has nothing to rule on, goes first (#2698)."""
+    from diaktoros.gate import shadow_retired
+    if gate.escalated(shadow_retired.reconcile(loop, st, number, pr_head, st.breach_get(number)),
+                      pr_head):
         silence(f"#{number} @ {pr_head[:7]} is escalated to adjudication — no fix turn")
     if prior + 1 >= loop["cap"]:
         outcome = gate.breach(loop, st, number, pr_head, prior + 1,

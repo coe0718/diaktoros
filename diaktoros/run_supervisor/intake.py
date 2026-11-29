@@ -318,6 +318,8 @@ class RunIntake:
             if refused or isinstance(shadow, str):
                 con.execute('COMMIT')
                 raise ValueError(refused or shadow)
+            # Also only now (#2802 review F4): a refused retry keeps no owed notice either.
+            retry_terms.owe_shadow_notice(self, con, st, loop, first, run_id)
             if admitted is not None:
                 con.execute('UPDATE runs SET push_admitted=? WHERE id=?', (admitted, run_id))
             self._rearm(con, run_id, reset=True, budget=budget)

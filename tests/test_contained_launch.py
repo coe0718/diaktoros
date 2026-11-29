@@ -614,7 +614,10 @@ class ProductionLaunch(Base):
                 self.assertTrue(observed["stdout"].startswith(stdout[-margin * keep_out:]))
                 self.assertNotIn("OLD", observed["stdout"])
                 self.assertEqual(observed["stderr"], stderr[-margin * keep_err:])
-                detail = run_supervisor.output_detail(observed["stdout"], observed["stderr"])
+                # The capture reports its cut apart from the text (#2697).
+                self.assertEqual(observed["detail_cut"], ["stdout", "stderr"])
+                detail = run_supervisor.output_detail(observed["stdout"], observed["stderr"],
+                                                      cut=tuple(observed["detail_cut"]))
                 self.assertIn("y" * (keep_out - 3) + "END", detail)
                 self.assertNotIn("x", detail)
                 self.assertIn("stderr: […]" + "f" * keep_err + "\n", detail)
