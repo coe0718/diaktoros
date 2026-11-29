@@ -298,13 +298,21 @@ def refresh(loop: dict, st, only: set[int] | None = None, log=lambda _msg: None)
     return written
 
 
-def has_head(st, number: int, head: str) -> bool:
-    """Whether ``merge-check.json`` already holds ``head`` for this PR: the check was decided
-    (or marked pending) for it, so nothing new has to be posted on its account."""
+def posted_state(st, number: int, head: str) -> str | None:
+    """The state ``merge-check.json`` last recorded posting for this PR at ``head`` (``success``,
+    ``pending`` or ``failure``), or None when nothing is recorded for that head."""
     with st.locked():
         memory = st.kv_get(st.dir / FILE, {})
     last = memory.get(str(number)) if isinstance(memory, dict) else None
-    return isinstance(last, dict) and last.get("head") == head
+    if not isinstance(last, dict) or last.get("head") != head:
+        return None
+    return str(last.get("state") or "")
+
+
+def has_head(st, number: int, head: str) -> bool:
+    """Whether ``merge-check.json`` already holds ``head`` for this PR: the check was decided
+    (or marked pending) for it, so nothing new has to be posted on its account."""
+    return posted_state(st, number, head) is not None
 
 
 def mark_pending(loop: dict, st, number: int, head: str, why: str) -> bool:

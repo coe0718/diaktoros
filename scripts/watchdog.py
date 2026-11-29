@@ -51,6 +51,7 @@ from diaktoros import push_settle  # noqa: E402
 from diaktoros import review_asks  # noqa: E402
 from diaktoros import ruling_issues  # noqa: E402
 from diaktoros import shadow_issues  # noqa: E402
+from diaktoros import shadow_notice  # noqa: E402
 from diaktoros import review_kick  # noqa: E402
 from diaktoros import (  # noqa: E402
     ci_fix,
@@ -615,12 +616,20 @@ def _approved(c: _Sweep, pr: dict, number: int, head: str, reviews: list) -> Non
     loop, st = c.loop, c.st
     # #1004: unless the shadow review disagrees, then it goes for a ruling (once per
     # head; the shadow's own finish tries first, this is the backstop).
+    escalated = None
     try:
-        if gate.shadows.shadow_escalation(loop, st, number, head, reviews) == "new":
+        escalated = gate.shadows.shadow_escalation(loop, st, number, head, reviews)
+        if escalated == "new":
             log(f"#{number} @ {head[:7]} shadow review disagrees with the approval: "
                 "sent for a ruling")
     except Exception as exc:
         log(f"#{number} shadow escalation check failed: {type(exc).__name__}: {exc}")
+    try:
+        # #1424: the shadow notice its finish could not send (a failed GitHub read, a cancel
+        # before launch, a lost worker); the observer key keeps it to one.
+        shadow_notice.reconcile(loop, st, number, head, reviews, escalated)
+    except Exception as exc:
+        log(f"#{number} shadow notice check failed: {type(exc).__name__}: {exc}")
     try:
         # #1004 part 3: an upheld ruling's fix, if the ruling's own delivery did not
         # queue it (same turn key, so never twice).

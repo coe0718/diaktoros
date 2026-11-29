@@ -81,6 +81,7 @@ class _Turn:
     loop: dict | None = None
     launched: bool = False     # its merge check says it is running (#753)
     recorded: bool | None = None   # a shadow's submission written (#1361); None: not tried yet
+    escalated: str | None = None   # the shadow's ``shadow_escalation`` outcome (#1424); None: none
 
 
 class _Launch(NamedTuple):
@@ -1338,7 +1339,10 @@ class ClaimAndLaunch(TurnHolds):
         # state is written (#1786 for a shadow, #1163 for its recorded verdict, #753 for a turn
         # the check names), whatever the outcome.
         self._refresh_check(turn.loop, turn.row, state, launched=turn.launched)
-        if not shadow:
-            # A shadow turn is no part of the loop (#218): its failure pages nobody.
+        if shadow:
+            # A shadow turn is no part of the loop (#218): its failure pages nobody, but with
+            # ``shadow.escalate`` on its end at an approved head decides the merge (#1424).
+            self._shadow_notice(turn, state)
+        else:
             self.failure_notice(run_id, state)
         self.recover()
