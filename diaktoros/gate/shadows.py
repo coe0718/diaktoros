@@ -464,6 +464,8 @@ def shadow_escalation(loop: dict, st, number: int, head: str, reviews, db=None) 
     ruling prompt says the reviewer approved the head, which it no longer vouches for. Once per
     shadow review: the breach marker dedups, and a dissent newer than the head's ruling goes as
     the next round (#1111). ``gate.breach``'s outcome, or why nothing was sent."""
+    from . import shadow_retired   # #2688 F1, before the guards: an unapproved head too (#2698)
+    marker = shadow_retired.reconcile(loop, st, number, head, st.breach_get(number), db)
     if not config.shadow_escalate(loop):
         return "off"
     if not loop.get("adjudicator", {}).get("route"):
@@ -476,8 +478,6 @@ def shadow_escalation(loop: dict, st, number: int, head: str, reviews, db=None) 
         return "not approved"
     if stale_approval.is_stale(st.watch(), number, head):
         return "not approved"             # the one test ``ready`` and ``explain`` apply
-    from . import shadow_retired      # #2688 review F1: a ruling run that found it agreeing
-    marker = shadow_retired.reconcile(loop, st, number, head, st.breach_get(number), db)
     read = _shadow_review_and_ruling(loop, number, head, marker, db)
     if read is None:
         return "ledger unreadable"

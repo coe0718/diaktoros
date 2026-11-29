@@ -78,7 +78,7 @@ from diaktoros import (  # noqa: E402
     watch_stacked,
 )
 from diaktoros.gate import failures as gate_failures
-from diaktoros.gate import shims as gate_shims
+from diaktoros.gate import shadow_retired, shims as gate_shims
 from diaktoros.util import age_min, epoch, log, now_iso  # noqa: E402
 
 # #532: how long a head may sit with a pending, unannounced review request before the sweep
@@ -575,6 +575,13 @@ def _judge_pr(c: _Sweep, pr: dict, number: int, head: str, author: str) -> None:
     if latest is not None and gh.review_state(latest) == "APPROVED":
         _approved(c, pr, number, head, reviews)
         return                                    # approved at this head: the loop is done here
+    # #2698: a shadow escalation whose ruling run found the review agreeing parks no head the
+    # reviewer no longer approves either (_approved's gate pass retires it at an approved one).
+    key = f"{loop['repo']}#{number}"
+    try:
+        c.breach[key] = shadow_retired.reconcile(loop, st, number, head, c.breach.get(key))
+    except Exception as exc:
+        log(f"#{number} shadow escalation retirement failed: {type(exc).__name__}: {exc}")
     kind = _stall_kind(c, pr, number, head, author, reviews, latest, boundary)
     if kind and c.due(stall_key(number, head, kind)):
         c.alerts.append((number, kind, (pr.get("title") or "")[:60]))
