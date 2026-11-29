@@ -1,6 +1,7 @@
 """Scoped broker IPC: real UDS, strict frames, mocked GitHub REST and optional bwrap."""
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import _ci_green  # noqa: E402  CI reads as green unless a test says otherwise
+import _pr_files  # noqa: E402  a PR file list outside the Interactions paths (#538)
 import errno
 import json
 import os
@@ -51,6 +52,7 @@ class BrokerIPCBase(unittest.TestCase):
         patch = mock.patch.object(gh, "api", side_effect=_ci_green.green(api))
         patch.start()
         self.addCleanup(patch.stop)
+        _pr_files.listed(self)          # #538: a file list outside the Interactions paths
         self.reviews = [{'id': 41, 'state': 'CHANGES_REQUESTED', 'commit_id': HEAD,
                          'submitted_at': '2026-01-01T00:00:00Z',
                          'user': {'login': 'review'}}]

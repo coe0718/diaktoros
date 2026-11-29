@@ -5,6 +5,7 @@ private temporary directory, and the sandbox launcher is replaced where a turn i
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import _ci_green  # noqa: E402  CI reads as green unless a test says otherwise
+import _pr_files  # noqa: E402  a PR file list outside the Interactions paths (#538)
 import json
 import os
 from pathlib import Path
@@ -298,6 +299,7 @@ class Ruling(Base):
                 patch = mock.patch.object(target, name, value)
                 patch.start()
                 self.addCleanup(patch.stop)
+        _pr_files.listed(self)          # #538: the reviewer's review reads the file list
 
     def start(self, role="adjudicator", run_id=None):
         scope = broker_ipc.RunScope(REPO, 7, HEAD, role, "fix-7", run_id or self.run_id,
