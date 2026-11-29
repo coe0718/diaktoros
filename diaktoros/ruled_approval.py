@@ -35,14 +35,15 @@ denied step is never retried for that ruling, so once a human hold is cleared, a
 ACCEPT) finishes it. ``ready`` and the merge check show an uncertain or denied step with its
 reason. A wait
 (red or running CI before the approval, a maintainer hold, an unreadable read, including a GitHub
-read the broker's check could not make, ``broker.BrokerUnchecked``, #1704) writes nothing and is
-checked again on the next sweep.
+read the broker's check could not make, ``broker.BrokerUnchecked``, #1704, such as an App's token
+mint, #2750) writes nothing and is checked again on the next sweep. The broker's is bounded
+(``ruled_unchecked``, #2751): the merge check names its reason, and past an hour it is ``denied``.
 """
 from __future__ import annotations
 
 import time
 
-from . import broker, ci, config, gate, gh, pr_hold
+from . import broker, ci, config, gate, gh, pr_hold, ruled_unchecked
 from .run_supervisor import CI_WAIT_MAX_S, Supervisor, production_ledger, views
 from .ruled_wording import cite, named, ruling_tag
 
@@ -362,15 +363,14 @@ def _approve(loop: dict, sup, ruling: dict, number: int, branch: str, target: in
     """The approval step, with the review it overrules recorded first."""
     repo, head, run = loop["repo"], ruling["head"], ruling["run_id"]
     try:
-        login = broker.authorize_adjudicator(loop, repo=repo, number=number, head=head,
-                                             branch=branch)
-    except broker.BrokerUnchecked as exc:                # a failed read, not a refusal: wait
-        log(f"#{number} @ {head[:7]}: the approval on the ACCEPT waits: {exc}")
-        return False
+        login = ruled_unchecked.adjudicator_or_wait(loop, number=number, head=head, branch=branch, run=run,
+                                          step="approve", log=log)
     except broker.BrokerDenied as exc:
         sup.ruled_approval_step(repo, number, head, run, "approve", "denied", error=str(exc)[:200])
         log(f"#{number} @ {head[:7]}: not approved on the ACCEPT: {exc}")
         return True
+    if login is None:                                    # a failed read, not a refusal: wait
+        return False
     if not _still_current(loop, number, ruling, "approve", target) or not sup.ruled_approval_step(
             repo, number, head, run, "approve", "posting", overruled=target, claim=True):
         return False
@@ -399,14 +399,13 @@ def _dismiss(loop: dict, sup, ruling: dict, reviews: list, number: int, branch: 
     if review is None or gh.review_state(review) != "CHANGES_REQUESTED":
         return sup.ruled_approval_step(repo, number, head, run, "dismiss", "none")
     try:
-        login = broker.authorize_adjudicator(loop, repo=repo, number=number, head=head,
-                                             branch=branch)
-    except broker.BrokerUnchecked as exc:                # a failed read, not a refusal: wait
-        log(f"#{number} @ {head[:7]}: the dismissal on the ACCEPT waits: {exc}")
-        return False
+        login = ruled_unchecked.adjudicator_or_wait(loop, number=number, head=head, branch=branch, run=run,
+                                          step="dismiss", log=log)
     except broker.BrokerDenied as exc:
         return sup.ruled_approval_step(repo, number, head, run, "dismiss", "denied",
                                        error=str(exc)[:200])
+    if login is None:                                    # a failed read, not a refusal: wait
+        return False
     if not _still_current(loop, number, ruling, "dismiss", target) or not sup.ruled_approval_step(
             repo, number, head, run, "dismiss", "posting", claim=True):
         return False

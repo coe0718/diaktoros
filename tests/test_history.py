@@ -19,7 +19,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_fixer_gating as fg  # noqa: E402
-from diaktoros import cli, config, gh, history, history_render, run_supervisor  # noqa: E402
+from diaktoros import (cli, config, gh, history, history_render, merge_only,  # noqa: E402
+                       run_supervisor)
 from diaktoros.state import ledger  # noqa: E402
 
 A, B = "a" * 40, "b" * 40
@@ -116,9 +117,30 @@ class History(fg.Base):
                                    pr_commits_read=read("commits", COMMITS),
                                    issue_comments_read=read("comments", COMMENTS))
 
-    def collect(self, offline=False):
-        with self.github():
-            return history.collect(self.loop, self.db, 7, offline, lambda text: text)
+    def collect(self, offline=False, merged_from=""):
+        """``merged_from``: what ``merge_only.lookup`` answers for a head (round 2's is B)."""
+        answer = merged_from if callable(merged_from) else lambda loop, head: merged_from
+        with self.github(), mock.patch.object(merge_only, "lookup", side_effect=answer) as look:
+            data = history.collect(self.loop, self.db, 7, offline, lambda text: text)
+        self.looked = [c.args[1] for c in look.call_args_list]
+        return data
+
+    def test_a_head_that_only_merged_the_base_is_marked_by_the_shared_check(self):
+        # #2743 (review of #2771, F4): history asks the same merge-only check as the sweep and
+        # the gates, for each later round's head, and says so on that round.
+        self.cycle()
+        data = self.collect(merged_from=lambda loop, head: A if head == B else "")
+        self.assertEqual(self.looked, [B])                 # round 1 has no head before it
+        self.assertEqual([r["merge_only_from"] for r in data["rounds"]], ["", A])
+        self.assertIn("round 2 @ bbbbbbb (only merges the base since aaaaaaa)",
+                      history_render.text(data))
+        self.assertIn("(only merges the base since `aaaaaaa`)", history_render.markdown(data))
+        self.assertNotIn("only merges", history_render.text(self.collect()))
+        unread = self.collect(merged_from=merge_only.UNKNOWN)
+        self.assertIn("whether round 2's head only merged the base is unread", unread["gaps"][0])
+        self.assertEqual(unread["rounds"][1]["merge_only_from"], "")
+        self.collect(offline=True)
+        self.assertEqual(self.looked, [])                  # --offline reads no GitHub
 
     def test_a_merged_pr_s_rounds_seats_ruling_and_finding_lives(self):
         self.cycle()

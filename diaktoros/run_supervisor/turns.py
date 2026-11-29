@@ -81,6 +81,7 @@ class _Turn:
     loop: dict | None = None
     launched: bool = False     # its merge check says it is running (#753)
     recorded: bool | None = None   # a shadow's submission written (#1361); None: not tried yet
+    escalated: str | None = None   # the shadow's ``shadow_escalation`` outcome (#1424); None: none
 
 
 class _Launch(NamedTuple):
@@ -145,8 +146,10 @@ def unsettled_ci(checks, after_ci: bool) -> str:
     return ""
 
 
-def _ci_hold_text(head: str, checks, fixing: bool, red: bool, review_only: bool) -> str:
-    """The hold's one line, from the gated ``checks`` that decided it."""
+def _ci_hold_text(head: str, checks, fixing: bool, red: bool, review_only: bool,
+                  base: str = "") -> str:
+    """The hold's one line, from the gated ``checks`` that decided it; ``base``: the base commit
+    red on the same checks (``ci_fix.base_red``)."""
     from .. import ci
     return run_supervisor.ci_hold_line(head, (
                f"{len(checks.cancelled)} check(s) cancelled, re-run them on "
@@ -157,6 +160,8 @@ def _ci_hold_text(head: str, checks, fixing: bool, red: bool, review_only: bool)
                f"{len(checks.failed)} {run_supervisor.CI_FAILED_WAIT} "
                f"({ci._names(checks.failed[:5])}); "
                + ("no fixer takes a review-only PR" if review_only else
+                  f"also red on {base[:7]}, the base commit this head only merged: the base's "
+                  "failure" if base else
                   "the fixer's CI fixes are done")
                if red else
                f"{len(checks.missing)} required check(s) never reported "
@@ -1109,6 +1114,9 @@ class ClaimAndLaunch(TurnHolds):
         names = ci_fix.failing(state, config.required_checks(loop))
         if not names:
             raise ValueError('CI no longer failing at this head')
+        if ci_fix.base_red(loop, row['head'], names):
+            # The base it merged turned red on these checks while the turn waited (#2743 F1).
+            raise ValueError(ci_fix.BASE_ENDED)
         prompt = turn_prompts.ci_fix_prompt(loop, row, state, names)
         return _Launch(prompt, broker_ipc.RunScope(
             row["repo"], row["pr"], row["head"], row["seat"], head["ref"], row['id'],
@@ -1331,7 +1339,10 @@ class ClaimAndLaunch(TurnHolds):
         # state is written (#1786 for a shadow, #1163 for its recorded verdict, #753 for a turn
         # the check names), whatever the outcome.
         self._refresh_check(turn.loop, turn.row, state, launched=turn.launched)
-        if not shadow:
-            # A shadow turn is no part of the loop (#218): its failure pages nobody.
+        if shadow:
+            # A shadow turn is no part of the loop (#218): its failure pages nobody, but with
+            # ``shadow.escalate`` on its end at an approved head decides the merge (#1424).
+            self._shadow_notice(turn, state)
+        else:
             self.failure_notice(run_id, state)
         self.recover()

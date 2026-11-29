@@ -25,7 +25,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from diaktoros import base_merge, broker, ci, config, gate, gh, observer, ready  # noqa: E402
 from diaktoros import ruled_approval, safe_push, watch_conflicts  # noqa: E402
-from diaktoros import merge_only  # noqa: E402
+from diaktoros import ci_fix, merge_only, pacing  # noqa: E402
+from diaktoros.run_supervisor import production_ledger  # noqa: E402
 from diaktoros.run_supervisor import views  # noqa: E402
 from diaktoros import state as state_mod  # noqa: E402
 from diaktoros.config import settings_form  # noqa: E402
@@ -196,6 +197,35 @@ class Carries(Base):
         base_merge._record(self.st, a, {"number": 7, "from": b, "review": 11, "at": 2})
         base_merge._record(self.st, b, {"number": 7, "from": a, "review": 11, "at": 3})
         self.assertIsNone(gate.latest_effective_review_at_head(self.reviews, self.loop, a))
+
+
+class Neutral(Base):
+    """#2743 part 2: the host's base merge is no turn: it counts against no seat's pacing, spends
+    no CI fix of ``ci_fix_cap`` and no verdict of the cap, approved or not."""
+
+    def runs(self):
+        con = views.read_only_connect(production_ledger())
+        if con is None:
+            return []
+        try:
+            return con.execute("SELECT seat, turn_key FROM runs WHERE pr=7").fetchall()
+        finally:
+            con.close()
+
+    def assert_neutral(self):
+        new = self.update()
+        self.assertEqual(new, self.remote_head())
+        self.assertEqual({seat: pacing.turns_today("w", seat) for seat in ("fixer", "reviewer")},
+                         {"fixer": 0, "reviewer": 0})
+        self.assertEqual((self.runs(), ci_fix.rows(REPO, 7)), ([], []))
+        self.assertEqual(gate.verdicts(self.reviews, self.loop), [])
+
+    def test_a_host_merge_of_an_approved_head_spends_no_turn_ci_fix_or_verdict(self):
+        self.assert_neutral()
+
+    def test_a_host_merge_of_an_unreviewed_head_spends_none_either(self):
+        self.reviews = []
+        self.assert_neutral()
 
 
 class ReadLive(Base):
