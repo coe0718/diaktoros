@@ -7,7 +7,7 @@ It reads only ``c``, so it decides nothing ``explain`` did not already read.
 """
 from __future__ import annotations
 
-from . import config, explain, gate, pr_hold, review_asks, transition
+from . import config, explain, explain_red_ci, gate, pr_hold, review_asks, transition
 
 
 def next_step(c) -> tuple[str, str]:
@@ -18,7 +18,7 @@ def next_step(c) -> tuple[str, str]:
     c.verdict_at = f"the reviewer's verdict at head {c.short} (round {(c.spent or 0) + 1} of {c.cap}) — "
     return (_next_unread(c) or _next_approval(c) or _next_person(c) or _next_ruling(c)
             or _next_review_only(c) or _next_push_off(c) or _next_escalation(c)
-            or _next_lock(c) or _next_run(c))
+            or explain_red_ci.next_step(c) or _next_lock(c) or _next_run(c))
 
 
 def _next_unread(c) -> tuple[str, str] | None:

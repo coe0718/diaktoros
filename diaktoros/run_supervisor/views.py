@@ -352,6 +352,28 @@ NEWEST_TURN = ("SELECT state, turn_key, error FROM runs WHERE repo=? AND pr=? AN
                "seat=? ORDER BY updated DESC, created DESC LIMIT 1")
 
 
+def red_ci_hold(db: str | Path, repo: str, pr: int, head: str) -> str:
+    """The held line of this head's newest reviewer turn when failed required checks hold it
+    (``run_supervisor.waiting_hold`` is ``ci_failed``: a review-only PR, or a fixer's whose CI
+    fixes are done, #1110), else "": no such turn, another hold, or an unreadable ledger.
+    ``explain`` and ``ready`` both ask it here, so they name the hold ``status`` shows (#1123).
+    The newest row is ``turn_state``'s."""
+    held = red_ci_held_row(db, repo, pr, head)
+    return held['error'] if held else ''
+
+
+def red_ci_held_row(db: str | Path, repo: str, pr: int, head: str) -> dict | None:
+    """``{"error": held line, "created": queued epoch}`` of the turn ``red_ci_hold`` names, or
+    None. ``explain`` needs ``created`` too: past ``run_supervisor.CI_WAIT_MAX_S``
+    (``turns.ci_wait_expired``) only a red hold remains, so a cancelled, missing or running
+    check that follows it no longer holds the review (#1123 review F3)."""
+    row = _one(db, NEWEST_TURN.replace("state, turn_key, error", "state, error, created"),
+               (repo, pr, head, 'reviewer'))
+    if row and row[0] == 'waiting' and run_supervisor.waiting_hold(row[1]) == 'ci_failed':
+        return {'error': str(row[1]), 'created': float(row[2] or 0)}
+    return None
+
+
 def newest_turn(con, repo: str, pr: int, head: str, seat: str):
     """``(state, turn_key, error)`` of ``seat``'s newest row at this PR head by ``updated``, or None:
     the row ``turn_state`` reports. ``explain`` reads its key too, to name which of several turns at
