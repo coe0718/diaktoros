@@ -3,9 +3,10 @@
 ``output_detail`` redacts ``DETAIL_MARGIN`` times what it stores of each stream, then drops the
 first word of a window something cut (#2176). It read "cut" from the raw stream being at least
 the window's size, so a stream of exactly that size, which nothing cut, lost its first word once
-redaction collapsed the window below the stored size. A window is now cut when it starts
-``DETAIL_CUT``: ``tail``'s own mark, or the capture's (the production turn's ``_kept`` and the
-fixture's ``_file_tail`` mark their own cut). So a stream ``strip()`` or the non-printable
+redaction collapsed the window below the stored size. A window is now cut when ``tail``'s own
+window cut it, or when the capture that handed it over says it cut it (the production turn's
+``_kept`` and the fixture's ``_file_tail`` report their cut out of band, never in the text, so a
+stream that prints ``DETAIL_CUT`` itself is whole). So a stream ``strip()`` or the non-printable
 replacement shrinks into the window is whole too, and one decoding grows past it is cut.
 Driven through the real ``output_detail``, ``tail`` and both captures, on stdout and stderr.
 """
@@ -29,10 +30,10 @@ def stream(size: int, head: str = "keep ", end: str = "") -> str:
     return body[:size - len(end.encode())] + end
 
 
-def detail_of(name: str, value) -> str:
+def detail_of(name: str, value, cut: tuple = ()) -> str:
     """The stored detail of ``value`` as stream ``name``, without its ``name: `` label."""
     out = run_supervisor.output_detail(value if name == "stdout" else "",
-                                       value if name == "stderr" else "")
+                                       value if name == "stderr" else "", cut=cut)
     return out.removeprefix(f"{name}: ")
 
 
@@ -60,32 +61,35 @@ class WindowBoundary(unittest.TestCase):
                     self.assertNotIn("eep", detail)
 
     def captures(self, name: str, value: str) -> dict:
-        """What the production capture and the fixture's file tail hand ``output_detail``."""
+        """What the production capture and the fixture's file tail hand ``output_detail``, as
+        ``(text, cut)``: ``cut`` is the streams the capture says it cut."""
         with tempfile.TemporaryFile() as handle:
             handle.write(value.encode())
-            return {"production": trusted_turn._kept(value, name),
-                    "fixture": run_supervisor._file_tail(handle, self.window(name))}
+            kept = trusted_turn._kept(value, name, cut := [])
+            text, file_cut = run_supervisor._file_tail(handle, self.window(name))
+            return {"production": (kept, tuple(cut)),
+                    "fixture": (text, (name,) if file_cut else ())}
 
-    def test_each_capture_marks_only_its_own_cut(self):
+    def test_each_capture_reports_only_its_own_cut(self):
         for name in STREAMS:
             for size, kept in ((self.window(name) - 1, True), (self.window(name), True),
                                (self.window(name) + 1, False), (3 * self.window(name), False)):
-                for kind, value in self.captures(name, stream(size)).items():
+                for kind, (value, cut) in self.captures(name, stream(size)).items():
                     with self.subTest(stream=name, size=size, capture=kind):
                         raw = value.encode() if isinstance(value, str) else value
-                        self.assertEqual(raw.startswith(CUT.encode()), not kept)
-                        detail = detail_of(name, value)
+                        self.assertEqual(cut, () if kept else (name,))
+                        self.assertFalse(raw.startswith(CUT.encode()))      # never in band
+                        detail = detail_of(name, value, cut)
                         self.assertEqual(detail.startswith("keep [REDACTED] "), kept, detail[:40])
                         self.assertEqual(detail.startswith(CUT + " [REDACTED] "), not kept)
 
     def test_a_cut_stream_of_whitespace_is_left_out_as_before(self):
         for name in STREAMS:
-            for kind, value in self.captures(name, " \n" * self.window(name)).items():
+            for kind, (value, cut) in self.captures(name, " \n" * self.window(name)).items():
                 with self.subTest(stream=name, capture=kind):
-                    self.assertTrue((value.encode() if isinstance(value, str) else value)
-                                    .startswith(CUT.encode()))
-                    self.assertIsNone(run_supervisor.output_detail(value, ""))
-                    self.assertIsNone(run_supervisor.output_detail("", value))
+                    self.assertEqual(cut, (name,))
+                    self.assertIsNone(run_supervisor.output_detail(value, "", cut=("stdout",)))
+                    self.assertIsNone(run_supervisor.output_detail("", value, cut=("stderr",)))
 
     def test_a_stream_strip_shrinks_into_the_window_is_whole(self):
         # One byte over in raw length, but its trailing newline is stripped: nothing was cut.
@@ -115,10 +119,31 @@ class WindowBoundary(unittest.TestCase):
                 self.assertTrue(detail.startswith(CUT + " [REDACTED] "), detail[:40])
                 self.assertNotIn("ept", detail)
 
-    def test_a_stream_that_starts_with_the_mark_reads_as_cut(self):
-        # The mark is in band: a stream may print it itself. It then loses its first word, the
-        # safe way round: a stream cannot take the mark off a cut, which always comes first.
-        self.assertEqual(detail_of("stdout", stream(100, head=CUT + "word ")), CUT + " [REDACTED]")
+    def test_an_uncut_stream_that_prints_the_mark_keeps_all_of_it(self):
+        # The mark is never read from the text (#2804 review F1): a short stream that starts
+        # with it, or is only it, is stored as printed, through both captures too.
+        for name in STREAMS:
+            for value in (CUT + "error details follow", CUT):
+                with self.subTest(stream=name, value=value):
+                    self.assertEqual(detail_of(name, value), value)
+                    for kind, (text, cut) in self.captures(name, value).items():
+                        with self.subTest(capture=kind):
+                            self.assertEqual(cut, ())
+                            self.assertEqual(detail_of(name, text, cut), value)
+
+    def test_a_cut_stream_that_prints_the_mark_still_drops_its_edge(self):
+        # The cut-edge protection (#2176) does not hang on the text either: a capture's window
+        # that starts with a printed mark and a token's prefix-less tail drops them both.
+        frag = "A1b2C3d4" * 4
+        for name in STREAMS:
+            window = CUT + frag + " " + UNIT * (self.window(name) // len(UNIT) + 1)
+            window = window[:self.window(name) - 3] + "end"
+            for kind, (text, cut) in self.captures(name, "ghp_" + "Z" * 50 + window).items():
+                with self.subTest(stream=name, capture=kind):
+                    self.assertEqual(cut, (name,))
+                    detail = detail_of(name, text, cut)
+                    self.assertNotIn(frag[:8], detail)
+                    self.assertTrue(detail.startswith(CUT + " [REDACTED]"), detail[:40])
 
 
 if __name__ == "__main__":

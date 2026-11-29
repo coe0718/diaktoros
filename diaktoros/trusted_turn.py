@@ -178,9 +178,9 @@ def _observe_exit(observed: dict, inference, result, broker) -> None:
     observed.update(returncode=result.returncode,
                     # A failed turn names the provider's own error (#281: Hermes
                     # reported only "HTTP 400 — Error response").
-                    stdout=_kept(result.stdout, 'stdout')
+                    stdout=_kept(result.stdout, 'stdout', cut := [])
                     + (_provider_note(inference) if failed else ''),
-                    stderr=_kept(result.stderr, 'stderr'),
+                    stderr=_kept(result.stderr, 'stderr', cut), detail_cut=cut,
                     # The same error as a host fact, apart from the turn's own output: a run
                     # of them holds the account (#1155).
                     provider_error=(getattr(inference, 'last_error', '') or '') if failed else '',
@@ -196,17 +196,18 @@ def _decoded(value) -> str:
     return value or ""
 
 
-def _kept(value, stream: str) -> str:
+def _kept(value, stream: str, cut: list) -> str:
     """The end of a turn's ``stream`` ('stdout' or 'stderr') worth keeping for ``runs.detail``:
     ``DETAIL_MARGIN`` times as many characters as ``run_supervisor.output_detail`` stores bytes
     of it (#1658), so the split is named once, in ``run_supervisor``. ``output_detail`` redacts
     and then makes the final cut, so a token split at the stored size is matched whole (#2083).
-    A cut is marked ``DETAIL_CUT``, so ``output_detail`` drops the edge it left (#2697)."""
+    A cut adds ``stream`` to ``cut``, so ``output_detail`` drops the edge it left (#2697)."""
     from . import run_supervisor
     limit = (run_supervisor.DETAIL_STDOUT_BYTES if stream == 'stdout'
              else run_supervisor.DETAIL_STDERR_BYTES)
     text, keep = _decoded(value), run_supervisor.DETAIL_MARGIN * limit
-    return (run_supervisor.DETAIL_CUT if len(text) > keep else '') + text[-keep:]
+    cut += [stream] if len(text) > keep else []
+    return text[-keep:]
 # After the sandbox is gone, a broker request already in flight (a push is several GitHub calls
 # plus git fetch/push, each bounded at 90s) is let finish instead of abandoned: abandoning it
 # leaves the push intent unresolved and quarantines the run. The worker's heartbeat keeps the
@@ -923,9 +924,9 @@ def _observe_kill(observed: dict | None, inference, exc, what: str, note: str = 
     observed['thinking'] = getattr(inference, 'thinking', None)
     observed.update(usage_of(inference))
     observed.update(
-        stdout=_kept(exc.output, 'stdout')
+        stdout=_kept(exc.output, 'stdout', cut := [])
         + (f"\n[last agent activity before the {what}] {doing}" if doing else "") + note,
-        stderr=_kept(exc.stderr, 'stderr'))
+        stderr=_kept(exc.stderr, 'stderr', cut), detail_cut=cut)
 
 
 def _run_sandbox(native: bool, *, inference, observed, timeout, stop, workspace, **launch):

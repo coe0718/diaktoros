@@ -106,7 +106,7 @@ LIMIT_WAIT_MAX = 6 * 3600.0
 # each cut to 200 characters. The fixture's file tail and the production capture hand
 # ``output_detail`` ``DETAIL_MARGIN`` times what it stores of each stream, so its redaction sees a
 # token split by the final cut whole (#2083); ``_CUT_EDGE`` drops what the window's edge cut (#2176).
-# A cut is marked ``DETAIL_CUT`` by whichever made it, ``tail`` or the capture (#2697).
+# A cut shows as ``DETAIL_CUT``; a capture's cut is told ``output_detail`` apart from the text (#2697).
 DETAIL_CUT = '[…]'
 _CUT_EDGE = re.compile(r'\A\s*(?:(?:earer|arer|rer|er|r|oken|ken|en|n)\s+\S+|\S+(?=\s))')
 DETAIL_STDOUT_BYTES = 8192
@@ -365,38 +365,45 @@ def backoff(retries: int) -> float:
     return min(RETRY_BASE * 2 ** max(0, retries - 1), RETRY_CAP)
 
 
-def tail(text: object, limit: int = DETAIL_BYTES) -> str:
-    """The last ``limit`` bytes of a turn's output, printable, for the ledger and notices."""
+def _window(text: object, limit: int) -> tuple[bool, str]:
+    """The last ``limit`` bytes of a turn's output, printable, and whether that cut it."""
     text = text.decode(errors='replace') if isinstance(text, bytes) else text
     text = text if isinstance(text, str) else ''
     text = ''.join(ch if ch in '\n\t' or ch.isprintable() else '?' for ch in text).strip()
     data = text.encode()
-    return text if len(data) <= limit else DETAIL_CUT + data[-limit:].decode(errors='ignore')
+    return (False, text) if len(data) <= limit else (True, data[-limit:].decode(errors='ignore'))
 
 
-def output_detail(stdout: object, stderr: object) -> str | None:
+def tail(text: object, limit: int = DETAIL_BYTES) -> str:
+    """The last ``limit`` bytes of a turn's output, printable, for the ledger and notices."""
+    cut, text = _window(text, limit)
+    return DETAIL_CUT + text if cut else text
+
+
+def output_detail(stdout: object, stderr: object, cut: tuple[str, ...] = ()) -> str | None:
     """The last ``DETAIL_STDERR_BYTES`` of stderr and ``DETAIL_STDOUT_BYTES`` of stdout, redacted
     (``selftest.Redactor``) before the final cut, so a token is matched whole. Then a cut window drops
     its edge's first word (a cut ``Bearer``/``token``: with its value), a rest no pattern matches (#2176).
-    A window is cut when it starts ``DETAIL_CUT``: ``tail``'s own cut, or the capture's (#2697)."""
+    A window is cut when this cut it or the caller's capture did, which ``cut`` names ('stdout',
+    'stderr'): out of band, so a stream that prints ``DETAIL_CUT`` itself stays whole (#2697)."""
     from .. import selftest
     redact, parts = selftest.Redactor(), []
     for name, value, limit in (('stderr', stderr, DETAIL_STDERR_BYTES),
                                ('stdout', stdout, DETAIL_STDOUT_BYTES)):
-        window = tail(value, DETAIL_MARGIN * limit)       # cut here, or marked by the capture
-        cut, window = window.startswith(DETAIL_CUT), redact(window.removeprefix(DETAIL_CUT))
-        if cut and window:                        # whole credentials masked first, then the edge
+        cut_here, window = _window(value, DETAIL_MARGIN * limit)
+        window = redact(window)                   # whole credentials masked first, then the edge
+        if (cut_here or name in cut) and window:
             window = DETAIL_CUT + _CUT_EDGE.sub('', window, count=1)
         text = tail(window, limit)
         parts += [f'{name}: {text}'] if text else []
     return '\n'.join(parts) or None
 
 
-def _file_tail(handle, limit: int) -> bytes:
-    """The last ``limit`` bytes of an output file, ``DETAIL_CUT`` first when that cuts it (#2697)."""
+def _file_tail(handle, limit: int) -> tuple[bytes, bool]:
+    """The last ``limit`` bytes of an output file, and whether that cut it (#2697)."""
     size = handle.seek(0, os.SEEK_END)
     handle.seek(max(0, size - limit))
-    return (DETAIL_CUT.encode() if size > limit else b'') + handle.read()
+    return handle.read(), size > limit
 
 
 def account_hold(error: str) -> bool:
@@ -1180,8 +1187,11 @@ class Supervisor(records.LedgerRecords, turns.ClaimAndLaunch, shadow_turns.Shado
                         stopped = False
             finally:
                 try:
-                    detail = output_detail(_file_tail(out, DETAIL_MARGIN * DETAIL_STDOUT_BYTES),
-                                           _file_tail(err, DETAIL_MARGIN * DETAIL_STDERR_BYTES))
+                    (out_text, out_cut), (err_text, err_cut) = (
+                        _file_tail(out, DETAIL_MARGIN * DETAIL_STDOUT_BYTES),
+                        _file_tail(err, DETAIL_MARGIN * DETAIL_STDERR_BYTES))
+                    detail = output_detail(out_text, err_text, cut=tuple(
+                        n for n, c in (('stdout', out_cut), ('stderr', err_cut)) if c))
                 except OSError:
                     detail = None
                 # A failed launch remains failed, not retryable: spawn may have occurred. A
