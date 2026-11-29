@@ -680,20 +680,20 @@ def _print_summary(loop: dict, updated: dict, path, changes: dict, seat_changes:
             print(f"  {seat}: {was or 'no budget'} → {value or 'no budget'}  (this seat only)")
         elif seat.endswith(" max steps"):
             print(f"  {seat}: {was} → {value}  (this seat only; an issue fix takes the fixer's)")
-        else:
-            print(f"  {seat} turn budget: {was}s → {value}s  (this seat only)")
+        else:                  # an issue fix runs on the fixer's turn budget too (#2754)
+            fixer = "; an issue fix takes the fixer's" if seat == "fixer" else ""
+            print(f"  {seat} turn budget: {was}s → {value}s  (this seat only{fixer})")
     if read_after != read_before:
         print(f"  read_token: {read_before or '(none)'} → {read_after}")
-    if read_after and cli_common._credential_label(loop, read_after) != cli_common._credential_label(updated, read_after):
+    label = cli_common._credential_label
+    if read_after and label(loop, read_after) != label(updated, read_after):
         # A PAT path, or a GitHub App's id and key path (#1163) — never a value.
-        print(f"  reader credential ({read_after}): {cli_common._credential_label(loop, read_after) or '(none)'}"
-              f" → {cli_common._credential_label(updated, read_after)}")
+        print(f"  reader credential ({read_after}): {label(loop, read_after) or '(none)'} → {label(updated, read_after)}")
     if adj_after != adj_before:
         shown = adj_after or "(none — rulings go to the operator only)"
         print(f"  adjudicator login: {adj_before or '(none)'} → {shown}")
-    if adj_after and cli_common._credential_label(loop, adj_after) != cli_common._credential_label(updated, adj_after):
-        print(f"  adjudicator credential ({adj_after}): {cli_common._credential_label(loop, adj_after) or '(none)'}"
-              f" → {cli_common._credential_label(updated, adj_after)}")
+    if adj_after and label(loop, adj_after) != label(updated, adj_after):
+        print(f"  adjudicator credential ({adj_after}): {label(loop, adj_after) or '(none)'} → {label(updated, adj_after)}")
     if updated.get("observer") != (loop.get("observer") or {}):
         print(f"  observer: {observer.describe(loop.get('observer') or {})} → "
               f"{observer.describe(updated.get('observer') or {})}")
@@ -717,9 +717,8 @@ def _print_summary(loop: dict, updated: dict, path, changes: dict, seat_changes:
     if "turn_budget_s" in changes:
         for seat in ("reviewer", "fixer"):
             if (updated["seats"].get(seat) or {}).get("turn_budget_s") is not None:
-                print(f"  note: {seat} has its own turn budget "
-                      f"({updated['seats'][seat]['turn_budget_s']}s) — the loop default does not "
-                      "apply to it")
+                print(f"  note: {seat} has its own turn budget ({updated['seats'][seat]['turn_budget_s']}s)"
+                      " — the loop default does not apply to it")
     if "turn_budget_s" in changes or any(not key.endswith((" daily turns", " max steps"))
                                          for key in budget_changes):
         print("  turn budget now: " + cli_common._budget_line(updated)

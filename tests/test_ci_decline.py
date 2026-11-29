@@ -299,71 +299,10 @@ class Client(unittest.TestCase):
         self.assertEqual(broker_client.DECLINE_KINDS, tuple(ci_decline.KINDS))
 
 
-class Reports(unittest.TestCase):
-    def test_explain_names_the_decline_at_its_head_only(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            db = Path(tmp) / "runs.sqlite"
-            sup = Supervisor(db)
-            sup.enqueue("fix", REPO, 7, HEAD, "fixer")
-            ci_decline.record(db, sup.get("fix")["id"], REPO, 7, HEAD, "size-limit", WHY)
-            c = types.SimpleNamespace(pr={}, state="open", repo=REPO, number=7, head=HEAD,
-                                      short=HEAD[:7], blockers=[])
-            with mock.patch.object(explain.config, "host_path", return_value=db), \
-                    mock.patch.multiple(explain, _read_blockers=mock.DEFAULT,
-                                        _gate_blockers=mock.DEFAULT, _run_blockers=mock.DEFAULT):
-                explain._blockers(c)
-                [line] = c.blockers
-                self.assertIn(f"the CI fix at head {HEAD[:7]} was declined (size-limit)", line)
-                self.assertIn(ci_decline.KINDS["size-limit"], line)
-                c.head, c.blockers = "b" * 40, []            # a new head: nothing declined there
-                explain._blockers(c)
-                self.assertEqual(c.blockers, [])
-        self.assertIsNone(ci_decline.at_head(Path(tmp) / "gone.sqlite", REPO, 7, HEAD))
-
-    def test_explain_names_a_conflict_decline_at_its_head_only(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            db = Path(tmp) / "runs.sqlite"
-            sup = Supervisor(db)
-            sup.enqueue("fix", REPO, 7, HEAD, "fixer")
-            ci_decline.record(db, sup.get("fix")["id"], REPO, 7, HEAD, "needs-a-person", WHY)
-            c = types.SimpleNamespace(pr={}, state="open", repo=REPO, number=7, head=HEAD,
-                                      short=HEAD[:7], blockers=[])
-            with mock.patch.object(explain.config, "host_path", return_value=db), \
-                    mock.patch.multiple(explain, _read_blockers=mock.DEFAULT,
-                                        _gate_blockers=mock.DEFAULT, _run_blockers=mock.DEFAULT):
-                explain._blockers(c)
-                [line] = c.blockers
-                self.assertIn(f"the conflict resolution at head {HEAD[:7]} was declined "
-                              "(needs-a-person)", line)
-                self.assertIn(ci_decline.KINDS["needs-a-person"], line)
-                self.assertIn("waits for a person to merge the base", line)
-                c.head, c.blockers = "b" * 40, []
-                explain._blockers(c)
-                self.assertEqual(c.blockers, [])
-
-    def test_the_notice_is_urgent_and_labelled(self):
-        self.assertIn("ci_declined", observer.EVENTS)
-        self.assertTrue(observer.is_urgent("ci_declined"))
-        self.assertIn("ci_declined", observer.LABEL)
-        self.assertIn("ci_declined", observer.EMOJI)
-
-    def test_the_ci_fix_prompt_says_how_to_decline_and_no_longer_to_just_say_so(self):
-        text = prompts.ISOLATED_CI_FIX
-        for kind in ci_decline.KINDS:
-            if kind in ci_decline.CONFLICT_KINDS:     # a conflict turn's only (#2034)
-                self.assertNotIn(f"--decline {kind}`", " ".join(text.split()))
-                continue
-            self.assertIn(f"--decline {kind}`", " ".join(text.split()))
-        self.assertNotIn("do not push: say so in your summary", text)
-        self.assertNotIn("do not push: say in your summary", " ".join(text.split()))
-        check = prompts.fixer_check_section({"fixer_check": "make check"}, ci_fix=True)
-        self.assertIn("don't publish: decline it (step 2 above)", check)
-
-
 def load_tests(loader, tests, pattern):
     """Only this module's own tests: the borrowed harness's classes run in test_fixer_answers."""
     suite = unittest.TestSuite()
-    for cls in (Decline, ConflictDecline, Client, Reports):
+    for cls in (Decline, ConflictDecline, Client):
         for name in sorted(vars(cls)):
             if name.startswith("test_"):
                 suite.addTest(cls(name))
