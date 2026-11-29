@@ -511,12 +511,14 @@ def profile_verdict(configured: str, recorded: dict, live: dict | None) -> str:
 
 
 def profile_conflict(configured: str, recorded: dict, live: dict | None) -> str:
-    """The reason a ``"conflict"`` (``profile_verdict``) is reported with: all three sides."""
+    """The reason a ``"conflict"`` (``profile_verdict``) is reported with: all three sides. What
+    the sweep did to the route is not in it: the caller says that (``route_intent._heal_report``,
+    which knows whether it upgraded the record's prompt earlier in the sweep, #2761)."""
     have = (f"the live route serves {route_profile(live)!r}" if isinstance(live, dict)
             else "the route is missing")
     return (f"{PROFILE_CONFLICT}: the loop config names {configured!r}, the intent record "
             f"{route_profile(recorded)!r}, and {have}; the heal never moves a seat to a profile "
-            "the config does not name, so nothing was touched")
+            "the config does not name")
 
 
 def heal_entries(expected: dict[str, dict], fields, owned,

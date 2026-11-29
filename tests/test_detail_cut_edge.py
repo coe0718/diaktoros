@@ -6,7 +6,7 @@ final cut and is kept whole, including a fragment of a secret whose ``ghp_`` pre
 before the window: no pattern matches it. The window is redacted first, so a whole credential at
 its edge is masked; then its edge drops its first word (any characters a ``Bearer`` value takes),
 or a cut ``Bearer``/``token`` prefix's rest with the value after it, whether ``output_detail`` cut
-the window or the caller's capture did.
+the window or the caller's capture did (the capture reports its cut out of band, #2697).
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import sys
@@ -36,11 +36,25 @@ class CutEdge(unittest.TestCase):
         self.assertIn("[REDACTED]", detail)
 
     def test_the_callers_capture_cut_counts_too(self):
-        # The fixture's file tail and the production capture hand over exactly the window.
-        for stream in (collapsing()[-WINDOW:], collapsing()[-WINDOW:].encode()):
-            with self.subTest(kind=type(stream).__name__):
-                detail = run_supervisor.output_detail(stream, "")
+        # The production capture and the fixture's file tail hand over the window and report
+        # their own cut apart from it (#2697): a window-sized stream nothing cut is whole
+        # (test_detail_window).
+        import tempfile
+        from diaktoros import trusted_turn
+        with tempfile.TemporaryFile() as handle:
+            handle.write(collapsing().encode())
+            kept = trusted_turn._kept(collapsing(), "stdout", cut := [])
+            text, file_cut = run_supervisor._file_tail(handle, WINDOW)
+        captured = {"production": (kept, tuple(cut)),
+                    "fixture": (text, ("stdout",) if file_cut else ())}
+        for kind, (stream, cut) in captured.items():
+            with self.subTest(kind=kind):
+                raw = stream.encode() if isinstance(stream, str) else stream
+                self.assertEqual(raw, collapsing()[-WINDOW:].encode())
+                self.assertEqual(cut, ("stdout",))
+                detail = run_supervisor.output_detail(stream, "", cut=cut)
                 self.assertNotIn("A1b2C3d4", detail)
+                self.assertIn("A1b2C3d4", run_supervisor.output_detail(stream, ""))  # needs it
 
     def test_stderr_gets_the_same_edge(self):
         limit = run_supervisor.DETAIL_MARGIN * run_supervisor.DETAIL_STDERR_BYTES

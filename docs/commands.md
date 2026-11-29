@@ -433,9 +433,14 @@ webhook is active without `--loop` and for a loop on `ingress: app-webhook`; for
 hooks it is made inactive (there is no App route to deliver to), and the `set --ingress
 app-webhook` steps are not printed. A rerun resumes the Apps it already made and does not remake
 them: GitHub reads the webhook state only when an App is created, so the session records the state
-the reader was made with, and the next steps follow that one. A rerun on an `app-webhook` loop that
-resumes a reader made inactive says so and does not print the switch. With no state recorded (a
-session from an older version), it says to check Active in the App's settings first. Nothing reads the
+the reader was made with, and the next steps weigh it against the loop's ingress now. A rerun on an
+`app-webhook` loop that resumes a reader made inactive says so and does not print the switch: the
+webhook must be set Active first. A rerun on a repo-hooks loop that resumes a reader made active (or
+with no state recorded) gives a choice: keep repo hooks and set the webhook inactive, skipping the
+switch, or switch to App ingress with the two steps that follow and leave it Active (#2762). With no
+state recorded (a session from an older version) on an `app-webhook` loop, it says to check Active in
+the App's settings first; without `--loop`, the `init --ingress app-webhook` alternative says so for
+a reader not made active. Nothing reads the
 state back from GitHub, so a change made later in the App's settings is not seen. The defaults are reader, reviewer and
 fixer, plus the adjudicator when the loop has one. The local page answers only requests made
 to its own address and port, and takes a code only with the random state it issued.
