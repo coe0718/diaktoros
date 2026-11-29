@@ -741,18 +741,18 @@ def _apply_triage_observer(overlaid, loop_raw, settings) -> None:  # noqa: ANN00
     """``apply_settings``: the weekly report, and triage's issue-fix turns and auto-fix labels."""
     weekly = _form_value(settings, "observer_weekly_report")
     if weekly is not None and str(weekly).strip():
-        observer = dict(loop_raw.get("observer") or {})
-        if not observer.get("route"):
+        feed = dict(loop_raw.get("observer") or {})
+        if not feed.get("route"):
             raise config.ConfigError("settings: observer_weekly_report needs the loop's observer feed — "
                               "without one there is nowhere to send the report")
         if str(weekly).strip().lower() == "off":
-            observer.pop("weekly_report", None)
+            feed.pop("weekly_report", None)
         else:
             try:
-                observer["weekly_report"] = config.check_weekly_report(weekly)
+                feed["weekly_report"] = config.check_weekly_report(weekly)
             except ValueError as exc:
                 raise config.ConfigError(f"settings: observer_weekly_report: {exc}") from None
-        overlaid["observer"] = observer
+        overlaid["observer"] = feed
     raw_cap = _form_value(settings, "fix_daily_turns")
     if raw_cap is not None:
         triage = dict(loop_raw.get("triage") or {})
