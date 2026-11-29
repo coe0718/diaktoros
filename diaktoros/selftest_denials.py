@@ -33,6 +33,9 @@ DENIAL_FIX = {
     "read, reviewer and fixer must use distinct credential files": _IDENTITIES,
     "empty token for {identity}": _IDENTITIES,
     "missing token for {identity}": _IDENTITIES,
+    # A GitHub App identity's installation token GitHub did not mint (#2750): a read, not a fact.
+    "could not mint a token for {identity}": ("GitHub did not mint the App's installation token; "
+                                              "run the selftest again, then see the identities step"),
     "token principal cannot be verified": _IDENTITIES,
     "read, reviewer and fixer tokens resolve to the same principal": _IDENTITIES,
 }

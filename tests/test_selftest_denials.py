@@ -14,7 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_selftest import HEAD, ROOT, SelftestBase  # noqa: E402
-from diaktoros import broker, gh, selftest_denials  # noqa: E402
+from diaktoros import broker, gh, github_app, selftest_denials  # noqa: E402
 
 # The broker's denials the selftest's call cannot meet: it passes the loop's repo and the number
 # of the PR GitHub just answered for (an unreadable PR stops the step first), role "reviewer" and
@@ -98,6 +98,18 @@ class DenialFixKeys(SelftestBase):
                 live.clear()
                 live.update(before)
             self.fx.ids = saved[1]
+        real_token = gh.token                                   # an App's failed mint (#2750)
+
+        def token(loop, login=None):
+            if login == "fixer":
+                raise github_app.AppError("App fixer could not mint a token (HTTP 502)")
+            return real_token(loop, login)
+        with mock.patch.object(gh, "token", side_effect=token), \
+                self.assertRaises(broker.BrokerUnchecked) as caught:
+            broker.authorize(loop, repo="acme/widgets", number=7, head=HEAD,
+                             role="reviewer", branch="fix-7", operation="review")
+        self.assertNotEqual(selftest_denials.fix_for(str(caught.exception)), selftest_denials.GENERIC)
+        raised.add(str(caught.exception).replace("token for fixer", "token for {identity}"))
         with self.assertRaises(broker.BrokerDenied) as caught:      # a malformed head (#2704)
             broker.authorize(loop, repo="acme/widgets", number=7, head="bad",
                              role="reviewer", branch="fix-7", operation="review")

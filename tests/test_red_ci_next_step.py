@@ -182,6 +182,43 @@ class Explain(fg.Base):
         self.assertEqual(nxt["kind"], "operator", nxt)
         self.assertIn(f"CI unreadable now; the hold as last recorded: {line}", nxt["action"])
 
+    def test_red_on_the_base_a_merge_only_head_merged_is_the_bases_step(self):
+        # #2743: a fixer's merge-only head red on the same checks as the base it merged: a
+        # re-run or a push of the PR does not help, so the step names the base, as the hold does.
+        self.loop = {**self.loop, "review_only": [], "fixers": [OWNER], "fix_ci": True,
+                     "unattended_fixer_push": True}
+        base = "b" * 40
+        hold_reviewer(config.host_path("ledger"), fg.REPO, 7, fg.HEAD)
+        report, reads = self.explain_live_base(base, RED)
+        self.assertIn(base, reads)
+        nxt = report["next"]
+        self.assertEqual(nxt["kind"], "operator", nxt)
+        self.assertIn(f'the base: "verticals" also red on {base[:7]}, the base commit this head '
+                      "only merged", nxt["action"])
+        self.assertNotIn("re-run the failed", nxt["action"])
+        # The base green, or no merge-only head: the PR's own step, as before.
+        for merged, base_ci in ((base, ci.CIState(passed=["verticals"])), (None, RED)):
+            with self.subTest(merged=merged):
+                report, _ = self.explain_live_base(merged, base_ci)
+                self.assertIn("re-run the failed", report["next"]["action"])
+
+    def explain_live_base(self, merged, base_ci):
+        """``explain_live`` at a head red as ``RED`` that merged the base commit ``merged`` (None:
+        not merge-only), whose CI is ``base_ci``; every CI read, ``explain``'s too, is given.
+        Returns the report and the commits whose CI was read."""
+        from diaktoros import gate, merge_only
+        reads = []
+
+        def read(_loop, sha):
+            reads.append(sha)
+            return RED if sha == fg.HEAD else base_ci
+        with mock.patch.object(gate.gh, "fetch", side_effect=[(self.live, ""), ([], "")]), \
+                mock.patch.object(gate, "hooks_read", return_value=(True, "")), \
+                mock.patch.object(merge_only, "merged_base", return_value=merged), \
+                mock.patch.object(ci, "read", side_effect=read):
+            facts = explain.explain_facts(self.loop, 7)
+            return explain.explain(self.loop, self.st, 7, facts), reads
+
     def test_no_hold_reads_no_ci(self):
         _, read = self.explain_live(RED)
         read.assert_not_called()
