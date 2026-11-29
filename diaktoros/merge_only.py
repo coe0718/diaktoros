@@ -191,6 +191,15 @@ def source(loop: dict, head: str) -> str | None:
     return None if found in ("", UNKNOWN) else found
 
 
+def merged_base(loop: dict, head: str) -> str | None:
+    """The base commit a merge-only ``head`` merged (its second parent), or None: not merge-only,
+    or unknown."""
+    if source(loop, head) is None:
+        return None
+    facts = _MEMO.get((loop["repo"], head)) or _facts(loop, head)
+    return facts[1] if isinstance(facts, tuple) else None
+
+
 def leads_to(loop: dict, head: str, old: str) -> bool | None:
     """Whether ``head`` follows ``old`` through merge-only heads alone (at most ``CHAIN_MAX``);
     None when a read on the way failed, so the caller retries rather than decides."""

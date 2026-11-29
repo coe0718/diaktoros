@@ -54,7 +54,7 @@ from .util import atomic_write, log, now_iso, register_lock
 EVENTS = ("opened", "handoff", "verdict", "approved", "escalation", "ruling", "stall", "closed",
           "triaged", "fixing", "fixed", "failed", "held", "conflict", "ci_failed", "updated",
           "main_red", "stale_approval", "human_paths", "ready_set", "protection", "ci_declined",
-          "main_flaked", "granted", "retargeted")
+          "main_flaked", "granted", "retargeted", "shadow")
 # The issue-side events (#231) name an issue, not a PR: their link is /issues/N and they carry no
 # head. ``failed`` (any isolated run's first failed attempt, and its final state) names whichever
 # the run was about.
@@ -63,7 +63,9 @@ ISSUE_EVENTS = frozenset({"triaged", "fixing", "fixed"})
 # kind is part of the idempotency key (:func:`key_for`), not something a caller's identity has to
 # remember: a ``fixing`` notice that says the fix was held must not swallow the one that later
 # says it was queued. A ``ci_declined`` notice declined a CI fix or a conflict resolution (#2667).
-OUTCOME_KINDS = {"fixing": ("queued", "held"), "ci_declined": ("ci", "conflict")}
+OUTCOME_KINDS = {"fixing": ("queued", "held"), "ci_declined": ("ci", "conflict"),
+                 # #1424: what the shadow decided at an approved head under ``shadow.escalate``.
+                 "shadow": ("approved", "disagrees", "no-verdict")}
 
 # Two tiers. Urgent notices are the ones an operator acts on: they always go out at once, even
 # with a digest set, and to ``urgent_route`` when one is configured. Everything else is
@@ -74,11 +76,17 @@ OUTCOME_KINDS = {"fixing": ("queued", "held"), "ci_declined": ("ci", "conflict")
 URGENT_EVENTS = frozenset({"failed", "held", "escalation", "ruling", "stall", "conflict", "main_red",
                          "stale_approval", "human_paths", "protection", "ci_declined", "granted"})
 ROUTINE_EVENTS = frozenset(EVENTS) - URGENT_EVENTS
+# The outcome kinds of a routine event that the operator acts on all the same (#1424): a shadow
+# review that disagrees with an approval, or ends with no verdict, while ``shadow.escalate`` holds
+# the merge on it. Its approval stays routine.
+URGENT_KINDS = frozenset({("shadow", "disagrees"), ("shadow", "no-verdict")})
 
 
-def is_urgent(event: str, outcome: str = "") -> bool:
-    """Is this notice one the operator acts on (sent at once, to the urgent route if any)?"""
-    return event in URGENT_EVENTS or "uncertain" in str(outcome or "").lower()
+def is_urgent(event: str, outcome: str = "", kind: str = "") -> bool:
+    """Is this notice one the operator acts on (sent at once, to the urgent route if any)?
+    ``kind`` is the notice's outcome kind (``OUTCOME_KINDS``), for ``URGENT_KINDS``."""
+    return (event in URGENT_EVENTS or (event, kind or "") in URGENT_KINDS
+            or "uncertain" in str(outcome or "").lower())
 
 
 # The batched form: one message for many transitions (see ``observer.digest_min``).
@@ -94,7 +102,8 @@ EMOJI = {"opened": "📬", "handoff": "🔧", "verdict": "🔍", "approved": "�
          "triaged": "🏷", "fixing": "🛠", "fixed": "📦", "failed": "❌", "held": "⏸",
          "conflict": "🔀", "ci_failed": "🔴", "updated": "🔁", "main_red": "🚨",
          "stale_approval": "🕸", "human_paths": "🧑", "ready_set": "🚦", "protection": "🛡",
-         "ci_declined": "🙅", "main_flaked": "🎲", "granted": "🎟", "retargeted": "↪️"}
+         "ci_declined": "🙅", "main_flaked": "🎲", "granted": "🎟", "retargeted": "↪️",
+         "shadow": "🌗"}
 LABEL = {"opened": "opened — first look", "handoff": "fix pushed · review requested",
          "verdict": "review posted", "approved": "approved",
          "escalation": "loop stopped — a ruling is needed", "ruling": "adjudicator ruled",
@@ -105,7 +114,8 @@ LABEL = {"opened": "opened — first look", "handoff": "fix pushed · review req
          "stale_approval": "approval is stale", "human_paths": "needs a human approval",
          "ready_set": "ready-to-merge set changed", "protection": "base protection changed",
          "ci_declined": "CI fix declined, no push", "main_flaked": "main flaked — rerun green",
-         "retargeted": "retargeted to its base — fresh review queued"}
+         "retargeted": "retargeted to its base — fresh review queued",
+         "shadow": "shadow review of the approved head"}
 KIND_LABEL = {("ci_declined", "conflict"): "conflict resolution declined, no push"}
 
 # A stale claim may have reached the gateway before its sender died. Never replay it:
@@ -522,16 +532,24 @@ _DIGEST_WORD = {"opened": "opened", "handoff": "fixed", "verdict": "reviewed",
 
 
 # An event in ``OUTCOME_KINDS`` reads by its kind where the kind changes the fact (#1879): a
-# ``fixing`` notice that was held is not a hand-off, and a digest must not say it was.
-_DIGEST_KIND_WORD = {("fixing", "held"): "fix held"}
+# ``fixing`` notice that was held is not a hand-off, and a digest must not say it was. A
+# ``shadow`` notice (#1424) says what the shadow decided, and its merge check's state with it.
+_DIGEST_KIND_WORD = {("fixing", "held"): "fix held", ("shadow", "approved"): "shadow approved",
+                     ("shadow", "disagrees"): "shadow disagrees",
+                     ("shadow", "no-verdict"): "shadow ended with no verdict"}
+_MERGE_CHECK_WORD = re.compile(r"merge check: ([a-z ]+)")
 
 
 def _digest_word(entry: dict) -> str:
     event = str(entry.get("event") or "")
     kind = str(entry.get("outcome_kind") or "")
-    if not kind and event in OUTCOME_KINDS and str(entry.get("outcome") or "").startswith("held"):
+    if not kind and event == "fixing" and str(entry.get("outcome") or "").startswith("held"):
         kind = "held"   # queued before the kind was recorded: its text is all that says so
     word = _DIGEST_KIND_WORD.get((event, kind)) or _DIGEST_WORD.get(event, event)
+    if event == "shadow":
+        check = _MERGE_CHECK_WORD.search(str(entry.get("outcome") or ""))
+        if check:
+            word += f" (merge check: {check.group(1).strip()})"
     if event == "verdict":
         outcome = str(entry.get("outcome") or "").lower()
         if "change" in outcome:
@@ -790,7 +808,7 @@ def notify(loop: dict, st, event: str, number, head: str = "", *, identity: obje
         url = link(loop, number, issue)
         text = f"{summary}\n{url}"
         key = key_for(loop, number, head, event, identity, outcome_kind)
-        urgent = is_urgent(event, outcome)
+        urgent = is_urgent(event, outcome, outcome_kind)
         queued = bool((loop.get("observer") or {}).get("digest_min")) and not urgent
         tag = f"{event}-{number}"
         # Minted here rather than at POST time so the ledger can hold it: this notice's retries are
