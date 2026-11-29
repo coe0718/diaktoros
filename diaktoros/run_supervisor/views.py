@@ -65,10 +65,10 @@ def dispute_choices(loop_id: str, pr: int) -> str:
 RUNS_CAP = 100
 
 
-def runs_view(con, repo: str | None = None, pr: int | None = None,
-              head: str | None = None, listing: dict | None = None) -> list[dict]:
+def runs_view(con, repo: str | None = None, pr: int | None = None, head: str | None = None,
+              listing: dict | None = None, closed: bool = False) -> list[dict]:
     """With ``listing`` (a ``fresh_listing``), rows ``closed_history`` calls history are left
-    out before the cap. The newest ``RUNS_CAP`` failed, waiting, uncertain, push-policy-cancelled and
+    out before the cap; with ``closed`` too, only those rows are listed, uncapped. The newest ``RUNS_CAP`` failed, waiting, uncertain, push-policy-cancelled and
     operator-cancelled runs, oldest first, plus every uncertain one past the cap (#1364: it holds
     its seat until reconciled); or with ``head`` all of that head's, uncapped: no other turn, at
     that head or another, pushes a current head's turn out of its reader's list (#2613 review,
@@ -79,13 +79,13 @@ def runs_view(con, repo: str | None = None, pr: int | None = None,
     where, args = attention_where(repo, pr, head)
     if listing is not None:
         # Closed-PR rows leave before the cap, so they never push an open PR's row out (#1364).
-        where, args = f"{where} AND NOT {CLOSED_SQL}", args + closed_args(listing)
+        where, args = f"{where} AND {'' if closed else 'NOT '}{CLOSED_SQL}", args + closed_args(listing)
     # The turn budget (#49) and the dependency prefetch line (#51) are read when the ledger has
     # them; a read-only view never migrates.
     columns = {c[1] for c in con.execute('PRAGMA table_info(runs)')}
     budget = 'r.budget' if 'budget' in columns else 'NULL AS budget'
     deps = 'r.deps' if 'deps' in columns else 'NULL AS deps'
-    if head is None:
+    if head is None and not closed:
         # The newest under the cap, and every uncertain row whatever its age (#1364).
         where, args = (f"{where} AND (r.state='uncertain' OR r.id IN (SELECT r.id FROM runs r "
                        f"WHERE {where} ORDER BY r.created DESC,r.id DESC LIMIT {RUNS_CAP}))",
@@ -174,13 +174,13 @@ ATTENTION_KINDS = ('uncertain', 'failed', 'waiting', 'held by policy', 'cancelle
 
 
 def attention_counts(rows: list[dict]) -> dict[str, int]:
-    """How many of ``rows`` are of each ``ATTENTION_KINDS`` kind, zero kinds left out. A run
-    cancelled by the push or issue-fix policy is ``held by policy``; any other listed cancelled
-    run (an operator's cancel, a stop for an owed shadow) is ``cancelled``."""
+    """How many of ``rows`` are of each ``ATTENTION_KINDS`` kind, zero kinds left out. A run the
+    push or issue-fix policy held (cancelled, or failed before launch: #2723) is ``held by policy``;
+    any other listed cancelled run (an operator's cancel, a stop for an owed shadow) is ``cancelled``."""
     counts: dict[str, int] = {}
     for row in rows:
         kind = row['state']
-        if kind == 'cancelled' and run_supervisor.policy_cancelled(row.get('error')):
+        if kind in ('cancelled', 'failed') and run_supervisor.policy_cancelled(row.get('error')):
             kind = 'held by policy'
         counts[kind] = counts.get(kind, 0) + 1
     return {kind: counts[kind] for kind in ATTENTION_KINDS if kind in counts}
@@ -281,8 +281,8 @@ def read_only_connect(db: str | Path):
     return con
 
 
-def read_only_view(db: str | Path, repo: str, pr: int | None = None,
-                   head: str | None = None, listing: dict | None = None) -> list[dict] | None:
+def read_only_view(db: str | Path, repo: str, pr: int | None = None, head: str | None = None,
+                   listing: dict | None = None, closed: bool = False) -> list[dict] | None:
     """``runs_view`` without writing anything — no schema migration, no WAL creation — for
     ``status``/``explain``. None when the ledger is absent or unreadable."""
     try:
@@ -290,7 +290,7 @@ def read_only_view(db: str | Path, repo: str, pr: int | None = None,
         if con is None:
             return None
         try:
-            return runs_view(con, repo, pr, head, listing)
+            return runs_view(con, repo, pr, head, listing, closed)
         finally:
             con.close()
     except sqlite3.Error:
@@ -350,6 +350,28 @@ def moved_on(db: str | Path, repo: str, pr: int, head: str, seat: str, since: fl
 # ``(state, turn_key, error)`` of a seat's newest row at a PR head by ``updated``.
 NEWEST_TURN = ("SELECT state, turn_key, error FROM runs WHERE repo=? AND pr=? AND head=? AND "
                "seat=? ORDER BY updated DESC, created DESC LIMIT 1")
+
+
+def red_ci_hold(db: str | Path, repo: str, pr: int, head: str) -> str:
+    """The held line of this head's newest reviewer turn when failed required checks hold it
+    (``run_supervisor.waiting_hold`` is ``ci_failed``: a review-only PR, or a fixer's whose CI
+    fixes are done, #1110), else "": no such turn, another hold, or an unreadable ledger.
+    ``explain`` and ``ready`` both ask it here, so they name the hold ``status`` shows (#1123).
+    The newest row is ``turn_state``'s."""
+    held = red_ci_held_row(db, repo, pr, head)
+    return held['error'] if held else ''
+
+
+def red_ci_held_row(db: str | Path, repo: str, pr: int, head: str) -> dict | None:
+    """``{"error": held line, "created": queued epoch}`` of the turn ``red_ci_hold`` names, or
+    None. ``explain`` needs ``created`` too: past ``run_supervisor.CI_WAIT_MAX_S``
+    (``turns.ci_wait_expired``) only a red hold remains, so a cancelled, missing or running
+    check that follows it no longer holds the review (#1123 review F3)."""
+    row = _one(db, NEWEST_TURN.replace("state, turn_key, error", "state, error, created"),
+               (repo, pr, head, 'reviewer'))
+    if row and row[0] == 'waiting' and run_supervisor.waiting_hold(row[1]) == 'ci_failed':
+        return {'error': str(row[1]), 'created': float(row[2] or 0)}
+    return None
 
 
 def newest_turn(con, repo: str, pr: int, head: str, seat: str):
@@ -759,8 +781,8 @@ def next_step(row: dict, loop_id: str = 'LOOP') -> str:
                  f"--pr {row['pr']} --seat {row['seat']}")
         if row['state'] == 'failed' and BUDGET_KILL in (row['error'] or ''):
             # The same budget would run out again (#49): raise it first; the re-arm takes it.
-            flag = {'reviewer': '--reviewer-turn-budget', 'fixer': '--fixer-turn-budget'}.get(
-                row['seat'], '--turn-budget')
+            flag = {'reviewer': '--reviewer-turn-budget', 'fixer': '--fixer-turn-budget',
+                    'issue_fixer': '--fixer-turn-budget'}.get(row['seat'], '--turn-budget')
             return (f"no external write — raise the turn budget (now "
                     f"{int(row.get('budget') or 0) or '?'}s): hermes dk set --loop "
                     f"{loop_id} {flag} N, then {rearm}")
