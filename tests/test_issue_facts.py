@@ -214,6 +214,70 @@ class IssueFacts(unittest.TestCase):
                 self.assertIn("## Requirements", reason)
 
 
+def linked(*nodes):
+    """A GraphQL answer listing ``closingIssuesReferences`` as ``(number, nameWithOwner)``."""
+    return {"data": {"repository": {"pullRequest": {"closingIssuesReferences": {"nodes": [
+        {"number": n, "repository": {"nameWithOwner": repo}} for n, repo in nodes]}}}}}
+
+
+class ClosingReferences(unittest.TestCase):
+    """#2310: GitHub's closingIssuesReferences first, the body's closing references (``#N``,
+    ``owner/repo#N``, the issue URL, this repository only) as the fallback."""
+
+    def closing(self, body, graphql=None):
+        calls = []
+
+        def api(loop, path, method="GET", body=None, login=None):
+            calls.append((path, method, body, login))
+            if path == "/graphql":
+                return graphql
+            return {"number": 7, "body": pr_body} if path.endswith("/pulls/7") else None
+        pr_body = body
+        with mock.patch.object(gh, "api", side_effect=api):
+            return issue_facts.closing_numbers(LOOP, 7), calls
+
+    def test_each_body_form_is_found_and_another_repositorys_is_not(self):
+        for body, want in (("Fixes #5", [5]), ("Closes acme/w#5", [5]),
+                           ("Resolves ACME/W#5", [5]),
+                           ("fixes https://github.com/acme/w/issues/5", [5]),
+                           ("Fixes other/w#5", []), ("Fixes acme/ww#5", []),
+                           ("Fixes https://github.com/other/w/issues/5", []),
+                           ("Fixes https://github.com/acme/w/pull/5", []),
+                           ("Fixes acme/w#55x", [])):
+            with self.subTest(body):
+                self.assertEqual(self.closing(body)[0], want)
+                self.assertEqual(issue_facts.closing_references("acme/w", body), want)
+
+    def test_a_ui_linked_issue_is_found_with_one_reader_query(self):
+        numbers, calls = self.closing("no reference at all",
+                                      linked((12, "acme/w"), (13, "other/w")))
+        self.assertEqual(numbers, [12])                     # another repository's never counts
+        queries = [c for c in calls if c[0] == "/graphql"]
+        self.assertEqual(len(queries), 1)
+        _, method, body, login = queries[0]
+        self.assertEqual((method, login), ("POST", "read"))
+        self.assertIn(f"closingIssuesReferences(first:{issue_facts.REFERENCED_MAX})",
+                      body["query"])
+        self.assertEqual(body["variables"], {"owner": "acme", "name": "w", "number": 7})
+
+    def test_a_failed_graphql_read_falls_back_to_the_body(self):
+        for answer in (None, {"errors": [{"message": "nope"}]}, {"data": None}):
+            with self.subTest(answer):
+                self.assertEqual(self.closing("Closes acme/w#5", answer)[0], [5])
+
+    def test_linked_and_body_references_merge_in_order(self):
+        self.assertEqual(self.closing("Fixes #5", linked((12, "acme/w"), (5, "acme/w")))[0],
+                         [12, 5])
+
+    def test_the_requirements_check_applies_to_a_ui_linked_issue(self):
+        def api(loop, path, method="GET", body=None, login=None):
+            if path == "/graphql":
+                return linked((12, "acme/w"))
+            return {"number": 7, "body": "just a change"} if path.endswith("/pulls/7") else None
+        with mock.patch.object(gh, "api", side_effect=api):
+            self.assertIn("#12", issue_facts.check(LOOP, 7, "APPROVE", "looks good"))
+
+
 class Prompts(unittest.TestCase):
     def test_issue_fix_prompt_shows_maintainer_comments_not_strangers(self):
         fake = Fake()
