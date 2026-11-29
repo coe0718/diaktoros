@@ -24,8 +24,9 @@ class Element(ast.expr):
 def assigned(fn) -> dict[str, list]:
     """``name -> [value, ...]`` for every way ``fn`` binds a name: ``=`` (see ``bind``),
     ``+=`` (its right side), ``:=``, an annotated ``=``, and ``UNKNOWN`` for every binding
-    whose value is not an expression here (#2737), a parameter included: what the caller passed
-    is not a sourced prompt (#2803 review F1). Under ``ESCAPED``: every name loaded other than
+    whose value is not an expression here (#2737), a parameter and a match capture included
+    (``case p``, ``case [*p]``, ``case {**p}``, #2806): what the caller passed or the subject
+    held is not a sourced prompt (#2803 review F1). Under ``ESCAPED``: every name loaded other than
     as ``name[constant]``, so a container that is changed (``x[1] = ...``, ``x.insert``, ``del
     x[1]``), aliased or passed on is never read by element (review F7)."""
     out: dict[str, list] = {}
@@ -43,6 +44,10 @@ def assigned(fn) -> dict[str, list]:
             pairs = [(node.optional_vars, UNKNOWN)]
         elif isinstance(node, ast.ExceptHandler) and node.name:
             out.setdefault(node.name, []).append(UNKNOWN)
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:   # #2806
+            out.setdefault(node.name, []).append(UNKNOWN)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            out.setdefault(node.rest, []).append(UNKNOWN)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             for alias in node.names:
                 out.setdefault((alias.asname or alias.name).split(".")[0], []).append(UNKNOWN)
