@@ -487,8 +487,8 @@ def cmd_retry(args) -> int:
         pr = read_pr()
         return ((pr or {}).get("head") or {}).get("sha") if isinstance(pr, dict) else None
 
-    result = retry_action.perform(loop, args.pr, args.seat, ledger=_ledger_path(),
-                                  resolve_head=resolve_head, read_pr=read_pr, reveal_errors=True)
+    result = retry_action.perform(loop, args.pr, args.seat, ledger=_ledger_path(), resolve_head=resolve_head,
+                                  read_pr=read_pr, reveal_errors=True, run_id=getattr(args, "run", None) or None)
     released = result["released"]
     if released:
         print(f"[{loop['id']}] #{args.pr}: scope lock released for "
@@ -1118,10 +1118,10 @@ def add_retry(sub) -> None:  # noqa: ANN001
     retry.add_argument("--pr", type=int,
                        help="the pull request whose failed run to re-arm (required unless "
                             "--clear-hold)")
-    retry.add_argument("--seat", choices=["reviewer", "fixer", "adjudicator", "triage",
-                                          "issue_fixer", "shadow"],
+    retry.add_argument("--seat", choices=["reviewer", "fixer", "adjudicator", "triage", "issue_fixer", "shadow"],
                        help="only that seat's run (default: whichever failed at the PR's "
                             "newest head; a shadow run only when named)")
+    retry.add_argument("--run", help="only this run of the PR (`status` lists it), at its own head (#2742)")
     retry.add_argument("--clear-hold", action="store_true",
                        help="with --seat: reopen the account that seat draws on (a provider "
                             "outage or usage-window hold) and run its held turns now, e.g. after "

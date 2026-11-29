@@ -176,7 +176,7 @@ The last command removes the reviewer's stored cap. Adjudicator overrides are fi
 | Key | Default | Meaning |
 |---|---|---|
 | `turn_budget_s` | `900` | One agent turn's wall-clock budget, 60–14400 seconds. Includes reading, building, testing, and submission inside the turn, not host prefetch/drain. |
-| `seats.<seat>.turn_budget_s` | Loop budget | Override for reviewer, fixer, adjudicator, or triage; same 60–14400 range. Missing, `null`, or empty inherits. |
+| `seats.<seat>.turn_budget_s` | Loop budget | Override for reviewer, fixer, adjudicator, or triage; same 60–14400 range. Missing, `null`, or empty inherits. The fixer's also bounds issue fixes. |
 | `grace_min` | `35` | Quiet-head stall grace in minutes, raised per seat to cover its whole worst-case turn. A whole number of minutes from 1 to 525600 (one year; a numeric string such as `"40"` reads as its number); missing, `null`, or empty means the default; anything else (other text, a fraction, a bool, zero, a negative, more than 525600) is refused when the loop file loads. |
 | `marker_grace_min` | `60` | Grace for a marker awaiting adjudication. For an `adjudicating` marker without a live run, the threshold is at least the adjudicator's whole turn; with a live run it is not a stall. A positive number up to 525600 (one year); fractions are kept (`60.9` is 60.9 minutes on both marker clocks and in doctor); a string that spells one (`"6"`) reads as its number; `null` or the empty string `""` means the default; anything else (other text, a bool, zero, a negative, a non-finite number, more than 525600) is refused when the loop file loads. |
 | `cooldown_h` | `6` | Hours between repeated alerts for the same persistent stall or stuck entry. A cleared condition that returns can alert immediately. A positive number up to 8760 (one year); a string that spells one (`"6"`) reads as its number; `null` or the empty string `""` means the default; anything else (other text, a bool, zero, a negative, a non-finite number, more than 8760) is refused when the loop file loads. |
@@ -430,7 +430,7 @@ An authorized handoff uses the runtime seat `issue_fixer`, but that seat has no 
 
 - Profile/model and GitHub write identity come from the fixer.
 - Capacity is one issue fix at a time, independently of fixer concurrency.
-- Budget comes from loop `turn_budget_s`, **not** `seats.fixer.turn_budget_s`.
+- Turn budget is the fixer's: `seats.fixer.turn_budget_s` (`set --fixer-turn-budget`), else loop `turn_budget_s` (#2754).
 - No daily cap is inherited from `seats.fixer.daily_turns`.
 - Agent steps **are** the fixer's: `seats.fixer.max_steps` (default 80) applies to issue fixes too.
 - It creates only a fresh branch `diaktoros/issue-N`, not an existing branch.

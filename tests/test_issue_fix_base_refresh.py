@@ -84,16 +84,20 @@ class StagesAtCurrentBase(base.Base):
         self.assertIn("superseded", row["error"])
         self.assertEqual(row["head"], base.BASE)
 
-    def holder_ended(self, state, error):
-        """Launch with a second row of the issue at the tip, ended ``state`` before launch."""
+    def holder_ended(self, state, error, wrote=False, then=None):
+        """Launch with a second row of the issue at the tip, ended ``state`` before launch
+        (with a recorded fixer push when ``wrote``; ``then(sup, holder_id)`` adds more)."""
         spawned = []
 
         def other_at_tip(sup):
             sup.enqueue(f"{base.REPO}:12:{TIP}:issue_fixer:issue-fix", base.REPO, 12, TIP,
                         "issue_fixer", turn_key="issue-fix")
             with ledger.connect(self.db) as con:
-                con.execute("UPDATE runs SET state=?, error=?, retries=4 WHERE head=?",
-                            (state, error, TIP))
+                con.execute("UPDATE runs SET state=?, error=?, retries=4, push_intent=? WHERE head=?",
+                            (state, error, 1 if wrote else None, TIP))
+                holder_id = con.execute("SELECT id FROM runs WHERE head=?", (TIP,)).fetchone()[0]
+            if then is not None:
+                then(sup, holder_id)
             sup._spawn = lambda *a, **k: spawned.append(a)
         sup, launched, row = self.launch(TIP, before=other_at_tip)
         with sup._connect() as con:
@@ -115,8 +119,23 @@ class StagesAtCurrentBase(base.Base):
             "cancelled", f"{run_supervisor.OPERATOR_CANCEL} by jeremy")
         self.assertEqual(launched, [])
         self.assertEqual(holder["state"], "cancelled")
-        self.assertIn(f"hermes dk retry {holder['id']}", row["error"])
+        # #2742: the form the CLI accepts (`retry` has no positional run id; `--loop` is required),
+        # pinned to the holder (test_issue_fix_holder_recovery drives it).
+        self.assertIn(f"`hermes dk retry --loop widgets --pr 12 --seat issue_fixer --run {holder['id']}` "
+                      "re-arms it", row["error"])
         self.assertEqual(spawned, [])
+
+    def test_a_holder_that_may_have_written_is_never_offered_a_retry(self):
+        # #2742: `retry` refuses a run with write evidence; with no fix record `continue` has no
+        # stage to finish either, so the error names a reconcile, never a completion.
+        launched, row, holder, spawned = self.holder_ended(
+            "failed", "isolated turn failed: x", wrote=True)
+        self.assertEqual(launched, [])
+        self.assertEqual((holder["state"], spawned), ("failed", []))
+        self.assertIn("fixer push recorded — reconcile, never replayed", row["error"])
+        self.assertIn(f"reconcile it by hand from `hermes dk continue --loop widgets --run {holder['id']} "
+                      "--dry-run`'s facts; nothing re-arms it", row["error"])
+        self.assertNotIn("dk retry", row["error"])
 
     def test_a_redelivery_of_the_queued_handoff_is_the_same_run(self):
         # F2: the original delivery, at the queued head, after the head moved to the tip.
