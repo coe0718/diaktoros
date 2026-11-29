@@ -68,10 +68,11 @@ class EveryBuilderCallsTheReader(unittest.TestCase):
         The scan's limits (tools/prompt_scan.py): it sees only those two sinks, so a prompt
         handed to a seat any other way is not checked; it reads source, so a helper reached by
         a lambda, ``partial``, ``getattr`` or as a passed value is no helper (those launches
-        fail, closed); it follows a local name four assignments deep, and a parameter is never
-        sourced (a helper that overwrites one and returns it is no helper); a helper is a bare name,
-        package-wide, trusted only when every function of that name returns a sourced prompt on
-        every path (#2737), so recursion with no builder at its root is never trusted; and a
+        fail, closed); it follows a local name four assignments deep, a parameter is never
+        sourced (a helper that overwrites one and returns it is no helper), and an unpacked name
+        is sourced only by its own element; a helper is a bare name, package-wide, trusted only
+        when every function of that name returns a sourced prompt on every path (#2737), so
+        recursion with no builder at its root is never trusted; and a
         prompt counts as sourced when any part of it is (``_nudged(row, launch.prompt)``), so
         hand-built text joined onto a builder's prompt is not caught here."""
         sinks = self.sinks(_scan().package_trees())
@@ -176,6 +177,35 @@ class EveryBuilderCallsTheReader(unittest.TestCase):
                  "def launch(self, row):\n    return _Launch(new_prompt(self.loop, row, None))\n")
         found = self.new(feeds)
         self.assertEqual(list(found.values()), [True])
+
+    def test_an_unpacked_name_is_sourced_only_by_its_own_element(self):
+        # #2803 review F4: each name of a tuple target took the whole value, so a builder's call
+        # in one element vouched for the hand-built text another name got.
+        reviewer = ("def new_prompt(loop, row):\n"
+                    "    safe, unsafe = ci_fix_prompt(loop, row, None, []), 'Issue: ' + row['b']\n"
+                    "    return unsafe\n"
+                    "def launch(self, row):\n    return _Launch(new_prompt(self.loop, row))\n")
+        trees = {**_scan().package_trees(), "diaktoros/new.py": ast.parse(reviewer)}
+        self.assertIs(self.sinks(trees)["diaktoros/new.py::launch::5"], False)
+        build = "ci_fix_prompt(loop, row, None, [])"
+        cases = {   # the unpacking, and whether the name returned is sourced
+            "[safe, unsafe] = [{b}, row['b']]": False, "(safe, (unsafe,)) = {b}, (row['b'],)": False,
+            "safe, unsafe = pair": False, "safe, *unsafe = {b}, row['b'], row['c']": False,
+            "unsafe, safe = {b}, {b}": True, "x, (unsafe, y) = row, ({b}, row)": True,
+        }
+        # A call's return: only the element every return of the callee has sourced there.
+        calls = {"safe, unsafe = two(loop, row)": False, "unsafe = two(loop, row)[1]": False,
+                 "unsafe = two(loop, row)": False, "unsafe, safe = odd(loop, row)": False,
+                 "unsafe, safe = two(loop, row)": True, "unsafe = two(loop, row)[0]": True}
+        two = f"def two(loop, row):\n    return {build}, 'Issue: ' + row['b']\n"
+        odd = (f"def odd(loop, row):\n    if row:\n        return {build}, 1\n"
+               f"    return {build}, 1, 2\n")
+        for line, ok in {**cases, **calls}.items():
+            src = ("def new_prompt(loop, row, pair):\n    " + line.format(b=build) + "\n"
+                   "    return unsafe\n" + two + odd +
+                   "def launch(self, row):\n    return _Launch(new_prompt(self.loop, row, ()))\n")
+            with self.subTest(unpacking=line):
+                self.assertEqual(list(self.new(src).values()), [ok], src)
 
 
 if __name__ == "__main__":

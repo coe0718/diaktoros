@@ -57,11 +57,20 @@ def _call_name(call) -> str:
 _UNKNOWN = ast.Constant(None)
 
 
+class _Element(ast.expr):
+    """Element ``index`` of what ``call`` returns (a name unpacked from it, or ``f(...)[i]``)."""
+    _fields = ()
+
+    def __init__(self, call, index: int):
+        super().__init__()
+        self.key = f"{_call_name(call)}[{index}]"
+
+
 def _assigned(fn) -> dict[str, list]:
-    """``name -> [value, ...]`` for every way ``fn`` binds a name: ``=`` (each name of a tuple
-    target maps to the whole value), ``+=`` (its right side), ``:=``, an annotated ``=``, and
-    ``_UNKNOWN`` for every binding whose value is not an expression here (#2737), a parameter
-    included: what the caller passed is not a sourced prompt (#2803 review F1)."""
+    """``name -> [value, ...]`` for every way ``fn`` binds a name: ``=`` (see ``_bind``),
+    ``+=`` (its right side), ``:=``, an annotated ``=``, and ``_UNKNOWN`` for every binding
+    whose value is not an expression here (#2737), a parameter included: what the caller passed
+    is not a sourced prompt (#2803 review F1)."""
     out: dict[str, list] = {}
     for node in ast.walk(fn):
         pairs = []
@@ -81,19 +90,43 @@ def _assigned(fn) -> dict[str, list]:
             for alias in node.names:
                 out.setdefault((alias.asname or alias.name).split(".")[0], []).append(_UNKNOWN)
         for target, value in pairs:
-            for name in ast.walk(target):
-                if isinstance(name, ast.Name):
-                    out.setdefault(name.id, []).append(value)
+            _bind(target, value, out)
     return out
+
+
+def _bind(target, value, out: dict) -> None:
+    """Bind ``target``'s names: an unpacked name gets its own element of a literal tuple or of
+    a call's return (``_Element``), else ``_UNKNOWN``, never the whole value (#2803 review F4:
+    a builder's call beside hand-built text would vouch for it). An attribute or subscript
+    target binds no local name."""
+    if isinstance(target, ast.Name):
+        out.setdefault(target.id, []).append(value)
+    elif isinstance(target, ast.Starred):
+        _bind(target.value, _UNKNOWN, out)
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        elts = value.elts if isinstance(value, (ast.Tuple, ast.List)) else None
+        starred = any(isinstance(e, ast.Starred) for e in (*(elts or ()), *target.elts))
+        paired = elts is not None and len(elts) == len(target.elts) and not starred
+        for i, element in enumerate(target.elts):
+            _bind(element, elts[i] if paired else _Element(value, i) if isinstance(
+                value, ast.Call) and not starred else _UNKNOWN, out)
 
 
 def _sourced(expr, assigned: dict, helpers: set, names: set, depth: int = 0) -> bool:
     """Whether the prompt ``expr`` comes from a listed builder (``names``): it calls one, or a
     package function every return of which is sourced (``helpers``, e.g. ``_verdict_prompt``),
     or reads a launch's ``.prompt`` (its ``_Launch`` is itself a checked sink), or is a local
-    name every binding of which is one of these (#2737: one branch is not enough). A string
-    built by hand, or by a function not listed, is not."""
-    for node in ast.walk(expr):
+    name every binding of which is one of these (#2737: one branch is not enough), or element
+    ``i`` of a call whose callee's every return has a sourced element there (review F4)."""
+    stack = [expr]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Call) \
+                and isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, int):
+            node = _Element(node.value, node.slice.value)   # ``f(...)[i]``: that element only
+        if isinstance(node, _Element) and node.key in helpers:
+            return True
+        stack.extend(() if isinstance(node, _Element) else ast.iter_child_nodes(node))
         if isinstance(node, ast.Call) and _call_name(node) in names | helpers:
             return True
         if isinstance(node, ast.Attribute) and node.attr == "prompt" \
@@ -135,36 +168,49 @@ def _exits(body: list) -> bool:
 
 
 def _helpers(functions: list, names: set) -> set[str]:
-    """The names of the package functions that hand back a sourced prompt on every path (#2737):
-    each calls a listed builder or helper, has at least one ``return``, can't fall off its end
-    or yield, and every ``return`` has a value ``_sourced`` accepts. A function that returns a
-    builder's prompt on one branch and a hand-built string on another is no helper. Grown to a
-    fixpoint, so a helper of a helper counts and a cycle with no builder at its root never does;
-    a name is a helper only if every function of that name is."""
+    """The package functions that hand back a sourced prompt on every path (#2737): each calls a
+    listed builder or helper, has a ``return``, can't fall off its end or yield, and every
+    ``return`` has a value ``_sourced`` accepts (``name[i]``: element ``i`` of the tuple every
+    ``return`` is). Grown to a fixpoint, so a helper of a helper counts and a cycle with no
+    builder at its root never does; a name is a helper only if every function of it is."""
     by_name: dict[str, list] = {}
     for fn in functions:
         by_name.setdefault(fn.name, []).append(fn)
     helpers: set[str] = set()
     while True:
-        grown = {name for name, fns in by_name.items() if name not in helpers | names
-                 and all(_hands_back(fn, helpers, names) for fn in fns)}
+        grown = {key for name, fns in by_name.items()
+                 for key, index in ((name, None), *((f"{name}[{i}]", i) for i in range(
+                     max(_widths(fns) or {0})))) if key not in helpers | names
+                 and all(_hands_back(fn, helpers, names, index) for fn in fns)}
         if not grown:
             return helpers
         helpers |= grown
 
 
-def _hands_back(fn, helpers: set, names: set) -> bool:
-    """Whether every way out of ``fn`` returns a sourced prompt (see ``_helpers``)."""
+def _widths(fns) -> set[int]:   # the lengths of the tuples ``fns`` return
+    return {len(n.value.elts) for fn in fns for n in _own(fn)
+            if isinstance(n, ast.Return) and isinstance(n.value, (ast.Tuple, ast.List))}
+
+
+def _hands_back(fn, helpers: set, names: set, index: int | None = None) -> bool:
+    """Whether every way out of ``fn`` returns a sourced prompt (see ``_helpers``), or, with
+    ``index``, a tuple of one length with a sourced prompt there. A whole tuple is no prompt."""
     own = list(_own(fn))
     returns = [node for node in own if isinstance(node, ast.Return)]
-    if not returns or not _exits(fn.body) or any(isinstance(node, (ast.Yield, ast.YieldFrom))
-                                                 for node in own):
+    called = names | {h.split("[")[0] for h in helpers}
+    if not returns or not _exits(fn.body) or any(isinstance(n, (ast.Yield, ast.YieldFrom))
+                                                 for n in own) or not any(
+            isinstance(n, ast.Call) and _call_name(n) in called for n in own):
         return False
-    if not any(isinstance(node, ast.Call) and _call_name(node) in names | helpers for node in own):
+    assigned, tuples = _assigned(fn), [isinstance(r.value, (ast.Tuple, ast.List)) for r in returns]
+    if index is None:
+        return not any(tuples) and all(
+            ret.value is not None and _sourced(ret.value, assigned, helpers, names)
+            for ret in returns)
+    if not all(tuples) or len(_widths([fn])) != 1 or any(
+            isinstance(e, ast.Starred) for r in returns for e in r.value.elts):
         return False
-    assigned = _assigned(fn)
-    return all(ret.value is not None and _sourced(ret.value, assigned, helpers, names)
-               for ret in returns)
+    return all(_sourced(r.value.elts[index], assigned, helpers, names) for r in returns)
 
 
 def _sink_prompt(call):
@@ -193,8 +239,8 @@ def launch_sinks(trees: dict, names: set) -> dict[str, bool]:
             for call in ast.walk(fn):
                 prompt = _sink_prompt(call) if isinstance(call, ast.Call) else None
                 if prompt is not None:
-                    out[f"{where}::{fn.name}::{call.lineno}"] = _sourced(
-                        prompt, _assigned(fn), helpers - {fn.name}, names)
+                    out[f"{where}::{fn.name}::{call.lineno}"] = _sourced(prompt, _assigned(
+                        fn), {h for h in helpers if h.split("[")[0] != fn.name}, names)
     return out
 
 
