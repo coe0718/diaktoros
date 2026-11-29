@@ -127,8 +127,7 @@ class TurnHolds:
         # every failure once CI finishes.
         if checks is not None and (
                 fixing or red
-                or (not checks.failed and (checks.cancelled or checks.missing))
-                or (after_ci and checks.pending)):
+                or _turns.unsettled_ci(checks, after_ci)):
             return _turns._ci_hold_text(row['head'], checks, fixing, red, review_only)
         return None
 
