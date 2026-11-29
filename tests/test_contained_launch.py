@@ -611,9 +611,10 @@ class ProductionLaunch(Base):
             with self.subTest(path=path):
                 observed = {}
                 self.launch("fixer", observed=observed, **how)
-                self.assertTrue(observed["stdout"].startswith(stdout[-margin * keep_out:]))
+                cut = run_supervisor.DETAIL_CUT          # the capture marks its cut (#2697)
+                self.assertTrue(observed["stdout"].startswith(cut + stdout[-margin * keep_out:]))
                 self.assertNotIn("OLD", observed["stdout"])
-                self.assertEqual(observed["stderr"], stderr[-margin * keep_err:])
+                self.assertEqual(observed["stderr"], cut + stderr[-margin * keep_err:])
                 detail = run_supervisor.output_detail(observed["stdout"], observed["stderr"])
                 self.assertIn("y" * (keep_out - 3) + "END", detail)
                 self.assertNotIn("x", detail)

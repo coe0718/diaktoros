@@ -106,6 +106,8 @@ LIMIT_WAIT_MAX = 6 * 3600.0
 # each cut to 200 characters. The fixture's file tail and the production capture hand
 # ``output_detail`` ``DETAIL_MARGIN`` times what it stores of each stream, so its redaction sees a
 # token split by the final cut whole (#2083); ``_CUT_EDGE`` drops what the window's edge cut (#2176).
+# A cut is marked ``DETAIL_CUT`` by whichever made it, ``tail`` or the capture (#2697).
+DETAIL_CUT = '[…]'
 _CUT_EDGE = re.compile(r'\A\s*(?:(?:earer|arer|rer|er|r|oken|ken|en|n)\s+\S+|\S+(?=\s))')
 DETAIL_STDOUT_BYTES = 8192
 DETAIL_STDERR_BYTES = 2048
@@ -369,29 +371,32 @@ def tail(text: object, limit: int = DETAIL_BYTES) -> str:
     text = text if isinstance(text, str) else ''
     text = ''.join(ch if ch in '\n\t' or ch.isprintable() else '?' for ch in text).strip()
     data = text.encode()
-    return text if len(data) <= limit else '[…]' + data[-limit:].decode(errors='ignore')
+    return text if len(data) <= limit else DETAIL_CUT + data[-limit:].decode(errors='ignore')
 
 
 def output_detail(stdout: object, stderr: object) -> str | None:
     """The last ``DETAIL_STDERR_BYTES`` of stderr and ``DETAIL_STDOUT_BYTES`` of stdout, redacted
     (``selftest.Redactor``) before the final cut, so a token is matched whole. Then a cut window drops
-    its edge's first word (a cut ``Bearer``/``token``: with its value), a rest no pattern matches (#2176)."""
+    its edge's first word (a cut ``Bearer``/``token``: with its value), a rest no pattern matches (#2176).
+    A window is cut when it starts ``DETAIL_CUT``: ``tail``'s own cut, or the capture's (#2697)."""
     from .. import selftest
     redact, parts = selftest.Redactor(), []
     for name, value, limit in (('stderr', stderr, DETAIL_STDERR_BYTES),
                                ('stdout', stdout, DETAIL_STDOUT_BYTES)):
-        window = redact(tail(value, DETAIL_MARGIN * limit))     # whole credentials masked first
-        if window and len(value.encode() if isinstance(value, str) else value) >= DETAIL_MARGIN * limit:
-            window = '[…]' + _CUT_EDGE.sub('', window.removeprefix('[…]'), count=1)
+        window = tail(value, DETAIL_MARGIN * limit)       # cut here, or marked by the capture
+        cut, window = window.startswith(DETAIL_CUT), redact(window.removeprefix(DETAIL_CUT))
+        if cut and window:                        # whole credentials masked first, then the edge
+            window = DETAIL_CUT + _CUT_EDGE.sub('', window, count=1)
         text = tail(window, limit)
         parts += [f'{name}: {text}'] if text else []
     return '\n'.join(parts) or None
 
 
 def _file_tail(handle, limit: int) -> bytes:
-    handle.seek(0, os.SEEK_END)
-    handle.seek(max(0, handle.tell() - limit))
-    return handle.read()
+    """The last ``limit`` bytes of an output file, ``DETAIL_CUT`` first when that cuts it (#2697)."""
+    size = handle.seek(0, os.SEEK_END)
+    handle.seek(max(0, size - limit))
+    return (DETAIL_CUT.encode() if size > limit else b'') + handle.read()
 
 
 def account_hold(error: str) -> bool:
