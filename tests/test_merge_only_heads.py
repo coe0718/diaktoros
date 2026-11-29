@@ -89,6 +89,18 @@ class Source(unittest.TestCase):
         with patch("diaktoros.gh.api", side_effect=self.merge()):
             self.assertEqual(merge_only.source(LOOP, B), A)
 
+    def test_the_merged_base_is_a_merge_only_heads_second_parent(self):
+        # #2743 part 2: a red merge-only head reads the base's CI at the commit it merged.
+        with patch("diaktoros.gh.api", side_effect=self.merge()):
+            self.assertEqual(merge_only.merged_base(LOOP, B), BASE)
+        fresh(self)
+        changed = [{**PR_FILES[0], "sha": "2" * 40}]
+        with patch("diaktoros.gh.api", side_effect=self.merge(after=changed)):
+            self.assertIsNone(merge_only.merged_base(LOOP, B))
+        fresh(self)
+        with patch("diaktoros.gh.api", side_effect=flaky(self.merge())):
+            self.assertIsNone(merge_only.merged_base(LOOP, B))
+
     def test_a_merge_that_changed_a_pr_file_is_not(self):
         changed = [{**PR_FILES[0], "sha": "2" * 40}]
         with patch("diaktoros.gh.api", side_effect=self.merge(after=changed)):

@@ -20,6 +20,11 @@ from .state import ledger
 # The ledger turn key of a CI-fix turn. One head, one key, so one turn per head.
 KEY = "cifix:"
 LIVE = ("pending", "claimed", "launching", "running", "waiting", "uncertain")
+# The error of a CI-fix turn the launch ended because the base it merged turned red on the same
+# checks while it waited (#2743 review, F1): it ran nothing, so it spends none of the budget.
+BASE_ENDED = "CI red on the base this head only merged: the base's failure, not a CI fix"
+# The ``ci_failed`` notice's identity when the red is the merged base's (``base_red``).
+BASE_IDENTITY = "ci_failed:base"
 JOBS_MAX = 3            # failing jobs whose logs are fetched for one turn
 TAIL_LINES = 60         # the last lines of each log
 LINE_MAX = 300
@@ -44,11 +49,22 @@ def rows(repo: str, pr: int, db=None) -> list:
     try:
         with ledger.connect(path, timeout=ledger.LOCK_WAIT_S, row_factory=sqlite3.Row) as con:
             return list(con.execute(
-                "SELECT head, state, push_confirmed FROM runs WHERE repo=? AND pr=? "
+                "SELECT head, state, push_confirmed, COALESCE(error, '') AS error "
+                "FROM runs WHERE repo=? AND pr=? "
                 "AND seat='fixer' "
                 "AND turn_key LIKE ? ORDER BY created, id", (repo, pr, KEY + "%")).fetchall())
     except sqlite3.Error:
         return []
+
+
+def ended_on_base(row) -> bool:
+    """Whether this CI-fix run was ended at launch as the base's red (``BASE_ENDED``)."""
+    return BASE_ENDED in str((row["error"] if "error" in row.keys() else "") or "")
+
+
+def spent(rows_: list) -> int:
+    """The CI fixes of ``ci_fix_cap`` these runs spent: all but those ended on the base's red."""
+    return sum(1 for r in rows_ if not ended_on_base(r))
 
 
 def failing(state: ci.CIState | None, required) -> list[str]:
@@ -63,6 +79,25 @@ def fixable(loop: dict, author: str) -> bool:
     author = str(author or "").lower()
     return (config.fix_ci(loop) and author not in config.review_only(loop)
             and author in {str(x).lower() for x in loop.get("fixers") or []})
+
+
+def base_red(loop: dict, head: str, failed: list[str]) -> str:
+    """#2743: the base commit a merge-only ``head`` merged, when every one of its ``failed``
+    checks is red there too: the base's failure, not the PR's, so no CI-fix turn is spent on it.
+    The ``ci_failed`` notice names that commit; ``main_red`` stays main's tip's (#2743 decision).
+    ``""`` otherwise, and when a read fails: the red head is then the fixer's, as before."""
+    from . import merge_only
+    base = merge_only.merged_base(loop, head) if failed else None
+    if not base:
+        return ""
+    red = failing(ci.read(loop, base), config.required_checks(loop))
+    return base if set(failed) <= set(red) else ""
+
+
+def base_red_why(base: str, failed: list[str]) -> str:
+    """What a red head ``base_red`` gave to the base says."""
+    return (f"{ci._names(failed)} also red on {base[:7]}, the base commit this head only merged: "
+            "the base's failure, so no CI fix is spent — green once the base is")
 
 
 def red_hold_step(failed: list[str] = ()) -> str:
@@ -103,7 +138,7 @@ def fixer_first(loop: dict, *, number: int, head: str, author: str, failed: list
     at_head = [r for r in earlier if r["head"] == head]
     if at_head:
         return any(r["state"] in LIVE for r in at_head)
-    action, why = decide(loop, used=len(earlier))
+    action, why = decide(loop, used=spent(earlier))
     if action != "queue":
         return False
     from . import gate
@@ -194,7 +229,7 @@ def still_red(loop: dict, state: ci.CIState | None, number: int, db=None) -> str
     head, and the failing jobs' logs, so its one verdict can say why the fixes did not take.
     '' when the head is not red or no CI-fix turn ran on the PR."""
     names = failing(state, config.required_checks(loop))
-    used = len(rows(loop["repo"], number, db))
+    used = spent(rows(loop["repo"], number, db))
     if not names or not used:
         return ""
     return (f"\n\n## CI is still red after {used} CI-fix turn(s) (host fact)\n\n"
@@ -297,11 +332,15 @@ def sweep(loop: dict, st, prs: list, log=lambda _msg: None) -> None:
             outcome += f" — {link}"
         nxt = (f"the fixer takes the failure ({why})" if action == "queue" else
                f"you: {why}" if action == "review" else
+               f"the base: {why}" if action == "base" else
                "this head's CI-fix turn is already queued or spent" if can_fix else
                f"you: {red_hold_step()}, since no fixer takes a review-only PR"
                if author in config.review_only(loop) else
                "you (CI fixes are off for this loop, or this is not a fixer's PR)")
-        observer.notify(loop, st, "ci_failed", number, head, identity="ci_failed",
+        # The base's red is another fact than the PR's: its own notice, even after one at this
+        # head said the fixer takes it (#2743 review of #2771, F5).
+        observer.notify(loop, st, "ci_failed", number, head,
+                        identity=BASE_IDENTITY if action == "base" else "ci_failed",
                         outcome=outcome[:400], next_turn=nxt)
         if action == "queue":
             try:
@@ -312,9 +351,14 @@ def sweep(loop: dict, st, prs: list, log=lambda _msg: None) -> None:
 
 
 def _plan(loop: dict, number: int, head: str, failed: list[str]) -> tuple[str, str]:
-    """``("queue"|"review"|"", why)`` for this red head: ``""`` when its turn already exists."""
+    """``("queue"|"review"|"base"|"", why)`` for this red head: ``""`` when its turn already
+    exists, ``"base"`` when the base is red on the same checks (``base_red``)."""
+    # The base first (#2743): its red is the base's whatever turn this head has, queued, held or
+    # ended, so the notice names it even while a turn queued before it went red still waits (F5).
+    if base := base_red(loop, head, failed):
+        return "base", base_red_why(base, failed)
     earlier = rows(loop["repo"], number)
     if any(r["head"] == head for r in earlier):
         return "", ""                              # one turn per head, whatever came of it
-    return decide(loop, used=len(earlier))
+    return decide(loop, used=spent(earlier))
 
