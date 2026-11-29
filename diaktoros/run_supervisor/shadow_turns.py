@@ -76,9 +76,37 @@ class ShadowTurns:
                                                gh.reviews(loop, row['pr']))
         outcome = gate.shadows.shadow_escalation(loop, st, row['pr'], row['head'], reviews,
                                                  db=self.db)
+        turn.escalated = outcome
         if outcome == "new":
             util.log(f"#{row['pr']} @ {row['head'][:7]} shadow review disagrees with the "
                      "approval: sent for a ruling")
+
+    def _shadow_notice(self, turn: _Turn, state: str | None) -> None:
+        """The observer's ``shadow`` notice (#1424), once the shadow's run has ended and the merge
+        check has been refreshed: ``shadow_notice.send``, the rule the watchdog sweep's
+        ``shadow_notice.reconcile`` applies too. Best effort: a GitHub read that fails here is
+        retried by that sweep at the approved head, and the observer key (per run and outcome)
+        keeps the two to one notice."""
+        try:
+            from .. import gate, shadow_notice, state as state_mod
+            row, loop = turn.row, turn.loop
+            if row is None or loop is None or state is None or state in gate.shadows.SHADOW_OPEN:
+                return
+            verdict = ''
+            # The run's recorded review, read as the sweep's ``reconcile`` reads it.
+            got = [r for r in self.shadow_reviews(row['repo'], row['pr']) if r['run_id'] == turn.run_id]
+            verdict = got[-1]['verdict'] if got else ''
+            if not verdict and str(turn.error or '').startswith('shadow review superseded'):
+                return                       # PR closed or head moved: the sweep skips it too
+            st = state_mod.state_for(loop)
+            if shadow_notice.compose(loop, st, row['pr'], row['head'], state, verdict,
+                                     turn.escalated, db=self.db) is None:
+                return                       # nothing owed: no GitHub read spent on it
+            reviews = shadow_notice.read_reviews(loop, st, row['pr'], row['head'])
+            shadow_notice.send(loop, st, row['pr'], row['head'], turn.run_id, state, verdict,
+                               turn.escalated, reviews, db=self.db)
+        except Exception:
+            pass                             # a notice never changes the run; the sweep retries
 
     def _shadow_ci_gate(self, turn: _Turn) -> None:
         """A shadow review follows the reviewer's CI rules, strictly (#218): it waits, nothing
