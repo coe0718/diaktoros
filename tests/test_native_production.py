@@ -113,6 +113,11 @@ class NativeProduction(unittest.TestCase):
                     pool=kwargs.get('pool', root / 'native-cleanup'), size_mib=512)))
             stack.enter_context(mock.patch.object(trusted_fetch, 'stage', side_effect=stage))
             stack.enter_context(mock.patch.object(gh, 'api', side_effect=_ci_green.green(api)))
+            # The broker reads the PR's files for the Interactions check (#538) on a review: the
+            # staged head's own file, which is no broker, gate or check path.
+            stack.enter_context(mock.patch.object(gh, 'pr_files_read', return_value=([{
+                'filename': 'src/lib.rs', 'status': 'added', 'additions': 1, 'deletions': 0,
+                'patch': '@@ -0,0 +1 @@\n+#[test] fn works() { assert_eq!(2 + 2, 4); }'}], '')))
             observed = {}
             try:
                 rc = trusted_turn.run_turn(loop, scope, source=SOURCE, venv=SOURCE / 'venv',
