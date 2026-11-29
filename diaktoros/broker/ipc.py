@@ -619,8 +619,8 @@ class RunBroker(broker_issues.IssueWrites):
                                                     config.required_checks(self._loop)))
             if refusal:
                 raise ProtocolError(refusal)
-        if operation == "review" and not broker.has_not_verified(body):
-            raise ProtocolError(broker.NOT_VERIFIED_REFUSAL)
+        if operation == "review":
+            self._check_required_lines(body)
         if operation == "review":
             # Numbered findings (#475): every open one accounted for, new ones on changed code.
             # Before the capability is consumed, so the reviewer can resubmit in the same turn.
@@ -749,6 +749,22 @@ class RunBroker(broker_issues.IssueWrites):
                             review=result.get("id") if isinstance(result, dict) else None)
         except Exception:
             pass
+
+    def _check_required_lines(self, body: str) -> None:
+        """Refuse a review body missing a line the host requires, before the capability is spent.
+
+        ``Not verified:`` on every review (#512); ``Interactions:`` on a review of a PR whose
+        diff touches the broker, gate or check paths (#538, ``broker.INTERACTION_PATHS``), unless
+        the host could not show the seat the whole change: like a block's citations (#476), a
+        partial view is not held to a map of code it was not shown. Both come after the
+        refusals no body can cure (#520) and before the findings checks."""
+        if not broker.has_not_verified(body):
+            raise ProtocolError(broker.NOT_VERIFIED_REFUSAL)
+        if self._partial_view():
+            return
+        reason = broker.interactions_refusal(self._loop, self.scope.number, body)
+        if reason:
+            raise ProtocolError(reason)
 
     def _human_paths_check(self) -> tuple[str, str]:
         """``(refusal, held)`` for an APPROVE under ``human_paths`` (#478):
@@ -893,9 +909,9 @@ class RunBroker(broker_issues.IssueWrites):
         """After a decline's answers POST (#1526, #2034). A reason that reached (or may have
         reached) the PR is a decline: its one ``ci_declined`` notice and, for a conflict kind, the
         person record. One definitely not posted ('denied', 'unrecorded': no POST was made) is no
-        decline at all: its write-ahead row is withdrawn (``ci_decline.forget``), so ``explain``
-        names no decline and no notice tells a maintainer to act on a reason nobody can read; the
-        run fails with the comment's outcome."""
+        decline at all, for ``explain`` or the supervisor (its answers record says so, #2670): no
+        notice tells a maintainer to act on a reason nobody can read, its row is withdrawn (best
+        effort, ``ci_decline.forget``), and the run fails with the comment's outcome."""
         if not delivered:
             ci_decline.forget(self.scope.ledger_db, self.scope.run_id)
             return

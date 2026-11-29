@@ -27,7 +27,7 @@
   },
   "functions": {
     "diaktoros/arm_action.py::set_hooks": 157,
-    "diaktoros/broker/ipc.py::RunBroker._dispatch": 313,
+    "diaktoros/broker/ipc.py::RunBroker._dispatch": 312,
     "diaktoros/broker/issues.py::IssueWrites._issue_fix_write": 134,
     "diaktoros/cli/apply_command.py::_apply": 113,
     "diaktoros/cli/identity_command.py::cmd_identity": 120,
@@ -50,7 +50,6 @@
     "diaktoros/escalate_action.py::_escalation_decision": 84,
     "diaktoros/gate/failures.py::gateway_webhook_setting": 117,
     "diaktoros/gate/failures.py::run": 136,
-    "diaktoros/ready.py::assess_kinds": 93,
     "diaktoros/run_supervisor/__init__.py::Supervisor.__init__": 112,
     "diaktoros/run_supervisor/notices.py::OperatorNotices.notify": 126,
     "diaktoros/run_supervisor/pr_facts.py::pr_change": 193,

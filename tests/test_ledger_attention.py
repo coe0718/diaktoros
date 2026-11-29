@@ -139,6 +139,14 @@ class LedgerAttention(unittest.TestCase):
                                "1 waiting, 1 held by policy (no fresh open-PR listing: runs on "
                                "closed PRs may be counted)")
 
+    def test_selftest_counts_a_policy_hold_as_held_by_policy_whether_failed_or_cancelled(self):
+        # #2723: a worker may record the pre-launch hold as failed; it is still the policy's.
+        self.run_row(7, "fixer", "failed", run_supervisor.FIXER_NOT_ADMITTED)
+        self.run_row(8, "fixer", "cancelled", run_supervisor.FIXER_NOT_ADMITTED)
+        self.run_row(9, "fixer", "failed", "conflict needs a person")
+        self.assertEqual(self.check_ledger(), "3 run(s) need a person in the ledger: 1 failed, 2 "
+                         "held by policy (no fresh open-PR listing: runs on closed PRs may be counted)")
+
     def test_selftest_counts_an_uncertain_run_past_the_cap_and_says_the_list_is_cut(self):
         self.run_row(1, "reviewer", "uncertain", "worker lost")
         for pr in range(100, 100 + views.RUNS_CAP + 5):

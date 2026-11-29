@@ -4,6 +4,7 @@ GitHub, the model provider and bubblewrap are all mocked; nothing here needs a n
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import _ci_green  # noqa: E402  CI reads as green unless a test says otherwise
+import _pr_files  # noqa: E402  a PR file list outside the Interactions paths (#538)
 import argparse
 import ast
 import io
@@ -687,6 +688,7 @@ class NoWriteBrokerTests(unittest.TestCase):
         patch = mock.patch.object(gh, "api", side_effect=_ci_green.green(api))
         patch.start()
         self.addCleanup(patch.stop)
+        _pr_files.listed(self)          # #538: a file list outside the Interactions paths
 
     def serve(self, **kwargs):
         server = broker_ipc.RunBroker(self.fx.loop, self.scope, self.root, **kwargs)
