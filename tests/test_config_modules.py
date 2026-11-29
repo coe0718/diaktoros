@@ -37,6 +37,39 @@ def _top_level_names(path: pathlib.Path) -> set[str]:
     return names
 
 
+def _config_names(tree: ast.Module) -> set[str]:
+    """The local names bound to the config package: ``config`` itself, and any alias an import
+    gives it (``from .. import config as c``, ``import diaktoros.config as c``)."""
+    names = {"config"}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            names.update(alias.asname for alias in node.names
+                         if alias.asname and alias.name.rsplit(".", 1)[-1] == "config")
+    return names
+
+
+def _moved_references(source: str, moved: set[str]) -> list[str]:
+    """Each executable reference to a moved name through the config package, as ``line: code``:
+    an attribute read (``config.X``, an alias's, or a chain's ``….config.X``) or a getattr-family
+    call naming it in a literal. Read from the AST, so a comment or a string (a docstring
+    included) never counts and an f-string's expressions do (#2741). A name built at run time
+    (``getattr(config, name)``) is out of reach of any static scan."""
+    tree = ast.parse(source)
+    names, out = _config_names(tree), []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in moved and (
+                (isinstance(node.value, ast.Name) and node.value.id in names)
+                or (isinstance(node.value, ast.Attribute) and node.value.attr == "config")):
+            out.append((node.lineno, ast.unparse(node)))
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+              and node.func.id in ("getattr", "hasattr", "setattr", "delattr")
+              and len(node.args) >= 2 and isinstance(node.args[0], ast.Name)
+              and node.args[0].id in names and isinstance(node.args[1], ast.Constant)
+              and node.args[1].value in moved):
+            out.append((node.lineno, ast.unparse(node)))
+    return [f"{line}: {code}" for line, code in sorted(out)]
+
+
 class Split(unittest.TestCase):
     def test_a_moved_name_has_one_home(self):
         core = _top_level_names(PACKAGE / "__init__.py")
@@ -68,7 +101,6 @@ class Split(unittest.TestCase):
         # The forms a `config.X` sweep misses, each of which once kept a test passing while it
         # checked nothing: getattr/hasattr by string (a fallback branch, or None), a chain through
         # another module (`routes.config.guard_network`), and a string patch target.
-        import re
         moved = {name for sub in SUBMODULES for name in _top_level_names(PACKAGE / f"{sub}.py")}
         alt = "|".join(sorted(map(re.escape, moved), key=len, reverse=True))
         pattern = re.compile(rf"""\b(?:getattr|hasattr|setattr|delattr)\(\s*\w*config\w*\s*,\s*["']"""
@@ -96,12 +128,30 @@ class Split(unittest.TestCase):
         # The one-home scan above skips the package's own files; inside it, a moved name read as
         # ``config.X`` fails only when that path runs (the number parsers, split at the ceiling).
         moved = {name for sub in SUBMODULES for name in _top_level_names(PACKAGE / f"{sub}.py")}
-        pattern = re.compile(r"\bconfig\.(%s)\b" % "|".join(sorted(map(re.escape, moved))))
         for path in sorted(PACKAGE.glob("*.py")):
-            code = "\n".join(line.split("#", 1)[0] for line in path.read_text().splitlines())
-            found = pattern.search(code)                       # a comment may name the old path
             with self.subTest(file=path.name):
-                self.assertIsNone(found, found and f"{path.name}: {found.group(0)}")
+                self.assertEqual(_moved_references(path.read_text(), moved), [], path.name)
+
+    def test_the_reference_scan_reads_code_not_text(self):
+        # #2741: a first-'#' cut missed a reference after a string holding '#', and a regex over
+        # the text failed a docstring that names the old path. The AST sees code only.
+        found = {
+            'x = "#"; config._as_int(1, "x", "y")\n': ["1: config._as_int"],
+            'x = f"{config._as_int(1)} #"\n': ["1: config._as_int"],         # an f-string's code
+            "def f():\n    return getattr(config, '_as_int')\n": ["2: getattr(config, '_as_int')"],
+            "from .. import config as c\nc._as_int(1)\n": ["2: c._as_int"],
+            "import diaktoros.config\ndiaktoros.config._as_int(1)\n":
+                ["2: diaktoros.config._as_int"],
+        }
+        for source, expected in found.items():
+            with self.subTest(source=source):
+                self.assertEqual(_moved_references(source, {"_as_int"}), expected)
+        for source in ('"""Documentation: config._as_int was moved."""\n',
+                       "x = 1  # config._as_int was here\n", 'x = """\nconfig._as_int(1)\n"""\n',
+                       'x = "config._as_int"\n', "config._as_integer(1)\n",
+                       "number_settings._as_int(1)\n"):
+            with self.subTest(source=source):
+                self.assertEqual(_moved_references(source, {"_as_int"}), [])
 
     def test_the_core_imports_no_submodule_at_module_level(self):
         tree = ast.parse((PACKAGE / "__init__.py").read_text())
