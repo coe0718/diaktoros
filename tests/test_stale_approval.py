@@ -21,7 +21,6 @@ from diaktoros import watch_mode  # noqa: E402
 from scripts import watchdog  # noqa: E402
 
 H1, H2 = "a" * 40, "b" * 40
-NOW = time.time()
 
 
 def iso(t: float) -> str:
@@ -35,6 +34,9 @@ def review(state: str, head: str, at: float) -> dict:
 
 class Stale(unittest.TestCase):
     def setUp(self):
+        # #2677: the fixtures' clock is read per test, not per import. The sweep reads the real
+        # clock, so an import-time ``self.now`` drifts from it by however long the suite has run.
+        self.now = time.time()
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.loop = {"id": "w", "repo": "acme/widgets", "base": "main", "cap": 3,
@@ -46,13 +48,13 @@ class Stale(unittest.TestCase):
         self.st = state_mod.state_for(self.loop)
         self.notices: list = []
         watch = self.st.watch()               # an already-armed loop: a first sweep only snapshots
-        watch["armed_since"] = NOW - 86400
+        watch["armed_since"] = self.now - 86400
         self.st.watch_save(watch)
 
     def pr(self, head=H1):
         return {"number": 7, "draft": False, "user": {"login": "fix"}, "title": "t",
                 "base": {"ref": "main", "sha": "c" * 40}, "head": {"sha": head},
-                "created_at": iso(NOW - 9999)}
+                "created_at": iso(self.now - 9999)}
 
     def sweep(self, ci_state, reviews, head=H1):
         with mock.patch.object(watch_mode, "TEST", True), \
@@ -75,7 +77,7 @@ class Stale(unittest.TestCase):
         return [n for n in self.notices if n[0][2] == "stale_approval"]
 
     def approved(self, head=H1, age=3600):
-        return [review("APPROVED", head, NOW - age)]
+        return [review("APPROVED", head, self.now - age)]
 
     def test_red_flags_once_per_head_and_explain_shows_it(self):
         red = ci.CIState(failed=["tests"])
@@ -83,14 +85,14 @@ class Stale(unittest.TestCase):
         self.assertEqual(len(got), 1)
         self.assertIn("is red", got[0][1]["outcome"])
         self.assertTrue(stale_approval.is_stale(self.st.watch(), 7, H1))
-        facts = {"pr": self.pr(), "reviews": self.approved(), "armed": True, "read_at": NOW}
+        facts = {"pr": self.pr(), "reviews": self.approved(), "armed": True, "read_at": self.now}
         with mock.patch.object(gate_failures, "open_for", return_value=[]):
             report = explain.explain(self.loop, self.st, 7, facts)
         self.assertIn("approval at aaaaaaa is stale", report["stale_approval"])
         self.assertIn(report["stale_approval"], report["blockers"])
 
     def explain(self):
-        facts = {"pr": self.pr(), "reviews": self.approved(), "armed": True, "read_at": NOW}
+        facts = {"pr": self.pr(), "reviews": self.approved(), "armed": True, "read_at": self.now}
         with mock.patch.object(gate_failures, "open_for", return_value=[]):
             return explain.explain(self.loop, self.st, 7, facts)
 
@@ -138,8 +140,8 @@ class Stale(unittest.TestCase):
         record names."""
         from diaktoros import base_merge
         base_merge._record(self.st, H2, {"number": number, "from": H1, "review": 1,
-                                         "base": "c" * 40, "at": NOW - merged_age})
-        approval = review("APPROVED", H2 if moved else H1, NOW - approved_age)
+                                         "base": "c" * 40, "at": self.now - merged_age})
+        approval = review("APPROVED", H2 if moved else H1, self.now - approved_age)
         approval["pull_request_url"] = "https://api.github.com/repos/acme/widgets/pulls/7"
         return [approval]
 
@@ -158,7 +160,7 @@ class Stale(unittest.TestCase):
         # A genuine approval at H2, submitted after the merge, is another review: it never takes
         # the carried one's merge time, however old the merge is.
         self.carried(approved_age=7200, merged_age=3600, moved=True)
-        fresh = {**review("APPROVED", H2, NOW - 60), "id": 2,
+        fresh = {**review("APPROVED", H2, self.now - 60), "id": 2,
                  "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/7"}
         self.assertEqual(self.sweep(ci.CIState(passed=["lint"]), [fresh], head=H2), [])
 
@@ -204,15 +206,15 @@ class Stale(unittest.TestCase):
 
     def test_an_unapproved_pr_is_never_flagged(self):
         red = ci.CIState(failed=["tests"])
-        for reviews in ([], [review("CHANGES_REQUESTED", H1, NOW - 60)],
-                        [review("COMMENTED", H1, NOW - 60)],
-                        [review("APPROVED", H2, NOW - 60)]):   # approval of another head
+        for reviews in ([], [review("CHANGES_REQUESTED", H1, self.now - 60)],
+                        [review("COMMENTED", H1, self.now - 60)],
+                        [review("APPROVED", H2, self.now - 60)]):   # approval of another head
             self.assertEqual(self.sweep(red, reviews), [])
             self.assertFalse(stale_approval.is_stale(self.st.watch(), 7, H1))
 
     def test_assess_unit(self):
-        self.assertEqual(stale_approval.assess(self.loop, ci.CIState(passed=["tests"]), 0, NOW), "")
-        self.assertEqual(stale_approval.assess(self.loop, None, 0, NOW), "")
+        self.assertEqual(stale_approval.assess(self.loop, ci.CIState(passed=["tests"]), 0, self.now), "")
+        self.assertEqual(stale_approval.assess(self.loop, None, 0, self.now), "")
 
 
 if __name__ == "__main__":
