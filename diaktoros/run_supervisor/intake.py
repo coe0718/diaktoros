@@ -311,7 +311,6 @@ class RunIntake:
         with lock, (config.push_policy_lock() if pushes else nullcontext()), \
                 self._connect() as con:
             admitted, policy_off = retry_terms.policy(first, st)
-            retry_terms.owe_shadow_notice(self, con, st, loop, first, run_id)
             con.execute('BEGIN IMMEDIATE')
             refused = retry_terms.refusal(con, run_id, policy_off, budget)
             # Only once every check passed (#2634 review F2): a refused retry keeps no snapshot.
@@ -319,6 +318,8 @@ class RunIntake:
             if refused or isinstance(shadow, str):
                 con.execute('COMMIT')
                 raise ValueError(refused or shadow)
+            # Also only now (#2802 review F4): a refused retry keeps no owed notice either.
+            retry_terms.owe_shadow_notice(self, con, st, loop, first, run_id)
             if admitted is not None:
                 con.execute('UPDATE runs SET push_admitted=? WHERE id=?', (admitted, run_id))
             self._rearm(con, run_id, reset=True, budget=budget)

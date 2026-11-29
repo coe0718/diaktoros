@@ -145,6 +145,90 @@ class Notice(unittest.TestCase):
                 self.setUp()
                 self.retried(submissions, kind, deferred=True)
 
+    def owed_failure(self):
+        """A failed shadow whose finish could not send its notice (GitHub read failed), retried
+        before any sweep: the head's entry owes that failure (#2802 review F2)."""
+        self.use(escalate=True)
+        with mock.patch.object(shadow_notice, "read_reviews", side_effect=OSError("outage")):
+            sup, row = self.run_shadow([], rc=1, reviews=[APPROVAL])
+        self.retry(sup, row["id"])
+        self.assertEqual(self.owed(), [(ts.HEAD, row["id"])])
+        return sup, row
+
+    def owed(self):
+        """``(head, run)`` of each end ``shadow_notice.FILE`` keeps owed for the PR."""
+        entry = shadow_notice._data(self.st()).get("8", {})
+        return sorted((end.get("head", entry.get("head")), end["run"])
+                      for end in entry.get("owed", {}).values())
+
+    def retry(self, sup, run_id, budget=None):
+        with mock.patch.object(config, "by_repo", return_value=self.loop):
+            return sup.retry(run_id, budget=budget)
+
+    def add_runs(self, db, *rows):
+        """Ledger rows ``(id, head, seat, state, turn_key, created)``."""
+        with closing(sqlite3.connect(db)) as con, con:
+            for run_id, head, seat, state, turn, at in rows:
+                con.execute("INSERT INTO runs(id,delivery,repo,pr,head,seat,state,attempts,"
+                            "turn_key,created,updated) VALUES(?,?,?,8,?,?,?,0,?,?,?)",
+                            (run_id, "d" + run_id, ts.RAW["repo"], head, seat, state, turn, at,
+                             at))
+
+    def assert_the_failure_alone_is_sent(self, sup, run_id):
+        for _ in range(2):
+            self.sweep(sup)
+        [n] = self.notices()
+        self.assertEqual((n["outcome_kind"], n["identity"]), ("no-verdict", run_id))
+        self.assertEqual(self.deliver.call_count, 1)
+        self.assertEqual(self.owed(), [])
+
+    def test_an_older_turns_owed_failure_is_dropped_once_a_newer_turn_is_active(self):
+        # #2802 review F3: what a retry kept owed is its run's turn's. A newer reviewer turn at
+        # the head, whose own shadow is pending, is the one the merge check waits on: the old
+        # failure, which would name that hold and a retry of the superseded run, is not sent.
+        sup, _ = self.owed_failure()
+        now = time.time()
+        self.add_runs(sup.db, ("rev-t9", ts.HEAD, "reviewer", "succeeded", "t9", now + 10),
+                      ("sh-t9", ts.HEAD, "shadow", "pending", "t9", now + 11))
+        for _ in range(2):
+            self.sweep(sup)
+        self.assertEqual(self.notices(), [])
+        self.assertEqual(self.deliver.call_count, 0)
+        self.assertEqual(self.owed(), [])                # dropped, not kept forever
+
+    OLD = "0" * 40
+
+    def old_head_shadow(self, sup):
+        """A failed shadow at an older head, with the findings snapshot a retry needs."""
+        self.add_runs(sup.db, ("sh-old", self.OLD, "shadow", "failed", "t-old", time.time()))
+        self.st().shadow_findings_put(8, self.OLD, {"findings": []}, turn_key="t-old")
+
+    def test_a_refused_retry_at_an_old_head_keeps_nothing_and_erases_nothing(self):
+        # #2802 review F4: a retry wrote its run's debt before its checks, and as the old head's
+        # entry, so a refused retry of an old head's shadow erased the current head's debt.
+        sup, row = self.owed_failure()
+        self.old_head_shadow(sup)
+        with self.assertRaises(ValueError) as caught:
+            self.retry(sup, "sh-old", budget=0)
+        self.assertIn("positive turn budget required", str(caught.exception))
+        self.assertEqual(self.owed(), [(ts.HEAD, row["id"])])
+        self.assert_the_failure_alone_is_sent(sup, row["id"])
+
+    def test_a_retry_at_an_old_head_leaves_the_current_heads_entry(self):
+        # #2802 review F4: a re-armed old head's shadow keeps its own debt beside the current
+        # head's, never in place of it or its settled notices; the sweep at the current head
+        # drops the old head's (it can never be sent: the sweep is only at the current head).
+        sup, row = self.owed_failure()
+        st = self.st()
+        before = shadow_notice._data(st)["8"]
+        self.old_head_shadow(sup)
+        self.assertEqual(self.retry(sup, "sh-old"), "pending")
+        after = shadow_notice._data(st)["8"]
+        self.assertEqual({k: v for k, v in after.items() if k != "owed"},
+                         {k: v for k, v in before.items() if k != "owed"})
+        self.assertEqual(self.owed(), sorted([(ts.HEAD, row["id"]), (self.OLD, "sh-old")]))
+        self.assert_the_failure_alone_is_sent(sup, row["id"])
+
     def test_no_notice_on_a_head_the_reviewer_did_not_approve(self):
         self.run_shadow([{"verdict": "APPROVE", "body": "ok", "authorized": True}],
                         reviews=[CHANGES])

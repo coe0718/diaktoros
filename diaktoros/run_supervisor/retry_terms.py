@@ -111,9 +111,10 @@ def owed_shadow(sup, con, loop, first):
 
 
 def owe_shadow_notice(sup, con, st, loop, first, run_id: str) -> None:
-    """Before ``retry`` re-arms a shadow run: the observer notice its end still owes, kept by
-    ``shadow_notice.owe`` (#2802 review F2), since the re-arm overwrites that end. Best effort,
-    as every shadow notice is: a notice never refuses or changes the run."""
+    """Once ``retry`` has passed every check and is about to re-arm a shadow run: the observer
+    notice its end still owes, kept by ``shadow_notice.owe`` (#2802 review F2), since the re-arm
+    overwrites that end. Best effort, as every shadow notice is: a notice never refuses or
+    changes the run."""
     if first is None or first['seat'] != run_supervisor.SHADOW or st is None or loop is None:
         return
     try:
