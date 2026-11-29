@@ -8,6 +8,8 @@ import ast
 # Binds a name to a value no scan can follow: a parameter, a loop or ``with`` target, a
 # comprehension's, an ``except … as``, an import, or an annotation with no value.
 UNKNOWN = ast.Constant(None)
+# The key under which ``assigned`` lists the names used other than as ``name[constant]``.
+ESCAPED = "*escaped"
 
 
 class Element(ast.expr):
@@ -23,7 +25,9 @@ def assigned(fn) -> dict[str, list]:
     """``name -> [value, ...]`` for every way ``fn`` binds a name: ``=`` (see ``bind``),
     ``+=`` (its right side), ``:=``, an annotated ``=``, and ``UNKNOWN`` for every binding
     whose value is not an expression here (#2737), a parameter included: what the caller passed
-    is not a sourced prompt (#2803 review F1)."""
+    is not a sourced prompt (#2803 review F1). Under ``ESCAPED``: every name loaded other than
+    as ``name[constant]``, so a container that is changed (``x[1] = ...``, ``x.insert``, ``del
+    x[1]``), aliased or passed on is never read by element (review F7)."""
     out: dict[str, list] = {}
     for node in ast.walk(fn):
         pairs = []
@@ -44,6 +48,10 @@ def assigned(fn) -> dict[str, list]:
                 out.setdefault((alias.asname or alias.name).split(".")[0], []).append(UNKNOWN)
         for target, value in pairs:
             bind(target, value, out)
+    read = {id(s.value) for s in ast.walk(fn) if isinstance(s, ast.Subscript)
+            and isinstance(s.ctx, ast.Load) and isinstance(s.slice, ast.Constant)}
+    out[ESCAPED] = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name)
+                    and isinstance(n.ctx, ast.Load) and id(n) not in read}
     return out
 
 

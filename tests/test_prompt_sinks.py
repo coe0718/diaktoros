@@ -213,9 +213,27 @@ class EveryBuilderCallsTheReader(unittest.TestCase):
             with self.subTest(unpacking=line):
                 self.assertEqual(list(self.new(src).values()), [ok], src)
 
+    def test_an_alternative_or_a_changed_container_fails_the_scan(self):
+        # #2803 review F6: one arm of an alternative vouched for another; F7: a changed list.
+        b, h = "ci_fix_prompt(loop, row, None, [])", "'Issue: ' + row['b']"
+        cases = {f"return {b} if ci else {h}": False, f"return {h} or {b}": False, f"return {b} "
+                 f"and {h}": False, f"return {b} if ci else {b}": True, f"return {b} or {b}": True,
+                 f"return ({h} if ci else 'x') + {b}": True}
+        for change in (f"duo[1] = {h}", f"duo.insert(1, {h})", "del duo[0]", f"duo[1] += {h}",
+                       f"other = duo\n    other[1] = {h}", "fill(duo)", f"duo[1:] = [{h}]"):
+            cases[f"duo = [{b}, {b}]\n    {change}\n    return duo[1]"] = False
+        cases[f"duo = [{b}, {b}]\n    first = duo[0]\n    return duo[1]"] = True
+        for body, ok in cases.items():
+            src = (f"def new_prompt(loop, row, ci):\n    {body}\n"
+                   "def launch(self, row):\n    return _Launch(new_prompt(self.loop, row, False))\n")
+            with self.subTest(body=body):
+                self.assertEqual(list(self.new(src).values()), [ok], src)
+        trees = {**_scan().package_trees(), "diaktoros/new.py": ast.parse(src.replace(
+            body, f"return {b} if ci else {h}"))}     # the reviewer's case, with the package
+        self.assertIs(self.sinks(trees)["diaktoros/new.py::launch::4"], False)
+
     def test_namesakes_of_other_widths_are_no_element_helper(self):
-        # #2805: a callee's namesakes returning tuples of other widths crashed the scan; an
-        # element is a helper only when every namesake has it sourced.
+        # #2805: namesakes of other tuple widths crashed the scan; each must have the element.
         build = "ci_fix_prompt(loop, row, None, [])"
         uses = ("def launch(self, row):\n    p, x = pair(self.loop, row)\n    return _Launch(p)\n"
                 "def launch_b(self, row):\n    return _Launch(pair(self.loop, row)[1])\n")

@@ -6,7 +6,7 @@ test."""
 import ast
 from pathlib import Path
 
-from prompt_bindings import Element as _Element, assigned as _assigned
+from prompt_bindings import ESCAPED, Element as _Element, assigned as _assigned
 
 ROOT = Path(__file__).resolve().parents[1]
 READERS = ("issue_facts.section", "issue_facts.comments_section")
@@ -59,12 +59,18 @@ def _sourced(expr, assigned: dict, helpers: set, names: set, depth: int = 0) -> 
     package function every return of which is sourced (``helpers``, e.g. ``_verdict_prompt``),
     or reads a launch's ``.prompt`` (its ``_Launch`` is itself a checked sink), or is a local
     name every binding of which is one of these (#2737: one branch is not enough), or an item
-    ``_item`` accepts (#2803 review F4, F5): an index reads that element, never the whole."""
+    ``_item`` accepts (#2803 review F4, F5): an index reads that element, never the whole.
+    ``a if c else b`` and ``a or b`` are sourced only when every arm is (review F6)."""
     stack = [expr]
     while stack:
         node = stack.pop()
         if isinstance(node, ast.Subscript) and not isinstance(node.slice, ast.Slice):
             node = _Element(node.value, getattr(node.slice, "value", None))   # that item only
+        if isinstance(node, (ast.IfExp, ast.BoolOp)):    # alternatives: every arm (review F6)
+            arms = [node.body, node.orelse] if isinstance(node, ast.IfExp) else node.values
+            if all(_sourced(arm, assigned, helpers, names, depth) for arm in arms):
+                return True
+            continue
         if isinstance(node, _Element) and _item(node, assigned, helpers, names, depth):
             return True
         stack.extend(() if isinstance(node, _Element) else ast.iter_child_nodes(node))
@@ -83,7 +89,8 @@ def _sourced(expr, assigned: dict, helpers: set, names: set, depth: int = 0) -> 
 def _item(el, assigned: dict, helpers: set, names: set, depth: int) -> bool:
     """Whether element ``el.index`` (a constant int) of ``el.value`` is sourced: of a call when
     its callee is the ``name[i]`` helper, of a literal tuple or list by that element, and of a
-    local name by every binding. Anything else (a key, a computed index) is not."""
+    local name by every binding, unless the name is used any other way (``ESCAPED``: changed,
+    aliased or passed on, review F7). Anything else (a key, a computed index) is not."""
     value, i = el.value, el.index
     if type(i) is not int or depth >= 4:
         return False
@@ -92,7 +99,8 @@ def _item(el, assigned: dict, helpers: set, names: set, depth: int) -> bool:
     if isinstance(value, (ast.Tuple, ast.List)):
         return 0 <= i < len(value.elts) and not any(isinstance(e, ast.Starred) for e in value.elts) \
             and _sourced(value.elts[i], assigned, helpers, names, depth + 1)
-    return isinstance(value, ast.Name) and value.id in assigned and all(
+    return isinstance(value, ast.Name) and value.id in assigned and value.id not in assigned.get(
+        ESCAPED, ()) and all(
         _item(_Element(v, i), assigned, helpers, names, depth + 1) for v in assigned[value.id])
 
 
