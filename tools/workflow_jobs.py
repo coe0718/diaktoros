@@ -1,23 +1,26 @@
 """The workflow time-limit guard (#1415, #1447), read as text: the tests are stdlib-only, so no
 YAML parser. It lives outside tests/ so the host's base-failure proof sees a change to it.
 
-``jobs`` walks the top-level ``jobs`` mapping line by line. A line reader can't follow every valid
-YAML form (an indented root, flow style, a quoted or anchored ``jobs`` key), so ``unvouched``
-cross-checks it: every ``runs-on`` key in the file must belong to a job the reader found. A
-workflow with one it didn't is reported as unreadable, never passed as "no unbounded job"
-(reviews of #2700, F1, F3 and F4). ``problems`` is the guard the tests run over every workflow.
+``jobs`` walks the top-level ``jobs`` mapping line by line, and ``missing`` names each job it
+found with no job-level ``timeout-minutes``. A line reader can't follow every valid YAML form, so
+``unreadable`` fails closed on structure, not spelling (#2752): the workflow must be written in
+the block subset the reader walks (``workflow_subset``), or it is reported: a form outside it
+(flow style, a quoted, escaped, anchored or tagged key, a scalar that runs on to the next line,
+an odd indent) never passes as "no unbounded job". ``unvouched`` still cross-checks the
+``runs-on`` keys (reviews of #2700, F1, F3 and F4). ``problems`` is the guard the tests run over
+every workflow.
 """
 from __future__ import annotations
 
 import pathlib
 import re
 
+from workflow_subset import JOBS, unreadable
+
 # A job's header under ``jobs:``: two spaces, its id (bare, or single- or double-quoted), a
 # colon, and at most a comment after it.
 HEADER = re.compile(r"""^  (?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))\s*:\s*(?:#.*)?$""")
 TIMEOUT = re.compile(r"^    timeout-minutes:\s*\d+\s*(?:#.*)?$")
-# The top-level ``jobs`` key, bare or with a comment after it.
-JOBS = re.compile(r"^jobs:\s*(?:#.*)?$")
 # A ``runs-on`` key anywhere: block or flow style, bare or quoted.
 RUNS_ON = re.compile(r"""(?:^|[\s{,])["']?runs-on["']?\s*:""")
 JOB_RUNS_ON = re.compile(r"^    runs-on\s*:")
@@ -75,6 +78,9 @@ def problems(paths) -> list[str]:
     for path in sorted(pathlib.Path(p) for p in paths):
         text = path.read_text(encoding="utf-8")
         out += [f"{path.name}: {name} has no timeout-minutes" for name in missing(text)]
-        if unvouched(text):
+        reason = unreadable(text)
+        if reason:
+            out.append(f"{path.name}: a workflow this guard cannot read ({reason})")
+        elif unvouched(text):
             out.append(f"{path.name}: a job this guard cannot read")
     return out

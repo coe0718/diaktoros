@@ -349,7 +349,7 @@ def reader_hook_made_active(rec: dict) -> bool | None:
 def emit_resumed_hook(rec: dict, hook_active: bool, emit) -> None:
     """Say when the reader a rerun resumes was made with another webhook state than this run asks
     for, or with none recorded (#1623): GitHub reads ``hook_attributes`` only at creation, so the
-    resumed App keeps its own, and ``next_steps`` follows that one."""
+    resumed App keeps its own, and ``next_steps`` weighs that one against this run's (#2762)."""
     was = reader_hook_made_active(rec)
     settings = f"{GITHUB}/settings/apps/{rec['slug']}"
     if was is None:
@@ -361,42 +361,66 @@ def emit_resumed_hook(rec: dict, hook_active: bool, emit) -> None:
              f"{'Active' if hook_active else 'inactive'} in {settings} if this loop needs that")
 
 
-def next_steps(made: dict, owner: str, org: bool, loop_id: str | None) -> list[str]:
+def next_steps(made: dict, owner: str, org: bool, loop_id: str | None,
+               hook_active: bool | None = None) -> list[str]:
     """What the operator runs next: install each App, then map the identities. The App ingress
-    steps follow the reader App as it was made (``reader_hook_made_active``), which a resumed run
-    may have made with another state than this run asks for. With its webhook made inactive (a
-    repo-hooks loop, ``reader_hook_active``) the switch is not offered: it first needs that
-    webhook set Active in the App's settings. With its state unrecorded, the steps say to check
-    it first."""
+    steps weigh the reader App as it was made (``reader_hook_made_active``), which a resumed run
+    may have made with another state than this run asks for, against ``hook_active``: the state
+    the loop needs (``reader_hook_active``; None when the caller does not say, and the made state
+    is then taken to be the loop's). See ``_reader_ingress_steps``."""
     steps = ["install each App on the repository (only that one): " +
              " · ".join(f"{GITHUB}/apps/{rec['slug']}/installations/new" for rec in made.values())]
+    reader = made.get("reader")
     if loop_id:
         for role, rec in made.items():
             seat = "read" if role == "reader" else role
             steps.append(f"hermes dk identity --loop {loop_id} --seat {seat} --app "
                          f"\"{rec['login']}={rec['id']}:{rec['key_file']}\"")
-        reader = made.get("reader")
-        settings = f"{GITHUB}/settings/apps/{reader['slug']}" if reader else ""
-        if reader and reader_hook_made_active(reader) is False:
-            steps.append(f"the reader's webhook was made inactive (this loop's events come "
-                         f"through repo hooks); to move to App ingress later, first set it "
-                         f"Active in {settings}")
-        elif reader:
-            if reader_hook_made_active(reader) is None:
-                steps.append(f"check that the reader's webhook is Active in {settings} (this "
-                             "App's record does not say): the next two steps deliver nothing "
-                             "while it is inactive")
-            steps += [f"hermes dk set --loop {loop_id} --ingress app-webhook --ingress-app "
-                      f"\"{made['reader']['login']}\"",
-                      f"hermes dk app-webhook --loop {loop_id} --set"]
+        if reader:
+            steps += _reader_ingress_steps(reader, loop_id, hook_active)
         if "reviewer" in made:
             # The ruleset admin is the reader App this run made (Administration: write), else
             # whoever administers the repo: never the reviewer, which has no such permission.
-            admin = made["reader"]["login"] if "reader" in made else "<admin-login>"
+            admin = reader["login"] if reader else "<admin-login>"
             steps.append(f"hermes dk protect --loop {loop_id} --admin-token \"{admin}\"")
     else:
         apps = " ".join(f"--app \"{rec['login']}={rec['id']}:{rec['key_file']}\""
                         for rec in made.values())
+        # App ingress needs the reader's webhook Active: say so when it was not made that way.
+        first = (f", after making sure the reader's webhook is Active in {GITHUB}/settings/apps/"
+                 f"{reader['slug']}" if reader and reader_hook_made_active(reader) is not True
+                 else "")
         steps.append(f"hermes dk setup --repo OWNER/REPO {apps}   (or `init`, with --ingress "
-                     "app-webhook --ingress-app <reader login>)")
+                     f"app-webhook --ingress-app <reader login>{first})")
     return steps
+
+
+def _reader_ingress_steps(reader: dict, loop_id: str, wanted: bool | None) -> list[str]:
+    """``next_steps``' App ingress steps for a loop's reader App (#1623, #2762). Made inactive:
+    no switch (it first needs the webhook set Active), and the line says why the loop needs it
+    or not. Made active (or unrecorded) on a loop that needs it: the switch, after a check when
+    unrecorded. Made active (or unrecorded) on a repo-hooks loop (``wanted`` False): a choice,
+    keep repo hooks and set it inactive, or switch and keep it Active; the switch follows that
+    second choice, never right after the advice to set it inactive."""
+    made = reader_hook_made_active(reader)
+    settings = f"{GITHUB}/settings/apps/{reader['slug']}"
+    switch = [f"hermes dk set --loop {loop_id} --ingress app-webhook --ingress-app "
+              f"\"{reader['login']}\"", f"hermes dk app-webhook --loop {loop_id} --set"]
+    if made is False and wanted:
+        return [f"the reader's webhook was made inactive, but this loop is on App ingress: it "
+                f"delivers nothing until you set it Active in {settings}; move this loop's "
+                "ingress to this App only after that"]
+    if made is False:
+        return [f"the reader's webhook was made inactive (this loop's events come through repo "
+                f"hooks); to move to App ingress later, first set it Active in {settings}"]
+    if wanted is False:
+        state, keep = (("was made active", "leave it Active") if made else
+                       ("may be active (this App's record does not say)", "set it Active there"))
+        return [f"the reader's webhook {state}, but this loop's events come through repo hooks. "
+                f"Either keep repo hooks: set the webhook inactive in {settings} and skip the "
+                f"next two steps. Or move this loop to App ingress: {keep} and run the next two "
+                "steps"] + switch
+    if made is None:
+        return [f"check that the reader's webhook is Active in {settings} (this App's record "
+                "does not say): the next two steps deliver nothing while it is inactive"] + switch
+    return switch

@@ -507,5 +507,19 @@ def _heal_report(loop: dict, label: str, upgraded: set, restored: dict, conflict
         then = (f"`hermes dk doctor --loop {loop.get('id', '?')}` names the fix"
                 if reason.startswith(routes.PROFILE_CONFLICT)
                 else "Pick another route name or remove the other entry")
-        lines.append(f"⚠️ Diaktoros {label} — route {name} NOT restored: {reason}. {then}.")
+        lines.append(f"⚠️ Diaktoros {label} — route {name} NOT restored: "
+                     f"{_conflict_outcome(reason, name in upgraded)}. {then}.")
     return lines
+
+
+def _conflict_outcome(reason: str, upgraded: bool) -> str:
+    """A conflict's ``reason`` with what this sweep did to that route (#2761). ``upgraded``: its
+    record's prompt was upgraded before the conflict was found (``_upgrade_prompts`` reads the
+    registry before ``routes.heal_entries`` does, and a native writer takes no lock), so
+    "nothing was touched" would be false; the route, its profile and its seat were not changed."""
+    done = ("only the intent record's gate prompt was upgraded to this version's text, earlier "
+            "in this sweep")
+    if reason.startswith(routes.PROFILE_CONFLICT):
+        return reason + (f", so the live route, the recorded profile and the seat were not "
+                         f"changed; {done}" if upgraded else ", so nothing was touched")
+    return reason + (f"; the live entry was left as it is, and {done}" if upgraded else "")

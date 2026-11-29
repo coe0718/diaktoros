@@ -1320,7 +1320,8 @@ class ClaimAndLaunch(TurnHolds):
                               "(its output is in the run's detail)")
         state = self.complete_uncertain(
             run_id, owner, turn.rc, turn.error, stopped=turn.stopped, retry=turn.retry,
-            detail=run_supervisor.output_detail(observed.get('stdout'), observed.get('stderr')),
+            detail=run_supervisor.output_detail(observed.get('stdout'), observed.get('stderr'),
+                                                cut=tuple(observed.get('detail_cut') or ())),
             paced_until=turn.paced_until, cancel=turn.cancel, recorded=recorded)
         waits.note(self, run_id)               # a paced, held or backed-off turn (#2080)
         if turn.breach is not None and state in ('waiting', 'failed', 'cancelled'):
