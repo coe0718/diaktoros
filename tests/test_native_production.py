@@ -13,7 +13,8 @@ import threading
 import unittest
 from unittest import mock
 
-from diaktoros import gh, native_backend, review_receipt, runtime_detect, trusted_fetch, trusted_turn
+from diaktoros import broker, gh, native_backend, review_receipt, runtime_detect, trusted_fetch
+from diaktoros import trusted_turn
 from diaktoros.state import ledger
 from diaktoros.broker.ipc import RunScope
 from diaktoros.inference_proxy import PATH
@@ -21,6 +22,28 @@ from diaktoros.run_supervisor import Supervisor
 
 SOURCE = _home_guard.HERMES_AGENT_SOURCE
 HEAD = 'a' * 40
+REVIEW = 'offline verified\nNot verified: live services and Intel'
+# The PR's one file as GitHub lists it: the head ``stage`` writes, no broker, gate or check path.
+PR_FILES = [{'filename': 'src/lib.rs', 'status': 'added', 'additions': 1, 'deletions': 0,
+             'patch': '@@ -0,0 +1 @@\n+#[test] fn works() { assert_eq!(2 + 2, 4); }'}]
+
+
+def github(stack: ExitStack, api) -> None:
+    """Every GitHub read the turn's host makes, faked: the REST calls (``api``, with CI green)
+    and the PR's file list the broker's Interactions check (#538) reads on a review."""
+    stack.enter_context(mock.patch.object(gh, 'api', side_effect=_ci_green.green(api)))
+    stack.enter_context(mock.patch.object(gh, 'pr_files_read', return_value=(PR_FILES, '')))
+
+
+class Fakes(unittest.TestCase):
+    """The native turn's GitHub fakes, on every platform (#2801 review F1): the turn below runs
+    only in the experimental macOS job, so a host read the fakes miss failed nowhere else."""
+
+    def test_the_reviews_interactions_check_reads_only_the_fakes(self):
+        # Under the test network guard: an unfaked read raises or refuses the review.
+        with ExitStack() as stack:
+            github(stack, lambda *_args, **_kwargs: {})
+            self.assertEqual(broker.interactions_refusal({'repo': 'acme/widgets'}, 7, REVIEW), '')
 
 
 class NativeProduction(unittest.TestCase):
@@ -104,7 +127,7 @@ class NativeProduction(unittest.TestCase):
                 (checkout / 'src').mkdir(parents=True)
                 (checkout / 'Cargo.toml').write_text('[package]\nname="native_production_probe"\nversion="0.1.0"\nedition="2021"\n')
                 (checkout / 'src/lib.rs').write_text('#[test] fn works() { assert_eq!(2 + 2, 4); }\n')
-                (checkout / 'review.txt').write_text('offline verified\nNot verified: live services and Intel')
+                (checkout / 'review.txt').write_text(REVIEW)
                 return checkout
 
             create_workspace = native_backend.workspace
@@ -112,12 +135,7 @@ class NativeProduction(unittest.TestCase):
                 side_effect=lambda **kwargs: create_workspace(
                     pool=kwargs.get('pool', root / 'native-cleanup'), size_mib=512)))
             stack.enter_context(mock.patch.object(trusted_fetch, 'stage', side_effect=stage))
-            stack.enter_context(mock.patch.object(gh, 'api', side_effect=_ci_green.green(api)))
-            # The broker reads the PR's files for the Interactions check (#538) on a review: the
-            # staged head's own file, which is no broker, gate or check path.
-            stack.enter_context(mock.patch.object(gh, 'pr_files_read', return_value=([{
-                'filename': 'src/lib.rs', 'status': 'added', 'additions': 1, 'deletions': 0,
-                'patch': '@@ -0,0 +1 @@\n+#[test] fn works() { assert_eq!(2 + 2, 4); }'}], '')))
+            github(stack, api)
             observed = {}
             try:
                 rc = trusted_turn.run_turn(loop, scope, source=SOURCE, venv=SOURCE / 'venv',
