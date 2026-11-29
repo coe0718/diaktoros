@@ -66,6 +66,7 @@ PUSHES = {
     "review_only_cap": "5",
     "review_only_rerequest_grants": True,
     "observer_weekly_report": "tue 08:00",
+    "observer_events": "approved, escalation, shadow",
     "ci_fix_cap": "2",
     "review_only_daily": "7",
     "review_only_update": True,
