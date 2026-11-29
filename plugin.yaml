@@ -239,6 +239,11 @@ config_schema:
     type: str
     default: ""
     description: "When the observer feed gets the week's report: a weekday and a UTC time like 'mon 09:00'. Needs the loop's observer feed. 'off' turns it off. Blank = not set here: the loop's own value, else none"
+  observer_events:
+    label: "Observer feed events (comma-separated)"
+    type: str
+    default: ""
+    description: "Which transitions the observer feed sends, e.g. 'approved, escalation, shadow', from the event names in the observer docs (shadow: what the shadow review decided at an approved head). Needs the loop's observer feed. An unknown name is refused. 'all' sends every event, including ones added later. Blank = not set here: the loop's own list, else all"
   ci_fix_cap:
     label: "CI-fix turns per PR"
     type: str
