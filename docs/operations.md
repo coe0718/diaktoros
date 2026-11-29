@@ -264,6 +264,24 @@ The broker checks the body before spending the review write (#427, #687):
 
 - **`Not verified:` line.** Every review ends with one listing what the reviewer did not check,
   or `Not verified: nothing`. A review without it is refused.
+- **`Interactions:` line on a broker, gate or check change (#538).** When the PR's diff, as
+  GitHub lists it, touches `diaktoros/broker/**`, `diaktoros/gate/**`, `diaktoros/safe_push.py`,
+  `diaktoros/findings.py`, `diaktoros/issue_facts.py`, `diaktoros/ci.py`,
+  `diaktoros/merge_check.py`, `scripts/gate_*.py` or `scripts/watchdog.py` (a renamed file
+  counts by either name), the review needs an `Interactions:` line listing each neighbouring check
+  on the same path, which runs first, and whether either asks for what the other refuses. The
+  list may follow the label on the same line or sit below a bare `Interactions:` heading (a
+  label followed only by another section does not count: a heading, a plain or bold
+  `Requirements`, `Issues filed` or `Verification` label, a verdict word, a finding line such as
+  `F3 [correctness]: …`, or the `Not verified:` line). A
+  review of either verdict without it is refused. The list is fixed in code
+  (`broker.INTERACTION_PATHS`), not a setting: it names this plugin's own layout, so in a loop
+  over another repository it never fires. A file list that cannot be read needs the line too. A
+  PR past GitHub's 3,000-file listing limit is judged on the files GitHub lists, so a path beyond
+  them is not seen (list these paths in `human_paths` as well: that holds such a PR for a
+  person). A PR touching none of those paths needs no line,
+  and neither does a review from a seat the host could not show the whole change (a partial
+  view, which cannot approve anyway).
 - **A test for every fix.** A fix must come with a test that fails without it and passes with it.
   A fix "verified by reading" with no such test is unfinished, and the next review blocks on it;
   if the defect truly cannot be tested in the repository, the fixer's answers must say why.

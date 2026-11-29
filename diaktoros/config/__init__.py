@@ -521,8 +521,15 @@ def human_path_hits(loop: dict, paths) -> list[str]:
 
     ``fnmatch`` semantics, case-sensitive: ``*`` also crosses ``/``, so ``.github/*`` and
     ``.github/**`` both cover everything below ``.github``."""
+    return path_hits(human_paths(loop), paths)
+
+
+def path_hits(patterns, paths) -> list[str]:
+    """The ``paths`` that match any of the ``patterns``, in order, without repeats.
+
+    ``fnmatch`` semantics, case-sensitive, ``*`` crossing ``/``: the one matcher behind
+    ``human_path_hits`` (#478) and the broker's fixed ``Interactions:`` path list (#538)."""
     import fnmatch
-    patterns = human_paths(loop)
     hits: list[str] = []
     for path in paths:
         if path not in hits and any(fnmatch.fnmatchcase(path, pat) for pat in patterns):

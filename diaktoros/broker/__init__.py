@@ -217,6 +217,80 @@ def has_not_verified(body: str) -> bool:
     return bool(_NOT_VERIFIED.search(body or ""))
 
 
+# #538: a change to a refusal, a gate, a broker check or a sweep rule is reviewed against its
+# neighbours on the same path (which runs first; does either ask for what the other refuses).
+# The host decides which PRs those are from the diff's paths: a fixed list, never the seat's call.
+# ``fnmatch`` globs (``config.path_hits``): ``*`` crosses ``/``. The reviewer's prompt lists the
+# same paths (``prompts.ISOLATED_REVIEWER``; ``tests/test_interactions.py`` checks they agree).
+INTERACTION_PATHS = (
+    "diaktoros/broker/**", "diaktoros/gate/**", "diaktoros/safe_push.py",
+    "diaktoros/findings.py", "diaktoros/issue_facts.py", "diaktoros/ci.py",
+    "diaktoros/merge_check.py", "scripts/gate_*.py", "scripts/watchdog.py",
+)
+_INTERACTIONS = re.compile(r"^[ \t>*_#-]*Interactions:[ \t*_]*(.*)$", re.IGNORECASE)
+INTERACTIONS_REFUSAL = (
+    "review has no `Interactions:` line, and this PR changes {names}, where the loop's refusals, "
+    "gates and checks live: add one listing each neighbouring check on the same path, which runs "
+    "first, and whether either asks for what the other refuses (or `Interactions: none`, saying "
+    "why); nothing was written, resubmit")
+
+
+def has_interactions(body: str) -> bool:
+    """Whether ``body`` has an ``Interactions:`` line that says something (like ``Not verified:``,
+    the line may follow a list marker or heading, and may carry the list below it).
+
+    The prompt asks for an ``Interactions:`` heading with the neighbouring checks listed under
+    it, so a bare label counts when its next non-blank line is its content: anything but the
+    start of another section (``issue_facts.starts_section``: a heading, a ``Requirements`` or
+    other section label, a verdict word, a numbered finding, the ``Not verified:`` line). An
+    empty label does not count."""
+    from .. import issue_facts
+    lines = (body or "").splitlines()
+    for index, line in enumerate(lines):
+        match = _INTERACTIONS.match(line)
+        if not match:
+            continue
+        if match.group(1).strip(" \t*_"):
+            return True
+        below = next((rest for rest in lines[index + 1:] if rest.strip()), "")
+        if below and not issue_facts.starts_section(below):
+            return True
+    return False
+
+
+def _pr_paths(files: list) -> list[str]:
+    """Every path a PR file listing names: each file, and the one a rename moved it from."""
+    paths = []
+    for item in files:
+        for key in ("filename", "previous_filename"):
+            if isinstance(item.get(key), str):
+                paths.append(item[key])
+    return paths
+
+
+def interactions_refusal(loop: dict, number: int, body: str) -> str:
+    """Why this review must be refused for a missing ``Interactions:`` line (#538), or ''.
+
+    Required on every review (either verdict) of a PR whose diff touches ``INTERACTION_PATHS``,
+    read live from GitHub, never from the seat. A body that has the line is never read against
+    the diff. An unreadable listing refuses (the seat may add the line, or retry). A PR past
+    GitHub's 3,000-file listing limit is judged on the files GitHub lists: a reserved path
+    beyond them is not seen here (``human_paths`` holds such a PR for a person, #478)."""
+    from .. import config
+    if has_interactions(body):
+        return ""
+    files, error = gh.pr_files_read(loop, number)
+    if files is None:
+        return (f"the PR's file list could not be read ({error[:200]}), so the loop cannot tell "
+                "whether this review needs an `Interactions:` line: add one, or retry; nothing "
+                "was written")
+    hits = config.path_hits(INTERACTION_PATHS, _pr_paths(files))
+    if not hits:
+        return ""
+    names = ", ".join(hits[:5]) + (f" and {len(hits) - 5} more" if len(hits) > 5 else "")
+    return INTERACTIONS_REFUSAL.format(names=names)
+
+
 # The operations `perform` itself writes (a subset of what `authorize` permits).
 PERFORMED_OPERATIONS = ("review", "request_review")
 
@@ -413,12 +487,7 @@ def human_paths_check(loop: dict, number: int) -> tuple[str, str]:
     if len(files) >= gh.PR_FILES_LISTING_LIMIT:
         return "", (f"GitHub lists at most {gh.PR_FILES_LISTING_LIMIT} changed files and "
                     "this PR reaches that limit, so it cannot be checked in full")
-    paths = []
-    for item in files:
-        for key in ("filename", "previous_filename"):
-            if isinstance(item.get(key), str):
-                paths.append(item[key])
-    hits = config.human_path_hits(loop, paths)
+    hits = config.human_path_hits(loop, _pr_paths(files))
     if not hits:
         return "", ""
     names = ", ".join(hits[:10]) + (f" and {len(hits) - 10} more" if len(hits) > 10 else "")
