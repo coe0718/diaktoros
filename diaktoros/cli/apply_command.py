@@ -61,7 +61,7 @@ def cmd_apply(args) -> int:
 # Settings-form keys that live inside a loop section, which ``_apply`` compares as it does the
 # top-level ones (triage.fix_daily_turns is compared as the issue fixer's daily turns).
 _NESTED_FORM_KEYS = (("triage", "auto_fix_labels"), ("triage", "auto_fix_daily"),
-                     ("observer", "weekly_report"))
+                     ("observer", "weekly_report"), ("observer", "events"))
 
 
 def _role_login(loop: dict, role: str) -> str:

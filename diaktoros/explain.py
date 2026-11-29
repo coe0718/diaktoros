@@ -574,7 +574,7 @@ def _budget(c) -> None:
     # #539: CI fixes have their own budget per PR, outside the verdict cap.
     if config.fix_ci(c.loop):
         from . import ci_fix
-        c.used = len(ci_fix.rows(c.loop["repo"], c.number))
+        c.used = ci_fix.spent(ci_fix.rows(c.loop["repo"], c.number))
         c.budget += f" · CI fixes {c.used}/{config.ci_fix_cap(c.loop)}"
 
 
