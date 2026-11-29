@@ -6,6 +6,8 @@ test."""
 import ast
 from pathlib import Path
 
+from prompt_bindings import Element as _Element, assigned as _assigned
+
 ROOT = Path(__file__).resolve().parents[1]
 READERS = ("issue_facts.section", "issue_facts.comments_section")
 
@@ -52,79 +54,18 @@ def _call_name(call) -> str:
     return fn.attr if isinstance(fn, ast.Attribute) else fn.id if isinstance(fn, ast.Name) else ""
 
 
-# Binds a name to a value no scan can follow: a parameter, a loop or ``with`` target, a
-# comprehension's, an ``except … as``, an import, or an annotation with no value.
-_UNKNOWN = ast.Constant(None)
-
-
-class _Element(ast.expr):
-    """Element ``index`` of what ``call`` returns (a name unpacked from it, or ``f(...)[i]``)."""
-    _fields = ()
-
-    def __init__(self, call, index: int):
-        super().__init__()
-        self.key = f"{_call_name(call)}[{index}]"
-
-
-def _assigned(fn) -> dict[str, list]:
-    """``name -> [value, ...]`` for every way ``fn`` binds a name: ``=`` (see ``_bind``),
-    ``+=`` (its right side), ``:=``, an annotated ``=``, and ``_UNKNOWN`` for every binding
-    whose value is not an expression here (#2737), a parameter included: what the caller passed
-    is not a sourced prompt (#2803 review F1)."""
-    out: dict[str, list] = {}
-    for node in ast.walk(fn):
-        pairs = []
-        if isinstance(node, ast.arg):
-            out.setdefault(node.arg, []).append(_UNKNOWN)
-        elif isinstance(node, ast.Assign):
-            pairs = [(target, node.value) for target in node.targets]
-        elif isinstance(node, (ast.AugAssign, ast.AnnAssign, ast.NamedExpr)):
-            pairs = [(node.target, node.value or _UNKNOWN)]
-        elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
-            pairs = [(node.target, _UNKNOWN)]
-        elif isinstance(node, ast.withitem) and node.optional_vars is not None:
-            pairs = [(node.optional_vars, _UNKNOWN)]
-        elif isinstance(node, ast.ExceptHandler) and node.name:
-            out.setdefault(node.name, []).append(_UNKNOWN)
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            for alias in node.names:
-                out.setdefault((alias.asname or alias.name).split(".")[0], []).append(_UNKNOWN)
-        for target, value in pairs:
-            _bind(target, value, out)
-    return out
-
-
-def _bind(target, value, out: dict) -> None:
-    """Bind ``target``'s names: an unpacked name gets its own element of a literal tuple or of
-    a call's return (``_Element``), else ``_UNKNOWN``, never the whole value (#2803 review F4:
-    a builder's call beside hand-built text would vouch for it). An attribute or subscript
-    target binds no local name."""
-    if isinstance(target, ast.Name):
-        out.setdefault(target.id, []).append(value)
-    elif isinstance(target, ast.Starred):
-        _bind(target.value, _UNKNOWN, out)
-    elif isinstance(target, (ast.Tuple, ast.List)):
-        elts = value.elts if isinstance(value, (ast.Tuple, ast.List)) else None
-        starred = any(isinstance(e, ast.Starred) for e in (*(elts or ()), *target.elts))
-        paired = elts is not None and len(elts) == len(target.elts) and not starred
-        for i, element in enumerate(target.elts):
-            _bind(element, elts[i] if paired else _Element(value, i) if isinstance(
-                value, ast.Call) and not starred else _UNKNOWN, out)
-
-
 def _sourced(expr, assigned: dict, helpers: set, names: set, depth: int = 0) -> bool:
     """Whether the prompt ``expr`` comes from a listed builder (``names``): it calls one, or a
     package function every return of which is sourced (``helpers``, e.g. ``_verdict_prompt``),
     or reads a launch's ``.prompt`` (its ``_Launch`` is itself a checked sink), or is a local
-    name every binding of which is one of these (#2737: one branch is not enough), or element
-    ``i`` of a call whose callee's every return has a sourced element there (review F4)."""
+    name every binding of which is one of these (#2737: one branch is not enough), or an item
+    ``_item`` accepts (#2803 review F4, F5): an index reads that element, never the whole."""
     stack = [expr]
     while stack:
         node = stack.pop()
-        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Call) \
-                and isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, int):
-            node = _Element(node.value, node.slice.value)   # ``f(...)[i]``: that element only
-        if isinstance(node, _Element) and node.key in helpers:
+        if isinstance(node, ast.Subscript) and not isinstance(node.slice, ast.Slice):
+            node = _Element(node.value, getattr(node.slice, "value", None))   # that item only
+        if isinstance(node, _Element) and _item(node, assigned, helpers, names, depth):
             return True
         stack.extend(() if isinstance(node, _Element) else ast.iter_child_nodes(node))
         if isinstance(node, ast.Call) and _call_name(node) in names | helpers:
@@ -137,6 +78,22 @@ def _sourced(expr, assigned: dict, helpers: set, names: set, depth: int = 0) -> 
                         for value in assigned[node.id]):
             return True
     return False
+
+
+def _item(el, assigned: dict, helpers: set, names: set, depth: int) -> bool:
+    """Whether element ``el.index`` (a constant int) of ``el.value`` is sourced: of a call when
+    its callee is the ``name[i]`` helper, of a literal tuple or list by that element, and of a
+    local name by every binding. Anything else (a key, a computed index) is not."""
+    value, i = el.value, el.index
+    if type(i) is not int or depth >= 4:
+        return False
+    if isinstance(value, ast.Call):
+        return f"{_call_name(value)}[{i}]" in helpers
+    if isinstance(value, (ast.Tuple, ast.List)):
+        return 0 <= i < len(value.elts) and not any(isinstance(e, ast.Starred) for e in value.elts) \
+            and _sourced(value.elts[i], assigned, helpers, names, depth + 1)
+    return isinstance(value, ast.Name) and value.id in assigned and all(
+        _item(_Element(v, i), assigned, helpers, names, depth + 1) for v in assigned[value.id])
 
 
 def _own(fn):
@@ -207,7 +164,7 @@ def _hands_back(fn, helpers: set, names: set, index: int | None = None) -> bool:
         return not any(tuples) and all(
             ret.value is not None and _sourced(ret.value, assigned, helpers, names)
             for ret in returns)
-    if not all(tuples) or len(_widths([fn])) != 1 or any(
+    if not all(tuples) or len(_widths([fn])) != 1 or index >= min(_widths([fn])) or any(
             isinstance(e, ast.Starred) for r in returns for e in r.value.elts):
         return False
     return all(_sourced(r.value.elts[index], assigned, helpers, names) for r in returns)

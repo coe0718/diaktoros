@@ -1,7 +1,8 @@
 """#515: every seat prompt builder that carries PR or issue text calls the shared maintainer
 reader (``issue_facts.section``), and every prompt a seat is launched with comes from a listed
-builder. The scans are tools/prompt_scan.py, imported when a test runs, so a tree without
-them fails each test that needs them rather than the whole module."""
+builder. The scans are tools/prompt_scan.py (with tools/prompt_bindings.py), imported when a
+test runs, so a tree without them fails each test that needs them rather than the whole
+module."""
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import ast
 import inspect
@@ -200,12 +201,31 @@ class EveryBuilderCallsTheReader(unittest.TestCase):
         two = f"def two(loop, row):\n    return {build}, 'Issue: ' + row['b']\n"
         odd = (f"def odd(loop, row):\n    if row:\n        return {build}, 1\n"
                f"    return {build}, 1, 2\n")
-        for line, ok in {**cases, **calls}.items():
+        indexed = {"duo = ({b}, row['b'])\n    unsafe = duo[1]": False,      # #2803 review F5
+                   "duo = two(loop, row)\n    unsafe = duo[1]": False,
+                   "unsafe = pair[0]": False, "unsafe = [{b}, row['b']][row['k']]": False,
+                   "duo = ({b}, row['b'])\n    unsafe = duo[0]": True,
+                   "duo = two(loop, row)\n    unsafe = duo[0]": True}
+        for line, ok in {**cases, **calls, **indexed}.items():
             src = ("def new_prompt(loop, row, pair):\n    " + line.format(b=build) + "\n"
                    "    return unsafe\n" + two + odd +
                    "def launch(self, row):\n    return _Launch(new_prompt(self.loop, row, ()))\n")
             with self.subTest(unpacking=line):
                 self.assertEqual(list(self.new(src).values()), [ok], src)
+
+    def test_namesakes_of_other_widths_are_no_element_helper(self):
+        # #2805: a callee's namesakes returning tuples of other widths crashed the scan; an
+        # element is a helper only when every namesake has it sourced.
+        build = "ci_fix_prompt(loop, row, None, [])"
+        uses = ("def launch(self, row):\n    p, x = pair(self.loop, row)\n    return _Launch(p)\n"
+                "def launch_b(self, row):\n    return _Launch(pair(self.loop, row)[1])\n")
+        for second, ok in {f"{build}, 'x', 'y'": [True, False], "'x', 'y', 'z'": [False, False],
+                           f"{build}, {build}, 'y'": [True, True]}.items():
+            trees = {"diaktoros/a.py": ast.parse(f"def pair(loop, row):\n    return {build}, "
+                                                 f"{build}\n" + uses),
+                     "diaktoros/b.py": ast.parse(f"def pair(loop, row):\n    return {second}\n")}
+            with self.subTest(second=second):
+                self.assertEqual(list(self.sinks(trees).values()), ok)
 
 
 if __name__ == "__main__":
