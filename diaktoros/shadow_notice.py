@@ -19,17 +19,20 @@ it twice.
 The sweep has no time limit (#2773 review 2): a run whose notice was never handed to the observer
 stays owed for as long as the head is open and approved, however long GitHub or the watchdog was
 down. What stops a resend once the observer ledger forgets a delivered notice
-(``observer.RETENTION_S``) is ``FILE``: one entry per PR naming the head and the run whose notice
-the observer's ledger has taken (sent, queued for a digest, or failed and left to its retries). A
-run that owes none is never settled; the sweep re-decides it from local reads only (the reviews
-are the sweep's own). A new head replaces the entry, so the file holds one small entry per PR.
+(``observer.RETENTION_S``) is ``FILE``: one entry per PR naming the head, the run and each kind
+of notice of that run the observer's ledger has taken (sent, queued for a digest, or failed and
+left to its retries). It is kept per kind, as the observer key is (#2799): an operator retry
+re-arms the same run id, so a shadow that failed (its no-verdict notice settled) and then
+recorded a verdict still owes that verdict's notice. A run that owes none is never settled; the
+sweep re-decides it from local reads only (the reviews are the sweep's own). A new head or run
+replaces the entry, so the file holds one small entry per PR.
 """
 from __future__ import annotations
 
 from . import config, gate, gh, merge_check, observer, transition
 
 EVENT = "shadow"
-FILE = "shadow-notices.json"     # {PR: {"head", "run"}}: the run whose notice is settled
+FILE = "shadow-notices.json"     # {PR: {"head", "run", "kinds"}}: the run's settled notices
 
 
 def read_reviews(loop: dict, st, number: int, head: str):
@@ -94,30 +97,41 @@ def send(loop: dict, st, number: int, head: str, run_id: str, state: str, verdic
         return False
     kind, outcome = got
     key = _key(loop, number, head, run_id, kind)
-    if settled(st, number, head, run_id) or observer.recorded(st, key):
-        _settle(st, number, head, run_id)
+    if settled(st, number, head, run_id, kind) or observer.recorded(st, key):
+        _settle(st, number, head, run_id, kind)
         return False                         # already sent (the finish, or an earlier sweep)
     observer.notify(loop, st, "shadow", number, head, identity=run_id, outcome=outcome[:400],
                     outcome_kind=kind)
     if observer.recorded(st, key):
-        _settle(st, number, head, run_id)    # in the observer's ledger: its retries take over
+        _settle(st, number, head, run_id, kind)  # in the observer's ledger: its retries take over
     return True
 
 
-def settled(st, number: int, head: str, run_id: str) -> bool:
-    """Whether ``FILE`` says this run's notice at ``head`` was already handed to the observer."""
+def _kinds(entry, head: str, run_id: str) -> list:
+    """The kinds ``entry`` settles for this run at ``head``: none for another head or run."""
+    if not isinstance(entry, dict) or entry.get("head") != head or entry.get("run") != run_id:
+        return []
+    kinds = entry.get("kinds")
+    return [k for k in kinds if isinstance(k, str)] if isinstance(kinds, list) else []
+
+
+def settled(st, number: int, head: str, run_id: str, kind: str) -> bool:
+    """Whether ``FILE`` says this run's ``kind`` of notice at ``head`` was already handed to the
+    observer."""
     with st.locked():
         data = st.kv_get(st.dir / FILE, {})
-    entry = data.get(str(number)) if isinstance(data, dict) else None
-    return isinstance(entry, dict) and entry.get("head") == head and entry.get("run") == run_id
+    return kind in _kinds(data.get(str(number)) if isinstance(data, dict) else None, head, run_id)
 
 
-def _settle(st, number: int, head: str, run_id: str) -> None:
-    """Record that this run's notice is settled: the PR's one entry, replaced by a newer one."""
+def _settle(st, number: int, head: str, run_id: str, kind: str) -> None:
+    """Record that this run's ``kind`` of notice is settled: the PR's one entry, which a newer
+    head or run replaces, and to which another kind of the same run is added."""
     with st.locked():
         data = st.kv_get(st.dir / FILE, {})
         data = data if isinstance(data, dict) else {}
-        data[str(number)] = {"head": head, "run": run_id}
+        kinds = _kinds(data.get(str(number)), head, run_id)
+        data[str(number)] = {"head": head, "run": run_id,
+                             "kinds": kinds if kind in kinds else [*kinds, kind]}
         st.kv_set(st.dir / FILE, data)
 
 
@@ -155,6 +169,7 @@ def reconcile(loop: dict, st, number: int, head: str, reviews, escalated: str | 
     if run is None:
         return False
     run_id, state, verdict = run
-    if settled(st, number, head, run_id):
-        return False                         # handed over already: no GitHub-free work left
+    got = compose(loop, st, number, head, state, verdict, escalated, db)
+    if got is None or settled(st, number, head, run_id, got[0]):
+        return False                         # owes none, or handed over already
     return send(loop, st, number, head, run_id, state, verdict, escalated, reviews, db)
