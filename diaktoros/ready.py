@@ -143,20 +143,7 @@ def assess_kinds(loop: dict, st, pr: dict, reviews, ci_state,
             if stale_approval.is_stale(st.watch(), number, head):
                 add(FAILURE, stale_approval.line(stale_approval.record(st.watch(), number)))
     why[i:i] = acting(loop, number, head, raw, latest)
-
-    gating = ci.gating(ci_state, config.required_checks(loop))
-    if gating is None:
-        add(PENDING, "CI unreadable at this head")
-    elif not gating.green:
-        bits = [f"{label} {ci._names(names)}" for label, names in
-                (("failed:", gating.failed), ("cancelled:", gating.cancelled),
-                 ("still running:", gating.pending), ("never reported:", gating.missing))
-                if names]
-        # A required check that never reported is for the operator (a misnamed or dropped
-        # workflow, ci.approval_refusal): nothing ends that wait on its own.
-        add(FAILURE if gating.failed or gating.cancelled
-            or (gating.missing and _past_start_grace(st, number, head)) else PENDING,
-            "required checks not green — " + "; ".join(bits))
+    why.extend(_ci_reasons(loop, st, number, head, ci_state))
 
     if not isinstance(detail, dict):
         add(PENDING, "mergeability unreadable")
@@ -190,6 +177,31 @@ def assess_kinds(loop: dict, st, pr: dict, reviews, ci_state,
     if not approved and transition.hold(st, number, head):
         add(PENDING, "same-head base retarget hold")
     return why
+
+
+def _ci_reasons(loop: dict, st, number: int, head: str, ci_state) -> list[tuple[str, str]]:
+    """The required checks' reason at this head, if any: unreadable, or not green. A review the
+    failed checks hold (``views.red_ci_hold``, #1110) gets its next step, as ``explain`` and the
+    ``ci_failed`` notice give it (#1123): the review waits for a re-run or a push."""
+    gating = ci.gating(ci_state, config.required_checks(loop))
+    if gating is None:
+        return [(PENDING, "CI unreadable at this head")]
+    if gating.green:
+        return []
+    bits = [f"{label} {ci._names(names)}" for label, names in
+            (("failed:", gating.failed), ("cancelled:", gating.cancelled),
+             ("still running:", gating.pending), ("never reported:", gating.missing))
+            if names]
+    said = "required checks not green — " + "; ".join(bits)
+    if gating.failed:
+        from . import ci_fix
+        from .run_supervisor import production_ledger, views
+        if views.red_ci_hold(production_ledger(), loop["repo"], number, head):
+            said += f" — the review is held: {ci_fix.red_hold_step()}"
+    # A required check that never reported is for the operator (a misnamed or dropped
+    # workflow, ci.approval_refusal): nothing ends that wait on its own.
+    return [(FAILURE if gating.failed or gating.cancelled
+             or (gating.missing and _past_start_grace(st, number, head)) else PENDING, said)]
 
 
 def _held_for_a_ruling(loop: dict, st, number: int, head: str, reviews,

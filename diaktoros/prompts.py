@@ -341,6 +341,17 @@ What to do:
    a section **What the CI checks at this head cover** follows, an item a check listed there as
    green covers is not "not verified": say it ran under **CI at this head**, naming the check.
    Nothing a check listed as not citable (or not listed) covers moves out of `Not verified:`.
+   **Interactions.** When the diff touches `diaktoros/broker/**`, `diaktoros/gate/**`,
+   `diaktoros/safe_push.py`, `diaktoros/findings.py`, `diaktoros/issue_facts.py`,
+   `diaktoros/ci.py`, `diaktoros/merge_check.py`, `scripts/gate_*.py` or `scripts/watchdog.py`
+   (where a refusal, a gate decision, a broker check or a sweep rule lives), read the whole
+   function each change lands in and every check on the same path. Under an `Interactions:`
+   heading, list each neighbouring check: which runs first, and whether either tells the seat to
+   do something the other refuses or makes impossible. A deadlock, where no permitted action is
+   left (one check asks for the very body another refuses), is a blocking finding. The host
+   decides from the diff's paths, not you: the broker refuses a review of such a PR, either
+   verdict, without an `Interactions:` line (a seat the host could not show the whole change is
+   not held to it).
 6. Finish with a 3-5 line summary: verdict, what you verified, what you did not verify.
 
 A test you cannot run because a toolchain is missing, or for a timeout or platform, is looked up
