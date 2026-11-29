@@ -182,6 +182,8 @@ def retry_pending_breaches(loop: dict, st: state_mod.LoopState, prs: list,
         if (not isinstance(marker, dict) or gate.breach_delivery_status(marker, head) != "delivery-pending"
                 or marker.get("head") != head):
             continue
+        if shadow_retired.reconcile(loop, st, number, head, marker) is not marker:
+            continue          # #2698: an agreeing shadow escalation's ruling run has nothing to rule on
         # record() erased the pre-retarget marker; a marker at a held head can only come from
         # receipted post-boundary verdicts, and only those may re-verify its cap.
         errors: list[str] = []

@@ -6,11 +6,12 @@ would find it "already" escalated and nothing would rule on it. The run's own fi
 alone: a gate pass between its failure and that clear could replace the marker and re-arm the
 run, and the late clear would then drop the replacement (round 5). So every gate pass over the
 head (``shadows.shadow_escalation``, from the shadow's finish and the watchdog sweep, before its
-approval guards) drops such a marker, as the sweep does at a head no longer approved (#2698),
-and only the exact marker it read, while its run is still that failed run, both checked under
-the breach lock: the dissent that follows escalates anew and re-arms the run. A
-marker whose delivery failed is still ``delivery-pending`` (round 6): it goes too, once no
-delivery of it is in flight (``breach_clear_pending`` refuses one that is).
+approval guards) drops such a marker, as the sweep (before its pending-delivery retry) and the
+fixer gate do at a head no longer approved (#2698), and only the exact marker it read, while its
+run is still that failed run, both checked under the breach lock: the dissent that follows
+escalates anew and re-arms the run. A marker whose delivery failed is still
+``delivery-pending`` (round 6): it goes too, once no delivery of it is in flight
+(``breach_clear_pending`` refuses one that is).
 """
 from __future__ import annotations
 

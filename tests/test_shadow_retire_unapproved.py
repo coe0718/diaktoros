@@ -5,11 +5,13 @@ its escalation (#2688 review F1, ``gate.shadow_retired``). That pass ran only af
 ``shadow_escalation``'s approval guards, and the watchdog sweep makes it only at an approved
 head: once the reviewer requested changes at the same head (a ``review --reconsider`` turn), or
 its approval went stale, the marker stayed ``awaiting-adjudication`` on a run with nothing to
-rule on, so ``ready`` and ``explain`` reported a parked escalation and the sweep a stall. Now the
-retirement goes first in ``shadow_escalation``, and the sweep makes it at an unapproved head.
-It still drops only that marker: this head's shadow escalation, awaiting its ruling or its
-delivery, whose round's ruling run failed finding the review agreeing. Real worker finish, real
-gate pass, real sweep, real ``ready``, on a real run ledger.
+rule on, so ``ready`` and ``explain`` reported a parked escalation, the sweep a stall, and the
+change request's own fixer gate silenced it as escalated. Now the retirement goes first in
+``shadow_escalation`` and in the fixer gate's escalation check, and the sweep makes it at an
+unapproved head before it retries a failed wake there (which would re-arm the failed run) or
+scans it for stalls. It still drops only that marker: this head's shadow escalation, awaiting
+its ruling or its delivery, whose round's ruling run failed finding the review agreeing. Real
+worker finish, gate pass, fixer gate, sweep, ``ready`` and ``explain``, on a real run ledger.
 """
 from __future__ import annotations
 
@@ -120,6 +122,19 @@ class Unapproved(ser.Base):
                 self.gate_pass(CHANGES, head=head)
                 self.assertEqual(self.st.breach_get(7), marker)
 
+    run_gate = fg.GateHold.run_gate                 # the change request's own fixer gate
+
+    def test_the_change_requests_own_gate_retires_it_and_answers_the_verdict(self):
+        enqueue, _notify = self.run_gate()
+        self.assertEqual(self.st.breach_get(7), {})
+        enqueue.assert_not_called()                  # push is off here: the fix is held for it,
+        self.assertEqual(self.st.queue_items("fixer")[f"{fg.REPO}#7"]["head"], fg.HEAD)
+        self.set_push(True)                          # ...and with it on, queued at once
+        self.write(self.marker)
+        enqueue, _notify = self.run_gate()
+        self.assertEqual(enqueue.call_args.args[1:4], ("fixer", 7, fg.HEAD))
+        self.assertEqual(self.st.breach_get(7), {})
+
     def sweep(self, reviews):
         """One real sweep of the loop with ``reviews`` at the PR's head."""
         with mock.patch.object(watch_mode, "TEST", True), \
@@ -141,6 +156,31 @@ class Unapproved(ser.Base):
         out = self.sweep(CHANGES)
         self.assertEqual(self.st.breach_get(7), {})
         self.assertNotIn(PARKED, out)
+
+    def retry(self, reviews):
+        """The sweep's pending-delivery retry, through the real breach delivery and enqueue."""
+        from diaktoros import observer, run_supervisor
+        sup = run_supervisor.Supervisor(self.db, fixture_mode=True)
+        with mock.patch.object(gate, "isolated_supervisor", return_value=sup), \
+                mock.patch.object(run_supervisor.Supervisor, "_spawn"), \
+                mock.patch.object(gh, "pr", return_value=dict(fg.LIVE)), \
+                mock.patch.object(gh, "reviews", return_value=reviews), \
+                mock.patch.object(observer, "notify", return_value=True):
+            watchdog.retry_pending_breaches(self.loop, self.st, [fg.LIVE], [])
+
+    def test_a_failed_wake_is_retired_not_sent_again_at_a_change_request(self):
+        # Its first wake failed, so it is delivery-pending: the sweep retries those before its
+        # stall scan, and would re-arm the failed run for a ruling with nothing to rule on.
+        self.write({**self.marker, "status": "delivery-pending"})
+        self.retry(CHANGES)
+        self.assertEqual(self.st.breach_get(7), {})
+        self.assertEqual(self.adjudicator_row()["state"], "failed")
+        self.write(pending := {**self.marker, "status": "delivery-pending"})
+        self.run_is("failed", "child exit 7")                # nothing says it agrees: sent again
+        self.retry(CHANGES)
+        self.assertEqual(self.adjudicator_row()["state"], "pending")
+        self.assertNotEqual(self.st.breach_get(7), {})
+        self.assertEqual(self.st.breach_get(7)["head"], pending["head"])
 
     def test_the_sweep_still_reports_a_marker_it_must_keep(self):
         self.sweep([])
