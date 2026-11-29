@@ -32,6 +32,7 @@ ARGS = {
     "seat": "reviewer", "key": KEY, "number": 7, "issue": 7, "pr": 8, "prerequisite": 8,
     "head": HEAD, "base_sha": HEAD, "entry": {"head": HEAD}, "data": {}, "default": {},
     "fields": {}, "facts": {}, "new": {}, "written": {},
+    "entries": {KEY: {"at": 1.0, "head": HEAD, "run": "r1"}},
     "hold": {"by": "boss", "at": "2026-01-01T00:00:00Z"},
     "record": {"by": "boss", "at": "2026-01-01T00:00:00Z"}, "expected": None, "previous": None,
     "at": 1.0, "rounds": 1, "review_id": 1, "comment_id": 1, "numbers": [7], "approve": False,

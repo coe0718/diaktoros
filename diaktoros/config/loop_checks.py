@@ -24,9 +24,10 @@ def _check_lists_and_modes(loop: dict, where: str) -> None:
     loop["ingress_app"] = str(loop.get("ingress_app") or "").strip()
     if loop["ingress"] == "app-webhook":
         # Validated on ``lower()`` (``APP_LOGIN`` is ASCII-only), looked up in ``apps`` by
-        # ``util.login_entry``, the rule every credential-map lookup uses (#1940).
-        app = loop["ingress_app"]
-        mapped = {str(k): True for k in loop.get("apps") or {}}
+        # ``util.login_entry`` (#1940); a non-object ``apps``: ``check_apps``'s refusal (#2657).
+        app, apps = loop["ingress_app"], loop.get("apps")
+        mapped = ({str(k): True for k in apps} if isinstance(apps, dict) else
+                  blocks.check_apps(apps if config.APP_LOGIN.match(app.lower()) else None, {}, where))
         if not config.APP_LOGIN.match(app.lower()) or not util.login_entry(mapped, app):
             raise config.ConfigError(f"{where}: 'ingress' app-webhook needs 'ingress_app': the bot login "
                               "of a GitHub App mapped in 'apps' (its webhook delivers this loop's "
