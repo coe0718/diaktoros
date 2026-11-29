@@ -532,16 +532,24 @@ _DIGEST_WORD = {"opened": "opened", "handoff": "fixed", "verdict": "reviewed",
 
 
 # An event in ``OUTCOME_KINDS`` reads by its kind where the kind changes the fact (#1879): a
-# ``fixing`` notice that was held is not a hand-off, and a digest must not say it was.
-_DIGEST_KIND_WORD = {("fixing", "held"): "fix held"}
+# ``fixing`` notice that was held is not a hand-off, and a digest must not say it was. A
+# ``shadow`` notice (#1424) says what the shadow decided, and its merge check's state with it.
+_DIGEST_KIND_WORD = {("fixing", "held"): "fix held", ("shadow", "approved"): "shadow approved",
+                     ("shadow", "disagrees"): "shadow disagrees",
+                     ("shadow", "no-verdict"): "shadow ended with no verdict"}
+_MERGE_CHECK_WORD = re.compile(r"merge check: ([a-z ]+)")
 
 
 def _digest_word(entry: dict) -> str:
     event = str(entry.get("event") or "")
     kind = str(entry.get("outcome_kind") or "")
-    if not kind and event in OUTCOME_KINDS and str(entry.get("outcome") or "").startswith("held"):
+    if not kind and event == "fixing" and str(entry.get("outcome") or "").startswith("held"):
         kind = "held"   # queued before the kind was recorded: its text is all that says so
     word = _DIGEST_KIND_WORD.get((event, kind)) or _DIGEST_WORD.get(event, event)
+    if event == "shadow":
+        check = _MERGE_CHECK_WORD.search(str(entry.get("outcome") or ""))
+        if check:
+            word += f" (merge check: {check.group(1).strip()})"
     if event == "verdict":
         outcome = str(entry.get("outcome") or "").lower()
         if "change" in outcome:

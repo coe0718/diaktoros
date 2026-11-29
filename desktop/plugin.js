@@ -1252,7 +1252,7 @@ function validateRecords(data, loop) {
           category(row.operation, ['review', 'push', 'answers', 'labels', 'comment', 'open_pr', 'request_review', 'remove_review_request', 'issue_comment', 'file_issue', 'ruling_comment', 'issue_branch', 'update_branch', 'labels_failed', 'ruled_approval', 'ruled_dismissal', 'file_shadow_issue', 'file_ruling_issue', 'shadow_issue_labels', 'shadow_issue_labels_missing', 'ruling_issue_labels', 'ruling_issue_labels_missing', 'unknown']) &&
           category(row.phase, ['recorded', 'attempt', 'reconciled', 'unknown']) &&
           category(row.outcome, ['recorded', 'published', 'not_published', 'unchanged', 'unknown', 'published_pr_unverified']) :
-        kind === 'observer' ? category(row.event, ['opened', 'handoff', 'verdict', 'approved', 'escalation', 'ruling', 'stall', 'closed', 'triaged', 'fixing', 'fixed', 'failed', 'held', 'conflict', 'ci_failed', 'updated', 'main_red', 'stale_approval', 'human_paths', 'ready_set', 'digest', 'report', 'unknown']) &&
+        kind === 'observer' ? category(row.event, ['opened', 'handoff', 'verdict', 'approved', 'escalation', 'ruling', 'stall', 'closed', 'triaged', 'fixing', 'fixed', 'failed', 'held', 'conflict', 'ci_failed', 'updated', 'main_red', 'stale_approval', 'human_paths', 'ready_set', 'shadow', 'digest', 'report', 'unknown']) &&
           (row.number === null || count(row.number)) && sha(row.head) && number(row.at) && count(row.attempts) && (row.issue === null || typeof row.issue === 'boolean') &&
           category(row.status, ['queued', 'digesting', 'pending', 'delivered', 'failed', 'uncertain', 'unknown']) :
         kind === 'watchdog' ? number(row.at) && (row.kind === 'sweep' ||
