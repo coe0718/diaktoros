@@ -360,7 +360,10 @@ the live route (#1446). The heal never moves a seat to a profile the config does
 - live route differs from both, record = config: the record's profile is restored.
 - record differs from the config and the live route serves neither (or is missing): reported
   as a profile conflict; neither the route nor the record is touched (not even a prompt
-  upgrade of the record). Set the profile you want
+  upgrade of the record). The one exception is a race the plugin cannot lock out: when
+  another writer rebinds the live route during the sweep, after the heal upgraded the
+  record's prompt, the conflict line says the prompt was upgraded and that the route, the
+  recorded profile and the seat were not changed (#2761). Set the profile you want
   in the loop config, then `apply` (or `apply --recreate-routes` if apply refuses the route).
 
 A role whose config names no profile keeps the old rule: the record's profile is restored.
