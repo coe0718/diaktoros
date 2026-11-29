@@ -176,7 +176,7 @@ The last command removes the reviewer's stored cap. Adjudicator overrides are fi
 | Key | Default | Meaning |
 |---|---|---|
 | `turn_budget_s` | `900` | One agent turn's wall-clock budget, 60–14400 seconds. Includes reading, building, testing, and submission inside the turn, not host prefetch/drain. |
-| `seats.<seat>.turn_budget_s` | Loop budget | Override for reviewer, fixer, adjudicator, or triage; same 60–14400 range. Missing, `null`, or empty inherits. |
+| `seats.<seat>.turn_budget_s` | Loop budget | Override for reviewer, fixer, adjudicator, or triage; same 60–14400 range. Missing, `null`, or empty inherits. The fixer's also bounds issue fixes. |
 | `grace_min` | `35` | Quiet-head stall grace in minutes, raised per seat to cover its whole worst-case turn. A whole number of minutes from 1 to 525600 (one year; a numeric string such as `"40"` reads as its number); missing, `null`, or empty means the default; anything else (other text, a fraction, a bool, zero, a negative, more than 525600) is refused when the loop file loads. |
 | `marker_grace_min` | `60` | Grace for a marker awaiting adjudication. For an `adjudicating` marker without a live run, the threshold is at least the adjudicator's whole turn; with a live run it is not a stall. A positive number up to 525600 (one year); fractions are kept (`60.9` is 60.9 minutes on both marker clocks and in doctor); a string that spells one (`"6"`) reads as its number; `null` or the empty string `""` means the default; anything else (other text, a bool, zero, a negative, a non-finite number, more than 525600) is refused when the loop file loads. |
 | `cooldown_h` | `6` | Hours between repeated alerts for the same persistent stall or stuck entry. A cleared condition that returns can alert immediately. A positive number up to 8760 (one year); a string that spells one (`"6"`) reads as its number; `null` or the empty string `""` means the default; anything else (other text, a bool, zero, a negative, a non-finite number, more than 8760) is refused when the loop file loads. |
@@ -363,7 +363,7 @@ The `observer` block is an optional **delivery-only feed**, not a model seat. It
 | `human_paths` | The reviewer would approve, but the diff touches a `human_paths` glob (or is too large to list), so the approval is left to a person: once per PR and head. Urgent tier. |
 | `ready_set` | The set `hermes dk ready` lists changed (including becoming empty): once per change, found by the watchdog sweep; the first sweep records it silently. Routine tier. |
 | `protection` | A branch protection rule or ruleset that may cover the base changed, and the base no longer requires a check the loop expects (`required_checks`, and `diaktoros/review` when posted): once per set of lost checks, naming them. Only with `protection_webhook` on (#683). Urgent tier. |
-| `ci_declined` | A CI-fix turn declined to push because no push of this PR fixes the failure (a file over a size limit, or a failure outside the PR), or a conflict-resolution turn declined a file it cannot resolve honestly (`needs-a-person`, #2034), naming the kind, the fixer's reason and the maintainer's move: once per run, and only once the reason was posted or its POST's outcome is unknown (#1526). Urgent tier. |
+| `ci_declined` | A CI-fix turn declined to push because no push of this PR fixes the failure (a file over a size limit, or a failure outside the PR), or a conflict-resolution turn declined a file it cannot resolve honestly (`needs-a-person`, #2034), labelled by which (`CI fix declined, no push` or `conflict resolution declined, no push`, #2667) and naming the kind, the fixer's reason and the maintainer's move: once per run, and only once the reason was posted or its POST's outcome is unknown (#1526). Urgent tier. |
 | `main_flaked` | With `main_flake_rerun` on, a red main head that looked like a flake was rerun once and passed: once per main head, naming the test(s). Routine tier (#1784). |
 | `granted` | With `review_only_rerequest_grants` on, a maintainer's GitHub re-request granted one more verdict on a review-only PR at its cap: once per head and verdict count, naming who re-requested. Urgent tier (#2496). |
 | `retargeted` | A stacked child retargeted to the base at the same head has its old reviews quarantined and its fresh review queued: once per retarget head. One whose fresh review could not be queued is a `stall`. Routine tier (#2153). |
@@ -431,7 +431,7 @@ An authorized handoff uses the runtime seat `issue_fixer`, but that seat has no 
 
 - Profile/model and GitHub write identity come from the fixer.
 - Capacity is one issue fix at a time, independently of fixer concurrency.
-- Budget comes from loop `turn_budget_s`, **not** `seats.fixer.turn_budget_s`.
+- Turn budget is the fixer's: `seats.fixer.turn_budget_s` (`set --fixer-turn-budget`), else loop `turn_budget_s` (#2754).
 - No daily cap is inherited from `seats.fixer.daily_turns`.
 - Agent steps **are** the fixer's: `seats.fixer.max_steps` (default 80) applies to issue fixes too.
 - It creates only a fresh branch `diaktoros/issue-N`, not an existing branch.

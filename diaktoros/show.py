@@ -319,8 +319,8 @@ def _rows_seat_detail(plain, schema, seats, adj, loop) -> None:  # noqa: ANN001
                 continue
             value = (seats.get(seat) or {}).get(key)
             if key == "turn_budget_s" and seat in ("reviewer", "fixer"):
-                plain(f"seats.{seat}.turn_budget_s", ("seats", seat, key),
-                      config.turn_budget(loop, seat), "wall-clock seconds one turn may run",
+                plain(f"seats.{seat}.turn_budget_s", ("seats", seat, key), config.turn_budget(loop, seat),
+                      "wall-clock seconds one turn may run" + ("; an issue fix's too" if seat == "fixer" else ""),
                       derived="the loop's turn_budget_s")
                 continue
             if key == "daily_turns":

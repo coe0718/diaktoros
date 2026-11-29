@@ -59,11 +59,11 @@ EVENTS = ("opened", "handoff", "verdict", "approved", "escalation", "ruling", "s
 # head. ``failed`` (any isolated run's first failed attempt, and its final state) names whichever
 # the run was about.
 ISSUE_EVENTS = frozenset({"triaged", "fixing", "fixed"})
-# The events whose one fact (the same issue at the same base) can end more than one way, and the
-# outcome kinds each may carry. The kind is part of the idempotency key (:func:`key_for`), not
-# something a caller's identity has to remember: a ``fixing`` notice that says the fix was held
-# must not swallow the one that later says it was queued.
-OUTCOME_KINDS = {"fixing": ("queued", "held"),
+# The events whose one fact can end more than one way, and the outcome kinds each may carry. The
+# kind is part of the idempotency key (:func:`key_for`), not something a caller's identity has to
+# remember: a ``fixing`` notice that says the fix was held must not swallow the one that later
+# says it was queued. A ``ci_declined`` notice declined a CI fix or a conflict resolution (#2667).
+OUTCOME_KINDS = {"fixing": ("queued", "held"), "ci_declined": ("ci", "conflict"),
                  # #1424: what the shadow decided at an approved head under ``shadow.escalate``.
                  "shadow": ("approved", "disagrees", "no-verdict")}
 
@@ -92,8 +92,8 @@ def is_urgent(event: str, outcome: str = "", kind: str = "") -> bool:
 # The batched form: one message for many transitions (see ``observer.digest_min``).
 DIGEST_EVENT = "digest"
 
-# How a transition reads in a chat line. Derived from the event, never from the payload: an
-# observer that phrased things differently per call site would be a second, wrong source of truth.
+# How a transition reads in a chat line. Derived from the event (or its outcome kind's KIND_LABEL),
+# never from the payload: per-call-site phrasing would be a second, wrong source of truth.
 # So ``escalation``'s label holds for every breach, a spent cap or an escalation raised before it
 # (#2460); its outcome clause says which. It is sent before the adjudicator is woken, so it never
 # says the PR was sent anywhere: ``next`` says whether a delivery is pending or a person decides.
@@ -107,17 +107,16 @@ EMOJI = {"opened": "📬", "handoff": "🔧", "verdict": "🔍", "approved": "�
 LABEL = {"opened": "opened — first look", "handoff": "fix pushed · review requested",
          "verdict": "review posted", "approved": "approved",
          "escalation": "loop stopped — a ruling is needed", "ruling": "adjudicator ruled",
-         "stall": "stalled", "closed": "PR closed",
-         "triaged": "issue triaged", "fixing": "issue handed to the fixer",
-         "fixed": "issue fix", "failed": "run failed", "held": "run held",
-         "conflict": "conflicts with its base", "ci_failed": "CI failed",
-         "updated": "base merged in", "main_red": "main is red",
+         "stall": "stalled", "closed": "PR closed", "triaged": "issue triaged",
+         "fixing": "issue handed to the fixer", "fixed": "issue fix", "failed": "run failed",
+         "held": "run held", "conflict": "conflicts with its base", "ci_failed": "CI failed",
+         "updated": "base merged in", "main_red": "main is red", "granted": "another round granted",
          "stale_approval": "approval is stale", "human_paths": "needs a human approval",
          "ready_set": "ready-to-merge set changed", "protection": "base protection changed",
-         "ci_declined": "CI fix declined, no push",
-         "main_flaked": "main flaked — rerun green", "granted": "another round granted",
+         "ci_declined": "CI fix declined, no push", "main_flaked": "main flaked — rerun green",
          "retargeted": "retargeted to its base — fresh review queued",
          "shadow": "shadow review of the approved head"}
+KIND_LABEL = {("ci_declined", "conflict"): "conflict resolution declined, no push"}
 
 # A stale claim may have reached the gateway before its sender died. Never replay it:
 # without a receiver-side idempotency guarantee, a replay can ping twice.
@@ -497,18 +496,19 @@ def verified_turn(loop: dict, st, number, head: str, claim: str) -> str:
 
 
 def summarize(loop: dict, event: str, number, head: str, *, outcome: str = "",
-              next_turn: str = "", round_no=None, actor: str = "", issue: bool = False) -> str:
+              next_turn: str = "", round_no=None, actor: str = "", issue: bool = False,
+              outcome_kind: str = "") -> str:
     """The one-line summary of a transition: seat/event, head, outcome, next turn.
 
     No review body, no diff, no token, no secret — a ping carries the facts a person needs to
     decide whether to look, and the link to look at. Anything longer belongs on the PR.
     """
-    emoji = EMOJI.get(event, "•")
+    emoji, label = EMOJI.get(event, "•"), KIND_LABEL.get((event, outcome_kind))
     # An issue has no head of its own, nor has a repository-level notice (the ready set, #1247):
     # the notice names no head rather than an empty one.
     at = "" if issue or not head else f" `{head[:7]}`"
     ref = f" #{number}" if has_pr(number) else ""      # a main-level notice names no PR
-    parts = [f"{emoji} [{loop.get('id')}]{ref}{at} {LABEL.get(event, event)}"]
+    parts = [f"{emoji} [{loop.get('id')}]{ref}{at} {label or LABEL.get(event, event)}"]
     if outcome:
         parts.append(f" — {outcome}")
     if actor:
@@ -804,7 +804,7 @@ def notify(loop: dict, st, event: str, number, head: str = "", *, identity: obje
             issue = event in ISSUE_EVENTS
         turn = verified_turn(loop, st, number, head, next_turn)
         summary = summarize(loop, event, number, head, outcome=outcome, next_turn=turn,
-                            round_no=round_no, actor=actor, issue=issue)
+                            round_no=round_no, actor=actor, issue=issue, outcome_kind=outcome_kind)
         url = link(loop, number, issue)
         text = f"{summary}\n{url}"
         key = key_for(loop, number, head, event, identity, outcome_kind)

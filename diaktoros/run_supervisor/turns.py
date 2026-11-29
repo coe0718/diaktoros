@@ -131,6 +131,21 @@ def ci_wait_expired(row) -> bool:
     return time.time() - row['created'] >= run_supervisor.CI_WAIT_MAX_S
 
 
+def unsettled_ci(checks, after_ci: bool) -> str:
+    """Which hold other than red CI the gated ``checks`` keep on a reviewer turn still inside
+    its CI wait (#374, #241): "cancelled" or "missing" while no check failed, "pending" while
+    one runs and ``review_after_ci`` is on, else "". The worker's hold (``_ci_hold_reason``)
+    and ``explain``'s reading of a red hold whose checks changed since (#1123 review F3) both
+    ask it here, so they cannot disagree."""
+    if not checks.failed and checks.cancelled:
+        return "cancelled"
+    if not checks.failed and checks.missing:
+        return "missing"
+    if after_ci and checks.pending:
+        return "pending"
+    return ""
+
+
 def _ci_hold_text(head: str, checks, fixing: bool, red: bool, review_only: bool) -> str:
     """The hold's one line, from the gated ``checks`` that decided it."""
     from .. import ci
@@ -947,23 +962,19 @@ class ClaimAndLaunch(TurnHolds):
           the rule a redelivered event for it meets (``intake.redelivery_refusal``: never one
           that may have written, an operator's cancel, a fix not admitted, or one at
           ``MAX_REARMS``), and a worker is started for it;
-        - a holder that rule refuses is left as it is, and this run's error names why and that
-          ``hermes dk retry`` re-arms it."""
-        from . import intake
+        - a holder that rule refuses is left as it is; this run's error names why and what recovers
+          it (``holder_recovery.step``, #2742)."""
+        from . import holder_recovery, intake
         row, base = turn.row, turn.loop['base']
         state, note, rearmed = holder['state'], '', False
         if state in run_supervisor.REARMABLE:
-            refused = intake.redelivery_refusal(con, holder,
-                                                admitted=bool(holder['push_admitted']),
-                                                production=bool(self.production_config),
-                                                seat=holder['seat'])
+            refused = intake.redelivery_refusal(con, holder, admitted=bool(holder['push_admitted']),
+                                                production=bool(self.production_config), seat=holder['seat'])
             if refused is None:
                 self._rearm(con, holder['id'], reset=False)
-                rearmed = True
-                note = f"; it was {state} and is re-armed in this one's place"
+                rearmed, note = True, f"; it was {state} and is re-armed in this one's place"
             else:
-                note = (f"; it is {state} and not re-armed ({refused}): "
-                        f"`hermes dk retry {holder['id']}` re-arms it")
+                note = f"; it is {state} and not re-armed {holder_recovery.step(con, turn.loop['id'], holder, refused)}"
         con.execute("COMMIT")
         if rearmed:
             self._spawn()
@@ -1268,8 +1279,8 @@ class ClaimAndLaunch(TurnHolds):
         if wrote is not None:
             return (f"{killed} after it wrote ({wrote}) — final: never replayed; a new head "
                     "gets a fresh turn")
-        flag = {'reviewer': '--reviewer-turn-budget',
-                'fixer': '--fixer-turn-budget'}.get(turn.row['seat'], '--turn-budget')
+        flag = {'reviewer': '--reviewer-turn-budget', 'fixer': '--fixer-turn-budget',
+                'issue_fixer': '--fixer-turn-budget'}.get(turn.row['seat'], '--turn-budget')
         return (f"{killed} — raise turn_budget_s (hermes dk set --loop "
                 f"{turn.loop['id']} {flag} N), then `retry`")
 
