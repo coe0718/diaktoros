@@ -10,6 +10,13 @@ def _clock(at: float) -> str:
     return time.strftime("%m-%d %H:%M", time.gmtime(at)) if at else "--:--"
 
 
+def _merge_only(rnd: dict, sha: str) -> str:
+    """A round header's note when its head only merged the base (#2743): the change request
+    before it still stands there, and no review was owed."""
+    old = rnd.get("merge_only_from") or ""
+    return f" (only merges the base since {sha.format(old[:7])})" if old else ""
+
+
 def _who(event: dict) -> str:
     """``reviewer (vex · …)`` style: the seat or role, then the account that wrote, when known."""
     login = event.get("login") or ""
@@ -60,7 +67,8 @@ def text(data: dict) -> str:
     for what in data["missing"]:
         lines.append(f"  not read (--offline): {what}")
     for rnd in data["rounds"]:
-        lines.append(f"round {rnd['round']} @ {rnd['head'][:7] or '(no head on record)'}")
+        lines.append(f"round {rnd['round']} @ {rnd['head'][:7] or '(no head on record)'}"
+                     + _merge_only(rnd, "{}"))
         for e in rnd["events"]:
             line = f"  {_clock(e['at'])} {_who(e)} {e['text']}"
             lines.append(line + (f"  [gap: {e['gap']}]" if e.get("gap") else ""))
@@ -110,7 +118,7 @@ def markdown(data: dict) -> str:
     for rnd in data["rounds"]:
         head = rnd["head"]
         title = f"[`{head[:7]}`]({base}/commit/{head})" if head else "no head on record"
-        out += [f"## Round {rnd['round']} @ {title}", ""]
+        out += [f"## Round {rnd['round']} @ {title}" + _merge_only(rnd, "`{}`"), ""]
         for e in rnd["events"]:
             link = _link(data, e)
             words = e["text"].replace("|", "\\|")

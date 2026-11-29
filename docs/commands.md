@@ -1766,6 +1766,11 @@ ended, for example `2 rounds · 5 turns · 410k tokens · first review to merge 
 raised, 1 fixed, 1 overruled`. It counts only what is on record: a turn with no recorded tokens
 is named as unrecorded, not guessed, and with `--offline` there is no merge time to count to.
 
+A round whose head only merged the base since an earlier head, with the PR's own diff unchanged
+(merge-only, #2743, the same check the sweep and the gates use), says so in its header: `round 3
+@ abc1234 (only merges the base since def5678)`. A change request before it still stands there.
+With `--offline` this is not read, and a failed read is a `gap:`.
+
 Under the timeline, each finding gets a one-line life: the round it was raised at, then fixed,
 withdrawn, overruled or upheld by a ruling, disputed, or still open. The outcome is the one
 [`report`](#report) counts, from the same rule.

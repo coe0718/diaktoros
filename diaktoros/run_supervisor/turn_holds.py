@@ -115,7 +115,12 @@ class TurnHolds:
         # lasts, whatever review_after_ci says (queued right here, not left to the next
         # sweep): no review verdict is spent on code that does not build. Budget spent, or this head's turn
         # done without a new head: it waits for green or a new head, like a review-only PR's (#1110).
-        fixing = bool(checks is not None and checks.failed and not expired
+        # #2743: red on the base commit a merge-only head merged is the base's failure: no
+        # CI-fix turn, and the review waits for green as a spent budget's would.
+        base = (ci_fix.base_red(loop, row['head'], checks.failed)
+                if checks is not None and checks.failed and not expired
+                and ci_fix.fixable(loop, author) else "")
+        fixing = bool(checks is not None and checks.failed and not expired and not base
                       and ci_fix.fixer_first(loop, number=row['pr'], head=row['head'],
                                              author=author, failed=checks.failed,
                                              db=self.db, log=util.log))
@@ -128,7 +133,7 @@ class TurnHolds:
         if checks is not None and (
                 fixing or red
                 or _turns.unsettled_ci(checks, after_ci)):
-            return _turns._ci_hold_text(row['head'], checks, fixing, red, review_only)
+            return _turns._ci_hold_text(row['head'], checks, fixing, red, review_only, base)
         return None
 
     def _ci_poll(self, row) -> bool:

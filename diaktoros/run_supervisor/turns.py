@@ -145,8 +145,10 @@ def unsettled_ci(checks, after_ci: bool) -> str:
     return ""
 
 
-def _ci_hold_text(head: str, checks, fixing: bool, red: bool, review_only: bool) -> str:
-    """The hold's one line, from the gated ``checks`` that decided it."""
+def _ci_hold_text(head: str, checks, fixing: bool, red: bool, review_only: bool,
+                  base: str = "") -> str:
+    """The hold's one line, from the gated ``checks`` that decided it; ``base``: the base commit
+    red on the same checks (``ci_fix.base_red``)."""
     from .. import ci
     return run_supervisor.ci_hold_line(head, (
                f"{len(checks.cancelled)} check(s) cancelled, re-run them on "
@@ -157,6 +159,8 @@ def _ci_hold_text(head: str, checks, fixing: bool, red: bool, review_only: bool)
                f"{len(checks.failed)} {run_supervisor.CI_FAILED_WAIT} "
                f"({ci._names(checks.failed[:5])}); "
                + ("no fixer takes a review-only PR" if review_only else
+                  f"also red on {base[:7]}, the base commit this head only merged: the base's "
+                  "failure" if base else
                   "the fixer's CI fixes are done")
                if red else
                f"{len(checks.missing)} required check(s) never reported "
@@ -1109,6 +1113,9 @@ class ClaimAndLaunch(TurnHolds):
         names = ci_fix.failing(state, config.required_checks(loop))
         if not names:
             raise ValueError('CI no longer failing at this head')
+        if ci_fix.base_red(loop, row['head'], names):
+            # The base it merged turned red on these checks while the turn waited (#2743 F1).
+            raise ValueError(ci_fix.BASE_ENDED)
         prompt = turn_prompts.ci_fix_prompt(loop, row, state, names)
         return _Launch(prompt, broker_ipc.RunScope(
             row["repo"], row["pr"], row["head"], row["seat"], head["ref"], row['id'],
