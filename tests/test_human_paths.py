@@ -129,7 +129,11 @@ class Broker(pv.Broker):
     def test_no_list_never_reads_the_files(self):
         self.loop["human_paths"] = []
         self.files = None                                  # would refuse if it were read
-        self.assertTrue(self.approve()[1]["ok"])
+        sup, scope = self.ledgered("")
+        server = self.start(scope, require_receipt=True)
+        # #538 reads the list for a body without `Interactions:`; one with it reads nothing.
+        got = self.send(server, "APPROVE", "reviewed\nInteractions: none\nNot verified: nothing")
+        self.assertTrue(got["ok"], got)
 
     def test_a_listing_at_githubs_cap_is_left_to_a_person(self):
         self.files = [{"filename": f"src/f{i}.py"} for i in range(gh.PR_FILES_LISTING_LIMIT)]

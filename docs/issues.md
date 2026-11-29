@@ -169,7 +169,16 @@ is the issue's fix at this base. The queued work is never dropped with it: when 
 failed or been cancelled, it is re-armed in this one's place by the rule a redelivered event
 meets (never one that may have written, was cancelled by an operator, or has used its re-arms),
 and a worker is started for it. When that rule refuses, the cancelled run's error says why and
-names the `hermes dk retry <id>` that re-arms the run at the tip.
+names what recovers the run at the tip (#2742). With nothing written,
+`hermes dk retry --loop <loop-id> --pr N --seat issue_fixer --run <run-id>` re-arms that run,
+not whichever run of the issue is newest, when it is a run `retry` offers. A cancellation `retry`
+does not offer (say, one out of re-arms and then cancelled as ineligible) has no such command:
+nothing re-arms it, and a run of the issue once the base moves past it is not held by it. When it
+may have written, `retry` refuses it: for a
+branch and PR fix recorded as pushed, opened or uncertain, `hermes dk continue --loop <loop-id>
+--run <run-id> --dry-run` compares the records with GitHub and names the one safe next step
+(`continue` takes only that step, and never pushes); any other write is reconciled by hand from
+those same `--dry-run` facts, and nothing re-arms it.
 
 If a fix is possible, the broker:
 
@@ -347,9 +356,10 @@ Triage uses `seats.triage` concurrency/budget overrides (default concurrency one
 error retry. Runtime/model/provider failure may prevent a scheduled turn from starting.
 See [configuration](configuration.md) for exact budget inheritance.
 
-Issue fixes are serialized (concurrency one), use the loop-wide `turn_budget_s` (default
-900 seconds), and are **always capped per day**: `triage.fix_daily_turns`, default 10
-(`triage --fix-daily-turns N`). Every fix opens a new PR, so the per-PR verdict cap never limits
+Issue fixes are serialized (concurrency one), use the fixer's turn budget
+(`seats.fixer.turn_budget_s`, `set --fixer-turn-budget`; without one the loop-wide
+`turn_budget_s`, default 900 seconds, #2754), and are **always capped per day**:
+`triage.fix_daily_turns`, default 10 (`triage --fix-daily-turns N`). Every fix opens a new PR, so the per-PR verdict cap never limits
 how many happen; this cap does. A successful proposal adds the costs of the
 ordinary PR review loop. Removing/reapplying the fix label at the same base commit
 cannot create a second independent turn. At a new base commit it can create fresh work,
