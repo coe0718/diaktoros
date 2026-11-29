@@ -1,6 +1,7 @@
 """Every CI job has a time limit (2026-10-27: a hung unit shard on #1407 ran past 30 minutes,
 toward GitHub's 6-hour default, because the `unit` job had none), in every workflow, not only
-ci.yml (#1447). Read as text: the tests are stdlib-only, so no YAML parser."""
+ci.yml (#1447). Read as text: the tests are stdlib-only, so no YAML parser; a workflow outside
+the block subset the reader walks fails closed (#2752)."""
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import os
 import pathlib
@@ -17,6 +18,13 @@ sys.path.insert(0, str(ROOT / "tools"))
 import workflow_jobs  # noqa: E402
 
 jobs, missing = workflow_jobs.jobs, workflow_jobs.missing
+
+
+def unreadable(text: str):
+    """``tools/workflow_subset.py``'s check, imported when a test runs, so a tree without it
+    fails the tests that need it rather than the whole module."""
+    import workflow_subset
+    return workflow_subset.unreadable(text)
 
 
 class Timeouts(unittest.TestCase):
@@ -44,6 +52,20 @@ class Timeouts(unittest.TestCase):
             # F4: a quoted '#' before runs-on in flow style; a first-'#' cut hid the whole job.
             "flow_hash.yml": ('on: push\njobs: {runaway: {name: "build #1", runs-on: x, '
                               'steps: [{run: echo hi}]}}\n'),
+            # #2752: a parser reads "runs-on" as runs-on, and the cross-check counted only
+            # the spellings it knew. The structure fails closed instead, however the key is spelled.
+            "escaped.yml": ('on: push\njobs: {runaway: {"runs\\u002don": ubuntu-latest, '
+                            'steps: [{run: echo hi}]}}\n'),
+            "escaped_deep.yml": 'on: push\njobs:\n    runaway:\n      "runs\\u002don": x\n',
+            "escaped_shallow.yml": ('on: push\njobs:\n  runaway:\n   "runs\\u002don": x\n   env:\n'
+                                    '    timeout-minutes: 5\n'),   # env's, read as the job's
+            # A scalar or flow mapping that runs on: its next line passes for the job's limit.
+            "continued.yml": ('on: push\njobs:\n  runaway:\n    runs-on: x\n    name: "a\n'
+                              '    timeout-minutes: 5\n    b"\n'),
+            "flow_continued.yml": ('on: push\njobs:\n  runaway:\n    runs-on: x\n    env: {A: 1,\n'
+                                   '    timeout-minutes: 5\n    }\n'),
+            "twice.yml": ("on: push\njobs:\n  runaway:\n    runs-on: x\n    timeout-minutes: 5\n"
+                          "    'timeout-minutes':\n"),       # a parser keeps the last, a null
         }
         bounded = "on: push\njobs: # every job below\n  fine:\n    runs-on: x\n    timeout-minutes: 5\n"
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as temp:
@@ -76,6 +98,50 @@ class Timeouts(unittest.TestCase):
                 "  quoted:   \n    runs-on: x\n    timeout-minutes: 9  # generous\n")
         self.assertEqual(sorted(jobs(text)), ["guarded", "quoted", "runaway", "stepped"])
         self.assertEqual(missing(text), ["runaway", "stepped"])
+
+
+class Subset(unittest.TestCase):
+    # #2752: the block subset the reader walks (tools/workflow_subset.py), rule by rule. Each
+    # form below is YAML a parser may read another way; each is reported, never passed.
+    JOB = "on: push\njobs:\n  ok:\n    runs-on: x\n    timeout-minutes: 5\n"
+
+    def test_every_form_outside_the_subset_is_named(self):
+        JOB = self.JOB
+        cases = {
+            "\ufeff" + JOB: "a character", JOB.replace("5\n", "5\x85  b:\x85"): "a character",
+            "---\n" + JOB: "line 1: a top-level key",
+            JOB.replace("jobs:", "jobs :"): "block mapping",
+            JOB + "jobs:\n  b:\n": "not unique", JOB.replace("    runs", "  \t  runs"): "a tab",
+            JOB + "    steps: [a,\n      b]\n": "a flow sequence that runs on",
+            JOB + "    env: {A: 1}\n": "a flow mapping", JOB + "    env: &e\n": "an anchor",
+            JOB + "    !!str env: x\n": "a tag", JOB + "    env: *e\n": "an alias",
+            JOB + "    ? env\n    : x\n": "a complex key", JOB + "    'env': 'a\n": "runs on",
+            JOB + '    "en\\x76": x\n': "an escaped key", JOB + "    [a]: x\n": "a flow key",
+            JOB + "    steps:\n      - run: |2\n          x\n": "a block scalar header",
+            JOB + "    name: a: b\n": "more than one node", JOB + "  ok:\n": "job ok twice",
+            JOB + "    timeout-minutes: 9\n": "timeout-minutes twice",
+            JOB.replace("  ok:", " ok:"): "indented 1", JOB.replace("  ", "    "): "indented 4",
+            JOB.replace("    ", "   "): "indented 3", JOB.replace("    ", "      "): "indented 6",
+            "on: push\njobs:\n": "no job",
+        }
+        for text, reason in cases.items():
+            with self.subTest(text=text):
+                self.assertIn(reason, unreadable(text) or "")
+
+    def test_the_subset_reads_what_the_real_workflows_write(self):
+        # Controls: CRLF, comments, a one-line flow sequence, a quoted job id, and a block
+        # scalar whose text holds what would be refused as structure.
+        script = ('    steps:\n      - run: |\n          echo {a: "runs\\u002don"} &x *y\n'
+                  "          [unclosed, 'quote\n        # a comment\n      - run: >-\n"
+                  "          b\n")
+        for text in (self.JOB, self.JOB.replace("\n", "\r\n"), self.JOB + script,
+                     self.JOB.replace("ok:", '"ok":   # c') + '    needs: ["a", b]  # c\n',
+                     "# c\n" + self.JOB + "# end\n"):
+            with self.subTest(text=text):
+                self.assertIsNone(unreadable(text))
+        for path in WORKFLOW.parent.glob("*.y*ml"):
+            with self.subTest(workflow=path.name):
+                self.assertIsNone(unreadable(path.read_text()))
 
 
 class RealWorkflow(unittest.TestCase):
