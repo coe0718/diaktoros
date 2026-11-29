@@ -388,10 +388,10 @@ def run(s: Spike) -> None:
     after_rc = s.protection(number)
     status, ap = s.gh("reviewer", "POST", f"/repos/{s.repo}/pulls/{number}/reviews",
                       {"commit_id": head, "event": "APPROVE", "body": "F1: fixed."})
-    time.sleep(6)
+    after_ap = s.settled_protection(number)
     emit("review_approve", status=status, state=ap.get("state"), commit=ap.get("commit_id", "")[:7],
          protection_before=before, protection_after_request_changes=after_rc,
-         protection_after_approve=s.protection(number))
+         protection_after_approve=after_ap)
 
     # Q7: the fixer pushes with git over HTTPS; the token reaches git through GIT_ASKPASS only
     with tempfile.TemporaryDirectory() as tmp:

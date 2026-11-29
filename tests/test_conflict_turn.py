@@ -23,6 +23,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _ci_green  # noqa: E402  GitHub's closing-issue query (#2310) answered as "none"
 import test_fixer_gating as fg  # noqa: E402
 import test_merge_only_heads as tmo  # noqa: E402
 import test_safe_push as tsp  # noqa: E402
@@ -305,11 +306,18 @@ class FailedFixSequence(Worker):
         return {"id": rid, "state": "CHANGES_REQUESTED", "commit_id": head,
                 "submitted_at": f"2026-01-0{rid}T00:00:00Z", "user": {"login": "review"}}
 
+    def api(self, loop, path, method="GET", body=None, login=None):
+        """The fake GitHub, which also answers GitHub's closing-issue query (#2310): a reader
+        query sent as a POST. The PR closes no issue."""
+        if _ci_green.closing_query(path, body):
+            return _ci_green.no_closing_issues()
+        return self.fake.api(loop, path, method=method, body=body, login=login)
+
     def github(self):
         from contextlib import ExitStack
         stack = ExitStack()
         stack.enter_context(mock.patch.object(config, "by_repo", return_value=self.loop))
-        stack.enter_context(mock.patch.object(gh, "api", side_effect=self.fake.api))
+        stack.enter_context(mock.patch.object(gh, "api", side_effect=self.api))
         stack.enter_context(mock.patch.object(gh, "reviews",
                                               side_effect=lambda *_a, **_k: list(self.reviews)))
         # #515: the conflict prompt's shared reader reads the PR's comments, review bodies and

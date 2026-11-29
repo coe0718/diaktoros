@@ -25,7 +25,16 @@ MAX_ISSUES = 3
 REFERENCED_MAX = 10          # other issues read per turn; the rest are counted, not read
 LABELS_MAX = 10
 
-_CLOSES = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d{1,10})\b", re.IGNORECASE)
+# A closing keyword before an issue of this repository (#2310): ``#N``, ``owner/repo#N`` or the
+# issue's URL, the repository being the loop's own (``closing_references``). Another repository's
+# issue is never a closing reference here.
+_CLOSES = (r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+"
+           r"(?:(?:{repo})?#|https://github\.com/{repo}/issues/)(\d{{1,10}})\b")
+# GitHub's own list of the issues the PR closes, the UI-linked ones included (#2310): one reader
+# query, the first ``REFERENCED_MAX``.
+_CLOSING_QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,"
+                  "name:$name){pullRequest(number:$number){closingIssuesReferences(first:%d)"
+                  "{nodes{number repository{nameWithOwner}}}}}}")
 # The heading may carry a note after it, ``## Requirements (all met)``, ``— met`` or ``: met``
 # (#2199: a refused heading cost shadow turns their last steps), or several, ``(all met) — see
 # below`` (#2276); a sentence never matches.
@@ -56,27 +65,70 @@ def _pr_body(loop: dict, number: int) -> str | None:
     return str(pr.get("body") or "")
 
 
-def closing_numbers(loop: dict, number: int, body: str | None = None) -> list[int] | None:
-    """Issue numbers the PR closes (``Fixes/Closes #N`` in its body), or None if unreadable.
-    ``body``: the description already read, so it is not read again."""
+def closing_references(repo: str, body: object) -> list[int]:
+    """Every issue of ``repo`` the text closes (``Fixes #N``, ``Closes owner/repo#N`` or
+    ``Resolves https://github.com/owner/repo/issues/N``), in order of first mention. The one
+    reading of a closing reference in a body: ``fix_hold`` asks it too (#308, #2310)."""
+    pattern = re.compile(_CLOSES.format(repo=re.escape(str(repo))), re.IGNORECASE)
+    found: list[int] = []
+    for match in pattern.finditer(body if isinstance(body, str) else ""):
+        value = int(match.group(1))
+        if value not in found:
+            found.append(value)
+    return found
+
+
+def linked_numbers(loop: dict, number: int) -> list[int] | None:
+    """GitHub's ``closingIssuesReferences`` for the PR, this repository's only, as the reader:
+    the issues its body closes and those linked in the UI. None when the query fails."""
+    from . import gh
+    owner, _, name = str(loop["repo"]).partition("/")
+    answer = gh.api(loop, "/graphql", method="POST", login=loop["read_token"],
+                    body={"query": _CLOSING_QUERY % REFERENCED_MAX,
+                          "variables": {"owner": owner, "name": name, "number": number}})
+    try:
+        if answer.get("errors"):
+            return None
+        nodes = answer["data"]["repository"]["pullRequest"]["closingIssuesReferences"]["nodes"]
+        repo = str(loop["repo"]).lower()
+        return [node["number"] for node in nodes[:REFERENCED_MAX]
+                if type(node["number"]) is int
+                and str(node["repository"]["nameWithOwner"]).lower() == repo]
+    except (AttributeError, KeyError, TypeError):
+        return None
+
+
+def closing_numbers(loop: dict, number: int, body: str | None = None,
+                    linked: bool = True) -> list[int] | None:
+    """Issue numbers the PR closes, or None if the PR is unreadable: GitHub's own list
+    (``linked_numbers``, so a UI-linked issue counts), then the closing references in its body
+    (``closing_references``). The body is the fallback when the query fails, and is read even
+    when it does not: GitHub lists only a PR into the default branch. At most ``MAX_ISSUES``.
+    ``body``: the description already read, so it is not read again. ``linked=False``: the body
+    alone, with no read at all."""
     body = _pr_body(loop, number) if body is None else body
     if body is None:
         return None
     found: list[int] = []
-    for match in _CLOSES.finditer(body):
-        value = int(match.group(1))
+    for value in [*((linked_numbers(loop, number) or []) if linked else []),
+                  *closing_references(loop["repo"], body)]:
         if value != number and value not in found:
             found.append(value)
     return found[:MAX_ISSUES]
 
 
 def cited_own_work(loop: dict, number: int, pr_body: object, head_ref: object,
-                   review_body: object, known=()) -> list[int]:
+                   review_body: object, known=(), read_linked: bool = False) -> list[int]:
     """#754: the PR's own numbers that a blocking finding names, in order of first mention.
 
-    The PR's own numbers are the PR itself, the issues its body closes (``closing_numbers`` on
-    the body given, so nothing is read again) and the issue of a ``diaktoros/issue-N`` branch
-    (``config.ISSUE_FIX_BRANCH_RE``). Nothing else: no declared dependency, no ledger, no read.
+    The PR's own numbers are the PR itself, the issues it closes and the issue of a
+    ``diaktoros/issue-N`` branch (``config.ISSUE_FIX_BRANCH_RE``). The issues it closes are the
+    ones ``closing_numbers`` gives the seats' prompts and the Requirements check (#2310): the
+    closing references of the body given and, with ``read_linked``, GitHub's own list
+    (``linked_numbers``, so a UI-linked issue counts). That one reader query is sent only when a
+    blocking finding names a number the body and the branch do not already make the PR's own,
+    so a finding naming nothing else costs no read; a failed query leaves the body to decide.
+    Without ``read_linked`` nothing is read. Nothing else: no declared dependency, no ledger.
     The finding text is the blocking findings in the review's own body (its ``F<n>`` lines
     that are new or still open, as ``findings.parse`` reads them), so a mention in the
     Requirements section or a summary does not count. A number counts only as a literal
@@ -87,15 +139,18 @@ def cited_own_work(loop: dict, number: int, pr_body: object, head_ref: object,
     ``known``: the finding ids the host has recorded for the PR, read as the broker reads them
     (#2548: without them ``F2: fixed in #12`` reads as a new finding)."""
     from . import config, findings
-    own = {number, *(closing_numbers(loop, number, pr_body if isinstance(pr_body, str) else "")
-                     or [])}
+    own = {number, *(closing_numbers(loop, number, pr_body if isinstance(pr_body, str) else "",
+                                     linked=False) or [])}
     branch = re.fullmatch(config.ISSUE_FIX_BRANCH_RE, head_ref if isinstance(head_ref, str) else "")
     if branch:
         own.add(int(branch.group(1)))
     body = review_body if isinstance(review_body, str) else ""
     blocking = [rest for _, kind, rest in findings.parse(body, known or ())
                 if kind in ("new", "open")]
-    return [value for value in referenced_numbers(blocking, ()) if value in own]
+    named = referenced_numbers(blocking, ())
+    if read_linked and any(value not in own for value in named):
+        own.update(linked_numbers(loop, number) or [])
+    return [value for value in named if value in own]
 
 
 def maintainers_among(loop: dict, comments: list, newest: int | None = COMMENTS_MAX
