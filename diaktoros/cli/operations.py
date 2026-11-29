@@ -387,14 +387,14 @@ def _print_ledger_runs(loop: dict, pr: int | None, prefix: str, limit: int) -> l
         if pr is None or row["pr"] == pr:
             print(f"{prefix}queue {place} of {len(queue)}: {row['seat']} #{row['pr']} "
                   f"@ {str(row['head'])[:7]} — {row['why']}")
-    rows = views.read_only_view(ledger, loop["repo"], pr)
+    # A run (not an uncertain one) on a PR the watchdog's fresh listing shows closed is history
+    # (#723, #1364): left out before the cap, read apart uncapped to be counted (#2730), never re-armed.
+    listing = views.fresh_listing(views.open_listing(loop))
+    rows = views.read_only_view(ledger, loop["repo"], pr, listing=listing)
     if rows is None:
         print(f"{prefix}run ledger unreadable ({ledger})")
         return []
-    # A run (not an uncertain one) on a PR the watchdog's fresh complete listing does not show
-    # open is history (#723, #1364): counted apart, never offered for re-arm. The ledger rows
-    # are not touched.
-    rows, history, unknown = views.split_history(rows, loop)
+    history = (views.read_only_view(ledger, loop["repo"], pr, listing=listing, closed=True) or []) if listing else []
     if history:
         if pr is None:
             kinds = ", ".join(f"{count} {kind}" for kind, count in views.attention_counts(history).items())
@@ -406,7 +406,7 @@ def _print_ledger_runs(loop: dict, pr: int | None, prefix: str, limit: int) -> l
                 print(f"{prefix}{row['seat']} #{row['pr']} @ {str(row['head'])[:7]} {row['state']} — "
                       f"{row['error'] or 'no reason recorded'}; PR #{pr} is not open (merged or "
                       "closed): history, nothing to re-arm")
-    if unknown and any(r["state"] != "uncertain" for r in rows):
+    if listing is None and any(r["state"] != "uncertain" for r in rows):
         print(f"{prefix}note: no fresh open-PR listing from the watchdog — whether these PRs are "
               "still open is unknown")
     for row in rows[-limit:]:
