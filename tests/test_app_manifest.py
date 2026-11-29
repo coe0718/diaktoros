@@ -232,10 +232,10 @@ class StepsParse(unittest.TestCase):
         made = {role: {"slug": f"w-dk-{role}", "id": n, "login": f"w-dk-{role}[bot]",
                        "key_file": f"/k/{role}.pem"}
                 for n, role in enumerate(am.ROLES, 1)}
-        commands = [step for loop_id in ("widgets", None)
-                    for step in am.next_steps(made, "coe0718", False, loop_id)
+        commands = [step for loop_id, active in (("widgets", None), ("widgets", False), (None, None))
+                    for step in am.next_steps(made, "coe0718", False, loop_id, active)
                     if step.startswith("hermes dk ")]
-        self.assertGreaterEqual(len(commands), 6, commands)
+        self.assertGreaterEqual(len(commands), 9, commands)
         for step in commands:
             with self.subTest(step=step):
                 argv = shlex.split(step.split("   (")[0].replace("OWNER/REPO", "o/r"))[2:]
@@ -347,6 +347,22 @@ class BrowserRound(unittest.TestCase):
         made, out = self.create(roles=("reader",), hook_active=True)
         self.assertIn("was made before its webhook state was recorded", out)
         self.assertIsNone(am.reader_hook_made_active(made["reader"]))
+
+    def test_a_resumed_active_reader_on_a_repo_hooks_loop_gets_a_choice_not_the_switch(self):
+        # #2762: made active (an app-webhook or no --loop run), resumed for a loop now on repo
+        # hooks. The run says to set it inactive if needed; the steps must not then just switch.
+        self.create(roles=("reader",))
+        made, out = self.create(roles=("reader",), hook_active=False)
+        self.assertIn("was made with its webhook active, and a rerun does not change it", out)
+        steps = am.next_steps(made, "coe0718", False, "widgets", am.reader_hook_active(
+            {"ingress": "repo-hooks", "ingress_app": ""}))
+        switch = [i for i, s in enumerate(steps) if "--ingress app-webhook" in s]
+        self.assertTrue(switch and switch[0] > 0, steps)
+        choice = steps[switch[0] - 1]
+        self.assertIn("Either keep repo hooks: set the webhook inactive", choice)
+        self.assertTrue(choice.endswith("Or move this loop to App ingress: leave it Active and "
+                                        "run the next two steps"), choice)
+        self.assertEqual(steps[switch[0] + 1], "hermes dk app-webhook --loop widgets --set")
 
     def test_another_runs_apps_are_never_reused(self):
         # One key directory serves every loop: a run for another prefix makes its own Apps.

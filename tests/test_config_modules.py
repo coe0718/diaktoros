@@ -13,11 +13,11 @@ import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_ho
 import ast
 import importlib
 import pathlib
-import re
 import sys
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tools"))
 from diaktoros import config  # noqa: E402
 
 PACKAGE = pathlib.Path(config.__file__).resolve().parent
@@ -35,6 +35,13 @@ def _top_level_names(path: pathlib.Path) -> set[str]:
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
             names.add(node.target.id)
     return names
+
+
+def _moved_references(source: str, moved: set[str]) -> list[str]:
+    """``tools/config_refs.py``'s scan, imported when a test runs, so a tree without it fails
+    the test that needs it rather than the whole module."""
+    import config_refs
+    return config_refs.moved_references(source, moved)
 
 
 class Split(unittest.TestCase):
@@ -96,12 +103,30 @@ class Split(unittest.TestCase):
         # The one-home scan above skips the package's own files; inside it, a moved name read as
         # ``config.X`` fails only when that path runs (the number parsers, split at the ceiling).
         moved = {name for sub in SUBMODULES for name in _top_level_names(PACKAGE / f"{sub}.py")}
-        pattern = re.compile(r"\bconfig\.(%s)\b" % "|".join(sorted(map(re.escape, moved))))
         for path in sorted(PACKAGE.glob("*.py")):
-            code = "\n".join(line.split("#", 1)[0] for line in path.read_text().splitlines())
-            found = pattern.search(code)                       # a comment may name the old path
             with self.subTest(file=path.name):
-                self.assertIsNone(found, found and f"{path.name}: {found.group(0)}")
+                self.assertEqual(_moved_references(path.read_text(), moved), [], path.name)
+
+    def test_the_reference_scan_reads_code_not_text(self):
+        # #2741: a first-'#' cut missed a reference after a string holding '#', and a regex over
+        # the text failed a docstring that names the old path. The AST sees code only.
+        found = {
+            'x = "#"; config._as_int(1, "x", "y")\n': ["1: config._as_int"],
+            'x = f"{config._as_int(1)} #"\n': ["1: config._as_int"],         # an f-string's code
+            "def f():\n    return getattr(config, '_as_int')\n": ["2: getattr(config, '_as_int')"],
+            "from .. import config as c\nc._as_int(1)\n": ["2: c._as_int"],
+            "import diaktoros.config\ndiaktoros.config._as_int(1)\n":
+                ["2: diaktoros.config._as_int"],
+        }
+        for source, expected in found.items():
+            with self.subTest(source=source):
+                self.assertEqual(_moved_references(source, {"_as_int"}), expected)
+        for source in ('"""Documentation: config._as_int was moved."""\n',
+                       "x = 1  # config._as_int was here\n", 'x = """\nconfig._as_int(1)\n"""\n',
+                       'x = "config._as_int"\n', "config._as_integer(1)\n",
+                       "number_settings._as_int(1)\n"):
+            with self.subTest(source=source):
+                self.assertEqual(_moved_references(source, {"_as_int"}), [])
 
     def test_the_core_imports_no_submodule_at_module_level(self):
         tree = ast.parse((PACKAGE / "__init__.py").read_text())
