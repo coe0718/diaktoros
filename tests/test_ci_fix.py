@@ -251,20 +251,27 @@ class Sweep(unittest.TestCase):
     PRS = [{"number": 7, "user": {"login": "fix"}, "base": {"ref": "main"},
             "head": {"sha": "h" * 40}, "draft": False}]
 
-    def run_sweep(self, loop_extra=None, rows=(), verdicts=0, state=RED):
+    def run_sweep(self, loop_extra=None, rows=(), verdicts=0, state=RED, st=None):
+        """``st``: a state whose observer ledger the real ``observer.notify`` records in; the
+        delivered texts are then the notices."""
         loop = {**LOOP, "reviewers": ["rev"], "unattended_fixer_push": True, "fix_ci": True,
                 "review_only": [], **(loop_extra or {})}
         notices, queued = [], []
         read = state if callable(state) else lambda loop, sha: state    # by commit, or one for all
-        with mock.patch.object(ci, "read", side_effect=read), \
+        notify = (mock.patch.multiple(observer, configured=mock.Mock(return_value=""),
+                                      subscribes=mock.Mock(return_value=True),
+                                      verified_turn=lambda loop, st, n, h, claim: claim,
+                                      _deliver=lambda *a, **kw: notices.append(a[3]) or True)
+                  if st is not None else
+                  mock.patch.object(observer, "notify",
+                                    side_effect=lambda *a, **kw: notices.append((a, kw))))
+        with mock.patch.object(ci, "read", side_effect=read), notify, \
              mock.patch.object(ci_fix, "rows", return_value=list(rows)), \
              mock.patch.object(gh, "reviews", return_value=[]), \
              mock.patch("diaktoros.gate.verdicts", return_value=[0] * verdicts), \
-             mock.patch.object(observer, "notify",
-                               side_effect=lambda *a, **kw: notices.append((a, kw))), \
              mock.patch("diaktoros.gate.enqueue_isolated",
                         side_effect=lambda *a, **kw: queued.append((a, kw)) or "enqueued"):
-            ci_fix.sweep(loop, object(), self.PRS)
+            ci_fix.sweep(loop, st or object(), self.PRS)
         return notices, queued
 
     def test_red_head_one_notice_and_one_queued_turn(self):
@@ -339,6 +346,26 @@ class Sweep(unittest.TestCase):
         with mock.patch("diaktoros.merge_only.merged_base", return_value=None):
             notices, queued = self.run_sweep(rows=[{**ended, "head": "o" * 40}])
         self.assertIn("CI fix 1 of", notices[0][1]["next_turn"])
+
+    def test_a_base_turned_red_after_the_fixers_notice_gets_its_own(self):
+        # #2743 review of #2771, F5, through the real observer ledger: the first sweep's notice
+        # said the fixer takes the red; once the launch ended that turn on the base's red, the
+        # base's notice is sent too, and only once.
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        st = mock.Mock(observations=Path(tmp.name) / "observations.json")
+        base, head = "e" * 40, self.PRS[0]["head"]["sha"]
+        with mock.patch("diaktoros.merge_only.merged_base", return_value=None):  # unreadable
+            sent, queued = self.run_sweep(st=st)
+        self.assertEqual(len(queued), 1)
+        ended = [{"head": head, "state": "failed", "error": ci_fix.BASE_ENDED}]
+        with mock.patch("diaktoros.merge_only.merged_base", return_value=base):
+            sent += self.run_sweep(rows=ended, st=st)[0]
+            sent += self.run_sweep(rows=ended, st=st)[0]
+        self.assertEqual(len(sent), 2, sent)
+        self.assertIn("the fixer takes the failure", sent[0])
+        self.assertIn("also red on eeeeeee", sent[1])
 
 
 class Hold(unittest.TestCase):

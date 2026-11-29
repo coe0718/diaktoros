@@ -23,6 +23,8 @@ LIVE = ("pending", "claimed", "launching", "running", "waiting", "uncertain")
 # The error of a CI-fix turn the launch ended because the base it merged turned red on the same
 # checks while it waited (#2743 review, F1): it ran nothing, so it spends none of the budget.
 BASE_ENDED = "CI red on the base this head only merged: the base's failure, not a CI fix"
+# The ``ci_failed`` notice's identity when the red is the merged base's (``base_red``).
+BASE_IDENTITY = "ci_failed:base"
 JOBS_MAX = 3            # failing jobs whose logs are fetched for one turn
 TAIL_LINES = 60         # the last lines of each log
 LINE_MAX = 300
@@ -328,7 +330,10 @@ def sweep(loop: dict, st, prs: list, log=lambda _msg: None) -> None:
                "you: re-run the failed check(s) or push — the review waits for green, since no "
                "fixer takes a review-only PR" if author in config.review_only(loop) else
                "you (CI fixes are off for this loop, or this is not a fixer's PR)")
-        observer.notify(loop, st, "ci_failed", number, head, identity="ci_failed",
+        # The base's red is another fact than the PR's: its own notice, even after one at this
+        # head said the fixer takes it (#2743 review of #2771, F5).
+        observer.notify(loop, st, "ci_failed", number, head,
+                        identity=BASE_IDENTITY if action == "base" else "ci_failed",
                         outcome=outcome[:400], next_turn=nxt)
         if action == "queue":
             try:
