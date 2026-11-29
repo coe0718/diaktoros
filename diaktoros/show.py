@@ -373,16 +373,15 @@ def _rows_observer(obs, schema, rows, loop) -> None:  # noqa: ANN001
            off="no weekly report" if not obs.get("weekly_report") else "",
            note=("set but inert: the observer feed is off or muted"
                  if obs.get("weekly_report") and observer.configured(loop) else ""))
+    # So is the event list (#1424, #2773 review 2): one row, under the form's name.
+    schema("observer_events", ("observer", "events"), list(events) if events else "all events",
+           note=("hides: " + ", ".join(hidden)) if hidden else "")
     for key in OBSERVER_KEYS:
-        if key == "weekly_report":
+        if key in ("weekly_report", "events"):
             continue
         value = obs.get(key)
         row = _Row(f"observer.{key}", ("observer", key),
                    value if value not in (None, "") else _UNSET, f"observer feed: {key}")
-        if key == "events":
-            row.value = list(events) if events else "all events"
-            row.meaning = "transitions the feed delivers (blank = all)"
-            row.note = ("hides: " + ", ".join(hidden)) if hidden else ""
         if key == "route":
             row.on, row.off = bool(obs.get("route")), "no observer feed: transitions are silent"
         rows.append(row)
