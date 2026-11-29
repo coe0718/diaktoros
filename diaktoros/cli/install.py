@@ -76,6 +76,16 @@ def _observer_args(args, loop_id: str) -> dict:
                     "deliver": args.observer_deliver}
     if args.observer_events:
         observer_cfg["events"] = args.observer_events
+    else:
+        # The settings form's list (#2773 review 2), when the flag is not given; 'all' is none.
+        # A bad form value is refused by ``_init_limits``, before anything is written.
+        form = str(settings_form.settings_defaults(cli_common._SETTINGS)["observer_events"])
+        try:
+            wanted = settings_form.observer_events(form, "init") if form.strip() else None
+        except config.ConfigError:
+            wanted = None
+        if wanted is not None:
+            observer_cfg["events"] = wanted
     if args.observer_digest_min:
         observer_cfg["digest_min"] = args.observer_digest_min
     if getattr(args, "observer_weekly_report", ""):
@@ -266,6 +276,9 @@ def _init_limits(args, d: dict) -> dict:
     for key, check in checks:
         flag = getattr(args, key, None)
         limits[key] = check(flag if flag is not None else d[key], "init")
+    if ((getattr(args, "observer_profile", "") or getattr(args, "observer_route", ""))
+            and not getattr(args, "observer_events", "") and str(d["observer_events"]).strip()):
+        settings_form.observer_events(d["observer_events"], "init")   # the form's list, checked
     return limits
 
 

@@ -232,6 +232,15 @@ SETTINGS_SCHEMA: dict = {
                                               "weekday and a UTC time like 'mon 09:00'. Needs the "
                                               "loop's observer feed. 'off' turns it off. Blank = "
                                               "not set here: the loop's own value, else none"},
+    "observer_events": {"label": "Observer feed events (comma-separated)", "type": "str",
+                        "default": "",
+                        "description": "Which transitions the observer feed sends, e.g. "
+                                       "'approved, escalation, shadow', from the event names in "
+                                       "the observer docs (shadow: what the shadow review "
+                                       "decided at an approved head). Needs the loop's "
+                                       "observer feed. An unknown name is refused. 'all' "
+                                       "sends every event, including ones added later. "
+                                       "Blank = not set here: the loop's own list, else all"},
     "ci_fix_cap": {"label": "CI-fix turns per PR", "type": "str", "default": "",
                    "description": "CI-fix turns per PR (across its heads) before a red head's "
                                   "review waits for green or a new head, a whole number 1-10. Red "
@@ -614,6 +623,7 @@ def apply_settings(loop_raw: dict, settings: dict | None) -> dict:
     _apply_checks(overlaid, d, settings)
     _apply_seat_knobs(seats, settings)
     _apply_triage_observer(overlaid, loop_raw, settings)
+    _apply_observer_events(overlaid, loop_raw, settings)
     # Seat identity rides the same push: the form names who serves each seat, and a blank field
     # stays blank rather than unsetting what the loop already answered for itself.
     return apply_seats(overlaid, settings)
@@ -770,6 +780,42 @@ def _apply_triage_observer(overlaid, loop_raw, settings) -> None:  # noqa: ANN00
             triage["auto_fix_daily"] = config.validate_daily_turns(
                 config.form_int(raw_auto_cap), "triage.auto_fix_daily", "settings")
         overlaid["triage"] = triage
+
+
+def observer_events(value, where: str = "settings") -> list[str] | None:
+    """The ``observer_events`` form value as the ``observer.events`` list it sets: the names,
+    lowercased, deduplicated and sorted as the loader keeps them; None for ``all`` (no list:
+    every event). Raises ``config.ConfigError`` naming an unknown event, so a typo never
+    silences the feed (#2773 review 2, F6). Shared by ``apply`` and ``init``."""
+    import re
+    from .. import observer
+    words = sorted({w.strip().lower() for w in re.split(r"[,\s]+", str(value)) if w.strip()})
+    if words == ["all"]:
+        return None
+    unknown = [w for w in words if w not in observer.EVENTS]
+    if unknown or not words:
+        raise config.ConfigError(f"{where}: observer_events: unknown event(s) "
+                                 f"{', '.join(unknown) or '(none named)'}; name some of "
+                                 f"{', '.join(observer.EVENTS)}, or 'all'")
+    return words
+
+
+def _apply_observer_events(overlaid, loop_raw, settings) -> None:  # noqa: ANN001
+    """``apply_settings``: the observer feed's event list (``observer_events``); ``all`` removes
+    the list, so the feed sends every event."""
+    raw = _form_value(settings, "observer_events")
+    if raw is None:
+        return
+    feed = dict(overlaid.get("observer") or loop_raw.get("observer") or {})
+    if not feed.get("route"):
+        raise config.ConfigError("settings: observer_events needs the loop's observer feed — "
+                                 "without one there is nothing to filter")
+    wanted = observer_events(raw)
+    if wanted is None:
+        feed.pop("events", None)
+    else:
+        feed["events"] = wanted
+    overlaid["observer"] = feed
 
 
 def apply_seats(loop_raw: dict, settings: dict | None) -> dict:

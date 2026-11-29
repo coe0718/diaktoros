@@ -14,19 +14,22 @@ sweep at an approved head (``reconcile``, from ``scripts/watchdog._approved``). 
 every end the finish does not see or could not finish: a GitHub read that failed at the finish, a
 run cancelled before launch (``RunIntake.cancel``), a worker lost and its run ended by
 ``recover``. The observer key is per run and outcome (``identity=run_id``), so the two never send
-it twice. The sweep looks only at runs that ended within ``RECONCILE_S``: the observer ledger
-forgets a delivered notice after ``observer.RETENTION_S``, and a sweep past that would resend it.
+it twice.
+
+The sweep has no time limit (#2773 review 2): a run whose notice was never handed to the observer
+stays owed for as long as the head is open and approved, however long GitHub or the watchdog was
+down. What stops a resend once the observer ledger forgets a delivered notice
+(``observer.RETENTION_S``) is ``FILE``: one entry per PR naming the head and the run whose notice
+the observer's ledger has taken (sent, queued for a digest, or failed and left to its retries). A
+run that owes none is never settled; the sweep re-decides it from local reads only (the reviews
+are the sweep's own). A new head replaces the entry, so the file holds one small entry per PR.
 """
 from __future__ import annotations
 
-import time
-
 from . import config, gate, gh, merge_check, observer, transition
 
-# How long after a shadow run ended the sweep still owes its notice (see the module docstring).
-# A GitHub outage longer than this loses the notice; the merge check itself is unaffected.
-RECONCILE_S = 86400
 EVENT = "shadow"
+FILE = "shadow-notices.json"     # {PR: {"head", "run"}}: the run whose notice is settled
 
 
 def read_reviews(loop: dict, st, number: int, head: str):
@@ -90,16 +93,37 @@ def send(loop: dict, st, number: int, head: str, run_id: str, state: str, verdic
     if got is None or not gate.shadows.approval_stands(loop, st, number, head, reviews):
         return False
     kind, outcome = got
-    if observer.recorded(st, _key(loop, number, head, run_id, kind)):
+    key = _key(loop, number, head, run_id, kind)
+    if settled(st, number, head, run_id) or observer.recorded(st, key):
+        _settle(st, number, head, run_id)
         return False                         # already sent (the finish, or an earlier sweep)
     observer.notify(loop, st, "shadow", number, head, identity=run_id, outcome=outcome[:400],
                     outcome_kind=kind)
+    if observer.recorded(st, key):
+        _settle(st, number, head, run_id)    # in the observer's ledger: its retries take over
     return True
 
 
+def settled(st, number: int, head: str, run_id: str) -> bool:
+    """Whether ``FILE`` says this run's notice at ``head`` was already handed to the observer."""
+    with st.locked():
+        data = st.kv_get(st.dir / FILE, {})
+    entry = data.get(str(number)) if isinstance(data, dict) else None
+    return isinstance(entry, dict) and entry.get("head") == head and entry.get("run") == run_id
+
+
+def _settle(st, number: int, head: str, run_id: str) -> None:
+    """Record that this run's notice is settled: the PR's one entry, replaced by a newer one."""
+    with st.locked():
+        data = st.kv_get(st.dir / FILE, {})
+        data = data if isinstance(data, dict) else {}
+        data[str(number)] = {"head": head, "run": run_id}
+        st.kv_set(st.dir / FILE, data)
+
+
 def _newest_ended_run(loop: dict, number: int, head: str, db=None):
-    """``(run_id, state, verdict, updated)`` of the newest shadow run of the head's active
-    reviewer turn (#1683), or None (none, or the ledger cannot be read)."""
+    """``(run_id, state, verdict)`` of the newest shadow run of the head's active reviewer turn
+    (#1683), or None (none, or the ledger cannot be read)."""
     from . import run_supervisor
     con = run_supervisor.views.read_only_connect(db or run_supervisor.production_ledger())
     if con is None:
@@ -108,7 +132,7 @@ def _newest_ended_run(loop: dict, number: int, head: str, db=None):
         repo = loop["repo"]
         turn = gate.shadows._active_turn(con, repo, number, head)
         scope, args = ("", ()) if turn is None else (" AND turn_key=?", (turn,))
-        row = con.execute("SELECT id, state, updated FROM runs WHERE repo=? AND pr=? AND head=? "
+        row = con.execute("SELECT id, state FROM runs WHERE repo=? AND pr=? AND head=? "
                           f"AND seat='shadow'{scope} ORDER BY created DESC, updated DESC LIMIT 1",
                           (repo, number, head, *args)).fetchone()
         if row is None:
@@ -119,18 +143,18 @@ def _newest_ended_run(loop: dict, number: int, head: str, db=None):
         return None
     finally:
         con.close()
-    return str(row[0]), str(row[1]), str(review[0]) if review else "", float(row[2] or 0)
+    return str(row[0]), str(row[1]), str(review[0]) if review else ""
 
 
 def reconcile(loop: dict, st, number: int, head: str, reviews, escalated: str | None,
-              db=None, now: float | None = None) -> bool:
+              db=None) -> bool:
     """The sweep's pass at an approved head: send the notice the newest ended shadow run of the
-    active reviewer turn still owes (see the module docstring). ``escalated`` is the sweep's own
-    ``shadow_escalation`` outcome for the head."""
+    active reviewer turn still owes, however long ago it ended (see the module docstring).
+    ``escalated`` is the sweep's own ``shadow_escalation`` outcome for the head."""
     run = _newest_ended_run(loop, number, head, db)
     if run is None:
         return False
-    run_id, state, verdict, updated = run
-    if (now if now is not None else time.time()) - updated > RECONCILE_S:
-        return False
+    run_id, state, verdict = run
+    if settled(st, number, head, run_id):
+        return False                         # handed over already: no GitHub-free work left
     return send(loop, st, number, head, run_id, state, verdict, escalated, reviews, db)
