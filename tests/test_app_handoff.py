@@ -451,6 +451,75 @@ class WatchdogBackstop(__import__("test_fixer_gating").Base):
         self.assertEqual(set(record), {"8", "9"})
         self.assertEqual(review_kick._acknowledged_heads(record["9"]), ["c" * 40, "f" * 40])
 
+    def write_handoffs(self, numbers, extra=(), lead=()):
+        """A handoff record with one entry per key in ``lead``, then per PR number in
+        ``numbers``, then per key in ``extra``, in that insertion order."""
+        import json
+        path = self.st.dir / review_kick.HANDOFFS
+        path.parent.mkdir(parents=True, exist_ok=True)
+        keys = list(lead) + [str(n) for n in numbers] + list(extra)
+        path.write_text(json.dumps({k: {"a" * 40: 1.0} for k in keys}))
+
+    def test_one_prune_reads_at_most_the_bound(self):
+        """#2663: more candidates than PRUNE_CONFIRMS_PER_SWEEP, every read failing; a single
+        prune reads no more than the bound, and a key that names no PR costs no read."""
+        from diaktoros import gh
+        self.write_handoffs(range(1, 31), extra=["x", "8.5"])
+        with mock.patch.object(gh, "pr", return_value=None) as read:
+            self.assertEqual(review_kick.prune(self.loop, self.st, [7]), [])
+        self.assertEqual(read.call_count, review_kick.PRUNE_CONFIRMS_PER_SWEEP)
+        self.assertTrue(all(isinstance(c.args[1], int) for c in read.call_args_list))
+
+    def test_leading_keys_that_name_no_pr_take_no_slot(self):
+        """#2663, Vex F1 on #2782: PRUNE_CONFIRMS_PER_SWEEP keys that name no PR sit ahead of
+        more than the bound of numbered candidates. One prune still reads a full batch of
+        numbers, the closed #21 among them, and never reads (or drops) a key that names none;
+        a selection that let those keys use up slots would read fewer and miss #21."""
+        from diaktoros import gh
+        bound = review_kick.PRUNE_CONFIRMS_PER_SWEEP
+        bad = ["x", "8.5", ""] + [f"bad{i}" for i in range(bound)]
+        self.write_handoffs(list(range(1, 20)) + [21, 22, 23], lead=bad)
+
+        def read_pr(loop, number):
+            return {"number": number, "state": "closed"} if number == 21 else None
+        with mock.patch.object(gh, "pr", side_effect=read_pr) as read:
+            self.assertEqual(review_kick.prune(self.loop, self.st, []), ["21"])
+        numbers = [c.args[1] for c in read.call_args_list]
+        self.assertEqual(len(numbers), bound)
+        self.assertEqual(numbers, (list(range(1, 20)) + [21, 22, 23])[:bound])
+        record = state_mod.read_record(self.st, review_kick.HANDOFFS)
+        self.assertEqual(set(record), set(bad) | {str(n) for n in list(range(1, 20)) + [22, 23]})
+
+    def test_failing_reads_ahead_cannot_starve_a_later_closed_pr(self):
+        """#2663: #1-#20 read None every time, #21-#25 read closed. Within
+        ceil(25 / PRUNE_CONFIRMS_PER_SWEEP) prunes #21-#25 go and #1-#20 stay; no prune reads
+        more than the bound."""
+        from diaktoros import gh
+        self.write_handoffs(range(1, 26))
+
+        def read_pr(loop, number):
+            return {"number": number, "state": "closed"} if number > 20 else None
+        dropped, sweeps = [], -(-25 // review_kick.PRUNE_CONFIRMS_PER_SWEEP)
+        for _ in range(sweeps):
+            with mock.patch.object(gh, "pr", side_effect=read_pr) as read:
+                dropped += review_kick.prune(self.loop, self.st, [])
+            self.assertLessEqual(read.call_count, review_kick.PRUNE_CONFIRMS_PER_SWEEP)
+        self.assertEqual(sorted(dropped, key=int), [str(n) for n in range(21, 26)])
+        record = state_mod.read_record(self.st, review_kick.HANDOFFS)
+        self.assertEqual(set(record), {str(n) for n in range(1, 21)})
+
+    def test_the_sweep_reaches_a_closed_pr_behind_failing_reads(self):
+        """#2663, through the watchdog's sweep: #1-#21 (more than the bound, missing from the listing) read None
+        every time; the closed #30's entry still goes, and the open #7's stays."""
+        self.write_handoffs([7] + list(range(1, 22)) + [30])
+        reads = {n: None for n in range(1, 22)}
+        reads[30] = {"number": 30, "state": "closed"}
+        for _ in range(2):
+            self.sweep(pr_reads=reads)
+        record = state_mod.read_record(self.st, review_kick.HANDOFFS)
+        self.assertNotIn("30", record)
+        self.assertEqual(set(record), {str(n) for n in [7] + list(range(1, 22))})
+
 
 if __name__ == "__main__":
     unittest.main()

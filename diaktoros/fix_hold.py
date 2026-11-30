@@ -415,14 +415,12 @@ def _capped(loop: dict) -> bool:
 
 
 def _closing(loop: dict, prs: list[dict], number: int) -> int | None:
-    """The open PR whose body says it fixes issue ``number`` (#308), else ``None``."""
-    import re
-    repo = re.escape(str(loop["repo"]))
-    pattern = re.compile(
-        r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+"
-        rf"(?:(?:{repo})?#|https://github\.com/{repo}/issues/){number}(?!\d)", re.IGNORECASE)
+    """The open PR whose body says it fixes issue ``number`` (#308), else ``None``. A body's
+    closing references read as ``issue_facts.closing_references`` reads them (#2310)."""
+    from . import issue_facts
     for pr in prs:
-        if type(pr.get("number")) is int and pattern.search(str(pr.get("body") or "")):
+        if type(pr.get("number")) is int and number in issue_facts.closing_references(
+                loop["repo"], str(pr.get("body") or "")):
             return pr["number"]
     return None
 
