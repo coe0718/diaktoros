@@ -7,9 +7,10 @@ lists them. It is a hold, not a refusal, because a real fix can live in a helper
 retry --pr N`` records a release for that head, and the next push of that head goes through.
 
 The check runs in ``safe_push.push`` (the broker's push path), once the changed paths are known
-for both a whole-file manifest and a diff. It does not apply to a conflict-merge or CI-fix turn
-(no findings to scope to), nor to a PR with no open finding, nor when ``unattended_fixer_push``
-is off (no push is possible then).
+for both a whole-file manifest and a diff. It applies to a bounce turn too (#2795), which
+finishes the same findings before their review. It does not apply to a conflict-merge or CI-fix
+turn (no findings to scope to), nor to a PR with no open finding, nor when
+``unattended_fixer_push`` is off (no push is possible then).
 """
 
 from __future__ import annotations

@@ -594,6 +594,8 @@ class ClaimAndLaunch(TurnHolds):
         # #1786: a read that failed for good ends the shadow; a backed-off one is still open.
         self._refresh_check(None, row, 'waiting' if retries < run_supervisor.MAX_RETRIES
                                    else 'failed')
+        if retries >= run_supervisor.MAX_RETRIES:
+            self._bounce_failed_at_claim(row)
 
     @staticmethod
     def _limit_wait(row, current, now: float, since: float) -> tuple:

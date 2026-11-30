@@ -54,6 +54,7 @@ from diaktoros import shadow_issues  # noqa: E402
 from diaktoros import shadow_notice  # noqa: E402
 from diaktoros import review_kick  # noqa: E402
 from diaktoros import (  # noqa: E402
+    bounce,
     ci_fix,
     config,
     envnames,
@@ -702,6 +703,8 @@ def _stall_kind(c: _Sweep, pr: dict, number: int, head: str, author: str, review
         kind = _fixer_kind(c, number, head, latest)
     elif config.fix_ci(loop) and ci_fix.pending_at(loop["repo"], number, head):
         pass                                  # #539: the fixer takes this red head first
+    elif bounce.open_at(loop, number, head):
+        pass                                  # #2795: with the fixer; delivered once it ends
     else:
         # #2743: a failed merge-only read decides nothing: no review is delivered that a carried
         # change request may already answer (the next sweep reads again); a stall is still said.

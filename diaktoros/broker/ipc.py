@@ -423,8 +423,9 @@ class RunBroker(broker_issues.IssueWrites):
                                     manifest=request["manifest"],
                                     **({"merge": dict(self.scope.merge)}
                                        if self.scope.merge else {}),
-                                    # No verdict to answer: a CI fix, or a bounce (#2795).
-                                    ci_fix=self.scope.ci_fix or self.scope.bounce,
+                                    # No verdict to answer: a CI fix, or a bounce (#2795),
+                                    # which still keeps to its findings' files.
+                                    ci_fix=self.scope.ci_fix, bounce=self.scope.bounce,
                                     shadow_fix=self.scope.shadow_fix,
                                     ledger_db=self.scope.ledger_db)
             # safe_push returns only after exact ref + PR readback and

@@ -2,8 +2,8 @@
 
 The rule (``bounce``: no test changed in the PR, or a finding the fixer's answers mark not fixed;
 at most two per verdict), the reviewer gate's step (``gate_reviewer.bounced``, through the real
-``main``), the bounce turn (its role, prompt, launch and push scope), and its end without a push,
-which hands the head back to the reviewer gate.
+``main``), the bounce turn (its role, prompt, launch and push scope), its end without a push,
+which hands the head back to the reviewer gate, and what ``ready`` and ``explain`` say meanwhile.
 """
 from __future__ import annotations
 
@@ -19,6 +19,9 @@ from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+import test_merge_check as tmc  # noqa: E402
+from diaktoros import explain, ready  # noqa: E402
 from diaktoros import bounce, config, gate, gh, prompts, review_kick, safe_push  # noqa: E402
 from diaktoros import explain_next  # noqa: E402
 from diaktoros import state as state_mod  # noqa: E402
@@ -100,6 +103,16 @@ class Rule(Home):
         with self.files(TESTED):
             self.assertEqual(bounce.reason(self.loop, 8, db=self.db), "")
 
+    def test_after_the_first_verdict_only_a_not_fixed_finding_sends_a_head_back(self):
+        # The #2795 decision: later rounds are the status rule's, not the no-test rule's.
+        with self.files(CODE):
+            self.assertEqual(bounce.reason(self.loop, 8, db=self.db, rounds=1), "")
+            self.st.findings_put(8, {"findings": dict(OPEN), "last_head": HEAD})
+            self.answered({"F1": "fixed", "F2": "not-fixed"})
+            self.assertEqual(bounce.reason(self.loop, 8, db=self.db, rounds=1),
+                             "the fixer's answers mark F2 not fixed")
+        self.assertEqual((bounce.round_of("bounce:3:1"), bounce.round_of("x")), (3, 0))
+
     def test_a_tested_pr_or_an_unreadable_file_list_is_not_sent_back(self):
         for read in ((TESTED, ""), (None, "HTTP 502")):
             with self.subTest(read=read), \
@@ -149,12 +162,15 @@ class Hold(Home):
         self.add("d" * 40, "bounce:0:2", "succeeded", pushed=True)
         self.assertEqual(self.hold(), ("", []))
         # An earlier round's bounces do not count against this one.
+        self.st.findings_put(8, {"findings": dict(OPEN), "last_head": HEAD})
+        self.answered({"F1": "fixed", "F2": "not-fixed"})
         why, queued = self.hold(rounds=1)
         self.assertEqual(queued, [("fixer", 8, HEAD, "bounce:1:1")])
         self.assertIn("(bounce 1 of 2 this round", why)
 
     def test_nothing_unfinished_or_the_setting_off_queues_nothing(self):
         self.assertEqual(self.hold(files=TESTED), ("", []))
+        self.assertEqual(self.hold(rounds=1), ("", []))           # untested, but a later round
         self.loop["bounce_before_review"] = False
         self.assertEqual(self.hold(), ("", []))
 
@@ -210,6 +226,14 @@ class Gate(Home):
         review.assert_called_once()
         queued.assert_not_called()
 
+    def test_only_the_fixers_handoff_is_sent_back_never_an_opened_or_ready_pr(self):
+        # The fixer may still be working on an opened PR; its request comes once it is done.
+        for action in ("opened", "reopened", "ready_for_review"):
+            with self.subTest(action=action):
+                _out, review, queued = self.run_gate(action, "fixer")
+                queued.assert_not_called()
+                review.assert_called_once()
+
     def test_a_maintainers_request_is_reviewed_whatever_the_head(self):
         self.loop["triage"] = {"maintainers": ["coe"]}
         _out, review, queued = self.run_gate("review_requested", "coe")
@@ -225,8 +249,8 @@ class Turn(Home):
         self.assertEqual(explain_next.turn_name("bounce:0:1"),
                          "the bounce (sent back before review) fixer turn")
 
-    def launch(self, files=CODE):
-        row = self.add(HEAD, "bounce:0:1")
+    def launch(self, files=CODE, key="bounce:0:1"):
+        row = self.add(HEAD, key)
         turn = turns._Turn(row["id"], "w", 60, row=row, loop=self.loop)
         sup = Supervisor(self.db)
         with self.files(files), mock.patch.object(sup, "_policy_hold", return_value=False), \
@@ -247,9 +271,10 @@ class Turn(Home):
         self.assertIn('- **F2** (not fixed): "no test"', launch.prompt)
 
     def test_a_head_with_nothing_left_to_send_back_runs_nothing(self):
-        with self.assertRaises(ValueError) as caught:
-            self.launch(TESTED)
-        self.assertEqual(str(caught.exception), bounce.NOTHING_LEFT)
+        for files, key in ((TESTED, "bounce:0:1"), (CODE, "bounce:1:1")):   # a later round
+            with self.subTest(key=key), self.assertRaises(ValueError) as caught:
+                self.launch(files, key)
+            self.assertEqual(str(caught.exception), bounce.NOTHING_LEFT)
 
     def live_pr(self, head=HEAD):
         return {"number": 8, "state": "open", "draft": False, "user": {"login": "fixer"},
@@ -280,9 +305,10 @@ class Turn(Home):
             self.assertEqual(self.sup._prepare_pr_launch(turn), "bounce launch")
         launch.assert_called_once_with(turn, self.live_pr()["head"])
 
-    def test_its_push_is_handed_to_safe_push_as_one_with_no_verdict_to_answer(self):
-        # safe_push's ``ci_fix`` is exactly that (it asks ``authorize`` for no verdict, #306).
-        for flag, want in ((True, True), (False, False)):
+    def test_its_push_is_handed_to_safe_push_as_a_bounce(self):
+        # safe_push asks ``authorize`` for no verdict for it, and keeps the scope lock
+        # (test_scope_lock); a CI fix's ``ci_fix`` would drop that lock.
+        for flag in (True, False):
             with self.subTest(bounce=flag):
                 server = object.__new__(broker_ipc.RunBroker)
                 server.scope = broker_ipc.RunScope(REPO, 8, HEAD, "fixer", "b", "run", "db",
@@ -290,7 +316,8 @@ class Turn(Home):
                 sup = mock.Mock()
                 with mock.patch.object(safe_push, "push", return_value={"new_head": NEXT}) as push:
                     server._push_under_intent(sup, self.loop, {"manifest": {}})
-                self.assertIs(push.call_args.kwargs["ci_fix"], want)
+                self.assertIs(push.call_args.kwargs["bounce"], flag)
+                self.assertIs(push.call_args.kwargs["ci_fix"], False)
         self.assertFalse(broker_ipc.RunScope(REPO, 8, HEAD, "fixer", "b").bounce)
 
 
@@ -324,6 +351,30 @@ class Ended(Home):
                 handed, kick = self.after(row, state, head)
                 self.assertFalse(handed)
                 kick.assert_not_called()
+
+    def test_a_bounce_whose_claim_read_failed_for_good_hands_its_head_on(self):
+        # #2795 review F5: no worker ever starts it, so its end is the claim's.
+        limit = turns.run_supervisor.MAX_RETRIES
+        for key, retries, handed in (("bounce:0:1", limit - 2, False),     # backed off
+                                     ("bounce:0:2", limit - 1, True),      # failed for good
+                                     ("plain", limit - 1, False)):         # not a bounce
+            with self.subTest(key=key):
+                row = self.add(HEAD, key)
+                with ledger.connect(self.db) as con:
+                    con.execute("UPDATE runs SET retries=? WHERE id=?", (retries, row["id"]))
+                read = turns._ClaimRead()
+                read.read_error = "PR unreadable (GitHub read failed)"
+                with mock.patch.object(config, "by_repo", return_value=self.loop), \
+                        mock.patch.object(self.sup, "_refresh_check"), \
+                        mock.patch.object(bounce, "after_turn") as after:
+                    self.assertIsNone(self.sup._claim_commit(self.sup.get(row["delivery"]), read))
+                self.assertEqual(self.sup.get(row["delivery"])["state"],
+                                 "failed" if retries == limit - 1 else "waiting")
+                if handed:
+                    after.assert_called_once()
+                    self.assertEqual(after.call_args.args[2:], ("failed", self.db))
+                else:
+                    after.assert_not_called()
 
     def test_the_workers_end_of_a_bounce_turn_asks_for_it(self):
         row = self.add(HEAD, "bounce:0:1", "running")
@@ -389,6 +440,33 @@ class Broker(unittest.TestCase):
             self.assertTrue(server._may_answer_only())
             server.scope = broker_ipc.RunScope(REPO, 8, HEAD, "fixer", "b")
             self.assertFalse(server._may_answer_only())
+
+class Shown(tmc.KindsBase):
+    """#2795 review F4: while a bounce is open, ``ready`` and ``explain`` say the head went back
+    to the fixer, not that no review was started."""
+
+    def bounce_row(self, state):
+        return mock.patch.object(bounce, "rows", return_value=[{
+            "head": tmc.HEAD, "state": state, "turn_key": "bounce:0:1", "push_confirmed": None}])
+
+    def test_ready_says_the_head_was_sent_back_while_its_bounce_is_open(self):
+        sent = (f"not approved at head {tmc.HEAD[:7]}: sent back to the fixer before its review;"
+                " the review runs once that turn ends")
+        for state, said in (("pending", sent), ("running", sent),
+                            ("succeeded", f"not approved at head {tmc.HEAD[:7]}")):
+            with self.subTest(state=state), self.bounce_row(state):
+                self.assertIn((ready.PENDING, said), self.kinds(reviews=[]))
+
+    def test_explain_says_it_in_place_of_a_review_the_gate_did_not_start(self):
+        pr = {**self.pr, "state": "open", "requested_reviewers": [{"login": "rev"}]}
+        facts = {"pr": pr, "reviews": [], "armed": True, "read_at": 0, "shadow_hold": ("", "")}
+        for state, sent in (("running", True), ("succeeded", False)):
+            with self.subTest(state=state), self.bounce_row(state):
+                blockers = explain.explain(self.loop, self.st, 7, facts)["blockers"]
+                self.assertEqual(any("was sent back to the fixer before its review" in b
+                                     for b in blockers), sent, blockers)
+                self.assertEqual(any("the reviewer gate did not start one" in b
+                                     for b in blockers), not sent, blockers)
 
 
 if __name__ == "__main__":

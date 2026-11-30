@@ -8,7 +8,7 @@ from __future__ import annotations
 import time
 from types import SimpleNamespace
 
-from . import base_merge, config, gate, gh, pr_hold, review_kick
+from . import base_merge, bounce, config, gate, gh, pr_hold, review_kick
 from .gate import decisions as gate_decisions
 from .gate import failures as gate_failures
 from . import run_supervisor
@@ -642,6 +642,7 @@ def _seat_needs(c) -> None:
     turns = {seat: views.turn_state(db, c.repo, c.number, c.head, seat)
              for seat in ("reviewer", "fixer")} if c.head else {}
     c.ledgered = {seat for seat, turn in turns.items() if turn in LIVE_TURN}
+    c.bounce = bool(c.head) and bounce.open_at(c.loop, c.number, c.head, db)     # #2795
     explain_red_ci.read_hold(c, db)
     c.fixer_turn = turns.get("fixer")     # any ledger state: a lock or mark with no run has none
     # Uncertain or ended with no push: not live, whatever lock or mark still stands over it.
@@ -833,7 +834,10 @@ def _run_blockers(c) -> None:
     if (c.at_head and not c.fix_live and not c.queued_seat and not c.push_off
             and not c.review_only and not c.ruling and not c.disputed and not c.cap_spent):
         _fix_not_out(c)
-    if (c.request_pending and not c.held and not c.inflight_review and not c.at_head
+    if c.bounce:
+        c.blockers.append(f"head {c.short} was sent back to the fixer before its review (a "
+                          "bounce; no verdict spent): the review runs once that fixer turn ends")
+    elif (c.request_pending and not c.held and not c.inflight_review and not c.at_head
             and not c.approved and not c.ruling and "reviewer" not in c.ledgered):
         c.blockers.append(f"a review request for {c.loop['reviewer_seat']} is pending at head "
                           f"{c.short}, but no review run is out — the reviewer gate did not "

@@ -374,9 +374,11 @@ def decide(payload: dict, reconsider: str | None = None) -> None:
 def bounced(loop: dict, st, number: int, head: str, action: str, sender: str, author: str,
             rounds: int, asked: bool) -> None:
     """#2795: a fixer head that is not ready goes back to the fixer instead of to its review
-    (``bounce.hold``), the fixer's seat freed first, as a handoff frees it. Never when a
-    maintainer asked for this review (their request, a reconsider) or the fixer disputed it."""
-    if asked or (action == "review_requested" and sender not in set(loop["fixers"])):
+    (``bounce.hold``), the fixer's seat freed first, as a handoff frees it. Only on the fixer's
+    handoff, its review request: an opened or ready PR may still be the fixer's work in progress
+    (its request comes once it is done). Never when a maintainer asked for this review (their
+    request, a reconsider) or the fixer disputed it."""
+    if asked or action != "review_requested" or sender not in set(loop["fixers"]):
         return
     release_handoff(loop, st, number, action, sender)
     why = bounce.hold(loop, number, head, author, rounds, log=log)

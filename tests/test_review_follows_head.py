@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import test_fixer_gating as fg  # noqa: E402
 import test_merge_only_heads as tmo  # noqa: E402
-from diaktoros import base_merge, gate, gh, review_only_conflict, run_supervisor  # noqa: E402
+from diaktoros import base_merge, bounce, gate, gh, review_only_conflict, run_supervisor  # noqa: E402
 from diaktoros import watch_conflicts, watch_mode  # noqa: E402
 from diaktoros.run_supervisor import merge_hold, turns, views  # noqa: E402
 from scripts import watchdog  # noqa: E402
@@ -292,6 +292,27 @@ class SweepDeliversIt(fg.Base):
                                side_effect=lambda loop, head: merge_only.UNKNOWN):
             self.sweep([asked])
         self.assertEqual(self.kicks, [])
+
+    def test_a_head_back_with_the_fixer_is_delivered_only_once_its_bounce_ends(self):
+        # #2795 review F5: a pending request (#532) at a head a bounce turn holds is neither
+        # delivered nor called a stall while the bounce is open. Once it has ended without a
+        # push, and its own hand-off did not get through, the next sweep delivers it.
+        self.arm()
+        self.observed_long_ago()
+        state = ["running"]
+
+        def rows(repo, number, db=None):
+            return [{"head": fg.HEAD, "state": state[0], "turn_key": "bounce:0:1",
+                     "push_confirmed": None}]
+        with mock.patch.object(watchdog.review_kick, "already_requested", return_value=True), \
+                mock.patch.object(bounce, "rows", side_effect=rows):
+            out = self.sweep([])
+            self.assertEqual(self.kicks, [])
+            self.assertNotIn("reviewer never posted", out)
+            state[0] = "failed"
+            out = self.sweep([])
+        self.assertEqual(self.kicks, [(7, fg.HEAD, "sweep-review-7")])
+        self.assertIn("reviewer never posted", out)
 
     def test_a_head_with_a_verdict_is_not_asked_again(self):
         self.arm()

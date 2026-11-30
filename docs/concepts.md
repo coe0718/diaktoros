@@ -95,24 +95,34 @@ no finding: they leave the statuses as they were, and `--findings` is refused on
 ### A head sent back before its review
 
 With `bounce_before_review` on (the default; it needs unattended fixer pushes), the reviewer gate
-does not queue the review of a fixer's head when the head is plainly not ready (#2795). Instead it
-queues a **bounce** turn: a fixer turn at the same head, keyed `bounce:<verdicts so far>:<n>`. It
-does this when either holds:
+does not queue the review of a head the fixer hands over (its review request) when the head is
+plainly not ready (#2795). Instead it queues a **bounce** turn: a fixer turn at the same head,
+keyed `bounce:<verdicts so far>:<n>`. It does this when either holds:
 
-- the PR's diff against its base changes code but no test file (a path `ci_fix.TEST_PATH`
-  matches; docs count as neither);
+- before the first verdict, the PR's diff against its base changes code but no test file (a path
+  `ci_fix.TEST_PATH` matches; docs count as neither). Later rounds are covered by the next rule;
 - the fixer's last answers mark a finding `not-fixed`.
+
+An opened, reopened or ready-for-review PR is never sent back: the fixer may still be working on
+it, and its review request comes once it is done.
 
 The bounce turn is told why and shown the open findings with its own statuses. It pushes the
 missing work and requests the review again, which goes through the same check. If it finds nothing
 to change, it posts its answers with nothing pushed. A bounce spends no verdict and counts against
 the fixer's daily cap. At most two happen per verdict. After that, and at a head whose bounce turn
 has ended, the review runs as before. A bounce turn that ends without a push (done, failed or
-cancelled) hands its head to the reviewer gate itself.
+cancelled, or a claim whose read failed for good) hands its head to the reviewer gate itself. If
+that hand-off does not get through, the watchdog's next sweep delivers the head's pending review
+request, as it does any request the gate never saw.
 
 A maintainer's review request, a `review --reconsider` and a dispute are never sent back. While a
-bounce is open, `explain` shows the gate's decision ("goes back to the fixer before its review:
-…") and names the fixer turn as the bounce turn.
+bounce is open:
+
+- `explain` says the head "was sent back to the fixer before its review (a bounce; no verdict
+  spent)" and names the fixer turn as the bounce turn;
+- `ready` says "not approved at head …: sent back to the fixer before its review", with that
+  turn's state;
+- the watchdog neither delivers the head's review request nor calls the head a stall.
 
 The watchdog does not call the head a stall. With an adjudicator route it hands the head to a
 ruling (`escalated: the fixer disputed the review …`, `by: dispute`); without one, the notice

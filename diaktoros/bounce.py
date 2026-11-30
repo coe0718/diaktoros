@@ -1,11 +1,12 @@
 """A fixer head that is not ready goes back to the fixer before its review (#2795).
 
 With ``bounce_before_review`` on (the default), the reviewer gate sends a fixer's head back to the
-fixer instead of queueing its review when either holds:
+fixer instead of queueing its review, on the fixer's own handoff (its review request), when
+either holds:
 
-- the PR's diff against its base changes code but no test file (``ci_fix.TEST_PATH``; docs count
-  as neither), the whole PR's, so a later round already covered by the PR's tests is not sent
-  back for it;
+- before the first verdict, the PR's diff against its base changes code but no test file
+  (``ci_fix.TEST_PATH``; docs count as neither), the whole PR's. Later rounds are covered by the
+  next rule, not this one (the #2795 decision);
 - the fixer's last answers mark a finding ``not-fixed`` (``request_review --findings``,
   ``finding_status``). A CI-fix turn leaves those statuses as they were, so a CI fix of an
   unfinished head counts too.
@@ -13,7 +14,10 @@ fixer instead of queueing its review when either holds:
 The bounce is a fixer turn keyed ``bounce:<verdicts so far>:<n>``. It spends no verdict and counts
 against the fixer's daily cap. At most ``MAX`` per verdict: after that, and at a head whose bounce
 turn already ended, the review runs as before. A bounce turn that ends without a push hands the
-head to the reviewer gate itself (``after_turn``), since nothing else would ask for its review.
+head to the reviewer gate itself (``after_turn``), from the worker's end or a claim that failed
+for good. Should that hand-off fail, the watchdog's sweep delivers the head's pending review
+request once its bounce is no longer open (``open_at``), as it does any request the gate never
+saw (#532).
 """
 from __future__ import annotations
 
@@ -52,6 +56,11 @@ def rows(repo: str, pr: int, db=None) -> list:
         return []
 
 
+def open_at(loop: dict, number: int, head: str, db=None) -> bool:
+    """Whether a bounce turn at ``head`` is queued or running: the head is with the fixer."""
+    return any(r["head"] == head and r["state"] in LIVE for r in rows(loop["repo"], number, db))
+
+
 def untested(files) -> list[str]:
     """The code paths of a PR that changes no test file, in GitHub's order; ``[]`` when it
     changes a test, or changes no code (docs and tests are not code)."""
@@ -61,10 +70,19 @@ def untested(files) -> list[str]:
     return [p for p in paths if p and not scope_lock.is_test_or_doc(p)]
 
 
-def reason(loop: dict, number: int, db=None) -> str:
+def round_of(turn_key) -> int:
+    """The verdicts spent before a bounce turn was queued: ``bounce:<rounds>:<n>``."""
+    try:
+        return int(str(turn_key).split(":")[1])
+    except (IndexError, ValueError):
+        return 0
+
+
+def reason(loop: dict, number: int, db=None, rounds: int = 0) -> str:
     """Why the PR's head goes back to the fixer, ``""`` when it does not (or the file list
     cannot be read: the review then runs, as before). ``db`` is the run ledger the fixer's
-    statuses are kept in (``finding_status``; None: the host's)."""
+    statuses are kept in (``finding_status``; None: the host's); ``rounds``, the verdicts spent:
+    the no-test rule is the first round's only."""
     from . import findings, state as state_mod
     still = set(findings.open_ids(state_mod.state_for(loop).findings_get(number)))
     # Only a finding still open counts: a status that outlived a newer review (its answers' record
@@ -73,6 +91,8 @@ def reason(loop: dict, number: int, db=None) -> str:
                                                      loop["repo"], number) if fid in still]
     if open_:
         return f"the fixer's answers mark {', '.join(open_)} not fixed"
+    if rounds:
+        return ""
     files, _error = gh.pr_files_read(loop, number)
     code = untested(files) if files is not None else []
     if code:
@@ -122,7 +142,7 @@ def hold(loop: dict, number: int, head: str, author: str, rounds: int, *, db=Non
     spent = sum(1 for r in earlier if str(r["turn_key"]).startswith(f"{KEY}{rounds}:"))
     if spent >= MAX:
         return ""
-    why = reason(loop, number, db)
+    why = reason(loop, number, db, rounds)
     if not why:
         return ""
     from . import gate
