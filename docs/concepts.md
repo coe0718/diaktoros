@@ -89,7 +89,8 @@ broker refuses, before the request is spent, an id that is not a finding open at
 status other than those three, and `--findings` without answers or on a `--decline`. The host adds
 one line naming each status at the end of the answers comment and keeps the statuses per PR
 (in the answers' own ledger row, written with them), with the head they answered. Answers
-without `--findings` clear them; a CI-fix turn's leave them as they were.
+without `--findings` clear them. A CI-fix turn's and a conflict-resolution turn's answers answer
+no finding: they leave the statuses as they were, and `--findings` is refused on them.
 
 The watchdog does not call the head a stall. With an adjudicator route it hands the head to a
 ruling (`escalated: the fixer disputed the review …`, `by: dispute`); without one, the notice

@@ -466,6 +466,12 @@ class RunBroker(broker_issues.IssueWrites):
             raise ProtocolError("request too large")
         return request.get("findings")
 
+    def _answers_no_finding(self) -> bool:
+        """Whether this turn's answers answer no review finding: a CI fix's (#306) or a conflict
+        resolution's (#303; its decline, or the summary of its merge), so they state no statuses
+        and leave the PR's as they were (#2808 review F2)."""
+        return self.scope.ci_fix or self.scope.merge is not None
+
     def _take_statuses(self, statuses, answers: bool, decline: str) -> None:
         """#2795: the fixer's status of each finding rides on its answers, never on a decline,
         and names only findings open at the head (``finding_status.refusal``). Refused before the
@@ -473,9 +479,10 @@ class RunBroker(broker_issues.IssueWrites):
         self._statuses = None
         if statuses is None:
             return
-        if not answers or decline:
-            raise ProtocolError("--findings rides on your answers (--answers-file), never on a "
-                                "--decline; nothing was written, resubmit")
+        if not answers or decline or self._answers_no_finding():
+            raise ProtocolError("--findings rides on your answers to the review's findings "
+                                "(--answers-file), never on a --decline, a CI fix or a conflict "
+                                "resolution; nothing was written, resubmit")
         from .. import state as state_mod
         why = finding_status.refusal(
             statuses, state_mod.state_for(self._loop).findings_get(self.scope.number))
@@ -959,10 +966,10 @@ class RunBroker(broker_issues.IssueWrites):
         from ..run_supervisor import Supervisor
         supervisor = Supervisor(self.scope.ledger_db, create=False)
         # #2795: the statuses ride in the answers' own row, durable with them (#2808 review F1);
-        # a CI-fix turn's answers (a decline) answer no finding, so they state none.
+        # a CI fix's or a conflict resolution's answers answer no finding, so they state none.
         record = dict(run_id=self.scope.run_id, repo=self.scope.repo, pr=self.scope.number,
                       base=self.scope.head, head=head, body=text,
-                      statuses=None if self.scope.ci_fix else (self._statuses or {}))
+                      statuses=None if self._answers_no_finding() else (self._statuses or {}))
         try:
             login = broker.authorize(self._loop, repo=self.scope.repo, number=self.scope.number,
                                      head=head, role="fixer", branch=self.scope.branch,

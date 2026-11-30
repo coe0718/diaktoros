@@ -9,8 +9,9 @@ comment.
 The statuses are kept in the answers' own ledger row (``fixer_answers.statuses``), written in the
 transaction that records the answers' intent before their POST (#2808 review F1): they are durable
 exactly when the answers are, and a failed or interrupted write loses neither alone. Answers given
-without the flag keep ``{}`` (they claim nothing). A CI-fix turn's answers (a decline) answer no
-finding and keep NULL, so the PR's last statuses still stand: a CI fix of an unfinished head is
+without the flag keep ``{}`` (they claim nothing). A CI fix's answers (a decline) and a conflict
+resolution's (its decline, or its merge's summary) answer no finding and keep NULL, so the PR's
+last statuses still stand (#2808 review F2): a CI fix or a base merge of an unfinished head is
 still unfinished. What reads them: #2795's bounce, which sends a head the fixer itself calls
 unfinished back to it before a review verdict is spent on it.
 """

@@ -24,6 +24,8 @@ from diaktoros.run_supervisor import Supervisor, ledger_schema  # noqa: E402
 from diaktoros.state import ledger  # noqa: E402
 from diaktoros.broker import ipc as broker_ipc  # noqa: E402
 
+MERGE = {"base_ref": "main", "base_sha": "c" * 40, "tree": "d" * 40}   # test_ci_decline's
+
 HEAD, NEW_HEAD = base.HEAD, base.NEW_HEAD
 OPEN = {"F1": {"state": "open", "head": HEAD}, "F2": {"state": "open", "head": HEAD},
         "F3": {"state": "fixed", "head": HEAD}}
@@ -274,6 +276,33 @@ class CIFix(Open, base.Base):
             self.assertFalse(refused["ok"])
             self.assertIn("never on a --decline", refused["error"])
             self.assertTrue(self.request(server, verdict="DECLINE:not-this-pr")["ok"])
+        self.assertEqual(self.stored(), (HEAD, {"F1": "not-fixed"}))
+
+
+class Conflict(Open, base.Base):
+    """#2808 review F2: a conflict resolution answers no finding either: its decline and the
+    summary of its merge leave the PR's statuses as they were, and take none."""
+
+    def setUp(self):
+        super().setUp()
+        self.scope = dataclasses.replace(self.scope, ci_fix=False, merge=MERGE)
+        self.earlier_answers({"F1": "not-fixed"})
+
+    def test_its_decline_leaves_the_prs_statuses(self):
+        with mock.patch("diaktoros.observer.notify"), self.serving() as server:
+            self.assertTrue(self.request(server, body="a.py: I cannot tell which side.\n",
+                                         verdict="DECLINE:needs-a-person")["ok"])
+        self.assertEqual(self.stored(), (HEAD, {"F1": "not-fixed"}))
+
+    def test_its_merge_summary_leaves_them_and_takes_none(self):
+        with self.serving() as server:
+            self.assertTrue(self.send(server, {"operation": "push",
+                                               "manifest": base.manifest()})["ok"])
+            refused = self.request(server, {"F1": "fixed"})
+            self.assertFalse(refused["ok"])
+            self.assertIn("a conflict resolution", refused["error"])
+            self.assertTrue(self.request(server)["ok"])          # the summary, no statuses
+        self.assertEqual([p.rsplit("/", 1)[1] for p, _, _ in self.fake.posts()][:1], ["comments"])
         self.assertEqual(self.stored(), (HEAD, {"F1": "not-fixed"}))
 
 
