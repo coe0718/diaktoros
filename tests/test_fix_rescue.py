@@ -213,8 +213,9 @@ class Unstick(Ledger):
             self.queued.append((number, head))
             return "enqueued"
 
-        def kicked(loop, pr, head, sender, tag):
+        def kicked(loop, pr, head, sender, tag, recovered=False):
             self.kicked.append((pr["number"], head, tag))
+            self.recovered = recovered
             return kick(loop, pr, head, sender) if kick else True
         # The real retry re-arms; only its worker start is stubbed.
         with mock.patch.object(gh, "pr", return_value=pr or fg.LIVE), \
@@ -299,6 +300,7 @@ class Unstick(Ledger):
         out = self.unstick(reviews, kick=self.gate(reviews))
         self.assertEqual(out["code"], 0, out["lines"])
         self.assertEqual(self.kicked, [(7, fg.HEAD, "unstick-review-7")])
+        self.assertTrue(self.recovered, "its sender is only the author by stand-in (#2795)")
         self.assertEqual(self.keys(), {"": "succeeded", "dismissed:42": "pending"})
         # Again: that turn is out now, and nothing more is delivered.
         self.assertEqual((self.unstick(reviews)["code"], self.kicked), (1, []))

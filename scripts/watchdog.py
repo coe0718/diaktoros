@@ -841,7 +841,8 @@ def _reviewer_kind(c: _Sweep, pr: dict, number: int, head: str, author: str, bou
              else None)
     if deliver and ((due and requested) or moved):
         try:
-            sent = review_kick.kick(loop, pr, head, author, f"sweep-review-{number}")
+            sent = review_kick.kick(loop, pr, head, author, f"sweep-review-{number}",
+                                    recovered=True)
         except Exception as exc:
             sent = False
             log(f"#{number} @ {head[:7]}: review request not delivered: "

@@ -183,36 +183,46 @@ def payload(action, sender):
                              "user": {"login": "fixer"}}}
 
 
+UNTESTED = "the PR changes code but no test file"
+
+
+def through_gate(loop, st, event, why=UNTESTED, rounds=0, live=None):
+    """``event`` through the real ``gate_reviewer.main``, GitHub (the live PR ``live``, by
+    default the event's) and the seat calls stubbed: its output, and the review, bounce-queue
+    and seat-release stubs."""
+    st = mock.Mock(wraps=st)
+    st.inflight.return_value = False
+    st.human_hold.return_value = None
+    st.release_if.return_value = True
+    out = io.StringIO()
+    with mock.patch.object(gate_reviewer.sys, "stdin", io.StringIO(json.dumps(event))), \
+            contextlib.redirect_stdout(out), \
+            mock.patch.object(gate_reviewer.gate, "context", return_value=(loop, st)), \
+            mock.patch.object(gate_reviewer.gh, "pr", return_value=live or event["pull_request"]), \
+            mock.patch.object(gate_reviewer.gate, "fetch_reviews", return_value=[]), \
+            mock.patch.object(gate_reviewer.gate, "drain_seat"), \
+            mock.patch.object(gate_reviewer, "check_requester"), \
+            mock.patch.object(gate_reviewer, "check_caps", return_value=rounds), \
+            mock.patch.object(gate_reviewer.gate, "block_pr_agent") as review, \
+            mock.patch.object(gate_reviewer.observer, "notify"), \
+            mock.patch.object(bounce, "reason", return_value=why), \
+            mock.patch.object(bounce, "rows", return_value=[]), \
+            mock.patch.object(gate, "enqueue_isolated", return_value="enqueued") as queued:
+        try:
+            gate_reviewer.main()
+        except SystemExit as exc:
+            if exc.code != 0:
+                raise AssertionError(f"the gate exited {exc.code}") from None
+    return out.getvalue(), review, queued, st.release_if
+
+
 class Gate(Home):
     """The real ``gate_reviewer.main``, GitHub and the seat calls stubbed."""
 
-    def run_gate(self, action, sender, why="the PR changes code but no test file", **extra):
-        st = mock.Mock(wraps=self.st)
-        st.inflight.return_value = False
-        st.human_hold.return_value = None
-        st.release_if.return_value = True
-        out = io.StringIO()
-        with mock.patch.object(gate_reviewer.sys, "stdin",
-                               io.StringIO(json.dumps(payload(action, sender)))), \
-                contextlib.redirect_stdout(out), \
-                mock.patch.object(gate_reviewer.gate, "context", return_value=(self.loop, st)), \
-                mock.patch.object(gate_reviewer.gh, "pr",
-                                  return_value=payload(action, sender)["pull_request"]), \
-                mock.patch.object(gate_reviewer.gate, "fetch_reviews", return_value=[]), \
-                mock.patch.object(gate_reviewer.gate, "drain_seat"), \
-                mock.patch.object(gate_reviewer, "check_requester"), \
-                mock.patch.object(gate_reviewer, "check_caps", return_value=extra.get("rounds", 0)), \
-                mock.patch.object(gate_reviewer.gate, "block_pr_agent") as review, \
-                mock.patch.object(gate_reviewer.observer, "notify"), \
-                mock.patch.object(bounce, "reason", return_value=why), \
-                mock.patch.object(bounce, "rows", return_value=[]), \
-                mock.patch.object(gate, "enqueue_isolated", return_value="enqueued") as queued:
-            try:
-                gate_reviewer.main()
-            except SystemExit as exc:
-                self.assertEqual(exc.code, 0)
-        self.release = st.release_if
-        return out.getvalue(), review, queued
+    def run_gate(self, action, sender, why=UNTESTED, **extra):
+        out, review, queued, self.release = through_gate(
+            self.loop, self.st, payload(action, sender), why, extra.get("rounds", 0))
+        return out, review, queued
 
     def test_the_fixers_handoff_of_an_unfinished_head_queues_the_fixer_not_the_review(self):
         out, review, queued = self.run_gate("review_requested", "fixer")
@@ -243,6 +253,17 @@ class Gate(Home):
         _out, review, queued = self.run_gate("review_requested", "fixer")   # the author's own
         queued.assert_called_once()
         review.assert_not_called()
+
+    def test_a_request_the_host_recovered_is_reviewed_not_sent_back(self):
+        # #2795 review round 3: the sweep's or an unstick's request names the author as its
+        # sender by stand-in. Marked recovered, it is reviewed; the same request unmarked, the
+        # author's own handoff, is sent back.
+        pr = payload("review_requested", "fixer")["pull_request"]
+        for recovered, bounced in ((True, False), (False, True)):
+            with self.subTest(recovered=recovered):
+                event = review_kick.review_requested(self.loop, pr, HEAD, "fixer", recovered)
+                _out, review, queued, _release = through_gate(self.loop, self.st, event, live=pr)
+                self.assertEqual((queued.called, review.called), (bounced, not bounced))
 
     def test_a_maintainers_request_is_reviewed_whatever_the_head(self):
         self.loop["triage"] = {"maintainers": ["coe"]}

@@ -289,7 +289,8 @@ def _take(loop: dict, number: int, head: str, pr: dict, step: str, run_id) -> di
             done = outcome in gate.SCHEDULED_OUTCOMES
             return _out(0 if done else 1, f"{at}: fixer {outcome}")
         author = ((pr.get("user") or {}).get("login") or "").lower()
-        sent = review_kick.kick(loop, pr, head, author, f"unstick-review-{number}")
+        sent = review_kick.kick(loop, pr, head, author, f"unstick-review-{number}",
+                                recovered=True)
     except Exception as exc:
         return _out(2, f"{at}: {step} failed: {type(exc).__name__}: {exc}")
     return (_out(0, f"{at}: review request delivered — the reviewer gate decides") if sent

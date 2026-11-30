@@ -17,17 +17,27 @@ import time
 from . import config, routes
 
 
-def review_requested(loop: dict, pr: dict, head: str, sender: str) -> dict:
-    """The ``pull_request`` / ``review_requested`` payload for ``pr`` at ``head``."""
+# Marks a request the host recovered (#2795): its sender is the PR author by stand-in, not
+# proof that the author handed the head over, so the gate never sends it back to the fixer.
+RECOVERED = "diaktoros_recovered"
+
+
+def review_requested(loop: dict, pr: dict, head: str, sender: str,
+                     recovered: bool = False) -> dict:
+    """The ``pull_request`` / ``review_requested`` payload for ``pr`` at ``head``; ``recovered``
+    marks a pending request whose real sender the host does not know (``RECOVERED``)."""
     number = pr.get("number")
     short = {"number": number, "draft": False,
              "base": {"ref": (pr.get("base") or {}).get("ref") or loop["base"]},
              "user": {"login": ((pr.get("user") or {}).get("login") or "")},
              "head": {"sha": head, "ref": (pr.get("head") or {}).get("ref")},
              "title": pr.get("title", ""), "html_url": pr.get("html_url", "")}
-    return {"repository": {"full_name": loop["repo"]}, "action": "review_requested",
-            "requested_reviewer": {"login": loop["reviewer_seat"]},
-            "sender": {"login": sender}, "number": number, "pull_request": short}
+    event = {"repository": {"full_name": loop["repo"]}, "action": "review_requested",
+             "requested_reviewer": {"login": loop["reviewer_seat"]},
+             "sender": {"login": sender}, "number": number, "pull_request": short}
+    if recovered:
+        event[RECOVERED] = True
+    return event
 
 
 def already_requested(loop: dict, pr: object) -> bool:
@@ -192,16 +202,17 @@ def app_handoff_delivered(loop: dict, number: int, head: str) -> bool:
     return isinstance(record, dict) and head in _acknowledged_heads(record.get(str(number)))
 
 
-def kick(loop: dict, pr: dict, head: str, sender: str, tag: str) -> bool:
+def kick(loop: dict, pr: dict, head: str, sender: str, tag: str, recovered: bool = False) -> bool:
     """Deliver the reviewer gate the ``review_requested`` GitHub did not send. True when the
     gateway acknowledged it; the gate still decides whether a review starts. An acknowledged
-    delivery is recorded for ``app_handoff_delivered`` (#1213); a failed one is not."""
+    delivery is recorded for ``app_handoff_delivered`` (#1213); a failed one is not.
+    ``recovered``: see ``review_requested``."""
     route = ((loop.get("seats") or {}).get("reviewer") or {}).get("route")
     if not route:
         return False
     requested_at = time.time()            # ranks this head among the PR's handoffs (#1946)
-    sent = routes.fire(route, "pull_request", review_requested(loop, pr, head, sender), tag,
-                       loop.get("host"))
+    sent = routes.fire(route, "pull_request", review_requested(loop, pr, head, sender, recovered),
+                       tag, loop.get("host"))
     if sent:
         try:
             _record_handoff(loop, pr.get("number"), head, requested_at)

@@ -35,6 +35,7 @@ from diaktoros import (  # noqa: E402
     merge_check,
     observer,
     review_asks,
+    review_kick,
     state as state_mod,
     transition,
 )
@@ -366,8 +367,9 @@ def decide(payload: dict, reconsider: str | None = None) -> None:
 
     rounds = check_caps(loop, st, number, head, reviews, action, sender, author, current,
                         dispute_key)
+    recovered = payload.get(review_kick.RECOVERED) is True
     bounced(loop, st, number, head, action, sender, author, rounds,
-            asked=bool(reconsider_key or dispute_key))
+            asked=bool(reconsider_key or dispute_key) or recovered)
     queue_review(loop, st, number, head, turn_key, action, sender, author, rounds)
 
 
@@ -378,7 +380,8 @@ def bounced(loop: dict, st, number: int, head: str, action: str, sender: str, au
     handoff of its own PR, its review request: an opened or ready PR may still be the fixer's work
     in progress (its request comes once it is done), and another fixer's request is not its
     author's handoff. Never when a maintainer asked for this review (their request, a
-    reconsider) or the fixer disputed it."""
+    reconsider) or the fixer disputed it, nor for a request the host recovered (the sweep's, an
+    unstick's: ``asked`` too), whose sender is only the author by stand-in."""
     if (asked or action != "review_requested" or sender not in set(loop["fixers"])
             or sender.lower() != author.lower()):
         return

@@ -149,8 +149,10 @@ class SweepDeliversIt(fg.Base):
         self.kicks = []
         self.moved = None
 
-    def sweep(self, reviews, grace_s=None):
-        def kick(_loop, pr, head, sender, tag):
+    def sweep(self, reviews, grace_s=None, fire=None):
+        """One sweep; ``fire``, when given, stands in for the gateway and the real
+        ``review_kick.kick`` runs, else the kick is recorded in ``self.kicks``."""
+        def kick(_loop, pr, head, sender, tag, recovered=False):
             self.kicks.append((pr["number"], head, tag))
             return True
         with mock.patch.object(watch_mode, "TEST", grace_s is None), \
@@ -161,9 +163,10 @@ class SweepDeliversIt(fg.Base):
                 mock.patch.object(gh, "reviews", return_value=reviews), \
                 mock.patch.object(views, "turn_state", return_value=None), \
                 mock.patch.object(views, "moved_review", side_effect=lambda *a: self.moved), \
-                mock.patch.object(watchdog.review_kick, "kick", side_effect=kick), \
+                (contextlib.nullcontext() if fire else
+                 mock.patch.object(watchdog.review_kick, "kick", side_effect=kick)), \
                 mock.patch.object(watchdog, "retry_pending_breaches"), \
-                mock.patch.object(watchdog.routes, "fire"), \
+                mock.patch.object(watchdog.routes, "fire", side_effect=fire), \
                 mock.patch.object(watchdog.observer, "notify"), \
                 mock.patch.object(watchdog.observer, "retry", return_value=0), \
                 mock.patch.object(watchdog.observer, "flush"):
@@ -341,6 +344,27 @@ class SweepDeliversIt(fg.Base):
             bounces.append(("bounce:0:2", "cancelled"))       # sent back again, then ended
             self.sweep([])
         self.assertEqual(self.kicks, sent * 3)
+
+    def test_the_request_it_recovers_reaches_the_gate_marked_so_it_is_reviewed(self):
+        # #2795 review round 3: the sweep's delivery names the author as sender by stand-in
+        # (the request may be another fixer's, or a maintainer's). Through the real gate, it
+        # is reviewed, not sent back; the author's own handoff (``test_bounce``) is.
+        from test_bounce import through_gate
+        self.arm()
+        self.observed_long_ago()
+        fired = []
+
+        def fire(route, event, body, tag, host=None, **kw):
+            fired.append(body)
+            return True
+        with mock.patch.object(watchdog.review_kick, "already_requested", return_value=True), \
+                mock.patch.object(bounce, "rows", return_value=[]):
+            self.sweep([], fire=fire)
+        event, = [body for body in fired if body.get("action") == "review_requested"]
+        self.assertEqual(event["sender"]["login"], "fixer")
+        _out, review, queued, _release = through_gate(self.loop, self.st, event, live=fg.LIVE)
+        queued.assert_not_called()
+        review.assert_called_once()
 
     def test_a_head_with_a_verdict_is_not_asked_again(self):
         self.arm()
