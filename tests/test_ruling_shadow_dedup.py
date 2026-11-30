@@ -19,7 +19,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_ruling_issues as rulings  # noqa: E402
 import test_shadow_escalate_ruling as escalate  # noqa: E402
-from diaktoros import ruling_issues  # noqa: E402
+from diaktoros import filing_match  # noqa: E402
 from diaktoros.state import ledger  # noqa: E402
 from diaktoros.run_supervisor import turn_prompts  # noqa: E402
 
@@ -42,7 +42,6 @@ def shadow_asked(db, run, title, body, head=HEAD, state="recorded", repo=REPO):
 def copied(db, title=SHADOW_TITLE, body="diaktoros/history.py:48: false doc"):
     """The filed issue a shadow request marked ``duplicate`` copies: a ``duplicate`` never stands
     for its own finding, only the issue it copies does (review of #2812, F3)."""
-    from diaktoros import filing_match
     with closing(sqlite3.connect(db)) as con, con:
         con.execute("INSERT INTO runs(id,delivery,repo,pr,head,seat,state,attempts,turn_key,"
                     "created,updated) VALUES('r','dr',?,7,?,'reviewer','succeeded',0,'',1,1)",
@@ -121,9 +120,9 @@ class FilePending(unittest.TestCase):
         # Review of #2585, F10: ``int`` refused a 4,400-digit line number, so every sweep raised
         # and the row stayed recorded. Now it cites nothing; a later citation still counts.
         huge = "diaktoros/history.py:" + "9" * 4400
-        self.assertIsNone(ruling_issues._cited(huge))
-        self.assertIsNone(ruling_issues._cited("diaktoros/history.py:48-" + "9" * 4400))
-        self.assertEqual(ruling_issues._cited(huge + " see diaktoros/history.py:48"),
+        self.assertIsNone(filing_match.cited(huge))
+        self.assertIsNone(filing_match.cited("diaktoros/history.py:48-" + "9" * 4400))
+        self.assertEqual(filing_match.cited(huge + " see diaktoros/history.py:48"),
                          ("diaktoros/history.py", 48, 48))
         run = self.ruled_over_shadow(huge, "diaktoros/history.py:48: false doc",
                                      shadow_state="posted")
@@ -164,12 +163,12 @@ class FilePending(unittest.TestCase):
         self.assertEqual(self.state(run), "posted")
 
     def test_a_cited_location_is_never_read_from_a_url(self):
-        self.assertIsNone(ruling_issues._cited("see https://github.com/o/r/blob/x/a.py:12"))
-        self.assertEqual(ruling_issues._cited("https://example.com/?file=a.py:12 and src/b.py:99"),
+        self.assertIsNone(filing_match.cited("see https://github.com/o/r/blob/x/a.py:12"))
+        self.assertEqual(filing_match.cited("https://example.com/?file=a.py:12 and src/b.py:99"),
                          ("src/b.py", 99, 99))            # the query string is the URL's too
-        self.assertEqual(ruling_issues._cited("at 12:30, Makefile:5-7 runs it"),
+        self.assertEqual(filing_match.cited("at 12:30, Makefile:5-7 runs it"),
                          ("Makefile", 5, 7))              # extensionless; digits name no file
-        self.assertEqual(ruling_issues._cited("at `pkg/a.b.py:9-3`, and c.py:1"),
+        self.assertEqual(filing_match.cited("at `pkg/a.b.py:9-3`, and c.py:1"),
                          ("pkg/a.b.py", 3, 9))
 
 

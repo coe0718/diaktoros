@@ -30,8 +30,6 @@ from .run_supervisor.shadow_filings import STALE_WHY, _kinds, filed_number
 
 WAIT_S = 7 * 86400        # a head the real reviewer never reached is not waited on for ever
 MAX_ATTEMPTS = 12         # refused POSTs (nothing written) before the issue is dropped (#1732)
-SIMILAR = filing_match.SIMILAR   # titles this alike (normalized) are the same finding
-_same = filing_match.same_title
 
 
 def _filed(sup, repo: str, number: int, title: str, con=None, body=None, run=None) -> str | None:

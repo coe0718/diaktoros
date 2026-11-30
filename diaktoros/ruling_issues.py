@@ -11,9 +11,9 @@ to merge, and counts its lineage, exactly as for the reviewer's and the shadow's
 Not filed: a title the reviewer or a shadow review already filed from the PR (or one close to it:
 ``duplicate``; while a shadow's or an adjudicator's such POST is still under way it is waited on,
 since it may yet be refused: review of #2585, F1); one the shadow review it ruled over already
-asked for at that PR and head: a title close to it, or a body whose first ``path:line`` (or
-``path:line-line``) is in the same file with overlapping lines (``duplicate``, #2209) once that
-request was filed or may have been, whatever the loop's settings now, while one still to be filed
+asked for at that PR and head, by the rule any filed issue is held to (``filing_match.
+same_finding``, #2809: a close title, or the same first place with a title close enough;
+``duplicate``, #2209) once that request was filed or may have been, whatever the loop's settings now, while one still to be filed
 holds the ruling's copy until it is (a denied one, refused or expired, or one recorded while the
 loop no longer files a shadow's requests, lets the ruling's be filed; a claim stopped mid-POST is
 ended by ``shadow_issues.settle_stale``); one whose run ended without a ruling (``denied``); any
@@ -33,8 +33,6 @@ from .broker import filing as broker_filing
 from .run_supervisor import shadow_filings
 
 # The first place a body cites, and the older place-only match (moved to ``filing_match``, #2809).
-_cited = filing_match.cited
-_same_place = filing_match.same_file_lines
 
 
 # Each state a shadow request can be in (``shadow_issues``), for a ruling's copy of the same

@@ -14,7 +14,7 @@ has a directory of its own: a bare ``__init__.py`` names no one file) and overla
 range wider than ``RANGE_CAP`` lines counts as its first line, so it does not swallow the file.
 Two filings of one run (one review pass) are held to the title alone, as before #2809: a pass
 that files two findings at one place meant two (review of #2812, F5, against the PR history).
-A ruling's own shadow request at one head (#2209) is still matched as before (``same_file_lines``).
+A ruling's own shadow request at one head (#2209) is held to the same rule (:func:`same_finding`).
 """
 from __future__ import annotations
 
@@ -37,13 +37,6 @@ _CITE = re.compile(r"(?<![\w./:-])((?:[\w.-]+/)*[\w-][\w.-]*):(\d{1,9})(?:-(\d{1
 def key(title) -> str:
     """A title as it is compared: case-folded, its whitespace collapsed."""
     return " ".join(str(title or "").casefold().split())
-
-
-def same_title(title: str, filed: list[str]) -> bool:
-    """Whether ``title`` is one of the normalized ``filed`` titles, or close to one."""
-    mine = key(title)
-    return any(mine == other or difflib.SequenceMatcher(None, mine, other).ratio() >= SIMILAR
-               for other in filed)
 
 
 def cited(body) -> tuple[str, int, int] | None:
@@ -69,16 +62,6 @@ def place(body) -> str | None:
 def parsed(text) -> tuple[str, int, int] | None:
     """A kept ``place`` back as ``(path, first, last)``; None for none or one unreadable."""
     return cited(text) if text else None
-
-
-def same_file_lines(one, other) -> bool:
-    """#2209's match of a ruling against its own shadow's request at one head: the same file
-    (one path may name it from deeper in the tree) and overlapping lines."""
-    if one is None or other is None:
-        return False
-    (a, a1, a2), (b, b1, b2) = one, other
-    return ((a == b or a.endswith("/" + b) or b.endswith("/" + a))
-            and a1 <= b2 and b1 <= a2)
 
 
 def _capped(found: tuple[str, int, int]) -> tuple[str, int, int]:
