@@ -19,7 +19,7 @@ from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from diaktoros import bounce, config, finding_status, gate, gh, prompts, review_kick, safe_push  # noqa: E402
+from diaktoros import bounce, config, gate, gh, prompts, review_kick, safe_push  # noqa: E402
 from diaktoros import explain_next  # noqa: E402
 from diaktoros import state as state_mod  # noqa: E402
 from diaktoros.broker import ipc as broker_ipc  # noqa: E402
@@ -62,6 +62,14 @@ class Home(unittest.TestCase):
                         (state, 1.0 if pushed else None, delivery))
         return self.sup.get(delivery)
 
+    def answered(self, statuses):
+        """The fixer's posted answers at ``HEAD``, stating ``statuses`` (``finding_status``)."""
+        row = self.add(HEAD, "t-answers", "succeeded", pushed=True)
+        with ledger.connect(self.db) as con:
+            con.execute("INSERT INTO fixer_answers(run_id,repo,pr,base,head,body,state,created,"
+                        "updated,statuses) VALUES(?,?,8,?,?,'a','posted',0,0,?)",
+                        (row["id"], REPO, HEAD, HEAD, json.dumps(statuses)))
+
     def files(self, files):
         return mock.patch.object(gh, "pr_files_read", return_value=(files, ""))
 
@@ -76,18 +84,27 @@ class Rule(Home):
 
     def test_the_reason_names_what_is_unfinished(self):
         with self.files(CODE + [{"filename": "diaktoros/y.py"}]):
-            self.assertEqual(bounce.reason(self.loop, self.st, 8),
+            self.assertEqual(bounce.reason(self.loop, 8, db=self.db),
                              "the PR changes code (`diaktoros/x.py` and 1 more) but no test file")
-        finding_status.record(self.st, 8, HEAD, {"F1": "fixed", "F2": "not-fixed"})
+        self.st.findings_put(8, {"findings": dict(OPEN), "last_head": HEAD})
+        self.answered({"F1": "fixed", "F2": "not-fixed"})
         with self.files(TESTED):
-            self.assertEqual(bounce.reason(self.loop, self.st, 8),
+            self.assertEqual(bounce.reason(self.loop, 8, db=self.db),
                              "the fixer's answers mark F2 not fixed")
+
+    def test_a_not_fixed_status_counts_only_while_its_finding_is_open(self):
+        # A newer review closed F2 after the answers that marked it: nothing is sent back.
+        self.answered({"F1": "fixed", "F2": "not-fixed"})
+        self.st.findings_put(8, {"findings": {**OPEN, "F2": {**OPEN["F2"], "state": "fixed"}},
+                                 "last_head": HEAD})
+        with self.files(TESTED):
+            self.assertEqual(bounce.reason(self.loop, 8, db=self.db), "")
 
     def test_a_tested_pr_or_an_unreadable_file_list_is_not_sent_back(self):
         for read in ((TESTED, ""), (None, "HTTP 502")):
             with self.subTest(read=read), \
                     mock.patch.object(gh, "pr_files_read", return_value=read):
-                self.assertEqual(bounce.reason(self.loop, self.st, 8), "")
+                self.assertEqual(bounce.reason(self.loop, 8, db=self.db), "")
 
     def test_the_setting_is_on_by_default_and_needs_fixer_pushes(self):
         self.assertTrue(config.bounce_before_review(self.loop))
@@ -108,7 +125,7 @@ class Hold(Home):
             self.add(head, turn_key)
             return "enqueued"
         with self.files(files), mock.patch.object(gate, "enqueue_isolated", side_effect=enqueue):
-            why = bounce.hold(self.loop, self.st, 8, head, "fixer", rounds, db=self.db)
+            why = bounce.hold(self.loop, 8, head, "fixer", rounds, db=self.db)
         return why, queued
 
     def test_an_untested_head_is_queued_as_a_bounce_turn_instead_of_its_review(self):
@@ -219,7 +236,7 @@ class Turn(Home):
 
     def test_its_launch_names_why_and_the_open_findings_and_needs_no_verdict(self):
         self.st.findings_put(8, {"findings": dict(OPEN), "last_head": HEAD})
-        finding_status.record(self.st, 8, HEAD, {"F1": "fixed", "F2": "not-fixed"})
+        self.answered({"F1": "fixed", "F2": "not-fixed"})
         launch = self.launch(TESTED)
         self.assertTrue(launch.scope.bounce)
         self.assertFalse(launch.scope.ci_fix)

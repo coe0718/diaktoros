@@ -495,6 +495,9 @@ class Prompts(Base):
         def no_other_read(loop, path, *args, **kwargs):
             if path.endswith("/pulls/7"):      # #511: the PR's closing issues (none here)
                 return {"number": 7, "body": ""}
+            if path == "/graphql":             # #2310: GitHub's closing list (none here)
+                return {"data": {"repository": {"pullRequest": {
+                    "closingIssuesReferences": {"nodes": []}}}}}
             raise AssertionError(f"unexpected GitHub read {path}")
         patch = mock.patch.object(gh, "api", side_effect=_ci_green.green(no_other_read))
         patch.start()

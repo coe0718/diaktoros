@@ -35,6 +35,7 @@ import time
 import unittest
 from urllib.parse import parse_qs, urlsplit
 
+import _ci_green  # GitHub's closing-issue query (#2310) answered as "none"
 from diaktoros import run_supervisor
 from diaktoros.state import ledger
 from diaktoros.inference_proxy import PATH
@@ -219,6 +220,9 @@ class World(http.server.BaseHTTPRequestHandler):
                 self._send(200, {'id': 'x', 'object': 'chat.completion', 'model': 'fixture-model',
                                  'choices': [{'index': 0, 'finish_reason': 'stop', 'message': {
                                      'role': 'assistant', 'content': 'Looks right.'}}]})
+        elif _ci_green.closing_query(self.path, data):
+            # #2310: GitHub's closing-issue query is a reader POST; this PR closes no issue.
+            self._send(200, _ci_green.no_closing_issues())
         elif self.path == f'/repos/{REPO}/pulls/7/reviews':
             rid = len(world['reviews']) + 1
             world['reviews'].append({

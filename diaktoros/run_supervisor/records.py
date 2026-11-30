@@ -37,12 +37,14 @@ class LedgerRecords(ShadowIssueRecords):
 
     def begin_answers(self, run_id: str, repo: str, pr: int, base: str, head: str,
                       body: str, state: str = 'posting', error: str | None = None,
-                      dispute: bool = False) -> None:
+                      dispute: bool = False, statuses: dict | None = None) -> None:
         """Durably record the fixer's one answers comment before (or instead of) its POST.
 
         Only a running fixer run whose push was confirmed may record one, once (the run ID is the
         primary key): a second attempt is a refusal, never a second comment. A 'denied' row (no
-        POST was made) is replaced, so a re-armed run can still answer (#2320)."""
+        POST was made) is replaced, so a re-armed run can still answer (#2320). ``statuses``, the
+        fixer's status of each finding (#2795, ``finding_status``), is kept in the same row, so it
+        is durable exactly when the answers are; None for answers that answer no finding."""
         if state not in ('posting', 'denied') or not isinstance(body, str) or not body.strip():
             raise ValueError('invalid answers record')
         with self._connect() as con:
@@ -65,8 +67,9 @@ class LedgerRecords(ShadowIssueRecords):
             ci_decline.drop_stale(con, run_id, body)  # an earlier attempt's decline is not these answers (#2670)
             now = time.time()
             con.execute('INSERT OR REPLACE INTO fixer_answers(run_id,repo,pr,base,head,body,state,'
-                        'error,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?)',
-                        (run_id, repo, pr, base, head, body, state, error, now, now))
+                        'error,created,updated,statuses) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                        (run_id, repo, pr, base, head, body, state, error, now, now,
+                         None if statuses is None else json.dumps(statuses, sort_keys=True)))
             con.execute('COMMIT')
 
     def record_dispute(self, run_id: str, repo: str, pr: int, head: str, body: str) -> None:

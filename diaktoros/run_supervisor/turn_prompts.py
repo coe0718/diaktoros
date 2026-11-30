@@ -38,7 +38,7 @@ def ci_fix_prompt(loop: dict, row, state, names: list[str]) -> str:
             + ci_fix.section(loop, state, names))
 
 
-def bounce_prompt(loop: dict, row, st, why: str) -> str:
+def bounce_prompt(loop: dict, row, st, why: str, db=None) -> str:
     """The bounce turn's prompt (#2795): the rule, the PR's issues and maintainers' comments
     (the shared reader, #515), then why the head came back and the open findings, last."""
     from .. import bounce, gh, issue_facts, prompts
@@ -47,7 +47,7 @@ def bounce_prompt(loop: dict, row, st, why: str) -> str:
             + prompts.fixer_check_section(loop)
             + prompts.registry_section(None)
             + issue_facts.section(loop, row['pr'])
-            + bounce.section(st, row['pr'], why))
+            + bounce.section(st, row['repo'], row['pr'], why, db))
 
 
 def reproduction_section(loop: dict, row) -> str:

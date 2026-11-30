@@ -379,7 +379,7 @@ def bounced(loop: dict, st, number: int, head: str, action: str, sender: str, au
     if asked or (action == "review_requested" and sender not in set(loop["fixers"])):
         return
     release_handoff(loop, st, number, action, sender)
-    why = bounce.hold(loop, st, number, head, author, rounds, log=log)
+    why = bounce.hold(loop, number, head, author, rounds, log=log)
     if why:
         silence(why)
 

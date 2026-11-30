@@ -255,5 +255,39 @@ print('FOUNDATION_READY')
             self.assertIn('test result: ok', result.stdout)
 
 
+class NativeOptInGate(unittest.TestCase):
+    """The DIAKTOROS_NATIVE_MACOS opt-in, pinned on every platform (#2615).
+
+    The darwin-only class above never runs on Linux CI, so this one patches the
+    platform, clears the environment and stubs the tool and shell checks, then
+    drives the gate through ``contained.run``, the entry point every turn uses.
+    """
+
+    def dispatch(self, environ):
+        """``contained.run`` on a stubbed darwin host; returns (result or error, native mock)."""
+        with mock.patch.object(sys, 'platform', 'darwin'), \
+                mock.patch.dict(os.environ, environ, clear=True), \
+                mock.patch.object(native_backend.os, 'access', return_value=True), \
+                mock.patch.object(native_backend.native_shell, 'source', return_value=None), \
+                mock.patch.object(native_backend, 'run', return_value='dispatched') as native:
+            try:
+                return contained.run(entry=['/usr/bin/true']), native
+            except contained.ContainmentUnavailable as error:
+                return error, native
+
+    def test_contained_run_refuses_without_opt_in_before_native_dispatch(self):
+        for environ in ({}, {'DIAKTOROS_NATIVE_MACOS': '0'}):
+            with self.subTest(environ=environ):
+                outcome, native = self.dispatch(environ)
+                self.assertIsInstance(outcome, contained.ContainmentUnavailable)
+                self.assertRegex(str(outcome), 'opt-in')
+                native.assert_not_called()
+
+    def test_contained_run_dispatches_with_opt_in(self):
+        outcome, native = self.dispatch({'DIAKTOROS_NATIVE_MACOS': '1'})
+        self.assertEqual(outcome, 'dispatched')
+        native.assert_called_once()
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -24,10 +24,10 @@ class BounceTurns:
         if not config.bounce_before_review(loop):
             raise ValueError('bounces before review are off for this loop')
         st = state_mod.state_for(loop)
-        why = bounce.reason(loop, st, row['pr'])
+        why = bounce.reason(loop, row['pr'], self.db)
         if not why:
             raise ValueError(bounce.NOTHING_LEFT)
-        return _Launch(turn_prompts.bounce_prompt(loop, row, st, why), broker_ipc.RunScope(
+        return _Launch(turn_prompts.bounce_prompt(loop, row, st, why, self.db), broker_ipc.RunScope(
             row["repo"], row["pr"], row["head"], row["seat"], head["ref"], row['id'],
             str(self.db), row['generation'], bounce=True))
 

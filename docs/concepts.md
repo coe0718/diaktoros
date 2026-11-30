@@ -88,8 +88,9 @@ With its answers, a fixer turn may give its own status of each finding it answer
 broker refuses, before the request is spent, an id that is not a finding open at the head, a
 status other than those three, and `--findings` without answers or on a `--decline`. The host adds
 one line naming each status at the end of the answers comment and keeps the statuses per PR
-(`finding-status.json` in the loop's state directory), with the head they answered. Answers
-without `--findings` clear them; a CI-fix turn's leave them as they were.
+(in the answers' own ledger row, written with them), with the head they answered. Answers
+without `--findings` clear them. A CI-fix turn's and a conflict-resolution turn's answers answer
+no finding: they leave the statuses as they were, and `--findings` is refused on them.
 
 ### A head sent back before its review
 
@@ -184,8 +185,17 @@ is exempt from the citation check and may block while saying what it could not s
 
 ### PRs that close an issue: the Requirements check
 
-When a PR body says `Fixes #N` (or `Closes`/`Resolves`), the host gives the reviewer and the
-fixer the closing issues' title and body, plus the loop maintainers' comments, as data. Bounds:
+When a PR closes an issue, the host gives the reviewer and the
+fixer the closing issues' title and body, plus the loop maintainers' comments, as data. The
+closing issues are GitHub's own list (`closingIssuesReferences`, one GraphQL query as the reader,
+the first ten), so an issue linked in the "Development" sidebar counts (#2310), followed by the
+closing references in the body: `Fixes #N` (or `Closes`/`Resolves`), `Fixes owner/repo#N` or
+`Fixes https://github.com/owner/repo/issues/N`, for this repository only; another repository's
+issue is never one. When the query fails, or GitHub lists nothing (it lists only a PR into the
+default branch), the body alone decides. The fixer gate's cycle check (#754: a blocking finding
+that names an issue the PR closes goes to a ruling, not a fix round) counts the same issues: it
+sends that query only when a blocking finding names a number the body and the branch don't
+already make the PR's own, and with no answer the body alone decides there too. Bounds:
 at most three issues; title 256 bytes and body 8,000 bytes; the 20 newest maintainer comments,
 4,000 bytes each and 16 KiB in total. Anyone else's comment is not shown. Maintainers' comments
 on the PR itself are read too, so a deferral can live there (#666). Those PR comments, with the

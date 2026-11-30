@@ -7,6 +7,12 @@ role, keyword or ``**`` passing, a rebound constant, ``setattr``, ``exec`` and n
 and fails closed on what it cannot read. It is not a proof against code written to evade it: a
 static scan of Python never finishes. Code review covers that, and ``broker.audit_vocabulary``
 refuses any line outside ``AUDIT_ROLES`` and ``AUDIT_OPERATIONS`` as it is written.
+
+It sits in ``tools/``, outside the test paths, because two scans read it: the audit guard
+(``tests/_audit_writers.py``) and the hint scan (``tools/hint_spelling.py``, #2668). The host's
+base-failure proof (``change_proof.apply_tests``) copies a PR's test paths onto the base, so on a
+test path a PR's change to it would be the head's on both sides (#2784 review F2). Standard
+library only.
 """
 from __future__ import annotations
 
@@ -155,6 +161,25 @@ def _other_setattr(node, up) -> bool:
     if isinstance(node, ast.alias):
         return {node.name.partition('.')[0], node.name.rpartition('.')[2]} & _SETATTR != set()
     return isinstance(node, ast.Constant) and node.value in _SETATTR
+
+
+def touches_namespace(tree) -> bool:
+    """Whether ``tree`` reaches a module's namespace in any way at all (#2668), the coarser rule
+    the hint scan (``tools/hint_spelling.py``) applies where ``module_bindings`` names a target:
+    a ``globals``, ``locals`` or ``vars`` named or called (a read too), a ``__dict__``, any
+    spelling of ``setattr`` (``_SETATTR``, a direct call included), or ``sys.modules`` (any
+    ``.modules`` attribute, or ``from sys import modules``)."""
+    for node in ast.walk(tree):
+        if _namespace(node) or (isinstance(node, ast.Name) and node.id in _NAMESPACES | _SETATTR):
+            return True
+        if isinstance(node, ast.Attribute) and node.attr in _SETATTR | {'modules'}:
+            return True
+        if (isinstance(node, ast.ImportFrom) and node.module == 'sys'
+                and any(alias.name in ('modules', '*') for alias in node.names)):
+            return True
+        if isinstance(node, ast.Constant) and node.value in _SETATTR:
+            return True
+    return False
 
 
 def module_bindings(trees, modules=frozenset()) -> Counter:

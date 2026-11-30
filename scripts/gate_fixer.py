@@ -70,14 +70,16 @@ def _escalate_instead(loop: dict, st, number: int, pr_head: str, prior: int, pr:
     """A ruling instead of a fix round at this changes-requested verdict, when one is owed: the
     operator's pending escalation (#1246), else a blocking finding that names the PR itself or
     an issue it closes (#754: the fixer cannot deliver its own PR's work, and a round there only
-    burns the cap). Returns only when neither applies, and the fixer gets the finding."""
+    burns the cap), a UI-linked issue included (#2310, ``issue_facts.cited_own_work``). Returns
+    only when neither applies, and the fixer gets the finding."""
     pending = escalate_pending.get(st, number)
     if pending:
         _take_pending_escalation(loop, st, number, pr_head, prior, pending)
     # #2548: the ids recorded before this review, so a state line reads as the broker read it.
     known = findings.recorded_before(st.findings_get(number), review.get("id"))
     cited = issue_facts.cited_own_work(loop, number, pr.get("body"),
-                                       (pr.get("head") or {}).get("ref"), review.get("body"), known)
+                                       (pr.get("head") or {}).get("ref"), review.get("body"), known,
+                                       read_linked=True)
     if not cited:
         return
     import secrets

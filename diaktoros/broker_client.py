@@ -358,8 +358,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument('--findings',
                         help='request_review, with --answers-file: your status of each finding '
                              'you answer, e.g. "F1=fixed,F2=not-fixed,F3=disputed" (each id a '
-                             'finding open at this head); a not-fixed one sends the head back '
-                             'to you before it is reviewed')
+                             'finding open at this head), listed by the host on your answers '
+                             'comment')
     parser.add_argument('--title', help='open_pr: the PR title; file_issue: the issue title '
                                         '(one line)')
     parser.add_argument('--repro', nargs='+', default=[],

@@ -26,7 +26,7 @@ import time
 
 from .. import envnames, run_supervisor, util
 from ..hostdirs import WORKER_ENV, in_worker
-from . import claims, poller, waits
+from . import claims, pidpin, poller, waits
 
 
 def process_state(pid: int | None, launched: float | None) -> str:
@@ -268,7 +268,11 @@ def signal_lingerer(db: Path, pid: int, sig: int, wait: float = 5) -> bool:
     """Send ``sig`` to ``pid`` only while it is still inside its ``lingering`` block, and say
     whether it was sent (#1830). The check and the signal are made under the gate's lock, which
     the lingerer must take to leave the block: it cannot wake, release its mark and start work
-    between the two. A worker that has left, or that has no gate, is not signalled."""
+    between the two. A worker that has left, or that has no gate, is not signalled.
+
+    The signal goes to the process pinned before the check, not to the number (#2448): one
+    reaped after the check is not signalled in its PID's next holder's place, within the limits
+    the ``pidpin`` module states."""
     mark = linger_mark(db, pid)
     try:
         fd = os.open(_gate(mark), os.O_RDONLY)     # never created here: no gate, no lingerer
@@ -277,10 +281,12 @@ def signal_lingerer(db: Path, pid: int, sig: int, wait: float = 5) -> bool:
     try:
         if not _flock_within(fd, wait):            # the lingerer is leaving; it frees this soon
             return False
-        if not os.path.samestat(os.fstat(fd), os.stat(_gate(mark))) or not _held(mark):
-            return False                           # it left (and removed the gate) meanwhile
-        os.kill(pid, sig)
-        return True
+        with pidpin.pinned(pid) as process:        # before the check: the checked one is pinned
+            if process is None:
+                return False
+            if not os.path.samestat(os.fstat(fd), os.stat(_gate(mark))) or not _held(mark):
+                return False                       # it left (and removed the gate) meanwhile
+            return process.send(sig)
     except OSError:
         return False
     finally:

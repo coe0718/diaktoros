@@ -61,10 +61,16 @@ def untested(files) -> list[str]:
     return [p for p in paths if p and not scope_lock.is_test_or_doc(p)]
 
 
-def reason(loop: dict, st, number: int) -> str:
+def reason(loop: dict, number: int, db=None) -> str:
     """Why the PR's head goes back to the fixer, ``""`` when it does not (or the file list
-    cannot be read: the review then runs, as before)."""
-    open_ = finding_status.not_fixed(st, number)
+    cannot be read: the review then runs, as before). ``db`` is the run ledger the fixer's
+    statuses are kept in (``finding_status``; None: the host's)."""
+    from . import findings, state as state_mod
+    still = set(findings.open_ids(state_mod.state_for(loop).findings_get(number)))
+    # Only a finding still open counts: a status that outlived a newer review (its answers' record
+    # failed, say) sends nothing back for a finding that review closed (#2808 review).
+    open_ = [fid for fid in finding_status.not_fixed(ci_fix.db_path() if db is None else db,
+                                                     loop["repo"], number) if fid in still]
     if open_:
         return f"the fixer's answers mark {', '.join(open_)} not fixed"
     files, _error = gh.pr_files_read(loop, number)
@@ -75,12 +81,12 @@ def reason(loop: dict, st, number: int) -> str:
     return ""
 
 
-def section(st, number: int, why: str) -> str:
+def section(st, repo: str, number: int, why: str, db=None) -> str:
     """The bounce turn's facts, last in its prompt: why the head came back, then each finding
     open at it (the reviewer's words, quoted as data) with the fixer's last status of it."""
     from . import findings
     entry = st.findings_get(number)
-    statuses = finding_status.read(st, number)[1]
+    statuses = finding_status.read(ci_fix.db_path() if db is None else db, repo, number)[1]
     found = entry.get("findings") if isinstance(entry.get("findings"), dict) else {}
 
     def said(fid: str) -> str:
@@ -101,7 +107,7 @@ def bounces(loop: dict, author: str) -> bool:
             and author in {str(x).lower() for x in loop.get("fixers") or []})
 
 
-def hold(loop: dict, st, number: int, head: str, author: str, rounds: int, *, db=None,
+def hold(loop: dict, number: int, head: str, author: str, rounds: int, *, db=None,
          log=lambda _msg: None) -> str:
     """The gate's step before it queues a fixer head's review: ``""`` to queue it, or why it is
     not queued (a bounce turn at this head is queued or running, or one was queued now)."""
@@ -116,7 +122,7 @@ def hold(loop: dict, st, number: int, head: str, author: str, rounds: int, *, db
     spent = sum(1 for r in earlier if str(r["turn_key"]).startswith(f"{KEY}{rounds}:"))
     if spent >= MAX:
         return ""
-    why = reason(loop, st, number)
+    why = reason(loop, number, db)
     if not why:
         return ""
     from . import gate
