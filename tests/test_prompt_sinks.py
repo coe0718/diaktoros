@@ -29,6 +29,7 @@ class EveryBuilderCallsTheReader(unittest.TestCase):
     BUILDERS = {"diaktoros/run_supervisor/turn_prompts.py::isolated_prompt",
                 "diaktoros/run_supervisor/turn_prompts.py::conflict_prompt",
                 "diaktoros/run_supervisor/turn_prompts.py::ci_fix_prompt",
+                "diaktoros/run_supervisor/turn_prompts.py::bounce_prompt",
                 "diaktoros/run_supervisor/turn_prompts.py::issue_fix_prompt",
                 "diaktoros/run_supervisor/turn_prompts.py::triage_prompt"}
 

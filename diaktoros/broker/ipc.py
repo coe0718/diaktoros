@@ -64,6 +64,10 @@ class RunScope:
     # A CI-fix turn (#306): the host handed the fixer a failed check, not a verdict. Its push needs
     # no changes-requested review at the head, and its review request none either. Host-built.
     ci_fix: bool = False
+    # A bounce turn (#2795): the host sent this head back to the fixer before its review (no test
+    # changed, or a finding its answers marked not fixed). Like a CI fix, its push needs no
+    # changes-requested review at the head. Host-built.
+    bounce: bool = False
     # An adjudicator's turn (#1112): the run id of the shadow review its prompt showed ('' when
     # it showed none), recorded with its ruling so a later shadow review is never read as
     # overruled by it. None: not an adjudicator scope. Host-built, like every field here.
@@ -419,7 +423,8 @@ class RunBroker(broker_issues.IssueWrites):
                                     manifest=request["manifest"],
                                     **({"merge": dict(self.scope.merge)}
                                        if self.scope.merge else {}),
-                                    ci_fix=self.scope.ci_fix,
+                                    # No verdict to answer: a CI fix, or a bounce (#2795).
+                                    ci_fix=self.scope.ci_fix or self.scope.bounce,
                                     shadow_fix=self.scope.shadow_fix,
                                     ledger_db=self.scope.ledger_db)
             # safe_push returns only after exact ref + PR readback and
@@ -465,6 +470,12 @@ class RunBroker(broker_issues.IssueWrites):
         if len(raw) > MAX_REQUEST:
             raise ProtocolError("request too large")
         return request.get("findings")
+
+    def _may_answer_only(self) -> bool:
+        """Whether this turn's answers may be its one write with nothing pushed: a partial view
+        (#93, #110), or a head sent back before its review (#2795) whose fixer found nothing to
+        change; ``bounce.after_turn`` then hands the head to the reviewer gate."""
+        return bool(self._partial_view()) or self.scope.bounce
 
     def _take_statuses(self, statuses, answers: bool, decline: str) -> None:
         """#2795: the fixer's status of each finding rides on its answers, never on a decline,
@@ -616,7 +627,7 @@ class RunBroker(broker_issues.IssueWrites):
         if dispute or decline:
             verdict = ""
         answers_only = (operation == "request_review" and not self._pushed_head
-                        and (bool(self._partial_view()) or dispute or bool(decline)))
+                        and (self._may_answer_only() or dispute or bool(decline)))
         if (operation == "request_review" and self.require_push and not self._pushed_head
                 and not answers_only):
             raise ProtocolError("fixer must publish a confirmed push first")

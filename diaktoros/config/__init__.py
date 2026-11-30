@@ -272,6 +272,7 @@ DEFAULTS: dict = {
     "review_only_daily": None,  # reviewer turns a day on review-only PRs; None = no cap
     "ci_fix_cap": None,       # CI-fix turns per PR before a red head's review waits; None = 3
     "fixer_scope_lock": False,  # hold a fix round that changes files its findings do not name (#482)
+    "bounce_before_review": True,  # send an unfinished fixer head back before its review (#2795)
     "adjudicator_approves": False,  # an ACCEPT ruling approves as the adjudicator (#905)
     "adjudicator_file_issues": False,  # a ruling's non-blocking findings become issues (#1864)
     "change_proof": False,    # the host proves each reviewed head's changed tests (#1782)
@@ -1355,6 +1356,13 @@ def fix_ci(loop: dict) -> bool:
     """Whether a failed required check on a fixer's PR becomes a fixer turn (#306). Off unless
     set, and it needs unattended fixer pushes too, which it never turns on."""
     return loop.get("fix_ci") is True and unattended_fixer_push_enabled(loop)
+
+
+def bounce_before_review(loop: dict) -> bool:
+    """Whether a fixer's head goes back to the fixer before its review when the PR changes code
+    but no test, or the fixer's answers mark a finding not fixed (#2795). On unless set false,
+    and it needs unattended fixer pushes, which it never turns on."""
+    return loop.get("bounce_before_review") is not False and unattended_fixer_push_enabled(loop)
 
 
 def fixer_scope_lock(loop: dict) -> bool:

@@ -369,6 +369,11 @@ config_schema:
     type: bool
     default: false
     description: "On: a fix round that changes files the open findings do not name (other than their tests and docs) is held for a maintainer, with a notice listing the extra files; `hermes dk retry` lets it through. Only takes effect with unattended fixer pushes on. Off: no check."
+  bounce_before_review:
+    label: "Send unfinished fixes back before review"
+    type: bool
+    default: true
+    description: "On: a fixer's head goes back to the fixer, before a review verdict is spent on it, when its PR changes code but no test or the fixer's answers mark a finding not fixed; at most twice per verdict. Only takes effect with unattended fixer pushes on. Off: every fixer head is reviewed as it comes."
   adjudicator_approves:
     label: "Approve on an adjudicator ACCEPT"
     type: bool

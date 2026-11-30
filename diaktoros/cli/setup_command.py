@@ -263,7 +263,7 @@ def _setup_setting_argv(args, d: dict, interactive: bool) -> list[str]:
               [name for name in str(d["operator_agents"]).split(",") if name.strip()])
     argv += [f"--operator-agent={name.strip()}" for name in agents]
     argv += _given(args, ("review_only_update", "ci_webhook", "comment_webhook", "protection_webhook",
-                          "fixer_scope_lock",
+                          "fixer_scope_lock", "bounce_before_review",
                           "adjudicator_approves",
                           "adjudicator_file_issues", "change_proof", "main_flake_rerun",
                           "update_behind", "review_only_rerequest_grants"))

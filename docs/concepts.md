@@ -91,6 +91,28 @@ one line naming each status at the end of the answers comment and keeps the stat
 (`finding-status.json` in the loop's state directory), with the head they answered. Answers
 without `--findings` clear them; a CI-fix turn's leave them as they were.
 
+### A head sent back before its review
+
+With `bounce_before_review` on (the default; it needs unattended fixer pushes), the reviewer gate
+does not queue the review of a fixer's head when the head is plainly not ready (#2795). Instead it
+queues a **bounce** turn: a fixer turn at the same head, keyed `bounce:<verdicts so far>:<n>`. It
+does this when either holds:
+
+- the PR's diff against its base changes code but no test file (a path `ci_fix.TEST_PATH`
+  matches; docs count as neither);
+- the fixer's last answers mark a finding `not-fixed`.
+
+The bounce turn is told why and shown the open findings with its own statuses. It pushes the
+missing work and requests the review again, which goes through the same check. If it finds nothing
+to change, it posts its answers with nothing pushed. A bounce spends no verdict and counts against
+the fixer's daily cap. At most two happen per verdict. After that, and at a head whose bounce turn
+has ended, the review runs as before. A bounce turn that ends without a push (done, failed or
+cancelled) hands its head to the reviewer gate itself.
+
+A maintainer's review request, a `review --reconsider` and a dispute are never sent back. While a
+bounce is open, `explain` shows the gate's decision ("goes back to the fixer before its review:
+…") and names the fixer turn as the bounce turn.
+
 The watchdog does not call the head a stall. With an adjudicator route it hands the head to a
 ruling (`escalated: the fixer disputed the review …`, `by: dispute`); without one, the notice
 names the operator's choices: dismiss the review and ask for a fresh one, `escalate`, or merge on

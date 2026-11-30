@@ -28,6 +28,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from diaktoros import (  # noqa: E402
     app_ingress,
+    bounce,
     config,
     gate,
     gh,
@@ -365,7 +366,30 @@ def decide(payload: dict, reconsider: str | None = None) -> None:
 
     rounds = check_caps(loop, st, number, head, reviews, action, sender, author, current,
                         dispute_key)
+    bounced(loop, st, number, head, action, sender, author, rounds,
+            asked=bool(reconsider_key or dispute_key))
     queue_review(loop, st, number, head, turn_key, action, sender, author, rounds)
+
+
+def bounced(loop: dict, st, number: int, head: str, action: str, sender: str, author: str,
+            rounds: int, asked: bool) -> None:
+    """#2795: a fixer head that is not ready goes back to the fixer instead of to its review
+    (``bounce.hold``), the fixer's seat freed first, as a handoff frees it. Never when a
+    maintainer asked for this review (their request, a reconsider) or the fixer disputed it."""
+    if asked or (action == "review_requested" and sender not in set(loop["fixers"])):
+        return
+    release_handoff(loop, st, number, action, sender)
+    why = bounce.hold(loop, st, number, head, author, rounds, log=log)
+    if why:
+        silence(why)
+
+
+def release_handoff(loop: dict, st, number: int, action: str, sender: str) -> None:
+    """Free the fixer's seat when this event is the fixer's handoff (see ``queue_review``)."""
+    handoff = action == "review_requested" and (sender in set(loop["fixers"])
+                                                or sender in loop["reviewers"])
+    if handoff and st.release_if("fixer", gate.seat_key(loop, number)):
+        log(f"released fixer seat for {gate.seat_key(loop, number)}")
 
 
 def queue_review(loop: dict, st, number: int, head: str, turn_key: str, action: str,
@@ -377,10 +401,7 @@ def queue_review(loop: dict, st, number: int, head: str, turn_key: str, action: 
     # reopened) is *not* a handoff, so if the fixer still holds this PR the claim below queues us.
     # A maintainer's request (#375) asks for a review; it is not the fixer finishing, so it never
     # frees the fixer's slot — if the fixer still holds the PR, the claim below queues the review.
-    handoff = action == "review_requested" and (sender in set(loop["fixers"])
-                                                or sender in loop["reviewers"])
-    if handoff and st.release_if("fixer", gate.seat_key(loop, number)):
-        log(f"released fixer seat for {gate.seat_key(loop, number)}")
+    release_handoff(loop, st, number, action, sender)
     gate.drain_seat(loop, "fixer")
 
     gate.block_pr_agent(
