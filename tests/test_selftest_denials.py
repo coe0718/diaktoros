@@ -120,8 +120,9 @@ class DenialFixKeys(SelftestBase):
                 self.assertRaises(broker.BrokerUnchecked) as caught:
             broker.authorize(loop, repo="acme/widgets", number=7, head=HEAD,
                              role="reviewer", branch="fix-7", operation="review")
+        self.assertEqual(str(caught.exception), "could not mint a token for fixer (HTTP 502)")
         self.assertNotEqual(selftest_denials.fix_for(str(caught.exception)), selftest_denials.GENERIC)
-        raised.add(str(caught.exception).replace("token for fixer", "token for {identity}"))
+        raised.add("could not mint a token for {identity}")           # its cause is no part of the key
         with self.assertRaises(broker.BrokerDenied) as caught:      # a malformed head (#2704)
             broker.authorize(loop, repo="acme/widgets", number=7, head="bad",
                              role="reviewer", branch="fix-7", operation="review")

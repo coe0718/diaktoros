@@ -21,7 +21,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from diaktoros import broker, gh, observer, run_supervisor, safe_push, trusted_turn  # noqa: E402
+from diaktoros import broker, gh, github_app, observer, run_supervisor, safe_push, trusted_turn  # noqa: E402
 from diaktoros import state as state_mod  # noqa: E402
 from diaktoros.broker import ipc as broker_ipc  # noqa: E402
 from diaktoros.state import ledger  # noqa: E402
@@ -100,6 +100,18 @@ class Refused(Base):
         with ledger.connect(self.db, row_factory=sqlite3.Row) as con:
             return run_supervisor.write_records(con, self.run_id)
 
+    def mint_fails(self, error):
+        """The fixer's App installation token cannot be minted: ``_mint``'s own words."""
+        real = gh.token
+
+        def token(loop, login=None):
+            if login == "fix":
+                raise github_app.AppError(f"App fix could not mint a token for {REPO} ({error})")
+            return real(loop, login)
+        patch = mock.patch.object(gh, "token", side_effect=token)
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def assert_retried(self, cause):
         """Withdrawn: no record, nothing announced by the broker, and the turn fails retryable
         with the cause."""
@@ -158,6 +170,11 @@ class Transient(Refused):
                 self.open_pr()
                 self.assert_retried("token principal cannot be verified")
 
+    def test_an_app_token_github_could_not_mint_for_now_is_retried_with_its_answer(self):
+        self.mint_fails(RATE_LIMIT)
+        self.open_pr()
+        self.assert_retried("could not mint a token for fix (HTTP 403: API rate limit exceeded")
+
     def test_a_server_error_reading_the_branch_is_retried(self):
         self.branch = (None, BAD_GATEWAY)
         self.open_pr()
@@ -200,6 +217,11 @@ class Deterministic(Refused):
                 self.open_pr()
                 self.assert_denied(f"token principal cannot be verified ({cause})")
 
+    def test_an_app_token_github_refused_to_mint_is_denied_with_its_answer(self):
+        self.mint_fails(NOT_FOUND)
+        self.open_pr()
+        self.assert_denied("could not mint a token for fix (HTTP 404: Not Found)")
+
     def test_a_prerequisite_github_answered_with_a_404_is_denied(self):
         state_mod.state_for(self.loop).issue_dep_add(12, 5, {"by": "operator"})
         self.errors = {f"/repos/{REPO}/issues/5": NOT_FOUND}
@@ -234,12 +256,14 @@ class FirstRead(Refused):
         self.assertIn("issue unreadable (GitHub read failed: HTTP 403: API rate limit",
                       str(raised.exception))
 
-    def test_a_404_still_fails_the_turn(self):
+    def test_a_404_still_fails_the_turn_and_names_it(self):
         self.errors = {ISSUE: NOT_FOUND}
         self.open_pr(broker_ipc.ProtocolError)
         self.assertEqual(self.server.retry_reason, "")
-        with self.assertRaises(trusted_turn.TurnDenied):
+        with self.assertRaises(trusted_turn.TurnDenied) as denied:
             trusted_turn._require_published(SimpleNamespace(returncode=0), self.server)
+        self.assertIn("issue unreadable (GitHub read failed: HTTP 404: Not Found)",
+                      str(denied.exception))
 
     def test_a_later_request_refused_for_good_is_not_retried_on_the_earlier_cause(self):
         # The latest refusal decides: a rate limit, then a 404, fails the turn on the 404.
@@ -248,15 +272,17 @@ class FirstRead(Refused):
         self.errors = {ISSUE: NOT_FOUND}
         self.assertIn("HTTP 404: Not Found", self.open_pr(broker_ipc.ProtocolError))
         self.assertEqual(self.server.retry_reason, "")
-        with self.assertRaises(trusted_turn.TurnDenied):
+        with self.assertRaises(trusted_turn.TurnDenied) as denied:
             trusted_turn._require_published(SimpleNamespace(returncode=0), self.server)
+        self.assertIn("HTTP 404: Not Found", str(denied.exception))
+        self.assertNotIn("rate limit", str(denied.exception))
 
     def test_a_later_request_that_gets_past_it_is_not_retried(self):
         self.errors = {ISSUE: RATE_LIMIT}
         self.open_pr(broker_ipc.ProtocolError)
         self.errors = {}
         self.assertEqual(self.open_pr(None), {"accepted": True})
-        self.assertEqual(self.server.retry_reason, "")
+        self.assertEqual((self.server.retry_reason, self.server.refusal), ("", ""))
         trusted_turn._require_published(SimpleNamespace(returncode=0), self.server)
 
 

@@ -87,7 +87,8 @@ def _verify_identities(loop: dict, identities: tuple, names: str, *,
             if not gh.token(loop, identity):
                 raise denied(f"empty token for {identity}")
         except github_app.AppError as exc:     # an App's token: minted over the network
-            raise unchecked(f"could not mint a token for {identity}") from exc
+            cause = f" ({gh.failure_reason(str(exc))})"     # GitHub's answer (#1655)
+            raise unchecked(f"could not mint a token for {identity}{cause}") from exc
         except gh.GitHubError as exc:          # no token file
             raise denied(f"missing token for {identity}") from exc
         gh._LAST.error = ""

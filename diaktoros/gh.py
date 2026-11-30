@@ -339,7 +339,8 @@ def failure_reason(error: str) -> str:
     if status is None:
         return one_line(_SECRETISH.sub("[REDACTED]", error or ""), 160)
     match = _MESSAGE.search(error)
-    text = match.group(1).replace('\\"', '"') if match else error.split(f"HTTP {status}", 1)[1]
+    text = (match.group(1).replace('\\"', '"') if match
+            else error.split(f"HTTP {status}", 1)[1].strip().rstrip(")"))   # "… (HTTP 502)"
     text = one_line(_SECRETISH.sub("[REDACTED]", text.strip()), 160)
     return f"HTTP {status}: {text}" if text else f"HTTP {status}"
 

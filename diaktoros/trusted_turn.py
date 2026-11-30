@@ -961,7 +961,7 @@ def _run_sandbox(native: bool, *, inference, observed, timeout, stop, workspace,
 def _require_published(result, broker) -> None:
     """A clean exit must have completed the turn's one scoped write through the broker. A write
     refused before it began on a read that may answer later is retried, however the agent
-    exited (#1655)."""
+    exited; one refused for good is named in the failure (#1655)."""
     if getattr(broker, 'retry_reason', ''):
         from . import run_supervisor
         raise run_supervisor.RetryableError(broker.retry_reason)
@@ -969,7 +969,9 @@ def _require_published(result, broker) -> None:
         if not broker.requests:
             raise TurnUnpublished('agent exited without a confirmed scoped write '
                                   '(it never called the broker)')
-        raise TurnDenied('agent exited without a confirmed scoped write')
+        refusal = getattr(broker, 'refusal', '')          # the write's last refusal (#1655)
+        raise TurnDenied('agent exited without a confirmed scoped write'
+                         + (f' (last refused: {refusal})' if refusal else ''))
 
 
 def _broker_stuck(in_flight: BaseException | None) -> None:
