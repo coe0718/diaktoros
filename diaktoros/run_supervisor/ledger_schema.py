@@ -41,10 +41,12 @@ CREATE TABLE IF NOT EXISTS rulings (
 );
 -- The fixer's one answers comment per run (#52): 'posting' is committed before the POST, so a
 -- lost response is 'uncertain' and never replayed. head is the pushed head it was posted at.
+-- statuses (#2795): the fixer's status of each finding its answers give (``--findings``), as a
+-- JSON object, '{}' for answers that give none; NULL for a CI-fix turn's, which answer no finding.
 CREATE TABLE IF NOT EXISTS fixer_answers (
  run_id TEXT PRIMARY KEY REFERENCES runs(id), repo TEXT NOT NULL, pr INTEGER NOT NULL,
  base TEXT NOT NULL, head TEXT NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL,
- comment_id INTEGER, error TEXT, created REAL NOT NULL, updated REAL NOT NULL
+ comment_id INTEGER, error TEXT, created REAL NOT NULL, updated REAL NOT NULL, statuses TEXT
 );
 -- A fixer's dispute (#401): every finding answered as not a defect, nothing pushed. One per
 -- run; notice is the operator outbox state (pending -> sending -> delivered), claim-before-send.
@@ -264,6 +266,8 @@ def migrate(con: sqlite3.Connection) -> None:
         con.execute('ALTER TABLE rulings ADD COLUMN shadow_run TEXT')   # #1112
     if 'attempts' not in {r[1] for r in con.execute('PRAGMA table_info(shadow_issues)')}:
         con.execute('ALTER TABLE shadow_issues ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0')  # #1732
+    if 'statuses' not in {r[1] for r in con.execute('PRAGMA table_info(fixer_answers)')}:
+        con.execute('ALTER TABLE fixer_answers ADD COLUMN statuses TEXT')   # #2795
     if 'place' not in {r[1] for r in con.execute('PRAGMA table_info(filed_issues)')}:
         con.execute('ALTER TABLE filed_issues ADD COLUMN place TEXT')   # #2809
     for column, alter, follow in MIGRATIONS:

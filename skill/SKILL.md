@@ -110,7 +110,7 @@ operator and no fixer turn starts. Your one publish is a push followed by the re
    ```
    python -P -m diaktoros.broker_client push --files src/a.rs src/b.rs --message-file /tmp/msg.txt --dry-run
    python -P -m diaktoros.broker_client push --files src/a.rs src/b.rs --message-file /tmp/msg.txt
-   python -P -m diaktoros.broker_client request_review --answers-file /tmp/answers.md
+   python -P -m diaktoros.broker_client request_review --answers-file /tmp/answers.md --findings "F1=fixed,F2=not-fixed"
    ```
 
    Limits: at most 24 files, 64 KiB each and 128 KiB in total, a commit message of at most
@@ -124,7 +124,9 @@ operator and no fixer turn starts. Your one publish is a push followed by the re
    moment a verdict lands, so the request is what wakes the reviewer. `--answers-file` holds your
    answer to each finding: fixed (with `file:line`), or why it is not a defect (with evidence),
    and what you deliberately left alone. At most 8 KiB; the client refuses a longer file before
-   anything is sent.
+   anything is sent. `--findings` gives your status of each finding you answer (`fixed`,
+   `not-fixed` or `disputed`; only findings open at the head, or the broker refuses the request
+   unspent), and the host lists it at the end of the comment.
 5. The host posts those answers **once**, as a PR comment from the fixer's account, just before
    the request — the only way your side reaches the next reviewer and the adjudicator (your final
    summary is not published). You cannot comment any other way, and a comment whose POST outcome

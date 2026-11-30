@@ -16,7 +16,8 @@ manifest built by hand.
 After the push, ``request_review --answers-file <file>`` asks for the next review and, with it,
 publishes the fixer's answers to the findings: the host posts them as one PR comment by the fixer
 identity, which the next reviewer and the adjudicator read. The client checks the answers' size
-before the request is spent.
+before the request is spent. --findings "F1=fixed,F2=not-fixed" adds the fixer's status of
+each finding it answers (#2795; the rule is wire.finding_status_error).
 """
 from __future__ import annotations
 
@@ -65,7 +66,7 @@ MAX_ANSWERS = 8 * 1024
 FILED_ISSUE_BODY_MAX = 6 * 1024    # broker_filing.FILED_ISSUE_BODY_MAX
 ISSUE_TITLE_MAX = 120              # broker.ISSUE_PR_TITLE_MAX
 MAX_REQUEST = 16 * 1024
-from diaktoros.wire import ANSWERS_MARKER, ANSWERS_MARKERS  # noqa: E402,F401 - copied into the sandbox with this client
+from diaktoros.wire import ANSWERS_MARKER, ANSWERS_MARKERS, finding_statuses  # noqa: E402,F401 - copied into the sandbox with this client
 _SHA = re.compile(r'[0-9a-f]{40}\Z')
 _SEGMENT = re.compile(r'[A-Za-z0-9_.-]{1,128}\Z')
 _CONTROL_FILES = {'.gitmodules', '.gitattributes'}
@@ -247,7 +248,7 @@ def read_answers(path: str) -> str:
 
 def call(operation: str, *, verdict: str = '', body: str = '', manifest=None,
          labels: list | None = None, socket_path: str | None = None,
-         repro: list | None = None, ask: str = '') -> dict:
+         repro: list | None = None, ask: str = '', findings: dict | None = None) -> dict:
     if operation == 'push':
         payload = {'operation': 'push', 'manifest': manifest}
     elif operation == 'triage':
@@ -265,6 +266,8 @@ def call(operation: str, *, verdict: str = '', body: str = '', manifest=None,
                    'labels': list(labels or [])}
     elif operation in ('review', 'request_review', 'ruling'):
         payload = {'operation': operation, 'verdict': verdict, 'body': body}
+        if findings is not None and operation == 'request_review':
+            payload['findings'] = findings     # #2795: the fixer's status of each finding
     else:
         raise ValueError('unsupported operation')
     frame = json.dumps(payload, separators=(',', ':')).encode() + b'\n'
@@ -352,6 +355,11 @@ def _parser() -> argparse.ArgumentParser:
                              'workflow problem); on a conflict turn, needs-a-person: a file '
                              'you cannot resolve honestly. Posted once; the turn ends, never '
                              'retried')
+    parser.add_argument('--findings',
+                        help='request_review, with --answers-file: your status of each finding '
+                             'you answer, e.g. "F1=fixed,F2=not-fixed,F3=disputed" (each id a '
+                             'finding open at this head), listed by the host on your answers '
+                             'comment')
     parser.add_argument('--title', help='open_pr: the PR title; file_issue: the issue title '
                                         '(one line)')
     parser.add_argument('--repro', nargs='+', default=[],
@@ -429,12 +437,17 @@ def _request_review(parser, args):
             parser.error(f'request_review refused before sending (your request is unspent): {exc}')
     extra = ({'verdict': 'DISPUTE'} if args.dispute else
              {'verdict': f'DECLINE:{args.decline}'} if args.decline else {})
+    if args.findings is not None:
+        try:
+            extra['findings'] = finding_statuses(args.findings)
+        except ValueError as exc:
+            parser.error(f'request_review refused before sending (your request is unspent): '
+                         f'--findings: {exc}')
     return lambda: call('request_review', body=body, **extra)
 
 
-def main() -> None:
-    parser = _parser()
-    args = parser.parse_args()
+def _answers_options(parser, args) -> None:
+    """The options that ride on request_review's answers, each refused anywhere else."""
     if args.answers_file and args.operation != 'request_review':
         parser.error('--answers-file is a request_review option')
     if args.dispute and (args.operation != 'request_review' or not args.answers_file):
@@ -443,6 +456,16 @@ def main() -> None:
                          or args.dispute):
         parser.error('--decline is a request_review option, needs --answers-file, and is not a '
                      '--dispute')
+    if args.findings is not None and (args.operation != 'request_review'
+                                      or not args.answers_file or args.decline):
+        parser.error('--findings is a request_review option, needs --answers-file, and is not '
+                     'a --decline')
+
+
+def main() -> None:
+    parser = _parser()
+    args = parser.parse_args()
+    _answers_options(parser, args)
     if args.comment_file and args.operation != 'triage':
         parser.error('--comment-file is a triage option')
     if args.label and args.operation not in ('triage', 'file_issue'):
