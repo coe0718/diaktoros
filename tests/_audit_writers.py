@@ -12,15 +12,19 @@ before any ``return``. Anything else (a guard under a condition, a loop or a swa
 after the write, or past an early return) bounds nothing, so the value is followed to its callers
 instead, and fails if it cannot be. It catches drift in ordinary code, not code written to evade
 it; ``broker.audit_vocabulary`` refuses a foreign value at run time (threat model in
-``_audit_args``, #2637).
+``tools/audit_args.py``, #2637).
 """
 from __future__ import annotations
 
 import ast
 import itertools
+import sys
 from pathlib import Path
 
-from _audit_args import Unresolved, bindings, constant, module_bindings, passed
+# The argument reader lives in tools/audit_args.py, off the test paths, so the host's base-failure
+# proof runs a PR's tests against the base's reader, not the PR's (#2784 review F2).
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from audit_args import Unresolved, bindings, constant, module_bindings, passed  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef)
