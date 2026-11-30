@@ -103,8 +103,9 @@ keyed `bounce:<verdicts so far>:<n>`. It does this when either holds:
   `ci_fix.TEST_PATH` matches; docs count as neither). Later rounds are covered by the next rule;
 - the fixer's last answers mark a finding `not-fixed`.
 
-An opened, reopened or ready-for-review PR is never sent back: the fixer may still be working on
-it, and its review request comes once it is done.
+Only the PR author's own request is sent back. An opened, reopened or ready-for-review PR is
+not: the fixer may still be working on it, and its review request comes once it is done. Another
+fixer's request on the PR is not the author's handoff either.
 
 The bounce turn is told why and shown the open findings with its own statuses. It pushes the
 missing work and requests the review again, which goes through the same check. If it finds nothing
@@ -113,7 +114,9 @@ the fixer's daily cap. At most two happen per verdict. After that, and at a head
 has ended, the review runs as before. A bounce turn that ends without a push (done, failed or
 cancelled, or a claim whose read failed for good) hands its head to the reviewer gate itself. If
 that hand-off does not get through, the watchdog's next sweep delivers the head's pending review
-request, as it does any request the gate never saw.
+request, as it does any request the gate never saw. It does so even when the sweep had already
+delivered that request before the bounce: each bounce that ends at the head is owed one more
+delivery.
 
 A maintainer's review request, a `review --reconsider` and a dispute are never sent back. While a
 bounce is open:

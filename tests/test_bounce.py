@@ -234,6 +234,16 @@ class Gate(Home):
                 queued.assert_not_called()
                 review.assert_called_once()
 
+    def test_another_fixers_request_is_not_the_authors_handoff(self):
+        # #2795 review round 2: with several fixers, one's request on another's PR is reviewed.
+        self.loop["fixers"] = ["fixer", "other"]
+        _out, review, queued = self.run_gate("review_requested", "other")
+        queued.assert_not_called()
+        review.assert_called_once()
+        _out, review, queued = self.run_gate("review_requested", "fixer")   # the author's own
+        queued.assert_called_once()
+        review.assert_not_called()
+
     def test_a_maintainers_request_is_reviewed_whatever_the_head(self):
         self.loop["triage"] = {"maintainers": ["coe"]}
         _out, review, queued = self.run_gate("review_requested", "coe")
@@ -330,6 +340,18 @@ class Ended(Home):
                 mock.patch.object(review_kick, "kick", return_value=True) as kick:
             handed = bounce.after_turn(self.loop, row, state, db=self.db)
         return handed, kick
+
+    def test_the_sweeps_delivery_mark_changes_with_each_bounce_ended_at_the_head(self):
+        # #2795 review round 2: the sweep's once-per-head record is owed again after a bounce.
+        mark = lambda: bounce.delivery_mark(self.loop, 8, HEAD, db=self.db)   # noqa: E731
+        self.assertEqual(mark(), HEAD)
+        self.add(HEAD, "bounce:0:1", "running")
+        self.assertEqual(mark(), HEAD, "not while it is open")
+        self.add(NEXT, "bounce:0:2", "failed")
+        self.assertEqual(mark(), HEAD, "another head's bounce")
+        with ledger.connect(self.db) as con:
+            con.execute("UPDATE runs SET state='failed' WHERE turn_key='bounce:0:1'")
+        self.assertEqual(mark(), f"{HEAD}:bounce:0:1")
 
     def test_a_bounce_that_ended_without_a_push_hands_its_head_to_the_reviewer_gate(self):
         for state in bounce.ENDED:

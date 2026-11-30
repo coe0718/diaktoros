@@ -821,7 +821,9 @@ def _reviewer_kind(c: _Sweep, pr: dict, number: int, head: str, author: str, bou
     # turn key; a pending request is not delivered across it.
     # An App reviewer (#1163) never shows as requested: its handoff is always the
     # host's, so a head with no verdict and no run is delivered the same way.
-    fresh = c.kicks.get(str(number)) != head and not boundary
+    # #2795: a bounce that ended at this head owes the delivery once more (``delivery_mark``).
+    mark = bounce.delivery_mark(loop, number, head)
+    fresh = c.kicks.get(str(number)) != mark and not boundary
     due = fresh and head_postdates_arming and (watch_mode.TEST or mins >= KICK_AFTER_MIN)
     requested = review_kick.already_requested(loop, pr) or config.reviewer_is_app(loop)
     # #2468: a review queued at an earlier head and cancelled because the head moved before it
@@ -845,7 +847,7 @@ def _reviewer_kind(c: _Sweep, pr: dict, number: int, head: str, author: str, bou
             log(f"#{number} @ {head[:7]}: review request not delivered: "
                 f"{type(exc).__name__}: {exc}")
         if sent:
-            c.kicks[str(number)] = head
+            c.kicks[str(number)] = mark
             log(f"#{number} @ {head[:7]}: " + (
                 f"the review queued at {moved[:7]} was cancelled when the head moved — delivered "
                 "it for this head" if moved else "a pending review request had started no review "

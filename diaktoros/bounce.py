@@ -61,6 +61,15 @@ def open_at(loop: dict, number: int, head: str, db=None) -> bool:
     return any(r["head"] == head and r["state"] in LIVE for r in rows(loop["repo"], number, db))
 
 
+def delivery_mark(loop: dict, number: int, head: str, db=None) -> str:
+    """What the sweep's once-per-head delivery (#532) records for ``head``: the head, or after a
+    bounce ended there, ``<head>:<that bounce's key>``. A request the sweep delivered before the
+    gate sent the head back is owed once more when the bounce ends, whatever ended it."""
+    ended = [r["turn_key"] for r in rows(loop["repo"], number, db)
+             if r["head"] == head and r["state"] in ENDED]
+    return f"{head}:{ended[-1]}" if ended else head
+
+
 def untested(files) -> list[str]:
     """The code paths of a PR that changes no test file, in GitHub's order; ``[]`` when it
     changes a test, or changes no code (docs and tests are not code)."""

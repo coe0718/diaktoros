@@ -314,6 +314,34 @@ class SweepDeliversIt(fg.Base):
         self.assertEqual(self.kicks, [(7, fg.HEAD, "sweep-review-7")])
         self.assertIn("reviewer never posted", out)
 
+    def test_a_request_the_sweep_delivered_before_its_bounce_is_delivered_again_once_it_ends(self):
+        # #2795 review round 2: the sweep delivers a pending request, the gate sends the head
+        # back, and the bounce ends without a push while its own hand-off fails. The earlier
+        # delivery does not count for it: the next sweep delivers once, and once per bounce.
+        self.arm()
+        self.observed_long_ago()
+        bounces = []
+
+        def rows(repo, number, db=None):
+            return [{"head": fg.HEAD, "state": state, "turn_key": key, "push_confirmed": None}
+                    for key, state in bounces]
+        sent = [(7, fg.HEAD, "sweep-review-7")]
+        with mock.patch.object(watchdog.review_kick, "already_requested", return_value=True), \
+                mock.patch.object(bounce, "rows", side_effect=rows):
+            self.sweep([])
+            self.assertEqual(self.kicks, sent)
+            bounces.append(("bounce:0:1", "queued"))          # the gate sent the head back
+            self.sweep([])
+            self.assertEqual(self.kicks, sent)
+            bounces[0] = ("bounce:0:1", "failed")              # ended; its own kick failed
+            self.sweep([])
+            self.assertEqual(self.kicks, sent * 2)
+            self.sweep([])
+            self.assertEqual(self.kicks, sent * 2, "once per ended bounce")
+            bounces.append(("bounce:0:2", "cancelled"))       # sent back again, then ended
+            self.sweep([])
+        self.assertEqual(self.kicks, sent * 3)
+
     def test_a_head_with_a_verdict_is_not_asked_again(self):
         self.arm()
         self.moved = OLD
