@@ -32,8 +32,7 @@ from . import config, filing_match, shadow_issues
 from .broker import filing as broker_filing
 from .run_supervisor import shadow_filings
 
-# The first place a body cites, and #2209's match of a ruling against its own shadow's request
-# at one head (moved to ``filing_match``, #2809).
+# The first place a body cites, and the older place-only match (moved to ``filing_match``, #2809).
 _cited = filing_match.cited
 _same_place = filing_match.same_file_lines
 
@@ -63,22 +62,22 @@ def _standing(state: str, shadow_files: bool) -> str | None:  # also what the pr
 
 
 def _shadow_asked(loop: dict, sup, row, con=None) -> str | None:
-    """Whether the shadow review this ruling was over asked, at its PR and head, for the same
-    finding (#2209): a close title, or the same place cited first in both bodies. ``"filed"``
-    when such a request was filed, whether or not the loop still files a shadow's requests;
-    ``"maybe"`` when it may have been (dropped, but taken up again if a late refusal shows it was
-    not: F8); ``"waiting"`` when the only ones are still to be filed (``_standing``), so the
-    ruling's copy waits for their outcome rather than being dropped first. ``None`` for none, or
-    none that will ever be filed. Read in ``con``'s transaction when given (F8)."""
+    """Whether the shadow review this ruling was over asked, at its PR and head, for the same finding
+    (#2209), by the rule a filed one is held to (``filing_match.same_finding``, #2809).
+    ``"filed"`` when such a request was filed, whether or not the loop still files a shadow's
+    requests; ``"maybe"`` when it may have been (dropped, but taken up again if a late refusal
+    shows it was not: F8); ``"waiting"`` when the only ones are still to be filed
+    (``_standing``), so the ruling's copy waits for their outcome rather than being dropped
+    first. ``None`` for none, or none that will ever be filed. Read in ``con``'s transaction
+    when given (F8)."""
     shadow = row["shadow_run"]
     if not shadow:
         return None
-    place, files = _cited(row["body"]), config.shadow_file_issues(loop)
+    files = config.shadow_file_issues(loop)
     where = (shadow, loop["repo"], int(row["pr"]), str(row["head"]))
     asked = shadow_filings.asked_requests(con, *where) if con else sup.shadow_requests(*where)
     kinds = {_standing(state, files) for title, body, state in asked
-             if shadow_issues._same(row["title"], [" ".join(str(title).casefold().split())])
-             or _same_place(place, _cited(body))}
+             if filing_match.same_finding(row["title"], row["body"], title, body)}
     return next((kind for kind in ("filed", "maybe", "waiting") if kind in kinds), None)
 
 
@@ -87,21 +86,18 @@ _AS_CLAIM = {"filed": "filed", "maybe": "maybe", "waiting": "flying"}  # _shadow
 
 
 def ruled_copy(sup, row, con=None) -> str | None:
-    """The other way round (#2603): whether a ruling over this shadow request's run asked, at its
-    PR and head, for the same finding (a close title, or the same place cited first in both
-    bodies) and filed it, as its fallback while the loop did not file a shadow's requests:
-    ``"filed"``, ``"maybe"`` (its POST's outcome unknown), ``"flying"`` (its POST under way) or
-    None. A ruling's copy still to be filed waits on the shadow's, so it never holds it. Read in
-    ``con``'s transaction when given."""
+    """The other way round (#2603): whether a ruling over this shadow request's run asked, at its PR
+    and head, for the same finding (``filing_match.same_finding``) and filed it, as its fallback
+    while the loop did not file a shadow's requests: ``"filed"``, ``"maybe"`` (its POST's
+    outcome unknown), ``"flying"`` (its POST under way) or None. A ruling's copy still to be
+    filed waits on the shadow's, so it never holds it. Read in ``con``'s transaction when given."""
     if con is None:
         with sup._connect() as con:
             return ruled_copy(sup, row, con)
-    place = _cited(row["body"])
     asked = shadow_filings.ruled_requests(con, row["run_id"], row["repo"], int(row["pr"]),
                                           str(row["head"]))
     kinds = {_RULED[state] for title, body, state in asked
-             if shadow_issues._same(row["title"], [" ".join(str(title).casefold().split())])
-             or _same_place(place, _cited(body))}
+             if filing_match.same_finding(row["title"], row["body"], title, body)}
     return next((kind for kind in ("filed", "maybe", "flying") if kind in kinds), None)
 
 

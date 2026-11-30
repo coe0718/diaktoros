@@ -34,6 +34,15 @@ def _kinds(con, repo: str, number: int, keep) -> set[str]:
             for key, place, state, seat in rows if keep(key, place)}
 
 
+def filed_number(con, repo: str, number: int, keep) -> int | None:
+    """The number of the earliest issue filed from a PR that ``keep(title_key, place)`` accepts,
+    for a copy dropped as its ``duplicate`` (#2809): None when none such has a number yet."""
+    rows = con.execute("SELECT title_key, place, issue_number FROM filed_issues WHERE repo=? AND "
+                       "pr=? AND issue_number IS NOT NULL AND state!='uncertain' ORDER BY "
+                       "created, seq", (repo, number)).fetchall()
+    return next((issue for key, place, issue in rows if keep(key, place)), None)
+
+
 def asked_requests(con, run_id: str, repo: str, number: int, head: str) -> list:
     """``(title, body, state)`` of each issue one shadow run asked to file at this PR and head,
     but any that never will be (``denied``) (#2209); a copy dropped only on a possibly filed one
@@ -83,17 +92,19 @@ class ShadowFilingRecords:
                     "state='posting'", (run_id, *claim)).fetchone():
                 con.execute('ROLLBACK')
                 return None
-            kinds = _kinds(con, repo, number, same or (lambda other, _place: other == key))
+            same = same or (lambda other, _place: other == key)
+            kinds = _kinds(con, repo, number, same)
             kinds |= ({copy(con)} - {None}) if copy else set()
             if kinds:
                 taken = (ValueError if 'filed' in kinds else MaybeFiled if 'maybe' in kinds
                          else InFlight)('an issue with this title was already filed from this PR')
                 if claim is not None:       # the claim settles in this transaction (F8)
+                    known = filed_number(con, repo, number, same) if 'filed' in kinds else None
                     con.execute("UPDATE shadow_issues SET state=?,error=COALESCE(?,error),"
-                                "updated=? WHERE run_id=? AND seq=?",
-                                ('recorded' if type(taken) is InFlight else 'duplicate',
-                                 MAYBE if type(taken) is MaybeFiled else None, time.time(),
-                                 run_id, claim[0]))
+                                "issue_number=COALESCE(?,issue_number),updated=? WHERE run_id=? "
+                                "AND seq=?", ('recorded' if type(taken) is InFlight else
+                                              'duplicate', MAYBE if type(taken) is MaybeFiled
+                                              else None, known, time.time(), run_id, claim[0]))
                 con.execute('COMMIT')
                 raise taken
             # MAX, not COUNT: release_shadow_filing leaves holes, and a count would reuse a
@@ -128,18 +139,22 @@ class ShadowFilingRecords:
                                               'f.repo=? AND f.pr=?' + where,
                                               (repo, number)).fetchall()]
 
-    def drop_copy(self, run_id: str, seq: int, decide) -> str | None:
+    def drop_copy(self, run_id: str, seq: int, decide, known=None) -> str | None:
         """Drop a ``recorded`` issue as a ``duplicate`` when ``decide(con)``, run in the
         transaction that writes it, still finds its copy ``"filed"`` or ``"maybe"`` (``MAYBE``),
         so a late refusal (``refused_after_claim``) lands wholly before that decision or after
-        the drop it then undoes (review of #2585, F8). What ``decide`` found."""
+        the drop it then undoes (review of #2585, F8). A ``"filed"`` one keeps the number
+        ``known(con)`` finds for that copy, read in the same transaction (#2809). What ``decide``
+        found."""
         with self._connect() as con:
             con.execute('BEGIN IMMEDIATE')
             kind = decide(con)
             if kind in ('filed', 'maybe'):
+                issue = known(con) if known and kind == 'filed' else None
                 con.execute("UPDATE shadow_issues SET state='duplicate',error=COALESCE(?,error),"
-                            "updated=? WHERE run_id=? AND seq=? AND state='recorded'",
-                            (MAYBE if kind == 'maybe' else None, time.time(), run_id, seq))
+                            "issue_number=COALESCE(?,issue_number),updated=? WHERE run_id=? AND "
+                            "seq=? AND state='recorded'",
+                            (MAYBE if kind == 'maybe' else None, issue, time.time(), run_id, seq))
             con.execute('COMMIT')
             return kind
 

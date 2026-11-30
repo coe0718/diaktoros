@@ -26,7 +26,7 @@ import time
 from . import broker, config, filing_match, gate, gh
 from .broker import filing as broker_filing
 from .ruled_approval import POSTING_STALE_S
-from .run_supervisor.shadow_filings import STALE_WHY, _kinds
+from .run_supervisor.shadow_filings import STALE_WHY, _kinds, filed_number
 
 WAIT_S = 7 * 86400        # a head the real reviewer never reached is not waited on for ever
 MAX_ATTEMPTS = 12         # refused POSTs (nothing written) before the issue is dropped (#1732)
@@ -56,7 +56,9 @@ def _drop(sup, row, number: int, asked=None) -> None:
         known = {_filed(sup, row["repo"], number, row["title"], con=con, body=row["body"]),
                  asked and asked(con)}
         return next((kind for kind in ("filed", "maybe") if kind in known), None)
-    sup.drop_copy(row["run_id"], row["seq"], decide)
+    same = filing_match.duplicate_of(row["title"], row["body"])
+    sup.drop_copy(row["run_id"], row["seq"], decide,
+                  lambda con: filed_number(con, row["repo"], number, same))
 
 
 def _claim(sup, row, number: int, head: str, depth: int, log, what: str,

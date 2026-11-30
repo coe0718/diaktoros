@@ -57,7 +57,8 @@ class FilePending(unittest.TestCase):
             con.execute("UPDATE shadow_issues SET body=? WHERE run_id=?", (body, run))
         return run
 
-    def test_the_same_place_cited_is_a_duplicate_whatever_the_title(self):
+    def test_the_same_place_cited_with_a_title_half_alike_is_a_duplicate(self):
+        # #2809: the titles are 0.54 alike; below the band the same place alone is not enough.
         run = self.ruled_over_shadow(
             "`diaktoros/history.py:40-52` says exit 2, but an empty window exits 0",
             "The doc line at diaktoros/history.py:48 is false when --out names a file",
@@ -66,8 +67,9 @@ class FilePending(unittest.TestCase):
         self.assertEqual(self.state(run), "duplicate")
 
     def test_a_shorter_path_to_the_same_file_is_the_same_place(self):
-        run = self.ruled_over_shadow("history.py:50: exit 2 is promised",
-                                     "diaktoros/history.py:48-52: the doc line is false",
+        # #2809: only a shorter path with a directory of its own; a bare name names no one file.
+        run = self.ruled_over_shadow("diaktoros/history.py:50: exit 2 is promised",
+                                     "src/diaktoros/history.py:48-52: the doc line is false",
                                      shadow_state="posted")
         self.assertEqual(self.file(), ([], []))
         self.assertEqual(self.state(run), "duplicate")

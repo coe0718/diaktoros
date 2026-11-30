@@ -122,6 +122,13 @@ def duplicate_of(title: str, body):
                                                    other_place) == "duplicate"
 
 
+def same_finding(title: str, body, other_title, other_body) -> bool:
+    """Whether a finding is one asked for beside it (a ruling's and its shadow's at one head,
+    #2209), by the same rule as against a filed one: the request's own first place is read from
+    its body."""
+    return duplicate_of(title, body)(key(other_title), place(other_body))
+
+
 def related(con, repo: str, number: int, title: str, body, skip=None) -> str:
     """The host's line naming an issue already filed from this PR that this finding may be
     (``"band"``): ``''`` when there is none, or none has its number yet. ``skip`` is
