@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT))
 from diaktoros.state import ledger  # noqa: E402
 from diaktoros.run_supervisor import turn_prompts  # noqa: E402
 from diaktoros import state as state_mod  # noqa: E402
+from diaktoros import bounce  # noqa: E402
 from diaktoros import (broker, config, fix_hold, gate, gh, issue_facts, observer, run_supervisor,  # noqa: E402
                          seat_model, safe_push, trusted_turn)
 from diaktoros.broker import ipc as broker_ipc  # noqa: E402
@@ -925,6 +926,7 @@ class BrokerWrite(Base):
                                    {"reviewers": ["review"]}))
         result = self.sup.issue_fix_result(self.run_id)
         self.assertEqual((result["state"], result["pr_number"]), ("requested", 40))
+        self.assertTrue(bounce.handed_off(self.loop, 40, "d" * 40))   # the fixer's own (#2795)
         self.assertTrue(self.server.completed)
         with self.assertRaisesRegex(broker_ipc.ProtocolError, "already used"):
             self.server._dispatch(json.dumps({"operation": "issue_comment",

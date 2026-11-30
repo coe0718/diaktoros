@@ -56,6 +56,40 @@ def rows(repo: str, pr: int, db=None) -> list:
         return []
 
 
+HANDOFFS = "fixer-handoffs.json"        # {PR: the head the fixer itself last asked a review of}
+HANDOFFS_KEPT = 256
+
+
+def record_handoff(loop: dict, number: int, head: str) -> None:
+    """Remember that the fixer itself asked for the review of ``head`` (its broker request): the
+    proof that a request the host recovers there (``review_kick.RECOVERED``) was that handoff,
+    so it is held like the one the gate saw. Best effort; the ``HANDOFFS_KEPT`` PRs handed off
+    last are kept. Without it a recovered request is reviewed, as one of unknown origin."""
+    from . import state as state_mod
+    from .util import log
+    try:
+        st = state_mod.state_for(loop)
+        with st.locked():
+            record = st.kv_get(st.dir / HANDOFFS, {})
+            record = record if isinstance(record, dict) else {}
+            record.pop(str(number), None)               # the latest moves to the end
+            record[str(number)] = head
+            st.kv_set(st.dir / HANDOFFS, dict(list(record.items())[-HANDOFFS_KEPT:]))
+    except Exception as exc:
+        log(f"#{number} @ {str(head)[:7]}: the fixer's handoff not recorded: "
+            f"{type(exc).__name__}: {exc}")
+
+
+def handed_off(loop: dict, number: int, head: str) -> bool:
+    """Whether the fixer's own last recorded handoff of PR ``number`` is ``head``
+    (``record_handoff``); an unreadable record is none."""
+    from . import state as state_mod
+    try:
+        return state_mod.read_record(state_mod.state_for(loop), HANDOFFS).get(str(number)) == head
+    except Exception:
+        return False
+
+
 def open_at(loop: dict, number: int, head: str, db=None) -> bool:
     """Whether a bounce turn at ``head`` is queued or running: the head is with the fixer."""
     return any(r["head"] == head and r["state"] in LIVE for r in rows(loop["repo"], number, db))

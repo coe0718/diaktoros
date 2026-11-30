@@ -258,12 +258,29 @@ class Gate(Home):
         # #2795 review round 3: the sweep's or an unstick's request names the author as its
         # sender by stand-in. Marked recovered, it is reviewed; the same request unmarked, the
         # author's own handoff, is sent back.
+        # Unmarked, or marked but with the fixer's own handoff of the head on record (a broker
+        # request whose delivery was lost), it is that handoff: sent back, and the seat freed.
         pr = payload("review_requested", "fixer")["pull_request"]
-        for recovered, bounced in ((True, False), (False, True)):
-            with self.subTest(recovered=recovered):
+        for recovered, on_record, handoff in ((True, False, False), (False, False, True),
+                                              (True, True, True)):
+            with self.subTest(recovered=recovered, on_record=on_record):
+                if on_record:
+                    bounce.record_handoff(self.loop, 8, HEAD)
                 event = review_kick.review_requested(self.loop, pr, HEAD, "fixer", recovered)
-                _out, review, queued, _release = through_gate(self.loop, self.st, event, live=pr)
-                self.assertEqual((queued.called, review.called), (bounced, not bounced))
+                _out, review, queued, release = through_gate(self.loop, self.st, event, live=pr)
+                self.assertEqual((queued.called, review.called), (handoff, not handoff))
+                self.assertEqual(release.called, handoff, "a fixer seat freed")
+
+    def test_the_handoff_record_keeps_the_latest_head_of_the_latest_prs(self):
+        bounce.record_handoff(self.loop, 8, HEAD)
+        bounce.record_handoff(self.loop, 8, NEXT)
+        self.assertEqual((bounce.handed_off(self.loop, 8, HEAD),
+                          bounce.handed_off(self.loop, 8, NEXT)), (False, True))
+        with mock.patch.object(bounce, "HANDOFFS_KEPT", 2):
+            bounce.record_handoff(self.loop, 9, HEAD)
+            bounce.record_handoff(self.loop, 10, HEAD)
+        self.assertFalse(bounce.handed_off(self.loop, 8, NEXT), "the oldest PR's goes first")
+        self.assertTrue(bounce.handed_off(self.loop, 10, HEAD))
 
     def test_a_maintainers_request_is_reviewed_whatever_the_head(self):
         self.loop["triage"] = {"maintainers": ["coe"]}

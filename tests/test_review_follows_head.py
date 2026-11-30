@@ -362,9 +362,33 @@ class SweepDeliversIt(fg.Base):
             self.sweep([], fire=fire)
         event, = [body for body in fired if body.get("action") == "review_requested"]
         self.assertEqual(event["sender"]["login"], "fixer")
-        _out, review, queued, _release = through_gate(self.loop, self.st, event, live=fg.LIVE)
+        _out, review, queued, release = through_gate(self.loop, self.st, event, live=fg.LIVE)
         queued.assert_not_called()
         review.assert_called_once()
+        release.assert_not_called()                       # nor is the fixer's seat freed
+
+    def test_the_fixers_own_handoff_it_recovers_is_still_sent_back(self):
+        # #2795 review round 4: the broker asked for the review (its handoff on record), but its
+        # delivery to the gate failed. The sweep recovers it; through the real gate, the untested
+        # head goes back to the fixer, as the delivered handoff would have.
+        from test_bounce import through_gate
+        self.arm()
+        self.observed_long_ago()
+        bounce.record_handoff(self.loop, 7, fg.HEAD)      # as the broker's request_review does
+        fired = []
+
+        def fire(route, event, body, tag, host=None, **kw):
+            fired.append(body)
+            return True
+        with mock.patch.object(watchdog.review_kick, "already_requested", return_value=True), \
+                mock.patch.object(bounce, "rows", return_value=[]):
+            self.sweep([], fire=fire)
+        event, = [body for body in fired if body.get("action") == "review_requested"]
+        _out, review, queued, release = through_gate(self.loop, self.st, event, live=fg.LIVE)
+        queued.assert_called_once()
+        self.assertEqual(queued.call_args.kwargs["turn_key"], "bounce:0:1")
+        review.assert_not_called()
+        release.assert_called()
 
     def test_a_head_with_a_verdict_is_not_asked_again(self):
         self.arm()

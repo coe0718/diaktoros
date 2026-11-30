@@ -105,9 +105,11 @@ keyed `bounce:<verdicts so far>:<n>`. It does this when either holds:
 
 Only the PR author's own request is sent back. An opened, reopened or ready-for-review PR is
 not: the fixer may still be working on it, and its review request comes once it is done. Another
-fixer's request on the PR is not the author's handoff either. Nor is a pending request the host
-delivers itself (the watchdog's sweep, `unstick`): it names the author as its sender only by
-stand-in, since GitHub never said who asked, so that request is reviewed.
+fixer's request on the PR is not the author's handoff either. A pending request the host delivers
+itself (the watchdog's sweep, `unstick`) names the author as its sender only by stand-in, since
+GitHub never said who asked. It counts as the author's handoff only when the fixer's own request
+for that head is on record (the broker records each one, delivered or not). Otherwise it is
+reviewed, never sent back, and frees no fixer seat.
 
 The bounce turn is told why and shown the open findings with its own statuses. It pushes the
 missing work and requests the review again, which goes through the same check. If it finds nothing

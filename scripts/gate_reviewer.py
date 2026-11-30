@@ -367,10 +367,11 @@ def decide(payload: dict, reconsider: str | None = None) -> None:
 
     rounds = check_caps(loop, st, number, head, reviews, action, sender, author, current,
                         dispute_key)
-    recovered = payload.get(review_kick.RECOVERED) is True
+    recovered = recovered_elsewhere(payload, loop, number, head)
     bounced(loop, st, number, head, action, sender, author, rounds,
             asked=bool(reconsider_key or dispute_key) or recovered)
-    queue_review(loop, st, number, head, turn_key, action, sender, author, rounds)
+    queue_review(loop, st, number, head, turn_key, action, sender, author, rounds,
+                 handoff=not recovered)
 
 
 def bounced(loop: dict, st, number: int, head: str, action: str, sender: str, author: str,
@@ -381,7 +382,7 @@ def bounced(loop: dict, st, number: int, head: str, action: str, sender: str, au
     in progress (its request comes once it is done), and another fixer's request is not its
     author's handoff. Never when a maintainer asked for this review (their request, a
     reconsider) or the fixer disputed it, nor for a request the host recovered (the sweep's, an
-    unstick's: ``asked`` too), whose sender is only the author by stand-in."""
+    unstick's: ``asked`` too) with no proof it was the fixer's own (``recovered``)."""
     if (asked or action != "review_requested" or sender not in set(loop["fixers"])
             or sender.lower() != author.lower()):
         return
@@ -389,6 +390,15 @@ def bounced(loop: dict, st, number: int, head: str, action: str, sender: str, au
     why = bounce.hold(loop, number, head, author, rounds, log=log)
     if why:
         silence(why)
+
+
+def recovered_elsewhere(payload: dict, loop: dict, number: int, head: str) -> bool:
+    """#2795: a request the host recovered (``review_kick.RECOVERED``) names the author as its
+    sender by stand-in. Unless the fixer's own handoff of this head is on record
+    (``bounce.handed_off``), it may have been a maintainer's or another fixer's: it is reviewed,
+    never sent back, and frees no fixer seat."""
+    return (payload.get(review_kick.RECOVERED) is True
+            and not bounce.handed_off(loop, number, head))
 
 
 def release_handoff(loop: dict, st, number: int, action: str, sender: str) -> None:
@@ -400,15 +410,18 @@ def release_handoff(loop: dict, st, number: int, action: str, sender: str) -> No
 
 
 def queue_review(loop: dict, st, number: int, head: str, turn_key: str, action: str,
-                 sender: str, author: str, rounds: int) -> None:
-    """Free the fixer's seat on a handoff, then claim the reviewer seat (or queue for it)."""
+                 sender: str, author: str, rounds: int, handoff: bool = True) -> None:
+    """Free the fixer's seat on a handoff, then claim the reviewer seat (or queue for it).
+    ``handoff`` False: a recovered request of unknown origin (``recovered_elsewhere``) frees
+    no seat."""
     # A request *is* the handoff: the fixer pushes, then asks. That is the only signal that means
     # the fixer is finished with this PR, so it is what frees the fixer's slot. A review must never
     # start against a PR the fixer is still working — and everything else (opened, ready_for_review,
     # reopened) is *not* a handoff, so if the fixer still holds this PR the claim below queues us.
     # A maintainer's request (#375) asks for a review; it is not the fixer finishing, so it never
     # frees the fixer's slot — if the fixer still holds the PR, the claim below queues the review.
-    release_handoff(loop, st, number, action, sender)
+    if handoff:
+        release_handoff(loop, st, number, action, sender)
     gate.drain_seat(loop, "fixer")
 
     gate.block_pr_agent(

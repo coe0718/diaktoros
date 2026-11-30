@@ -94,6 +94,16 @@ class AppReviewer(AppSeat):
         audit = (Path(self.loop["state_dir"]) / "broker-audit.jsonl").read_text()
         self.assertIn('"operation": "request_review"', audit)
 
+    def test_the_fixers_request_is_on_record_as_its_own_handoff_though_its_delivery_failed(self):
+        # #2795: the sweep's recovery of this request is then known to be the fixer's handoff.
+        from diaktoros import bounce
+        self.assertFalse(bounce.handed_off(self.loop, 7, fa.NEW_HEAD))
+        with mock.patch.object(review_kick, "kick", return_value=False):
+            with self.serving() as server:
+                self.send(server, {"operation": "push", "manifest": fa.manifest()})
+                self.assertTrue(self.send(server, {"operation": "request_review"})["ok"])
+        self.assertTrue(bounce.handed_off(self.loop, 7, fa.NEW_HEAD))
+
     def test_answers_still_post_before_the_handoff(self):
         with mock.patch.object(review_kick, "kick", return_value=True) as kick:
             with self.serving() as server:

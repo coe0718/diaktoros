@@ -757,22 +757,7 @@ class RunBroker(broker_issues.IssueWrites):
                 # outcome, the loop still continues with the request.
                 self.answers_outcome = self._publish_answers(head, body)
                 body = ''
-            # #532: a request for a reviewer who is still requested (no verdict yet, e.g. after a
-            # CI-fix push) makes GitHub send no event. Read that before the request, and if so
-            # deliver the gate the event GitHub will not.
-            pending = None
-            # An App reviewer (#1163) is never requested on GitHub: the request is always
-            # delivered to the reviewer gate by the host, as for #532.
-            app_reviewer = operation == "request_review" and config.reviewer_is_app(self._loop)
-            if after_push or app_reviewer:
-                try:
-                    from .. import gh, review_kick
-                    live = gh.api(self._loop, gh.pr_path(self._loop, self.scope.number),
-                                  login=self._loop["read_token"])
-                    pending = (live if isinstance(live, dict) and (
-                        app_reviewer or review_kick.already_requested(self._loop, live)) else None)
-                except Exception:
-                    pending = None
+            pending = self._pending_request(operation, after_push)
             try:
                 result = broker.perform(self._loop, repo=self.scope.repo,
                                         number=self.scope.number, head=head,
@@ -781,6 +766,9 @@ class RunBroker(broker_issues.IssueWrites):
                                         require_verdict=not after_push)
             except broker.BrokerConflict as exc:
                 return self._end_on_conflict(str(exc), body)     # #1243: nothing was sent
+            if operation == "request_review" and self.scope.role == "fixer":
+                from .. import bounce                           # the fixer's own (#2795)
+                bounce.record_handoff(self._loop, self.scope.number, head)
             if pending is not None:
                 self._kick_review(pending, head)
         if operation == 'review':
@@ -1149,6 +1137,24 @@ class RunBroker(broker_issues.IssueWrites):
                                      error=f"delivery failed: {type(exc).__name__}")
         return {"accepted": True}
 
+
+    def _pending_request(self, operation: str, after_push: bool) -> dict | None:
+        """The live PR when the gate must be handed the request the broker is about to make, else
+        None. #532: a request for a reviewer who is still requested (no verdict yet, e.g. after a
+        CI-fix push) makes GitHub send no event, so that is read before the request. An App
+        reviewer (#1163) is never requested on GitHub: its request is always delivered to the
+        reviewer gate by the host, as for #532."""
+        app_reviewer = operation == "request_review" and config.reviewer_is_app(self._loop)
+        if not (after_push or app_reviewer):
+            return None
+        try:
+            from .. import gh, review_kick
+            live = gh.api(self._loop, gh.pr_path(self._loop, self.scope.number),
+                          login=self._loop["read_token"])
+            return (live if isinstance(live, dict) and (
+                app_reviewer or review_kick.already_requested(self._loop, live)) else None)
+        except Exception:
+            return None
 
     def _kick_review(self, pr: dict, head: str) -> None:
         """Start the review GitHub will not announce (#532). Best effort: the request itself
