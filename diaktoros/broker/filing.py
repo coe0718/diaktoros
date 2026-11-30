@@ -19,9 +19,12 @@ FILED_ISSUES_MAX = 3
 FILED_ISSUE_BODY_MAX = 6 * 1024
 
 
-def lineage_note(*, pr: int, head: str, depth: int, by: str = "the Diaktoros reviewer") -> str:
-    """The host's line under a filed issue: where it came from, and how deep the chain is."""
-    note = (f"\n\n---\nFiled by {by} from PR #{pr} (head `{head[:7]}`). "
+def lineage_note(*, pr: int, head: str, depth: int, by: str = "the Diaktoros reviewer",
+                 related: str = "") -> str:
+    """The host's line under a filed issue: where it came from, and how deep the chain is;
+    ``related`` (``filing_match.related``, #2809) first, when this may be an issue already filed."""
+    note = (f"\n\n{related}" if related else "") + (
+            f"\n\n---\nFiled by {by} from PR #{pr} (head `{head[:7]}`). "
             f"Lineage depth {depth}.")
     if depth > 1:
         note += (" This finding came from reviewing an automatic fix of a filed issue: a person "
@@ -30,11 +33,11 @@ def lineage_note(*, pr: int, head: str, depth: int, by: str = "the Diaktoros rev
 
 
 def file_issue(loop: dict, *, repo: str, number: int, head: str, login: str, title: str,
-               body: str, labels: list[str], depth: int) -> int:
+               body: str, labels: list[str], depth: int, related: str = "") -> int:
     """POST one issue as the reviewer (#247): its number, or raise. Title, body and labels only."""
     payload = {"title": title, "labels": labels,
                "body": broker._signed(loop, body.strip() + lineage_note(pr=number, head=head,
-                                                                 depth=depth),
+                                                                 depth=depth, related=related),
                                "reviewer", head)}
     result, why = broker._write(loop, f"/repos/{repo}/issues", method="POST", body=payload, login=login)
     if (not isinstance(result, dict) or type(result.get("number")) is not int
@@ -50,7 +53,8 @@ SHADOW_FOUND_LABEL = "shadow-found"     # every issue a shadow review found carr
 
 
 def file_shadow_issue(loop: dict, *, repo: str, number: int, head: str, title: str, body: str,
-                      labels: list[str], model: str, depth: int) -> tuple[int, str]:
+                      labels: list[str], model: str, depth: int,
+                      related: str = "") -> tuple[int, str]:
     """POST one issue a shadow review found (#914), as the **reader**: the reviewer did not find
     it. ``(number, gap)``, or raise: gap says which labels it could not carry ('' when all do,
     #1589). The labels were checked when the shadow asked (the loop's triage list, never the fix
@@ -62,7 +66,7 @@ def file_shadow_issue(loop: dict, *, repo: str, number: int, head: str, title: s
                            labels=[*labels, SHADOW_FOUND_LABEL], seat="shadow",
                            operation="file_shadow_issue",
                            text=header + body.strip() + lineage_note(
-                               pr=number, head=head, depth=depth,
+                               pr=number, head=head, depth=depth, related=related,
                                by="the Diaktoros host for a shadow review"))
 
 
@@ -70,7 +74,8 @@ ADJUDICATOR_FOUND_LABEL = "adjudicator-found"   # every issue a ruling's follow-
 
 
 def file_ruling_issue(loop: dict, *, repo: str, number: int, head: str, title: str, body: str,
-                      labels: list[str], verdict: str, depth: int) -> tuple[int, str]:
+                      labels: list[str], verdict: str, depth: int,
+                      related: str = "") -> tuple[int, str]:
     """POST one follow-up an adjudicator ruled valid but not blocking (#1864), as the
     **reader**, like a shadow's: ``(number, gap)``, or raise. ``adjudicator-found`` is added; the
     header names the PR it follows up and the ruling, so a person (and ``fix_hold``, from its
@@ -82,7 +87,7 @@ def file_ruling_issue(loop: dict, *, repo: str, number: int, head: str, title: s
                            labels=[*labels, ADJUDICATOR_FOUND_LABEL], seat="adjudicator",
                            operation="file_ruling_issue",
                            text=header + body.strip() + lineage_note(
-                               pr=number, head=head, depth=depth,
+                               pr=number, head=head, depth=depth, related=related,
                                by="the Diaktoros host for an adjudicator ruling"))
 
 

@@ -47,8 +47,8 @@ class Interleave(fence.Base):
         sweep acts on it, by ``run_id``'s late refusal. What that read found."""
         original, seen = getattr(module, name), []
 
-        def read(*args, con=None):
-            found = original(*args, con=con) if con is not None else original(*args)
+        def read(*args, con=None, **kw):
+            found = original(*args, con=con, **kw) if con is not None else original(*args, **kw)
             if con is None and not seen:
                 seen.append(found)
                 self.late_refusal(run_id)

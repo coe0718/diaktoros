@@ -103,11 +103,12 @@ class ShadowIssueRecords(ShadowFilingRecords):
                 "WHERE i.repo=? AND i.state='recorded' AND r.seat=? "
                 "ORDER BY i.created, i.run_id, i.seq", (repo, seat)).fetchall()
 
-    def shadow_requests(self, run_id: str, repo: str, number: int, head: str) -> list:
+    def shadow_requests(self, run_id: str, repo: str, number: int, head: str,
+                        copies=True) -> list:
         """``(title, body, state)`` of each issue one shadow run asked to file at this PR and head,
         but any that never will be (``denied``): what a ruling over it need not ask again (#2209)."""
         with self._connect() as con:
-            return asked_requests(con, run_id, repo, number, head)
+            return asked_requests(con, run_id, repo, number, head, copies)
 
     def shadow_model(self, run_id: str) -> str:
         """The model of the shadow review a run recorded, or ''."""
