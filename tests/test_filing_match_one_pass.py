@@ -99,6 +99,30 @@ class Reviewer(fm.reviewer.Base):
                 self.assertFalse(self.file(server, title, cite)["ok"])   # its own title: refused
 
 
+    def test_a_title_alike_past_similar_is_refused_wherever_it_points(self):
+        # Review of #2812, F7: the reviewer once refused only an exact title; now one at least
+        # SIMILAR alike, at another place or none, is refused too, from an earlier pass or its own.
+        title, again = "Lock leaks on retry when the claim is refused", \
+            "Lock leaks on a retry when its claim is refused"
+        self.assertGreaterEqual(filing_match.ratio(title, again), filing_match.SIMILAR)
+        self.assertNotEqual(filing_match.key(title), filing_match.key(again))
+        for earlier in ("pass", "run"):
+            for cite in ("c/d.py:90", None):                  # never the first one's a/b.py:3
+                with self.subTest(earlier=earlier, cite=cite):
+                    self.setUp()
+                    _, run_id = self.run_row()
+                    server = self.broker(run_id)
+                    if earlier == "pass":
+                        self.filed_before(title, "a/b.py:3")
+                    else:
+                        self.assertTrue(self.file(server, title, "a/b.py:3")["ok"])
+                    body = fm.body(cite) if cite else "No place cited."
+                    answer = self.send(server, title=again, body=body, labels=["bug"])
+                    self.assertFalse(answer["ok"])
+                    self.assertIn("as #290" if earlier == "pass" else "as #301", answer["error"])
+                    self.assertEqual(len(self.posts), 0 if earlier == "pass" else 1)
+
+
 class Shadow(unittest.TestCase):
     setUp, recorded, file = fm.Shadow.setUp, fm.Shadow.recorded, fm.Shadow.file
 
