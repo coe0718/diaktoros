@@ -66,7 +66,7 @@ def ledger(path: Path) -> Path:
     review("r9b", 9, "c", "REQUEST_CHANGES", T + 21, model="glm")
     ruling("j9", 9, "c", "REJECT", "", T + 22)                  # the cap's: no shadow
     con.execute("INSERT INTO filed_issues VALUES ('r7', 1, ?, 7, 'a', 'TITLE-LEAK', 'k1', 1, "
-                "'posted', 100, NULL, ?, ?)", (REPO, T, T))
+                "'posted', 100, NULL, ?, ?, 'BODY-LEAK.py:1')", (REPO, T, T))
     con.execute("INSERT INTO shadow_issues (run_id, seq, repo, pr, head, title, title_key, body, "
                 "labels, state, issue_number, created, updated) VALUES ('s7', 1, ?, 7, 'a', "
                 "'TITLE-LEAK', 'k2', 'BODY-LEAK', '[]', 'posted', 101, ?, ?)", (REPO, T, T))

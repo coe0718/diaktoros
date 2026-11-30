@@ -134,7 +134,7 @@ def isolated_prompt(loop: dict, row, reviews, marker=None, change=None, shadow=_
     (``newest_shadow_review``); left out, it is read here. ``steps`` is the step budget of a
     shadow prompted as the reviewer; left out, a review gets the reviewer seat's. ``seen``: as
     ``pr_facts.pr_record``'s."""
-    from .. import gate, gh, prompts
+    from .. import filing_match, gate, gh, prompts
     seat = row['seat']
     seats = loop.get('seats') or {}
     counted = gate.verdicts(reviews, loop) if isinstance(reviews, list) else None
@@ -177,6 +177,7 @@ def isolated_prompt(loop: dict, row, reviews, marker=None, change=None, shadow=_
         text += ci_sections(loop, row, seat)
         if seat == 'reviewer':
             text += reviewer_sections(loop, row)
+        text += filing_match.already_filed_section(loop, row)   # #2809: a seat that may file
         if shown is not None:
             text += '\n\n' + shown.record
     if seat == 'adjudicator' and ((marker or {}).get('escalated') or {}).get('by') == 'shadow':
