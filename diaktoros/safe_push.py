@@ -214,7 +214,7 @@ def _api(loop: dict, path: str, *, login: str, method: str = "GET", body=None) -
 def _read_failed(what: str, error: str) -> broker.BrokerUnchecked:
     """A read the write depends on failed: unchecked, not refused, and with GitHub's own answer
     (``HTTP 403: API rate limit exceeded…``) so the ledger keeps the cause (#1655)."""
-    return broker.BrokerUnchecked(f"{what} ({' '.join(str(error).split())[:160]})")
+    return broker.BrokerUnchecked(f"{what} ({broker.failure_reason(str(error))})")
 
 
 # A fixer's git name: a user login, or a GitHub App's bot login (``name[bot]``, #1163).

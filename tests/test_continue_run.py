@@ -309,7 +309,7 @@ class Continue(Base):
         for patch in (mock.patch.object(broker, "authorize_issue_fix", self.real_authorize),
                       mock.patch.object(broker, "_verify_identities", lambda *a, **k: None),
                       mock.patch.object(gh, "api", lambda *a, **k: live_issue),
-                      mock.patch("diaktoros.issue_deps.hold_reason", lambda loop, n: "")):
+                      mock.patch("diaktoros.issue_deps.hold", lambda loop, n: ("", False))):
             stack.enter_context(patch)
         return stack
 

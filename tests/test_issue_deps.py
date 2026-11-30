@@ -378,7 +378,7 @@ class Deps(GateFixture):
         self.st.issue_dep_add(12, 5, {"by": "operator"})
         self.issues.pop(5)                                       # GitHub cannot answer
         self.assertTrue(self.claim_holds())
-        with mock.patch.object(issue_deps, "blocking", side_effect=OSError("ledger")):
+        with mock.patch.object(issue_deps, "_blockers", side_effect=OSError("ledger")):
             self.assertIn("unreadable", issue_deps.hold_reason(self.loop, 12))
 
     def test_depends_says_a_queued_turn_is_held_and_a_running_one_is_not_recalled(self):

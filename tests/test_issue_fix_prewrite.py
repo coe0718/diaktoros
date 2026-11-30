@@ -2,8 +2,9 @@
 ``failed`` rather than ``fixed``, and one refused on a read GitHub may answer later (a rate
 limit, a 5xx) is withdrawn and retried, while any other refusal stays denied.
 
-Driven through ``RunBroker._dispatch`` with the real ``safe_push.open_branch``: only GitHub's
-answers, the Git push and the audit are stubbed.
+Driven through ``RunBroker._dispatch`` with the real ``safe_push.open_branch`` and the real
+``broker.authorize_issue_fix`` (its identity, issue and dependency reads), before the push and
+again inside ``before_push``: only GitHub's answers, the Git push and the audit are stubbed.
 """
 from __future__ import annotations
 
@@ -21,11 +22,15 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from diaktoros import broker, gh, observer, run_supervisor, safe_push, trusted_turn  # noqa: E402
+from diaktoros import state as state_mod  # noqa: E402
 from diaktoros.broker import ipc as broker_ipc  # noqa: E402
 from diaktoros.state import ledger  # noqa: E402
 from test_issue_fix import BASE, REPO, Base, issue  # noqa: E402
 
-RATE_LIMIT = "HTTP 403: API rate limit exceeded for user ID 3."
+# GitHub's failed answers as ``gh.fetch`` words them.
+RATE_LIMIT = 'HTTP 403 {"message":"API rate limit exceeded for user ID 3.","documentation_url":"x"}'
+NOT_FOUND = 'HTTP 404 {"message":"Not Found","documentation_url":"x"}'
+BAD_GATEWAY = 'HTTP 502 {"message":"Bad Gateway"}'
 NEW = "e" * 40
 
 
@@ -33,34 +38,32 @@ class Refused(Base):
     def setUp(self):
         super().setUp()
         self.sup, self.run_id = self.fix_row()
-        self.user_error = ""            # what GitHub answers GET /user with, when not ""
-        self.branch = (None, "HTTP 404 Not Found")      # the fix branch is absent
-        self.reauthorized = "fix"       # or the exception before_push's re-authorization raises
+        # GitHub's failed answer to a read, by path ("" answers it); ``at_push`` replaces it
+        # just before the push, for the re-authorization inside ``before_push`` (#1530's path).
+        self.errors, self.at_push = {}, None
+        self.issue = issue()
+        self.prerequisite = issue(number=5, labels=())        # open: not done
+        self.branch = (None, NOT_FOUND)                 # the fix branch is absent
         self.notices = []
         self.pushed = []
+        ids = {"read": 1, "review": 2, "fix": 3}
 
         def api(loop, path, method="GET", body=None, login=None):
-            if path == "/user" and self.user_error:
-                gh._LAST.error = self.user_error
+            gh._LAST.error = self.errors.get(path, "")
+            if gh._LAST.error:
                 return None
-            gh._LAST.error = ""
             if path == "/user":
-                return {"login": "fix", "id": 3}
-            return issue()
-
-        def authorize(loop, **kw):
-            self.authorized = getattr(self, "authorized", 0) + 1
-            if self.authorized > 1 and isinstance(self.reauthorized, Exception):
-                raise self.reauthorized
-            return "fix"
+                return {"login": login, "id": ids[login]}
+            return self.prerequisite if path.endswith("/issues/5") else self.issue
 
         def cas(loop, repo, branch, base, files, message, login, identity, *, before_push, **kw):
+            if self.at_push is not None:
+                self.errors = self.at_push
             before_push(NEW)
             self.pushed.append(branch)
         for target, name, value in (
                 (gh, "api", mock.Mock(side_effect=api)),
                 (gh, "fetch", mock.Mock(side_effect=lambda *a, **k: self.branch)),
-                (broker, "authorize_issue_fix", mock.Mock(side_effect=authorize)),
                 (broker, "open_issue_pr", mock.Mock(return_value=40)),
                 (broker, "request_issue_pr_review", mock.Mock()),
                 (safe_push, "_git_cas", mock.Mock(side_effect=cas)),
@@ -115,29 +118,40 @@ class Refused(Base):
         self.assertEqual(self.pushed, [])
 
 
+ISSUE = f"/repos/{REPO}/issues/12"
+
+
 class Transient(Refused):
     def test_a_rate_limited_identity_read_keeps_its_cause_and_is_retried(self):
-        self.user_error = RATE_LIMIT
+        self.errors = {"/user": RATE_LIMIT}
         said = self.open_pr()
-        self.assertIn("HTTP 403: API rate limit exceeded", said)
-        self.assert_retried("HTTP 403: API rate limit exceeded")
-
-    def test_a_failed_reauthorization_before_the_push_is_not_called_unconfirmed(self):
-        # #1530's own path: the read failed inside before_push, so nothing was pushed.
-        self.reauthorized = broker.BrokerUnchecked(
-            "token principal cannot be verified (" + RATE_LIMIT + ")")
-        safe_push._git_cas.side_effect = lambda *a, before_push, **k: before_push(NEW)
-        said = self.open_pr()
-        self.assertNotIn("not confirmed", said)
+        self.assertIn("token principal cannot be verified (HTTP 403: API rate limit exceeded", said)
         self.assert_retried("token principal cannot be verified (HTTP 403: API rate limit")
 
-    def test_a_server_error_reading_the_branch_is_retried(self):
-        self.branch = (None, "HTTP 502: Bad Gateway")
+    def test_a_rate_limited_reauthorization_before_the_push_is_not_called_unconfirmed(self):
+        # #1530's own path: the read failed inside before_push, so nothing was pushed.
+        for path, cause in (("/user", "token principal cannot be verified (HTTP 403: API rate"),
+                            (ISSUE, "issue unreadable (GitHub read failed: HTTP 403: API rate")):
+            with self.subTest(path):
+                self.setUp()
+                self.at_push = {path: RATE_LIMIT}
+                said = self.open_pr()
+                self.assertNotIn("not confirmed", said)
+                self.assert_retried(cause)
+
+    def test_a_prerequisite_that_could_not_be_read_is_retried(self):
+        state_mod.state_for(self.loop).issue_dep_add(12, 5, {"by": "operator"})
+        self.errors = {f"/repos/{REPO}/issues/5": BAD_GATEWAY}
         self.open_pr()
-        self.assert_retried("could not check whether the fix branch exists (HTTP 502")
+        self.assert_retried("issue #12 waiting for #5 (#5 could not be read)")
+
+    def test_a_server_error_reading_the_branch_is_retried(self):
+        self.branch = (None, BAD_GATEWAY)
+        self.open_pr()
+        self.assert_retried("could not check whether the fix branch exists (HTTP 502: Bad Gateway)")
 
     def test_a_retried_run_records_its_next_attempt(self):
-        self.user_error = RATE_LIMIT
+        self.errors = {"/user": RATE_LIMIT}
         self.open_pr()
         self.sup.record_issue_fix(self.run_id, REPO, 12, BASE, "pr", "diaktoros/issue-12")
         self.assertEqual(self.sup.issue_fix_result(self.run_id)["state"], "recorded")
@@ -149,14 +163,30 @@ class Deterministic(Refused):
         self.open_pr()
         self.assert_denied("diaktoros/issue-12 already exists")
 
-    def test_an_identity_read_github_answered_with_a_404_is_not_retried(self):
-        self.user_error = "HTTP 404: Not Found"
+    def test_a_read_github_answered_with_a_404_is_not_retried(self):
+        for when, path, cause in (
+                ("before", "/user", "token principal cannot be verified (HTTP 404: Not Found)"),
+                ("at push", "/user", "token principal cannot be verified (HTTP 404: Not Found)"),
+                ("at push", ISSUE, "issue unreadable (GitHub read failed: HTTP 404: Not Found)")):
+            with self.subTest(when=when, path=path):
+                self.setUp()
+                if when == "before":
+                    self.errors = {path: NOT_FOUND}
+                else:
+                    self.at_push = {path: NOT_FOUND}
+                self.open_pr()
+                self.assert_denied(cause)
+
+    def test_an_unmet_prerequisite_is_denied(self):
+        state_mod.state_for(self.loop).issue_dep_add(12, 5, {"by": "operator"})
         self.open_pr()
-        self.assert_denied("GitHub read request failed (HTTP 404: Not Found)")
+        self.assert_denied("issue #12 waiting for #5 (#5 is still open)")
 
     def test_a_policy_denial_keeps_its_own_text(self):
-        self.reauthorized = broker.BrokerDenied("no longer eligible: the 'agent-fix' label")
-        safe_push._git_cas.side_effect = lambda *a, before_push, **k: before_push(NEW)
+        def unlabel(*a, before_push, **k):
+            self.issue = issue(labels=())
+            before_push(NEW)
+        safe_push._git_cas.side_effect = unlabel
         self.open_pr()
         self.assert_denied("no longer eligible: the 'agent-fix' label")
 

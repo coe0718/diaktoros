@@ -87,7 +87,9 @@ def issue_fix_issue(loop: dict, number: int) -> dict:
         raise ValueError('issue fixes are off for this loop')
     issue = gh.api(loop, f"/repos/{loop['repo']}/issues/{number}", login=loop['read_token'])
     if not isinstance(issue, dict) or issue.get('number') != number:
-        raise run_supervisor.RetryableError('issue unreadable (GitHub read failed)')
+        error = gh.last_error()                   # GitHub's answer: a 404 is not an outage (#1655)
+        raise run_supervisor.RetryableError(
+            'issue unreadable (GitHub read failed' + (f': {gh.failure_reason(error)})' if error else ')'))
     if 'pull_request' in issue:
         raise ValueError('not an issue (a pull request)')
     if issue.get('state') not in ('open', 'closed'):
@@ -123,8 +125,10 @@ def issue_fix_issue(loop: dict, number: int) -> dict:
 
 def issue_fix_dependencies(loop: dict, number: int) -> None:
     """Raise ``RetryableError`` while a declared prerequisite of the issue is unmet or
-    unreadable (#775): checked at launch and at the broker's publication boundary."""
+    unreadable (#775): checked at launch and at the broker's publication boundary. Held only on
+    what could not be read, it is ``DependencyUnknown`` (#1655)."""
     from .. import issue_deps
-    why = issue_deps.hold_reason(loop, number)
+    why, unknown = issue_deps.hold(loop, number)
     if why:
-        raise run_supervisor.RetryableError(f'issue #{number} {why}')
+        raise (run_supervisor.DependencyUnknown if unknown
+               else run_supervisor.RetryableError)(f'issue #{number} {why}')

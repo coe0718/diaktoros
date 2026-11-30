@@ -301,10 +301,15 @@ def blocking(loop: dict, st, issue: int) -> list[tuple[int | None, str]]:
     The record is read strictly (#2150): when it cannot be read the answer is one blocker,
     ``(None, UNREADABLE)``, so every issue is held, never released, until it can. Waivers are
     not read here: a waived dependency is no longer in the record and never blocks."""
+    return [(a, why) for a, why, _ in _blockers(loop, st, issue)]
+
+
+def _blockers(loop: dict, st, issue: int) -> list[tuple[int | None, str, bool | None]]:
+    """``blocking``'s answer, each with ``met``'s verdict: ``False`` unmet, ``None`` unread."""
     try:
         deps = st.issue_deps(strict=True)
     except Exception:
-        return [(None, UNREADABLE)]
+        return [(None, UNREADABLE, None)]
     out = []
     for prerequisite in sorted((deps.get(issue) or {})):
         try:
@@ -312,12 +317,14 @@ def blocking(loop: dict, st, issue: int) -> list[tuple[int | None, str]]:
         except Exception as exc:                      # never guessed: an error blocks
             done, why = None, f"#{prerequisite}: {type(exc).__name__}: {exc}"
         if done is not True:
-            out.append((prerequisite, why))
+            out.append((prerequisite, why, done))
     return out
 
 
-def hold_reason(loop: dict, issue: int) -> str:
-    """Why a *queued* fix for ``issue`` may not launch or publish now, or ``""`` (#775).
+def hold(loop: dict, issue: int) -> tuple[str, bool]:
+    """Why a *queued* fix for ``issue`` may not launch or publish now, or ``""`` (#775), and
+    whether it holds only on what could not be read (#1655): an unmet prerequisite holds for
+    certain, an unreadable one may read as met later.
 
     The same ``blocking`` rule the hand-off uses, re-read from the current declarations, so a
     dependency declared after the turn was queued still holds it and a waiver releases it. An
@@ -325,12 +332,19 @@ def hold_reason(loop: dict, issue: int) -> str:
     """
     from . import state as state_mod
     try:
-        blockers = blocking(loop, state_mod.state_for(loop), issue)
+        blockers = _blockers(loop, state_mod.state_for(loop), issue)
     except Exception as exc:
-        return f"issue dependencies unreadable ({type(exc).__name__}); held"
+        return f"issue dependencies unreadable ({type(exc).__name__}); held", True
     if not blockers:
-        return ""
-    return "waiting for " + "; ".join(why if a is None else f"#{a} ({why})" for a, why in blockers)
+        return "", False
+    return ("waiting for " + "; ".join(why if a is None else f"#{a} ({why})"
+                                       for a, why, _ in blockers),
+            all(done is None for _, _, done in blockers))
+
+
+def hold_reason(loop: dict, issue: int) -> str:
+    """``hold``'s reason alone."""
+    return hold(loop, issue)[0]
 
 
 def names(blockers: list[tuple[int | None, str]]) -> str:
