@@ -20,6 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_fixer_answers as base  # noqa: E402
 from diaktoros import broker_client, finding_status, wire  # noqa: E402
 from diaktoros import state as state_mod  # noqa: E402
+from diaktoros.run_supervisor import Supervisor, ledger_schema  # noqa: E402
+from diaktoros.state import ledger  # noqa: E402
 from diaktoros.broker import ipc as broker_ipc  # noqa: E402
 
 HEAD, NEW_HEAD = base.HEAD, base.NEW_HEAD
@@ -36,15 +38,21 @@ class Rule(unittest.TestCase):
 
     def test_a_malformed_flag_is_refused_by_what_is_wrong(self):
         for text, says in (("F1=done", "must be one of fixed, not-fixed, disputed"),
-                           ("F01=fixed", "is not a finding id like F1"),
+                           ("Fx=fixed", "is not a finding id like F1"),
+                           ("F=fixed", "is not a finding id like F1"),
+                           ("F" + "1" * 32 + "=fixed", "is not a finding id like F1"),
                            ("F1=fixed,F1=not-fixed", "F1 is given twice"),
                            ("F1", "write each finding as F<n>=<status>"),
                            ("", "write each finding as F<n>=<status>"),
-                           ("F٣=fixed", "is not a finding id like F1"),
                            (",".join(f"F{n}=fixed" for n in range(1, 66)), "at most 64")):
             with self.subTest(text=text[:20]), self.assertRaises(ValueError) as caught:
                 wire.finding_statuses(text)
             self.assertIn(says, str(caught.exception))
+
+    def test_any_id_the_findings_parser_makes_has_the_shape(self):
+        # #2811: which ids exist is the host's open-findings check; the shape takes any of them.
+        self.assertEqual(wire.finding_statuses("F01=fixed,F\u0663=not-fixed,F12345=disputed"),
+                         {"F01": "fixed", "F\u0663": "not-fixed", "F12345": "disputed"})
 
     def test_the_wire_value_must_be_a_non_empty_map(self):
         for value in ({}, [], "F1=fixed", {"F1": "open"}, {1: "fixed"}):
@@ -127,6 +135,18 @@ class Open:
         self.st = state_mod.state_for(self.loop)
         self.st.findings_put(7, {"findings": dict(OPEN), "last_head": HEAD})
 
+    def stored(self):
+        return finding_status.read(self.db, base.REPO, 7)
+
+    def earlier_answers(self, statuses):
+        """An earlier fixer run's answers at ``HEAD``, posted, stating ``statuses``."""
+        Supervisor(self.db).enqueue("earlier", base.REPO, 7, HEAD, "fixer", turn_key="t0")
+        run = Supervisor(self.db).get("earlier")["id"]
+        with ledger.connect(self.db) as con:
+            con.execute("INSERT INTO fixer_answers(run_id,repo,pr,base,head,body,state,created,"
+                        "updated,statuses) VALUES(?,?,7,?,?,'a','posted',0,0,?)",
+                        (run, base.REPO, HEAD, HEAD, json.dumps(statuses)))
+
     def request(self, server, findings=None, body=base.ANSWERS, **extra):
         payload = {"operation": "request_review", "body": body, **extra}
         if findings is not None:
@@ -146,9 +166,9 @@ class Broker(Open, base.Base):
         self.assertTrue(result["ok"], result)
         comment = self.fake.posts()[0][1]["body"]
         self.assertIn(base.ANSWERS.strip() + "\n\n" + LINE + "\n", comment)
-        self.assertEqual(finding_status.read(self.st, 7),
+        self.assertEqual(self.stored(),
                          (NEW_HEAD, {"F1": "fixed", "F2": "not-fixed"}))
-        self.assertEqual(finding_status.not_fixed(self.st, 7), ["F2"])
+        self.assertEqual(finding_status.not_fixed(self.db, base.REPO, 7), ["F2"])
         [row] = self.ledger()
         self.assertEqual(row["body"], base.ANSWERS)        # the ledger keeps the fixer's own text
 
@@ -171,7 +191,7 @@ class Broker(Open, base.Base):
                     self.assertIn("nothing was written, resubmit", result["error"])
             self.assertEqual(self.fake.posts(), [])
             self.assertTrue(self.request(server, {"F1": "fixed"})["ok"])   # still unspent
-        self.assertEqual(finding_status.read(self.st, 7), (NEW_HEAD, {"F1": "fixed"}))
+        self.assertEqual(self.stored(), (NEW_HEAD, {"F1": "fixed"}))
 
     def test_statuses_ride_on_answers_only(self):
         with self.serving() as server:
@@ -182,10 +202,52 @@ class Broker(Open, base.Base):
             self.assertEqual(self.fake.posts(), [])
 
     def test_answers_without_statuses_clear_the_prs(self):
-        finding_status.record(self.st, 7, HEAD, {"F1": "not-fixed"})
+        self.earlier_answers({"F1": "not-fixed"})
         self.assertTrue(self.pushed_and_requested(None)["ok"])
-        self.assertEqual(finding_status.read(self.st, 7), (NEW_HEAD, {}))
+        self.assertEqual(self.stored(), (NEW_HEAD, {}))
         self.assertNotIn("Fixer's status", self.fake.posts()[0][1]["body"])
+
+    def test_a_failed_answers_record_posts_nothing_and_states_nothing_new(self):
+        # #2808 review F1: the statuses are written with the answers' intent or not at all.
+        self.earlier_answers({"F1": "fixed"})
+        with mock.patch.object(Supervisor, "begin_answers", side_effect=OSError("disk full")):
+            result = self.pushed_and_requested({"F1": "not-fixed"})
+        self.assertEqual(result["result"]["answers"], "unrecorded")
+        self.assertNotIn("comments", [p.rsplit("/", 1)[1] for p, _, _ in self.fake.posts()])
+        self.assertEqual(self.stored(), (HEAD, {"F1": "fixed"}))   # the earlier answers' own
+
+    def test_answers_denied_before_their_post_state_nothing(self):
+        # A 'denied' row made no POST: its statuses never reached the PR, so they do not count.
+        self.earlier_answers({"F1": "fixed"})
+        real = broker_ipc.broker.authorize
+
+        def authorize(*args, **kwargs):
+            if kwargs.get("operation") == "answers":
+                raise broker_ipc.broker.BrokerDenied("PR author changed")
+            return real(*args, **kwargs)
+        with mock.patch.object(broker_ipc.broker, "authorize", side_effect=authorize):
+            result = self.pushed_and_requested({"F1": "not-fixed"})
+        self.assertEqual(result["result"]["answers"], "denied")
+        [row] = [r for r in self.ledger() if r["head"] == NEW_HEAD]
+        self.assertEqual(row["state"], "denied")
+        self.assertEqual(self.stored(), (HEAD, {"F1": "fixed"}))
+
+    def test_statuses_outlive_a_post_whose_outcome_is_lost(self):
+        # The crash window after the intent: the row is committed before the POST.
+        self.fake.comment_post = "lost"
+        result = self.pushed_and_requested({"F2": "not-fixed"})
+        self.assertEqual(result["result"]["answers"], "uncertain")
+        self.assertEqual(self.stored(), (NEW_HEAD, {"F2": "not-fixed"}))
+        [row] = [r for r in self.ledger() if r["head"] == NEW_HEAD]
+        self.assertEqual((row["state"], json.loads(row["statuses"])),
+                         ("uncertain", {"F2": "not-fixed"}))
+
+    def test_an_open_id_of_any_shape_the_ledger_holds_is_taken(self):
+        # #2811.
+        self.st.findings_put(7, {"findings": {"F01": {"state": "open", "head": HEAD}},
+                                 "last_head": HEAD})
+        self.assertTrue(self.pushed_and_requested({"F01": "fixed"})["ok"])
+        self.assertEqual(self.stored(), (NEW_HEAD, {"F01": "fixed"}))
 
     def test_only_a_request_review_carries_the_field(self):
         for request in ({"operation": "review", "verdict": "APPROVE", "body": "x",
@@ -206,13 +268,28 @@ class CIFix(Open, base.Base):
         self.scope = dataclasses.replace(self.scope, ci_fix=True, merge=None)
 
     def test_a_decline_takes_no_statuses_and_leaves_the_prs_as_they_were(self):
-        finding_status.record(self.st, 7, HEAD, {"F1": "not-fixed"})
+        self.earlier_answers({"F1": "not-fixed"})
         with mock.patch("diaktoros.observer.notify"), self.serving() as server:
             refused = self.request(server, {"F1": "fixed"}, verdict="DECLINE:not-this-pr")
             self.assertFalse(refused["ok"])
             self.assertIn("never on a --decline", refused["error"])
             self.assertTrue(self.request(server, verdict="DECLINE:not-this-pr")["ok"])
-        self.assertEqual(finding_status.read(self.st, 7), (HEAD, {"F1": "not-fixed"}))
+        self.assertEqual(self.stored(), (HEAD, {"F1": "not-fixed"}))
+
+
+class Migration(unittest.TestCase):
+    def test_an_older_ledger_gains_the_statuses_column(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "old.sqlite"
+            with contextlib.closing(sqlite3.connect(db)) as con:
+                con.executescript(ledger_schema.SCHEMA.replace(", statuses TEXT", ""))
+                for _column, alter, _follow in ledger_schema.MIGRATIONS:
+                    with contextlib.suppress(sqlite3.OperationalError):
+                        con.execute(alter)
+                self.assertIn("fixer_answers lacks statuses", ledger_schema.ledger_problem(con))
+                ledger_schema.migrate(con)
+                self.assertIsNone(ledger_schema.ledger_problem(con))
 
 
 if __name__ == "__main__":

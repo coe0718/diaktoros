@@ -88,7 +88,7 @@ With its answers, a fixer turn may give its own status of each finding it answer
 broker refuses, before the request is spent, an id that is not a finding open at the head, a
 status other than those three, and `--findings` without answers or on a `--decline`. The host adds
 one line naming each status at the end of the answers comment and keeps the statuses per PR
-(`finding-status.json` in the loop's state directory), with the head they answered. Answers
+(in the answers' own ledger row, written with them), with the head they answered. Answers
 without `--findings` clear them; a CI-fix turn's leave them as they were.
 
 The watchdog does not call the head a stall. With an adjudicator route it hands the head to a

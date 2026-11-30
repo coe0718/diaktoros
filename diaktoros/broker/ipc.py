@@ -483,19 +483,6 @@ class RunBroker(broker_issues.IssueWrites):
             raise ProtocolError(f"{why}; nothing was written, resubmit")
         self._statuses = dict(statuses)
 
-    def _keep_statuses(self, head: str) -> None:
-        """Once the answers' POST is durably intended: the statuses they give, kept for the
-        head (none clears the PR's, #2795). A CI-fix turn's answers (a decline) answer no
-        finding, so they leave the PR's as they were. Best effort: the answers still go out."""
-        if self.scope.ci_fix:
-            return
-        try:
-            from .. import state as state_mod
-            finding_status.record(state_mod.state_for(self._loop), self.scope.number, head,
-                                  self._statuses)
-        except Exception:
-            pass
-
     def _findings_entry(self, st) -> dict | None:
         """The findings ledger a review is judged on. A shadow (#218) is judged on the snapshot
         its prompt was built from: the real review of the same head may have recorded findings
@@ -971,8 +958,11 @@ class RunBroker(broker_issues.IssueWrites):
         """
         from ..run_supervisor import Supervisor
         supervisor = Supervisor(self.scope.ledger_db, create=False)
+        # #2795: the statuses ride in the answers' own row, durable with them (#2808 review F1);
+        # a CI-fix turn's answers (a decline) answer no finding, so they state none.
         record = dict(run_id=self.scope.run_id, repo=self.scope.repo, pr=self.scope.number,
-                      base=self.scope.head, head=head, body=text)
+                      base=self.scope.head, head=head, body=text,
+                      statuses=None if self.scope.ci_fix else (self._statuses or {}))
         try:
             login = broker.authorize(self._loop, repo=self.scope.repo, number=self.scope.number,
                                      head=head, role="fixer", branch=self.scope.branch,
@@ -989,7 +979,6 @@ class RunBroker(broker_issues.IssueWrites):
             supervisor.begin_answers(**record, dispute=dispute)
         except Exception:
             return "unrecorded"  # no durable intent, so no POST
-        self._keep_statuses(head)
         try:
             comment_id = broker.post_fixer_answers(
                 self._loop, repo=self.scope.repo, number=self.scope.number, head=head,
