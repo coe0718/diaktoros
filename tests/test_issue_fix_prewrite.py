@@ -31,6 +31,9 @@ from test_issue_fix import BASE, REPO, Base, issue  # noqa: E402
 RATE_LIMIT = 'HTTP 403 {"message":"API rate limit exceeded for user ID 3.","documentation_url":"x"}'
 NOT_FOUND = 'HTTP 404 {"message":"Not Found","documentation_url":"x"}'
 BAD_GATEWAY = 'HTTP 502 {"message":"Bad Gateway"}'
+TOO_MANY = 'HTTP 429 {"message":"Too Many Requests"}'
+BAD_CREDENTIALS = 'HTTP 401 {"message":"Bad credentials","documentation_url":"x"}'
+INVALID = 'HTTP 422 {"message":"Validation Failed","documentation_url":"x"}'
 NEW = "e" * 40
 
 
@@ -80,15 +83,17 @@ class Refused(Base):
                                     self.run_id, str(self.db))
         self.server = broker_ipc.RunBroker(self.loop, scope, self.root)
 
-    def open_pr(self):
+    def open_pr(self, refused=broker.BrokerDenied):
         data = b"fixed\n"
         manifest = {"base_head": BASE, "message": "Fix the typo",
                     "files": [{"path": "README.md", "content_b64": base64.b64encode(data).decode(),
                                "sha256": hashlib.sha256(data).hexdigest()}]}
-        with self.assertRaises(broker.BrokerDenied) as denied:
-            self.server._dispatch(json.dumps({"operation": "open_pr", "manifest": manifest,
-                                              "title": "Fix the README typo",
-                                              "body": "Fixed."}).encode())
+        request = json.dumps({"operation": "open_pr", "manifest": manifest,
+                              "title": "Fix the README typo", "body": "Fixed."}).encode()
+        if refused is None:
+            return self.server._dispatch(request)
+        with self.assertRaises(refused) as denied:
+            self.server._dispatch(request)
         return str(denied.exception)
 
     def write_records(self):
@@ -145,6 +150,14 @@ class Transient(Refused):
         self.open_pr()
         self.assert_retried("issue #12 waiting for #5 (#5 could not be read)")
 
+    def test_no_answer_a_5xx_or_a_429_is_retried(self):
+        for error in (TOO_MANY, BAD_GATEWAY, "timed out"):
+            with self.subTest(error=error):
+                self.setUp()
+                self.errors = {"/user": error}
+                self.open_pr()
+                self.assert_retried("token principal cannot be verified")
+
     def test_a_server_error_reading_the_branch_is_retried(self):
         self.branch = (None, BAD_GATEWAY)
         self.open_pr()
@@ -177,6 +190,22 @@ class Deterministic(Refused):
                 self.open_pr()
                 self.assert_denied(cause)
 
+    def test_a_rejected_credential_or_a_refused_request_is_not_retried(self):
+        for error, cause in ((BAD_CREDENTIALS, "HTTP 401: Bad credentials"),
+                             (INVALID, "HTTP 422: Validation Failed"),
+                             ('HTTP 403 {"message":"Forbidden"}', "HTTP 403: Forbidden")):
+            with self.subTest(cause):
+                self.setUp()
+                self.errors = {"/user": error}
+                self.open_pr()
+                self.assert_denied(f"token principal cannot be verified ({cause})")
+
+    def test_a_prerequisite_github_answered_with_a_404_is_denied(self):
+        state_mod.state_for(self.loop).issue_dep_add(12, 5, {"by": "operator"})
+        self.errors = {f"/repos/{REPO}/issues/5": NOT_FOUND}
+        self.open_pr()
+        self.assert_denied("waiting for #5 (#5 could not be read (HTTP 404: Not Found))")
+
     def test_an_unmet_prerequisite_is_denied(self):
         state_mod.state_for(self.loop).issue_dep_add(12, 5, {"by": "operator"})
         self.open_pr()
@@ -189,6 +218,36 @@ class Deterministic(Refused):
         safe_push._git_cas.side_effect = unlabel
         self.open_pr()
         self.assert_denied("no longer eligible: the 'agent-fix' label")
+
+
+class FirstRead(Refused):
+    """The plan-first check's own read of the issue, before anything is recorded (#1655)."""
+
+    def test_a_rate_limited_read_retries_the_turn_and_leaves_its_write_unspent(self):
+        self.errors = {ISSUE: RATE_LIMIT}
+        said = self.open_pr(broker_ipc.ProtocolError)
+        self.assertIn("your one write is unspent", said)
+        self.assertFalse(self.server._used)
+        self.assertIsNone(self.sup.issue_fix_result(self.run_id))
+        with self.assertRaises(run_supervisor.RetryableError) as raised:      # a clean exit too
+            trusted_turn._require_published(SimpleNamespace(returncode=0), self.server)
+        self.assertIn("issue unreadable (GitHub read failed: HTTP 403: API rate limit",
+                      str(raised.exception))
+
+    def test_a_404_still_fails_the_turn(self):
+        self.errors = {ISSUE: NOT_FOUND}
+        self.open_pr(broker_ipc.ProtocolError)
+        self.assertEqual(self.server.retry_reason, "")
+        with self.assertRaises(trusted_turn.TurnDenied):
+            trusted_turn._require_published(SimpleNamespace(returncode=0), self.server)
+
+    def test_a_later_request_that_gets_past_it_is_not_retried(self):
+        self.errors = {ISSUE: RATE_LIMIT}
+        self.open_pr(broker_ipc.ProtocolError)
+        self.errors = {}
+        self.assertEqual(self.open_pr(None), {"accepted": True})
+        self.assertEqual(self.server.retry_reason, "")
+        trusted_turn._require_published(SimpleNamespace(returncode=0), self.server)
 
 
 class Withdraw(Refused):

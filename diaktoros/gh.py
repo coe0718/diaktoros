@@ -366,6 +366,16 @@ def status_of(error: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def transient_failure(error: str) -> bool:
+    """Whether a failed call is worth making again (#1655): no HTTP answer, a 5xx, a 429 or a
+    rate-limited 403. Any other answer (a 401, a 404, a 422, a plain 403) is GitHub's word, and
+    the same call would get it again."""
+    status = status_of(error)
+    if status is None:
+        return True
+    return status >= 500 or status == 429 or (status == 403 and "rate limit" in error.lower())
+
+
 def failure_hint(status: int | None) -> str:
     """What a failed read most likely means, for the one line an operator gets."""
     if status == 401:

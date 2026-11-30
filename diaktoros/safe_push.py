@@ -58,8 +58,8 @@ class PreWrite(broker.BrokerDenied):
     ``push`` and ``open_branch`` (#1655) raise it, for a failure seen before ``attempt_started``:
     a read of the PR, the branch or the fixer's identity, a local Git step, a check in
     ``before_push``. A denial keeps its own text, so a public denial still reads as itself. ``transient`` (#1655): it failed on a
-    read GitHub may answer later (``BrokerUnchecked`` short of an answer like a 404, see
-    ``gh.persistent_failure``) or on a timeout, so the same write is worth another attempt."""
+    read GitHub may answer later (``BrokerUnchecked`` with no answer, a 5xx or a rate limit, see
+    ``gh.transient_failure``) or on a timeout, so the same write is worth another attempt."""
 
     transient = False
 
@@ -71,7 +71,7 @@ class PreWrite(broker.BrokerDenied):
                    else f"pre-write step failed ({type(exc).__name__})")
         made.transient = (isinstance(exc, (TimeoutError, ConnectionError, subprocess.TimeoutExpired))
                           or isinstance(exc, broker.BrokerUnchecked)
-                          and not gh.persistent_failure(str(exc)))
+                          and gh.transient_failure(str(exc)))
         return made
 
 

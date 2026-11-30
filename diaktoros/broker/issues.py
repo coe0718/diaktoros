@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-from .. import broker, config, fixer_answers, issue_labels, repro_proof, safe_push
+from .. import broker, config, fixer_answers, gh, issue_labels, repro_proof, safe_push
 from . import filing as broker_filing
 
 
@@ -50,8 +50,8 @@ class IssueWrites:
         branch to be absent. A write whose outcome is unknown is recorded as uncertain and never
         replayed.
         """
-        from .. import fix_hold, run_supervisor, state as state_mod
-        from ..run_supervisor import Supervisor, issue_inputs
+        from .. import fix_hold
+        from ..run_supervisor import Supervisor
         if self.scope.role != "issue_fixer" or not isinstance(request, dict):
             raise broker_ipc.ProtocolError("operation out of scope")
         operation = request.get("operation")
@@ -100,18 +100,7 @@ class IssueWrites:
                     or not config.issue_fixes_enabled(current)):
                 raise broker_ipc.ProtocolError("issue fixes are not enabled by the host operator")
             kind = request.get("kind") if operation == "issue_comment" else None
-            st = state_mod.state_for(current)
-            try:
-                if kind:
-                    fix_hold.check_ask(st, number)         # one open ask; the asks are capped
-                elif operation == "open_pr" and fix_hold.plan_required(
-                        st, number, issue_inputs.issue_fix_issue(current, number)):
-                    raise ValueError("this issue needs a plan first: post it with issue_comment "
-                                     "--ask plan and wait for a maintainer's /loop approve")
-            except (ValueError, run_supervisor.RetryableError) as exc:
-                self._used = False                         # refused before any write
-                raise broker_ipc.ProtocolError(
-                    f"{exc}; nothing was written, your one write is unspent")
+            self._before_record(current, number, operation, kind)
             supervisor.record_issue_fix(run_id, repo, number, self.scope.head,
                                         "pr" if operation == "open_pr" else "comment",
                                         self.scope.branch)
@@ -162,6 +151,29 @@ class IssueWrites:
             return {"accepted": True}
         supervisor.issue_fix_status(run_id, "requested")
         return {"accepted": True}
+
+    def _before_record(self, loop: dict, number: int, operation: str, kind: str | None) -> None:
+        """The checks before the write is recorded: one open ask, or the plan-first rule on the
+        issue as it reads now. A refusal leaves the write unspent; one on a read GitHub may answer
+        later (#1655) also makes a turn that ends without its write retried, not failed, until a
+        later request gets past these checks."""
+        from .. import fix_hold, run_supervisor, state as state_mod
+        from ..run_supervisor import issue_inputs
+        st = state_mod.state_for(loop)
+        try:
+            if kind:
+                fix_hold.check_ask(st, number)         # one open ask; the asks are capped
+            elif operation == "open_pr" and fix_hold.plan_required(
+                    st, number, issue_inputs.issue_fix_issue(loop, number)):
+                raise ValueError("this issue needs a plan first: post it with issue_comment "
+                                 "--ask plan and wait for a maintainer's /loop approve")
+        except (ValueError, run_supervisor.RetryableError) as exc:
+            self._used = False                         # refused before any write
+            if isinstance(exc, run_supervisor.RetryableError) and gh.transient_failure(str(exc)):
+                self.retry_reason = f"issue fix not pushed, tried again later: {exc}"[:400]
+            raise broker_ipc.ProtocolError(
+                f"{exc}; nothing was written, your one write is unspent")
+        self.retry_reason = ""
 
     def _issue_fix_denied(self, supervisor, exc: broker.BrokerDenied) -> None:
         """The push was refused before its attempt began, so nothing was written (#1655). One

@@ -305,17 +305,23 @@ def blocking(loop: dict, st, issue: int) -> list[tuple[int | None, str]]:
 
 
 def _blockers(loop: dict, st, issue: int) -> list[tuple[int | None, str, bool | None]]:
-    """``blocking``'s answer, each with ``met``'s verdict: ``False`` unmet, ``None`` unread."""
+    """``blocking``'s answer, each with ``met``'s verdict: ``False`` unmet, ``None`` unread for
+    now. A read GitHub answered for good (a 404, a 401: ``gh.transient_failure``) is no unread
+    one: it names that answer and counts as unmet, since reading again would get it again."""
     try:
         deps = st.issue_deps(strict=True)
     except Exception:
         return [(None, UNREADABLE, None)]
     out = []
     for prerequisite in sorted((deps.get(issue) or {})):
+        gh._LAST.error = ""                           # the answer that made ``met`` say None
         try:
             done, why = met(loop, prerequisite)
         except Exception as exc:                      # never guessed: an error blocks
             done, why = None, f"#{prerequisite}: {type(exc).__name__}: {exc}"
+        error = gh.last_error()
+        if done is None and error and not gh.transient_failure(error):
+            done, why = False, f"{why} ({gh.failure_reason(error)})"
         if done is not True:
             out.append((prerequisite, why, done))
     return out
