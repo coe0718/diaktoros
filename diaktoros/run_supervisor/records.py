@@ -12,8 +12,9 @@ import json
 import sqlite3
 import time
 
-from .. import ci_decline, filing_match, run_supervisor, util
+from .. import ci_decline, run_supervisor, util
 from .shadow_records import ShadowIssueRecords
+from .. import filing_match  # own line: keeps clear of other PRs editing the import above
 
 
 def _give_way_to_reviewer(con, repo: str, number: int, key: str, run_id: str) -> None:
