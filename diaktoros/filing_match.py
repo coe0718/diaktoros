@@ -12,6 +12,8 @@ a wrong merge loses a real follow-up for good, a wrong link costs a maintainer o
 The same place is the same file (a shorter path names it from deeper in the tree only when it
 has a directory of its own: a bare ``__init__.py`` names no one file) and overlapping lines; a
 range wider than ``RANGE_CAP`` lines counts as its first line, so it does not swallow the file.
+Two filings of one run (one review pass) are held to the title alone, as before #2809: a pass
+that files two findings at one place meant two (review of #2812, F5, against the PR history).
 A ruling's own shadow request at one head (#2209) is still matched as before (``same_file_lines``).
 """
 from __future__ import annotations
@@ -114,12 +116,14 @@ def standing(title: str, where, other_key: str, other_place) -> str | None:
     return "duplicate" if alike >= SAME_PLACE else "band" if alike >= BAND else None
 
 
-def duplicate_of(title: str, body):
-    """A ``keep(title_key, place)`` for ``shadow_filings._kinds``: True for a row this finding
-    duplicates."""
+def duplicate_of(title: str, body, run=None):
+    """A ``keep(title_key, place, run_id)`` for ``shadow_filings._kinds``: True for a row this
+    finding duplicates. A row its own ``run`` filed is held to the title alone: one pass that files
+    two findings at one place chose to (review of #2812, F5)."""
     where = cited(body)
-    return lambda other_key, other_place: standing(title, where, other_key,
-                                                   other_place) == "duplicate"
+    return lambda other_key, other_place, other_run=None: standing(
+        title, None if run is not None and other_run == run else where, other_key,
+        other_place) == "duplicate"
 
 
 def same_finding(title: str, body, other_title, other_body) -> bool:
@@ -132,7 +136,7 @@ def same_finding(title: str, body, other_title, other_body) -> bool:
 def related(con, repo: str, number: int, title: str, body, skip=None) -> str:
     """The host's line naming an issue already filed from this PR that this finding may be
     (``"band"``): ``''`` when there is none, or none has its number yet. ``skip`` is
-    ``(run_id, seq)``, the finding's own row."""
+    ``(run_id, seq)``, the finding's own row; its run's other rows are not linked (F5)."""
     where = cited(body)
     if where is None:
         return ""
@@ -140,26 +144,27 @@ def related(con, repo: str, number: int, title: str, body, skip=None) -> str:
                        "WHERE repo=? AND pr=? AND issue_number IS NOT NULL AND place IS NOT NULL "
                        "ORDER BY created, seq", (repo, number)).fetchall()
     for run_id, seq, other_key, other_place, issue in rows:
-        if (run_id, seq) != tuple(skip or ()) and standing(title, where, other_key,
-                                                           other_place) == "band":
+        if run_id != (skip or (None,))[0] and standing(title, where, other_key,
+                                                       other_place) == "band":
             return f"May be the same finding as #{issue} (same place: `{other_place}`)."
     return ""
 
 
-def earlier(con, repo: str, number: int, title: str, body) -> str | None:
+def earlier(con, repo: str, number: int, title: str, body, run=None) -> str | None:
     """For the reviewer's own filing (``record_filed_issue``): ``"#N"`` (``""`` when its number
     is not known yet) for an issue already filed from this PR that this finding duplicates, None
     when there is none. A shadow's or an adjudicator's filing whose outcome is unknown does not
     hold the reviewer's out (#1360), as with an exact title; nor does one whose POST is still under
     way under another title: it may yet be refused, and the reviewer's would then be lost (review
-    of #2812, F4), so both may be filed, as before #2809."""
-    keep = duplicate_of(title, body)
-    rows = con.execute("SELECT f.title_key, f.place, f.issue_number FROM filed_issues f LEFT JOIN "
-                       "runs r ON r.id=f.run_id WHERE f.repo=? AND f.pr=? AND NOT (COALESCE("
-                       "r.seat,'') IN ('shadow','adjudicator') AND (f.state='uncertain' OR "
-                       "f.state='recorded' AND f.title_key!=?)) ORDER BY f.created, f.seq",
+    of #2812, F4), so both may be filed, as before #2809. Its own ``run``'s: by title (F5)."""
+    keep = duplicate_of(title, body, run)
+    rows = con.execute("SELECT f.title_key, f.place, f.run_id, f.issue_number FROM filed_issues f "
+                       "LEFT JOIN runs r ON r.id=f.run_id WHERE f.repo=? AND f.pr=? AND NOT ("
+                       "COALESCE(r.seat,'') IN ('shadow','adjudicator') AND (f.state='uncertain' "
+                       "OR f.state='recorded' AND f.title_key!=?)) ORDER BY f.created, f.seq",
                        (repo, number, key(title))).fetchall()
-    found = [issue for other_key, other_place, issue in rows if keep(other_key, other_place)]
+    found = [issue for other_key, other_place, other_run, issue in rows
+             if keep(other_key, other_place, other_run)]
     return None if not found else next((f"#{n}" for n in found if n), "")
 
 

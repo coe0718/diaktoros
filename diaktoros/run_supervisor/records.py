@@ -267,7 +267,7 @@ class LedgerRecords(ShadowIssueRecords):
                     or row['state'] not in ('launching', 'running')):
                 raise ValueError('reviewer run identity unavailable')
             _give_way_to_reviewer(con, repo, number, key, run_id)
-            if (issue := filing_match.earlier(con, repo, number, title, body)) is not None:
+            if (issue := filing_match.earlier(con, repo, number, title, body, run_id)) is not None:
                 raise ValueError('this finding was already filed from this PR'
                                  + (f' as {issue}' if issue else '') + ': name it instead')
             count = con.execute('SELECT COUNT(*) FROM filed_issues WHERE run_id=?',

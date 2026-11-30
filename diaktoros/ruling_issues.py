@@ -139,7 +139,8 @@ def file_pending(loop: dict, db=None, now: float | None = None,
         # Dropped only on a copy that was filed (or may have been); one still to be filed or under
         # way may yet be refused, so this one waits for it (review of #2585, F1).
         asked = _shadow_asked(loop, sup, row)
-        filed_as = shadow_issues._filed(sup, loop["repo"], number, row["title"], body=row["body"])
+        filed_as = shadow_issues._filed(sup, loop["repo"], number, row["title"], body=row["body"],
+                                        run=row["run_id"])
         known = {asked, filed_as}
         if known & {"filed", "maybe"}:
             shadow_issues._drop(sup, row, number, lambda con: _shadow_asked(loop, sup, row, con=con))

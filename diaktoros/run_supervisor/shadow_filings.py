@@ -23,24 +23,24 @@ class MaybeFiled(ValueError):
 
 
 def _kinds(con, repo: str, number: int, keep) -> set[str]:
-    """How the filings from a PR that ``keep(title_key, place)`` accepts stand: ``filed``, ``maybe``
-    (``uncertain``) or ``flying`` (a shadow's or an adjudicator's POST still under way, which may
-    yet be refused and released: review of #2585, F1)."""
-    rows = con.execute("SELECT f.title_key, f.place, f.state, r.seat FROM filed_issues f LEFT "
-                       "JOIN runs r ON r.id=f.run_id WHERE f.repo=? AND f.pr=?",
+    """How the filings from a PR that ``keep(title_key, place, run_id)`` takes stand: ``filed``,
+    ``maybe`` (``uncertain``) or ``flying`` (a shadow's or an adjudicator's POST still under way,
+    which may yet be refused and released: review of #2585, F1)."""
+    rows = con.execute("SELECT f.title_key, f.place, f.run_id, f.state, r.seat FROM filed_issues f "
+                       "LEFT JOIN runs r ON r.id=f.run_id WHERE f.repo=? AND f.pr=?",
                        (repo, number)).fetchall()
     return {"flying" if state == "recorded" and seat in ("shadow", "adjudicator")
             else "maybe" if state == "uncertain" else "filed"
-            for key, place, state, seat in rows if keep(key, place)}
+            for key, place, run, state, seat in rows if keep(key, place, run)}
 
 
 def filed_number(con, repo: str, number: int, keep) -> int | None:
-    """The number of the earliest issue filed from a PR that ``keep(title_key, place)`` accepts,
-    for a copy dropped as its ``duplicate`` (#2809): None when none such has a number yet."""
-    rows = con.execute("SELECT title_key, place, issue_number FROM filed_issues WHERE repo=? AND "
-                       "pr=? AND issue_number IS NOT NULL AND state!='uncertain' ORDER BY "
-                       "created, seq", (repo, number)).fetchall()
-    return next((issue for key, place, issue in rows if keep(key, place)), None)
+    """The number of the earliest issue filed from a PR that ``keep(title_key, place, run_id)``
+    takes, for a copy dropped as its ``duplicate`` (#2809): None when none such has a number yet."""
+    rows = con.execute("SELECT title_key, place, run_id, issue_number FROM filed_issues WHERE "
+                       "repo=? AND pr=? AND issue_number IS NOT NULL AND state!='uncertain' "
+                       "ORDER BY created, seq", (repo, number)).fetchall()
+    return next((issue for key, place, run, issue in rows if keep(key, place, run)), None)
 
 
 def asked_requests(con, run_id: str, repo: str, number: int, head: str, copies=True) -> list:
@@ -95,7 +95,7 @@ class ShadowFilingRecords:
                     "state='posting'", (run_id, *claim)).fetchone():
                 con.execute('ROLLBACK')
                 return None
-            same = same or (lambda other, _place: other == key)
+            same = same or (lambda other, _place, _run=None: other == key)
             kinds = _kinds(con, repo, number, same)
             kinds |= ({copy(con)} - {None}) if copy else set()
             if kinds:
@@ -162,7 +162,7 @@ class ShadowFilingRecords:
             return kind
 
     def filed_standing(self, repo: str, number: int, keep) -> set[str]:
-        """How the filings from a PR that ``keep(title_key, place)`` accepts stand (``_kinds``)."""
+        """How the filings from a PR that ``keep(title_key, place, run_id)`` takes stand."""
         with self._connect() as con:
             return _kinds(con, repo, number, keep)
 

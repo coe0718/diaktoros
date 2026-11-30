@@ -4,7 +4,7 @@ The six pairs are real (titles and first cites as filed). #2731/#2733 is dropped
 #2742/#2746 and #2787/#2798 are filed with a line naming the first; #2775/#2776 and #2663/#2664
 are different findings at one place, both filed, so an over-broad matcher turns this red. Each
 shape runs through the real sweep: a ruling at a second head, a shadow after the reviewer, and
-the reviewer itself.
+the reviewer itself after an earlier pass (``test_filing_match_one_pass``).
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from diaktoros import filing_match, run_supervisor  # noqa: E402
 from diaktoros.state import ledger  # noqa: E402
-import test_filed_issues as reviewer  # noqa: E402
+import test_filed_issues as reviewer  # noqa: E402,F401  (used by the seat test modules)
 import test_ruling_issues as rulings  # noqa: E402
 import test_shadow_issues as shadows  # noqa: E402
 
@@ -164,30 +164,6 @@ class Shadow(unittest.TestCase):
         filed, posts = self.file()
         self.assertEqual(len(filed), 1)
         self.assertNotIn("May be the same finding", posts[0][1]["body"])
-
-
-class Reviewer(reviewer.Base):
-    def file(self, server, title, cite):
-        return self.send(server, title=title, body=body(cite), labels=["bug"])
-
-    def test_its_second_filing_of_one_finding_is_refused_and_names_the_first(self):
-        title, cite, again, again_cite, _ = PAIRS[(2731, 2733)]
-        _, run_id = self.run_row()
-        server = self.broker(run_id)
-        self.assertEqual(self.file(server, title, cite)["result"]["issue"], 301)
-        answer = self.file(server, again, again_cite)
-        self.assertFalse(answer["ok"])
-        self.assertIn("already filed from this PR as #301", answer["error"])
-        self.assertEqual(len(self.posts), 1)
-
-    def test_in_the_band_its_second_is_filed_with_the_link(self):
-        title, cite, again, again_cite, _ = PAIRS[(2730, 2732)]
-        _, run_id = self.run_row()
-        server = self.broker(run_id)
-        self.file(server, title, cite)
-        self.assertTrue(self.file(server, again, again_cite)["ok"])
-        self.assertIn("May be the same finding as #301", self.posts[1][0]["body"])
-        self.assertNotIn("May be the same finding", self.posts[0][0]["body"])
 
 
 class Wiring(unittest.TestCase):
