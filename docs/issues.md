@@ -321,7 +321,9 @@ The wait is posted once as a comment, and the watchdog sweep queues the turn whe
 
 To release a wait that no longer applies, edit the issue so it no longer declares the PR, then
 remove and re-apply the fix label: the hand-off is decided again, and the old wait is cleared.
-An issue an open PR already closes (`Fixes #N` in its description) is not handed over at all.
+An issue an open PR already closes (`Fixes #N`, `Fixes owner/repo#N` or the issue's URL in its
+description, this repository's only) is not handed over at all. This reads the description
+alone: an issue linked to the PR only in GitHub's sidebar is not seen here.
 
 ## Issues the reviewer files
 

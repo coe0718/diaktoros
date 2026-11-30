@@ -196,7 +196,9 @@ loop depends on for safety:
   #1946; the watchdog's sweep drops a PR's entry once the PR is missing from its open-PR
   listing *and* a fresh read of that PR says it is closed, and the entry did not change in
   between, so a PR reopened after the listing keeps its entry; a failed read keeps it too, and
-  at most 20 such reads are made per sweep), whether the fixer's `request_review`, the sweep or
+  at most 20 such reads are made per sweep, each sweep starting after the last PR the one before
+  it read, so entries whose reads keep failing cannot starve later ones, #2663), whether the
+  fixer's `request_review`, the sweep or
   `hermes dk continue` delivered it, and the request stays pending until a verdict lands at that
   head. A request the broker audited but could not deliver is not counted, so `explain` keeps
   saying no request exists until a retry lands. A `hermes dk review`, the watchdog's queue
