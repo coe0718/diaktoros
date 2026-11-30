@@ -81,6 +81,16 @@ pushing nothing. The host publishes the answers, records the dispute in the ledg
 table, and requests no review. Those findings read `disputed` in the report rather than `upheld`
 or `overruled`.
 
+### The fixer's status of each finding
+
+With its answers, a fixer turn may give its own status of each finding it answers:
+`request_review --answers-file F --findings "F1=fixed,F2=not-fixed,F3=disputed"` (#2795). The
+broker refuses, before the request is spent, an id that is not a finding open at the head, a
+status other than those three, and `--findings` without answers or on a `--decline`. The host adds
+one line naming each status at the end of the answers comment and keeps the statuses per PR
+(`finding-status.json` in the loop's state directory), with the head they answered. Answers
+without `--findings` clear them; a CI-fix turn's leave them as they were.
+
 The watchdog does not call the head a stall. With an adjudicator route it hands the head to a
 ruling (`escalated: the fixer disputed the review …`, `by: dispute`); without one, the notice
 names the operator's choices: dismiss the review and ask for a fresh one, `escalate`, or merge on

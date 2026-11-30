@@ -435,7 +435,10 @@ What to do:
    GitHub clears a pending review request the moment a verdict lands, so the loop only continues
    because you re-request it. The host posts your answers as one PR comment from the fixer's
    account first; that is how the next reviewer and, if the budget runs out, the adjudicator hear
-   your side. Your final summary is not published anywhere.
+   your side. Your final summary is not published anywhere. Add your status of each finding you
+   answer with `--findings "F1=fixed,F2=not-fixed,F3=disputed"` (only findings open at this
+   head): the host adds the list to the comment. Mark a finding `not-fixed` when you did not
+   finish it.
 
 **No defect?** If, after checking, every finding is not a defect (for example a check that failed
 only because the runner was shut down) and you changed nothing, do not push a token change. Cite

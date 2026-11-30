@@ -34,7 +34,7 @@ import stat
 import threading
 from dataclasses import dataclass
 
-from .. import broker, ci_decline, config, contained, fixer_answers, safe_push
+from .. import broker, ci_decline, config, contained, finding_status, fixer_answers, safe_push
 from . import issues as broker_issues   # RunBroker's issue writes: broker_issues.IssueWrites, inherited
 
 MAX_REQUEST = 16 * 1024
@@ -312,6 +312,7 @@ class RunBroker(broker_issues.IssueWrites):
         self.answers_outcome: str | None = None
         self._answers_comment_id: int | None = None
         self._answers_error: str | None = None
+        self._statuses: dict | None = None      # #2795: the request's --findings, once checked
         self._stop = threading.Event()
 
     def __enter__(self) -> "RunBroker":
@@ -450,6 +451,51 @@ class RunBroker(broker_issues.IssueWrites):
             raise
         return result
 
+    @staticmethod
+    def _review_fields(request, raw: bytes):
+        """A review, request or ruling's fields, checked: exactly operation, verdict and body,
+        plus ``findings`` on a ``request_review`` (#2795), within ``MAX_REQUEST``. Returns that
+        ``findings`` value (None without), which ``_take_statuses`` checks."""
+        fields = {"operation", "verdict", "body"}
+        if (isinstance(request, dict) and request.get("operation") == "request_review"
+                and "findings" in request):
+            fields.add("findings")
+        if not isinstance(request, dict) or set(request) != fields:
+            raise ProtocolError("unsupported request fields")
+        if len(raw) > MAX_REQUEST:
+            raise ProtocolError("request too large")
+        return request.get("findings")
+
+    def _take_statuses(self, statuses, answers: bool, decline: str) -> None:
+        """#2795: the fixer's status of each finding rides on its answers, never on a decline,
+        and names only findings open at the head (``finding_status.refusal``). Refused before the
+        capability is consumed, so the request stays unspent."""
+        self._statuses = None
+        if statuses is None:
+            return
+        if not answers or decline:
+            raise ProtocolError("--findings rides on your answers (--answers-file), never on a "
+                                "--decline; nothing was written, resubmit")
+        from .. import state as state_mod
+        why = finding_status.refusal(
+            statuses, state_mod.state_for(self._loop).findings_get(self.scope.number))
+        if why:
+            raise ProtocolError(f"{why}; nothing was written, resubmit")
+        self._statuses = dict(statuses)
+
+    def _keep_statuses(self, head: str) -> None:
+        """Once the answers' POST is durably intended: the statuses they give, kept for the
+        head (none clears the PR's, #2795). A CI-fix turn's answers (a decline) answer no
+        finding, so they leave the PR's as they were. Best effort: the answers still go out."""
+        if self.scope.ci_fix:
+            return
+        try:
+            from .. import state as state_mod
+            finding_status.record(state_mod.state_for(self._loop), self.scope.number, head,
+                                  self._statuses)
+        except Exception:
+            pass
+
     def _findings_entry(self, st) -> dict | None:
         """The findings ledger a review is judged on. A shadow (#218) is judged on the snapshot
         its prompt was built from: the real review of the same head may have recorded findings
@@ -551,10 +597,7 @@ class RunBroker(broker_issues.IssueWrites):
                 raise
             self._pushed_head = result["new_head"]
             return result
-        if not isinstance(request, dict) or set(request) != {"operation", "verdict", "body"}:
-            raise ProtocolError("unsupported request fields")
-        if len(raw) > MAX_REQUEST:
-            raise ProtocolError("request too large")
+        statuses = self._review_fields(request, raw)
         operation, verdict, body = (request[key] for key in ("operation", "verdict", "body"))
         expected = {"reviewer": "review", "fixer": "request_review"}.get(self.scope.role)
         if operation != expected or expected is None:
@@ -594,6 +637,7 @@ class RunBroker(broker_issues.IssueWrites):
                                     "nothing was written, resubmit")
             if not self.scope.run_id or not self.scope.ledger_db:
                 raise ProtocolError("host run ledger unavailable")
+        self._take_statuses(statuses, answers, decline)
         if answers_only and not answers:
             raise ProtocolError("the host could not show you the whole change, so there is no "
                                 "push to review: publish your answers with --answers-file")
@@ -945,13 +989,14 @@ class RunBroker(broker_issues.IssueWrites):
             supervisor.begin_answers(**record, dispute=dispute)
         except Exception:
             return "unrecorded"  # no durable intent, so no POST
+        self._keep_statuses(head)
         try:
             comment_id = broker.post_fixer_answers(
                 self._loop, repo=self.scope.repo, number=self.scope.number, head=head,
                 branch=self.scope.branch, login=login,
-                text=fixer_answers.answers_comment_body(text, head=head, base=self.scope.head,
-                                                 run_id=self.scope.run_id,
-                                                 merge=self.scope.merge))
+                text=fixer_answers.answers_comment_body(
+                    finding_status.with_line(text, self._statuses), head=head, base=self.scope.head,
+                    run_id=self.scope.run_id, merge=self.scope.merge))
         except Exception as exc:
             try:
                 supervisor.answers_status(self.scope.run_id, "uncertain",

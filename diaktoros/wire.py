@@ -10,3 +10,45 @@ ANSWERS_MARKER = "<!-- diaktoros:fixer-answers"
 # Every marker a record may carry: comments posted before the rename (#425) keep the old one, and
 # are still records. The host writes only the new one; a seat's text may contain neither.
 ANSWERS_MARKERS = (ANSWERS_MARKER, "<!-- review-loop:fixer-answers")
+
+# The fixer's own status of each finding it answers (#2795): ``request_review --findings
+# "F1=fixed,F2=not-fixed"``. Sent as ``{"F1": "fixed", ...}``; the host checks the ids against the
+# findings open at the head, so a status is never taken for a finding the review did not raise.
+FINDING_STATUSES = ("fixed", "not-fixed", "disputed")
+FINDING_STATUSES_MAX = 64
+
+
+def finding_status_error(value: object) -> str:
+    """Why ``value`` is not a findings status map, ``""`` when it is: a non-empty dict of at most
+    ``FINDING_STATUSES_MAX`` ids ``F<n>`` (n from 1, at most four digits), each mapped to one of
+    ``FINDING_STATUSES``. The client checks its flag with it and the host checks the request."""
+    if not isinstance(value, dict) or not value:
+        return "the findings statuses must name at least one finding"
+    if len(value) > FINDING_STATUSES_MAX:
+        return f"at most {FINDING_STATUSES_MAX} findings statuses"
+    for key, status in value.items():
+        digits = key[1:] if isinstance(key, str) and key[:1] == "F" else ""
+        if not (digits.isdigit() and digits.isascii() and len(digits) <= 4
+                and digits[0] != "0"):
+            return f"{str(key)[:20]!r} is not a finding id like F1"
+        if status not in FINDING_STATUSES:
+            return f"{key}: the status must be one of {', '.join(FINDING_STATUSES)}"
+    return ""
+
+
+def finding_statuses(text: str) -> dict:
+    """The ``--findings`` flag's ``"F1=fixed,F2=not-fixed"`` as a status map; ``ValueError`` names
+    what is wrong. An id given twice is refused, not resolved."""
+    statuses: dict = {}
+    for part in str(text).split(","):
+        key, sep, status = part.strip().partition("=")
+        key, status = key.strip().upper(), status.strip().lower()
+        if not sep:
+            raise ValueError(f"{part.strip()[:20]!r}: write each finding as F<n>=<status>")
+        if key in statuses:
+            raise ValueError(f"{key} is given twice")
+        statuses[key] = status
+    error = finding_status_error(statuses)
+    if error:
+        raise ValueError(error)
+    return statuses
