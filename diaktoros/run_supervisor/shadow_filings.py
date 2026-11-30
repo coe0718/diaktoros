@@ -43,13 +43,16 @@ def filed_number(con, repo: str, number: int, keep) -> int | None:
     return next((issue for key, place, issue in rows if keep(key, place)), None)
 
 
-def asked_requests(con, run_id: str, repo: str, number: int, head: str) -> list:
+def asked_requests(con, run_id: str, repo: str, number: int, head: str, copies=True) -> list:
     """``(title, body, state)`` of each issue one shadow run asked to file at this PR and head,
     but any that never will be (``denied``) (#2209); a copy dropped only on a possibly filed one
-    (``MAYBE``) stands as that one does, as ``uncertain``."""
+    (``MAYBE``) stands as that one does, as ``uncertain``. Without ``copies``, no ``duplicate``:
+    a copy is not its own finding, and a match through it would not be one with the issue it
+    copies (title likeness is not transitive, review of #2812 F3)."""
     return con.execute("SELECT title, body, CASE WHEN state='duplicate' AND error=? THEN "
                        "'uncertain' ELSE state END FROM shadow_issues WHERE run_id=? AND repo=? "
-                       "AND pr=? AND head=? AND state!='denied' ORDER BY seq",
+                       "AND pr=? AND head=? AND state!='denied'" +
+                       ("" if copies else " AND state!='duplicate'") + " ORDER BY seq",
                        (MAYBE, run_id, repo, number, head)).fetchall()
 
 

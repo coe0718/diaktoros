@@ -75,7 +75,9 @@ def _shadow_asked(loop: dict, sup, row, con=None) -> str | None:
         return None
     files = config.shadow_file_issues(loop)
     where = (shadow, loop["repo"], int(row["pr"]), str(row["head"]))
-    asked = shadow_filings.asked_requests(con, *where) if con else sup.shadow_requests(*where)
+    # Not its copies of others: the PR-wide check holds this one against what they copy (F3).
+    asked = (shadow_filings.asked_requests(con, *where, copies=False) if con
+             else sup.shadow_requests(*where, copies=False))
     kinds = {_standing(state, files) for title, body, state in asked
              if filing_match.same_finding(row["title"], row["body"], title, body)}
     return next((kind for kind in ("filed", "maybe", "waiting") if kind in kinds), None)

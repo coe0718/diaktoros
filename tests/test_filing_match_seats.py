@@ -91,6 +91,29 @@ class OneHead(unittest.TestCase):
                 self.assertEqual(self.shadow_state(), "posted")
 
 
+    def test_a_shadow_copy_is_never_matched_in_place_of_the_issue_it_copies(self):
+        # Review of #2812, F3: likeness is not transitive. B was rightly dropped as A's copy;
+        # C is like B, not like A, so it is another finding and is filed. D is like A: dropped,
+        # keeping A's number (F2).
+        a, b, c, d = "abcdefghij", "abcde12345", "12345zzzzz", "abcdefghij again"
+        cite = "diaktoros/history.py:48"
+        ratios = [filing_match.ratio(x, y) for x, y in ((a, b), (b, c), (a, c))]
+        self.assertEqual([r >= filing_match.SAME_PLACE for r in ratios], [True, True, False])
+        for title, filed in ((c, True), (d, False)):
+            with self.subTest(title):
+                self.setUp()
+                run = self.ruled_over_shadow(fm.body(cite), fm.body(cite), shadow_state="duplicate")
+                self.titled(run, b, title)
+                dedup.copied(self.db, title=a, body=fm.body(cite))         # A, filed as #41
+                with ledger.connect(self.db) as con:
+                    con.execute("UPDATE shadow_issues SET issue_number=41 WHERE run_id='s1'")
+                found, posts = self.file()
+                self.assertEqual(len(posts), int(filed))
+                with ledger.connect(self.db) as con:
+                    got = con.execute("SELECT state, issue_number FROM shadow_issues WHERE "
+                                      "run_id=?", (run,)).fetchone()
+                self.assertEqual(tuple(got), ("posted", found[0]) if filed else ("duplicate", 41))
+
 class KeptNumber(unittest.TestCase):
     """A ruling's second copy of #2731, at a second head, dropped as #2733 was (Vex's probe)."""
     setUp = fm.Ruling.setUp

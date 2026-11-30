@@ -39,6 +39,18 @@ def shadow_asked(db, run, title, body, head=HEAD, state="recorded", repo=REPO):
                     (run, repo, head, title, " ".join(title.casefold().split()), body, state))
 
 
+def copied(db, title=SHADOW_TITLE, body="diaktoros/history.py:48: false doc"):
+    """The filed issue a shadow request marked ``duplicate`` copies: a ``duplicate`` never stands
+    for its own finding, only the issue it copies does (review of #2812, F3)."""
+    from diaktoros import filing_match
+    with closing(sqlite3.connect(db)) as con, con:
+        con.execute("INSERT INTO runs(id,delivery,repo,pr,head,seat,state,attempts,turn_key,"
+                    "created,updated) VALUES('r','dr',?,7,?,'reviewer','succeeded',0,'',1,1)",
+                    (REPO, HEAD))
+        con.execute("INSERT INTO filed_issues(run_id,seq,repo,pr,head,title,title_key,depth,state,"
+                    "issue_number,created,updated,place) VALUES('r',1,?,7,?,?,?,1,'posted',41,1,1,"
+                    "?)", (REPO, HEAD, title, filing_match.key(title), filing_match.place(body)))
+
 class FilePending(unittest.TestCase):
     # The ruling FilePending fixture's plumbing, borrowed (inheriting would rerun its tests).
     setUp = rulings.FilePending.setUp
