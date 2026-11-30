@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-from .. import broker, config, fixer_answers, issue_labels, repro_proof, safe_push
+from .. import broker, config, filing_match, fixer_answers, issue_labels, repro_proof, safe_push
 from . import filing as broker_filing
 
 
@@ -302,13 +302,16 @@ class IssueWrites:
         try:
             seq = supervisor.record_filed_issue(self.scope.run_id, self.scope.repo,
                                                 self.scope.number, self.scope.head,
-                                                title.strip(), depth, broker_filing.FILED_ISSUES_MAX)
+                                                title.strip(), depth, broker_filing.FILED_ISSUES_MAX,
+                                                body=body)
         except ValueError as exc:
             raise broker_ipc.ProtocolError(f"{exc}; nothing was filed")
+        related = filing_match.related_in(supervisor, self.scope.repo, self.scope.number,
+                                          title.strip(), body, skip=(self.scope.run_id, seq))
         try:
             issue = broker_filing.file_issue(current, repo=self.scope.repo, number=self.scope.number,
                                       head=self.scope.head, login=login, title=title.strip(),
-                                      body=body, labels=labels, depth=depth)
+                                      body=body, labels=labels, depth=depth, related=related)
         except broker.BrokerDenied as exc:
             supervisor.filed_issue_status(self.scope.run_id, seq, "uncertain",
                                           error=str(exc)[:200])

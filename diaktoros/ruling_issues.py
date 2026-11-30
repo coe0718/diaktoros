@@ -26,37 +26,16 @@ said in the sweep's log (#1359).
 from __future__ import annotations
 
 import json
-import re
 import time
 
-from . import config, shadow_issues
+from . import config, filing_match, shadow_issues
 from .broker import filing as broker_filing
 from .run_supervisor import shadow_filings
 
-# The first `path:line` or `path:line-line` a body cites (#2209), extensionless paths such as
-# `Makefile:5` included. Never one inside a URL: each whole URL, its query string with it, is
-# blanked out first; a last component of digits alone (`12:30`) names no file, nor does a line
-# number (or range end) past nine digits, which ``int`` may refuse (review of #2585, F10).
-_URL = re.compile(r"[a-z][a-z0-9+.-]*://\S+", re.I)
-_CITE = re.compile(r"(?<![\w./:-])((?:[\w.-]+/)*[\w-][\w.-]*):(\d{1,9})(?:-(\d{1,9}))?(?!-?\d)")
-
-
-def _cited(body) -> tuple[str, int, int] | None:
-    match = next((m for m in _CITE.finditer(_URL.sub(" ", str(body or "")))
-                  if re.search(r"[A-Za-z_]", m.group(1).rsplit("/", 1)[-1])), None)
-    if match is None:
-        return None
-    first, last = int(match.group(2)), int(match.group(3) or match.group(2))
-    return match.group(1), min(first, last), max(first, last)
-
-
-def _same_place(one, other) -> bool:
-    """The same file (one path may name it from deeper in the tree) and overlapping lines."""
-    if one is None or other is None:
-        return False
-    (a, a1, a2), (b, b1, b2) = one, other
-    return ((a == b or a.endswith("/" + b) or b.endswith("/" + a))
-            and a1 <= b2 and b1 <= a2)
+# The first place a body cites, and #2209's match of a ruling against its own shadow's request
+# at one head (moved to ``filing_match``, #2809).
+_cited = filing_match.cited
+_same_place = filing_match.same_file_lines
 
 
 # Each state a shadow request can be in (``shadow_issues``), for a ruling's copy of the same
@@ -126,11 +105,12 @@ def ruled_copy(sup, row, con=None) -> str | None:
     return next((kind for kind in ("filed", "maybe", "flying") if kind in kinds), None)
 
 
-def _send(loop: dict, sup, row, depth: int) -> tuple[int, str]:
+def _send(loop: dict, sup, row, depth: int, filing: int) -> tuple[int, str]:
     return broker_filing.file_ruling_issue(
         loop, repo=loop["repo"], number=int(row["pr"]), head=str(row["head"]),
         title=row["title"], body=row["body"], labels=json.loads(row["labels"] or "[]"),
-        verdict=str(row["verdict"]), depth=depth)
+        verdict=str(row["verdict"]), depth=depth,
+        related=filing_match.related_to(sup, row, filing))
 
 
 def file_pending(loop: dict, db=None, now: float | None = None,
@@ -161,7 +141,7 @@ def file_pending(loop: dict, db=None, now: float | None = None,
         # Dropped only on a copy that was filed (or may have been); one still to be filed or under
         # way may yet be refused, so this one waits for it (review of #2585, F1).
         asked = _shadow_asked(loop, sup, row)
-        filed_as = shadow_issues._filed(sup, loop["repo"], number, row["title"])
+        filed_as = shadow_issues._filed(sup, loop["repo"], number, row["title"], body=row["body"])
         known = {asked, filed_as}
         if known & {"filed", "maybe"}:
             shadow_issues._drop(sup, row, number, lambda con: _shadow_asked(loop, sup, row, con=con))

@@ -23,14 +23,15 @@ class MaybeFiled(ValueError):
 
 
 def _kinds(con, repo: str, number: int, keep) -> set[str]:
-    """How the filings from a PR whose title key ``keep`` accepts stand: ``filed``, ``maybe``
+    """How the filings from a PR that ``keep(title_key, place)`` accepts stand: ``filed``, ``maybe``
     (``uncertain``) or ``flying`` (a shadow's or an adjudicator's POST still under way, which may
     yet be refused and released: review of #2585, F1)."""
-    rows = con.execute("SELECT f.title_key, f.state, r.seat FROM filed_issues f LEFT JOIN runs r "
-                       "ON r.id=f.run_id WHERE f.repo=? AND f.pr=?", (repo, number)).fetchall()
+    rows = con.execute("SELECT f.title_key, f.place, f.state, r.seat FROM filed_issues f LEFT "
+                       "JOIN runs r ON r.id=f.run_id WHERE f.repo=? AND f.pr=?",
+                       (repo, number)).fetchall()
     return {"flying" if state == "recorded" and seat in ("shadow", "adjudicator")
             else "maybe" if state == "uncertain" else "filed"
-            for key, state, seat in rows if keep(key)}
+            for key, place, state, seat in rows if keep(key, place)}
 
 
 def asked_requests(con, run_id: str, repo: str, number: int, head: str) -> list:
@@ -59,11 +60,11 @@ class ShadowFilingRecords:
 
     def record_shadow_filing(self, run_id: str, repo: str, number: int, head: str, title: str,
                              depth: int, claim: tuple[int, int] | None = None,
-                             same=None, copy=None) -> int | None:
+                             same=None, copy=None, place: str | None = None) -> int | None:
         """The ``filed_issues`` row of an issue the host files for a shadow review (#914), before
         the POST, so the origin-PR hold (#324) and the lineage bound (#487) see it as they see the
         reviewer's. Its sequence in that run; ``ValueError`` when this PR already filed the title
-        (or one ``same`` takes for it), decided in the transaction that writes the row (review of
+        (or one ``same(title_key, place)`` takes for it), decided in the transaction that writes the row (review of
         #2585, F1): ``InFlight`` when only a POST still under way holds it, ``MaybeFiled`` when
         only one whose outcome is unknown does.
         ``claim`` (``(seq, attempts)`` of the ``shadow_issues`` row the caller claimed) fences it
@@ -82,7 +83,7 @@ class ShadowFilingRecords:
                     "state='posting'", (run_id, *claim)).fetchone():
                 con.execute('ROLLBACK')
                 return None
-            kinds = _kinds(con, repo, number, same or (lambda other: other == key))
+            kinds = _kinds(con, repo, number, same or (lambda other, _place: other == key))
             kinds |= ({copy(con)} - {None}) if copy else set()
             if kinds:
                 taken = (ValueError if 'filed' in kinds else MaybeFiled if 'maybe' in kinds
@@ -101,8 +102,9 @@ class ShadowFilingRecords:
                               (run_id,)).fetchone()[0] + 1
             now = time.time()
             con.execute('INSERT INTO filed_issues(run_id,seq,repo,pr,head,title,title_key,depth,'
-                        'state,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-                        (run_id, seq, repo, number, head, title, key, depth, 'recorded', now, now))
+                        'state,created,updated,place) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                        (run_id, seq, repo, number, head, title, key, depth, 'recorded', now, now,
+                         place))
             con.execute('COMMIT')
             return seq
 
@@ -142,7 +144,7 @@ class ShadowFilingRecords:
             return kind
 
     def filed_standing(self, repo: str, number: int, keep) -> set[str]:
-        """How the filings from a PR whose title key ``keep`` accepts stand (``_kinds``)."""
+        """How the filings from a PR that ``keep(title_key, place)`` accepts stand (``_kinds``)."""
         with self._connect() as con:
             return _kinds(con, repo, number, keep)
 

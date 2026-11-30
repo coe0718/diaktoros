@@ -12,7 +12,7 @@ import json
 import sqlite3
 import time
 
-from .. import ci_decline, run_supervisor, util
+from .. import ci_decline, filing_match, run_supervisor, util
 from .shadow_records import ShadowIssueRecords
 
 
@@ -247,7 +247,7 @@ class LedgerRecords(ShadowIssueRecords):
                         (state, error, comment_id, time.time(), run_id))
 
     def record_filed_issue(self, run_id: str, repo: str, number: int, head: str, title: str,
-                           depth: int, limit: int) -> int:
+                           depth: int, limit: int, body: str | None = None) -> int:
         """Durably record one issue a live reviewer run may file (#247), before the POST.
 
         Returns its sequence number in the run. Refused (``ValueError``) for any run but a live
@@ -255,7 +255,9 @@ class LedgerRecords(ShadowIssueRecords):
         filed on this PR (normalized) — so neither a retry nor a later round files it twice.
         One exception (#1360): a title the host filed for a shadow review or an adjudicator whose
         POST outcome is ``uncertain`` (never replayed) does not keep the reviewer's own finding
-        out; that row gives way (``_give_way_to_reviewer``).
+        out; that row gives way (``_give_way_to_reviewer``). Also refused when ``body`` makes it
+        a finding already filed from the PR at any head, by any seat (``filing_match.earlier``,
+        #2809): the refusal names that issue, and the row keeps the body's first place.
         """
         key = " ".join(title.casefold().split())
         with self._connect() as con:
@@ -270,15 +272,18 @@ class LedgerRecords(ShadowIssueRecords):
             if con.execute('SELECT 1 FROM filed_issues WHERE repo=? AND pr=? AND title_key=?',
                            (repo, number, key)).fetchone():
                 raise ValueError('an issue with this title was already filed from this PR')
+            if (issue := filing_match.earlier(con, repo, number, title, body)) is not None:
+                raise ValueError('this finding was already filed from this PR'
+                                 + (f' as {issue}' if issue else '') + ': name it instead')
             count = con.execute('SELECT COUNT(*) FROM filed_issues WHERE run_id=?',
                                 (run_id,)).fetchone()[0]
             if count >= limit:
                 raise ValueError(f'at most {limit} issues per review')
             now = time.time()
             con.execute('INSERT INTO filed_issues(run_id,seq,repo,pr,head,title,title_key,depth,'
-                        'state,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                        'state,created,updated,place) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
                         (run_id, count + 1, repo, number, head, title, key, depth, 'recorded',
-                         now, now))
+                         now, now, filing_match.place(body)))
             con.execute('COMMIT')
             return count + 1
 
