@@ -155,8 +155,9 @@ class IssueWrites:
     def _before_record(self, loop: dict, number: int, operation: str, kind: str | None) -> None:
         """The checks before the write is recorded: one open ask, or the plan-first rule on the
         issue as it reads now. A refusal leaves the write unspent; one on a read GitHub may answer
-        later (#1655) also makes a turn that ends without its write retried, not failed, until a
-        later request gets past these checks."""
+        later (#1655) also makes a turn that ends without its write retried, not failed. The
+        latest request decides: one that gets past these checks, or is refused for good, clears
+        an earlier request's retry."""
         from .. import fix_hold, run_supervisor, state as state_mod
         from ..run_supervisor import issue_inputs
         st = state_mod.state_for(loop)
@@ -169,8 +170,10 @@ class IssueWrites:
                                  "--ask plan and wait for a maintainer's /loop approve")
         except (ValueError, run_supervisor.RetryableError) as exc:
             self._used = False                         # refused before any write
-            if isinstance(exc, run_supervisor.RetryableError) and gh.transient_failure(str(exc)):
-                self.retry_reason = f"issue fix not pushed, tried again later: {exc}"[:400]
+            transient = (isinstance(exc, run_supervisor.RetryableError)
+                         and gh.transient_failure(str(exc)))
+            self.retry_reason = (f"issue fix not pushed, tried again later: {exc}"[:400]
+                                 if transient else "")
             raise broker_ipc.ProtocolError(
                 f"{exc}; nothing was written, your one write is unspent")
         self.retry_reason = ""

@@ -148,7 +148,7 @@ class Transient(Refused):
         state_mod.state_for(self.loop).issue_dep_add(12, 5, {"by": "operator"})
         self.errors = {f"/repos/{REPO}/issues/5": BAD_GATEWAY}
         self.open_pr()
-        self.assert_retried("issue #12 waiting for #5 (#5 could not be read)")
+        self.assert_retried("issue #12 waiting for #5 (#5 could not be read (HTTP 502: Bad Gateway))")
 
     def test_no_answer_a_5xx_or_a_429_is_retried(self):
         for error in (TOO_MANY, BAD_GATEWAY, "timed out"):
@@ -237,6 +237,16 @@ class FirstRead(Refused):
     def test_a_404_still_fails_the_turn(self):
         self.errors = {ISSUE: NOT_FOUND}
         self.open_pr(broker_ipc.ProtocolError)
+        self.assertEqual(self.server.retry_reason, "")
+        with self.assertRaises(trusted_turn.TurnDenied):
+            trusted_turn._require_published(SimpleNamespace(returncode=0), self.server)
+
+    def test_a_later_request_refused_for_good_is_not_retried_on_the_earlier_cause(self):
+        # The latest refusal decides: a rate limit, then a 404, fails the turn on the 404.
+        self.errors = {ISSUE: RATE_LIMIT}
+        self.open_pr(broker_ipc.ProtocolError)
+        self.errors = {ISSUE: NOT_FOUND}
+        self.assertIn("HTTP 404: Not Found", self.open_pr(broker_ipc.ProtocolError))
         self.assertEqual(self.server.retry_reason, "")
         with self.assertRaises(trusted_turn.TurnDenied):
             trusted_turn._require_published(SimpleNamespace(returncode=0), self.server)
