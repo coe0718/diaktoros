@@ -282,6 +282,18 @@ class PostPushWait(unittest.TestCase):
         got = step(lines, "stale_approval")["protection_after_approve"]
         self.assertEqual(got["mergeStateStatus"], "BLOCKED")
 
+    def test_review_approve_waits_for_a_settled_state_after_the_approval(self):
+        """``review_approve``'s ``protection_after_approve`` on the fixer's own PR: an UNKNOWN
+        right after the reviewer App's APPROVE must be asked again, not printed (#2121)."""
+        fake = ApprovalUnknown(number=11)
+        lines = run_quietly(fake)
+        approve = [i for i, e in enumerate(fake.events)
+                   if e == ("reviewer", "POST", "/repos/o/r/pulls/11/reviews")][-1]
+        tail = fake.events[approve + 1:]
+        self.assertEqual(tail[:6], [("sleep", spike.POST_PUSH_WAIT), ("graphql", 11)] * 3)
+        got = step(lines, "review_approve")["protection_after_approve"]
+        self.assertEqual(got["mergeStateStatus"], "BLOCKED")
+
     def test_a_late_github_is_printed_as_unsettled_after_the_bounded_asks(self):
         fake = FakeSpike()
         fake.unknown_left = 99
@@ -292,11 +304,17 @@ class PostPushWait(unittest.TestCase):
 
 
 class ApprovalUnknown(FakeSpike):
-    """GitHub answers UNKNOWN twice right after the reviewer App approves the person's PR."""
+    """GitHub answers UNKNOWN twice right after the reviewer App approves PR ``number`` (by
+    default the person's PR, 12; 11 is the fixer App's own PR)."""
+
+    def __init__(self, *args, number=12, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.number = number
 
     def gh(self, role, method, path, body=None):
         got = super().gh(role, method, path, body)
-        if (role, method) == ("reviewer", "POST") and path.endswith("/pulls/12/reviews"):
+        if (role, method, body and body.get("event")) == ("reviewer", "POST", "APPROVE") \
+                and path.endswith(f"/pulls/{self.number}/reviews"):
             self.unknown_left = 2
         return got
 
