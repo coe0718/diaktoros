@@ -1,10 +1,10 @@
 """#2809: one duplicate check for every seat's follow-up, across every head of its PR.
 
-The six pairs are real ones (titles and first cites as filed). Four are one finding filed twice:
-#2731/#2733 is dropped, the other three are filed with a line naming the first. Two are genuinely
-different findings at one place (#2775/#2776, #2663/#2664): both are filed, so an over-broad
-matcher turns this file red. Each shape is replayed as ledger rows through the real sweep: a
-ruling at a second head, a shadow after the reviewer at one head, and the reviewer itself.
+The six pairs are real (titles and first cites as filed). #2731/#2733 is dropped; #2730/#2732,
+#2742/#2746 and #2787/#2798 are filed with a line naming the first; #2775/#2776 and #2663/#2664
+are different findings at one place, both filed, so an over-broad matcher turns this red. Each
+shape runs through the real sweep: a ruling at a second head, a shadow after the reviewer, and
+the reviewer itself.
 """
 from __future__ import annotations
 
@@ -190,36 +190,17 @@ class Reviewer(reviewer.Base):
         self.assertNotIn("May be the same finding", self.posts[0][0]["body"])
 
 
-class Prompt(unittest.TestCase):
-    setUp = shadows.FilePending.setUp
-    reviewer_filed = shadows.FilePending.reviewer_filed
-
-    def section(self):
-        row = {"repo": shadows.REPO, "pr": 7}
-        with mock.patch.object(run_supervisor, "production_ledger", return_value=self.db):
-            return filing_match.already_filed_section({}, row)
-
-    def test_the_issues_filed_from_the_pr_are_listed_and_none_says_nothing(self):
-        self.assertEqual(self.section(), "")
-        self.reviewer_filed("Lock leaks\non retry")
-        self.assertEqual(self.section(), "")                   # no number yet: not listed
-        with ledger.connect(self.db) as con:
-            con.execute("UPDATE filed_issues SET issue_number=41, place='a/b.py:3'")
-        text = self.section()
-        self.assertIn("## Issues already filed from this PR", text)
-        self.assertIn("\n- #41 Lock leaks on retry (`a/b.py:3`)", text)
-        self.assertIn("name its number instead", text)
-
-
 class Wiring(unittest.TestCase):
     """The list reaches the reviewer's prompt, and the adjudicator's where it files issues."""
+    setUp = shadows.FilePending.setUp
+    reviewer_filed = shadows.FilePending.reviewer_filed
 
     def prompt(self, seat, files=False):
         import test_required_checks as trc
         from diaktoros import ci, config, gh, issue_facts
         from diaktoros.run_supervisor import turn_prompts
         loop = config.normalize({**trc.raw(), "id": "w"})
-        row = {"seat": seat, "repo": loop["repo"], "pr": 7, "head": "a" * 40}
+        row = {"seat": seat, "repo": shadows.REPO, "pr": 7, "head": "a" * 40}
         change = mock.Mock(record="CHANGE-RECORD", diff="", description="")
         marker = {"rounds": 3, "reason": "3/3 verdicts, no approval"}
         with mock.patch.object(gh, "api", return_value=None), \
@@ -234,16 +215,33 @@ class Wiring(unittest.TestCase):
                 mock.patch.object(turn_prompts, "reproduction_section", return_value=""), \
                 mock.patch("diaktoros.run_supervisor.pr_facts.pr_record", return_value="REC"), \
                 mock.patch.object(config, "adjudicator_file_issues", return_value=files), \
-                mock.patch.object(filing_match, "already_filed_section",
-                                  return_value="\n\nFILED-LIST"):
+                mock.patch.object(run_supervisor, "production_ledger", return_value=self.db):
             return str(turn_prompts.isolated_prompt(loop, row, [], marker, change))
 
-    def test_the_seats_that_file_get_it_and_no_other(self):
-        self.assertIn("FILED-LIST", self.prompt("reviewer"))
-        self.assertIn("FILED-LIST", self.prompt("adjudicator", files=True))
-        self.assertNotIn("FILED-LIST", self.prompt("adjudicator"))
-        self.assertNotIn("FILED-LIST", self.prompt("fixer"))
+    def section(self):
+        row = {"repo": shadows.REPO, "pr": 7, "seat": "reviewer"}
+        with mock.patch.object(run_supervisor, "production_ledger", return_value=self.db):
+            return filing_match.already_filed_section({}, row)
 
+    def test_the_issues_filed_from_the_pr_are_listed_and_none_says_nothing(self):
+        self.assertEqual(self.section(), "")
+        self.reviewer_filed("Lock leaks\non retry")
+        self.assertEqual(self.section(), "")                   # no number yet: not listed
+        with ledger.connect(self.db) as con:
+            con.execute("UPDATE filed_issues SET issue_number=41, place='a/b.py:3'")
+        text = self.section()
+        self.assertIn("## Issues already filed from this PR", text)
+        self.assertIn("\n- #41 Lock leaks on retry (`a/b.py:3`)", text)
+        self.assertIn("name its number instead", text)
+
+    def test_the_seats_that_file_get_it_and_no_other(self):
+        self.reviewer_filed("Lock leaks")
+        with ledger.connect(self.db) as con:
+            con.execute("UPDATE filed_issues SET issue_number=41")
+        self.assertIn("\n- #41 Lock leaks", self.prompt("reviewer"))
+        self.assertIn("\n- #41 Lock leaks", self.prompt("adjudicator", files=True))
+        self.assertNotIn("#41 Lock leaks", self.prompt("adjudicator"))
+        self.assertNotIn("#41 Lock leaks", self.prompt("fixer"))
 
 if __name__ == "__main__":
     unittest.main()

@@ -251,13 +251,11 @@ class LedgerRecords(ShadowIssueRecords):
         """Durably record one issue a live reviewer run may file (#247), before the POST.
 
         Returns its sequence number in the run. Refused (``ValueError``) for any run but a live
-        reviewer on this PR and head, past ``limit`` issues in the run, or for a title already
-        filed on this PR (normalized) — so neither a retry nor a later round files it twice.
+        reviewer on this PR and head, past ``limit`` issues in the run, or for a finding already
+        filed from this PR at any head by any seat, naming it (``filing_match.earlier``, #2809).
         One exception (#1360): a title the host filed for a shadow review or an adjudicator whose
         POST outcome is ``uncertain`` (never replayed) does not keep the reviewer's own finding
-        out; that row gives way (``_give_way_to_reviewer``). Also refused when ``body`` makes it
-        a finding already filed from the PR at any head, by any seat (``filing_match.earlier``,
-        #2809): the refusal names that issue, and the row keeps the body's first place.
+        out; that row gives way (``_give_way_to_reviewer``). The row keeps ``body``'s first place.
         """
         key = " ".join(title.casefold().split())
         with self._connect() as con:
@@ -269,9 +267,6 @@ class LedgerRecords(ShadowIssueRecords):
                     or row['state'] not in ('launching', 'running')):
                 raise ValueError('reviewer run identity unavailable')
             _give_way_to_reviewer(con, repo, number, key, run_id)
-            if con.execute('SELECT 1 FROM filed_issues WHERE repo=? AND pr=? AND title_key=?',
-                           (repo, number, key)).fetchone():
-                raise ValueError('an issue with this title was already filed from this PR')
             if (issue := filing_match.earlier(con, repo, number, title, body)) is not None:
                 raise ValueError('this finding was already filed from this PR'
                                  + (f' as {issue}' if issue else '') + ': name it instead')

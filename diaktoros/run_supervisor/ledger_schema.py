@@ -99,8 +99,7 @@ CREATE TABLE IF NOT EXISTS review_receipts (
 -- title per PR (title_key, normalized), so a retry or a later round never files the same finding
 -- twice; depth is the lineage: 1 for a finding on a person's PR, parent + 1 for a finding on a
 -- PR that fixed a filed issue. state: recorded → posted (issue_number), denied, or uncertain.
--- place: the first path:line its body cites (filing_match.place, #2809), so a later head's or
--- another seat's copy of the finding is matched by where it points; NULL: none, or filed before.
+-- place: its body's first path:line (filing_match.place, #2809); NULL: none, or filed before.
 CREATE TABLE IF NOT EXISTS filed_issues (
  run_id TEXT NOT NULL REFERENCES runs(id), seq INTEGER NOT NULL, repo TEXT NOT NULL,
  pr INTEGER NOT NULL, head TEXT NOT NULL, title TEXT NOT NULL, title_key TEXT NOT NULL,

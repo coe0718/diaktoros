@@ -301,13 +301,11 @@ class IssueWrites:
                                  operation="file_issue")
         try:
             seq = supervisor.record_filed_issue(self.scope.run_id, self.scope.repo,
-                                                self.scope.number, self.scope.head,
-                                                title.strip(), depth, broker_filing.FILED_ISSUES_MAX,
-                                                body=body)
+                                                self.scope.number, self.scope.head, title.strip(),
+                                                depth, broker_filing.FILED_ISSUES_MAX, body=body)
         except ValueError as exc:
             raise broker_ipc.ProtocolError(f"{exc}; nothing was filed")
-        related = filing_match.related_in(supervisor, self.scope.repo, self.scope.number,
-                                          title.strip(), body, skip=(self.scope.run_id, seq))
+        related = filing_match.related_to_scope(supervisor, self.scope, seq, title.strip(), body)
         try:
             issue = broker_filing.file_issue(current, repo=self.scope.repo, number=self.scope.number,
                                       head=self.scope.head, login=login, title=title.strip(),
