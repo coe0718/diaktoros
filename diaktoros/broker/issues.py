@@ -21,7 +21,8 @@ class IssueWrites:
 
         Only a write the ledger recorded is announced: a request refused before that (a bad
         manifest, a title too long) changed nothing and the seat may resubmit it. One denied
-        because the issue closed meanwhile is logged, not announced (#2248).
+        because the issue closed meanwhile is logged, not announced (#2248); any other denial is
+        announced ``failed``, never ``fixed`` (#1655).
         """
         try:
             return self._issue_fix_write(raw, request)
@@ -35,7 +36,10 @@ class IssueWrites:
             if outcome and not fix_settle.quiet_denial(self.scope.number, outcome):   # #2248
                 # #1523: an open plan or question waits on the maintainer, not on the loop.
                 turn = "you" if _posted_ask(self.scope, loop) else ""
-                broker_ipc._issue_notice(loop, self.scope, "fixed", outcome, next_turn=turn)
+                if outcome.startswith("denied"):                  # never "fixed" (#1655)
+                    broker_ipc._issue_notice(loop, self.scope, "failed", outcome, next_turn=turn)
+                else:
+                    broker_ipc._issue_notice(loop, self.scope, "fixed", outcome, next_turn=turn)
 
     def _issue_fix_write(self, raw: bytes, request: object) -> object:
         """The issue fixer's one write (#214): a new branch, its PR and the review request — or,
@@ -136,7 +140,7 @@ class IssueWrites:
                 raise broker_ipc.ProtocolError(
                     "the push's outcome is unknown: do not retry; say so")
             except broker.BrokerDenied as exc:
-                supervisor.issue_fix_status(run_id, "denied", error=str(exc)[:200])
+                self._issue_fix_denied(supervisor, exc)
                 raise
         supervisor.issue_fix_status(run_id, "pushed", new_head=pushed["new_head"])
         try:
@@ -158,6 +162,23 @@ class IssueWrites:
             return {"accepted": True}
         supervisor.issue_fix_status(run_id, "requested")
         return {"accepted": True}
+
+    def _issue_fix_denied(self, supervisor, exc: broker.BrokerDenied) -> None:
+        """The push was refused before its attempt began, so nothing was written (#1655). One
+        refused on a read GitHub may answer later (``safe_push.PreWrite.transient``: a rate limit,
+        a 5xx, no answer) withdraws the run's record and leaves the turn unpublished: the run
+        backs off and tries again (#53), its cause in the run's error. Any other refusal is
+        recorded ``denied`` with its cause, and never retried."""
+        if getattr(exc, "transient", False):
+            try:
+                supervisor.withdraw_issue_fix(self.scope.run_id)
+            except Exception:
+                pass                    # still recorded: denied below, never retried
+            else:
+                self.completed = False
+                self.retry_reason = f"issue fix not pushed, tried again later: {exc}"[:400]
+                return
+        supervisor.issue_fix_status(self.scope.run_id, "denied", error=str(exc)[:200])
 
     def _prove(self, manifest: dict, ids: list[str]) -> dict:
         """Run the named reproduction tests (#484) before the write; any failure to run them is

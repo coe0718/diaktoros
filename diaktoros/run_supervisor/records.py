@@ -324,6 +324,19 @@ class LedgerRecords(ShadowIssueRecords):
                         (run_id, repo, number, base, kind, branch, 'recorded', now, now))
             con.execute('COMMIT')
 
+    def withdraw_issue_fix(self, run_id: str) -> None:
+        """Drop an issue fix's write-ahead record (and its proof) when its push was refused
+        before the attempt on a read that may answer later (#1655): nothing was written, so the
+        run may be re-armed (``write_records``), and its next attempt records its own. Raises
+        when the record is not one still waiting for its push."""
+        with self._connect() as con:
+            con.execute('BEGIN IMMEDIATE')
+            if con.execute("DELETE FROM issue_fixes WHERE run_id=? AND kind='pr' AND "
+                           "state='recorded'", (run_id,)).rowcount != 1:
+                raise ValueError('no issue fix waiting for its push')
+            con.execute('DELETE FROM repro_proofs WHERE run_id=?', (run_id,))
+            con.execute('COMMIT')
+
     def record_repro_proof(self, run_id: str, repo: str, number: int, base: str,
                            proof: str) -> None:
         """Keep the host's reproduction proof for an issue-fix run (#484); once per run."""

@@ -956,7 +956,12 @@ def _run_sandbox(native: bool, *, inference, observed, timeout, stop, workspace,
 
 
 def _require_published(result, broker) -> None:
-    """A clean exit must have completed the turn's one scoped write through the broker."""
+    """A clean exit must have completed the turn's one scoped write through the broker. A write
+    refused before it began on a read that may answer later is retried, however the agent
+    exited (#1655)."""
+    if getattr(broker, 'retry_reason', ''):
+        from . import run_supervisor
+        raise run_supervisor.RetryableError(broker.retry_reason)
     if result.returncode == 0 and not broker.completed:
         if not broker.requests:
             raise TurnUnpublished('agent exited without a confirmed scoped write '
