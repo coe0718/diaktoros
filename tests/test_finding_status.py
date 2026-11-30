@@ -42,7 +42,6 @@ class Rule(unittest.TestCase):
         for text, says in (("F1=done", "must be one of fixed, not-fixed, disputed"),
                            ("Fx=fixed", "is not a finding id like F1"),
                            ("F=fixed", "is not a finding id like F1"),
-                           ("F" + "1" * 32 + "=fixed", "is not a finding id like F1"),
                            ("F1=fixed,F1=not-fixed", "F1 is given twice"),
                            ("F1", "write each finding as F<n>=<status>"),
                            ("", "write each finding as F<n>=<status>"),
@@ -53,13 +52,23 @@ class Rule(unittest.TestCase):
 
     def test_any_id_the_findings_parser_makes_has_the_shape(self):
         # #2811: which ids exist is the host's open-findings check; the shape takes any of them.
-        self.assertEqual(wire.finding_statuses("F01=fixed,F\u0663=not-fixed,F12345=disputed"),
-                         {"F01": "fixed", "F\u0663": "not-fixed", "F12345": "disputed"})
+        long_id = "F" + "1" * 40
+        self.assertEqual(wire.finding_statuses(f"F01=fixed,F\u0663=not-fixed,{long_id}=disputed"),
+                         {"F01": "fixed", "F\u0663": "not-fixed", long_id: "disputed"})
 
     def test_the_wire_value_must_be_a_non_empty_map(self):
         for value in ({}, [], "F1=fixed", {"F1": "open"}, {1: "fixed"}):
             with self.subTest(value=value):
                 self.assertNotEqual(wire.finding_status_error(value), "")
+
+
+class Instructions(unittest.TestCase):
+    def test_the_fixers_tool_text_leaves_the_flag_out_where_the_broker_refuses_it(self):
+        # #2813: a CI-fix or conflict turn's answers answer no finding (``_answers_no_finding``).
+        from diaktoros import trusted_turn
+        text = trusted_turn.tool_instructions("fixer")
+        self.assertIn('--findings "F1=fixed,F2=not-fixed"', text)
+        self.assertIn("leave --findings out on a CI-fix or conflict-resolution turn", text)
 
 
 class Client(unittest.TestCase):
@@ -245,11 +254,14 @@ class Broker(Open, base.Base):
                          ("uncertain", {"F2": "not-fixed"}))
 
     def test_an_open_id_of_any_shape_the_ledger_holds_is_taken(self):
-        # #2811.
-        self.st.findings_put(7, {"findings": {"F01": {"state": "open", "head": HEAD}},
-                                 "last_head": HEAD})
-        self.assertTrue(self.pushed_and_requested({"F01": "fixed"})["ok"])
-        self.assertEqual(self.stored(), (NEW_HEAD, {"F01": "fixed"}))
+        # #2811, and its long ids (#2808 review F3): the parser takes F and any run of digits.
+        for fid in ("F01", "F" + "1" * 40):
+            with self.subTest(fid=fid[:8]):
+                self.setUp()
+                self.st.findings_put(7, {"findings": {fid: {"state": "open", "head": HEAD}},
+                                         "last_head": HEAD})
+                self.assertTrue(self.pushed_and_requested({fid: "fixed"})["ok"])
+                self.assertEqual(self.stored(), (NEW_HEAD, {fid: "fixed"}))
 
     def test_only_a_request_review_carries_the_field(self):
         for request in ({"operation": "review", "verdict": "APPROVE", "body": "x",

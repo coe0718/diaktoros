@@ -14,17 +14,16 @@ ANSWERS_MARKERS = (ANSWERS_MARKER, "<!-- review-loop:fixer-answers")
 # The fixer's own status of each finding it answers (#2795): ``request_review --findings
 # "F1=fixed,F2=not-fixed"``. Sent as ``{"F1": "fixed", ...}``; the host checks the ids against the
 # findings open at the head, so a status is never taken for a finding the review did not raise.
-# The shape here is only "F and digits" (any digit the findings parser reads, any length up to
-# FINDING_ID_MAX, #2811): which ids exist is the host's open-findings check, not this rule's.
+# The shape here is only "F and digits" (any digit the findings parser reads, at any length, as
+# the parser takes them, #2811): which ids exist is the host's open-findings check, not this
+# rule's. The request's own size bound (MAX_REQUEST) is what limits how long they get.
 FINDING_STATUSES = ("fixed", "not-fixed", "disputed")
 FINDING_STATUSES_MAX = 64
-FINDING_ID_MAX = 32
 
 
 def finding_status_error(value: object) -> str:
     """Why ``value`` is not a findings status map, ``""`` when it is: a non-empty dict of at most
-    ``FINDING_STATUSES_MAX`` ids ``F<digits>`` (at most ``FINDING_ID_MAX`` characters), each
-    mapped to one of ``FINDING_STATUSES``. The client checks its flag with it and the host checks
+    ``FINDING_STATUSES_MAX`` ids ``F<digits>``, each mapped to one of ``FINDING_STATUSES``. The client checks its flag with it and the host checks
     the request."""
     if not isinstance(value, dict) or not value:
         return "the findings statuses must name at least one finding"
@@ -32,7 +31,7 @@ def finding_status_error(value: object) -> str:
         return f"at most {FINDING_STATUSES_MAX} findings statuses"
     for key, status in value.items():
         digits = key[1:] if isinstance(key, str) and key[:1] == "F" else ""
-        if not (digits.isdecimal() and len(key) <= FINDING_ID_MAX):
+        if not digits.isdecimal():
             return f"{str(key)[:20]!r} is not a finding id like F1"
         if status not in FINDING_STATUSES:
             return f"{key}: the status must be one of {', '.join(FINDING_STATUSES)}"
