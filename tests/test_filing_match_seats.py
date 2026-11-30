@@ -155,5 +155,46 @@ class KeptNumber(unittest.TestCase):
                 self.assertIsNone(self.number(later))
 
 
+
+class InFlight(fm.reviewer.Base):
+    """Review of #2812, F4: a shadow's POST still under way never refuses the reviewer's own
+    finding under another title, since it may yet be refused; the reviewer never waits on it."""
+
+    def claimed(self, title, cite):
+        """A shadow's claim, its POST under way: its ``filed_issues`` row, ``recorded``."""
+        with ledger.connect(self.db) as con:
+            con.execute("INSERT INTO runs(id,delivery,repo,pr,head,seat,state,attempts,turn_key,"
+                        "created,updated) VALUES('s1','ds',?,7,?,'shadow','succeeded',0,'',1,1)",
+                        (fm.reviewer.REPO, fm.reviewer.HEAD))
+            con.execute("INSERT INTO filed_issues(run_id,seq,repo,pr,head,title,title_key,depth,"
+                        "state,created,updated,place) VALUES('s1',1,?,7,?,?,?,1,'recorded',1,1,?)",
+                        (fm.reviewer.REPO, fm.reviewer.HEAD, title, filing_match.key(title),
+                         filing_match.place(fm.body(cite))))
+
+    def test_the_reviewers_finding_is_filed_and_stands_whatever_the_shadows_outcome(self):
+        title, cite, again, again_cite, _ = fm.PAIRS[(2731, 2733)]
+        for outcome in ("refused", "never settles"):
+            with self.subTest(outcome):
+                self.setUp()
+                sup, run_id = self.run_row()
+                self.claimed(title, cite)
+                answer = self.send(self.broker(run_id), title=again, body=fm.body(again_cite),
+                                   labels=["bug"])
+                self.assertTrue(answer["ok"], answer)
+                if outcome == "refused":
+                    sup.release_shadow_filing("s1", 1)
+                self.assertEqual([post[0]["title"] for post in self.posts], [again])
+                with ledger.connect(self.db) as con:
+                    self.assertEqual(con.execute("SELECT issue_number FROM filed_issues WHERE "
+                                                 "run_id=?", (run_id,)).fetchone()[0], 301)
+
+    def test_one_under_its_own_title_still_holds_it_as_before(self):
+        title, cite, _, _, _ = fm.PAIRS[(2731, 2733)]
+        _, run_id = self.run_row()
+        self.claimed(title, cite)
+        answer = self.send(self.broker(run_id), title=title, body=fm.body(cite), labels=["bug"])
+        self.assertFalse(answer["ok"])
+        self.assertEqual(self.posts, [])
+
 if __name__ == "__main__":
     unittest.main()

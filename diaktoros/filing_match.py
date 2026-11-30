@@ -150,12 +150,15 @@ def earlier(con, repo: str, number: int, title: str, body) -> str | None:
     """For the reviewer's own filing (``record_filed_issue``): ``"#N"`` (``""`` when its number
     is not known yet) for an issue already filed from this PR that this finding duplicates, None
     when there is none. A shadow's or an adjudicator's filing whose outcome is unknown does not
-    hold the reviewer's out (#1360), as with an exact title."""
+    hold the reviewer's out (#1360), as with an exact title; nor does one whose POST is still under
+    way under another title: it may yet be refused, and the reviewer's would then be lost (review
+    of #2812, F4), so both may be filed, as before #2809."""
     keep = duplicate_of(title, body)
     rows = con.execute("SELECT f.title_key, f.place, f.issue_number FROM filed_issues f LEFT JOIN "
-                       "runs r ON r.id=f.run_id WHERE f.repo=? AND f.pr=? AND NOT (f.state="
-                       "'uncertain' AND COALESCE(r.seat,'') IN ('shadow','adjudicator')) "
-                       "ORDER BY f.created, f.seq", (repo, number)).fetchall()
+                       "runs r ON r.id=f.run_id WHERE f.repo=? AND f.pr=? AND NOT (COALESCE("
+                       "r.seat,'') IN ('shadow','adjudicator') AND (f.state='uncertain' OR "
+                       "f.state='recorded' AND f.title_key!=?)) ORDER BY f.created, f.seq",
+                       (repo, number, key(title))).fetchall()
     found = [issue for other_key, other_place, issue in rows if keep(other_key, other_place)]
     return None if not found else next((f"#{n}" for n in found if n), "")
 
