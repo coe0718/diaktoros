@@ -54,6 +54,50 @@ class Predicate(unittest.TestCase):
         self.assertIn("give the read token", config.reader_access_fix(loop, "hooks"))
 
 
+class HandoffRecord(fa.Base):
+    """#2795 review round 7: the broker records the fixer's handoff before its GitHub request, so
+    the request's own event, which can reach the gate before the request returns, finds the
+    record and spends it. A later request at that head, recovered by the host, then proves
+    nothing: reviewed, never sent back, no seat freed."""
+
+    def gate(self, event, pr):
+        from test_bounce import through_gate
+        seats = {name: {**seat, "route": f"widgets-{name}", "profile": name}
+                 for name, seat in self.loop["seats"].items()}
+        loop = config.normalize({**self.loop, "seats": seats})
+        return through_gate(loop, state_mod.state_for(loop), event, live=pr)
+
+    def test_the_requests_own_event_spends_the_record_however_early_it_arrives(self):
+        from diaktoros import bounce
+        pr = {"number": 7, "state": "open", "draft": False, "head": {"sha": fa.NEW_HEAD},
+              "base": {"ref": "main"}, "user": {"login": "fix"}}
+        real, seen = broker.perform, {}
+
+        def perform(loop, **kw):
+            # GitHub's review_requested reaches the real gate while the request is in flight.
+            event = review_kick.review_requested(self.loop, pr, kw["head"], "fix")
+            seen["webhook"] = self.gate(event, pr)
+            return real(loop, **kw)
+        with mock.patch.object(broker, "perform", side_effect=perform):
+            with self.serving() as server:
+                self.send(server, {"operation": "push", "manifest": fa.manifest()})
+                self.assertTrue(self.send(server, {"operation": "request_review"})["ok"])
+        _out, _review, _queued, release = seen["webhook"]
+        release.assert_called()                       # the fixer's handoff, as GitHub sent it
+        self.assertFalse(bounce.handed_off(self.loop, fa.NEW_HEAD, []), "spent by its event")
+        later = review_kick.review_requested(self.loop, pr, fa.NEW_HEAD, "fix", recovered=True)
+        _out, review, queued, release = self.gate(later, pr)
+        self.assertEqual((review.called, queued.called, release.called), (True, False, False))
+
+    def test_a_request_that_fails_leaves_no_record(self):
+        from diaktoros import bounce
+        with mock.patch.object(broker, "perform", side_effect=broker.BrokerDenied("refused")):
+            with self.serving() as server:
+                self.send(server, {"operation": "push", "manifest": fa.manifest()})
+                self.assertFalse(self.send(server, {"operation": "request_review"})["ok"])
+        self.assertFalse(bounce.handed_off(self.loop, fa.NEW_HEAD, []))
+
+
 class AppSeat(fa.Base):
     """The real run broker, with the reviewer seat a GitHub App (its key mapped in ``apps``); its
     principal and token are the App path's (``github_app``), proven live in M1b."""

@@ -759,16 +759,9 @@ class RunBroker(broker_issues.IssueWrites):
                 body = ''
             pending = self._pending_request(operation, after_push)
             try:
-                result = broker.perform(self._loop, repo=self.scope.repo,
-                                        number=self.scope.number, head=head,
-                                        role=self.scope.role, branch=self.scope.branch,
-                                        operation=operation, verdict=verdict, body=body,
-                                        require_verdict=not after_push)
+                result = self._perform(operation, head, verdict, body, after_push)
             except broker.BrokerConflict as exc:
                 return self._end_on_conflict(str(exc), body)     # #1243: nothing was sent
-            if operation == "request_review" and self.scope.role == "fixer":
-                from .. import bounce                           # the fixer's own (#2795)
-                bounce.record_handoff(self._loop, head)
             if pending is not None:
                 self._kick_review(pending, head)
         if operation == 'review':
@@ -1137,6 +1130,25 @@ class RunBroker(broker_issues.IssueWrites):
                                      error=f"delivery failed: {type(exc).__name__}")
         return {"accepted": True}
 
+
+    def _perform(self, operation: str, head: str, verdict, body: str, after_push: bool):
+        """``broker.perform``, with the fixer's handoff of ``head`` recorded before its request
+        (#2795): GitHub's event for that request may reach the gate before the request returns,
+        and must find the record there, for the gate to spend it. A request that fails, or whose
+        outcome is unknown, withdraws the record: it proves only a request made."""
+        from .. import bounce
+        handoff = operation == "request_review" and self.scope.role == "fixer"
+        if handoff:
+            bounce.record_handoff(self._loop, head)
+        try:
+            return broker.perform(self._loop, repo=self.scope.repo, number=self.scope.number,
+                                  head=head, role=self.scope.role, branch=self.scope.branch,
+                                  operation=operation, verdict=verdict, body=body,
+                                  require_verdict=not after_push)
+        except BaseException:
+            if handoff:
+                bounce.forget_handoff(self._loop, head)
+            raise
 
     def _pending_request(self, operation: str, after_push: bool) -> dict | None:
         """The live PR when the gate must be handed the request the broker is about to make, else
