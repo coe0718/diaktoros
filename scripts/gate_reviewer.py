@@ -373,9 +373,8 @@ def decide(payload: dict, reconsider: str | None = None) -> None:
     if spends(action, recovered, on_record, by_author(loop, sender, author)):
         bounce.forget_handoff(loop, where, head)    # acted on now: a later event is not it
     explicit = bool(reconsider_key or dispute_key)
-    if not explicit and bounce.open_at(loop, number, head):
-        silence(f"head {head[:7]} is back with the fixer before its review (a bounce turn is "
-                "open); its end hands the head to the review")
+    if not explicit:
+        wait_for_bounce(loop, number, head)
     bounced(loop, st, number, head, action, sender, author, rounds,
             asked=explicit or not authors_handoff(action, recovered, on_record))
     queue_review(loop, st, number, head, turn_key, action, sender, author, rounds,
@@ -395,6 +394,20 @@ def bounced(loop: dict, st, number: int, head: str, action: str, sender: str, au
     why = bounce.hold(loop, number, head, author, rounds, log=log)
     if why:
         silence(why)
+
+
+def wait_for_bounce(loop: dict, number: int, head: str) -> None:
+    """#2795: while a bounce turn at ``head`` is queued, paced or running, no request queues its
+    review, whoever sent it; the bounce's end hands the head to the review. Nor while the ledger
+    cannot be read (round 13): whether one is open is unknown, and the watchdog's sweep
+    delivers the request once it reads. Ends the gate with ``silence`` when it waits."""
+    held = bounce.open_at(loop, number, head)
+    if held is None:
+        silence(f"head {head[:7]}: its bounce turns could not be read, so whether it is back "
+                "with the fixer is unknown; nothing queued (the sweep delivers it once they read)")
+    if held:
+        silence(f"head {head[:7]} is back with the fixer before its review (a bounce turn is "
+                "open); its end hands the head to the review")
 
 
 def head_source(pr: dict) -> str:

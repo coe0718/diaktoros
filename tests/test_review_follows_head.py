@@ -317,6 +317,22 @@ class SweepDeliversIt(fg.Base):
         self.assertEqual(self.kicks, [(7, fg.HEAD, "sweep-review-7")])
         self.assertIn("reviewer never posted", out)
 
+    def test_a_bounce_ledger_that_cannot_be_read_is_not_delivered_past_until_it_reads(self):
+        # #2795 review round 13: an unreadable ledger says nothing about the head's bounce. The
+        # sweep neither delivers the pending request nor calls it a stall, and records no
+        # delivery; the next sweep that reads the ledger (no bounce open) delivers it.
+        self.arm()
+        self.observed_long_ago()
+        with mock.patch.object(watchdog.review_kick, "already_requested", return_value=True):
+            with mock.patch.object(bounce, "rows",
+                                   side_effect=bounce.Unreadable("database is locked")):
+                out = self.sweep([])
+            self.assertEqual(self.kicks, [])
+            self.assertNotIn("reviewer never posted", out)
+            with mock.patch.object(bounce, "rows", return_value=[]):
+                self.sweep([])
+        self.assertEqual(self.kicks, [(7, fg.HEAD, "sweep-review-7")])
+
     def test_a_request_the_sweep_delivered_before_its_bounce_is_delivered_again_once_it_ends(self):
         # #2795 review round 2: the sweep delivers a pending request, the gate sends the head
         # back, and the bounce ends without a push while its own hand-off fails. The earlier

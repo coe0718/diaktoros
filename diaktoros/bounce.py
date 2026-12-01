@@ -42,8 +42,14 @@ def is_bounce(turn_key) -> bool:
     return str(turn_key or "").startswith(KEY)
 
 
+class Unreadable(Exception):
+    """The ledger's bounce runs could not be read: whether a bounce is open is unknown, never
+    "none" (#2795 review round 13)."""
+
+
 def rows(repo: str, pr: int, db=None) -> list:
-    """This PR's bounce runs, oldest first, from the host ledger ([] when there is none)."""
+    """This PR's bounce runs, oldest first, from the host ledger ([] when there is none).
+    ``Unreadable`` when the ledger is there but cannot be read (locked, corrupt)."""
     from .state import ledger
     path = Path(db) if db else ci_fix.db_path()
     if not path.exists():
@@ -54,8 +60,8 @@ def rows(repo: str, pr: int, db=None) -> list:
                 "SELECT head, state, turn_key, push_confirmed FROM runs WHERE repo=? AND pr=? "
                 "AND seat='fixer' AND turn_key LIKE ? ORDER BY created, id",
                 (repo, pr, KEY + "%")).fetchall())
-    except sqlite3.Error:
-        return []
+    except sqlite3.Error as exc:
+        raise Unreadable(f"{type(exc).__name__}: {exc}") from exc
 
 
 HANDOFFS = "fixer-handoffs.json"    # {"<repo>:<branch>@<head>": when the fixer handed it over}
@@ -163,17 +169,26 @@ def forget_handoff(loop: dict, where: str, head: str) -> None:
         pass
 
 
-def open_at(loop: dict, number: int, head: str, db=None) -> bool:
-    """Whether a bounce turn at ``head`` is queued or running: the head is with the fixer."""
-    return any(r["head"] == head and r["state"] in LIVE for r in rows(loop["repo"], number, db))
+def open_at(loop: dict, number: int, head: str, db=None) -> bool | None:
+    """Whether a bounce turn at ``head`` is queued or running: the head is with the fixer. None
+    when the ledger cannot be read: the caller decides nothing until it can."""
+    try:
+        return any(r["head"] == head and r["state"] in LIVE
+                   for r in rows(loop["repo"], number, db))
+    except Unreadable:
+        return None
 
 
-def delivery_mark(loop: dict, number: int, head: str, db=None) -> str:
+def delivery_mark(loop: dict, number: int, head: str, db=None) -> str | None:
     """What the sweep's once-per-head delivery (#532) records for ``head``: the head, or after a
     bounce ended there, ``<head>:<that bounce's key>``. A request the sweep delivered before the
-    gate sent the head back is owed once more when the bounce ends, whatever ended it."""
-    ended = [r["turn_key"] for r in rows(loop["repo"], number, db)
-             if r["head"] == head and r["state"] in ENDED]
+    gate sent the head back is owed once more when the bounce ends, whatever ended it. None when
+    the ledger cannot be read: nothing is delivered until it can."""
+    try:
+        ended = [r["turn_key"] for r in rows(loop["repo"], number, db)
+                 if r["head"] == head and r["state"] in ENDED]
+    except Unreadable:
+        return None
     return f"{head}:{ended[-1]}" if ended else head
 
 
@@ -249,7 +264,11 @@ def hold(loop: dict, number: int, head: str, author: str, rounds: int, *, db=Non
     not queued (a bounce turn at this head is queued or running, or one was queued now)."""
     if not bounces(loop, author):
         return ""
-    earlier = rows(loop["repo"], number, db)
+    try:
+        earlier = rows(loop["repo"], number, db)
+    except Unreadable as exc:
+        return (f"head {head[:7]}: its bounce turns could not be read ({exc}); nothing queued "
+                "until they can (the watchdog's sweep delivers the request then)")
     at_head = [r for r in earlier if r["head"] == head]
     if any(r["state"] in LIVE for r in at_head):
         return f"head {head[:7]} is back with the fixer before its review (a bounce turn is open)"

@@ -12,6 +12,7 @@ import contextlib
 import io
 import json
 import pathlib
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -157,6 +158,21 @@ class Hold(Home):
             con.execute("UPDATE runs SET state='succeeded'")
         self.assertEqual(self.hold(), ("", []))
 
+    def test_a_ledger_that_cannot_be_read_says_nothing_about_its_bounces(self):
+        # #2795 review round 13: a locked or failing ledger is not "no bounce". Whether one is
+        # open is unknown (None), the sweep's delivery mark is unknown, and `hold` queues
+        # nothing; once the ledger reads, the open bounce is seen again.
+        self.hold()                                     # a bounce turn, pending at HEAD
+        locked = sqlite3.OperationalError("database is locked")
+        with mock.patch.object(ledger, "connect", side_effect=locked):
+            self.assertIsNone(bounce.open_at(self.loop, 8, HEAD, db=self.db))
+            self.assertIsNone(bounce.delivery_mark(self.loop, 8, HEAD, db=self.db))
+            why, queued = self.hold(head=NEXT)
+        self.assertEqual(queued, [])
+        self.assertIn("its bounce turns could not be read (OperationalError: database is locked)",
+                      why)
+        self.assertTrue(bounce.open_at(self.loop, 8, HEAD, db=self.db))
+
     def test_two_bounces_per_verdict_then_the_review_runs(self):
         self.add("c" * 40, "bounce:0:1", "succeeded", pushed=True)
         self.add("d" * 40, "bounce:0:2", "succeeded", pushed=True)
@@ -191,10 +207,14 @@ def payload(action, sender):
 UNTESTED = "the PR changes code but no test file"
 
 
-def through_gate(loop, st, event, why=UNTESTED, rounds=0, live=None, reviews=(), rows=()):
+def through_gate(loop, st, event, why=UNTESTED, rounds=0, live=None, reviews=(), rows=(),
+                 db=None):
     """``event`` through the real ``gate_reviewer.main``, GitHub (the live PR ``live``, by
-    default the event's, and its ``reviews``), the PR's bounce ``rows`` and the seat calls
-    stubbed: its output, and the review, bounce-queue and seat-release stubs."""
+    default the event's, and its ``reviews``), the PR's bounce ``rows`` (or, with ``db``, the
+    real ones from that ledger) and the seat calls stubbed: its output, and the review,
+    bounce-queue and seat-release stubs."""
+    bounce_rows = (mock.patch.object(bounce, "rows", return_value=list(rows)) if db is None
+                   else mock.patch.object(bounce.ci_fix, "db_path", return_value=db))
     st = mock.Mock(wraps=st)
     st.inflight.return_value = False
     st.human_hold.return_value = None
@@ -211,7 +231,7 @@ def through_gate(loop, st, event, why=UNTESTED, rounds=0, live=None, reviews=(),
             mock.patch.object(gate_reviewer.gate, "block_pr_agent") as review, \
             mock.patch.object(gate_reviewer.observer, "notify"), \
             mock.patch.object(bounce, "reason", return_value=why), \
-            mock.patch.object(bounce, "rows", return_value=list(rows)), \
+            bounce_rows, \
             mock.patch.object(gate, "enqueue_isolated", return_value="enqueued") as queued:
         try:
             gate_reviewer.main()
@@ -367,6 +387,29 @@ class Gate(Home):
                 _out, review, queued, _release = through_gate(
                     self.loop, self.st, event, live=pr, rows=[ended])
                 self.assertEqual((review.called, queued.called), (True, False))
+
+    def test_a_bounce_ledger_that_cannot_be_read_queues_no_review_until_it_can(self):
+        # #2795 review round 13: a pending bounce at the head, in the real ledger, read by the
+        # real gate. While the ledger is locked, another fixer's request queues no review, sends
+        # nothing back and frees no seat; once it reads, the open bounce holds the request, and
+        # once the bounce has ended, it is reviewed.
+        self.loop["fixers"] = ["fixer", "other"]
+        row = self.add(HEAD, "bounce:0:1")
+        event, pr = payload("review_requested", "other"), payload("opened", "fixer")["pull_request"]
+        locked = sqlite3.OperationalError("database is locked")
+        with mock.patch.object(ledger, "connect", side_effect=locked):
+            out, review, queued, release = through_gate(self.loop, self.st, event, live=pr,
+                                                        db=self.db)
+        self.assertEqual((review.called, queued.called, release.called), (False, False, False))
+        self.assertIn("[SILENT]", out)
+        _out, review, queued, release = through_gate(self.loop, self.st, event, live=pr,
+                                                     db=self.db)
+        self.assertEqual((review.called, queued.called, release.called), (False, False, False))
+        with ledger.connect(self.db) as con:
+            con.execute("UPDATE runs SET state='succeeded' WHERE id=?", (row["id"],))
+        _out, review, queued, _release = through_gate(self.loop, self.st, event, live=pr,
+                                                      db=self.db)
+        self.assertEqual((review.called, queued.called), (True, False))
 
     def test_the_handoff_record_keeps_the_heads_handed_over_last(self):
         self.assertFalse(bounce.handed_off(self.loop, WHERE, HEAD, []))

@@ -703,8 +703,8 @@ def _stall_kind(c: _Sweep, pr: dict, number: int, head: str, author: str, review
         kind = _fixer_kind(c, number, head, latest)
     elif config.fix_ci(loop) and ci_fix.pending_at(loop["repo"], number, head):
         pass                                  # #539: the fixer takes this red head first
-    elif bounce.open_at(loop, number, head):
-        pass                                  # #2795: with the fixer; delivered once it ends
+    elif bounce.open_at(loop, number, head) is not False:
+        pass                                  # #2795: with the fixer, or unknown (open_at)
     else:
         # #2743: a failed merge-only read decides nothing: no review is delivered that a carried
         # change request may already answer (the next sweep reads again); a stall is still said.
@@ -821,9 +821,9 @@ def _reviewer_kind(c: _Sweep, pr: dict, number: int, head: str, author: str, bou
     # turn key; a pending request is not delivered across it.
     # An App reviewer (#1163) never shows as requested: its handoff is always the
     # host's, so a head with no verdict and no run is delivered the same way.
-    # #2795: a bounce that ended at this head owes the delivery once more (``delivery_mark``).
+    # #2795: owed again once a bounce ends here (``delivery_mark``; None: unreadable).
     mark = bounce.delivery_mark(loop, number, head)
-    fresh = c.kicks.get(str(number)) != mark and not boundary
+    fresh = mark is not None and c.kicks.get(str(number)) != mark and not boundary
     due = fresh and head_postdates_arming and (watch_mode.TEST or mins >= KICK_AFTER_MIN)
     requested = review_kick.already_requested(loop, pr) or config.reviewer_is_app(loop)
     # #2468: a review queued at an earlier head and cancelled because the head moved before it

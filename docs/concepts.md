@@ -124,19 +124,20 @@ that head only: once the gate has acted on it, or a review of that head has been
 it proves nothing. Otherwise the request is reviewed, never
 sent back, and frees no fixer seat.
 
-The bounce turn is told why and shown the open findings with its own statuses. It pushes the
-missing work and requests the review again, which goes through the same check. If it finds nothing
-to change, it posts its answers with nothing pushed. While a bounce turn at the head is queued,
-paced or running, the gate queues no review of that head for any request, whoever sent it (only
-`--reconsider` and a dispute go ahead): the head is with the fixer, and the bounce's end hands it
-to the review. A bounce spends no verdict and counts against
-the fixer's daily cap. At most two happen per verdict. After that, and at a head whose bounce turn
-has ended, the review runs as before. A bounce turn that ends without a push (done, failed or
-cancelled, or a claim whose read failed for good) hands its head to the reviewer gate itself. If
-that hand-off does not get through, the watchdog's next sweep delivers the head's pending review
-request, as it does any request the gate never saw. It does so even when the sweep had already
-delivered that request before the bounce: each bounce that ends at the head is owed one more
-delivery.
+The bounce turn is told why and shown the open findings with its own statuses. It pushes the missing
+work and requests the review again, which goes through the same check. If it finds nothing to
+change, it posts its answers with nothing pushed. While a bounce turn at the head is queued, paced
+or running, the gate queues no review of that head for any request, whoever sent it (only
+`--reconsider` and a dispute go ahead): the head is with the fixer, and the bounce's end hands it to
+the review. A ledger that cannot be read (locked, say) is not taken for "no bounce": the gate queues
+nothing, and the watchdog's sweep neither delivers nor calls a stall, until it reads. A bounce
+spends no verdict and counts against the fixer's daily cap. At most two happen per verdict. After
+that, and at a head whose bounce turn has ended, the review runs as before. A bounce turn that ends
+without a push (done, failed or cancelled, or a claim whose read failed for good) hands its head to
+the reviewer gate itself. If that hand-off does not get through, the watchdog's next sweep delivers
+the head's pending review request, as it does any request the gate never saw. It does so even when
+the sweep had already delivered that request before the bounce: each bounce that ends at the head is
+owed one more delivery.
 
 A maintainer's review request, a `review --reconsider` and a dispute are never sent back. While a
 bounce is open:
