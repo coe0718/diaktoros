@@ -4,7 +4,8 @@ With ``shadow.file_issues`` off, a ruling's copy of a finding its shadow review 
 filed as the fallback (#2209, review of #2585, F1). Turned back on, the shadow sweep compared
 titles only, so the shadow's own request for that finding, under another title, was filed too.
 Now the sweep also reads the ruling's copy at the same PR and head (``ruling_issues.ruled_copy``):
-a close title or the same place cited first in both bodies is that finding.
+a close title, or the same place cited first in both bodies with a title close enough (#2809), is
+that finding.
 """
 from __future__ import annotations
 

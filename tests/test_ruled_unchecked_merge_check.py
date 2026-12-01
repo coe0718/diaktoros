@@ -28,7 +28,7 @@ from diaktoros import config, gh, merge_check, ruled_unchecked  # noqa: E402
 
 sweep_tests = unchecked_tests.sweep_tests
 ready, fg = sweep_tests.ready, sweep_tests.fg
-CAUSE = "could not mint a token for reader"
+CAUSE = "could not mint a token for reader (HTTP 502)"   # with GitHub's answer (#1655)
 
 
 class Through(unchecked_tests.Unchecked):

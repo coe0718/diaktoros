@@ -361,6 +361,11 @@ class RetryableError(Exception):
     """A pre-write failure worth another attempt (an unreadable read, a transient outage)."""
 
 
+class DependencyUnknown(RetryableError):
+    """An issue fix held only by prerequisites that could not be read, none seen unmet (#1655):
+    the broker's publication check retries it, where an unmet one is denied."""
+
+
 def backoff(retries: int) -> float:
     """Seconds before retry number ``retries`` (1-based): 2m, 4m, 8m, … capped at 1h."""
     return min(RETRY_BASE * 2 ** max(0, retries - 1), RETRY_CAP)

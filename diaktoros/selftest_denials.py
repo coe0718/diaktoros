@@ -42,5 +42,7 @@ DENIAL_FIX = {
 
 
 def fix_for(denial: str) -> str:
-    """The hint for ``denial``, a ``BrokerDenied`` message; ``GENERIC`` for one with no key."""
+    """The hint for ``denial``, a ``BrokerDenied`` message; ``GENERIC`` for one with no key. A
+    failed read's cause in parentheses (#1655) is not part of the key."""
+    denial = re.sub(r" \(.*\)\Z", "", denial)
     return DENIAL_FIX.get(re.sub(r"(token for) \S+\Z", r"\1 {identity}", denial), GENERIC)

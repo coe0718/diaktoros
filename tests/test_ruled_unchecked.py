@@ -91,7 +91,7 @@ class AFailedMintWaits(Unchecked):
         ids = ("reader", "reviewer", "fixer", "adj")
         with self.mint_fails(), self.assertRaises(broker.BrokerUnchecked) as caught:
             broker._verify_identities(self.loop, ids, "them")
-        self.assertEqual(str(caught.exception), "could not mint a token for reader")
+        self.assertEqual(str(caught.exception), "could not mint a token for reader (HTTP 502)")
 
         class Refused(Exception):
             pass
