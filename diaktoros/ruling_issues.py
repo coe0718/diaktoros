@@ -8,8 +8,8 @@ whose run recorded its ruling, as the reader, labelled ``adjudicator-found``, wi
 the PR it follows up and the ruling. Its ``filed_issues`` row makes ``fix_hold`` hold it for that PR
 to merge, and counts its lineage, exactly as for the reviewer's and the shadow's.
 
-Not filed: a title the reviewer or a shadow review already filed from the PR (or one close to it:
-``duplicate``; while a shadow's or an adjudicator's such POST is still under way it is waited on,
+Not filed: a finding the reviewer or a shadow review already filed from the PR (a close title, or
+the same first place with one close enough: ``filing_match.duplicate_of``, #2809; ``duplicate``; while a shadow's or an adjudicator's such POST is still under way it is waited on,
 since it may yet be refused: review of #2585, F1); one the shadow review it ruled over already
 asked for at that PR and head, by the rule any filed issue is held to (``filing_match.
 same_finding``, #2809: a close title, or the same first place with a title close enough;

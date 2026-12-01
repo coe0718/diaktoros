@@ -288,10 +288,12 @@ class LedgerRecords(ShadowIssueRecords):
 
     def filed_issue_status(self, run_id: str, seq: int, state: str, *,
                            issue_number: int | None = None, error: str | None = None) -> None:
-        with self._connect() as con:
+        with self._connect() as con:     # numbered: its order, read under the lock (#2814)
             con.execute('UPDATE filed_issues SET state=?,issue_number=COALESCE(?,issue_number),'
+                        'numbered=CASE WHEN ? IS NULL THEN numbered ELSE (SELECT COALESCE('
+                        'MAX(numbered),0)+1 FROM filed_issues) END,'
                         'error=COALESCE(?,error),updated=? WHERE run_id=? AND seq=?',
-                        (state, issue_number, error, time.time(), run_id, seq))
+                        (state, issue_number, issue_number, error, time.time(), run_id, seq))
 
     def filed_depth(self, repo: str, issue_number: int) -> int | None:
         """The lineage depth of an issue a seat filed, or None for one a person opened."""
