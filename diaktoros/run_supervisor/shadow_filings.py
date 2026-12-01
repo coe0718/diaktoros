@@ -23,23 +23,36 @@ class MaybeFiled(ValueError):
 
 
 def _kinds(con, repo: str, number: int, keep) -> set[str]:
-    """How the filings from a PR whose title key ``keep`` accepts stand: ``filed``, ``maybe``
-    (``uncertain``) or ``flying`` (a shadow's or an adjudicator's POST still under way, which may
-    yet be refused and released: review of #2585, F1)."""
-    rows = con.execute("SELECT f.title_key, f.state, r.seat FROM filed_issues f LEFT JOIN runs r "
-                       "ON r.id=f.run_id WHERE f.repo=? AND f.pr=?", (repo, number)).fetchall()
+    """How the filings from a PR that ``keep(title_key, place, run_id)`` takes stand: ``filed``,
+    ``maybe`` (``uncertain``) or ``flying`` (a shadow's or an adjudicator's POST still under way,
+    which may yet be refused and released: review of #2585, F1)."""
+    rows = con.execute("SELECT f.title_key, f.place, f.run_id, f.state, r.seat FROM filed_issues f "
+                       "LEFT JOIN runs r ON r.id=f.run_id WHERE f.repo=? AND f.pr=?",
+                       (repo, number)).fetchall()
     return {"flying" if state == "recorded" and seat in ("shadow", "adjudicator")
             else "maybe" if state == "uncertain" else "filed"
-            for key, state, seat in rows if keep(key)}
+            for key, place, run, state, seat in rows if keep(key, place, run)}
 
 
-def asked_requests(con, run_id: str, repo: str, number: int, head: str) -> list:
+def filed_number(con, repo: str, number: int, keep) -> int | None:
+    """The number of the earliest issue filed from a PR that ``keep(title_key, place, run_id)``
+    takes, for a copy dropped as its ``duplicate`` (#2809): None when none such has a number yet."""
+    rows = con.execute("SELECT title_key, place, run_id, issue_number FROM filed_issues WHERE "
+                       "repo=? AND pr=? AND issue_number IS NOT NULL AND state!='uncertain' "
+                       "ORDER BY created, seq", (repo, number)).fetchall()
+    return next((issue for key, place, run, issue in rows if keep(key, place, run)), None)
+
+
+def asked_requests(con, run_id: str, repo: str, number: int, head: str, copies=True) -> list:
     """``(title, body, state)`` of each issue one shadow run asked to file at this PR and head,
     but any that never will be (``denied``) (#2209); a copy dropped only on a possibly filed one
-    (``MAYBE``) stands as that one does, as ``uncertain``."""
+    (``MAYBE``) stands as that one does, as ``uncertain``. Without ``copies``, no ``duplicate``:
+    a copy is not its own finding, and a match through it would not be one with the issue it
+    copies (title likeness is not transitive, review of #2812 F3)."""
     return con.execute("SELECT title, body, CASE WHEN state='duplicate' AND error=? THEN "
                        "'uncertain' ELSE state END FROM shadow_issues WHERE run_id=? AND repo=? "
-                       "AND pr=? AND head=? AND state!='denied' ORDER BY seq",
+                       "AND pr=? AND head=? AND state!='denied'" +
+                       ("" if copies else " AND state!='duplicate'") + " ORDER BY seq",
                        (MAYBE, run_id, repo, number, head)).fetchall()
 
 
@@ -59,11 +72,11 @@ class ShadowFilingRecords:
 
     def record_shadow_filing(self, run_id: str, repo: str, number: int, head: str, title: str,
                              depth: int, claim: tuple[int, int] | None = None,
-                             same=None, copy=None) -> int | None:
+                             same=None, copy=None, place: str | None = None) -> int | None:
         """The ``filed_issues`` row of an issue the host files for a shadow review (#914), before
         the POST, so the origin-PR hold (#324) and the lineage bound (#487) see it as they see the
         reviewer's. Its sequence in that run; ``ValueError`` when this PR already filed the title
-        (or one ``same`` takes for it), decided in the transaction that writes the row (review of
+        (or one ``same(title_key, place)`` takes for it), decided in the transaction that writes the row (review of
         #2585, F1): ``InFlight`` when only a POST still under way holds it, ``MaybeFiled`` when
         only one whose outcome is unknown does.
         ``claim`` (``(seq, attempts)`` of the ``shadow_issues`` row the caller claimed) fences it
@@ -82,17 +95,19 @@ class ShadowFilingRecords:
                     "state='posting'", (run_id, *claim)).fetchone():
                 con.execute('ROLLBACK')
                 return None
-            kinds = _kinds(con, repo, number, same or (lambda other: other == key))
+            same = same or (lambda other, _place, _run=None: other == key)
+            kinds = _kinds(con, repo, number, same)
             kinds |= ({copy(con)} - {None}) if copy else set()
             if kinds:
                 taken = (ValueError if 'filed' in kinds else MaybeFiled if 'maybe' in kinds
                          else InFlight)('an issue with this title was already filed from this PR')
                 if claim is not None:       # the claim settles in this transaction (F8)
+                    known = filed_number(con, repo, number, same) if 'filed' in kinds else None
                     con.execute("UPDATE shadow_issues SET state=?,error=COALESCE(?,error),"
-                                "updated=? WHERE run_id=? AND seq=?",
-                                ('recorded' if type(taken) is InFlight else 'duplicate',
-                                 MAYBE if type(taken) is MaybeFiled else None, time.time(),
-                                 run_id, claim[0]))
+                                "issue_number=COALESCE(?,issue_number),updated=? WHERE run_id=? "
+                                "AND seq=?", ('recorded' if type(taken) is InFlight else
+                                              'duplicate', MAYBE if type(taken) is MaybeFiled
+                                              else None, known, time.time(), run_id, claim[0]))
                 con.execute('COMMIT')
                 raise taken
             # MAX, not COUNT: release_shadow_filing leaves holes, and a count would reuse a
@@ -101,8 +116,9 @@ class ShadowFilingRecords:
                               (run_id,)).fetchone()[0] + 1
             now = time.time()
             con.execute('INSERT INTO filed_issues(run_id,seq,repo,pr,head,title,title_key,depth,'
-                        'state,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-                        (run_id, seq, repo, number, head, title, key, depth, 'recorded', now, now))
+                        'state,created,updated,place) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                        (run_id, seq, repo, number, head, title, key, depth, 'recorded', now, now,
+                         place))
             con.execute('COMMIT')
             return seq
 
@@ -126,23 +142,27 @@ class ShadowFilingRecords:
                                               'f.repo=? AND f.pr=?' + where,
                                               (repo, number)).fetchall()]
 
-    def drop_copy(self, run_id: str, seq: int, decide) -> str | None:
+    def drop_copy(self, run_id: str, seq: int, decide, known=None) -> str | None:
         """Drop a ``recorded`` issue as a ``duplicate`` when ``decide(con)``, run in the
         transaction that writes it, still finds its copy ``"filed"`` or ``"maybe"`` (``MAYBE``),
         so a late refusal (``refused_after_claim``) lands wholly before that decision or after
-        the drop it then undoes (review of #2585, F8). What ``decide`` found."""
+        the drop it then undoes (review of #2585, F8). A ``"filed"`` one keeps the number
+        ``known(con)`` finds for that copy, read in the same transaction (#2809). What ``decide``
+        found."""
         with self._connect() as con:
             con.execute('BEGIN IMMEDIATE')
             kind = decide(con)
             if kind in ('filed', 'maybe'):
+                issue = known(con) if known and kind == 'filed' else None
                 con.execute("UPDATE shadow_issues SET state='duplicate',error=COALESCE(?,error),"
-                            "updated=? WHERE run_id=? AND seq=? AND state='recorded'",
-                            (MAYBE if kind == 'maybe' else None, time.time(), run_id, seq))
+                            "issue_number=COALESCE(?,issue_number),updated=? WHERE run_id=? AND "
+                            "seq=? AND state='recorded'",
+                            (MAYBE if kind == 'maybe' else None, issue, time.time(), run_id, seq))
             con.execute('COMMIT')
             return kind
 
     def filed_standing(self, repo: str, number: int, keep) -> set[str]:
-        """How the filings from a PR whose title key ``keep`` accepts stand (``_kinds``)."""
+        """How the filings from a PR that ``keep(title_key, place, run_id)`` takes stand."""
         with self._connect() as con:
             return _kinds(con, repo, number, keep)
 

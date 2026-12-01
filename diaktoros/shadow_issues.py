@@ -19,35 +19,29 @@ Every one that ends ``uncertain`` or ``denied`` is said in the sweep's log, with
 """
 from __future__ import annotations
 
-import difflib
 import json
 import re
 import time
 
-from . import broker, config, gate, gh
+from . import broker, config, filing_match, gate, gh
 from .broker import filing as broker_filing
 from .ruled_approval import POSTING_STALE_S
-from .run_supervisor.shadow_filings import STALE_WHY, _kinds
+from .run_supervisor.shadow_filings import STALE_WHY, _kinds, filed_number
 
 WAIT_S = 7 * 86400        # a head the real reviewer never reached is not waited on for ever
 MAX_ATTEMPTS = 12         # refused POSTs (nothing written) before the issue is dropped (#1732)
-SIMILAR = 0.85            # titles this alike (normalized) are the same finding
 
 
-def _same(title: str, filed: list[str]) -> bool:
-    key = " ".join(title.casefold().split())
-    return any(key == other or difflib.SequenceMatcher(None, key, other).ratio() >= SIMILAR
-               for other in filed)
-
-
-def _filed(sup, repo: str, number: int, title: str, con=None) -> str | None:
-    """``"filed"`` when an issue this PR filed has the title or one close to it; ``"maybe"`` when
+def _filed(sup, repo: str, number: int, title: str, con=None, body=None, run=None) -> str | None:
+    """``"filed"`` when an issue this PR filed, from any head or seat, is this finding: the title
+    or one close to it, or the same place cited first in ``body`` with a title close enough
+    (``filing_match.duplicate_of``, #2809); ``"maybe"`` when
     the only such one's POST has an unknown outcome (dropped as ``MAYBE``, taken up again if a late
     refusal settles it: review of #2585, F8); ``"flying"`` when the only such one is a shadow's or
     an adjudicator's POST still under way, which may yet be refused and released, so a copy waits
     for it rather than being dropped on its strength (F1); otherwise None. Read in ``con``'s
     transaction when given."""
-    keep = lambda key: _same(title, [key])                            # noqa: E731
+    keep = filing_match.duplicate_of(title, body, run)        # its own ``run``'s: by title (F5)
     kinds = _kinds(con, repo, number, keep) if con else sup.filed_standing(repo, number, keep)
     return next((kind for kind in ("filed", "maybe", "flying") if kind in kinds), None)
 
@@ -57,9 +51,12 @@ def _drop(sup, row, number: int, asked=None) -> None:
     in the transaction that writes it (``drop_copy``: review of #2585, F8), with ``asked(con)``,
     the ruling's shadow request, as a second copy."""
     def decide(con):
-        known = {_filed(sup, row["repo"], number, row["title"], con=con), asked and asked(con)}
+        known = {_filed(sup, row["repo"], number, row["title"], con, row["body"], row["run_id"]),
+                 asked and asked(con)}
         return next((kind for kind in ("filed", "maybe") if kind in known), None)
-    sup.drop_copy(row["run_id"], row["seq"], decide)
+    same = filing_match.duplicate_of(row["title"], row["body"], row["run_id"])
+    sup.drop_copy(row["run_id"], row["seq"], decide,
+                  lambda con: filed_number(con, row["repo"], number, same))
 
 
 def _claim(sup, row, number: int, head: str, depth: int, log, what: str,
@@ -74,10 +71,11 @@ def _claim(sup, row, number: int, head: str, depth: int, log, what: str,
     run_id, seq, attempts = row["run_id"], row["seq"], int(row["attempts"])
     if not sup.shadow_issue_status(run_id, seq, "posting", expect="recorded", attempts=attempts):
         return None
+    same = filing_match.duplicate_of(row["title"], row["body"], run_id)
     try:
         filing = sup.record_shadow_filing(run_id, row["repo"], number, head, row["title"],
-                                          depth, claim=(seq, attempts), copy=copy,
-                                          same=lambda key: _same(row["title"], [key]))
+                                          depth, claim=(seq, attempts), copy=copy, same=same,
+                                          place=filing_match.place(row["body"]))
     except ValueError:            # InFlight, MaybeFiled or filed: settled with the claim (F8)
         return None
     if filing is None:
@@ -116,7 +114,7 @@ def file_pending(loop: dict, db=None, now: float | None = None,
                 _lost(sup, row, "denied", "the real review never reached its head", log,
                       expect="recorded")
             continue                                  # the real review has not landed yet
-        filed_as = _filed(sup, loop["repo"], number, row["title"])
+        filed_as = _filed(sup, loop["repo"], number, row["title"], None, row["body"], row["run_id"])
         known = {filed_as, ruling_issues.ruled_copy(sup, row)}   # a ruling's fallback too (#2603)
         if known & {"filed", "maybe"}:
             _drop(sup, row, number, lambda con: ruling_issues.ruled_copy(sup, row, con=con))
@@ -207,11 +205,12 @@ def _lineage_depth(loop: dict, sup, number: int) -> int | None:
     return (sup.filed_depth(loop["repo"], int(match.group(1))) or 0) + 1 if match else 1
 
 
-def _send_shadow(loop: dict, sup, row, depth: int) -> tuple[int, str]:
+def _send_shadow(loop: dict, sup, row, depth: int, filing: int) -> tuple[int, str]:
     return broker_filing.file_shadow_issue(
         loop, repo=loop["repo"], number=int(row["pr"]), head=str(row["head"]),
         title=row["title"], body=row["body"], labels=json.loads(row["labels"] or "[]"),
-        model=sup.shadow_model(row["run_id"]) or "unknown", depth=depth)
+        model=sup.shadow_model(row["run_id"]) or "unknown", depth=depth,
+        related=filing_match.related_to(sup, row, filing))
 
 
 def _post(loop: dict, sup, row, filing, depth: int, log, send=_send_shadow,
@@ -221,7 +220,7 @@ def _post(loop: dict, sup, row, filing, depth: int, log, send=_send_shadow,
     whether the POST may have reached GitHub."""
     number = int(row["pr"])
     try:
-        issue, gap = send(loop, sup, row, depth)
+        issue, gap = send(loop, sup, row, depth, filing)
     except broker.BrokerNotSent as exc:
         # Refused with nothing written (no reader identity, a repository mismatch, GitHub's
         # 4xx other than 408): not an unknown outcome. Back to `recorded` with the reason, so a

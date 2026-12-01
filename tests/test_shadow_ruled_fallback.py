@@ -74,6 +74,9 @@ class RuledFallback(unittest.TestCase):
         with ledger.connect(self.db) as con:
             con.execute("UPDATE shadow_issues SET state='posting', updated=? WHERE run_id=?",
                         (time.time(), run))
+            # Its ledger row as a POST under way leaves it (#2809 reads it PR-wide): no number yet.
+            con.execute("UPDATE filed_issues SET state='recorded', issue_number=NULL "
+                        "WHERE run_id=?", (run,))
         self.assertEqual(self.shadow_sweep(), [])
         self.assertEqual(self.shadow_state(), "recorded")         # waits for that one's outcome
 
