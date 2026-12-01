@@ -116,16 +116,18 @@ def same_finding(title: str, body, other_title, other_body) -> bool:
     return duplicate_of(title, body)(key(other_title), place(other_body))
 
 
-def related(con, repo: str, number: int, title: str, body, skip=None) -> str:
+def related(con, repo: str, number: int, title: str, body, skip=None, since=None) -> str:
     """The host's line naming an issue already filed from this PR that this finding may be
     (``"band"``): ``''`` when there is none, or none has its number yet. ``skip`` is
-    ``(run_id, seq)``, the finding's own row; its run's other rows are not linked (F5)."""
+    ``(run_id, seq)``, the finding's own row; its run's other rows are not linked (F5). With
+    ``since``, only an issue whose row changed at or after it (numbered then: :func:`late`)."""
     where = cited(body)
     if where is None:
         return ""
     rows = con.execute("SELECT run_id, seq, title_key, place, issue_number FROM filed_issues "
                        "WHERE repo=? AND pr=? AND issue_number IS NOT NULL AND place IS NOT NULL "
-                       "ORDER BY created, seq", (repo, number)).fetchall()
+                       "AND updated>=? ORDER BY created, seq",
+                       (repo, number, -1.0 if since is None else since)).fetchall()
     for run_id, seq, other_key, other_place, issue in rows:
         if run_id != (skip or (None,))[0] and standing(title, where, other_key,
                                                        other_place) == "band":
@@ -149,6 +151,22 @@ def earlier(con, repo: str, number: int, title: str, body, run=None) -> str | No
     found = [issue for other_key, other_place, other_run, issue in rows
              if keep(other_key, other_place, other_run)]
     return None if not found else next((f"#{n}" for n in found if n), "")
+
+
+def late(sup, repo: str, number: int, title: str, body, skip) -> str:
+    """#2814: :func:`related` for a finding just filed (``skip``, its own row), naming only an
+    issue numbered while its own POST was under way: neither body names the other then (this one
+    went out before that number existed, and that one while this had none). ``''`` when there is
+    none, or the ledger cannot be read: the link is a courtesy."""
+    import sqlite3
+    try:
+        with sup._connect() as con:
+            mine = con.execute("SELECT created FROM filed_issues WHERE run_id=? AND seq=?",
+                               tuple(skip)).fetchone()
+            return related(con, repo, number, title, body, skip=skip,
+                           since=mine[0]) if mine else ""
+    except (sqlite3.Error, OSError):
+        return ""
 
 
 def related_in(sup, repo: str, number: int, title: str, body, skip=None) -> str:

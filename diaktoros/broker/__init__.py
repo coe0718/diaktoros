@@ -352,7 +352,7 @@ AUDIT_OPERATIONS = ("review", "push", "answers", "labels", "comment", "open_pr",
                     "issue_branch", "update_branch", "labels_failed", "ruled_approval",
                     "ruled_dismissal", "file_shadow_issue", "file_ruling_issue",
                     "shadow_issue_labels", "shadow_issue_labels_missing", "ruling_issue_labels",
-                    "ruling_issue_labels_missing")
+                    "ruling_issue_labels_missing", "issue_link")
 
 
 def audit_vocabulary(role, operation) -> None:

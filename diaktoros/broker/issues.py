@@ -321,6 +321,9 @@ class IssueWrites:
             raise broker_ipc.ProtocolError(
                 "the issue's outcome is unknown: do not retry it; say so")
         supervisor.filed_issue_status(self.scope.run_id, seq, "posted", issue_number=issue)
+        broker_filing.link_late(current, supervisor, repo=self.scope.repo, number=self.scope.number,
+                                head=self.scope.head, issue=issue, title=title.strip(), body=body,
+                                skip=(self.scope.run_id, seq))          # #2814
         return {"accepted": True, "issue": issue}
 
     def _issue_comment(self, loop: dict, supervisor, body: str, kind: str | None = None) -> object:

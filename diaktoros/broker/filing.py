@@ -49,6 +49,35 @@ def file_issue(loop: dict, *, repo: str, number: int, head: str, login: str, tit
     return result["number"]
 
 
+LATE_LINK_NOTE = ("The host links these here, after both were filed: each went out while the "
+                  "other had no number yet, so neither issue names the other (#2814).")
+
+
+def link_late(loop: dict, sup, repo: str, number: int, head: str, issue: int, title: str,
+              body: str, skip: tuple) -> str:
+    """After filing ``issue`` (its own ``filed_issues`` row ``skip``), the host's one comment on
+    it naming an issue from this PR that may be the same finding and got its number while this
+    one's POST was under way (``filing_match.late``, #2814), as the reader: the link it posted,
+    or ``''``. Never raises and never waits: the issue stands either way."""
+    from .. import filing_match
+    link = filing_match.late(sup, repo, number, title, body, skip)
+    login = str(loop.get("read_token") or "")
+    if not link or not login:
+        return ""
+    try:
+        result, why = broker._write(loop, f"/repos/{repo}/issues/{issue}/comments", method="POST",
+                                    login=login, body={"body": broker._signed(
+                                        loop, f"{link}\n\n{LATE_LINK_NOTE}", "host", head)})
+        if not isinstance(result, dict) or type(result.get("id")) is not int:
+            raise broker._denied("GitHub comment write did not return a successful response", why)
+    except (Exception, gh.GateBudgetExceeded) as exc:  # noqa: BLE001 - filed: say, never raise
+        print(f"diaktoros broker: late link not posted on #{issue}: {type(exc).__name__}: {exc}",
+              file=sys.stderr)
+        return ""
+    _audit_confirmed(loop, repo, number, head, "issue_link", login)
+    return link
+
+
 SHADOW_FOUND_LABEL = "shadow-found"     # every issue a shadow review found carries it (#914)
 
 
