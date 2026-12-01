@@ -367,14 +367,17 @@ def decide(payload: dict, reconsider: str | None = None) -> None:
 
     rounds = check_caps(loop, st, number, head, reviews, action, sender, author, current,
                         dispute_key)
-    branch = ((current or pr).get("head") or {}).get("ref") or ""   # this PR's, not the commit's
-    on_record = bounce.handed_off(loop, branch, head, reviews)
+    where = head_source(current or pr)                  # this PR's, not the commit's
+    on_record = bounce.handed_off(loop, where, head, reviews)
     recovered = payload.get(review_kick.RECOVERED) is True
     if spends(action, recovered, on_record, by_author(loop, sender, author)):
-        bounce.forget_handoff(loop, branch, head)   # acted on now: a later event is not it
+        bounce.forget_handoff(loop, where, head)    # acted on now: a later event is not it
+    explicit = bool(reconsider_key or dispute_key)
+    if not explicit and bounce.open_at(loop, number, head):
+        silence(f"head {head[:7]} is back with the fixer before its review (a bounce turn is "
+                "open); its end hands the head to the review")
     bounced(loop, st, number, head, action, sender, author, rounds,
-            asked=bool(reconsider_key or dispute_key)
-            or not authors_handoff(action, recovered, on_record))
+            asked=explicit or not authors_handoff(action, recovered, on_record))
     queue_review(loop, st, number, head, turn_key, action, sender, author, rounds,
                  handoff=on_record or not recovered)
 
@@ -392,6 +395,13 @@ def bounced(loop: dict, st, number: int, head: str, action: str, sender: str, au
     why = bounce.hold(loop, number, head, author, rounds, log=log)
     if why:
         silence(why)
+
+
+def head_source(pr: dict) -> str:
+    """#2795: the repository and branch of ``pr``'s head (``bounce.source``): a fork's branch
+    is not the loop repository's of the same name."""
+    head = pr.get("head") or {}
+    return bounce.source((head.get("repo") or {}).get("full_name") or "", head.get("ref") or "")
 
 
 def by_author(loop: dict, sender: str, author: str) -> bool:

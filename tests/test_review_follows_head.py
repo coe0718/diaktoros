@@ -374,7 +374,7 @@ class SweepDeliversIt(fg.Base):
         from test_bounce import through_gate
         self.arm()
         self.observed_long_ago()
-        bounce.record_handoff(self.loop, "fix-7", fg.HEAD)         # as the broker's request_review does
+        bounce.record_handoff(self.loop, bounce.source(REPO, "fix-7"), fg.HEAD)   # as the broker
         fired = []
 
         def fire(route, event, body, tag, host=None, **kw):
@@ -384,7 +384,8 @@ class SweepDeliversIt(fg.Base):
                 mock.patch.object(bounce, "rows", return_value=[]):
             self.sweep([], fire=fire)
         event, = [body for body in fired if body.get("action") == "review_requested"]
-        _out, review, queued, release = through_gate(self.loop, self.st, event, live=fg.LIVE)
+        live = {**fg.LIVE, "head": {**fg.LIVE["head"], "repo": {"full_name": REPO}}}
+        _out, review, queued, release = through_gate(self.loop, self.st, event, live=live)
         queued.assert_called_once()
         self.assertEqual(queued.call_args.kwargs["turn_key"], "bounce:0:1")
         review.assert_not_called()

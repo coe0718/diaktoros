@@ -117,15 +117,19 @@ proves nothing: a request of another origin that the host recovers while the fix
 flight is not taken for it. The request's own event, which can arrive before the request returns,
 spends the record even while it is pending. Only the fixer's own events spend it: a maintainer's
 or another fixer's request at that head leaves it to the fixer's. An issue fix's is recorded
-before its PR is opened. The record is kept by branch as well as head, since two PRs can point at
-the same commit: one PR's handoff proves nothing on another. It proves the next event at that head
-only: once the gate has acted on it, or a review of that head has been submitted since, it proves
-nothing. Otherwise the request is reviewed, never
+before its PR is opened. The record is kept by the head's repository and branch as well as the
+head, since two PRs can point at the same commit, and a fork's branch can share a name with one in
+the loop's repository: one PR's handoff proves nothing on another. It proves the next event at
+that head only: once the gate has acted on it, or a review of that head has been submitted since,
+it proves nothing. Otherwise the request is reviewed, never
 sent back, and frees no fixer seat.
 
 The bounce turn is told why and shown the open findings with its own statuses. It pushes the
 missing work and requests the review again, which goes through the same check. If it finds nothing
-to change, it posts its answers with nothing pushed. A bounce spends no verdict and counts against
+to change, it posts its answers with nothing pushed. While a bounce turn at the head is queued,
+paced or running, the gate queues no review of that head for any request, whoever sent it (only
+`--reconsider` and a dispute go ahead): the head is with the fixer, and the bounce's end hands it
+to the review. A bounce spends no verdict and counts against
 the fixer's daily cap. At most two happen per verdict. After that, and at a head whose bounce turn
 has ended, the review runs as before. A bounce turn that ends without a push (done, failed or
 cancelled, or a claim whose read failed for good) hands its head to the reviewer gate itself. If

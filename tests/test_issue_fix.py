@@ -879,7 +879,8 @@ class BrokerWrite(Base):
                 return {"login": login, "id": sum(map(ord, login))}   # one account per login (C2)
             if path == f"/repos/{REPO}/pulls" and method == "POST":
                 # #2795: the fixer's handoff is on record before the PR (and its `opened`) exists.
-                self.on_record_at_open.append(bounce.handed_off(loop, body["head"], "d" * 40, []))
+                where = bounce.source(REPO, body["head"])
+                self.on_record_at_open.append(bounce.handed_off(loop, where, "d" * 40, []))
                 return {"number": 40, "head": {"ref": body["head"]}}
             if method == "POST":
                 return {"number": 40, "id": 9}

@@ -1143,7 +1143,8 @@ class RunBroker(broker_issues.IssueWrites):
         ``bounce.handing_off``)."""
         from .. import bounce
         handoff = operation == "request_review" and self.scope.role == "fixer"
-        with bounce.handing_off(self._loop, self.scope.branch, head) if handoff else contextlib.nullcontext():
+        where = bounce.source(self.scope.repo, self.scope.branch)
+        with bounce.handing_off(self._loop, where, head) if handoff else contextlib.nullcontext():
             return broker.perform(self._loop, repo=self.scope.repo, number=self.scope.number,
                                   head=head, role=self.scope.role, branch=self.scope.branch,
                                   operation=operation, verdict=verdict, body=body,
