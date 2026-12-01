@@ -21,6 +21,7 @@ saw (#532).
 """
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 import time
 from pathlib import Path
@@ -61,11 +62,12 @@ HANDOFFS = "fixer-handoffs.json"        # {head: when the fixer itself handed it
 HANDOFFS_KEPT = 256
 
 
-def record_handoff(loop: dict, head: str) -> None:
+def record_handoff(loop: dict, head: str, *, pending: bool = False) -> None:
     """Remember that the fixer itself handed ``head`` over for its review: its broker request, or
     an issue fix's push before its PR is opened. It is the proof that an event the gate cannot
     otherwise trust is that handoff (``handed_off``): a request the host recovered
-    (``review_kick.RECOVERED``), or an issue fix's ``opened``. Best effort; the
+    (``review_kick.RECOVERED``), or an issue fix's ``opened``. ``pending``: the request is still
+    in flight (``handing_off``), and proves nothing until it is confirmed. Best effort; the
     ``HANDOFFS_KEPT`` heads handed over last are kept."""
     from . import state as state_mod
     from .util import log
@@ -75,17 +77,50 @@ def record_handoff(loop: dict, head: str) -> None:
             record = st.kv_get(st.dir / HANDOFFS, {})
             record = record if isinstance(record, dict) else {}
             record.pop(head, None)                      # the latest moves to the end
-            record[head] = time.time()
+            record[head] = {"pending": time.time()} if pending else time.time()
             st.kv_set(st.dir / HANDOFFS, dict(list(record.items())[-HANDOFFS_KEPT:]))
     except Exception as exc:
         log(f"{str(head)[:7]}: the fixer's handoff not recorded: {type(exc).__name__}: {exc}")
+
+
+def confirm_handoff(loop: dict, head: str) -> None:
+    """The fixer's request for ``head`` was made: its pending record now proves it, from when it
+    was sent. Not when the gate already spent it, on the request's own event. Best effort."""
+    from . import state as state_mod
+    try:
+        st = state_mod.state_for(loop)
+        with st.locked():
+            record = st.kv_get(st.dir / HANDOFFS, {})
+            sent = record.get(head) if isinstance(record, dict) else None
+            if isinstance(sent, dict) and isinstance(sent.get("pending"), (int, float)):
+                record[head] = sent["pending"]
+                st.kv_set(st.dir / HANDOFFS, record)
+    except Exception:
+        pass
+
+
+@contextlib.contextmanager
+def handing_off(loop: dict, head: str):
+    """Around the fixer's request for ``head``'s review: its record is pending while the request
+    is in flight and confirmed once it is made, or withdrawn if it fails or its outcome is
+    unknown. The request's own event may reach the gate first, and spends the pending record
+    (the gate's ``spends``); any other event meanwhile, a recovered request of another origin,
+    finds no proof in it."""
+    record_handoff(loop, head, pending=True)
+    try:
+        yield
+    except BaseException:
+        forget_handoff(loop, head)
+        raise
+    confirm_handoff(loop, head)
 
 
 def handed_off(loop: dict, head: str, reviews: list) -> bool:
     """Whether the fixer's handoff of ``head`` is on record and still the latest word on it: no
     review of ``head`` (in ``reviews``, the PR's) was submitted since, and the gate has not acted
     on it yet (``forget_handoff``). A later request at the same head, after a verdict, is not
-    it. An unreadable record, or a review with an unreadable time, proves nothing."""
+    it. A pending record, an unreadable one, or a review with an unreadable time, proves
+    nothing."""
     from . import state as state_mod
     from .util import iso_epoch
     try:

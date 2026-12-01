@@ -25,6 +25,7 @@ runs; close it when the run ends.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -1138,23 +1139,15 @@ class RunBroker(broker_issues.IssueWrites):
 
 
     def _perform(self, operation: str, head: str, verdict, body: str, after_push: bool):
-        """``broker.perform``, with the fixer's handoff of ``head`` recorded before its request
-        (#2795): GitHub's event for that request may reach the gate before the request returns,
-        and must find the record there, for the gate to spend it. A request that fails, or whose
-        outcome is unknown, withdraws the record: it proves only a request made."""
+        """``broker.perform``; the fixer's request is its handoff of ``head`` (#2795,
+        ``bounce.handing_off``)."""
         from .. import bounce
         handoff = operation == "request_review" and self.scope.role == "fixer"
-        if handoff:
-            bounce.record_handoff(self._loop, head)
-        try:
+        with bounce.handing_off(self._loop, head) if handoff else contextlib.nullcontext():
             return broker.perform(self._loop, repo=self.scope.repo, number=self.scope.number,
                                   head=head, role=self.scope.role, branch=self.scope.branch,
                                   operation=operation, verdict=verdict, body=body,
                                   require_verdict=not after_push)
-        except BaseException:
-            if handoff:
-                bounce.forget_handoff(self._loop, head)
-            raise
 
     def _pending_request(self, operation: str, after_push: bool) -> dict | None:
         """The live PR when the gate must be handed the request the broker is about to make, else

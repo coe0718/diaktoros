@@ -55,10 +55,11 @@ class Predicate(unittest.TestCase):
 
 
 class HandoffRecord(fa.Base):
-    """#2795 review round 7: the broker records the fixer's handoff before its GitHub request, so
-    the request's own event, which can reach the gate before the request returns, finds the
-    record and spends it. A later request at that head, recovered by the host, then proves
-    nothing: reviewed, never sent back, no seat freed."""
+    """#2795 review rounds 7 and 8: the broker records the fixer's handoff as pending before its
+    GitHub request, so the request's own event, which can reach the gate before the request
+    returns, finds the record and spends it. Only the request made confirms it: a request of
+    another origin, recovered by the host meanwhile, proves nothing (reviewed, never sent back,
+    no seat freed), nor does a later one at that head once the record is spent."""
 
     def gate(self, event, pr):
         from test_bounce import through_gate
@@ -88,6 +89,45 @@ class HandoffRecord(fa.Base):
         later = review_kick.review_requested(self.loop, pr, fa.NEW_HEAD, "fix", recovered=True)
         _out, review, queued, release = self.gate(later, pr)
         self.assertEqual((review.called, queued.called, release.called), (True, False, False))
+
+    def recovered_during_the_request(self, outcome):
+        """An unknown-origin request at the head, recovered by the host while the fixer's own
+        request is in flight (review round 8), then the fixer's request ending in ``outcome``."""
+        pr = {"number": 7, "state": "open", "draft": False, "head": {"sha": fa.NEW_HEAD},
+              "base": {"ref": "main"}, "user": {"login": "fix"}}
+        seen = {}
+
+        def perform(loop, **kw):
+            event = review_kick.review_requested(self.loop, pr, kw["head"], "fix", recovered=True)
+            _out, review, queued, release = self.gate(event, pr)
+            seen["recovered"] = (review.called, queued.called, release.called)
+            return outcome()
+        with mock.patch.object(broker, "perform", side_effect=perform):
+            with self.serving() as server:
+                self.send(server, {"operation": "push", "manifest": fa.manifest()})
+                ok = self.send(server, {"operation": "request_review"})["ok"]
+        return pr, ok, seen["recovered"]
+
+    def test_a_recovered_request_of_another_origin_before_a_refused_request_proves_nothing(self):
+        from diaktoros import bounce
+
+        def refused():
+            raise broker.BrokerDenied("refused")
+        _pr, ok, recovered = self.recovered_during_the_request(refused)
+        self.assertFalse(ok)
+        self.assertEqual(recovered, (True, False, False), "reviewed, not sent back, no seat freed")
+        self.assertFalse(bounce.handed_off(self.loop, fa.NEW_HEAD, []), "withdrawn")
+
+    def test_a_recovered_request_of_another_origin_leaves_the_record_to_the_request_made(self):
+        from diaktoros import bounce
+        pr, ok, recovered = self.recovered_during_the_request(lambda: {"ok": True})
+        self.assertTrue(ok)
+        self.assertEqual(recovered, (True, False, False), "reviewed, not sent back, no seat freed")
+        self.assertTrue(bounce.handed_off(self.loop, fa.NEW_HEAD, []), "the request's, once made")
+        own = review_kick.review_requested(self.loop, pr, fa.NEW_HEAD, "fix")
+        _out, _review, _queued, release = self.gate(own, pr)
+        release.assert_called()                       # the fixer's handoff, as GitHub sent it
+        self.assertFalse(bounce.handed_off(self.loop, fa.NEW_HEAD, []), "spent by its event")
 
     def test_a_request_that_fails_leaves_no_record(self):
         from diaktoros import bounce

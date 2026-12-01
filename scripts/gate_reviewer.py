@@ -369,7 +369,7 @@ def decide(payload: dict, reconsider: str | None = None) -> None:
                         dispute_key)
     on_record = bounce.handed_off(loop, head, reviews)
     recovered = payload.get(review_kick.RECOVERED) is True
-    if on_record and (action == "review_requested" or action == "opened"):
+    if spends(action, recovered, on_record):
         bounce.forget_handoff(loop, head)       # acted on now: a later event is not it
     bounced(loop, st, number, head, action, sender, author, rounds,
             asked=bool(reconsider_key or dispute_key)
@@ -405,6 +405,15 @@ def authors_handoff(action: str, recovered: bool, on_record: bool) -> bool:
     if action == "review_requested":
         return on_record or not recovered
     return action == "opened" and on_record
+
+
+def spends(action: str, recovered: bool, on_record: bool) -> bool:
+    """#2795: whether this event spends the fixer's handoff record of its head. A request as
+    GitHub sent it, or an ``opened``, does, even while the record is pending
+    (``bounce.handing_off``): it may be the in-flight request's own event, beating its return.
+    A recovered request spends only a record that proves it; one of another origin, recovered
+    while the fixer's request is in flight, leaves that request's record to it."""
+    return action in ("review_requested", "opened") and (on_record or not recovered)
 
 
 def release_handoff(loop: dict, st, number: int, action: str, sender: str) -> None:
