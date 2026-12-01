@@ -3,8 +3,8 @@
 The shadow seat's broker is no-write: a ``file_issue`` it asks for is recorded in the run ledger
 (``shadow_issues``), never posted by the seat. The watchdog sweep calls :func:`file_pending`, which
 files each recorded one once the real review exists at that head, unless the reviewer already filed
-the same finding there (the same normalized title, or one close to it), or a ruling over this
-shadow review did (a close title or the same place: ``ruling_issues.ruled_copy``, #2603). Filed by
+the same finding there, or a ruling over this shadow review did (``ruling_issues.ruled_copy``), by
+``filing_match.duplicate_of`` (#2809): a close title, or the same first place with one close enough. Filed by
 the reader, not the reviewer, labelled ``shadow-found``, and says which model found it. Off unless
 ``shadow.file_issues`` is on; at most ``config.shadow_issues_daily(loop)`` a day (0 = no cap). An
 unreadable review or ledger files nothing that sweep. A shadow issue whose head never gets a real
