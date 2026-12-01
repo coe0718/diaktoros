@@ -18,6 +18,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from diaktoros import broker, filing_match, gh, shadow_issues  # noqa: E402
 from diaktoros.broker import filing as broker_filing  # noqa: E402
+from diaktoros.run_supervisor import Supervisor  # noqa: E402
 from diaktoros.state import ledger  # noqa: E402
 import test_filed_issues as reviewer  # noqa: E402
 import test_filing_match as matching  # noqa: E402
@@ -39,10 +40,22 @@ def reviewer_row(db, *, issue=None, at, place=filing_match.place(matching.body(C
                      "posted" if issue else "recorded", issue, at, at, place))
 
 
-def numbered(db, run, issue):
-    with ledger.connect(db) as con:
-        con.execute("UPDATE filed_issues SET state='posted', issue_number=?, updated=? "
-                    "WHERE run_id=?", (issue, time.time(), run))
+def numbered(db, run, issue, clock=None):
+    """``run``'s filing posted as ``issue``, by the ledger's own write; ``clock``: what
+    ``time.time`` reads meanwhile (a write that waited on the lock sampled it earlier, #2825)."""
+    with mock.patch("time.time", return_value=clock) if clock else mock.MagicMock():
+        Supervisor(db).filed_issue_status(run, 1, "posted", issue_number=issue)
+
+
+def before_the_body(db, run, issue):
+    """``related_in`` with ``run``'s filing numbered first: after this filing's row was reserved,
+    before its body was built (review of #2824, F1)."""
+    real = filing_match.related_in
+
+    def related_in(*args, **kwargs):
+        numbered(db, run, issue)
+        return real(*args, **kwargs)
+    return mock.patch.object(filing_match, "related_in", side_effect=related_in)
 
 
 class ShadowLast(unittest.TestCase):
@@ -97,6 +110,25 @@ class ShadowLast(unittest.TestCase):
         self.assertIn(f"{LINK}2742", issue["body"])
         self.assertFalse(path.endswith("/comments"))
 
+    def test_one_numbered_after_its_row_but_before_its_body_is_named_there_with_no_comment(self):
+        reviewer_row(self.db, at=time.time() - 5)
+        self.ask()
+        with before_the_body(self.db, "r", 2742):
+            filed, writes = self.file()
+        [(path, issue, _)] = writes
+        self.assertEqual(filed, [2746])
+        self.assertIn(f"{LINK}2742", issue["body"])
+        self.assertFalse(path.endswith("/comments"))
+
+    def test_the_order_is_the_ledgers_not_the_clock(self):
+        # #2825: the reviewer's write waited on the lock, so its clock reads before the shadow's
+        # row was reserved, yet its number landed after the shadow's body was built.
+        reviewer_row(self.db, at=time.time() - 5)
+        self.ask()
+        filed, writes = self.file(during=lambda: numbered(self.db, "r", 2742, clock=1.0))
+        self.assertEqual(filed, [2746])
+        self.assertIn(f"{LINK}2742 (same place:", writes[-1][1]["body"])
+
     def test_one_still_under_way_when_it_is_filed_waits_for_nothing(self):
         reviewer_row(self.db, at=time.time() - 5)            # never settles
         self.ask()
@@ -141,16 +173,20 @@ class ReviewerLast(reviewer.Base):
         return answer, writes
 
     def shadow_posted(self):
+        self.shadow_reserved()
+        numbered(self.db, "s", 2746)
+
+    def shadow_reserved(self):
         now = time.time()
+        Supervisor(self.db)
         with ledger.connect(self.db) as con:
             con.execute("INSERT INTO runs(id,delivery,repo,pr,head,seat,state,attempts,turn_key,"
                         "created,updated) VALUES('s','ds',?,7,?,'shadow','succeeded',0,'',1,1)",
                         (reviewer.REPO, reviewer.HEAD))
             con.execute("INSERT INTO filed_issues(run_id,seq,repo,pr,head,title,title_key,depth,"
-                        "state,issue_number,created,updated,place) VALUES('s',1,?,7,?,?,?,1,"
-                        "'posted',2746,?,?,?)", (reviewer.REPO, reviewer.HEAD, AGAIN,
-                                                 filing_match.key(AGAIN), now, now,
-                                                 filing_match.place(matching.body(AGAIN_CITE))))
+                        "state,created,updated,place) VALUES('s',1,?,7,?,?,?,1,'recorded',?,?,?)",
+                        (reviewer.REPO, reviewer.HEAD, AGAIN, filing_match.key(AGAIN), now, now,
+                         filing_match.place(matching.body(AGAIN_CITE))))
 
     def test_a_shadow_copy_posted_meanwhile_is_linked_by_a_comment_as_the_reader(self):
         answer, writes = self.file(during=self.shadow_posted)
@@ -160,6 +196,14 @@ class ReviewerLast(reviewer.Base):
         [(path, comment, by)] = writes
         self.assertEqual((path, by), (f"/repos/{reviewer.REPO}/issues/301/comments", "read"))
         self.assertIn(f"{LINK}2746 (same place:", comment["body"])
+
+    def test_a_shadow_copy_numbered_before_its_body_is_named_there_with_no_comment(self):
+        self.shadow_reserved()
+        with before_the_body(self.db, "s", 2746):
+            answer, writes = self.file(during=lambda: None)
+        [(payload, _)] = self.posts
+        self.assertIn(f"{LINK}2746", payload["body"])
+        self.assertEqual(writes, [])
 
 
 if __name__ == "__main__":

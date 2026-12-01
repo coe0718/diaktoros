@@ -120,14 +120,14 @@ def related(con, repo: str, number: int, title: str, body, skip=None, since=None
     """The host's line naming an issue already filed from this PR that this finding may be
     (``"band"``): ``''`` when there is none, or none has its number yet. ``skip`` is
     ``(run_id, seq)``, the finding's own row; its run's other rows are not linked (F5). With
-    ``since``, only an issue whose row changed at or after it (numbered then: :func:`late`)."""
+    ``since`` (a ``seen``), only an issue numbered after it (:func:`late`)."""
     where = cited(body)
     if where is None:
         return ""
     rows = con.execute("SELECT run_id, seq, title_key, place, issue_number FROM filed_issues "
                        "WHERE repo=? AND pr=? AND issue_number IS NOT NULL AND place IS NOT NULL "
-                       "AND updated>=? ORDER BY created, seq",
-                       (repo, number, -1.0 if since is None else since)).fetchall()
+                       "AND COALESCE(numbered,0)>? ORDER BY created, seq",
+                       (repo, number, -1 if since is None else since)).fetchall()
     for run_id, seq, other_key, other_place, issue in rows:
         if run_id != (skip or (None,))[0] and standing(title, where, other_key,
                                                        other_place) == "band":
@@ -155,27 +155,35 @@ def earlier(con, repo: str, number: int, title: str, body, run=None) -> str | No
 
 def late(sup, repo: str, number: int, title: str, body, skip) -> str:
     """#2814: :func:`related` for a finding just filed (``skip``, its own row), naming only an
-    issue numbered while its own POST was under way: neither body names the other then (this one
-    went out before that number existed, and that one while this had none). ``''`` when there is
-    none, or the ledger cannot be read: the link is a courtesy."""
+    issue numbered after its body was built (its ``seen``, which :func:`related_in` keeps), so one
+    its body could not name. ``''`` when there is none, its ``seen`` was never kept, or the ledger
+    cannot be read: the link is a courtesy. The order is the ledger's write order, not a clock."""
     import sqlite3
     try:
         with sup._connect() as con:
-            mine = con.execute("SELECT created FROM filed_issues WHERE run_id=? AND seq=?",
+            mine = con.execute("SELECT seen FROM filed_issues WHERE run_id=? AND seq=?",
                                tuple(skip)).fetchone()
-            return related(con, repo, number, title, body, skip=skip,
-                           since=mine[0]) if mine else ""
+            return "" if mine is None or mine[0] is None else related(
+                con, repo, number, title, body, skip=skip, since=mine[0])
     except (sqlite3.Error, OSError):
         return ""
 
 
 def related_in(sup, repo: str, number: int, title: str, body, skip=None) -> str:
     """:func:`related`, read from ``sup``'s ledger; ``''`` when the ledger cannot be read: the
-    link is a courtesy, and never holds the filing back."""
+    link is a courtesy, and never holds the filing back. With ``skip`` (the body being built), its
+    row keeps ``seen``, read under the write lock with the link (:func:`late`, #2814)."""
     import sqlite3
     try:
         with sup._connect() as con:
-            return related(con, repo, number, title, body, skip=skip)
+            if skip is None:
+                return related(con, repo, number, title, body)
+            con.execute("BEGIN IMMEDIATE")
+            con.execute("UPDATE filed_issues SET seen=(SELECT COALESCE(MAX(numbered),0) FROM "
+                        "filed_issues) WHERE run_id=? AND seq=?", tuple(skip))
+            line = related(con, repo, number, title, body, skip=skip)
+            con.execute("COMMIT")
+            return line
     except (sqlite3.Error, OSError):
         return ""
 

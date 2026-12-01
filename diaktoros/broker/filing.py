@@ -49,15 +49,15 @@ def file_issue(loop: dict, *, repo: str, number: int, head: str, login: str, tit
     return result["number"]
 
 
-LATE_LINK_NOTE = ("The host links these here, after both were filed: each went out while the "
-                  "other had no number yet, so neither issue names the other (#2814).")
+LATE_LINK_NOTE = ("The host adds this after filing: that issue got its number only after this "
+                  "one's text was written, so the text above could not name it (#2814).")
 
 
 def link_late(loop: dict, sup, repo: str, number: int, head: str, issue: int, title: str,
               body: str, skip: tuple) -> str:
     """After filing ``issue`` (its own ``filed_issues`` row ``skip``), the host's one comment on
-    it naming an issue from this PR that may be the same finding and got its number while this
-    one's POST was under way (``filing_match.late``, #2814), as the reader: the link it posted,
+    it naming an issue from this PR that may be the same finding and got its number only after
+    this one's body was built (``filing_match.late``, #2814), as the reader: the link it posted,
     or ``''``. Never raises and never waits: the issue stands either way."""
     from .. import filing_match
     link = filing_match.late(sup, repo, number, title, body, skip)
