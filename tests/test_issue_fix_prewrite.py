@@ -256,14 +256,19 @@ class FirstRead(Refused):
         self.assertIn("issue unreadable (GitHub read failed: HTTP 403: API rate limit",
                       str(raised.exception))
 
-    def test_a_404_still_fails_the_turn_and_names_it(self):
+    def test_a_404_still_fails_the_turn_and_names_it_however_the_agent_exited(self):
+        # Not retried: a non-zero exit, otherwise retried as the model failing, would only meet
+        # the same 404 again.
         self.errors = {ISSUE: NOT_FOUND}
         self.open_pr(broker_ipc.ProtocolError)
         self.assertEqual(self.server.retry_reason, "")
-        with self.assertRaises(trusted_turn.TurnDenied) as denied:
-            trusted_turn._require_published(SimpleNamespace(returncode=0), self.server)
-        self.assertIn("issue unreadable (GitHub read failed: HTTP 404: Not Found)",
-                      str(denied.exception))
+        for rc, said in ((0, "agent exited without"), (1, "agent exited with status 1 without")):
+            with self.subTest(rc=rc), self.assertRaises(trusted_turn.TurnDenied) as denied:
+                trusted_turn._require_published(SimpleNamespace(returncode=rc), self.server)
+            self.assertIn(said, str(denied.exception))
+            self.assertIn("issue unreadable (GitHub read failed: HTTP 404: Not Found)",
+                          str(denied.exception))
+            self.assertFalse(run_supervisor.retryable(denied.exception))
 
     def test_a_later_request_refused_for_good_is_not_retried_on_the_earlier_cause(self):
         # The latest refusal decides: a rate limit, then a 404, fails the turn on the 404.
@@ -307,9 +312,12 @@ class Turn(unittest.TestCase):
                 self.assertIn("HTTP 403", str(raised.exception))
 
     def test_a_denied_write_still_fails_the_turn_as_before(self):
-        server = SimpleNamespace(completed=False, requests=1, retry_reason="")
+        server = SimpleNamespace(completed=False, requests=1, retry_reason="", refusal="")
         with self.assertRaises(trusted_turn.TurnDenied):
             trusted_turn._require_published(SimpleNamespace(returncode=0), server)
+        # With no refusal on record, a non-zero exit is returned as before (retried as the
+        # model failing).
+        self.assertIsNone(trusted_turn._require_published(SimpleNamespace(returncode=1), server))
 
 
 if __name__ == "__main__":
