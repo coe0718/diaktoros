@@ -374,7 +374,7 @@ class SweepDeliversIt(fg.Base):
         from test_bounce import through_gate
         self.arm()
         self.observed_long_ago()
-        bounce.record_handoff(self.loop, fg.HEAD)         # as the broker's request_review does
+        bounce.record_handoff(self.loop, "fix-7", fg.HEAD)         # as the broker's request_review does
         fired = []
 
         def fire(route, event, body, tag, host=None, **kw):

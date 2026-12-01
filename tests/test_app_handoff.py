@@ -71,7 +71,7 @@ class HandoffRecord(fa.Base):
 
     def test_the_requests_own_event_spends_the_record_however_early_it_arrives(self):
         from diaktoros import bounce
-        pr = {"number": 7, "state": "open", "draft": False, "head": {"sha": fa.NEW_HEAD},
+        pr = {"number": 7, "state": "open", "draft": False, "head": {"sha": fa.NEW_HEAD, "ref": "fix-7"},
               "base": {"ref": "main"}, "user": {"login": "fix"}}
         real, seen = broker.perform, {}
 
@@ -86,7 +86,7 @@ class HandoffRecord(fa.Base):
                 self.assertTrue(self.send(server, {"operation": "request_review"})["ok"])
         _out, _review, _queued, release = seen["webhook"]
         release.assert_called()                       # the fixer's handoff, as GitHub sent it
-        self.assertFalse(bounce.handed_off(self.loop, fa.NEW_HEAD, []), "spent by its event")
+        self.assertFalse(bounce.handed_off(self.loop, "fix-7", fa.NEW_HEAD, []), "spent by its event")
         later = review_kick.review_requested(self.loop, pr, fa.NEW_HEAD, "fix", recovered=True)
         _out, review, queued, release = self.gate(later, pr)
         self.assertEqual((review.called, queued.called, release.called), (True, False, False))
@@ -95,7 +95,7 @@ class HandoffRecord(fa.Base):
         """Another request at the head reaching the gate while the fixer's own request is in
         flight, then the fixer's request ending in ``outcome``. By default one of unknown origin,
         recovered by the host (review round 8); else ``sender``'s, as GitHub sent it (round 9)."""
-        pr = {"number": 7, "state": "open", "draft": False, "head": {"sha": fa.NEW_HEAD},
+        pr = {"number": 7, "state": "open", "draft": False, "head": {"sha": fa.NEW_HEAD, "ref": "fix-7"},
               "base": {"ref": "main"}, "user": {"login": "fix"}}
         seen = {}
 
@@ -119,18 +119,18 @@ class HandoffRecord(fa.Base):
         _pr, ok, recovered = self.recovered_during_the_request(refused)
         self.assertFalse(ok)
         self.assertEqual(recovered, (True, False, False), "reviewed, not sent back, no seat freed")
-        self.assertFalse(bounce.handed_off(self.loop, fa.NEW_HEAD, []), "withdrawn")
+        self.assertFalse(bounce.handed_off(self.loop, "fix-7", fa.NEW_HEAD, []), "withdrawn")
 
     def test_a_recovered_request_of_another_origin_leaves_the_record_to_the_request_made(self):
         from diaktoros import bounce
         pr, ok, recovered = self.recovered_during_the_request(lambda: {"ok": True})
         self.assertTrue(ok)
         self.assertEqual(recovered, (True, False, False), "reviewed, not sent back, no seat freed")
-        self.assertTrue(bounce.handed_off(self.loop, fa.NEW_HEAD, []), "the request's, once made")
+        self.assertTrue(bounce.handed_off(self.loop, "fix-7", fa.NEW_HEAD, []), "the request's, once made")
         own = review_kick.review_requested(self.loop, pr, fa.NEW_HEAD, "fix")
         _out, _review, _queued, release = self.gate(own, pr)
         release.assert_called()                       # the fixer's handoff, as GitHub sent it
-        self.assertFalse(bounce.handed_off(self.loop, fa.NEW_HEAD, []), "spent by its event")
+        self.assertFalse(bounce.handed_off(self.loop, "fix-7", fa.NEW_HEAD, []), "spent by its event")
 
     def anothers_request_while_the_request_is_in_flight(self, sender):
         """Round 9: ``sender``'s request as GitHub sent it, during the fixer's request, which is
@@ -142,12 +142,12 @@ class HandoffRecord(fa.Base):
         self.assertTrue(ok)
         self.assertEqual(other, (True, False, sender in self.loop["reviewers"]),
                          "reviewed, not sent back, and the fixer's seat not freed")
-        self.assertTrue(bounce.handed_off(self.loop, fa.NEW_HEAD, []), "still the fixer's")
+        self.assertTrue(bounce.handed_off(self.loop, "fix-7", fa.NEW_HEAD, []), "still the fixer's")
         lost = review_kick.review_requested(self.loop, pr, fa.NEW_HEAD, "fix", recovered=True)
         _out, review, queued, release = self.gate(lost, pr)
         self.assertEqual((review.called, queued.called), (False, True), "sent back")
         release.assert_called()
-        self.assertFalse(bounce.handed_off(self.loop, fa.NEW_HEAD, []), "spent")
+        self.assertFalse(bounce.handed_off(self.loop, "fix-7", fa.NEW_HEAD, []), "spent")
 
     def test_a_maintainers_request_while_the_request_is_in_flight_leaves_the_record(self):
         self.anothers_request_while_the_request_is_in_flight("boss")
@@ -161,7 +161,7 @@ class HandoffRecord(fa.Base):
             with self.serving() as server:
                 self.send(server, {"operation": "push", "manifest": fa.manifest()})
                 self.assertFalse(self.send(server, {"operation": "request_review"})["ok"])
-        self.assertFalse(bounce.handed_off(self.loop, fa.NEW_HEAD, []))
+        self.assertFalse(bounce.handed_off(self.loop, "fix-7", fa.NEW_HEAD, []))
 
 
 class AppSeat(fa.Base):
@@ -207,12 +207,12 @@ class AppReviewer(AppSeat):
     def test_the_fixers_request_is_on_record_as_its_own_handoff_though_its_delivery_failed(self):
         # #2795: the sweep's recovery of this request is then known to be the fixer's handoff.
         from diaktoros import bounce
-        self.assertFalse(bounce.handed_off(self.loop, fa.NEW_HEAD, []))
+        self.assertFalse(bounce.handed_off(self.loop, "fix-7", fa.NEW_HEAD, []))
         with mock.patch.object(review_kick, "kick", return_value=False):
             with self.serving() as server:
                 self.send(server, {"operation": "push", "manifest": fa.manifest()})
                 self.assertTrue(self.send(server, {"operation": "request_review"})["ok"])
-        self.assertTrue(bounce.handed_off(self.loop, fa.NEW_HEAD, []))
+        self.assertTrue(bounce.handed_off(self.loop, "fix-7", fa.NEW_HEAD, []))
 
     def test_answers_still_post_before_the_handoff(self):
         with mock.patch.object(review_kick, "kick", return_value=True) as kick:

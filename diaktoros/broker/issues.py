@@ -149,7 +149,7 @@ class IssueWrites:
         """The fix branch is pushed at ``head``. That is the fixer's handoff, recorded before the
         PR exists, so the gate takes the PR's `opened` as that handoff (#2795)."""
         supervisor.issue_fix_status(self.scope.run_id, "pushed", new_head=head)
-        bounce.record_handoff(loop, head)
+        bounce.record_handoff(loop, self.scope.branch, head)
 
     def _request_issue_review(self, loop: dict, supervisor, pr: int, pushed: dict) -> dict:
         """Ask for the new PR's review as the fixer."""

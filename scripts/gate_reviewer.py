@@ -367,10 +367,11 @@ def decide(payload: dict, reconsider: str | None = None) -> None:
 
     rounds = check_caps(loop, st, number, head, reviews, action, sender, author, current,
                         dispute_key)
-    on_record = bounce.handed_off(loop, head, reviews)
+    branch = ((current or pr).get("head") or {}).get("ref") or ""   # this PR's, not the commit's
+    on_record = bounce.handed_off(loop, branch, head, reviews)
     recovered = payload.get(review_kick.RECOVERED) is True
     if spends(action, recovered, on_record, by_author(loop, sender, author)):
-        bounce.forget_handoff(loop, head)       # acted on now: a later event is not it
+        bounce.forget_handoff(loop, branch, head)   # acted on now: a later event is not it
     bounced(loop, st, number, head, action, sender, author, rounds,
             asked=bool(reconsider_key or dispute_key)
             or not authors_handoff(action, recovered, on_record))

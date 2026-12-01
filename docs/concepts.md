@@ -116,9 +116,11 @@ confirms it once the request is made, and withdraws it if the request fails. A p
 proves nothing: a request of another origin that the host recovers while the fixer's request is in
 flight is not taken for it. The request's own event, which can arrive before the request returns,
 spends the record even while it is pending. Only the fixer's own events spend it: a maintainer's
-or another fixer's request at that head leaves it to the fixer's. An issue fix's is recorded before its PR is opened.
-The record proves the next event at that head only: once the gate has acted on it, or a review of
-that head has been submitted since, it proves nothing. Otherwise the request is reviewed, never
+or another fixer's request at that head leaves it to the fixer's. An issue fix's is recorded
+before its PR is opened. The record is kept by branch as well as head, since two PRs can point at
+the same commit: one PR's handoff proves nothing on another. It proves the next event at that head
+only: once the gate has acted on it, or a review of that head has been submitted since, it proves
+nothing. Otherwise the request is reviewed, never
 sent back, and frees no fixer seat.
 
 The bounce turn is told why and shown the open findings with its own statuses. It pushes the

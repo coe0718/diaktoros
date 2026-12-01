@@ -175,11 +175,14 @@ class Hold(Home):
         self.assertEqual(self.hold(), ("", []))
 
 
+BRANCH = "fix-8"
+
+
 def payload(action, sender):
     return {"action": action, "number": 8, "sender": {"login": sender},
             "requested_reviewer": {"login": "reviewer"},
             "pull_request": {"number": 8, "state": "open", "draft": False,
-                             "head": {"sha": HEAD}, "base": {"ref": "main"},
+                             "head": {"sha": HEAD, "ref": BRANCH}, "base": {"ref": "main"},
                              "user": {"login": "fixer"}}}
 
 
@@ -274,7 +277,7 @@ class Gate(Home):
                                               (True, True, True)):
             with self.subTest(recovered=recovered, on_record=on_record):
                 if on_record:
-                    bounce.record_handoff(self.loop, HEAD)
+                    bounce.record_handoff(self.loop, BRANCH, HEAD)
                 event = review_kick.review_requested(self.loop, pr, HEAD, "fixer", recovered)
                 _out, review, queued, release = through_gate(self.loop, self.st, event, live=pr)
                 self.assertEqual((queued.called, review.called), (handoff, not handoff))
@@ -286,12 +289,12 @@ class Gate(Home):
         # maintainer's: reviewed, never sent back, no seat freed.
         pr = payload("review_requested", "fixer")["pull_request"]
         event = review_kick.review_requested(self.loop, pr, HEAD, "fixer", True)
-        bounce.record_handoff(self.loop, HEAD)
+        bounce.record_handoff(self.loop, BRANCH, HEAD)
         _out, review, queued, release = through_gate(self.loop, self.st, event, live=pr)
         queued.assert_called_once()                     # the handoff itself
         _out, review, queued, release = through_gate(self.loop, self.st, event, live=pr)
         self.assertEqual((queued.called, review.called, release.called), (False, True, False))
-        bounce.record_handoff(self.loop, HEAD)
+        bounce.record_handoff(self.loop, BRANCH, HEAD)
         later = {"commit_id": HEAD, "state": "COMMENTED", "user": {"login": "coe"},   # no verdict
                  "submitted_at": "2099-01-01T00:00:00Z", "id": 5}
         _out, review, queued, release = through_gate(self.loop, self.st, event, live=pr,
@@ -306,26 +309,48 @@ class Gate(Home):
         for on_record in (True, False):
             with self.subTest(on_record=on_record):
                 if on_record:
-                    bounce.record_handoff(self.loop, HEAD)
+                    bounce.record_handoff(self.loop, BRANCH, HEAD)
                 _out, review, queued, _release = through_gate(
                     self.loop, self.st, payload("opened", "fixer"), live=pr)
                 self.assertEqual((queued.called, review.called), (on_record, not on_record))
 
+    def test_a_handoff_on_record_proves_nothing_on_another_pr_at_the_same_commit(self):
+        # #2795 review round 11: PR 8's handoff is on record; PR 9, on another branch, points at
+        # the same commit. A recovered request for PR 9, or its `opened`, is reviewed: not sent
+        # back, no seat freed, and PR 8's record left to it.
+        other = {**payload("review_requested", "fixer")["pull_request"], "number": 9,
+                 "head": {"sha": HEAD, "ref": "fix-9"}}
+        for action in ("review_requested", "opened"):
+            with self.subTest(action=action):
+                bounce.record_handoff(self.loop, BRANCH, HEAD)
+                event = (review_kick.review_requested(self.loop, other, HEAD, "fixer", True)
+                         if action == "review_requested"
+                         else {**payload("opened", "fixer"), "number": 9, "pull_request": other})
+                _out, review, queued, release = through_gate(self.loop, self.st, event,
+                                                             live=other)
+                self.assertEqual((queued.called, review.called, release.called),
+                                 (False, True, False))
+                self.assertTrue(bounce.handed_off(self.loop, BRANCH, HEAD, []), "still PR 8's")
+        pr = payload("review_requested", "fixer")["pull_request"]
+        own = review_kick.review_requested(self.loop, pr, HEAD, "fixer", True)
+        _out, review, queued, release = through_gate(self.loop, self.st, own, live=pr)
+        self.assertEqual((queued.called, review.called, release.called), (True, False, True))
+
     def test_the_handoff_record_keeps_the_heads_handed_over_last(self):
-        self.assertFalse(bounce.handed_off(self.loop, HEAD, []))
-        bounce.record_handoff(self.loop, HEAD)
-        self.assertTrue(bounce.handed_off(self.loop, HEAD, []))
+        self.assertFalse(bounce.handed_off(self.loop, BRANCH, HEAD, []))
+        bounce.record_handoff(self.loop, BRANCH, HEAD)
+        self.assertTrue(bounce.handed_off(self.loop, BRANCH, HEAD, []))
         earlier = {"commit_id": HEAD, "submitted_at": "2000-01-01T00:00:00Z"}
-        self.assertTrue(bounce.handed_off(self.loop, HEAD, [earlier]), "a review before it")
-        self.assertFalse(bounce.handed_off(self.loop, HEAD, [{"commit_id": HEAD}]),
+        self.assertTrue(bounce.handed_off(self.loop, BRANCH, HEAD, [earlier]), "a review before it")
+        self.assertFalse(bounce.handed_off(self.loop, BRANCH, HEAD, [{"commit_id": HEAD}]),
                          "a review with no readable time proves nothing")
         with mock.patch.object(bounce, "HANDOFFS_KEPT", 2):
-            bounce.record_handoff(self.loop, NEXT)
-            bounce.record_handoff(self.loop, "c" * 40)
-        self.assertFalse(bounce.handed_off(self.loop, HEAD, []), "the oldest goes first")
-        self.assertTrue(bounce.handed_off(self.loop, NEXT, []))
-        bounce.forget_handoff(self.loop, NEXT)
-        self.assertFalse(bounce.handed_off(self.loop, NEXT, []))
+            bounce.record_handoff(self.loop, BRANCH, NEXT)
+            bounce.record_handoff(self.loop, BRANCH, "c" * 40)
+        self.assertFalse(bounce.handed_off(self.loop, BRANCH, HEAD, []), "the oldest goes first")
+        self.assertTrue(bounce.handed_off(self.loop, BRANCH, NEXT, []))
+        bounce.forget_handoff(self.loop, BRANCH, NEXT)
+        self.assertFalse(bounce.handed_off(self.loop, BRANCH, NEXT, []))
 
     def test_a_maintainers_request_is_reviewed_whatever_the_head(self):
         self.loop["triage"] = {"maintainers": ["coe"]}

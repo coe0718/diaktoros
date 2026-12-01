@@ -58,73 +58,82 @@ def rows(repo: str, pr: int, db=None) -> list:
         return []
 
 
-HANDOFFS = "fixer-handoffs.json"        # {head: when the fixer itself handed it over}
+HANDOFFS = "fixer-handoffs.json"    # {"<branch>@<head>": when the fixer itself handed it over}
 HANDOFFS_KEPT = 256
 
 
-def record_handoff(loop: dict, head: str, *, pending: bool = False) -> None:
-    """Remember that the fixer itself handed ``head`` over for its review: its broker request, or
-    an issue fix's push before its PR is opened. It is the proof that an event the gate cannot
-    otherwise trust is that handoff (``handed_off``): a request the host recovered
-    (``review_kick.RECOVERED``), or an issue fix's ``opened``. ``pending``: the request is still
-    in flight (``handing_off``), and proves nothing until it is confirmed. Best effort; the
-    ``HANDOFFS_KEPT`` heads handed over last are kept."""
+def handoff_key(branch: str, head: str) -> str:
+    """A handoff's key: the PR's branch as well as its head, since two PRs can share a commit
+    (#2795 review round 11). In the loop's repository a branch has one open PR on the base."""
+    return f"{branch}@{head}"
+
+
+def record_handoff(loop: dict, branch: str, head: str, *, pending: bool = False) -> None:
+    """Remember that the fixer itself handed ``head`` over for its review, on ``branch``: its
+    broker request, or an issue fix's push before its PR is opened. It is the proof that an event
+    the gate cannot otherwise trust is that handoff (``handed_off``): a request the host
+    recovered (``review_kick.RECOVERED``), or an issue fix's ``opened``. ``pending``: the request
+    is still in flight (``handing_off``), and proves nothing until it is confirmed. Best effort;
+    the ``HANDOFFS_KEPT`` handed over last are kept."""
     from . import state as state_mod
     from .util import log
+    key = handoff_key(branch, head)
     try:
         st = state_mod.state_for(loop)
         with st.locked():
             record = st.kv_get(st.dir / HANDOFFS, {})
             record = record if isinstance(record, dict) else {}
-            record.pop(head, None)                      # the latest moves to the end
-            record[head] = {"pending": time.time()} if pending else time.time()
+            record.pop(key, None)                       # the latest moves to the end
+            record[key] = {"pending": time.time()} if pending else time.time()
             st.kv_set(st.dir / HANDOFFS, dict(list(record.items())[-HANDOFFS_KEPT:]))
     except Exception as exc:
         log(f"{str(head)[:7]}: the fixer's handoff not recorded: {type(exc).__name__}: {exc}")
 
 
-def confirm_handoff(loop: dict, head: str) -> None:
+def confirm_handoff(loop: dict, branch: str, head: str) -> None:
     """The fixer's request for ``head`` was made: its pending record now proves it, from when it
     was sent. Not when the gate already spent it, on the request's own event. Best effort."""
     from . import state as state_mod
+    key = handoff_key(branch, head)
     try:
         st = state_mod.state_for(loop)
         with st.locked():
             record = st.kv_get(st.dir / HANDOFFS, {})
-            sent = record.get(head) if isinstance(record, dict) else None
+            sent = record.get(key) if isinstance(record, dict) else None
             if isinstance(sent, dict) and isinstance(sent.get("pending"), (int, float)):
-                record[head] = sent["pending"]
+                record[key] = sent["pending"]
                 st.kv_set(st.dir / HANDOFFS, record)
     except Exception:
         pass
 
 
 @contextlib.contextmanager
-def handing_off(loop: dict, head: str):
+def handing_off(loop: dict, branch: str, head: str):
     """Around the fixer's request for ``head``'s review: its record is pending while the request
     is in flight and confirmed once it is made, or withdrawn if it fails or its outcome is
     unknown. The request's own event may reach the gate first, and spends the pending record
     (the gate's ``spends``); any other event meanwhile, a recovered request of another origin,
     finds no proof in it."""
-    record_handoff(loop, head, pending=True)
+    record_handoff(loop, branch, head, pending=True)
     try:
         yield
     except BaseException:
-        forget_handoff(loop, head)
+        forget_handoff(loop, branch, head)
         raise
-    confirm_handoff(loop, head)
+    confirm_handoff(loop, branch, head)
 
 
-def handed_off(loop: dict, head: str, reviews: list) -> bool:
-    """Whether the fixer's handoff of ``head`` is on record and still the latest word on it: no
-    review of ``head`` (in ``reviews``, the PR's) was submitted since, and the gate has not acted
-    on it yet (``forget_handoff``). A later request at the same head, after a verdict, is not
-    it. A pending record, an unreadable one, or a review with an unreadable time, proves
-    nothing."""
+def handed_off(loop: dict, branch: str, head: str, reviews: list) -> bool:
+    """Whether the fixer's handoff of ``head`` on ``branch`` is on record and still the latest
+    word on it: no review of ``head`` (in ``reviews``, the PR's) was submitted since, and the gate
+    has not acted on it yet (``forget_handoff``). A later request at the same head, after a
+    verdict, is not it, nor is one on another PR at the same commit. A pending record, an
+    unreadable one, or a review with an unreadable time, proves nothing."""
     from . import state as state_mod
     from .util import iso_epoch
     try:
-        at = state_mod.read_record(state_mod.state_for(loop), HANDOFFS).get(head)
+        at = state_mod.read_record(state_mod.state_for(loop), HANDOFFS).get(
+            handoff_key(branch, head))
     except Exception:
         return False
     if not isinstance(at, (int, float)) or isinstance(at, bool):
@@ -134,14 +143,15 @@ def handed_off(loop: dict, head: str, reviews: list) -> bool:
     return not any(t is None or t >= int(at) for t in since)
 
 
-def forget_handoff(loop: dict, head: str) -> None:
-    """The gate acted on the handoff of ``head``: a later event there is not it. Best effort."""
+def forget_handoff(loop: dict, branch: str, head: str) -> None:
+    """The gate acted on the handoff of ``head`` on ``branch``: a later event there is not it.
+    Best effort."""
     from . import state as state_mod
     try:
         st = state_mod.state_for(loop)
         with st.locked():
             record = st.kv_get(st.dir / HANDOFFS, {})
-            if isinstance(record, dict) and record.pop(head, None) is not None:
+            if isinstance(record, dict) and record.pop(handoff_key(branch, head), None) is not None:
                 st.kv_set(st.dir / HANDOFFS, record)
     except Exception:
         pass
