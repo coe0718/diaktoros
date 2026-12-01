@@ -107,7 +107,8 @@ Only the PR author's own request is sent back. An opened, reopened or ready-for-
 not: the fixer may still be working on it, and its review request comes once it is done. The
 exception is an issue fix's PR: its fix was pushed before the PR was opened, so its `opened` is
 its handoff (with an App reviewer, the only event it has). Another
-fixer's request on the PR is not the author's handoff either. A pending request the host delivers
+fixer's request on the PR is not the author's handoff either: it is reviewed and frees no fixer
+seat. A pending request the host delivers
 itself (the watchdog's sweep, `unstick`) names the author as its sender only by stand-in, since
 GitHub never said who asked. It counts as the author's handoff only when the fixer's own handoff
 of that head is on record. The broker writes each one as pending before it sends the request,

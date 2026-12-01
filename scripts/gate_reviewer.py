@@ -387,7 +387,7 @@ def bounced(loop: dict, st, number: int, head: str, action: str, sender: str, au
     fixer disputed it (``asked`` then)."""
     if asked or not by_author(loop, sender, author):
         return
-    release_handoff(loop, st, number, action, sender)
+    release_handoff(loop, st, number, action, sender, author)
     why = bounce.hold(loop, number, head, author, rounds, log=log)
     if why:
         silence(why)
@@ -422,9 +422,11 @@ def spends(action: str, recovered: bool, on_record: bool, own: bool) -> bool:
     return own and action in ("review_requested", "opened") and (on_record or not recovered)
 
 
-def release_handoff(loop: dict, st, number: int, action: str, sender: str) -> None:
-    """Free the fixer's seat when this event is the fixer's handoff (see ``queue_review``)."""
-    handoff = action == "review_requested" and (sender in set(loop["fixers"])
+def release_handoff(loop: dict, st, number: int, action: str, sender: str, author: str) -> None:
+    """Free the fixer's seat when this event is the fixer's handoff (see ``queue_review``): the
+    PR author's own request, the fixer working it (#2795: another fixer's request on its PR is
+    not the author finishing)."""
+    handoff = action == "review_requested" and (by_author(loop, sender, author)
                                                 or sender in loop["reviewers"])
     if handoff and st.release_if("fixer", gate.seat_key(loop, number)):
         log(f"released fixer seat for {gate.seat_key(loop, number)}")
@@ -442,7 +444,7 @@ def queue_review(loop: dict, st, number: int, head: str, turn_key: str, action: 
     # A maintainer's request (#375) asks for a review; it is not the fixer finishing, so it never
     # frees the fixer's slot — if the fixer still holds the PR, the claim below queues the review.
     if handoff:
-        release_handoff(loop, st, number, action, sender)
+        release_handoff(loop, st, number, action, sender, author)
     gate.drain_seat(loop, "fixer")
 
     gate.block_pr_agent(

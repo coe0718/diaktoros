@@ -246,13 +246,22 @@ class Gate(Home):
 
     def test_another_fixers_request_is_not_the_authors_handoff(self):
         # #2795 review round 2: with several fixers, one's request on another's PR is reviewed.
+        # Round 10: nor does it free the fixer seat the author may still hold, at a head ready
+        # or not; the author's own request does.
         self.loop["fixers"] = ["fixer", "other"]
         _out, review, queued = self.run_gate("review_requested", "other")
         queued.assert_not_called()
         review.assert_called_once()
+        self.release.assert_not_called()
         _out, review, queued = self.run_gate("review_requested", "fixer")   # the author's own
         queued.assert_called_once()
         review.assert_not_called()
+        self.release.assert_called_with("fixer", gate.seat_key(self.loop, 8))
+        for sender, freed in (("other", False), ("fixer", True)):
+            with self.subTest(ready=True, sender=sender):
+                _out, review, _queued = self.run_gate("review_requested", sender, why="")
+                review.assert_called_once()
+                self.assertEqual(self.release.called, freed)
 
     def test_a_request_the_host_recovered_is_reviewed_not_sent_back(self):
         # #2795 review round 3: the sweep's or an unstick's request names the author as its

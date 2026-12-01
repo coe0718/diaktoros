@@ -140,7 +140,8 @@ class HandoffRecord(fa.Base):
         pr, ok, other = self.recovered_during_the_request(
             lambda: {"ok": True}, sender=sender, recovered=False)
         self.assertTrue(ok)
-        self.assertEqual(other[:2], (True, False), "reviewed, not sent back")
+        self.assertEqual(other, (True, False, sender in self.loop["reviewers"]),
+                         "reviewed, not sent back, and the fixer's seat not freed")
         self.assertTrue(bounce.handed_off(self.loop, fa.NEW_HEAD, []), "still the fixer's")
         lost = review_kick.review_requested(self.loop, pr, fa.NEW_HEAD, "fix", recovered=True)
         _out, review, queued, release = self.gate(lost, pr)
