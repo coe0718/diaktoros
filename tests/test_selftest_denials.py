@@ -28,7 +28,8 @@ UNREACHABLE = {"wrong repository", "unsupported role or operation",
 
 def _denials() -> set[str]:
     """Every message ``authorize`` and the checks it runs raise, an f-string's fields as
-    ``{expression}``, with the names ``authorize`` passes ``_verify_identities``."""
+    ``{expression}``, with the names ``authorize`` passes ``_verify_identities``. A failed read's
+    ``{cause}`` is no part of the key (``fix_for`` drops it, #1655)."""
     tree = ast.parse((ROOT / "diaktoros" / "broker" / "__init__.py").read_text())
     found = set()
     for function in tree.body:
@@ -41,7 +42,8 @@ def _denials() -> set[str]:
                 parts = text.values if isinstance(text, ast.JoinedStr) else [text]
                 found.add("".join(part.value if isinstance(part, ast.Constant)
                                   else "{" + ast.unparse(part.value) + "}" for part in parts))
-    return {text.replace("{names}", "read, reviewer and fixer") for text in found}
+    return {text.replace("{names}", "read, reviewer and fixer").replace("{cause}", "")
+            for text in found}
 
 
 class ReachableDenials(unittest.TestCase):
@@ -98,6 +100,16 @@ class DenialFixKeys(SelftestBase):
                 live.clear()
                 live.update(before)
             self.fx.ids = saved[1]
+        limited = answer(lambda path, login: (None, 'HTTP 403 {"message":"API rate limit exceeded"}')
+                         if path == "/user" else None)       # a failed read keeps its cause (#1655)
+        with mock.patch.object(gh, "fetch", side_effect=limited), \
+                self.assertRaises(broker.BrokerUnchecked) as caught:
+            broker.authorize(loop, repo="acme/widgets", number=7, head=HEAD,
+                             role="reviewer", branch="fix-7", operation="review")
+        self.assertEqual(str(caught.exception),
+                         "token principal cannot be verified (HTTP 403: API rate limit exceeded)")
+        self.assertEqual(selftest_denials.fix_for(str(caught.exception)),
+                         selftest_denials.DENIAL_FIX["token principal cannot be verified"])
         real_token = gh.token                                   # an App's failed mint (#2750)
 
         def token(loop, login=None):
@@ -108,8 +120,9 @@ class DenialFixKeys(SelftestBase):
                 self.assertRaises(broker.BrokerUnchecked) as caught:
             broker.authorize(loop, repo="acme/widgets", number=7, head=HEAD,
                              role="reviewer", branch="fix-7", operation="review")
+        self.assertEqual(str(caught.exception), "could not mint a token for fixer (HTTP 502)")
         self.assertNotEqual(selftest_denials.fix_for(str(caught.exception)), selftest_denials.GENERIC)
-        raised.add(str(caught.exception).replace("token for fixer", "token for {identity}"))
+        raised.add("could not mint a token for {identity}")           # its cause is no part of the key
         with self.assertRaises(broker.BrokerDenied) as caught:      # a malformed head (#2704)
             broker.authorize(loop, repo="acme/widgets", number=7, head="bad",
                              role="reviewer", branch="fix-7", operation="review")

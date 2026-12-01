@@ -288,10 +288,12 @@ class LedgerRecords(ShadowIssueRecords):
 
     def filed_issue_status(self, run_id: str, seq: int, state: str, *,
                            issue_number: int | None = None, error: str | None = None) -> None:
-        with self._connect() as con:
+        with self._connect() as con:     # numbered: its order, read under the lock (#2814)
             con.execute('UPDATE filed_issues SET state=?,issue_number=COALESCE(?,issue_number),'
+                        'numbered=CASE WHEN ? IS NULL THEN numbered ELSE (SELECT COALESCE('
+                        'MAX(numbered),0)+1 FROM filed_issues) END,'
                         'error=COALESCE(?,error),updated=? WHERE run_id=? AND seq=?',
-                        (state, issue_number, error, time.time(), run_id, seq))
+                        (state, issue_number, issue_number, error, time.time(), run_id, seq))
 
     def filed_depth(self, repo: str, issue_number: int) -> int | None:
         """The lineage depth of an issue a seat filed, or None for one a person opened."""
@@ -326,6 +328,19 @@ class LedgerRecords(ShadowIssueRecords):
             con.execute('INSERT INTO issue_fixes(run_id,repo,number,base,kind,branch,state,'
                         'created,updated) VALUES(?,?,?,?,?,?,?,?,?)',
                         (run_id, repo, number, base, kind, branch, 'recorded', now, now))
+            con.execute('COMMIT')
+
+    def withdraw_issue_fix(self, run_id: str) -> None:
+        """Drop an issue fix's write-ahead record (and its proof) when its push was refused
+        before the attempt on a read that may answer later (#1655): nothing was written, so the
+        run may be re-armed (``write_records``), and its next attempt records its own. Raises
+        when the record is not one still waiting for its push."""
+        with self._connect() as con:
+            con.execute('BEGIN IMMEDIATE')
+            if con.execute("DELETE FROM issue_fixes WHERE run_id=? AND kind='pr' AND "
+                           "state='recorded'", (run_id,)).rowcount != 1:
+                raise ValueError('no issue fix waiting for its push')
+            con.execute('DELETE FROM repro_proofs WHERE run_id=?', (run_id,))
             con.execute('COMMIT')
 
     def record_repro_proof(self, run_id: str, repo: str, number: int, base: str,

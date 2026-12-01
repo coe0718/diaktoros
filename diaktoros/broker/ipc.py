@@ -303,6 +303,12 @@ class RunBroker(broker_issues.IssueWrites):
         self._listener: socket.socket | None = None
         self._used = False
         self.completed = False
+        # Set when the turn's write was refused before it began on a read that may answer later
+        # (#1655): the turn then fails as retryable, whatever the agent did after.
+        self.retry_reason = ""
+        # The latest refusal of a write that stayed unspent and is not worth retrying (#1655):
+        # named in the turn's error if the agent then exits without a write.
+        self.refusal = ""
         # How many requests reached the broker, refused ones included. Host memory only: a turn
         # that exits having sent none never tried to publish (#144), so it is worth one retry.
         self.requests = 0

@@ -3,8 +3,8 @@
 The shadow seat's broker is no-write: a ``file_issue`` it asks for is recorded in the run ledger
 (``shadow_issues``), never posted by the seat. The watchdog sweep calls :func:`file_pending`, which
 files each recorded one once the real review exists at that head, unless the reviewer already filed
-the same finding there (the same normalized title, or one close to it), or a ruling over this
-shadow review did (a close title or the same place: ``ruling_issues.ruled_copy``, #2603). Filed by
+the same finding there, or a ruling over this shadow review did (``ruling_issues.ruled_copy``), by
+``filing_match.duplicate_of`` (#2809): a close title, or the same first place with one close enough. Filed by
 the reader, not the reviewer, labelled ``shadow-found``, and says which model found it. Off unless
 ``shadow.file_issues`` is on; at most ``config.shadow_issues_daily(loop)`` a day (0 = no cap). An
 unreadable review or ledger files nothing that sweep. A shadow issue whose head never gets a real
@@ -238,6 +238,8 @@ def _post(loop: dict, sup, row, filing, depth: int, log, send=_send_shadow,
         sup.filed_issue_status(row["run_id"], filing, "uncertain", error=why)
         return None, True
     sup.filed_issue_status(row["run_id"], filing, "posted", issue_number=issue)
+    broker_filing.link_late(loop, sup, loop["repo"], number, str(row["head"]), issue,
+                            row["title"], row["body"], (row["run_id"], filing))   # #2814
     # Filed either way (the hold and lineage read filed_issues); a shadow row whose labels
     # are not confirmed (not applied, or the write got no answer) is ``unlabelled`` (#1589).
     sup.shadow_issue_status(row["run_id"], row["seq"], "unlabelled" if gap else "posted",
