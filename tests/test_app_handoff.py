@@ -55,11 +55,12 @@ class Predicate(unittest.TestCase):
 
 
 class HandoffRecord(fa.Base):
-    """#2795 review rounds 7 and 8: the broker records the fixer's handoff as pending before its
+    """#2795 review rounds 7 to 9: the broker records the fixer's handoff as pending before its
     GitHub request, so the request's own event, which can reach the gate before the request
     returns, finds the record and spends it. Only the request made confirms it: a request of
     another origin, recovered by the host meanwhile, proves nothing (reviewed, never sent back,
-    no seat freed), nor does a later one at that head once the record is spent."""
+    no seat freed), nor does a later one at that head once the record is spent. Only the fixer's
+    own event spends it: another's request leaves it to the fixer's."""
 
     def gate(self, event, pr):
         from test_bounce import through_gate
@@ -90,15 +91,17 @@ class HandoffRecord(fa.Base):
         _out, review, queued, release = self.gate(later, pr)
         self.assertEqual((review.called, queued.called, release.called), (True, False, False))
 
-    def recovered_during_the_request(self, outcome):
-        """An unknown-origin request at the head, recovered by the host while the fixer's own
-        request is in flight (review round 8), then the fixer's request ending in ``outcome``."""
+    def recovered_during_the_request(self, outcome, sender="fix", recovered=True):
+        """Another request at the head reaching the gate while the fixer's own request is in
+        flight, then the fixer's request ending in ``outcome``. By default one of unknown origin,
+        recovered by the host (review round 8); else ``sender``'s, as GitHub sent it (round 9)."""
         pr = {"number": 7, "state": "open", "draft": False, "head": {"sha": fa.NEW_HEAD},
               "base": {"ref": "main"}, "user": {"login": "fix"}}
         seen = {}
 
         def perform(loop, **kw):
-            event = review_kick.review_requested(self.loop, pr, kw["head"], "fix", recovered=True)
+            event = review_kick.review_requested(self.loop, pr, kw["head"], sender,
+                                                 recovered=recovered)
             _out, review, queued, release = self.gate(event, pr)
             seen["recovered"] = (review.called, queued.called, release.called)
             return outcome()
@@ -128,6 +131,28 @@ class HandoffRecord(fa.Base):
         _out, _review, _queued, release = self.gate(own, pr)
         release.assert_called()                       # the fixer's handoff, as GitHub sent it
         self.assertFalse(bounce.handed_off(self.loop, fa.NEW_HEAD, []), "spent by its event")
+
+    def anothers_request_while_the_request_is_in_flight(self, sender):
+        """Round 9: ``sender``'s request as GitHub sent it, during the fixer's request, which is
+        made; the fixer's own event is then lost, and the host recovers it."""
+        from diaktoros import bounce
+        self.loop["fixers"] = ["fix", "fix2"]
+        pr, ok, other = self.recovered_during_the_request(
+            lambda: {"ok": True}, sender=sender, recovered=False)
+        self.assertTrue(ok)
+        self.assertEqual(other[:2], (True, False), "reviewed, not sent back")
+        self.assertTrue(bounce.handed_off(self.loop, fa.NEW_HEAD, []), "still the fixer's")
+        lost = review_kick.review_requested(self.loop, pr, fa.NEW_HEAD, "fix", recovered=True)
+        _out, review, queued, release = self.gate(lost, pr)
+        self.assertEqual((review.called, queued.called), (False, True), "sent back")
+        release.assert_called()
+        self.assertFalse(bounce.handed_off(self.loop, fa.NEW_HEAD, []), "spent")
+
+    def test_a_maintainers_request_while_the_request_is_in_flight_leaves_the_record(self):
+        self.anothers_request_while_the_request_is_in_flight("boss")
+
+    def test_another_fixers_request_while_the_request_is_in_flight_leaves_the_record(self):
+        self.anothers_request_while_the_request_is_in_flight("fix2")
 
     def test_a_request_that_fails_leaves_no_record(self):
         from diaktoros import bounce
