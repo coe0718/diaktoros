@@ -188,6 +188,8 @@ class States(Base):
             with self.subTest(state):
                 self.setUp()
                 run = self.ruled_over_shadow(CITED, CITED, shadow_state=state)
+                if state == "duplicate":
+                    dedup.copied(self.db)                      # what that copy copies
                 self.loop["shadow"] = {"profile": "p"}
                 self.assertEqual(self.ruling_sweep(), [])
                 self.assertEqual(self.state(run), "duplicate")

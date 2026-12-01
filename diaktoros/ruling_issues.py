@@ -11,9 +11,9 @@ to merge, and counts its lineage, exactly as for the reviewer's and the shadow's
 Not filed: a title the reviewer or a shadow review already filed from the PR (or one close to it:
 ``duplicate``; while a shadow's or an adjudicator's such POST is still under way it is waited on,
 since it may yet be refused: review of #2585, F1); one the shadow review it ruled over already
-asked for at that PR and head: a title close to it, or a body whose first ``path:line`` (or
-``path:line-line``) is in the same file with overlapping lines (``duplicate``, #2209) once that
-request was filed or may have been, whatever the loop's settings now, while one still to be filed
+asked for at that PR and head, by the rule any filed issue is held to (``filing_match.
+same_finding``, #2809: a close title, or the same first place with a title close enough;
+``duplicate``, #2209) once that request was filed or may have been, whatever the loop's settings now, while one still to be filed
 holds the ruling's copy until it is (a denied one, refused or expired, or one recorded while the
 loop no longer files a shadow's requests, lets the ruling's be filed; a claim stopped mid-POST is
 ended by ``shadow_issues.settle_stale``); one whose run ended without a ruling (``denied``); any
@@ -26,37 +26,13 @@ said in the sweep's log (#1359).
 from __future__ import annotations
 
 import json
-import re
 import time
 
-from . import config, shadow_issues
+from . import config, filing_match, shadow_issues
 from .broker import filing as broker_filing
 from .run_supervisor import shadow_filings
 
-# The first `path:line` or `path:line-line` a body cites (#2209), extensionless paths such as
-# `Makefile:5` included. Never one inside a URL: each whole URL, its query string with it, is
-# blanked out first; a last component of digits alone (`12:30`) names no file, nor does a line
-# number (or range end) past nine digits, which ``int`` may refuse (review of #2585, F10).
-_URL = re.compile(r"[a-z][a-z0-9+.-]*://\S+", re.I)
-_CITE = re.compile(r"(?<![\w./:-])((?:[\w.-]+/)*[\w-][\w.-]*):(\d{1,9})(?:-(\d{1,9}))?(?!-?\d)")
-
-
-def _cited(body) -> tuple[str, int, int] | None:
-    match = next((m for m in _CITE.finditer(_URL.sub(" ", str(body or "")))
-                  if re.search(r"[A-Za-z_]", m.group(1).rsplit("/", 1)[-1])), None)
-    if match is None:
-        return None
-    first, last = int(match.group(2)), int(match.group(3) or match.group(2))
-    return match.group(1), min(first, last), max(first, last)
-
-
-def _same_place(one, other) -> bool:
-    """The same file (one path may name it from deeper in the tree) and overlapping lines."""
-    if one is None or other is None:
-        return False
-    (a, a1, a2), (b, b1, b2) = one, other
-    return ((a == b or a.endswith("/" + b) or b.endswith("/" + a))
-            and a1 <= b2 and b1 <= a2)
+# The first place a body cites, and the older place-only match (moved to ``filing_match``, #2809).
 
 
 # Each state a shadow request can be in (``shadow_issues``), for a ruling's copy of the same
@@ -84,22 +60,24 @@ def _standing(state: str, shadow_files: bool) -> str | None:  # also what the pr
 
 
 def _shadow_asked(loop: dict, sup, row, con=None) -> str | None:
-    """Whether the shadow review this ruling was over asked, at its PR and head, for the same
-    finding (#2209): a close title, or the same place cited first in both bodies. ``"filed"``
-    when such a request was filed, whether or not the loop still files a shadow's requests;
-    ``"maybe"`` when it may have been (dropped, but taken up again if a late refusal shows it was
-    not: F8); ``"waiting"`` when the only ones are still to be filed (``_standing``), so the
-    ruling's copy waits for their outcome rather than being dropped first. ``None`` for none, or
-    none that will ever be filed. Read in ``con``'s transaction when given (F8)."""
+    """Whether the shadow review this ruling was over asked, at its PR and head, for the same finding
+    (#2209), by the rule a filed one is held to (``filing_match.same_finding``, #2809).
+    ``"filed"`` when such a request was filed, whether or not the loop still files a shadow's
+    requests; ``"maybe"`` when it may have been (dropped, but taken up again if a late refusal
+    shows it was not: F8); ``"waiting"`` when the only ones are still to be filed
+    (``_standing``), so the ruling's copy waits for their outcome rather than being dropped
+    first. ``None`` for none, or none that will ever be filed. Read in ``con``'s transaction
+    when given (F8)."""
     shadow = row["shadow_run"]
     if not shadow:
         return None
-    place, files = _cited(row["body"]), config.shadow_file_issues(loop)
+    files = config.shadow_file_issues(loop)
     where = (shadow, loop["repo"], int(row["pr"]), str(row["head"]))
-    asked = shadow_filings.asked_requests(con, *where) if con else sup.shadow_requests(*where)
+    # Not its copies of others: the PR-wide check holds this one against what they copy (F3).
+    asked = (shadow_filings.asked_requests(con, *where, copies=False) if con
+             else sup.shadow_requests(*where, copies=False))
     kinds = {_standing(state, files) for title, body, state in asked
-             if shadow_issues._same(row["title"], [" ".join(str(title).casefold().split())])
-             or _same_place(place, _cited(body))}
+             if filing_match.same_finding(row["title"], row["body"], title, body)}
     return next((kind for kind in ("filed", "maybe", "waiting") if kind in kinds), None)
 
 
@@ -108,29 +86,27 @@ _AS_CLAIM = {"filed": "filed", "maybe": "maybe", "waiting": "flying"}  # _shadow
 
 
 def ruled_copy(sup, row, con=None) -> str | None:
-    """The other way round (#2603): whether a ruling over this shadow request's run asked, at its
-    PR and head, for the same finding (a close title, or the same place cited first in both
-    bodies) and filed it, as its fallback while the loop did not file a shadow's requests:
-    ``"filed"``, ``"maybe"`` (its POST's outcome unknown), ``"flying"`` (its POST under way) or
-    None. A ruling's copy still to be filed waits on the shadow's, so it never holds it. Read in
-    ``con``'s transaction when given."""
+    """The other way round (#2603): whether a ruling over this shadow request's run asked, at its PR
+    and head, for the same finding (``filing_match.same_finding``) and filed it, as its fallback
+    while the loop did not file a shadow's requests: ``"filed"``, ``"maybe"`` (its POST's
+    outcome unknown), ``"flying"`` (its POST under way) or None. A ruling's copy still to be
+    filed waits on the shadow's, so it never holds it. Read in ``con``'s transaction when given."""
     if con is None:
         with sup._connect() as con:
             return ruled_copy(sup, row, con)
-    place = _cited(row["body"])
     asked = shadow_filings.ruled_requests(con, row["run_id"], row["repo"], int(row["pr"]),
                                           str(row["head"]))
     kinds = {_RULED[state] for title, body, state in asked
-             if shadow_issues._same(row["title"], [" ".join(str(title).casefold().split())])
-             or _same_place(place, _cited(body))}
+             if filing_match.same_finding(row["title"], row["body"], title, body)}
     return next((kind for kind in ("filed", "maybe", "flying") if kind in kinds), None)
 
 
-def _send(loop: dict, sup, row, depth: int) -> tuple[int, str]:
+def _send(loop: dict, sup, row, depth: int, filing: int) -> tuple[int, str]:
     return broker_filing.file_ruling_issue(
         loop, repo=loop["repo"], number=int(row["pr"]), head=str(row["head"]),
         title=row["title"], body=row["body"], labels=json.loads(row["labels"] or "[]"),
-        verdict=str(row["verdict"]), depth=depth)
+        verdict=str(row["verdict"]), depth=depth,
+        related=filing_match.related_to(sup, row, filing))
 
 
 def file_pending(loop: dict, db=None, now: float | None = None,
@@ -161,7 +137,8 @@ def file_pending(loop: dict, db=None, now: float | None = None,
         # Dropped only on a copy that was filed (or may have been); one still to be filed or under
         # way may yet be refused, so this one waits for it (review of #2585, F1).
         asked = _shadow_asked(loop, sup, row)
-        filed_as = shadow_issues._filed(sup, loop["repo"], number, row["title"])
+        filed_as = shadow_issues._filed(sup, loop["repo"], number, row["title"], body=row["body"],
+                                        run=row["run_id"])
         known = {asked, filed_as}
         if known & {"filed", "maybe"}:
             shadow_issues._drop(sup, row, number, lambda con: _shadow_asked(loop, sup, row, con=con))

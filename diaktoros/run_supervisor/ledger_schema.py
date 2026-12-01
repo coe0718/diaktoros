@@ -101,11 +101,12 @@ CREATE TABLE IF NOT EXISTS review_receipts (
 -- title per PR (title_key, normalized), so a retry or a later round never files the same finding
 -- twice; depth is the lineage: 1 for a finding on a person's PR, parent + 1 for a finding on a
 -- PR that fixed a filed issue. state: recorded → posted (issue_number), denied, or uncertain.
+-- place: its body's first path:line (filing_match.place, #2809); NULL: none, or filed before.
 CREATE TABLE IF NOT EXISTS filed_issues (
  run_id TEXT NOT NULL REFERENCES runs(id), seq INTEGER NOT NULL, repo TEXT NOT NULL,
  pr INTEGER NOT NULL, head TEXT NOT NULL, title TEXT NOT NULL, title_key TEXT NOT NULL,
  depth INTEGER NOT NULL, state TEXT NOT NULL, issue_number INTEGER, error TEXT,
- created REAL NOT NULL, updated REAL NOT NULL,
+ created REAL NOT NULL, updated REAL NOT NULL, place TEXT,
  PRIMARY KEY (run_id, seq), UNIQUE (repo, pr, title_key)
 );
 -- An issue a shadow review asked to file (#914): its broker is no-write, so the request is recorded
@@ -267,6 +268,8 @@ def migrate(con: sqlite3.Connection) -> None:
         con.execute('ALTER TABLE shadow_issues ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0')  # #1732
     if 'statuses' not in {r[1] for r in con.execute('PRAGMA table_info(fixer_answers)')}:
         con.execute('ALTER TABLE fixer_answers ADD COLUMN statuses TEXT')   # #2795
+    if 'place' not in {r[1] for r in con.execute('PRAGMA table_info(filed_issues)')}:
+        con.execute('ALTER TABLE filed_issues ADD COLUMN place TEXT')   # #2809
     for column, alter, follow in MIGRATIONS:
         if column not in {r[1] for r in con.execute('PRAGMA table_info(runs)')}:
             con.execute(alter)

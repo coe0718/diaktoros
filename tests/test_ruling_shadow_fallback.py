@@ -67,6 +67,8 @@ class Fallback(unittest.TestCase):
                 run = self.ruled_over_shadow(CITED, CITED)
                 self.file()
                 self.shadow_becomes(state)
+                if state == "duplicate":
+                    dedup.copied(self.db)                      # what that copy copies
                 self.assertEqual(self.file(), ([], []))
                 self.assertEqual(self.state(run), "duplicate")
 
