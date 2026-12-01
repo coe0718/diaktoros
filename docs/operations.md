@@ -286,8 +286,8 @@ The broker checks the body before spending the review write (#427, #687):
   `Requirements`, `Issues filed` or `Verification` label, a verdict word, a finding line such as
   `F3 [correctness]: …`, or the `Not verified:` line). A
   review of either verdict without it is refused. The list is fixed in code
-  (`broker.INTERACTION_PATHS`), not a setting: it names this plugin's own layout, so in a loop
-  over another repository it never fires. A file list that cannot be read needs the line too. A
+  (`broker.INTERACTION_PATHS`), not a setting: it names this plugin's own layout,
+  but matching paths in another repository can also trigger the check. A file list that cannot be read needs the line too. A
   PR past GitHub's 3,000-file listing limit is judged on the files GitHub lists, so a path beyond
   them is not seen (list these paths in `human_paths` as well: that holds such a PR for a
   person). A PR touching none of those paths needs no line,
