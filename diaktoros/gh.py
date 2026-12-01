@@ -328,6 +328,23 @@ def one_line(text, limit: int = 200) -> str:
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
+_MESSAGE = re.compile(r'"message"\s*:\s*"((?:[^"\\]|\\.)*)')
+_SECRETISH = re.compile(r"(?i)\b(?:sk|pk|rk|key|token|bearer|ghp|gho|ghs|github_pat)[-_a-z0-9]*[\s:=]*[A-Za-z0-9_\-\.]{16,}"
+                        r"|[A-Za-z0-9_\-]{40,}")
+
+
+def failure_reason(error: str) -> str:
+    """``HTTP <status>: <GitHub message>`` from ``gh.fetch``'s error, bounded and redacted."""
+    status = status_of(error)
+    if status is None:
+        return one_line(_SECRETISH.sub("[REDACTED]", error or ""), 160)
+    match = _MESSAGE.search(error)
+    text = (match.group(1).replace('\\"', '"') if match
+            else error.split(f"HTTP {status}", 1)[1].strip().rstrip(")"))   # "… (HTTP 502)"
+    text = one_line(_SECRETISH.sub("[REDACTED]", text.strip()), 160)
+    return f"HTTP {status}: {text}" if text else f"HTTP {status}"
+
+
 def write_outcome(method: str, path: str, status: int | None) -> str:
     """What a failed write means for the operator. A 4xx is GitHub refusing it: nothing
     happened. No answer, or a 5xx, leaves the outcome unknown — GitHub may have applied it
@@ -348,6 +365,16 @@ def status_of(error: str) -> int | None:
     """The HTTP status an error string names (``fetch``'s ``HTTP 401 …``), or None."""
     match = re.search(r"\bHTTP (\d{3})\b", error or "")
     return int(match.group(1)) if match else None
+
+
+def transient_failure(error: str) -> bool:
+    """Whether a failed call is worth making again (#1655): no HTTP answer, a 5xx, a 429 or a
+    rate-limited 403. Any other answer (a 401, a 404, a 422, a plain 403) is GitHub's word, and
+    the same call would get it again."""
+    status = status_of(error)
+    if status is None:
+        return True
+    return status >= 500 or status == 429 or (status == 403 and "rate limit" in error.lower())
 
 
 def failure_hint(status: int | None) -> str:

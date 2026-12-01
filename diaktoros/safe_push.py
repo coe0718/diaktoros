@@ -55,16 +55,24 @@ class PushFailure(broker.BrokerDenied):
 class PreWrite(broker.BrokerDenied):
     """A push that failed before its attempt began (#1763): nothing was written, so the caller
     withdraws the push intent and the run is not quarantined as one that may have written. Only
-    ``push`` raises it, for a failure it saw before ``attempt_started``: a read of the PR, the
-    branch or the fixer's identity, a local Git step, a check in ``before_push``. A denial keeps
-    its own text, so a public denial still reads as itself."""
+    ``push`` and ``open_branch`` (#1655) raise it, for a failure seen before ``attempt_started``:
+    a read of the PR, the branch or the fixer's identity, a local Git step, a check in
+    ``before_push``. A denial keeps its own text, so a public denial still reads as itself. ``transient`` (#1655): it failed on a
+    read GitHub may answer later (``BrokerUnchecked`` with no answer, a 5xx or a rate limit, see
+    ``gh.transient_failure``) or on a timeout, so the same write is worth another attempt."""
+
+    transient = False
 
     @classmethod
     def of(cls, exc: BaseException) -> "PreWrite":
         if isinstance(exc, cls):
             return exc
-        return cls(str(exc) if isinstance(exc, broker.BrokerDenied)
+        made = cls(str(exc) if isinstance(exc, broker.BrokerDenied)
                    else f"pre-write step failed ({type(exc).__name__})")
+        made.transient = (isinstance(exc, (TimeoutError, ConnectionError, subprocess.TimeoutExpired))
+                          or isinstance(exc, broker.BrokerUnchecked)
+                          and gh.transient_failure(str(exc)))
+        return made
 
 
 # Outcomes of a PushFailure that a post-write hold records as they are; any other is "unknown".
@@ -197,8 +205,16 @@ def _changed_paths(raw: bytes) -> list[str]:
 def _api(loop: dict, path: str, *, login: str, method: str = "GET", body=None) -> dict:
     result = gh.api(loop, path, method=method, body=body, login=login)
     if not isinstance(result, dict) or "message" in result and "documentation_url" in result:
+        if gh.last_error():
+            raise _read_failed("GitHub read request failed", gh.last_error())
         raise broker.BrokerDenied("GitHub read request failed")
     return result
+
+
+def _read_failed(what: str, error: str) -> broker.BrokerUnchecked:
+    """A read the write depends on failed: unchecked, not refused, and with GitHub's own answer
+    (``HTTP 403: API rate limit exceeded…``) so the ledger keeps the cause (#1655)."""
+    return broker.BrokerUnchecked(f"{what} ({broker.failure_reason(str(error))})")
 
 
 # A fixer's git name: a user login, or a GitHub App's bot login (``name[bot]``, #1163).
@@ -842,10 +858,26 @@ def _absent_branch(loop: dict, ref_path: str, branch: str, login: str) -> None:
     existing, read_error = gh.fetch(loop, ref_path, login=login)
     if gh.status_of(read_error) == 404:
         return                                 # absent: proceed
-    if read_error or not isinstance(existing, dict):
+    if read_error:
+        raise _read_failed("could not check whether the fix branch exists", read_error)
+    if not isinstance(existing, dict):
         raise broker.BrokerDenied("could not check whether the fix branch exists")
     raise broker.BrokerDenied(f"{branch} already exists — inspect it, and see docs/issues.md "
                               "(uncertain/post-write recovery) before any new attempt")
+
+
+def _issue_fix_reads(loop: dict, repo: str, number: int, ref_path: str,
+                     branch: str) -> tuple[str, dict]:
+    """An issue fix's checks before anything is built: the live authorization, the fixer's
+    identity and the absent branch. Reads and checks only, so any failure is a ``PreWrite``
+    that keeps its cause (#1655). Returns the fixer's login and git identity."""
+    try:
+        login = broker.authorize_issue_fix(loop, repo=repo, number=number)
+        identity = _fixer_identity(loop, login)
+        _absent_branch(loop, ref_path, branch, login)
+    except Exception as exc:
+        raise PreWrite.of(exc) from exc
+    return login, identity
 
 
 def open_branch(loop: dict, *, repo: str, number: int, base: str, branch: str,
@@ -864,7 +896,8 @@ def open_branch(loop: dict, *, repo: str, number: int, base: str, branch: str,
     * the push's lease, which requires the branch to be absent. It covers the window between
       that read and the push, i.e. a race.
 
-    Deleting the branch alone does not make the run retryable (the ``issue_fixes`` row counts as
+    A failure before the attempt is a ``PreWrite`` with its cause (#1655). Otherwise, deleting
+    the branch alone does not make the run retryable (the ``issue_fixes`` row counts as
     write evidence); see docs/issues.md for recovery. Opening the PR is the caller's next step,
     after this returns a confirmed ref.
     """
@@ -876,14 +909,12 @@ def open_branch(loop: dict, *, repo: str, number: int, base: str, branch: str,
         raise broker.BrokerDenied("manifest base differs from the scoped base commit")
     if branch != config.ISSUE_FIX_BRANCH.format(number=number):
         raise broker.BrokerDenied("unsafe branch ref")
-    login = broker.authorize_issue_fix(loop, repo=repo, number=number)
-    identity = _fixer_identity(loop, login)
     ref_path = f"/repos/{repo}/git/ref/heads/{quote(branch, safe='/')}"
+    login, identity = _issue_fix_reads(loop, repo, number, ref_path, branch)
     receipt = {"repo": repo, "pr": number, "old_head": base, "branch": branch,
                "role": "issue_fixer", "login": login, "paths": [path for path, _ in files],
                "operation": "issue_branch"}
     extra = {"patch": patch, "changed": receipt["paths"]} if patch is not None else {}
-    _absent_branch(loop, ref_path, branch, login)
     new_head = None
     attempt_started = False
 
@@ -912,10 +943,10 @@ def open_branch(loop: dict, *, repo: str, number: int, base: str, branch: str,
         # it (OSError, BrokerDenied from the audit) is an unknown outcome, never a denial.
         if attempt_started:
             raise PushFailure("unknown") from exc
-        raise
+        raise PreWrite.of(error or exc) from exc
     if error is not None or outcome != "published":
-        failure = PushFailure(outcome) if attempt_started else broker.BrokerDenied(
-            "Git ref update not confirmed (unchanged)")
+        failure = PushFailure(outcome) if attempt_started else PreWrite.of(
+            error or broker.BrokerDenied("Git ref update not confirmed (unchanged)"))
         raise failure from error
     return {**receipt, "new_head": new_head, "outcome": outcome}
 

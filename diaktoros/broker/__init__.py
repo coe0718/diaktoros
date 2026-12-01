@@ -48,20 +48,7 @@ class BrokerConflict(BrokerDenied):
     cure it, so the caller ends the reviewer's turn rather than asking for a resubmission."""
 
 
-_MESSAGE = re.compile(r'"message"\s*:\s*"((?:[^"\\]|\\.)*)')
-_SECRETISH = re.compile(r"(?i)\b(?:sk|pk|rk|key|token|bearer|ghp|gho|ghs|github_pat)[-_a-z0-9]*[\s:=]*[A-Za-z0-9_\-\.]{16,}"
-                        r"|[A-Za-z0-9_\-]{40,}")
-
-
-def failure_reason(error: str) -> str:
-    """``HTTP <status>: <GitHub message>`` from ``gh.fetch``'s error, bounded and redacted."""
-    status = gh.status_of(error)
-    if status is None:
-        return gh.one_line(_SECRETISH.sub("[REDACTED]", error or ""), 160)
-    match = _MESSAGE.search(error)
-    text = match.group(1).replace('\\"', '"') if match else error.split(f"HTTP {status}", 1)[1]
-    text = gh.one_line(_SECRETISH.sub("[REDACTED]", text.strip()), 160)
-    return f"HTTP {status}: {text}" if text else f"HTTP {status}"
+failure_reason = gh.failure_reason    # moved to gh with #1655; callers keep this name
 
 
 def _write(loop: dict, path: str, method: str, body, login: str | None):
@@ -100,12 +87,16 @@ def _verify_identities(loop: dict, identities: tuple, names: str, *,
             if not gh.token(loop, identity):
                 raise denied(f"empty token for {identity}")
         except github_app.AppError as exc:     # an App's token: minted over the network
-            raise unchecked(f"could not mint a token for {identity}") from exc
+            cause = f" ({gh.failure_reason(str(exc))})"     # GitHub's answer (#1655)
+            raise unchecked(f"could not mint a token for {identity}{cause}") from exc
         except gh.GitHubError as exc:          # no token file
             raise denied(f"missing token for {identity}") from exc
+        gh._LAST.error = ""
         account = gh.principal(loop, identity, None if fetch is None else fetch(identity))
         if account is None:
-            raise unchecked("token principal cannot be verified")
+            error = gh.last_error()           # GitHub's answer: a 404 is not an outage (#1655)
+            cause = f" ({failure_reason(error)})" if error else ""
+            raise unchecked(f"token principal cannot be verified{cause}")
         if (not isinstance(account, dict) or type(account.get("id")) is not int
                 or not isinstance(account.get("login"), str)
                 or account["login"].casefold() != identity.casefold()):
@@ -580,8 +571,9 @@ def authorize_issue_fix(loop: dict, *, repo: str, number: int, plan_first: bool 
         raise BrokerDenied(str(exc)) from None
     try:
         issue_inputs.issue_fix_dependencies(loop, number)
-    except run_supervisor.RetryableError as exc:
-        raise BrokerDenied(str(exc)) from None
+    except run_supervisor.RetryableError as exc:      # unread, not unmet: retried (#1655)
+        unread = isinstance(exc, run_supervisor.DependencyUnknown)
+        raise (BrokerUnchecked if unread else BrokerDenied)(str(exc)) from None
     if plan_first:
         from .. import fix_hold, state as state_mod
         if fix_hold.plan_required(state_mod.state_for(loop), number, live):

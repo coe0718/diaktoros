@@ -231,7 +231,7 @@ class QuietDenial(base.BrokerWrite):
         self.live = issue(labels=())
         self.deny()
         (args, kwargs), = self.notices
-        self.assertEqual(args[2], "fixed")
+        self.assertEqual(args[2], "failed")          # a denial is never announced as fixed (#1655)
         self.assertIn("denied: no longer eligible: the 'agent-fix' label", kwargs["outcome"])
 
 

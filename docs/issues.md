@@ -440,7 +440,11 @@ unattended fixer pushes off), and `retry` refuses it with the same reason until 
 fixed. Superseded cancellations,
 uncertain runs and reconciled runs cannot be retried. **Any** `triage_results` or
 `issue_fixes` row prohibits re-arm, even if its state is `nothing`, `skipped` or `denied`;
-other review/push/ruling write evidence also prohibits replay. Inspect the queries above
+other review/push/ruling write evidence also prohibits replay. The one exception is the host's
+own: an issue fix's push refused before it began on a read GitHub may answer later (a rate
+limit, a 5xx, no answer) withdraws its `issue_fixes` row, and the run waits and tries again
+with the usual backoff, its cause in the run's error (#1655). Any other refusal stays `denied`,
+its cause recorded, and the observer is told `failed`, not `fixed`. Inspect the queries above
 and actual GitHub state rather than treating a failed supervisor row as proof of no write.
 
 An intentional new issue-fix attempt also requires remote `diaktoros/issue-N` to be
