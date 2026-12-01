@@ -367,24 +367,25 @@ def decide(payload: dict, reconsider: str | None = None) -> None:
 
     rounds = check_caps(loop, st, number, head, reviews, action, sender, author, current,
                         dispute_key)
-    recovered = recovered_elsewhere(payload, loop, number, head)
+    on_record = bounce.handed_off(loop, head, reviews)
+    recovered = payload.get(review_kick.RECOVERED) is True
+    if on_record and (action == "review_requested" or action == "opened"):
+        bounce.forget_handoff(loop, head)       # acted on now: a later event is not it
     bounced(loop, st, number, head, action, sender, author, rounds,
-            asked=bool(reconsider_key or dispute_key) or recovered)
+            asked=bool(reconsider_key or dispute_key)
+            or not authors_handoff(action, recovered, on_record))
     queue_review(loop, st, number, head, turn_key, action, sender, author, rounds,
-                 handoff=not recovered)
+                 handoff=on_record or not recovered)
 
 
 def bounced(loop: dict, st, number: int, head: str, action: str, sender: str, author: str,
             rounds: int, asked: bool) -> None:
     """#2795: a fixer head that is not ready goes back to the fixer instead of to its review
     (``bounce.hold``), the fixer's seat freed first, as a handoff frees it. Only on the fixer's
-    handoff of its own PR, its review request: an opened or ready PR may still be the fixer's work
-    in progress (its request comes once it is done), and another fixer's request is not its
-    author's handoff. Never when a maintainer asked for this review (their request, a
-    reconsider) or the fixer disputed it, nor for a request the host recovered (the sweep's, an
-    unstick's: ``asked`` too) with no proof it was the fixer's own (``recovered``)."""
-    if (asked or action != "review_requested" or sender not in set(loop["fixers"])
-            or sender.lower() != author.lower()):
+    handoff of its own PR (``authors_handoff``); another fixer's request is not its author's
+    handoff. Never when a maintainer asked for this review (their request, a reconsider) or the
+    fixer disputed it (``asked`` then)."""
+    if asked or sender not in set(loop["fixers"]) or sender.lower() != author.lower():
         return
     release_handoff(loop, st, number, action, sender)
     why = bounce.hold(loop, number, head, author, rounds, log=log)
@@ -392,13 +393,18 @@ def bounced(loop: dict, st, number: int, head: str, action: str, sender: str, au
         silence(why)
 
 
-def recovered_elsewhere(payload: dict, loop: dict, number: int, head: str) -> bool:
-    """#2795: a request the host recovered (``review_kick.RECOVERED``) names the author as its
-    sender by stand-in. Unless the fixer's own handoff of this head is on record
-    (``bounce.handed_off``), it may have been a maintainer's or another fixer's: it is reviewed,
-    never sent back, and frees no fixer seat."""
-    return (payload.get(review_kick.RECOVERED) is True
-            and not bounce.handed_off(loop, number, head))
+def authors_handoff(action: str, recovered: bool, on_record: bool) -> bool:
+    """#2795: whether an event from the PR author is its handoff of the head, the one a bounce
+    may hold. Its review request as GitHub sent it is. A request the host recovered
+    (``review_kick.RECOVERED``: the sweep's, an unstick's) names the author by stand-in, so it
+    is only with the fixer's handoff of the head on record (``bounce.handed_off``); without
+    that it may be a maintainer's or another fixer's, reviewed and freeing no seat. An opened,
+    reopened or ready PR may still be work in progress (its request comes once it is done), so
+    it is not, except an issue fix's ``opened``: its fix was pushed, and its handoff recorded,
+    before the PR was opened."""
+    if action == "review_requested":
+        return on_record or not recovered
+    return action == "opened" and on_record
 
 
 def release_handoff(loop: dict, st, number: int, action: str, sender: str) -> None:

@@ -768,7 +768,7 @@ class RunBroker(broker_issues.IssueWrites):
                 return self._end_on_conflict(str(exc), body)     # #1243: nothing was sent
             if operation == "request_review" and self.scope.role == "fixer":
                 from .. import bounce                           # the fixer's own (#2795)
-                bounce.record_handoff(self._loop, self.scope.number, head)
+                bounce.record_handoff(self._loop, head)
             if pending is not None:
                 self._kick_review(pending, head)
         if operation == 'review':

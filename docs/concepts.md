@@ -104,12 +104,16 @@ keyed `bounce:<verdicts so far>:<n>`. It does this when either holds:
 - the fixer's last answers mark a finding `not-fixed`.
 
 Only the PR author's own request is sent back. An opened, reopened or ready-for-review PR is
-not: the fixer may still be working on it, and its review request comes once it is done. Another
+not: the fixer may still be working on it, and its review request comes once it is done. The
+exception is an issue fix's PR: its fix was pushed before the PR was opened, so its `opened` is
+its handoff (with an App reviewer, the only event it has). Another
 fixer's request on the PR is not the author's handoff either. A pending request the host delivers
 itself (the watchdog's sweep, `unstick`) names the author as its sender only by stand-in, since
-GitHub never said who asked. It counts as the author's handoff only when the fixer's own request
-for that head is on record (the broker records each one, delivered or not). Otherwise it is
-reviewed, never sent back, and frees no fixer seat.
+GitHub never said who asked. It counts as the author's handoff only when the fixer's own handoff
+of that head is on record: the broker records each one, delivered or not, and an issue fix's
+before its PR is opened. The record proves the next event at that head only: once the gate has
+acted on it, or a review of that head has been submitted since, it proves nothing. Otherwise the
+request is reviewed, never sent back, and frees no fixer seat.
 
 The bounce turn is told why and shown the open findings with its own statuses. It pushes the
 missing work and requests the review again, which goes through the same check. If it finds nothing

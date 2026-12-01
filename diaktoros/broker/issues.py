@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-from .. import broker, config, fixer_answers, issue_labels, repro_proof, safe_push
+from .. import bounce, broker, config, fixer_answers, issue_labels, repro_proof, safe_push
 from . import filing as broker_filing
 
 
@@ -138,7 +138,7 @@ class IssueWrites:
             except broker.BrokerDenied as exc:
                 supervisor.issue_fix_status(run_id, "denied", error=str(exc)[:200])
                 raise
-        supervisor.issue_fix_status(run_id, "pushed", new_head=pushed["new_head"])
+        self._pushed(current, supervisor, pushed["new_head"])
         try:
             pr = broker.open_issue_pr(current, repo=repo, number=number, branch=self.scope.branch,
                                       title=title.strip(), body=body, login=pushed["login"])
@@ -151,9 +151,14 @@ class IssueWrites:
         supervisor.issue_fix_status(run_id, "opened", pr_number=pr)
         return self._request_issue_review(current, supervisor, pr, pushed)
 
+    def _pushed(self, loop: dict, supervisor, head: str) -> None:
+        """The fix branch is pushed at ``head``. That is the fixer's handoff, recorded before the
+        PR exists, so the gate takes the PR's `opened` as that handoff (#2795)."""
+        supervisor.issue_fix_status(self.scope.run_id, "pushed", new_head=head)
+        bounce.record_handoff(loop, head)
+
     def _request_issue_review(self, loop: dict, supervisor, pr: int, pushed: dict) -> dict:
-        """Ask for the new PR's review as the fixer, and record that handoff (#2795)."""
-        from .. import bounce
+        """Ask for the new PR's review as the fixer."""
         run_id = self.scope.run_id
         try:
             broker.request_issue_pr_review(loop, repo=self.scope.repo, pr=pr, login=pushed["login"])
@@ -163,7 +168,6 @@ class IssueWrites:
                 run_id, "opened", error=f"review request not confirmed: {broker_ipc._why(exc)}")
             return {"accepted": True}
         supervisor.issue_fix_status(run_id, "requested")
-        bounce.record_handoff(loop, pr, pushed["new_head"])
         return {"accepted": True}
 
     def _prove(self, manifest: dict, ids: list[str]) -> dict:

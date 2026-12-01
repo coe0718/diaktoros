@@ -186,10 +186,10 @@ def payload(action, sender):
 UNTESTED = "the PR changes code but no test file"
 
 
-def through_gate(loop, st, event, why=UNTESTED, rounds=0, live=None):
+def through_gate(loop, st, event, why=UNTESTED, rounds=0, live=None, reviews=()):
     """``event`` through the real ``gate_reviewer.main``, GitHub (the live PR ``live``, by
-    default the event's) and the seat calls stubbed: its output, and the review, bounce-queue
-    and seat-release stubs."""
+    default the event's, and its ``reviews``) and the seat calls stubbed: its output, and the
+    review, bounce-queue and seat-release stubs."""
     st = mock.Mock(wraps=st)
     st.inflight.return_value = False
     st.human_hold.return_value = None
@@ -199,7 +199,7 @@ def through_gate(loop, st, event, why=UNTESTED, rounds=0, live=None):
             contextlib.redirect_stdout(out), \
             mock.patch.object(gate_reviewer.gate, "context", return_value=(loop, st)), \
             mock.patch.object(gate_reviewer.gh, "pr", return_value=live or event["pull_request"]), \
-            mock.patch.object(gate_reviewer.gate, "fetch_reviews", return_value=[]), \
+            mock.patch.object(gate_reviewer.gate, "fetch_reviews", return_value=list(reviews)), \
             mock.patch.object(gate_reviewer.gate, "drain_seat"), \
             mock.patch.object(gate_reviewer, "check_requester"), \
             mock.patch.object(gate_reviewer, "check_caps", return_value=rounds), \
@@ -265,22 +265,58 @@ class Gate(Home):
                                               (True, True, True)):
             with self.subTest(recovered=recovered, on_record=on_record):
                 if on_record:
-                    bounce.record_handoff(self.loop, 8, HEAD)
+                    bounce.record_handoff(self.loop, HEAD)
                 event = review_kick.review_requested(self.loop, pr, HEAD, "fixer", recovered)
                 _out, review, queued, release = through_gate(self.loop, self.st, event, live=pr)
                 self.assertEqual((queued.called, review.called), (handoff, not handoff))
                 self.assertEqual(release.called, handoff, "a fixer seat freed")
 
-    def test_the_handoff_record_keeps_the_latest_head_of_the_latest_prs(self):
-        bounce.record_handoff(self.loop, 8, HEAD)
-        bounce.record_handoff(self.loop, 8, NEXT)
-        self.assertEqual((bounce.handed_off(self.loop, 8, HEAD),
-                          bounce.handed_off(self.loop, 8, NEXT)), (False, True))
+    def test_a_handoff_on_record_is_spent_by_the_gate_or_by_a_review_since(self):
+        # #2795 review round 5: the record proves the next event at that head only. A recovered
+        # request after the gate acted on the handoff, or after a review of that head, may be a
+        # maintainer's: reviewed, never sent back, no seat freed.
+        pr = payload("review_requested", "fixer")["pull_request"]
+        event = review_kick.review_requested(self.loop, pr, HEAD, "fixer", True)
+        bounce.record_handoff(self.loop, HEAD)
+        _out, review, queued, release = through_gate(self.loop, self.st, event, live=pr)
+        queued.assert_called_once()                     # the handoff itself
+        _out, review, queued, release = through_gate(self.loop, self.st, event, live=pr)
+        self.assertEqual((queued.called, review.called, release.called), (False, True, False))
+        bounce.record_handoff(self.loop, HEAD)
+        later = {"commit_id": HEAD, "state": "COMMENTED", "user": {"login": "coe"},   # no verdict
+                 "submitted_at": "2099-01-01T00:00:00Z", "id": 5}
+        _out, review, queued, release = through_gate(self.loop, self.st, event, live=pr,
+                                                     reviews=[later])
+        self.assertEqual((queued.called, review.called, release.called), (False, True, False))
+
+    def test_an_issue_fixs_opened_pr_is_its_handoff(self):
+        # #2795 review round 5: the issue fixer's push is recorded before its PR is opened, so
+        # the PR's `opened` (an App reviewer's only event) is held like a request. Any other
+        # opened PR is not.
+        pr = payload("opened", "fixer")["pull_request"]
+        for on_record in (True, False):
+            with self.subTest(on_record=on_record):
+                if on_record:
+                    bounce.record_handoff(self.loop, HEAD)
+                _out, review, queued, _release = through_gate(
+                    self.loop, self.st, payload("opened", "fixer"), live=pr)
+                self.assertEqual((queued.called, review.called), (on_record, not on_record))
+
+    def test_the_handoff_record_keeps_the_heads_handed_over_last(self):
+        self.assertFalse(bounce.handed_off(self.loop, HEAD, []))
+        bounce.record_handoff(self.loop, HEAD)
+        self.assertTrue(bounce.handed_off(self.loop, HEAD, []))
+        earlier = {"commit_id": HEAD, "submitted_at": "2000-01-01T00:00:00Z"}
+        self.assertTrue(bounce.handed_off(self.loop, HEAD, [earlier]), "a review before it")
+        self.assertFalse(bounce.handed_off(self.loop, HEAD, [{"commit_id": HEAD}]),
+                         "a review with no readable time proves nothing")
         with mock.patch.object(bounce, "HANDOFFS_KEPT", 2):
-            bounce.record_handoff(self.loop, 9, HEAD)
-            bounce.record_handoff(self.loop, 10, HEAD)
-        self.assertFalse(bounce.handed_off(self.loop, 8, NEXT), "the oldest PR's goes first")
-        self.assertTrue(bounce.handed_off(self.loop, 10, HEAD))
+            bounce.record_handoff(self.loop, NEXT)
+            bounce.record_handoff(self.loop, "c" * 40)
+        self.assertFalse(bounce.handed_off(self.loop, HEAD, []), "the oldest goes first")
+        self.assertTrue(bounce.handed_off(self.loop, NEXT, []))
+        bounce.forget_handoff(self.loop, NEXT)
+        self.assertFalse(bounce.handed_off(self.loop, NEXT, []))
 
     def test_a_maintainers_request_is_reviewed_whatever_the_head(self):
         self.loop["triage"] = {"maintainers": ["coe"]}

@@ -878,10 +878,13 @@ class BrokerWrite(Base):
             if path == "/user":
                 return {"login": login, "id": sum(map(ord, login))}   # one account per login (C2)
             if path == f"/repos/{REPO}/pulls" and method == "POST":
+                # #2795: the fixer's handoff is on record before the PR (and its `opened`) exists.
+                self.on_record_at_open.append(bounce.handed_off(loop, "d" * 40, []))
                 return {"number": 40, "head": {"ref": body["head"]}}
             if method == "POST":
                 return {"number": 40, "id": 9}
             return self.live
+        self.on_record_at_open = []
         self.pushed = []
         self.real_open_branch = safe_push.open_branch
 
@@ -926,7 +929,7 @@ class BrokerWrite(Base):
                                    {"reviewers": ["review"]}))
         result = self.sup.issue_fix_result(self.run_id)
         self.assertEqual((result["state"], result["pr_number"]), ("requested", 40))
-        self.assertTrue(bounce.handed_off(self.loop, 40, "d" * 40))   # the fixer's own (#2795)
+        self.assertEqual(self.on_record_at_open, [True])   # the fixer's handoff, before the PR
         self.assertTrue(self.server.completed)
         with self.assertRaisesRegex(broker_ipc.ProtocolError, "already used"):
             self.server._dispatch(json.dumps({"operation": "issue_comment",
