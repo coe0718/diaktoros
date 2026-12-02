@@ -182,14 +182,58 @@ def open_at(loop: dict, number: int, head: str, db=None) -> bool | None:
 def delivery_mark(loop: dict, number: int, head: str, db=None) -> str | None:
     """What the sweep's once-per-head delivery (#532) records for ``head``: the head, or after a
     bounce ended there, ``<head>:<that bounce's key>``. A request the sweep delivered before the
-    gate sent the head back is owed once more when the bounce ends, whatever ended it. None when
-    the ledger cannot be read: nothing is delivered until it can."""
+    gate sent the head back is owed once more when the bounce ends, whatever ended it, and once
+    more each time the gate set an event at the head aside (``defer``, #2832):
+    ``<mark>:deferred:<times>``. None when the ledger cannot be read: nothing is delivered until
+    it can."""
     try:
         ended = [r["turn_key"] for r in rows(loop["repo"], number, db)
                  if r["head"] == head and r["state"] in ENDED]
     except Unreadable:
         return None
-    return f"{head}:{ended[-1]}" if ended else head
+    mark = f"{head}:{ended[-1]}" if ended else head
+    times = deferrals(loop, number, head)
+    return f"{mark}:deferred:{times}" if times else mark
+
+
+DEFERRED = "deferred-decisions.json"    # {"<pr>": [head, times the gate set an event aside]}
+
+
+def defer(loop: dict, number: int, head: str) -> None:
+    """The reviewer gate set an event at ``head`` aside without deciding, its ledger unreadable
+    (#2832). Each time is counted into the sweep's ``delivery_mark``, so a delivery the sweep
+    already made, and the gate then set aside, is owed once more: the sweep's mark no longer
+    matches. Best effort; the ``HANDOFFS_KEPT`` PRs set aside last are kept."""
+    from . import state as state_mod
+    from .util import log
+    try:
+        st = state_mod.state_for(loop)
+        with st.locked():
+            record = st.kv_get(st.dir / DEFERRED, {})
+            record = record if isinstance(record, dict) else {}
+            times = _times(record.pop(str(number), None), head)
+            record[str(number)] = [head, times + 1]     # the latest moves to the end
+            st.kv_set(st.dir / DEFERRED, dict(list(record.items())[-HANDOFFS_KEPT:]))
+    except Exception as exc:
+        log(f"#{number} @ {str(head)[:7]}: the deferred decision not recorded: "
+            f"{type(exc).__name__}: {exc}")
+
+
+def deferrals(loop: dict, number: int, head: str) -> int:
+    """How many times the gate set an event at ``head`` aside (``defer``); 0 when unreadable."""
+    from . import state as state_mod
+    try:
+        return _times(state_mod.read_record(state_mod.state_for(loop), DEFERRED)
+                      .get(str(number)), head)
+    except Exception:
+        return 0
+
+
+def _times(entry, head: str) -> int:
+    """A ``DEFERRED`` entry's count for ``head``: 0 for another head or a malformed entry."""
+    if not (isinstance(entry, list) and len(entry) == 2 and entry[0] == head):
+        return 0
+    return entry[1] if isinstance(entry[1], int) and not isinstance(entry[1], bool) else 0
 
 
 def untested(files) -> list[str]:

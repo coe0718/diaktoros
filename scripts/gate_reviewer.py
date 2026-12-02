@@ -399,6 +399,7 @@ def bounced(loop: dict, number: int, head: str, author: str, rounds: int, held: 
     try:
         return bounce.hold(loop, number, head, author, rounds, log=log)
     except bounce.Unreadable as exc:
+        bounce.defer(loop, number, head)        # #2832: the sweep owes the head a delivery
         silence(f"head {head[:7]}: what its bounce depends on could not be read ({exc}); "
                 "nothing decided (the sweep delivers it once it reads)")
 
@@ -412,6 +413,7 @@ def wait_for_bounce(loop: dict, number: int, head: str) -> None:
     record still proves the request the sweep delivers later."""
     held = bounce.open_at(loop, number, head)
     if held is None:
+        bounce.defer(loop, number, head)        # #2832: the sweep owes the head a delivery
         silence(f"head {head[:7]}: its bounce turns could not be read, so whether it is back "
                 "with the fixer is unknown; nothing queued (the sweep delivers it once they read)")
     if held:

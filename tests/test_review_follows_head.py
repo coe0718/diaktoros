@@ -442,6 +442,57 @@ class SweepDeliversIt(fg.Base):
         release.assert_called()
         self.assertFalse(bounce.handed_off(self.loop, where, fg.HEAD, []), "spent")
 
+    def set_aside_then_delivered_again(self, fails_at):
+        """#2832: the sweep reads the ledger and delivers the fixer's pending request; by the time
+        it reaches the real gate, the ledger is locked from its ``fails_at``-th connection (1:
+        the gate's wait; 2: the bounce decision's later read). The gate decides nothing and keeps
+        the handoff. The sweep had recorded that delivery, but the gate's deferral changes the
+        head's delivery mark, so the next sweep delivers it again, and the real gate, the ledger
+        readable, sends the untested head back to the fixer."""
+        import sqlite3
+        from diaktoros.state import ledger
+        from test_bounce import through_gate
+        live = {**fg.LIVE, "head": {**fg.LIVE["head"], "repo": {"full_name": REPO}}}
+        where, connect = bounce.source(REPO, "fix-7"), ledger.connect
+        self.arm()
+        self.observed_long_ago()
+        bounce.record_handoff(self.loop, where, fg.HEAD)          # as the broker does
+        db, fired, calls = new_ledger(self), [], []
+
+        def fire(route, event, body, tag, host=None, **kw):
+            fired.append(body)
+            return True
+
+        def locked(*args, **kw):
+            calls.append(args)
+            if len(calls) >= fails_at:
+                raise sqlite3.OperationalError("database is locked")
+            return connect(*args, **kw)
+        with mock.patch.object(watchdog.review_kick, "already_requested", return_value=True):
+            self.sweep([], fire=fire)
+            first, = [b for b in fired if b.get("action") == "review_requested"]
+            with mock.patch.object(ledger, "connect", side_effect=locked):
+                _out, review, queued, release = through_gate(self.loop, self.st, first,
+                                                             live=live, db=db)
+            self.assertEqual(len(calls), fails_at)
+            self.assertEqual((review.called, queued.called, release.called),
+                             (False, False, False))
+            self.assertTrue(bounce.handed_off(self.loop, where, fg.HEAD, []), "kept")
+            self.sweep([], fire=fire)
+        again = [b for b in fired if b.get("action") == "review_requested"]
+        self.assertEqual(len(again), 2, "delivered once more")
+        _out, review, queued, release = through_gate(self.loop, self.st, again[-1], live=live,
+                                                     db=db)
+        self.assertEqual((review.called, queued.called), (False, True), "sent back")
+        release.assert_called()
+        self.assertFalse(bounce.handed_off(self.loop, where, fg.HEAD, []), "spent")
+
+    def test_a_delivery_the_gate_set_aside_at_its_wait_is_delivered_again(self):
+        self.set_aside_then_delivered_again(fails_at=1)
+
+    def test_a_delivery_the_gate_set_aside_at_its_bounce_decision_is_delivered_again(self):
+        self.set_aside_then_delivered_again(fails_at=2)
+
     def test_a_head_with_a_verdict_is_not_asked_again(self):
         self.arm()
         self.moved = OLD

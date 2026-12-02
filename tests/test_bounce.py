@@ -175,6 +175,18 @@ class Hold(Home):
         queued.assert_not_called()
         self.assertTrue(bounce.open_at(self.loop, 8, HEAD, db=self.db))
 
+    def test_each_deferred_decision_changes_the_sweeps_delivery_mark(self):
+        # #2832: the gate's deferrals of a head are counted into its delivery mark, so the
+        # sweep's recorded delivery stops matching; another head's deferrals count for nothing.
+        mark = lambda: bounce.delivery_mark(self.loop, 8, HEAD, db=self.db)   # noqa: E731
+        self.assertEqual(mark(), HEAD)
+        bounce.defer(self.loop, 8, HEAD)
+        self.assertEqual(mark(), f"{HEAD}:deferred:1")
+        bounce.defer(self.loop, 8, HEAD)
+        self.assertEqual(mark(), f"{HEAD}:deferred:2")
+        bounce.defer(self.loop, 8, NEXT)
+        self.assertEqual((mark(), bounce.deferrals(self.loop, 8, NEXT)), (HEAD, 1))
+
     def test_two_bounces_per_verdict_then_the_review_runs(self):
         self.add("c" * 40, "bounce:0:1", "succeeded", pushed=True)
         self.add("d" * 40, "bounce:0:2", "succeeded", pushed=True)
