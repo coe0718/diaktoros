@@ -373,27 +373,34 @@ def decide(payload: dict, reconsider: str | None = None) -> None:
     where = head_source(current or pr)                  # this PR's, not the commit's
     on_record = bounce.handed_off(loop, where, head, reviews)
     recovered = payload.get(review_kick.RECOVERED) is True
-    if spends(action, recovered, on_record, by_author(loop, sender, author)):
+    own = by_author(loop, sender, author)
+    why = bounced(loop, number, head, author, rounds,
+                  held=own and not explicit and authors_handoff(action, recovered, on_record))
+    # Decided: only now is the handoff acted on (round 15), so a decision the ledger cut short
+    # keeps the record and the seat for the sweep's later delivery.
+    if spends(action, recovered, on_record, own):
         bounce.forget_handoff(loop, where, head)    # acted on now: a later event is not it
-    bounced(loop, st, number, head, action, sender, author, rounds,
-            asked=explicit or not authors_handoff(action, recovered, on_record))
+    if why:
+        release_handoff(loop, st, number, action, sender, author)
+        silence(why)
     queue_review(loop, st, number, head, turn_key, action, sender, author, rounds,
                  handoff=on_record or not recovered)
 
 
-def bounced(loop: dict, st, number: int, head: str, action: str, sender: str, author: str,
-            rounds: int, asked: bool) -> None:
-    """#2795: a fixer head that is not ready goes back to the fixer instead of to its review
-    (``bounce.hold``), the fixer's seat freed first, as a handoff frees it. Only on the fixer's
-    handoff of its own PR (``authors_handoff``); another fixer's request is not its author's
-    handoff. Never when a maintainer asked for this review (their request, a reconsider) or the
-    fixer disputed it (``asked`` then)."""
-    if asked or not by_author(loop, sender, author):
-        return
-    release_handoff(loop, st, number, action, sender, author)
-    why = bounce.hold(loop, number, head, author, rounds, log=log)
-    if why:
-        silence(why)
+def bounced(loop: dict, number: int, head: str, author: str, rounds: int, held: bool) -> str:
+    """#2795: why a fixer head that is not ready goes back to the fixer instead of to its review
+    (``bounce.hold``, which queues its bounce turn), ``""`` when it does not. Only on the fixer's
+    handoff of its own PR (``held``: ``authors_handoff``); another fixer's request is not its
+    author's handoff. Never when a maintainer asked for this review (their request, a
+    reconsider) or the fixer disputed it. Ends the gate with ``silence``, having acted on
+    nothing, when the ledger cannot be read: the sweep delivers the request once it can."""
+    if not held:
+        return ""
+    try:
+        return bounce.hold(loop, number, head, author, rounds, log=log)
+    except bounce.Unreadable as exc:
+        silence(f"head {head[:7]}: what its bounce depends on could not be read ({exc}); "
+                "nothing decided (the sweep delivers it once it reads)")
 
 
 def wait_for_bounce(loop: dict, number: int, head: str) -> None:

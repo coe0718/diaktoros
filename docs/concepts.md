@@ -132,14 +132,16 @@ or running, the gate queues no review of that head for any request, whoever sent
 the review. A ledger that cannot be read (locked, say) is not taken for "no bounce": the gate queues
 nothing, and the watchdog's sweep neither delivers nor calls a stall, until it reads. An event the
 gate sets aside this way, or for an open bounce, leaves the fixer's handoff record as it was, so the
-sweep's later delivery of the request is still known as the fixer's. A bounce spends no verdict and
-counts against the fixer's daily cap. At most two happen per verdict. After that, and at a head
-whose bounce turn has ended, the review runs as before. A bounce turn that ends without a push
-(done, failed or cancelled, or a claim whose read failed for good) hands its head to the reviewer
-gate itself. If that hand-off does not get through, the watchdog's next sweep delivers the head's
-pending review request, as it does any request the gate never saw. It does so even when the sweep
-had already delivered that request before the bounce: each bounce that ends at the head is owed one
-more delivery.
+sweep's later delivery of the request is still known as the fixer's. The gate acts on the handoff
+(spends the record, frees the fixer's seat) only once the whole decision has been read, the fixer's
+statuses included; a read that fails partway decides nothing. A bounce spends no verdict and counts
+against the fixer's daily cap. At most two happen per verdict. After that, and at a head whose
+bounce turn has ended, the review runs as before. A bounce turn that ends without a push (done,
+failed or cancelled, or a claim whose read failed for good) hands its head to the reviewer gate
+itself. If that hand-off does not get through, the watchdog's next sweep delivers the head's pending
+review request, as it does any request the gate never saw. It does so even when the sweep had
+already delivered that request before the bounce: each bounce that ends at the head is owed one more
+delivery.
 
 A maintainer's review request, a `review --reconsider` and a dispute are never sent back. While a
 bounce is open:

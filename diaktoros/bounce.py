@@ -211,15 +211,20 @@ def round_of(turn_key) -> int:
 
 def reason(loop: dict, number: int, db=None, rounds: int = 0) -> str:
     """Why the PR's head goes back to the fixer, ``""`` when it does not (or the file list
-    cannot be read: the review then runs, as before). ``db`` is the run ledger the fixer's
+    cannot be read: the review then runs, as before). ``Unreadable`` when the statuses' ledger
+    cannot be read. ``db`` is the run ledger the fixer's
     statuses are kept in (``finding_status``; None: the host's); ``rounds``, the verdicts spent:
     the no-test rule is the first round's only."""
     from . import findings, state as state_mod
     still = set(findings.open_ids(state_mod.state_for(loop).findings_get(number)))
     # Only a finding still open counts: a status that outlived a newer review (its answers' record
     # failed, say) sends nothing back for a finding that review closed (#2808 review).
-    open_ = [fid for fid in finding_status.not_fixed(ci_fix.db_path() if db is None else db,
-                                                     loop["repo"], number) if fid in still]
+    try:
+        marked = finding_status.not_fixed(ci_fix.db_path() if db is None else db, loop["repo"],
+                                          number, strict=True)
+    except sqlite3.Error as exc:            # not "no statuses": unknown (#2795 round 15)
+        raise Unreadable(f"{type(exc).__name__}: {exc}") from exc
+    open_ = [fid for fid in marked if fid in still]
     if open_:
         return f"the fixer's answers mark {', '.join(open_)} not fixed"
     if rounds:
@@ -261,14 +266,11 @@ def bounces(loop: dict, author: str) -> bool:
 def hold(loop: dict, number: int, head: str, author: str, rounds: int, *, db=None,
          log=lambda _msg: None) -> str:
     """The gate's step before it queues a fixer head's review: ``""`` to queue it, or why it is
-    not queued (a bounce turn at this head is queued or running, or one was queued now)."""
+    not queued (a bounce turn at this head is queued or running, or one was queued now).
+    ``Unreadable`` when the ledger cannot be read: nothing is decided or queued."""
     if not bounces(loop, author):
         return ""
-    try:
-        earlier = rows(loop["repo"], number, db)
-    except Unreadable as exc:
-        return (f"head {head[:7]}: its bounce turns could not be read ({exc}); nothing queued "
-                "until they can (the watchdog's sweep delivers the request then)")
+    earlier = rows(loop["repo"], number, db)
     at_head = [r for r in earlier if r["head"] == head]
     if any(r["state"] in LIVE for r in at_head):
         return f"head {head[:7]} is back with the fixer before its review (a bounce turn is open)"

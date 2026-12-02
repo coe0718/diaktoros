@@ -164,13 +164,15 @@ class Hold(Home):
         # nothing; once the ledger reads, the open bounce is seen again.
         self.hold()                                     # a bounce turn, pending at HEAD
         locked = sqlite3.OperationalError("database is locked")
-        with mock.patch.object(ledger, "connect", side_effect=locked):
+        with mock.patch.object(ledger, "connect", side_effect=locked), \
+                mock.patch.object(gate, "enqueue_isolated") as queued:
             self.assertIsNone(bounce.open_at(self.loop, 8, HEAD, db=self.db))
             self.assertIsNone(bounce.delivery_mark(self.loop, 8, HEAD, db=self.db))
-            why, queued = self.hold(head=NEXT)
-        self.assertEqual(queued, [])
-        self.assertIn("its bounce turns could not be read (OperationalError: database is locked)",
-                      why)
+            with self.files(CODE), self.assertRaisesRegex(bounce.Unreadable, "database is locked"):
+                bounce.hold(self.loop, 8, NEXT, "fixer", 0, db=self.db)
+            with self.assertRaisesRegex(bounce.Unreadable, "database is locked"):
+                bounce.reason(self.loop, 8, db=self.db)     # the fixer's statuses: unknown
+        queued.assert_not_called()
         self.assertTrue(bounce.open_at(self.loop, 8, HEAD, db=self.db))
 
     def test_two_bounces_per_verdict_then_the_review_runs(self):
@@ -230,7 +232,8 @@ def through_gate(loop, st, event, why=UNTESTED, rounds=0, live=None, reviews=(),
             mock.patch.object(gate_reviewer, "check_caps", return_value=rounds), \
             mock.patch.object(gate_reviewer.gate, "block_pr_agent") as review, \
             mock.patch.object(gate_reviewer.observer, "notify"), \
-            mock.patch.object(bounce, "reason", return_value=why), \
+            mock.patch.object(bounce, "reason", **(
+                {"side_effect": why} if isinstance(why, Exception) else {"return_value": why})), \
             bounce_rows, \
             mock.patch.object(gate, "enqueue_isolated", return_value="enqueued") as queued:
         try:
@@ -410,6 +413,40 @@ class Gate(Home):
         _out, review, queued, _release = through_gate(self.loop, self.st, event, live=pr,
                                                       db=self.db)
         self.assertEqual((review.called, queued.called), (True, False))
+
+    def test_a_ledger_that_fails_after_the_wait_leaves_the_handoff_and_the_seat(self):
+        # #2795 review round 15: the gate's first ledger read (the wait) succeeds, then a later
+        # one fails: the bounce rows `hold` reads, or the fixer's statuses `reason` reads. The
+        # author's own handoff then decides nothing: no review, no bounce, no seat freed, and its
+        # record kept. Once the ledger reads, the recovered request is sent back as the handoff.
+        pr = payload("review_requested", "fixer")["pull_request"]
+        connect = ledger.connect
+        for fails in ("rows", "statuses"):
+            with self.subTest(fails=fails):
+                bounce.record_handoff(self.loop, WHERE, HEAD)
+                calls = []
+
+                def second_fails(*args, **kw):     # the statuses' read: `reason`, below
+                    calls.append(args)
+                    if fails == "rows" and len(calls) > 1:
+                        raise sqlite3.OperationalError("database is locked")
+                    return connect(*args, **kw)
+                why = (UNTESTED if fails == "rows"
+                       else bounce.Unreadable("OperationalError: database is locked"))
+                with mock.patch.object(ledger, "connect", side_effect=second_fails):
+                    _out, review, queued, release = through_gate(
+                        self.loop, self.st, payload("review_requested", "fixer"), why=why,
+                        live=pr, db=self.db)
+                self.assertEqual(len(calls), 2, "the wait's read, then `hold`'s")
+                self.assertEqual((review.called, queued.called, release.called),
+                                 (False, False, False))
+                self.assertTrue(bounce.handed_off(self.loop, WHERE, HEAD, []), "kept")
+                later = review_kick.review_requested(self.loop, pr, HEAD, "fixer", True)
+                _out, review, queued, release = through_gate(self.loop, self.st, later, live=pr,
+                                                             db=self.db)
+                self.assertEqual((review.called, queued.called, release.called),
+                                 (False, True, True), "the handoff, sent back")
+                self.assertFalse(bounce.handed_off(self.loop, WHERE, HEAD, []), "spent")
 
     def test_the_handoff_record_keeps_the_heads_handed_over_last(self):
         self.assertFalse(bounce.handed_off(self.loop, WHERE, HEAD, []))
