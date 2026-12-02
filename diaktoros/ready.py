@@ -143,7 +143,7 @@ def assess_kinds(loop: dict, st, pr: dict, reviews, ci_state,
             if stale_approval.is_stale(st.watch(), number, head):
                 add(FAILURE, stale_approval.line(stale_approval.record(st.watch(), number)))
     why[i:i] = acting(loop, number, head, raw, latest)
-    why.extend(_ci_reasons(loop, st, number, head, ci_state))
+    why.extend(_ci_reasons(loop, st, number, head, ci_state, author))
 
     if not isinstance(detail, dict):
         add(PENDING, "mergeability unreadable")
@@ -179,10 +179,12 @@ def assess_kinds(loop: dict, st, pr: dict, reviews, ci_state,
     return why
 
 
-def _ci_reasons(loop: dict, st, number: int, head: str, ci_state) -> list[tuple[str, str]]:
+def _ci_reasons(loop: dict, st, number: int, head: str, ci_state,
+                author: str = "") -> list[tuple[str, str]]:
     """The required checks' reason at this head, if any: unreadable, or not green. A review the
     failed checks hold (``views.red_ci_hold``, #1110) gets its next step, as ``explain`` and the
-    ``ci_failed`` notice give it (#1123): the review waits for a re-run or a push."""
+    ``ci_failed`` notice give it (#1123): the review waits for a re-run or a push, or, on a
+    fixer's merge-only head red on the base it merged, for the base's fix (#2797, #2743)."""
     gating = ci.gating(ci_state, config.required_checks(loop))
     if gating is None:
         return [(PENDING, "CI unreadable at this head")]
@@ -197,7 +199,11 @@ def _ci_reasons(loop: dict, st, number: int, head: str, ci_state) -> list[tuple[
         from . import ci_fix
         from .run_supervisor import production_ledger, views
         if views.red_ci_hold(production_ledger(), loop["repo"], number, head):
-            said += f" — the review is held: {ci_fix.red_hold_step()}"
+            base = (ci_fix.base_red(loop, head, list(gating.failed))
+                    if ci_fix.fixable(loop, author) else "")
+            said += " — the review is held: " + (
+                f"the base: {ci_fix.base_red_why(base, list(gating.failed))}" if base
+                else ci_fix.red_hold_step())
     # A required check that never reported is for the operator (a misnamed or dropped
     # workflow, ci.approval_refusal): nothing ends that wait on its own.
     return [(FAILURE if gating.failed or gating.cancelled

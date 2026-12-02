@@ -95,9 +95,12 @@ def base_red(loop: dict, head: str, failed: list[str]) -> str:
 
 
 def base_red_why(base: str, failed: list[str]) -> str:
-    """What a red head ``base_red`` gave to the base says."""
+    """What a red head ``base_red`` gave to the base says. A green base changes nothing at this
+    head, an immutable commit whose checks stay red (#2796): the base's fix reaches the PR only
+    when it is merged in, as a new head, unless this head's own checks are re-run and pass."""
     return (f"{ci._names(failed)} also red on {base[:7]}, the base commit this head only merged: "
-            "the base's failure, so no CI fix is spent — green once the base is")
+            "the base's failure, so no CI fix is spent — once the base is fixed, merge it into "
+            "the PR (a green base alone leaves this head red), or re-run this head's checks")
 
 
 def red_hold_step(failed: list[str] = ()) -> str:
