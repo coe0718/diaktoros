@@ -373,15 +373,17 @@ def referenced_section(loop: dict, number: int, texts: list[str], closing,
 _SECTION_START = re.compile(
     r"^[ \t>]*(#|[*_]*Not verified:"
     r"|[*_]*(Requirements|Issues filed|Issues to file|Maintainers'? points|Verification"
-    r"|Findings|Summary|Verdict)\b[*_]*\s*(:.*)?$"
+    r"|Findings|Summary|Verdict|CI at this head|What the CI checks at this head cover"
+    r"|Per-test results)\b[*_]*\s*(:.*)?$"
     r"|[*_]*(APPROVE|REQUEST_CHANGES)[*_.]*\s*$|[*_]*F\d+\b[*_]*\s*[\[:])", re.IGNORECASE)
 
 
 def starts_section(line: str) -> bool:
     """Whether ``line`` opens a review section rather than filling the one above it: a
     ``Requirements`` heading in any form the broker accepts (plain, bold or ``#``, with a note),
-    any other ``#`` or bold-only heading, or ``_SECTION_START``. The broker's ``Interactions:``
-    check (#538) ends a bare label's section with it, so an empty one is not read as filled."""
+    any other ``#`` or bold-only heading, or ``_SECTION_START`` (with the CI sections the review
+    prompt names, plain too, #2772). The broker's ``Interactions:`` check (#538) ends a bare
+    label's section with it, so an empty one is not read as filled."""
     return bool(HEADING.match(line) or _ANY_HEADING.match(line) or _SECTION_START.match(line))
 
 
