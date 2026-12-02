@@ -147,9 +147,9 @@ def unsettled_ci(checks, after_ci: bool) -> str:
 
 
 def _ci_hold_text(head: str, checks, fixing: bool, red: bool, review_only: bool,
-                  base: str = "") -> str:
-    """The hold's one line, from the gated ``checks`` that decided it; ``base``: the base commit
-    red on the same checks (``ci_fix.base_red``)."""
+                  why: str = "") -> str:
+    """The hold's one line, from the gated ``checks`` that decided it; ``why``: what keeps a red
+    fixer's head from the fixer when its CI fixes are not done (``TurnHolds._red_why``, #2791)."""
     from .. import ci
     return run_supervisor.ci_hold_line(head, (
                f"{len(checks.cancelled)} check(s) cancelled, re-run them on "
@@ -160,9 +160,7 @@ def _ci_hold_text(head: str, checks, fixing: bool, red: bool, review_only: bool,
                f"{len(checks.failed)} {run_supervisor.CI_FAILED_WAIT} "
                f"({ci._names(checks.failed[:5])}); "
                + ("no fixer takes a review-only PR" if review_only else
-                  f"also red on {base[:7]}, the base commit this head only merged: the base's "
-                  "failure" if base else
-                  "the fixer's CI fixes are done")
+                  why or "the fixer's CI fixes are done")
                if red else
                f"{len(checks.missing)} required check(s) never reported "
                f"({ci._names(checks.missing[:5])}); check the name"

@@ -116,9 +116,10 @@ class TurnHolds:
         # sweep): no review verdict is spent on code that does not build. Budget spent, or this head's turn
         # done without a new head: it waits for green or a new head, like a review-only PR's (#1110).
         # #2743: red on the base commit a merge-only head merged is the base's failure: no
-        # CI-fix turn, and the review waits for green as a spent budget's would.
+        # CI-fix turn, and the review waits for green as a spent budget's would. Read past the
+        # CI wait too, so the held line still names the base (#2791).
         base = (ci_fix.base_red(loop, row['head'], checks.failed)
-                if checks is not None and checks.failed and not expired
+                if checks is not None and checks.failed
                 and ci_fix.fixable(loop, author) else "")
         fixing = bool(checks is not None and checks.failed and not expired and not base
                       and ci_fix.fixer_first(loop, number=row['pr'], head=row['head'],
@@ -133,8 +134,30 @@ class TurnHolds:
         if checks is not None and (
                 fixing or red
                 or _turns.unsettled_ci(checks, after_ci)):
-            return _turns._ci_hold_text(row['head'], checks, fixing, red, review_only, base)
+            why = self._red_why(row, loop, base) if red and not review_only else ""
+            return _turns._ci_hold_text(row['head'], checks, fixing, red, review_only, why)
         return None
+
+    def _red_why(self, row, loop: dict, base: str) -> str:
+        """Why a red fixer's head is not the fixer's, for the held line (#2791): the merged
+        base's red, this head's CI fix still to run (past the CI wait), or none spent at this
+        head; never a budget not spent. "" when its CI fixes are done: the budget is spent, or
+        this head's turn ran (``_ci_hold_text`` then says so)."""
+        from .. import ci_fix, config
+        if base:
+            return (f"also red on {base[:7]}, the base commit this head only merged: the base's "
+                    "failure")
+        runs = ci_fix.rows(loop['repo'], row['pr'], self.db)
+        at_head = [r for r in runs if r['head'] == row['head']]
+        if any(r['state'] in ci_fix.LIVE for r in at_head):
+            return "this head's CI fix is still to run"
+        if (ci_fix.spent(runs) >= config.ci_fix_cap(loop)
+                or not all(map(ci_fix.ended_on_base, at_head))):
+            return ""
+        if at_head:                  # only turns ended on the base's red (ci_fix.BASE_ENDED)
+            return ("no CI fix was spent at this head: its turn ended on the merged base's red, "
+                    "which no longer reads red on them (green, or its CI unreadable)")
+        return "no CI fix was spent at this head yet"
 
     def _ci_poll(self, row) -> bool:
         """The claim's cheap path for a reviewer row held for CI (#1648): re-read only what
