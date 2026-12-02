@@ -169,8 +169,17 @@ class Explain(fg.Base):
         db = config.host_path("ledger")
         hold_reviewer(db, fg.REPO, 7, fg.HEAD)
         self.age_past_the_ci_wait(db)
-        report, _ = self.explain_live(ci.CIState(cancelled=["verticals"]))
-        self.assertIn("nothing is yours to do", report["next"]["action"])
+        for now in (ci.CIState(cancelled=["verticals"]), ci.CIState()):     # cancelled, missing
+            with self.subTest(now=now):
+                report, _ = self.explain_live(now)
+                action = report["next"]["action"]
+                self.assertIn("nothing is yours to do", action)
+                # #2776: not "none is cancelled or missing": the wait ran out, the check is named.
+                self.assertNotIn("is cancelled or is missing now", action)
+                self.assertIn('the CI wait (60 min from when the turn was queued) has run out, so '
+                              'the required check(s) cancelled or never reported ("verticals") no '
+                              'longer hold it', action)
+                self.assertIn("`hermes dk ready` still reports them", action)
 
     def test_a_passing_rerun_on_a_conflicting_pr_is_held_for_the_conflict(self):
         # #2775: red, then green but now dirty: the worker holds the turn for the conflict

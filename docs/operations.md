@@ -269,7 +269,8 @@ reported, or one is still running with `review_after_ci` on, it says the review 
 for that and gives that hold's own step (re-run the cancelled check, check the missing name, or
 wait for the running one), as the worker holds it within its one-hour CI wait. Only once
 nothing holds it does it say the held turn's next CI poll starts the review, with nothing for
-you to do. When CI
+you to do; past that wait, it names any cancelled or missing check that no longer holds the review
+but still stands, as `ready` reports it (#2776). When CI
 cannot be read it shows the hold as last recorded, which lists at most five checks. Only a fixer's PR with
 `fix_ci` off is still reviewed red, because that verdict is how the fixer hears of it.
 

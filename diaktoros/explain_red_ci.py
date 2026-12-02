@@ -12,16 +12,18 @@ from . import config
 
 
 def _ci_now(c, created: float) -> tuple[str, list[str]]:
-    """What the head's required checks say now, beside a recorded red-CI hold (#1123 review F1):
-    ``("red", failed)`` while required checks still fail (every name, from CI, not the bounded
-    held line, F2); ``("cancelled" | "missing" | "pending", names)`` while none fails but the
-    worker's own rule (``turns.unsettled_ci``, inside the CI wait from ``created``) still holds
-    the turn for them (review F3); ``("settled", [])`` once nothing holds it (the held turn's
-    next CI poll starts the review, nobody need act); or ``("unread", [])`` when CI could not
-    be read (``explain_facts`` reads it only under a red hold; a test's facts may carry none).
+    """What the head's required checks say now, beside a recorded red-CI hold (#1123 review F1).
     First, as the worker's ``_ci_hold_reason`` asks it, ``("conflict", [])`` while the PR as
     read now conflicts with its base inside the CI wait: GitHub runs no CI on it, so the turn
-    stays held for that whatever the checks say, until a merge push supersedes the head (#2775)."""
+    stays held for that whatever the checks say, until a merge push supersedes the head (#2775).
+    Then ``("unread", [])`` when CI could not be read (``explain_facts`` reads it only under a
+    red hold; a test's facts may carry none); ``("red", failed)`` while required checks still
+    fail (every name, from CI, not the bounded held line, F2); ``("cancelled" | "missing" |
+    "pending", names)`` while none fails but the worker's own rule (``turns.unsettled_ci``,
+    inside the CI wait from ``created``) still holds the turn for them (review F3); else
+    ``("settled", names)``: nothing holds it (the held turn's next CI poll starts the review,
+    nobody need act), ``names`` the required checks still cancelled or missing, which past the
+    CI wait no longer hold it (#2776; inside it there are none)."""
     from . import ci, run_supervisor
     from .run_supervisor import turns as sup_turns
     expired = sup_turns.ci_wait_expired({"created": created})
@@ -35,7 +37,9 @@ def _ci_now(c, created: float) -> tuple[str, list[str]]:
     if gating.failed:
         return "red", list(gating.failed)
     held = "" if expired else sup_turns.unsettled_ci(gating, config.review_after_ci(c.loop))
-    return (held, list(getattr(gating, held))) if held else ("settled", [])
+    if held:
+        return held, list(getattr(gating, held))
+    return "settled", list(gating.cancelled) + list(gating.missing)
 
 
 def read_hold(c, db) -> None:
@@ -68,10 +72,8 @@ def next_step(c) -> tuple[str, str] | None:
     if c.red_now == "settled":
         return "wait", (f"the reviewer's held turn at head {c.short} re-reads CI on its next poll "
                         f"(every {run_supervisor.CI_POLL_S}s while a worker lingers; the watchdog "
-                        "sweep is the backstop) and starts the review: no required check fails, "
-                        "is cancelled or is missing now, and none still running holds it, so "
-                        "nothing is yours to do; if it stays held, "
-                        f"`hermes dk status --loop {c.loop['id']}` shows its row")
+                        f"sweep is the backstop) and starts the review: {_settled_why(c)}; if it "
+                        f"stays held, `hermes dk status --loop {c.loop['id']}` shows its row")
     if c.red_now in _UNSETTLED_STEP:
         return _next_unsettled(c)
     if (c.red_now == "red" and ci_fix.fixable(c.loop, c.author)
@@ -101,11 +103,29 @@ _UNSETTLED_STEP = {
 def _next_unsettled(c) -> tuple[str, str]:
     """``next_step`` once no required check fails but a cancelled, missing or running one
     still holds the turn: the step the worker's own hold line gives for it (``_ci_hold_text``)."""
-    from . import ci, run_supervisor
+    from . import ci
     kind, text = _UNSETTLED_STEP[c.red_now]
-    wait = f"{run_supervisor.CI_WAIT_MAX_S // 60} min from when the turn was queued"
-    return kind, (text.format(names=ci._names(c.red_failed), wait=wait)
+    return kind, (text.format(names=ci._names(c.red_failed), wait=_wait())
                   + f" — at head {c.short}, the reviewer's turn is held, nothing spent; CI read now")
+
+
+def _settled_why(c) -> str:
+    """Why nothing holds a settled red hold: nothing is cancelled or missing, or, past the CI
+    wait, the ones that are no longer hold it, though they still stand (#2776)."""
+    if not c.red_failed:
+        return ("no required check fails, is cancelled or is missing now, and none still running "
+                "holds it, so nothing is yours to do")
+    from . import ci
+    return (f"no required check fails, and the CI wait ({_wait()}) has run out, so the required "
+            f"check(s) cancelled or never reported ({ci._names(c.red_failed)}) no longer hold it: "
+            "nothing is yours to do for the review to start, though they still stand (`hermes dk "
+            "ready` still reports them, and an APPROVE is refused until they pass)")
+
+
+def _wait() -> str:
+    """The worker's CI wait, as the hold steps word it."""
+    from . import run_supervisor
+    return f"{run_supervisor.CI_WAIT_MAX_S // 60} min from when the turn was queued"
 
 
 def _base(c) -> str:
