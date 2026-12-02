@@ -22,6 +22,8 @@ process or nothing:
   so ``send`` sends nothing: it fails closed rather than signal a bare number. There a lingering
   worker cannot be ended through ``workers.signal_lingerer``; a test's ``wait_for_workers`` then
   kills it past its timeout and fails, as it does for a worker on a filesystem without ``flock``.
+  Such a host is outside what the tests that need a signal to land support: ``can_pin`` says
+  whether this host has a source, and those tests skip without one (#2788).
 
 The pin may be read slowly (``ps`` is a process to start), so ``workers.signal_lingerer`` pins
 before it takes the worker's gate, and bounds the recheck it makes under the gate with
@@ -159,3 +161,12 @@ def pinned(pid: int):
     finally:
         if fd is not None:
             os.close(fd)
+
+
+def can_pin() -> bool:
+    """Whether some source here can pin a process (#2788): a pidfd, a readable
+    ``/proc/<pid>/stat`` or a ``ps`` that answers, asked of this process. Without one ``send``
+    sends nothing (#2448 F2), so no lingering worker can be ended here: the tests that need a
+    signal to land skip on such a host rather than fail. The send itself is not relaxed."""
+    with pinned(os.getpid()) as me:
+        return me is not None and (me.fd is not None or me.started is not None)

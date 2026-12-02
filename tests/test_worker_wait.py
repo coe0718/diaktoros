@@ -22,11 +22,16 @@ import unittest
 from unittest.mock import patch
 
 from diaktoros import run_supervisor
-from diaktoros.run_supervisor import workers
+from diaktoros.run_supervisor import pidpin, workers
 import worker_wait
 
 HANG = "import time; time.sleep(60)"
 HAVE_PS = shutil.which("ps") is not None      # the start-time source without /proc (#2448 F3)
+# A host with no pidfds, no readable /proc/<pid>/stat and no ps that answers can pin no process,
+# so signal_lingerer sends nothing there (#2448 F2): the tests that need a signal to land skip.
+needs_pin = unittest.skipUnless(
+    pidpin.can_pin(), "no pidfd, /proc/<pid>/stat or ps here to pin a process: "
+    "signal_lingerer fails closed, so no lingering worker can be ended (#2788)")
 # What linger_for_ci does around its wait: hold the mark (the real context manager), then wait.
 LINGER = ("import sys, time; from pathlib import Path; "
           "from diaktoros.run_supervisor import workers\n"
@@ -73,6 +78,7 @@ class EndLingeringWorkers(unittest.TestCase):
     def polled_waiting_row(self):
         self.ledger("waiting", f"{run_supervisor.CLAIM_READ_FAILED}: 502")
 
+    @needs_pin
     def test_a_marked_lingering_worker_is_ended(self):
         self.polled_waiting_row()
         proc = self.lingerer()
@@ -80,6 +86,7 @@ class EndLingeringWorkers(unittest.TestCase):
         self.assertEqual(proc.wait(10), -signal.SIGTERM)
         worker_wait.wait_for_workers(self.root, timeout=5)
 
+    @needs_pin
     def test_a_hung_process_beside_a_polled_waiting_row_and_a_lingerer_still_fails_the_wait(self):
         # #1811: the ledger shows a linger, and one worker is lingering; the other process under
         # the same root is stuck. Only the marked one is ended, so the exit check fails.
@@ -166,6 +173,7 @@ class EndLingeringWorkers(unittest.TestCase):
         with self.assertRaises(AssertionError):
             worker_wait.wait_for_workers(self.root, timeout=0.3)
 
+    @needs_pin
     def test_a_signal_is_sent_only_to_a_worker_that_is_still_in_its_wait(self):
         self.polled_waiting_row()
         proc = self.lingerer()
@@ -175,6 +183,7 @@ class EndLingeringWorkers(unittest.TestCase):
         self.assertFalse(workers.signal_lingerer(self.db, stuck.pid, signal.SIGTERM))
         self.assertIsNone(stuck.poll())
 
+    @needs_pin
     def test_a_worker_leaving_its_wait_cannot_work_until_an_authorised_signal_lands(self):
         # #1830 F1: the signaler has checked the held mark; the worker now tries to leave. It
         # must stay in _leave (on the gate's lock) until the signal is sent, never reach work.
@@ -310,6 +319,7 @@ class EndLingeringWorkers(unittest.TestCase):
         with self.assertRaises(AssertionError):
             worker_wait.wait_for_workers(self.root, timeout=0.3)
 
+    @needs_pin
     def test_a_signal_waits_for_the_gate_only_for_a_bounded_time(self):
         # #1830 F4: a signaler that cannot get the gate's lock gives up, without a signal.
         db = self.root / "runs.sqlite"

@@ -1,4 +1,4 @@
-"""``workers.signal_lingerer`` with a slow identity source (#2787).
+"""``workers.signal_lingerer`` with a slow identity source (#2787), or none (#2788).
 
 Without pidfds or ``/proc`` (macOS), ``pidpin`` pins a worker by the start time ``ps`` gives,
 and ``ps`` is a process to start: it can be slow. A worker leaving its wait waits at most
@@ -6,9 +6,13 @@ and ``ps`` is a process to start: it can be slow. A worker leaving its wait wait
 under the gate that takes longer had the worker end itself while ``signal_lingerer`` reported
 that nothing was sent. The pin is now read before the gate is taken, and the recheck under it
 is bounded inside ``GATE_WAIT``: what ``signal_lingerer`` returns is what became of the worker.
+
+With no source at all the send fails closed, so no lingering worker can be ended: that host is
+outside what the signal tests support, and ``pidpin.can_pin`` is what they skip on (#2788).
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import fcntl
+import importlib.util
 import os
 from pathlib import Path
 import signal
@@ -17,12 +21,20 @@ import time
 import unittest
 from unittest.mock import patch
 
+from diaktoros import run_supervisor
 from diaktoros.run_supervisor import pidpin, workers
 import test_worker_wait
 
 SLOW = workers.GATE_WAIT + 0.5          # a ps slower than a leaving worker waits for its gate
 STARTED = "Sat Nov 28 10:00:00 2026"    # what the slow ps says of the worker, every time
 NO_PS = "diaktoros.run_supervisor.pidpin._ps_start"
+# The tests of test_worker_wait.EndLingeringWorkers that need a signal to land (#2788).
+SIGNAL_TESTS = (
+    "test_a_marked_lingering_worker_is_ended",
+    "test_a_hung_process_beside_a_polled_waiting_row_and_a_lingerer_still_fails_the_wait",
+    "test_a_signal_is_sent_only_to_a_worker_that_is_still_in_its_wait",
+    "test_a_worker_leaving_its_wait_cannot_work_until_an_authorised_signal_lands",
+    "test_a_signal_waits_for_the_gate_only_for_a_bounded_time")
 # A worker with the real GATE_WAIT that leaves its wait on '<db>.wake', then goes to work.
 LEAVES = ("import os, sys, time; from pathlib import Path\n"
           "from diaktoros.run_supervisor import workers\n"
@@ -109,6 +121,36 @@ class BoundedRecheck(unittest.TestCase):
         self.assertLess(time.monotonic() - start, workers.GATE_WAIT)
         self.assertEqual(sent, [], "a signal was sent with no identity read in time")
 
+
+class PinnableHost(unittest.TestCase):
+    """#2788: ``can_pin`` is the skip condition of the tests that need a signal to land."""
+
+    def test_with_no_pidfd_no_proc_and_no_ps_nothing_can_be_pinned(self):
+        with test_worker_wait.no_proc(), patch(NO_PS, return_value=None):
+            self.assertFalse(pidpin.can_pin())
+
+    def test_any_one_source_is_enough(self):
+        with test_worker_wait.no_proc(), patch(NO_PS, return_value=STARTED):
+            self.assertTrue(pidpin.can_pin())           # ps alone, as on macOS
+        with patch("diaktoros.run_supervisor.pidpin._pidfd_open", return_value=None), \
+                patch.object(run_supervisor, "_pid_start_ticks", return_value=100), \
+                patch(NO_PS, return_value=None):
+            self.assertTrue(pidpin.can_pin())           # /proc alone
+
+    def test_the_signal_tests_skip_on_a_host_that_cannot_pin(self):
+        # test_worker_wait loaded afresh with all three sources gone: its signal tests, which
+        # would fail there, are skipped with the reason instead (#2788).
+        spec = importlib.util.spec_from_file_location(
+            "test_worker_wait_unpinnable", Path(test_worker_wait.__file__))
+        module = importlib.util.module_from_spec(spec)
+        with test_worker_wait.no_proc(), patch(NO_PS, return_value=None):
+            spec.loader.exec_module(module)
+        result = unittest.TestResult()
+        unittest.TestSuite(module.EndLingeringWorkers(name) for name in SIGNAL_TESTS).run(result)
+        self.assertEqual(sorted(test.id().rsplit(".", 1)[1] for test, _ in result.skipped),
+                         sorted(SIGNAL_TESTS))
+        self.assertTrue(all("#2788" in why for _, why in result.skipped))
+        self.assertEqual((result.failures, result.errors), ([], []))
 
 if __name__ == "__main__":
     unittest.main()
