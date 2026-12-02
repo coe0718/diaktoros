@@ -582,8 +582,9 @@ class TrustedFetchTests(unittest.TestCase):
 
         # The redirect target's host must differ from the allowed origin
         # ("127.0.0.1") so the host check has something to catch: a single
-        # 127.0.0.1 stand-in would match the allowed origin and the test would
-        # pass vacuously. Linux uses a distinct loopback IP (127.0.0.2); macOS
+        # 127.0.0.1 stand-in would match the allowed origin, so the hop would be
+        # taken and the test would fail: FetchDenied not raised (#2783). Linux
+        # uses a distinct loopback IP (127.0.0.2); macOS
         # needs an explicitly configured alias for 127.0.0.2, so only Darwin
         # uses a different hostname ("localhost") instead.
         allowed = CodeloadServer(body=self.tarball, host="127.0.0.1")   # never contacted
