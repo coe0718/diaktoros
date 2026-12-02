@@ -20,9 +20,12 @@ HEADED = "looks fine\nInteractions:\n- CI runs first; no conflict\nNot verified:
 # Lines that open another section, so a bare `Interactions:` label right above them is empty
 # (vex F3): the Requirements heading in its plain, bold and `#` forms, other review sections,
 # a verdict word and a finding line.
+CI_SECTIONS = ("CI at this head", "What the CI checks at this head cover", "Per-test results")
 EMPTY_BELOW = ("Requirements", "**Requirements**", "Requirements:", "## Requirements",
                "Requirements (all met)", "Issues filed", "**Verification**", "Verification:",
-               "REQUEST_CHANGES", "F3 [correctness]: x.py:1: wrong", "F2: fixed")
+               "REQUEST_CHANGES", "F3 [correctness]: x.py:1: wrong", "F2: fixed",
+               # #2772: the CI sections the review prompt names, in their plain form too.
+               *CI_SECTIONS, "CI at this head:", "**CI at this head**")
 
 
 def flat(text: str) -> str:
@@ -52,6 +55,13 @@ class Rule(unittest.TestCase):
                       "**ci.approval_refusal** runs first; no conflict"):
             with self.subTest(below=below):
                 self.assertTrue(broker.has_interactions(f"ok\nInteractions:\n{below}"))
+
+    def test_the_ci_sections_are_the_prompts(self):
+        # #2772: the labels the broker ends an empty section on are the ones the prompt names,
+        # so a renamed section in the prompt fails here rather than turning a label into content.
+        for name in CI_SECTIONS:
+            with self.subTest(name=name):
+                self.assertIn(f"**{name}**", prompts.ISOLATED_REVIEWER)
 
     def test_prompt_names_every_path_the_broker_checks(self):
         # One rule, stated once in code and once to the seat: they must name the same paths.
@@ -125,7 +135,7 @@ class Entry(Base):
     def test_empty_heading_before_requirements_is_refused(self):
         # vex F3: `Interactions:` with a plain or bold `Requirements` heading right below it is
         # an empty section; the live broker refuses it and posts nothing.
-        for below in ("Requirements", "**Requirements**"):
+        for below in ("Requirements", "**Requirements**", "CI at this head"):    # #2772
             with self.subTest(below=below):
                 self.posts.clear()
                 server, got = self.review([{"filename": "diaktoros/ci.py"}], "APPROVE",

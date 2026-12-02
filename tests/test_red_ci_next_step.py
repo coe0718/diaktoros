@@ -168,12 +168,42 @@ class Explain(fg.Base):
         # turns.ci_wait_expired: past CI_WAIT_MAX_S only red holds, so explain agrees.
         db = config.host_path("ledger")
         hold_reviewer(db, fg.REPO, 7, fg.HEAD)
+        self.age_past_the_ci_wait(db)
+        for now in (ci.CIState(cancelled=["verticals"]), ci.CIState()):     # cancelled, missing
+            with self.subTest(now=now):
+                report, _ = self.explain_live(now)
+                action = report["next"]["action"]
+                self.assertIn("nothing is yours to do", action)
+                # #2776: not "none is cancelled or missing": the wait ran out, the check is named.
+                self.assertNotIn("is cancelled or is missing now", action)
+                self.assertIn('the CI wait (60 min from when the turn was queued) has run out, so '
+                              'the required check(s) cancelled or never reported ("verticals") no '
+                              'longer hold it', action)
+                self.assertIn("`hermes dk ready` still reports them", action)
+
+    def test_a_passing_rerun_on_a_conflicting_pr_is_held_for_the_conflict(self):
+        # #2775: red, then green but now dirty: the worker holds the turn for the conflict
+        # (turn_holds._ci_hold_reason), so explain gives the merge step, not "settled".
+        db = config.host_path("ledger")
+        hold_reviewer(db, fg.REPO, 7, fg.HEAD)
+        self.live = {**self.live, "mergeable_state": "dirty"}
+        report, _ = self.explain_live(ci.CIState(passed=["verticals"]))
+        self.assert_still_held(report, "operator", "merge main into the branch")
+        # #2831: the step says the hold ends at the merge push or the CI wait, whichever first.
+        self.assertIn(f"supersedes head {fg.HEAD[:7]} or the CI wait (60 min from when the turn "
+                      "was queued) runs out, whichever comes first", report["next"]["action"])
+        self.assertIn(f"the review at head {fg.HEAD[:7]}, held for red CI, is now held because "
+                      "the PR conflicts with main — GitHub runs no CI on it", report["blockers"])
+        # Past the CI wait the worker no longer holds a conflict, and neither does explain.
+        self.age_past_the_ci_wait(db)
+        report, _ = self.explain_live(ci.CIState(passed=["verticals"]))
+        self.assertIn("nothing is yours to do", report["next"]["action"])
+
+    def age_past_the_ci_wait(self, db):
         from diaktoros import run_supervisor
         with ledger.connect(db) as con:
             con.execute("UPDATE runs SET created=? WHERE delivery=?",
                         (time.time() - run_supervisor.CI_WAIT_MAX_S - 60, "d-review"))
-        report, _ = self.explain_live(ci.CIState(cancelled=["verticals"]))
-        self.assertIn("nothing is yours to do", report["next"]["action"])
 
     def test_unreadable_ci_falls_back_to_the_recorded_hold_and_says_so(self):
         line = hold_reviewer(config.host_path("ledger"), fg.REPO, 7, fg.HEAD)
@@ -196,6 +226,9 @@ class Explain(fg.Base):
         self.assertIn(f'the base: "verticals" also red on {base[:7]}, the base commit this head '
                       "only merged", nxt["action"])
         self.assertNotIn("re-run the failed", nxt["action"])
+        # #2796: the base's fix reaches this head only merged in; a green base alone does not.
+        self.assertIn("merge it into the PR", nxt["action"])
+        self.assertNotIn("green once the base", nxt["action"])
         # The base green, or no merge-only head: the PR's own step, as before.
         for merged, base_ci in ((base, ci.CIState(passed=["verticals"])), (None, RED)):
             with self.subTest(merged=merged):
@@ -251,6 +284,19 @@ class Ready(unittest.TestCase):
         text = self.run_ready()
         self.assertIn("required checks not green — failed: \"tests\" — the review is held: "
                       + STEP, text)
+
+    def test_ready_names_the_base_on_a_merge_only_head_red_on_it(self):
+        # #2797: a fixer's merge-only head red on the base it merged gets explain's base step.
+        from diaktoros import merge_only
+        self.loop.update(fix_ci=True, unattended_fixer_push=True)
+        self.add(1, approved=False, ci_state=ci.CIState(failed=["tests"]))
+        self.ci[9] = ci.CIState(failed=["tests"])                   # the merged base, HEAD[9]
+        hold_reviewer(production_ledger(), self.loop["repo"], 1, tr.HEAD[1])
+        with mock.patch.object(merge_only, "merged_base", return_value=tr.HEAD[9]) as merged:
+            text = self.run_ready()
+        merged.assert_called_with(self.loop, tr.HEAD[1])
+        self.assertIn(f'the review is held: the base: "tests" also red on {tr.HEAD[9][:7]}', text)
+        self.assertNotIn(STEP, text)
 
     def test_ready_without_a_held_review_adds_no_step(self):
         self.add(1, approved=False, ci_state=ci.CIState(failed=["tests"]))

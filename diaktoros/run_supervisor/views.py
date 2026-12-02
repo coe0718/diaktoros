@@ -758,10 +758,10 @@ def next_step(row: dict, loop_id: str = 'LOOP') -> str:
                 "(recorded earliest recheck on the next event or armed watchdog sweep; "
                 "a start still depends on host eligibility)")
     if row['state'] == 'cancelled' and run_supervisor.operator_cancelled(row['error']) and row.get('write') is None:
-        # Not a failure (#1148): nothing re-arms it but this, on purpose.
+        # Not a failure (#1148): nothing re-arms it but this, pinned to this row's run (#2786).
         return (f"cancelled by an operator, no external write — a new head queues a fresh run; "
                 f"to re-arm this one: hermes dk retry --loop {loop_id} --pr {row['pr']} "
-                f"--seat {row['seat']}")
+                f"--seat {row['seat']}" + (f" --run {row['id']}" if row.get('id') else ""))
     if row.get('write') is None and ((row['state'] == 'cancelled' and run_supervisor.policy_cancelled(row['error']))
                                  or run_supervisor.policy_hold(row['error'])):
         # The retry names the row's own seat: `retry --seat fixer` filters an issue_fixer row out.
