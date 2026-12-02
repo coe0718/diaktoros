@@ -324,6 +324,9 @@ class Sweep(unittest.TestCase):
             notices, queued = self.run_sweep(state=read)
             self.assertEqual(queued, [])
             self.assertIn('the base: "tests (3.11)" also red on eeeeeee', notices[0][1]["next_turn"])
+            # #2796: a green base does not turn this head green; the fix is merged in.
+            self.assertIn("merge it into the PR", notices[0][1]["next_turn"])
+            self.assertNotIn("green once the base", notices[0][1]["next_turn"])
             states[base] = ci.CIState(passed=["tests (3.11)"])
             notices, queued = self.run_sweep(state=read)
             self.assertEqual(len(queued), 1)

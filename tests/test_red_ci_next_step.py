@@ -196,6 +196,9 @@ class Explain(fg.Base):
         self.assertIn(f'the base: "verticals" also red on {base[:7]}, the base commit this head '
                       "only merged", nxt["action"])
         self.assertNotIn("re-run the failed", nxt["action"])
+        # #2796: the base's fix reaches this head only merged in; a green base alone does not.
+        self.assertIn("merge it into the PR", nxt["action"])
+        self.assertNotIn("green once the base", nxt["action"])
         # The base green, or no merge-only head: the PR's own step, as before.
         for merged, base_ci in ((base, ci.CIState(passed=["verticals"])), (None, RED)):
             with self.subTest(merged=merged):
