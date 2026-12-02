@@ -354,27 +354,32 @@ def sweep(loop: dict, st, prs: list, log=lambda _msg: None) -> None:
 
 
 def _identity(loop: dict, st, number: int, head: str, base: bool) -> str:
-    """The ``ci_failed`` notice's identity at this head: one per attribution while it holds, a
-    new one each time it changes (#2790). The n-th attribution at a head is ``A#n``; the first two
-    keep their plain names (``ci_failed``, then ``BASE_IDENTITY``) as before. Attributions
-    alternate, so the ledger's chain is walked: the last one recorded is the one standing."""
-    from . import observer
-    want, other = (BASE_IDENTITY, "ci_failed") if base else ("ci_failed", BASE_IDENTITY)
-
-    def name(a: str, n: int) -> str:
-        return a if n == 0 or (n == 1 and a == BASE_IDENTITY) else f"{a}#{n}"
-
-    def seen(ident: str) -> bool:
-        return bool(observer.recorded(st, observer.key_for(loop, number, head, "ci_failed",
-                                                           ident)))
-    try:      # plain ``ci_failed`` is only ever the first, so it wins over a plain base
-        last = next((a for a in ("ci_failed", BASE_IDENTITY) if seen(a)), None)
-        n = 0
-        while last and seen(name(flip := other if last == want else want, n + 1)):
-            last, n = flip, n + 1
-    except Exception:  # noqa: BLE001 - an unreadable ledger: notify says so, as before
+    """The ``ci_failed`` notice's identity at this head (#2790): the newest one the observer
+    ledger holds here while the attribution is unchanged (sent once), a fresh ``<name>#<n>`` when
+    it changed. Newest is the highest ``#n`` (the plain names are 0, ordered by time, as an older
+    ledger may hold them either way round), over the entries ``notify`` would not prune, so the
+    order survives retention (#2835 F1, F2). An unreadable ledger: the plain name, as before."""
+    import time
+    from . import observer, state
+    want = BASE_IDENTITY if base else "ci_failed"
+    prefix = observer.key_for(loop, number, head, "ci_failed", "-")[:-1]
+    try:
+        with observer._lock(st.observations):
+            entries = observer._read(st.observations)["entries"]
+    except Exception:  # noqa: BLE001 - notify says the ledger is unreadable, as before
         return want
-    return want if last is None else name(want, n if last == want else n + 1)
+    now, seen = time.time(), []
+    for key, entry in entries.items():
+        at = state.mark_at(entry)
+        if (key.startswith(prefix) and isinstance(entry, dict) and not (
+                entry.get("status") in ("delivered", "failed")
+                and (at is None or now - at > observer.RETENTION_S))):
+            name, _, n = key[len(prefix):].partition("#")
+            seen.append((int(n) if n.isdigit() else 0, at or 0.0, name, key[len(prefix):]))
+    if not seen:
+        return want
+    newest = max(seen)
+    return newest[3] if newest[2] == want else f"{want}#{newest[0] + 1}"
 
 
 def _plan(loop: dict, number: int, head: str, failed: list[str]) -> tuple[str, str]:

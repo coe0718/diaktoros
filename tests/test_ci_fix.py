@@ -391,22 +391,59 @@ class Sweep(unittest.TestCase):
         self.assertEqual(len(sent), 2, sent)
         self.assertIn("also red on eeeeeee", sent[1])
 
-    def test_a_change_of_attribution_at_a_head_is_a_fresh_notice_each_time(self):
-        # #2790, through the real observer ledger: fixer, base red, base green again while the
-        # fixer's turn waits, then red again. Each change is a notice; an unchanged one is not.
+    def ledger_sweeps(self, st, bases, first=True):
+        """One sweep per merged base (None: the base is not red), through the real observer
+        ledger in ``st``; the texts each sweep sent."""
+        waiting = [{"head": self.PRS[0]["head"]["sha"], "state": "pending", "error": ""}]
+        sent = []
+        for base in bases:
+            with mock.patch("diaktoros.merge_only.merged_base", return_value=base):
+                sent.append(self.run_sweep(rows=[] if first and not sent else waiting, st=st)[0])
+        return sent
+
+    def ledger(self):
         import tempfile
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        st = mock.Mock(observations=Path(tmp.name) / "observations.json")
-        waiting = [{"head": self.PRS[0]["head"]["sha"], "state": "pending", "error": ""}]
-        sent = []
-        for base in (None, "e" * 40, None, None, "e" * 40, "e" * 40):
-            with mock.patch("diaktoros.merge_only.merged_base", return_value=base):
-                sent.append(self.run_sweep(rows=waiting if sent else [], st=st)[0])
+        return mock.Mock(observations=Path(tmp.name) / "observations.json")
+
+    def test_a_change_of_attribution_at_a_head_is_a_fresh_notice_each_time(self):
+        # #2790, through the real observer ledger: fixer, base red, base green again while the
+        # fixer's turn waits, then red again. Each change is a notice; an unchanged one is not.
+        sent = self.ledger_sweeps(self.ledger(), (None, "e" * 40, None, None, "e" * 40, "e" * 40))
         self.assertEqual([len(s) for s in sent], [1, 1, 1, 0, 1, 0], sent)
         self.assertIn("also red on eeeeeee", sent[1][0])
         self.assertIn("CI-fix turn is already queued", sent[2][0])
         self.assertIn("also red on eeeeeee", sent[4][0])
+
+    def test_a_ledger_from_before_2790_with_the_base_first_still_orders_by_time(self):
+        # #2835 F1: an older sweep recorded the base's plain identity, then the fixer's. The fixer's
+        # is the newer, so the base red again is a change: a notice, then nothing while unchanged.
+        st, plain = self.ledger(), lambda loop, st, n, h, base: (
+            ci_fix.BASE_IDENTITY if base else "ci_failed")
+        with mock.patch.object(ci_fix, "_identity", plain):
+            legacy = self.ledger_sweeps(st, ("e" * 40, None))
+        self.assertEqual([len(s) for s in legacy], [1, 1], legacy)
+        sent = self.ledger_sweeps(st, ("e" * 40, "e" * 40), first=False)
+        self.assertEqual([len(s) for s in sent], [1, 0], sent)
+        self.assertIn("also red on eeeeeee", sent[0][0])
+
+    def test_the_oldest_notice_pruned_leaves_an_unchanged_attribution_unsent(self):
+        # #2835 F2: retention drops the first notice at the head; the newest still stands, so the
+        # unchanged fixer's attribution is not sent again, and a change still is.
+        import time
+        from diaktoros import observer
+        st = self.ledger()
+        self.assertEqual([len(s) for s in self.ledger_sweeps(st, (None, "e" * 40, None))],
+                         [1, 1, 1])
+        data = json.loads(st.observations.read_text())
+        first = next(k for k in data["entries"] if k.endswith(":ci_failed"))
+        data["entries"][first].update(status="delivered",
+                                      at=time.time() - observer.RETENTION_S - 60)
+        st.observations.write_text(json.dumps(data))
+        sent = self.ledger_sweeps(st, (None, None, "e" * 40), first=False)
+        self.assertEqual([len(s) for s in sent], [0, 0, 1], sent)
+        self.assertNotIn(first, json.loads(st.observations.read_text())["entries"])
 
 
 class Hold(unittest.TestCase):
