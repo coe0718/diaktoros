@@ -67,8 +67,10 @@ def next_step(c) -> tuple[str, str] | None:
     if c.red_now == "conflict":
         return "operator", (f"merge {_base(c)} into the branch: the PR conflicts with it, so "
                             "GitHub runs no CI on it and the worker holds the review until the "
-                            f"merge push supersedes head {c.short} — the reviewer's turn is held, "
-                            "nothing spent")
+                            f"merge push supersedes head {c.short} or the CI wait ({_wait()}) "
+                            "runs out, whichever comes first; past the wait the conflict no "
+                            "longer holds it, only a failed required check does (#2831) — the "
+                            "reviewer's turn is held, nothing spent")
     if c.red_now == "settled":
         return "wait", (f"the reviewer's held turn at head {c.short} re-reads CI on its next poll "
                         f"(every {run_supervisor.CI_POLL_S}s while a worker lingers; the watchdog "

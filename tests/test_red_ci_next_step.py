@@ -189,6 +189,9 @@ class Explain(fg.Base):
         self.live = {**self.live, "mergeable_state": "dirty"}
         report, _ = self.explain_live(ci.CIState(passed=["verticals"]))
         self.assert_still_held(report, "operator", "merge main into the branch")
+        # #2831: the step says the hold ends at the merge push or the CI wait, whichever first.
+        self.assertIn(f"supersedes head {fg.HEAD[:7]} or the CI wait (60 min from when the turn "
+                      "was queued) runs out, whichever comes first", report["next"]["action"])
         self.assertIn(f"the review at head {fg.HEAD[:7]}, held for red CI, is now held because "
                       "the PR conflicts with main — GitHub runs no CI on it", report["blockers"])
         # Past the CI wait the worker no longer holds a conflict, and neither does explain.
