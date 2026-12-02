@@ -22,11 +22,20 @@ import unittest
 from unittest.mock import patch
 
 from diaktoros import run_supervisor
-from diaktoros.run_supervisor import workers
+from diaktoros.run_supervisor import pidpin, workers
 import worker_wait
 
 HANG = "import time; time.sleep(60)"
 HAVE_PS = shutil.which("ps") is not None      # the start-time source without /proc (#2448 F3)
+# An installed ps that does not answer pins nothing, so the tests that end a worker through
+# ps alone skip on it as on a host without ps (#2830).
+PS_ANSWERS = HAVE_PS and pidpin._ps_start(os.getpid()) is not None
+NO_PS_ANSWER = "no ps here that answers with a start time (#2830)"
+# A host with no pidfds, no readable /proc/<pid>/stat and no ps that answers can pin no process,
+# so signal_lingerer sends nothing there (#2448 F2): the tests that need a signal to land skip.
+needs_pin = unittest.skipUnless(
+    pidpin.can_pin(), "no pidfd, /proc/<pid>/stat or ps here to pin a process: "
+    "signal_lingerer fails closed, so no lingering worker can be ended (#2788)")
 # What linger_for_ci does around its wait: hold the mark (the real context manager), then wait.
 LINGER = ("import sys, time; from pathlib import Path; "
           "from diaktoros.run_supervisor import workers\n"
@@ -73,6 +82,7 @@ class EndLingeringWorkers(unittest.TestCase):
     def polled_waiting_row(self):
         self.ledger("waiting", f"{run_supervisor.CLAIM_READ_FAILED}: 502")
 
+    @needs_pin
     def test_a_marked_lingering_worker_is_ended(self):
         self.polled_waiting_row()
         proc = self.lingerer()
@@ -80,6 +90,7 @@ class EndLingeringWorkers(unittest.TestCase):
         self.assertEqual(proc.wait(10), -signal.SIGTERM)
         worker_wait.wait_for_workers(self.root, timeout=5)
 
+    @needs_pin
     def test_a_hung_process_beside_a_polled_waiting_row_and_a_lingerer_still_fails_the_wait(self):
         # #1811: the ledger shows a linger, and one worker is lingering; the other process under
         # the same root is stuck. Only the marked one is ended, so the exit check fails.
@@ -166,6 +177,7 @@ class EndLingeringWorkers(unittest.TestCase):
         with self.assertRaises(AssertionError):
             worker_wait.wait_for_workers(self.root, timeout=0.3)
 
+    @needs_pin
     def test_a_signal_is_sent_only_to_a_worker_that_is_still_in_its_wait(self):
         self.polled_waiting_row()
         proc = self.lingerer()
@@ -175,6 +187,7 @@ class EndLingeringWorkers(unittest.TestCase):
         self.assertFalse(workers.signal_lingerer(self.db, stuck.pid, signal.SIGTERM))
         self.assertIsNone(stuck.poll())
 
+    @needs_pin
     def test_a_worker_leaving_its_wait_cannot_work_until_an_authorised_signal_lands(self):
         # #1830 F1: the signaler has checked the held mark; the worker now tries to leave. It
         # must stay in _leave (on the gate's lock) until the signal is sent, never reach work.
@@ -310,6 +323,7 @@ class EndLingeringWorkers(unittest.TestCase):
         with self.assertRaises(AssertionError):
             worker_wait.wait_for_workers(self.root, timeout=0.3)
 
+    @needs_pin
     def test_a_signal_waits_for_the_gate_only_for_a_bounded_time(self):
         # #1830 F4: a signaler that cannot get the gate's lock gives up, without a signal.
         db = self.root / "runs.sqlite"
@@ -682,7 +696,7 @@ class SignalPinsTheProcess(unittest.TestCase):
             self.assertFalse(workers.signal_lingerer(self.db, proc.pid, signal.SIGTERM))
         self.assertIsNone(proc.poll())
 
-    @unittest.skipIf(not HAVE_PS, "no ps here to read a start time")
+    @unittest.skipUnless(PS_ANSWERS, NO_PS_ANSWER)
     def test_without_pidfds_or_proc_a_live_worker_is_signalled_through_ps(self):
         # #2448 F3: on macOS (no pidfds, no /proc) the start time comes from ps, so a lingering
         # worker is still ended, by the entry point and by the cleanup helper the tests use.
@@ -709,7 +723,7 @@ class SignalPinsTheProcess(unittest.TestCase):
         # PID reuse, simulated: ps names a different start time before the send.
         proc = self.lingerer()
         starts = iter(["Sat Nov 28 10:00:00 2026", "Sat Nov 28 10:00:07 2026"])
-        with no_proc(), patch(self.NO_PS, lambda pid: next(starts)):
+        with no_proc(), patch(self.NO_PS, lambda pid, timeout=None: next(starts)):
             self.assertFalse(workers.signal_lingerer(self.db, proc.pid, signal.SIGTERM))
         self.assertIsNone(proc.poll())
 
@@ -724,8 +738,9 @@ class SignalPinsTheProcess(unittest.TestCase):
             self.assertFalse(workers.signal_lingerer(self.db, proc.pid, signal.SIGTERM))
         self.assertIsNone(proc.poll())
 
-    @unittest.skipIf(run_supervisor._pid_start_ticks(os.getpid()) is None and not HAVE_PS,
-                     "no /proc/<pid>/stat or ps here: without pidfds nothing can be pinned")
+    @unittest.skipIf(run_supervisor._pid_start_ticks(os.getpid()) is None and not PS_ANSWERS,
+                     "no /proc/<pid>/stat or answering ps here: without pidfds nothing can be "
+                     "pinned (#2830)")
     def test_without_pidfds_a_live_worker_is_still_signalled(self):
         proc = self.lingerer()
         with patch(self.NO_PIDFD, return_value=None):
@@ -733,7 +748,7 @@ class SignalPinsTheProcess(unittest.TestCase):
         self.assertEqual(proc.wait(10), -signal.SIGTERM)
 
 
-@unittest.skipIf(not HAVE_PS, "no ps here to read a start time")
+@unittest.skipUnless(PS_ANSWERS, NO_PS_ANSWER)
 class SignalsWithoutProc(unittest.TestCase):
     """#2448 F3: existing signal tests of ``EndLingeringWorkers``, unchanged, run as on macOS
     (no pidfds, no ``/proc``): ``ps`` pins the worker, so a marked live worker is still
