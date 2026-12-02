@@ -391,6 +391,23 @@ class Sweep(unittest.TestCase):
         self.assertEqual(len(sent), 2, sent)
         self.assertIn("also red on eeeeeee", sent[1])
 
+    def test_a_change_of_attribution_at_a_head_is_a_fresh_notice_each_time(self):
+        # #2790, through the real observer ledger: fixer, base red, base green again while the
+        # fixer's turn waits, then red again. Each change is a notice; an unchanged one is not.
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        st = mock.Mock(observations=Path(tmp.name) / "observations.json")
+        waiting = [{"head": self.PRS[0]["head"]["sha"], "state": "pending", "error": ""}]
+        sent = []
+        for base in (None, "e" * 40, None, None, "e" * 40, "e" * 40):
+            with mock.patch("diaktoros.merge_only.merged_base", return_value=base):
+                sent.append(self.run_sweep(rows=waiting if sent else [], st=st)[0])
+        self.assertEqual([len(s) for s in sent], [1, 1, 1, 0, 1, 0], sent)
+        self.assertIn("also red on eeeeeee", sent[1][0])
+        self.assertIn("CI-fix turn is already queued", sent[2][0])
+        self.assertIn("also red on eeeeeee", sent[4][0])
+
 
 class Hold(unittest.TestCase):
     def test_pending_at_matches_only_a_live_turn_at_the_head(self):

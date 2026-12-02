@@ -341,9 +341,9 @@ def sweep(loop: dict, st, prs: list, log=lambda _msg: None) -> None:
                if author in config.review_only(loop) else
                "you (CI fixes are off for this loop, or this is not a fixer's PR)")
         # The base's red is another fact than the PR's: its own notice, even after one at this
-        # head said the fixer takes it (#2743 review of #2771, F5).
+        # head said the fixer takes it (#2743 review of #2771, F5), and so is a return (#2790).
         observer.notify(loop, st, "ci_failed", number, head,
-                        identity=BASE_IDENTITY if action == "base" else "ci_failed",
+                        identity=_identity(loop, st, number, head, action == "base"),
                         outcome=outcome[:400], next_turn=nxt)
         if action == "queue":
             try:
@@ -351,6 +351,30 @@ def sweep(loop: dict, st, prs: list, log=lambda _msg: None) -> None:
                 log(f"#{number} @ {head[:7]} CI failed: fixer {result}")
             except Exception as exc:
                 log(f"#{number} @ {head[:7]} CI-fix turn not queued: {type(exc).__name__}: {exc}")
+
+
+def _identity(loop: dict, st, number: int, head: str, base: bool) -> str:
+    """The ``ci_failed`` notice's identity at this head: one per attribution while it holds, a
+    new one each time it changes (#2790). The n-th attribution at a head is ``A#n``; the first two
+    keep their plain names (``ci_failed``, then ``BASE_IDENTITY``) as before. Attributions
+    alternate, so the ledger's chain is walked: the last one recorded is the one standing."""
+    from . import observer
+    want, other = (BASE_IDENTITY, "ci_failed") if base else ("ci_failed", BASE_IDENTITY)
+
+    def name(a: str, n: int) -> str:
+        return a if n == 0 or (n == 1 and a == BASE_IDENTITY) else f"{a}#{n}"
+
+    def seen(ident: str) -> bool:
+        return bool(observer.recorded(st, observer.key_for(loop, number, head, "ci_failed",
+                                                           ident)))
+    try:      # plain ``ci_failed`` is only ever the first, so it wins over a plain base
+        last = next((a for a in ("ci_failed", BASE_IDENTITY) if seen(a)), None)
+        n = 0
+        while last and seen(name(flip := other if last == want else want, n + 1)):
+            last, n = flip, n + 1
+    except Exception:  # noqa: BLE001 - an unreadable ledger: notify says so, as before
+        return want
+    return want if last is None else name(want, n if last == want else n + 1)
 
 
 def _plan(loop: dict, number: int, head: str, failed: list[str]) -> tuple[str, str]:
