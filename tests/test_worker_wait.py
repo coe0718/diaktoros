@@ -709,7 +709,7 @@ class SignalPinsTheProcess(unittest.TestCase):
         # PID reuse, simulated: ps names a different start time before the send.
         proc = self.lingerer()
         starts = iter(["Sat Nov 28 10:00:00 2026", "Sat Nov 28 10:00:07 2026"])
-        with no_proc(), patch(self.NO_PS, lambda pid: next(starts)):
+        with no_proc(), patch(self.NO_PS, lambda pid, timeout=None: next(starts)):
             self.assertFalse(workers.signal_lingerer(self.db, proc.pid, signal.SIGTERM))
         self.assertIsNone(proc.poll())
 

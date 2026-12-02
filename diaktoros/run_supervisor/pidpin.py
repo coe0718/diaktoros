@@ -22,6 +22,11 @@ process or nothing:
   so ``send`` sends nothing: it fails closed rather than signal a bare number. There a lingering
   worker cannot be ended through ``workers.signal_lingerer``; a test's ``wait_for_workers`` then
   kills it past its timeout and fails, as it does for a worker on a filesystem without ``flock``.
+
+The pin may be read slowly (``ps`` is a process to start), so ``workers.signal_lingerer`` pins
+before it takes the worker's gate, and bounds the recheck it makes under the gate with
+``send``'s ``within`` (#2787): a recheck that does not answer within it is no identity, and
+sends nothing.
 """
 from __future__ import annotations
 
@@ -38,6 +43,7 @@ from .. import run_supervisor
 # The generic syscall numbers, the same on every Linux architecture but alpha (#2448).
 _SYS_PIDFD_SEND_SIGNAL = 424
 _SYS_PIDFD_OPEN = 434
+PS_TIMEOUT = 5.0                            # seconds a ``ps`` read may take, unless bounded
 
 
 def _libc():
@@ -86,29 +92,31 @@ def _pidfd_send(fd: int, sig: int) -> bool:
                         ctypes.c_long(sig), ctypes.c_void_p(None), ctypes.c_long(0)) == 0
 
 
-def _ps_start(pid: int) -> str | None:
+def _ps_start(pid: int, timeout: float = PS_TIMEOUT) -> str | None:
     """The start time ``ps -o lstart=`` gives for ``pid`` (to the second), or None when no
-    process holds it or no ``ps`` answers; for systems without ``/proc`` (#2448 F3)."""
+    process holds it or no ``ps`` answers within ``timeout`` seconds; for systems without
+    ``/proc`` (#2448 F3)."""
     try:
         out = subprocess.run(['ps', '-o', 'lstart=', '-p', str(int(pid))], capture_output=True,
-                             text=True, timeout=5, env={**os.environ, 'LC_ALL': 'C'})
+                             text=True, timeout=timeout, env={**os.environ, 'LC_ALL': 'C'})
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
     start = out.stdout.strip()
     return start if out.returncode == 0 and start else None
 
 
-def _start_time(pid: int, source: str | None = None) -> tuple[str, object] | None:
+def _start_time(pid: int, source: str | None = None,
+                timeout: float = PS_TIMEOUT) -> tuple[str, object] | None:
     """The start time of the process holding ``pid`` as ``(source, value)``, or None when no
-    source can say. ``source`` names the one to ask (a recheck asks the pin's); by default
-    ``/proc`` is asked first, then ``ps``."""
+    source can say (``ps`` within ``timeout`` seconds). ``source`` names the one to ask (a
+    recheck asks the pin's); by default ``/proc`` is asked first, then ``ps``."""
     if source in (None, 'proc'):
         ticks = run_supervisor._pid_start_ticks(pid)
         if ticks is not None:
             return ('proc', ticks)
         if source == 'proc':
             return None
-    start = _ps_start(pid)
+    start = _ps_start(pid, timeout)
     return None if start is None else ('ps', start)
 
 
@@ -118,15 +126,17 @@ class Pinned:
     def __init__(self, pid: int, fd: int | None, started: tuple[str, object] | None):
         self.pid, self.fd, self.started = pid, fd, started
 
-    def send(self, sig: int) -> bool:
+    def send(self, sig: int, within: float = PS_TIMEOUT) -> bool:
         """Signal the pinned process, and say whether it was sent. Never another process that
-        has its PID now: with neither a pidfd nor a start time, nothing is sent."""
+        has its PID now: with neither a pidfd nor a start time, nothing is sent. The recheck of
+        a start time is given ``within`` seconds: one that takes longer is no identity, and
+        nothing is sent (#2787), so a caller that holds a lock someone waits for can bound it."""
         if self.fd is not None:
             return _pidfd_send(self.fd, sig)
         if self.started is None:
             return False                    # no identity was pinned: fail closed (#2448 F2)
-        if _start_time(self.pid, self.started[0]) != self.started:
-            return False                    # exited, or its PID now names another process
+        if _start_time(self.pid, self.started[0], within) != self.started:
+            return False                    # exited, its PID now names another, or no answer
         try:
             os.kill(self.pid, sig)
         except OSError:

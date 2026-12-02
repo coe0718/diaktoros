@@ -272,21 +272,21 @@ def signal_lingerer(db: Path, pid: int, sig: int, wait: float = 5) -> bool:
 
     The signal goes to the process pinned before the check, not to the number (#2448): one
     reaped after the check is not signalled in its PID's next holder's place, within the limits
-    the ``pidpin`` module states."""
+    the ``pidpin`` module states. The pin is read before the gate is taken, and the recheck
+    under it is bounded inside ``GATE_WAIT``, so a slow ``ps`` never makes a leaving worker
+    end itself while this reports nothing sent (#2787)."""
     mark = linger_mark(db, pid)
     try:
         fd = os.open(_gate(mark), os.O_RDONLY)     # never created here: no gate, no lingerer
     except OSError:
         return False
     try:
-        if not _flock_within(fd, wait):            # the lingerer is leaving; it frees this soon
-            return False
         with pidpin.pinned(pid) as process:        # before the check: the checked one is pinned
-            if process is None:
-                return False
+            if process is None or not _flock_within(fd, wait):
+                return False                       # none; or it is leaving and frees this soon
             if not os.path.samestat(os.fstat(fd), os.stat(_gate(mark))) or not _held(mark):
                 return False                       # it left (and removed the gate) meanwhile
-            return process.send(sig)
+            return process.send(sig, within=GATE_WAIT / 2)
     except OSError:
         return False
     finally:
