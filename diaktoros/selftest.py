@@ -56,7 +56,7 @@ from .doctor import cron_checks, hook_checks, identity_checks
 
 PASS, FAIL, WARN, SKIP = "pass", "fail", "warn", "skip"
 MARKS = {PASS: "✅", FAIL: "❌", WARN: "⚠️ ", SKIP: "⏭️ "}
-RUNTIME_KEYS = ("source", "venv", "runtime", "rust")   # required; the model comes from each seat
+RUNTIME_KEYS = ("source", "venv", "runtime")   # required; the model comes from each seat
 # No selftest-only budget: the live turn runs for the loop's reviewer ``turn_budget_s``, the same
 # clock the production worker enforces, so a pass here means the turn fits in production (#49).
 DEFAULT_TIMEOUT = None
@@ -323,6 +323,53 @@ def _check_node_runtime(report: Report, settings: dict) -> None:
         report.add(step, "runtime:node", WARN, f"{detail} (optional)", fix)
 
 
+def _rust(settings: dict) -> Path | None:
+    """The recorded toolchain, or ``None``: then no cargo is mounted, ``build:rust:fetch`` has
+    said so (``deps.NO_TOOLCHAIN``), and there is no offline build to try."""
+    from . import runtime_detect
+    return runtime_detect.recorded_rust(settings)
+
+
+def _check_rust_runtime(report: Report, settings: dict) -> bool:
+    """``runtime:rust``. False only when a turn could not start: a recorded toolchain with no
+    ``bin/cargo``, or none at all on the native macOS backend, which still mounts one."""
+    from . import runtime_detect
+    step, rust = "runtime", runtime_detect.recorded_rust(settings)
+    if rust is None and runtime_detect.rust_required():
+        report.add(step, "runtime:rust", FAIL, "no rust path in the runtime file",
+                   "the native macOS backend needs one: `hermes dk setup --rust PATH`")
+    elif rust is None:
+        # Optional, like Node: a warning the operator can leave alone on a host with no Rust.
+        report.add(step, "runtime:rust", WARN,
+                   "no Rust toolchain recorded; seats have no cargo, and a Rust head is "
+                   "reviewed by reading (optional)",
+                   "only if you review Rust: `hermes dk setup --rust PATH`")
+        return True
+    elif not (rust / "bin/cargo").is_file():
+        report.add(step, "runtime:rust", FAIL, f"{rust}/bin/cargo does not exist",
+                   "point rust at a toolchain directory, e.g. "
+                   "~/.rustup/toolchains/stable-<host-target>, or set it to \"\" for none")
+    else:
+        report.add(step, "runtime:rust", PASS, f"{rust} (bin/cargo)")
+        return True
+    return False
+
+
+def _report_toolchain(report: Report, step: str, facts: dict, settings: dict) -> None:
+    """``sandbox:toolchain``: cargo is expected inside only when a toolchain is recorded."""
+    from . import runtime_detect
+    wanted = ("hermes", "cargo") if runtime_detect.recorded_rust(settings) else ("hermes",)
+    what = [name for name in wanted if not facts.get(name)]
+    if what:
+        report.add(step, "sandbox:toolchain", FAIL, f"not usable inside: {', '.join(what)}",
+                   "check venv (bin/hermes) and rust (bin/cargo) in the runtime file")
+    elif "cargo" in wanted:
+        report.add(step, "sandbox:toolchain", PASS, "hermes entry point and cargo available")
+    else:
+        report.add(step, "sandbox:toolchain", PASS,
+                   "hermes entry point available (no Rust toolchain recorded)")
+
+
 def check_native_runtime(report: Report, settings: dict) -> bool:
     from . import runtime_detect
     problems = runtime_detect.native_problems(settings)
@@ -337,7 +384,8 @@ def check_runtime(report: Report, path: Path) -> dict | None:
     from . import seat_model
     step = "runtime"
     template = ('{"source": "/path/to/hermes-agent", "venv": "/path/to/hermes-agent/venv", '
-                '"runtime": "/path/to/python-runtime", "rust": "~/.rustup/toolchains/stable-..."}')
+                '"runtime": "/path/to/python-runtime"} (optional: "rust": '
+                '"~/.rustup/toolchains/stable-...")')
     ok, detail, fix = _private_file(path)
     if not ok:
         if detail.startswith("no file at"):
@@ -354,7 +402,7 @@ def check_runtime(report: Report, path: Path) -> dict | None:
         seat_model.parse_runtime(settings)
     except ValueError as exc:
         report.add(step, "runtime:file", FAIL, str(exc),
-                   f"edit {path}: required {', '.join(RUNTIME_KEYS)}; optional seats.<seat> "
+                   f"edit {path}: required {', '.join(RUNTIME_KEYS)}; optional rust, node, seats.<seat> "
                    "{model, upstream, key_file} overrides (and the legacy top-level trio)")
         return None
     report.add(step, "runtime:file", PASS, detail + ", host paths present")
@@ -418,14 +466,7 @@ def check_runtime(report: Report, path: Path) -> dict | None:
     else:
         report.add(step, "runtime:runtime", PASS, f"{runtime}")
 
-    rust = Path(settings["rust"])
-    if not (rust / "bin/cargo").is_file():
-        usable = False
-        report.add(step, "runtime:rust", FAIL, f"{rust}/bin/cargo does not exist",
-                   "point rust at a toolchain directory, e.g. "
-                   "~/.rustup/toolchains/stable-<host-target>")
-    else:
-        report.add(step, "runtime:rust", PASS, f"{rust} (bin/cargo)")
+    usable = _check_rust_runtime(report, settings) and usable
     if sys.platform == "darwin":
         usable = check_native_runtime(report, settings) and usable
     _check_node_runtime(report, settings)
@@ -638,8 +679,8 @@ def check_bwrap(report: Report, loop: dict, settings: dict | None, runtime_file:
         try:
             result = contained.run(code=code, venv=Path(settings["venv"]),
                                    runtime=Path(settings["runtime"]), home=home, checkout=work,
-                                   rust=Path(settings["rust"]), query=query, entry=entry,
-                                   timeout=90)
+                                   rust=runtime_detect.recorded_rust(settings), query=query,
+                                   entry=entry, timeout=90)
         except Exception as exc:
             report.add(step, "sandbox:start", FAIL, f"sandbox did not run: {type(exc).__name__}: {exc}",
                        "check the venv/runtime/rust paths in step 1; the venv interpreter must "
@@ -692,12 +733,7 @@ def check_bwrap(report: Report, loop: dict, settings: dict | None, runtime_file:
                        "the sandbox environment must be built from scratch (contained.run)")
         else:
             report.add(step, "sandbox:env", PASS, "no credential-like environment variables")
-        if not facts.get("hermes") or not facts.get("cargo"):
-            what = [name for name in ("hermes", "cargo") if not facts.get(name)]
-            report.add(step, "sandbox:toolchain", FAIL, f"not usable inside: {', '.join(what)}",
-                       "check venv (bin/hermes) and rust (bin/cargo) in the runtime file")
-        else:
-            report.add(step, "sandbox:toolchain", PASS, "hermes entry point and cargo available")
+        _report_toolchain(report, step, facts, settings)
 
 
 # -- step 4: identities --------------------------------------------------------------------------
@@ -967,7 +1003,7 @@ def check_build(report: Report, loop: dict, settings: dict | None, pr: dict | No
             report.add(step, "build:deps", FAIL, f"could not stage head {head[:12]}: {exc}",
                        "the turn stages the same export; check the read token and the PR")
             return
-        results = deps.prepare(checkout, cache, Path(settings["rust"]))
+        results = deps.prepare(checkout, cache, _rust(settings))
         if not results:
             report.add(step, "build:deps", SKIP,
                        "no Cargo.lock/Cargo.toml at the head's root: nothing to prefetch")
@@ -990,7 +1026,7 @@ def check_build(report: Report, loop: dict, settings: dict | None, pr: dict | No
                            "turns still run; the seat is told dependencies are unavailable and "
                            "judges by reading")
         rust = next((r for r in results if r.ecosystem == "rust"), None)
-        if rust is None:
+        if rust is None or not _rust(settings):
             return
         scratch = {name: root / name for name in ("code", "home")}
         for directory in scratch.values():

@@ -170,9 +170,13 @@ def _setup_turn_flags(first) -> None:  # noqa: ANN001
                        help="issue-fix turns per day: refused here, a new loop has no "
                             "triage block; set it with `triage --enable ... --fix-daily-turns N` "
                             "(0 = ignore)")
-    for key in ("source", "venv", "runtime", "rust"):
+    for key in ("source", "venv", "runtime"):
         first.add_argument(f"--{key}", default="",
                            help=f"runtime file's {key} path (default: detected)")
+    first.add_argument("--rust", default=None,
+                       help="runtime file's rust: the toolchain directory seats get at /opt/rust "
+                            "(it holds bin/cargo), \"\" for none (default: detected, else kept, "
+                            "else none; needed only to build Rust repositories)")
     first.add_argument("--node", default=None,
                        help="runtime file's node: the Node install root seats get at /opt/node, "
                             "\"\" for none (default: detected, else kept)")

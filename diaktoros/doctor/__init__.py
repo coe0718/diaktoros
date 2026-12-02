@@ -321,11 +321,17 @@ def check_turn_budget(loop: dict) -> Check:
     return Check("turn-budget", VERIFIED, text)
 
 
+# Optional on Linux, like Node: none recorded is a reported skip, never a failure.
+_NO_RUST = Check("runtime:rust", SKIPPED,
+                 "skipped: no Rust toolchain recorded; seats have no cargo and a Rust head is "
+                 "reviewed by reading", "only if you review Rust: `hermes dk setup --rust PATH`")
+
+
 def check_runtime_paths(loop: dict) -> list[Check]:
     """Validate every path the runtime file names. (#67)
 
-    ``diaktoros-runtime.json`` names four host paths (``source``, ``venv``, ``runtime``,
-    ``rust``) that the isolated worker mounts. A Hermes upgrade that moves the install
+    ``diaktoros-runtime.json`` names the host paths (``source``, ``venv``, ``runtime``, and an
+    optional ``rust``) that the isolated worker mounts. A Hermes upgrade that moves the install
     leaves those paths pointing at directories that no longer exist — and the worker fails
     on every turn while doctor says nothing. Each path is checked independently so the
     operator sees exactly which one is wrong; a missing runtime file is reported as such.
@@ -335,7 +341,7 @@ def check_runtime_paths(loop: dict) -> list[Check]:
     if not path.exists():
         return [Check("runtime:file", ABSENT,
                       f"no runtime file at {path}",
-                      f"write {path} with source/venv/runtime/rust paths (see "
+                      f"write {path} with source/venv/runtime paths (see "
                       "`docs/configuration.md`); without it no isolated turn can start")]
     try:
         if not path.is_file() or path.is_symlink() or path.stat().st_mode & 0o077:
@@ -349,6 +355,9 @@ def check_runtime_paths(loop: dict) -> list[Check]:
     native = runtime_detect.problems(settings) if sys.platform == "darwin" else {}
     for key in ("source", "venv", "runtime", "rust"):
         raw = settings.get(key)
+        if not raw and key == "rust" and not runtime_detect.rust_required():
+            checks.append(_NO_RUST)
+            continue
         if not raw:
             checks.append(Check(f"runtime:{key}", ABSENT,
                                 f"no {key} path in the runtime file",

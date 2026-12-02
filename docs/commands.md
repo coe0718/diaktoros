@@ -473,8 +473,8 @@ checked, so the code cannot come from another App's page).
 A first install in one command, and the easiest way to start. It walks through six steps, each
 using the same code as the command named in it:
 
-1. **Runtime paths.** It finds the Hermes checkout, its virtualenv, the Python installation and a
-   Rust toolchain, and writes the private runtime file `~/.hermes/diaktoros-runtime.json`
+1. **Runtime paths.** It finds the Hermes checkout, its virtualenv, the Python installation and,
+   when the host has one, a Rust toolchain (optional: none is recorded as none), and writes the private runtime file `~/.hermes/diaktoros-runtime.json`
    (mode 600). A path already in the file that still works is kept; a broken one is replaced. The
    file is written only when every path passes the same checks `selftest` makes.
 2. **The loop.** It asks the [`init`](#init) questions (repository, accounts, profiles, token
@@ -555,8 +555,8 @@ later with `set --adjudicator-profile P` / `set --adjudicator off`
 **Defaults and limits.** Seat/login/host defaults come from the form; missing answers are
 prompted interactively. Token paths default to the form or a suggested key-file path. Runtime
 `--source` (Hermes checkout), `--venv` (its Python environment), `--runtime` (Python base install)
-and `--rust` (toolchain root) override detection, and so does `--node` (the optional Node root
-seats get; `--node ""` for none). `--admin-token` is a login; its separate file
+override detection, and so do `--rust` (the optional toolchain root) and `--node` (the optional
+Node root seats get); `--rust ""` or `--node ""` records none. `--admin-token` is a login; its separate file
 flag maps it. `--observer-profile` names a destination profile, not a model seat. The setup
 example uses `--repo` to select a repository and `--dry-run` to preview every step. Re-running
 keeps an existing loop; it does not automatically repair every missing hook/route. Check output.
@@ -637,7 +637,7 @@ keeps an existing loop; it does not automatically repair every missing hook/rout
 | `--source` | `SOURCE` |  | runtime file's source path (default: detected) |
 | `--venv` | `VENV` |  | runtime file's venv path (default: detected) |
 | `--runtime` | `RUNTIME` |  | runtime file's runtime path (default: detected) |
-| `--rust` | `RUST` |  | runtime file's rust path (default: detected) |
+| `--rust` | `RUST` |  | runtime file's rust: the toolchain directory seats get at /opt/rust (it holds bin/cargo), "" for none (default: detected, else kept, else none; needed only to build Rust repositories) |
 | `--node` | `NODE` |  | runtime file's node: the Node install root seats get at /opt/node, "" for none (default: detected, else kept) |
 <!-- /flags -->
 

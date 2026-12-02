@@ -458,12 +458,15 @@ class Precedence(Base):
         seat_model.parse_runtime({**base, "model": "m", "upstream": "u", "key_file": "k"})
         seat_model.parse_runtime({**base, "seats": {"reviewer": {"model": "m", "upstream": "u",
                                                                  "key_file": "k"}}})
-        for bad in ({**base, "model": "m"}, {k: "/x" for k in ("source", "venv", "runtime")},
-                    {**base, "extra": 1}, {**base, "seats": {"observer": {}}},
+        for bad in ({**base, "model": "m"}, {k: "/x" for k in ("source", "venv")},
+                    {**base, "rust": 1}, {**base, "rust": None}, {**base, "extra": 1}, {**base, "seats": {"observer": {}}},
                     {**base, "seats": {"fixer": {"model": "m"}}}, [], {**base, "source": ""},
                     {**base, "node": 22}, {**base, "node": None}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 seat_model.parse_runtime(bad)
+        for rust in ("/opt/toolchain", ""):       # optional: a toolchain, or "" for none
+            with self.subTest(rust=rust):
+                seat_model.parse_runtime({**base, "rust": rust})
         for node in ("/opt/node-v22", ""):        # optional (#1149): a root, or "" for none
             with self.subTest(node=node):
                 seat_model.parse_runtime({**base, "node": node})

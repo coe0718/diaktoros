@@ -564,7 +564,7 @@ def _over(cap: int, why: str = "") -> Prefetch:
                     f"(host limit {CAP_ENV}){why}")
 
 
-def prefetch_rust(checkout: Path, cache_parent: Path | None, rust: Path,
+def prefetch_rust(checkout: Path, cache_parent: Path | None, rust: Path | None,
                   timeout: float = FETCH_TIMEOUT, cap: int | None = None) -> Prefetch | None:
     """Fetch a staged Rust head's crates.io dependencies into ``cache_parent/cargo``.
 
@@ -579,6 +579,8 @@ def prefetch_rust(checkout: Path, cache_parent: Path | None, rust: Path,
     lockfile, manifest = checkout / "Cargo.lock", checkout / "Cargo.toml"
     if not lockfile.exists() and not manifest.exists():
         return None
+    if rust is None:
+        return Prefetch("rust", UNAVAILABLE, NO_TOOLCHAIN)
     if not lockfile.is_file() or lockfile.is_symlink():
         return Prefetch("rust", UNAVAILABLE, "the head has no Cargo.lock at its root, so there is "
                         "nothing pinned the host could fetch")
@@ -638,10 +640,14 @@ def prefetch_rust(checkout: Path, cache_parent: Path | None, rust: Path,
         os.close(lock)
 
 
+# The operator's choice, not a fault: the runtime file names no toolchain, so the sandbox has no
+# cargo at all. Said to the seat as it is, so a missing build is never read as the PR's defect.
+NO_TOOLCHAIN = ("this host records no Rust toolchain, so the sandbox has no cargo or rustc "
+                "(`hermes dk setup --rust PATH` adds one)")
 ECOSYSTEMS = {"rust": prefetch_rust}
 
 
-def prepare(checkout: Path, cache_parent: Path | None, rust: Path,
+def prepare(checkout: Path, cache_parent: Path | None, rust: Path | None,
             timeout: float = FETCH_TIMEOUT) -> list[Prefetch]:
     """Run every applicable prefetcher; a crash in one is an UNAVAILABLE outcome, not a raise.
 

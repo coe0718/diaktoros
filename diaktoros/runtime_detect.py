@@ -1,4 +1,4 @@
-"""Find the four host paths ``diaktoros-runtime.json`` names, and write the file (#215).
+"""Find the host paths ``diaktoros-runtime.json`` names, and write the file (#215).
 
 ``setup`` uses this so a first install never asks the operator to hand-write the runtime file:
 
@@ -12,8 +12,10 @@
   its own path and nothing else, so it must hold *both* the link's literal target and where that
   resolves (a uv ``cpython-3.11-…`` alias and the ``cpython-3.11.13-…`` directory it points at
   share one parent, which is the answer then);
-* ``rust``: a toolchain directory with ``bin/cargo`` — rustup's default toolchain, else a
-  ``stable-*`` one, else a system cargo's prefix (never the rustup proxy in ``~/.cargo/bin``);
+* ``rust`` (optional on Linux): a toolchain directory with ``bin/cargo`` — rustup's default
+  toolchain, else a ``stable-*`` one, else a system cargo's prefix (never the rustup proxy in
+  ``~/.cargo/bin``). Absent or ``""`` is none: nothing is mounted at ``/opt/rust``, and a Rust
+  head is reviewed by reading (``deps.prefetch_rust`` tells the seat why);
 * ``node`` (optional, #1149): the Node install root a seat's sandbox mounts at ``/opt/node``
   (``node_root``), found here in the operator's environment. The worker never looks it up: its
   clean ``PATH`` and ``HOME`` hide it. Absent or ``""`` is none; a ``/usr`` Node needs no mount.
@@ -34,7 +36,8 @@ import sys
 from . import config, util
 from .util import atomic_write
 
-HOST_KEYS = ("source", "venv", "runtime", "rust")
+HOST_KEYS = ("source", "venv", "runtime")     # required: no turn starts without them
+RUST_KEY = "rust"   # an optional host path on Linux: absent or "" is none
 NODE_KEY = "node"   # an optional host path: absent or "" is none (#1149)
 # Keys of the runtime file that are not host paths, kept as they are when setup rewrites it.
 _KEPT_KEYS = ("model", "upstream", "key_file", "seats")
@@ -330,10 +333,25 @@ def recorded_node(settings: dict) -> Path | None:
     return root if root is not None and node_mounted(root) else None
 
 
+def recorded_rust(settings: dict) -> Path | None:
+    """The Rust toolchain a turn's sandbox mounts at ``/opt/rust``: the runtime file's ``rust``,
+    or ``None`` when none is recorded. A recorded one that is broken is not dropped here:
+    ``problems``, ``doctor`` and ``selftest`` fail it, so a typo is never a silent "no Rust"."""
+    value = settings.get(RUST_KEY) or ""
+    return Path(value) if value else None
+
+
+def rust_required() -> bool:
+    """The native macOS backend still mounts a toolchain on every turn; bubblewrap does not."""
+    return sys.platform == "darwin"
+
+
 def turn_paths(settings: dict) -> dict:
-    """``trusted_turn.run_turn``'s host paths from the runtime file: the four ``HOST_KEYS`` and
-    the recorded Node (``recorded_node``), so every caller mounts what the worker does."""
-    return {**{key: Path(settings[key]) for key in HOST_KEYS}, NODE_KEY: recorded_node(settings)}
+    """``trusted_turn.run_turn``'s host paths from the runtime file: the ``HOST_KEYS``, the
+    recorded Rust (``recorded_rust``) and the recorded Node (``recorded_node``), so every caller
+    mounts what the worker does."""
+    return {**{key: Path(settings[key]) for key in HOST_KEYS},
+            RUST_KEY: recorded_rust(settings), NODE_KEY: recorded_node(settings)}
 
 
 def node_version(root: Path | None = None) -> tuple[Path | None, str]:
@@ -370,7 +388,8 @@ def seat_node_version(root: Path, settings: dict) -> tuple[Path | None, str]:
     ``/opt/rust/bin``: review 4, F9), is ``(None, why)``, never a green doctor line."""
     import tempfile
     from . import contained
-    mounts = {key: Path(settings.get(key) or "/usr") for key in ("venv", "runtime", "rust")}
+    mounts = {key: Path(settings.get(key) or "/usr") for key in ("venv", "runtime")}
+    mounts[RUST_KEY] = recorded_rust(settings)
     if node_mounted(root):
         mounts["node"] = root
         expected = str(root / "bin" / "node") if sys.platform == "darwin" else contained.NODE_MOUNT + "/bin/node"
@@ -508,7 +527,7 @@ def native_root_problem(value: object) -> str:
 def native_problems(settings: dict) -> dict[str, str]:
     """Extra native read-root and executable checks, shared by setup/doctor/selftest."""
     out = {}
-    for key in HOST_KEYS:
+    for key in (*HOST_KEYS, RUST_KEY):
         value = settings.get(key)
         if not value:
             continue
@@ -593,8 +612,14 @@ def problems(settings: dict) -> dict[str, str]:
             outside = _interpreter_outside(Path(settings["venv"]) / "bin" / "python", runtime)
             if outside:
                 out["runtime"] = f"the venv interpreter points to {outside}, outside {runtime}"
-    if "rust" not in out and not (Path(settings["rust"]) / "bin" / "cargo").is_file():
-        out["rust"] = f"{settings['rust']}/bin/cargo does not exist"
+    rust = settings.get(RUST_KEY)
+    if rust is not None and not isinstance(rust, str):
+        out[RUST_KEY] = "must be a string: a toolchain directory, or \"\" for none"
+    elif rust:
+        if not (Path(rust) / "bin" / "cargo").is_file():
+            out[RUST_KEY] = f"{rust}/bin/cargo does not exist"
+    elif rust_required():
+        out[RUST_KEY] = "not set"
     if sys.platform == "darwin":
         out.update(native_problems(settings))
     return out
