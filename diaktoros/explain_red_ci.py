@@ -18,18 +18,23 @@ def _ci_now(c, created: float) -> tuple[str, list[str]]:
     worker's own rule (``turns.unsettled_ci``, inside the CI wait from ``created``) still holds
     the turn for them (review F3); ``("settled", [])`` once nothing holds it (the held turn's
     next CI poll starts the review, nobody need act); or ``("unread", [])`` when CI could not
-    be read (``explain_facts`` reads it only under a red hold; a test's facts may carry none)."""
+    be read (``explain_facts`` reads it only under a red hold; a test's facts may carry none).
+    First, as the worker's ``_ci_hold_reason`` asks it, ``("conflict", [])`` while the PR as
+    read now conflicts with its base inside the CI wait: GitHub runs no CI on it, so the turn
+    stays held for that whatever the checks say, until a merge push supersedes the head (#2775)."""
+    from . import ci, run_supervisor
+    from .run_supervisor import turns as sup_turns
+    expired = sup_turns.ci_wait_expired({"created": created})
+    if not expired and run_supervisor._conflicts_at_head(c.pr, c.head):
+        return "conflict", []
     if not c.facts.get("ci_read"):
         return "unread", []
-    from . import ci
-    from .run_supervisor import turns as sup_turns
     gating = ci.gating(c.facts.get("ci"), config.required_checks(c.loop))
     if gating is None:
         return "unread", []
     if gating.failed:
         return "red", list(gating.failed)
-    held = ("" if sup_turns.ci_wait_expired({"created": created})
-            else sup_turns.unsettled_ci(gating, config.review_after_ci(c.loop)))
+    held = "" if expired else sup_turns.unsettled_ci(gating, config.review_after_ci(c.loop))
     return (held, list(getattr(gating, held))) if held else ("settled", [])
 
 
@@ -49,10 +54,17 @@ def next_step(c) -> tuple[str, str] | None:
     The step is the ``ci_failed`` notice's, with the checks failing now (``explain_facts`` reads
     CI under this hold, review F1/F2). Once none fails, a cancelled or missing check still
     holds it (the operator's), a running one under ``review_after_ci`` too (a wait, F3); only
-    once nothing holds it does the held turn's own CI poll lift it: a wait, not a step for you."""
+    once nothing holds it does the held turn's own CI poll lift it: a wait, not a step for you.
+    A PR that now conflicts with its base is held for that first, as the worker holds it: the
+    step is to merge the base in (#2775)."""
     if not c.red_hold:
         return None
     from . import ci_fix, run_supervisor
+    if c.red_now == "conflict":
+        return "operator", (f"merge {_base(c)} into the branch: the PR conflicts with it, so "
+                            "GitHub runs no CI on it and the worker holds the review until the "
+                            f"merge push supersedes head {c.short} — the reviewer's turn is held, "
+                            "nothing spent")
     if c.red_now == "settled":
         return "wait", (f"the reviewer's held turn at head {c.short} re-reads CI on its next poll "
                         f"(every {run_supervisor.CI_POLL_S}s while a worker lingers; the watchdog "
@@ -96,6 +108,11 @@ def _next_unsettled(c) -> tuple[str, str]:
                   + f" — at head {c.short}, the reviewer's turn is held, nothing spent; CI read now")
 
 
+def _base(c) -> str:
+    """The PR's base branch as read now, worded as the worker's conflict hold words it."""
+    return c.base or "its base"
+
+
 def _source(c) -> str:
     """Where the failed checks named come from: the head's CI as read now, or, when it could
     not be read, the hold's recorded line, said to be the last poll's."""
@@ -106,6 +123,9 @@ def _source(c) -> str:
 
 def blocker(c) -> str:
     """``explain``'s blocker line for the red-CI hold (#1123), agreeing with ``next_step``."""
+    if c.red_now == "conflict":
+        return (f"the review at head {c.short}, held for red CI, is now held because the PR "
+                f"conflicts with {_base(c)} — GitHub runs no CI on it")
     if c.red_now == "settled":
         return (f"the review at head {c.short} was held for red CI, which no longer fails or "
                 f"holds it — the held turn's next CI poll lifts it")

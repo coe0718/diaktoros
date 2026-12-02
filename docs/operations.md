@@ -262,7 +262,9 @@ merge-only head whose failed checks are all red on the base commit it merged (#2
 the head green: the base's fix reaches the PR once it is merged in (a new head), or once the
 head's own checks are re-run and pass (#2796). `explain` re-reads the head's CI while that hold
 stands: it names the required checks failing now (at most 20 names,
-each cut at 100 characters, then "and N more"). If none fails but one was cancelled or never
+each cut at 100 characters, then "and N more"). Within the CI wait, a PR that now conflicts with
+its base is held for that first, as the worker holds it: its step is to merge the base into the
+branch (#2775). If none fails but one was cancelled or never
 reported, or one is still running with `review_after_ci` on, it says the review is still held
 for that and gives that hold's own step (re-run the cancelled check, check the missing name, or
 wait for the running one), as the worker holds it within its one-hour CI wait. Only once
