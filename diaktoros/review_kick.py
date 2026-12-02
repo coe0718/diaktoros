@@ -20,12 +20,15 @@ from . import config, routes
 # Marks a request the host recovered (#2795): its sender is the PR author by stand-in, not
 # proof that the author handed the head over, so the gate never sends it back to the fixer.
 RECOVERED = "diaktoros_recovered"
+# A recovered delivery's token (#2832): the gate concludes, in ``OWED``, only the delivery it got.
+DELIVERY = "diaktoros_delivery"
 
 
 def review_requested(loop: dict, pr: dict, head: str, sender: str,
-                     recovered: bool = False) -> dict:
+                     recovered: bool | str = False) -> dict:
     """The ``pull_request`` / ``review_requested`` payload for ``pr`` at ``head``; ``recovered``
-    marks a pending request whose real sender the host does not know (``RECOVERED``)."""
+    marks a pending request whose real sender the host does not know (``RECOVERED``), and when
+    it is a string, is that delivery's ``owe`` token (``DELIVERY``)."""
     number = pr.get("number")
     short = {"number": number, "draft": False,
              "base": {"ref": (pr.get("base") or {}).get("ref") or loop["base"]},
@@ -37,6 +40,8 @@ def review_requested(loop: dict, pr: dict, head: str, sender: str,
              "sender": {"login": sender}, "number": number, "pull_request": short}
     if recovered:
         event[RECOVERED] = True
+    if isinstance(recovered, str):
+        event[DELIVERY] = recovered
     return event
 
 
@@ -211,6 +216,14 @@ def kick(loop: dict, pr: dict, head: str, sender: str, tag: str, recovered: bool
     if not route:
         return False
     requested_at = time.time()            # ranks this head among the PR's handoffs (#1946)
+    if recovered:
+        try:
+            recovered = owe(loop, pr.get("number"), head)
+        except Exception as exc:          # unrecorded, it could be set aside for good: not sent
+            from .util import log
+            log(f"#{pr.get('number')} @ {str(head)[:7]}: review request not delivered: its "
+                f"delivery not recorded as owed: {type(exc).__name__}: {exc}")
+            return False
     sent = routes.fire(route, "pull_request", review_requested(loop, pr, head, sender, recovered),
                        tag, loop.get("host"))
     if sent:
@@ -221,3 +234,53 @@ def kick(loop: dict, pr: dict, head: str, sender: str, tag: str, recovered: bool
             log(f"#{pr.get('number')} @ {str(head)[:7]}: review handoff not recorded: "
                 f"{type(exc).__name__}: {exc}")
     return sent
+
+
+OWED = "owed-deliveries.json"    # {"<pr>": [head, token]}: a recovered delivery not yet decided
+
+
+def owe(loop: dict, number: object, head: str) -> str:
+    """Record, before the host delivers a recovered request for ``head`` (``kick``), that the
+    reviewer gate owes it a decision (#2832); returns the delivery's token, which the event
+    carries (``DELIVERY``). The gate removes the entry when it decides (``concluded``), and not
+    when it sets the event aside because its ledger cannot be read, so the watchdog's sweep,
+    seeing it still there (``owed``), delivers the request again. Every other failure leaves it
+    too: a gate that crashed, or whose removal failed, is delivered again rather than never.
+    Raises when it cannot be written: a delivery with no such record is not made."""
+    from . import state as state_mod      # here: state imports much more than this module needs
+    st = state_mod.state_for(loop)
+    token = f"{time.time_ns():x}"
+    with st.locked():
+        record = st.kv_get(st.dir / OWED, {})
+        record = record if isinstance(record, dict) else {}
+        record[str(number)] = [head, token]
+        st.kv_set_strict(st.dir / OWED, record)
+    return token
+
+
+def owed(loop: dict, number: object, head: str) -> bool:
+    """Whether a recovered delivery of ``head`` is still owed a decision (``owe``). An
+    unreadable record is: it is delivered again, and the gate's answer rewrites the record."""
+    from . import state as state_mod
+    broken: list[str] = []
+    record = state_mod.read_record(state_mod.state_for(loop), OWED, broken.append)
+    entry = record.get(str(number))
+    return bool(broken) or (isinstance(entry, list) and entry[:1] == [head])
+
+
+def concluded(loop: dict, number: object, head: str, token: object) -> None:
+    """The reviewer gate decided the recovered delivery ``token`` of ``head``: it is owed no
+    longer (``owe``). A later delivery's entry is left to its own event. Best effort: a removal
+    that fails leaves the request to be delivered again."""
+    from . import state as state_mod
+    from .util import log
+    try:
+        st = state_mod.state_for(loop)
+        with st.locked():
+            record = st.kv_get(st.dir / OWED, {})
+            if isinstance(record, dict) and record.get(str(number)) == [head, token]:
+                del record[str(number)]
+                st.kv_set(st.dir / OWED, record)
+    except Exception as exc:
+        log(f"#{number} @ {str(head)[:7]}: its delivery not recorded as decided: "
+            f"{type(exc).__name__}: {exc}")

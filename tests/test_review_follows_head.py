@@ -442,14 +442,18 @@ class SweepDeliversIt(fg.Base):
         release.assert_called()
         self.assertFalse(bounce.handed_off(self.loop, where, fg.HEAD, []), "spent")
 
-    def set_aside_then_delivered_again(self, fails_at):
+    def set_aside_then_delivered_again(self, fails_at, crowd=0, writes_fail=False):
         """#2832: the sweep reads the ledger and delivers the fixer's pending request; by the time
         it reaches the real gate, the ledger is locked from its ``fails_at``-th connection (1:
         the gate's wait; 2: the bounce decision's later read). The gate decides nothing and keeps
-        the handoff. The sweep had recorded that delivery, but the gate's deferral changes the
-        head's delivery mark, so the next sweep delivers it again, and the real gate, the ledger
-        readable, sends the untested head back to the fixer."""
+        the handoff. The sweep had recorded that delivery, but the delivery is still owed a
+        decision (``review_kick.owe``), so the next sweep delivers it again, and the real gate,
+        the ledger readable, sends the untested head back to the fixer. That answer ends the
+        debt: the sweep after delivers nothing. ``crowd``: that many other PRs' deliveries are
+        owed too (round 1, F1). ``writes_fail``: the owed record cannot be written while the
+        gate sets the event aside (F2)."""
         import sqlite3
+        from diaktoros import review_kick, state as state_mod
         from diaktoros.state import ledger
         from test_bounce import through_gate
         live = {**fg.LIVE, "head": {**fg.LIVE["head"], "repo": {"full_name": REPO}}}
@@ -471,7 +475,16 @@ class SweepDeliversIt(fg.Base):
         with mock.patch.object(watchdog.review_kick, "already_requested", return_value=True):
             self.sweep([], fire=fire)
             first, = [b for b in fired if b.get("action") == "review_requested"]
-            with mock.patch.object(ledger, "connect", side_effect=locked):
+            for other in range(100, 100 + crowd):
+                review_kick.owe(self.loop, other, fg.HEAD)
+            write = state_mod._atomic_write
+
+            def failing(path, data):
+                if writes_fail and Path(path).name == review_kick.OWED:
+                    raise OSError("temporary write failure")
+                return write(path, data)
+            with mock.patch.object(ledger, "connect", side_effect=locked), \
+                    mock.patch.object(state_mod, "_atomic_write", side_effect=failing):
                 _out, review, queued, release = through_gate(self.loop, self.st, first,
                                                              live=live, db=db)
             self.assertEqual(len(calls), fails_at)
@@ -486,12 +499,50 @@ class SweepDeliversIt(fg.Base):
         self.assertEqual((review.called, queued.called), (False, True), "sent back")
         release.assert_called()
         self.assertFalse(bounce.handed_off(self.loop, where, fg.HEAD, []), "spent")
+        self.assertFalse(review_kick.owed(self.loop, 7, fg.HEAD), "decided")
+        with mock.patch.object(watchdog.review_kick, "already_requested", return_value=True):
+            self.sweep([], fire=fire)
+        self.assertEqual(len([b for b in fired if b.get("action") == "review_requested"]), 2)
 
     def test_a_delivery_the_gate_set_aside_at_its_wait_is_delivered_again(self):
         self.set_aside_then_delivered_again(fails_at=1)
 
     def test_a_delivery_the_gate_set_aside_at_its_bounce_decision_is_delivered_again(self):
         self.set_aside_then_delivered_again(fails_at=2)
+
+    def test_a_set_aside_delivery_stays_owed_however_many_others_are(self):
+        # Round 1, F1: the debt is no bounded count a crowd of other PRs can evict and recreate.
+        self.set_aside_then_delivered_again(fails_at=1, crowd=300)
+
+    def test_a_set_aside_delivery_is_delivered_again_when_state_writes_fail(self):
+        # Round 1, F2: setting the event aside writes nothing, so no failed write can lose it.
+        self.set_aside_then_delivered_again(fails_at=2, writes_fail=True)
+
+    def test_a_delivery_not_recorded_as_owed_is_not_made_until_it_is(self):
+        # #2832: a recovered delivery is made only once it is recorded as owed: unrecorded, a
+        # gate that set it aside would leave it undelivered for good. Not made, it is no
+        # delivery either: the next sweep makes it.
+        from diaktoros import review_kick, state as state_mod
+        self.arm()
+        self.observed_long_ago()
+        fired, write = [], state_mod._atomic_write
+
+        def fire(route, event, body, tag, host=None, **kw):
+            fired.append(body)
+            return True
+
+        def failing(path, data):
+            if Path(path).name == review_kick.OWED:
+                raise OSError("temporary write failure")
+            return write(path, data)
+        with mock.patch.object(watchdog.review_kick, "already_requested", return_value=True):
+            with mock.patch.object(state_mod, "_atomic_write", side_effect=failing):
+                self.sweep([], fire=fire)
+            self.assertEqual(fired, [], "not recorded: not delivered")
+            self.sweep([], fire=fire)
+        delivered, = fired
+        record = state_mod.read_record(state_mod.state_for(self.loop), review_kick.OWED)
+        self.assertEqual(record["7"], [fg.HEAD, delivered[review_kick.DELIVERY]], "owed")
 
     def test_a_head_with_a_verdict_is_not_asked_again(self):
         self.arm()

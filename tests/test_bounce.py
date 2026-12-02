@@ -175,18 +175,6 @@ class Hold(Home):
         queued.assert_not_called()
         self.assertTrue(bounce.open_at(self.loop, 8, HEAD, db=self.db))
 
-    def test_each_deferred_decision_changes_the_sweeps_delivery_mark(self):
-        # #2832: the gate's deferrals of a head are counted into its delivery mark, so the
-        # sweep's recorded delivery stops matching; another head's deferrals count for nothing.
-        mark = lambda: bounce.delivery_mark(self.loop, 8, HEAD, db=self.db)   # noqa: E731
-        self.assertEqual(mark(), HEAD)
-        bounce.defer(self.loop, 8, HEAD)
-        self.assertEqual(mark(), f"{HEAD}:deferred:1")
-        bounce.defer(self.loop, 8, HEAD)
-        self.assertEqual(mark(), f"{HEAD}:deferred:2")
-        bounce.defer(self.loop, 8, NEXT)
-        self.assertEqual((mark(), bounce.deferrals(self.loop, 8, NEXT)), (HEAD, 1))
-
     def test_two_bounces_per_verdict_then_the_review_runs(self):
         self.add("c" * 40, "bounce:0:1", "succeeded", pushed=True)
         self.add("d" * 40, "bounce:0:2", "succeeded", pushed=True)
@@ -302,6 +290,35 @@ class Gate(Home):
                 _out, review, _queued = self.run_gate("review_requested", sender, why="")
                 review.assert_called_once()
                 self.assertEqual(self.release.called, freed)
+
+    def test_a_recovered_delivery_is_owed_until_the_gate_answers_it(self):
+        # #2832: the gate's answer, whatever it is, ends a recovered delivery's debt
+        # (``review_kick.owe``). Not a crash, nor an answer whose removal of it fails (round 1,
+        # F2): the sweep delivers those again. An earlier delivery's answer leaves a later one's.
+        pr = payload("review_requested", "fixer")["pull_request"]
+        bounce.record_handoff(self.loop, WHERE, HEAD)     # its statuses are read: so it can crash
+        owed = lambda: review_kick.owed(self.loop, 8, HEAD)   # noqa: E731
+        delivery = lambda: review_kick.review_requested(   # noqa: E731
+            self.loop, pr, HEAD, "fixer", review_kick.owe(self.loop, 8, HEAD))
+        event, write = delivery(), state_mod._atomic_write
+
+        def failing(path, data):
+            if pathlib.Path(path).name == review_kick.OWED:
+                raise OSError("temporary write failure")
+            return write(path, data)
+        with self.assertRaises(RuntimeError):
+            through_gate(self.loop, self.st, event, why=RuntimeError("the gate crashed"), live=pr)
+        self.assertTrue(owed(), "a crash answers nothing")
+        with mock.patch.object(state_mod, "_atomic_write", side_effect=failing):
+            _out, review, _queued, _release = through_gate(self.loop, self.st, event, why="",
+                                                          live=pr)
+        review.assert_called_once()
+        self.assertTrue(owed(), "answered, but not recorded as answered")
+        later = delivery()
+        through_gate(self.loop, self.st, event, why="", live=pr)
+        self.assertTrue(owed(), "the later delivery is still owed")
+        through_gate(self.loop, self.st, later, why="", live=pr)
+        self.assertFalse(owed())
 
     def test_a_request_the_host_recovered_is_reviewed_not_sent_back(self):
         # #2795 review round 3: the sweep's or an unstick's request names the author as its
