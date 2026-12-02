@@ -699,7 +699,7 @@ def _receipt(*, repo: str, number: int, head: str, branch: str, role: str, login
 def push(loop: dict, *, repo: str, number: int, head: str, role: str,
          branch: str, manifest: object, merge: dict | None = None,
          ci_fix: bool = False, shadow_fix: float | None = None,
-         ledger_db: str | None = None) -> dict:
+         ledger_db: str | None = None, bounce: bool = False) -> dict:
     """Create Git objects and lease-advance only the gate-scoped PR branch.
 
     The trusted caller supplies scope from the gate, never from the manifest. All
@@ -711,11 +711,11 @@ def push(loop: dict, *, repo: str, number: int, head: str, role: str,
     try:
         files, patch, verdict, login, ref_path, check_ref, identity = _before_attempt(
             loop, repo=repo, number=number, head=head, role=role, branch=branch,
-            manifest=manifest, merge=merge, ci_fix=ci_fix, shadow_fix=shadow_fix,
+            manifest=manifest, merge=merge, ci_fix=ci_fix or bounce, shadow_fix=shadow_fix,
             ledger_db=ledger_db)
     except Exception as exc:
         raise PreWrite.of(exc) from exc     # reads and checks only: nothing written (#1763)
-    scope_check = verdict and role == "fixer"   # only a fix round answering findings (#482)
+    scope_check = (verdict or bounce) and role == "fixer"
     receipt = _receipt(repo=repo, number=number, head=head, branch=branch, role=role,
                        login=login, files=files, merge=merge)
     # A diff's paths are known once Git has applied it; they reach the receipt before the push.
@@ -819,9 +819,10 @@ def _before_attempt(loop: dict, *, repo: str, number: int, head: str, role: str,
 def _write_checks(loop: dict, number: int, head: str, merge: dict | None,
                   paths: list | None) -> None:
     """Right before the ref mutation, beside the PR's identity: the scope lock (#482, ``paths``
-    known here, diff or whole files; None when it is off), and for a merge of the base, no
-    change request the fixer owes an answer (#1907): it may have landed during the conflict
-    turn, after its claim and launch checks."""
+    known here, diff or whole files; None when it is off: a push answering no findings, unlike a
+    fix round or a bounce, #2795), and for a merge of the base, no change request the fixer owes
+    an answer (#1907): it may have landed during the conflict turn, after its claim and launch
+    checks."""
     if paths is not None:
         scope_lock.check(loop, number, head, paths)
     if merge is None:

@@ -25,6 +25,7 @@ runs; close it when the run ends.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -64,6 +65,10 @@ class RunScope:
     # A CI-fix turn (#306): the host handed the fixer a failed check, not a verdict. Its push needs
     # no changes-requested review at the head, and its review request none either. Host-built.
     ci_fix: bool = False
+    # A bounce turn (#2795): the host sent this head back to the fixer before its review (no test
+    # changed, or a finding its answers marked not fixed). Like a CI fix, its push needs no
+    # changes-requested review at the head. Host-built.
+    bounce: bool = False
     # An adjudicator's turn (#1112): the run id of the shadow review its prompt showed ('' when
     # it showed none), recorded with its ruling so a later shadow review is never read as
     # overruled by it. None: not an adjudicator scope. Host-built, like every field here.
@@ -425,7 +430,9 @@ class RunBroker(broker_issues.IssueWrites):
                                     manifest=request["manifest"],
                                     **({"merge": dict(self.scope.merge)}
                                        if self.scope.merge else {}),
-                                    ci_fix=self.scope.ci_fix,
+                                    # No verdict to answer: a CI fix, or a bounce (#2795),
+                                    # which still keeps to its findings' files.
+                                    ci_fix=self.scope.ci_fix, bounce=self.scope.bounce,
                                     shadow_fix=self.scope.shadow_fix,
                                     ledger_db=self.scope.ledger_db)
             # safe_push returns only after exact ref + PR readback and
@@ -471,6 +478,12 @@ class RunBroker(broker_issues.IssueWrites):
         if len(raw) > MAX_REQUEST:
             raise ProtocolError("request too large")
         return request.get("findings")
+
+    def _may_answer_only(self) -> bool:
+        """Whether this turn's answers may be its one write with nothing pushed: a partial view
+        (#93, #110), or a head sent back before its review (#2795) whose fixer found nothing to
+        change; ``bounce.after_turn`` then hands the head to the reviewer gate."""
+        return bool(self._partial_view()) or self.scope.bounce
 
     def _answers_no_finding(self) -> bool:
         """Whether this turn's answers answer no review finding: a CI fix's (#306) or a conflict
@@ -616,7 +629,7 @@ class RunBroker(broker_issues.IssueWrites):
         if dispute or decline:
             verdict = ""
         answers_only = (operation == "request_review" and not self._pushed_head
-                        and (bool(self._partial_view()) or dispute or bool(decline)))
+                        and (self._may_answer_only() or dispute or bool(decline)))
         if (operation == "request_review" and self.require_push and not self._pushed_head
                 and not answers_only):
             raise ProtocolError("fixer must publish a confirmed push first")
@@ -751,28 +764,9 @@ class RunBroker(broker_issues.IssueWrites):
                 # outcome, the loop still continues with the request.
                 self.answers_outcome = self._publish_answers(head, body)
                 body = ''
-            # #532: a request for a reviewer who is still requested (no verdict yet, e.g. after a
-            # CI-fix push) makes GitHub send no event. Read that before the request, and if so
-            # deliver the gate the event GitHub will not.
-            pending = None
-            # An App reviewer (#1163) is never requested on GitHub: the request is always
-            # delivered to the reviewer gate by the host, as for #532.
-            app_reviewer = operation == "request_review" and config.reviewer_is_app(self._loop)
-            if after_push or app_reviewer:
-                try:
-                    from .. import gh, review_kick
-                    live = gh.api(self._loop, gh.pr_path(self._loop, self.scope.number),
-                                  login=self._loop["read_token"])
-                    pending = (live if isinstance(live, dict) and (
-                        app_reviewer or review_kick.already_requested(self._loop, live)) else None)
-                except Exception:
-                    pending = None
+            pending = self._pending_request(operation, after_push)
             try:
-                result = broker.perform(self._loop, repo=self.scope.repo,
-                                        number=self.scope.number, head=head,
-                                        role=self.scope.role, branch=self.scope.branch,
-                                        operation=operation, verdict=verdict, body=body,
-                                        require_verdict=not after_push)
+                result = self._perform(operation, head, verdict, body, after_push)
             except broker.BrokerConflict as exc:
                 return self._end_on_conflict(str(exc), body)     # #1243: nothing was sent
             if pending is not None:
@@ -1143,6 +1137,36 @@ class RunBroker(broker_issues.IssueWrites):
                                      error=f"delivery failed: {type(exc).__name__}")
         return {"accepted": True}
 
+
+    def _perform(self, operation: str, head: str, verdict, body: str, after_push: bool):
+        """``broker.perform``; the fixer's request is its handoff of ``head`` (#2795,
+        ``bounce.handing_off``)."""
+        from .. import bounce
+        handoff = operation == "request_review" and self.scope.role == "fixer"
+        where = bounce.source(self.scope.repo, self.scope.branch)
+        with bounce.handing_off(self._loop, where, head) if handoff else contextlib.nullcontext():
+            return broker.perform(self._loop, repo=self.scope.repo, number=self.scope.number,
+                                  head=head, role=self.scope.role, branch=self.scope.branch,
+                                  operation=operation, verdict=verdict, body=body,
+                                  require_verdict=not after_push)
+
+    def _pending_request(self, operation: str, after_push: bool) -> dict | None:
+        """The live PR when the gate must be handed the request the broker is about to make, else
+        None. #532: a request for a reviewer who is still requested (no verdict yet, e.g. after a
+        CI-fix push) makes GitHub send no event, so that is read before the request. An App
+        reviewer (#1163) is never requested on GitHub: its request is always delivered to the
+        reviewer gate by the host, as for #532."""
+        app_reviewer = operation == "request_review" and config.reviewer_is_app(self._loop)
+        if not (after_push or app_reviewer):
+            return None
+        try:
+            from .. import gh, review_kick
+            live = gh.api(self._loop, gh.pr_path(self._loop, self.scope.number),
+                          login=self._loop["read_token"])
+            return (live if isinstance(live, dict) and (
+                app_reviewer or review_kick.already_requested(self._loop, live)) else None)
+        except Exception:
+            return None
 
     def _kick_review(self, pr: dict, head: str) -> None:
         """Start the review GitHub will not announce (#532). Best effort: the request itself

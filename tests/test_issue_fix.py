@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT))
 from diaktoros.state import ledger  # noqa: E402
 from diaktoros.run_supervisor import turn_prompts  # noqa: E402
 from diaktoros import state as state_mod  # noqa: E402
+from diaktoros import bounce  # noqa: E402
 from diaktoros import (broker, config, fix_hold, gate, gh, issue_facts, observer, run_supervisor,  # noqa: E402
                          seat_model, safe_push, trusted_turn)
 from diaktoros.broker import ipc as broker_ipc  # noqa: E402
@@ -877,10 +878,14 @@ class BrokerWrite(Base):
             if path == "/user":
                 return {"login": login, "id": sum(map(ord, login))}   # one account per login (C2)
             if path == f"/repos/{REPO}/pulls" and method == "POST":
+                # #2795: the fixer's handoff is on record before the PR (and its `opened`) exists.
+                where = bounce.source(REPO, body["head"])
+                self.on_record_at_open.append(bounce.handed_off(loop, where, "d" * 40, []))
                 return {"number": 40, "head": {"ref": body["head"]}}
             if method == "POST":
                 return {"number": 40, "id": 9}
             return self.live
+        self.on_record_at_open = []
         self.pushed = []
         self.real_open_branch = safe_push.open_branch
 
@@ -925,6 +930,7 @@ class BrokerWrite(Base):
                                    {"reviewers": ["review"]}))
         result = self.sup.issue_fix_result(self.run_id)
         self.assertEqual((result["state"], result["pr_number"]), ("requested", 40))
+        self.assertEqual(self.on_record_at_open, [True])   # the fixer's handoff, before the PR
         self.assertTrue(self.server.completed)
         with self.assertRaisesRegex(broker_ipc.ProtocolError, "already used"):
             self.server._dispatch(json.dumps({"operation": "issue_comment",

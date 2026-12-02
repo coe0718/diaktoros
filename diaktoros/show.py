@@ -84,6 +84,7 @@ def _switches(loop: dict, schema, rows: list, enable: str) -> None:
             ("comment_webhook", "the watchdog sweep acts on a maintainer's issue reply", ""),
             ("protection_webhook", "`doctor` checks the base's protection", ""),
             ("fixer_scope_lock", "a fix round may change any file", pushes),
+            ("bounce_before_review", "every fixer head is reviewed as it comes", pushes),
             ("adjudicator_approves", "an ACCEPT ruling is left to you", login),
             ("adjudicator_file_issues", "a ruling's follow-ups stay in its comment", ""),
             ("change_proof", "the reviewer proves the changed tests by hand", ""),

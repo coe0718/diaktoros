@@ -616,6 +616,7 @@ keeps an existing loop; it does not automatically repair every missing hook/rout
 | `--comment-webhook` | `on` \| `off` |  | wake the issue fixer on a maintainer's issue reply when GitHub reports it: the triage hook also carries issue_comment (default: the plugin setting, off) |
 | `--protection-webhook` | `on` \| `off` |  | re-check the base's protection when its rules change: the reviewer's hook also carries branch_protection_rule and repository_ruleset (default: the plugin setting, off) |
 | `--fixer-scope-lock` | `on` \| `off` |  | hold a fix round that changes files its findings do not name for a maintainer (default: the plugin setting, off) |
+| `--bounce-before-review` | `on` \| `off` |  | send a fixer head back to the fixer before its review when the PR changes code but no test or a finding is marked not fixed (default: the plugin setting, on) |
 | `--adjudicator-approves` | `on` \| `off` |  | on an ACCEPT ruling with green checks, approve as the adjudicator login and dismiss the change request it overruled (default: the plugin setting, off) |
 | `--adjudicator-file-issues` | `on` \| `off` |  | file the findings a ruling lets through as issues, by the reader, labelled adjudicator-found (default: the plugin setting, off) |
 | `--change-proof` | `on` \| `off` |  | run each reviewed head's changed tests on its merge base and at the head, and show the reviewer (default: the plugin setting, off) |
@@ -749,6 +750,7 @@ check sequence. New loops always start with unattended fixer pushes off.
 | `--comment-webhook` | `on` \| `off` |  | wake the issue fixer on a maintainer's issue reply when GitHub reports it: the triage hook also carries issue_comment (default off) |
 | `--protection-webhook` | `on` \| `off` |  | re-check the base's protection when its rules change: the reviewer's hook also carries branch_protection_rule and repository_ruleset (default off) |
 | `--fixer-scope-lock` | `on` \| `off` |  | hold a fix round that changes files its findings do not name for a maintainer; needs unattended fixer pushes (default off) |
+| `--bounce-before-review` | `on` \| `off` |  | send a fixer head back to the fixer before its review when the PR changes code but no test or a finding is marked not fixed (on by default); needs unattended fixer pushes (default on) |
 | `--adjudicator-approves` | `on` \| `off` |  | on an ACCEPT ruling with green checks, approve as the adjudicator login and dismiss the change request it overruled (default off) |
 | `--adjudicator-file-issues` | `on` \| `off` |  | file the findings a ruling lets through as issues, by the reader, labelled adjudicator-found (default off) |
 | `--change-proof` | `on` \| `off` |  | run each reviewed head's changed tests on its merge base and at the head, and show the reviewer (default off) |
@@ -866,6 +868,7 @@ accepts these combinations, and the handler applies flags in order (unmute wins 
 | `--comment-webhook` | `on` \| `off` |  | wake the issue fixer on a maintainer's issue reply when GitHub reports it, not at the next sweep (then `apply --hooks` adds issue_comment to the triage hook); off stops it |
 | `--protection-webhook` | `on` \| `off` |  | re-check the base's protection when its rules change, not only at `doctor` (then `apply --hooks` adds branch_protection_rule and repository_ruleset to the reviewer's hook); off stops it |
 | `--fixer-scope-lock` | `on` \| `off` |  | hold a fix round that changes files its findings do not name (other than their tests and docs) for a maintainer; off stops it; needs unattended fixer pushes |
+| `--bounce-before-review` | `on` \| `off` |  | send an untested or unfinished fixer head back before its review; needs unattended fixer pushes |
 | `--adjudicator-approves` | `on` \| `off` |  | on an ACCEPT ruling with green checks, approve as the adjudicator login and dismiss the change request it overruled; off stops it; needs the adjudicator comment login |
 | `--adjudicator-file-issues` | `on` \| `off` |  | file the findings a ruling lets through as issues, by the reader, labelled adjudicator-found; off stops it |
 | `--change-proof` | `on` \| `off` |  | run each reviewed head's changed tests on its merge base and at the head, and show the reviewer; off stops it |

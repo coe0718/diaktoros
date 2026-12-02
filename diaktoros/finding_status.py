@@ -52,10 +52,11 @@ def with_line(text: str, statuses: dict | None) -> str:
             "open findings): " + " · ".join(f"{key} {LABELS[statuses[key]]}" for key in ids))
 
 
-def read(db, repo: str, number: int) -> tuple[str, dict]:
+def read(db, repo: str, number: int, *, strict: bool = False) -> tuple[str, dict]:
     """``(head, statuses)`` of the PR's last answers that state any (``{}`` when they gave
-    none), from the run ledger ``db``; ``("", {})`` when there are none or it cannot be read. A
-    'denied' row made no POST, so it states nothing."""
+    none), from the run ledger ``db``; ``("", {})`` when there are none or it cannot be read
+    (``strict``: its ``sqlite3.Error`` raised instead). A 'denied' row made no POST, so it states
+    nothing."""
     from .state import ledger
     path = Path(db)
     if not path.exists():
@@ -67,6 +68,8 @@ def read(db, repo: str, number: int) -> tuple[str, dict]:
                 "NOT NULL AND state != 'denied' ORDER BY created DESC, rowid DESC LIMIT 1",
                 (repo, number)).fetchone()
     except sqlite3.Error:
+        if strict:
+            raise
         return "", {}
     if row is None:
         return "", {}
@@ -79,7 +82,8 @@ def read(db, repo: str, number: int) -> tuple[str, dict]:
     return str(row[0] or ""), statuses
 
 
-def not_fixed(db, repo: str, number: int) -> list[str]:
-    """The ids the fixer's last answers marked ``not-fixed``, in finding order."""
-    return sorted((k for k, v in read(db, repo, number)[1].items() if v == "not-fixed"),
-                  key=findings.order)
+def not_fixed(db, repo: str, number: int, *, strict: bool = False) -> list[str]:
+    """The ids the fixer's last answers marked ``not-fixed``, in finding order (``strict``:
+    see ``read``)."""
+    return sorted((k for k, v in read(db, repo, number, strict=strict)[1].items()
+                   if v == "not-fixed"), key=findings.order)

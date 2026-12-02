@@ -27,8 +27,8 @@
   },
   "functions": {
     "diaktoros/arm_action.py::set_hooks": 157,
-    "diaktoros/broker/ipc.py::RunBroker._dispatch": 309,
-    "diaktoros/broker/issues.py::IssueWrites._issue_fix_write": 121,
+    "diaktoros/broker/ipc.py::RunBroker._dispatch": 290,
+    "diaktoros/broker/issues.py::IssueWrites._issue_fix_write": 113,
     "diaktoros/cli/apply_command.py::_apply": 113,
     "diaktoros/cli/identity_command.py::cmd_identity": 120,
     "diaktoros/cli/install.py::cmd_init": 388,

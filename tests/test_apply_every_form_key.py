@@ -92,6 +92,7 @@ PUSHES = {
     "comment_webhook": True,
     "protection_webhook": True,
     "fixer_scope_lock": True,
+    "bounce_before_review": False,
     "adjudicator_approves": True,
     "adjudicator_file_issues": True,
     "change_proof": True,

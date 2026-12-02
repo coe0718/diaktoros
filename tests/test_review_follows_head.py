@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import test_fixer_gating as fg  # noqa: E402
 import test_merge_only_heads as tmo  # noqa: E402
-from diaktoros import base_merge, gate, gh, review_only_conflict, run_supervisor  # noqa: E402
+from diaktoros import base_merge, bounce, gate, gh, review_only_conflict, run_supervisor  # noqa: E402
 from diaktoros import watch_conflicts, watch_mode  # noqa: E402
 from diaktoros.run_supervisor import merge_hold, turns, views  # noqa: E402
 from scripts import watchdog  # noqa: E402
@@ -149,8 +149,10 @@ class SweepDeliversIt(fg.Base):
         self.kicks = []
         self.moved = None
 
-    def sweep(self, reviews, grace_s=None):
-        def kick(_loop, pr, head, sender, tag):
+    def sweep(self, reviews, grace_s=None, fire=None):
+        """One sweep; ``fire``, when given, stands in for the gateway and the real
+        ``review_kick.kick`` runs, else the kick is recorded in ``self.kicks``."""
+        def kick(_loop, pr, head, sender, tag, recovered=False):
             self.kicks.append((pr["number"], head, tag))
             return True
         with mock.patch.object(watch_mode, "TEST", grace_s is None), \
@@ -161,9 +163,10 @@ class SweepDeliversIt(fg.Base):
                 mock.patch.object(gh, "reviews", return_value=reviews), \
                 mock.patch.object(views, "turn_state", return_value=None), \
                 mock.patch.object(views, "moved_review", side_effect=lambda *a: self.moved), \
-                mock.patch.object(watchdog.review_kick, "kick", side_effect=kick), \
+                (contextlib.nullcontext() if fire else
+                 mock.patch.object(watchdog.review_kick, "kick", side_effect=kick)), \
                 mock.patch.object(watchdog, "retry_pending_breaches"), \
-                mock.patch.object(watchdog.routes, "fire"), \
+                mock.patch.object(watchdog.routes, "fire", side_effect=fire), \
                 mock.patch.object(watchdog.observer, "notify"), \
                 mock.patch.object(watchdog.observer, "retry", return_value=0), \
                 mock.patch.object(watchdog.observer, "flush"):
@@ -292,6 +295,152 @@ class SweepDeliversIt(fg.Base):
                                side_effect=lambda loop, head: merge_only.UNKNOWN):
             self.sweep([asked])
         self.assertEqual(self.kicks, [])
+
+    def test_a_head_back_with_the_fixer_is_delivered_only_once_its_bounce_ends(self):
+        # #2795 review F5: a pending request (#532) at a head a bounce turn holds is neither
+        # delivered nor called a stall while the bounce is open. Once it has ended without a
+        # push, and its own hand-off did not get through, the next sweep delivers it.
+        self.arm()
+        self.observed_long_ago()
+        state = ["running"]
+
+        def rows(repo, number, db=None):
+            return [{"head": fg.HEAD, "state": state[0], "turn_key": "bounce:0:1",
+                     "push_confirmed": None}]
+        with mock.patch.object(watchdog.review_kick, "already_requested", return_value=True), \
+                mock.patch.object(bounce, "rows", side_effect=rows):
+            out = self.sweep([])
+            self.assertEqual(self.kicks, [])
+            self.assertNotIn("reviewer never posted", out)
+            state[0] = "failed"
+            out = self.sweep([])
+        self.assertEqual(self.kicks, [(7, fg.HEAD, "sweep-review-7")])
+        self.assertIn("reviewer never posted", out)
+
+    def test_a_bounce_ledger_that_cannot_be_read_is_not_delivered_past_until_it_reads(self):
+        # #2795 review round 13: an unreadable ledger says nothing about the head's bounce. The
+        # sweep neither delivers the pending request nor calls it a stall, and records no
+        # delivery; the next sweep that reads the ledger (no bounce open) delivers it.
+        self.arm()
+        self.observed_long_ago()
+        with mock.patch.object(watchdog.review_kick, "already_requested", return_value=True):
+            with mock.patch.object(bounce, "rows",
+                                   side_effect=bounce.Unreadable("database is locked")):
+                out = self.sweep([])
+            self.assertEqual(self.kicks, [])
+            self.assertNotIn("reviewer never posted", out)
+            with mock.patch.object(bounce, "rows", return_value=[]):
+                self.sweep([])
+        self.assertEqual(self.kicks, [(7, fg.HEAD, "sweep-review-7")])
+
+    def test_a_request_the_sweep_delivered_before_its_bounce_is_delivered_again_once_it_ends(self):
+        # #2795 review round 2: the sweep delivers a pending request, the gate sends the head
+        # back, and the bounce ends without a push while its own hand-off fails. The earlier
+        # delivery does not count for it: the next sweep delivers once, and once per bounce.
+        self.arm()
+        self.observed_long_ago()
+        bounces = []
+
+        def rows(repo, number, db=None):
+            return [{"head": fg.HEAD, "state": state, "turn_key": key, "push_confirmed": None}
+                    for key, state in bounces]
+        sent = [(7, fg.HEAD, "sweep-review-7")]
+        with mock.patch.object(watchdog.review_kick, "already_requested", return_value=True), \
+                mock.patch.object(bounce, "rows", side_effect=rows):
+            self.sweep([])
+            self.assertEqual(self.kicks, sent)
+            bounces.append(("bounce:0:1", "queued"))          # the gate sent the head back
+            self.sweep([])
+            self.assertEqual(self.kicks, sent)
+            bounces[0] = ("bounce:0:1", "failed")              # ended; its own kick failed
+            self.sweep([])
+            self.assertEqual(self.kicks, sent * 2)
+            self.sweep([])
+            self.assertEqual(self.kicks, sent * 2, "once per ended bounce")
+            bounces.append(("bounce:0:2", "cancelled"))       # sent back again, then ended
+            self.sweep([])
+        self.assertEqual(self.kicks, sent * 3)
+
+    def test_the_request_it_recovers_reaches_the_gate_marked_so_it_is_reviewed(self):
+        # #2795 review round 3: the sweep's delivery names the author as sender by stand-in
+        # (the request may be another fixer's, or a maintainer's). Through the real gate, it
+        # is reviewed, not sent back; the author's own handoff (``test_bounce``) is.
+        from test_bounce import through_gate
+        self.arm()
+        self.observed_long_ago()
+        fired = []
+
+        def fire(route, event, body, tag, host=None, **kw):
+            fired.append(body)
+            return True
+        with mock.patch.object(watchdog.review_kick, "already_requested", return_value=True), \
+                mock.patch.object(bounce, "rows", return_value=[]):
+            self.sweep([], fire=fire)
+        event, = [body for body in fired if body.get("action") == "review_requested"]
+        self.assertEqual(event["sender"]["login"], "fixer")
+        _out, review, queued, release = through_gate(self.loop, self.st, event, live=fg.LIVE)
+        queued.assert_not_called()
+        review.assert_called_once()
+        release.assert_not_called()                       # nor is the fixer's seat freed
+
+    def test_the_fixers_own_handoff_it_recovers_is_still_sent_back(self):
+        # #2795 review round 4: the broker asked for the review (its handoff on record), but its
+        # delivery to the gate failed. The sweep recovers it; through the real gate, the untested
+        # head goes back to the fixer, as the delivered handoff would have.
+        from test_bounce import through_gate
+        self.arm()
+        self.observed_long_ago()
+        bounce.record_handoff(self.loop, bounce.source(REPO, "fix-7"), fg.HEAD)   # as the broker
+        fired = []
+
+        def fire(route, event, body, tag, host=None, **kw):
+            fired.append(body)
+            return True
+        with mock.patch.object(watchdog.review_kick, "already_requested", return_value=True), \
+                mock.patch.object(bounce, "rows", return_value=[]):
+            self.sweep([], fire=fire)
+        event, = [body for body in fired if body.get("action") == "review_requested"]
+        live = {**fg.LIVE, "head": {**fg.LIVE["head"], "repo": {"full_name": REPO}}}
+        _out, review, queued, release = through_gate(self.loop, self.st, event, live=live)
+        queued.assert_called_once()
+        self.assertEqual(queued.call_args.kwargs["turn_key"], "bounce:0:1")
+        review.assert_not_called()
+        release.assert_called()
+
+    def test_the_fixers_own_handoff_deferred_by_a_locked_ledger_is_still_sent_back(self):
+        # #2795 review round 14: the author's own request reaches the real gate while the
+        # ledger is locked. The gate decides nothing, and so leaves the fixer's handoff record.
+        # Once the ledger reads, the sweep recovers the request, and the real gate sends the
+        # untested head back to the fixer and frees its seat, as the request itself would have.
+        import sqlite3
+        from diaktoros.state import ledger
+        from test_bounce import through_gate
+        self.arm()
+        self.observed_long_ago()
+        where = bounce.source(REPO, "fix-7")
+        bounce.record_handoff(self.loop, where, fg.HEAD)          # as the broker does
+        live = {**fg.LIVE, "head": {**fg.LIVE["head"], "repo": {"full_name": REPO}}}
+        own = {"action": "review_requested", "number": 7, "sender": {"login": "fixer"},
+               "requested_reviewer": {"login": self.loop["reviewer_seat"]}, "pull_request": live}
+        db, locked = new_ledger(self), sqlite3.OperationalError("database is locked")
+        with mock.patch.object(ledger, "connect", side_effect=locked):
+            _out, review, queued, release = through_gate(self.loop, self.st, own, live=live,
+                                                         db=db)
+        self.assertEqual((review.called, queued.called, release.called), (False, False, False))
+        self.assertTrue(bounce.handed_off(self.loop, where, fg.HEAD, []), "kept for the sweep")
+        fired = []
+
+        def fire(route, event, body, tag, host=None, **kw):
+            fired.append(body)
+            return True
+        with mock.patch.object(watchdog.review_kick, "already_requested", return_value=True), \
+                mock.patch.object(bounce, "rows", return_value=[]):
+            self.sweep([], fire=fire)
+        event, = [body for body in fired if body.get("action") == "review_requested"]
+        _out, review, queued, release = through_gate(self.loop, self.st, event, live=live)
+        self.assertEqual((review.called, queued.called), (False, True), "sent back")
+        release.assert_called()
+        self.assertFalse(bounce.handed_off(self.loop, where, fg.HEAD, []), "spent")
 
     def test_a_head_with_a_verdict_is_not_asked_again(self):
         self.arm()

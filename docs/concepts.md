@@ -92,6 +92,66 @@ one line naming each status at the end of the answers comment and keeps the stat
 without `--findings` clear them. A CI-fix turn's and a conflict-resolution turn's answers answer
 no finding: they leave the statuses as they were, and `--findings` is refused on them.
 
+### A head sent back before its review
+
+With `bounce_before_review` on (the default; it needs unattended fixer pushes), the reviewer gate
+does not queue the review of a head the fixer hands over (its review request) when the head is
+plainly not ready (#2795). Instead it queues a **bounce** turn: a fixer turn at the same head,
+keyed `bounce:<verdicts so far>:<n>`. It does this when either holds:
+
+- before the first verdict, the PR's diff against its base changes code but no test file (a path
+  `ci_fix.TEST_PATH` matches; docs count as neither). Later rounds are covered by the next rule;
+- the fixer's last answers mark a finding `not-fixed`.
+
+Only the PR author's own request is sent back. An opened, reopened or ready-for-review PR is
+not: the fixer may still be working on it, and its review request comes once it is done. The
+exception is an issue fix's PR: its fix was pushed before the PR was opened, so its `opened` is
+its handoff (with an App reviewer, the only event it has). Another
+fixer's request on the PR is not the author's handoff either: it is reviewed and frees no fixer
+seat. A pending request the host delivers
+itself (the watchdog's sweep, `unstick`) names the author as its sender only by stand-in, since
+GitHub never said who asked. It counts as the author's handoff only when the fixer's own handoff
+of that head is on record. The broker writes each one as pending before it sends the request,
+confirms it once the request is made, and withdraws it if the request fails. A pending record
+proves nothing: a request of another origin that the host recovers while the fixer's request is in
+flight is not taken for it. The request's own event, which can arrive before the request returns,
+spends the record even while it is pending. Only the fixer's own events spend it: a maintainer's
+or another fixer's request at that head leaves it to the fixer's. An issue fix's is recorded
+before its PR is opened. The record is kept by the head's repository and branch as well as the
+head, since two PRs can point at the same commit, and a fork's branch can share a name with one in
+the loop's repository: one PR's handoff proves nothing on another. It proves the next event at
+that head only: once the gate has acted on it, or a review of that head has been submitted since,
+it proves nothing. Otherwise the request is reviewed, never
+sent back, and frees no fixer seat.
+
+The bounce turn is told why and shown the open findings with its own statuses. It pushes the missing
+work and requests the review again, which goes through the same check. If it finds nothing to
+change, it posts its answers with nothing pushed. While a bounce turn at the head is queued, paced
+or running, the gate queues no review of that head for any request, whoever sent it (only
+`--reconsider` and a dispute go ahead): the head is with the fixer, and the bounce's end hands it to
+the review. A ledger that cannot be read (locked, say) is not taken for "no bounce": the gate queues
+nothing, and the watchdog's sweep neither delivers nor calls a stall, until it reads. An event the
+gate sets aside this way, or for an open bounce, leaves the fixer's handoff record as it was, so the
+sweep's later delivery of the request is still known as the fixer's. The gate acts on the handoff
+(spends the record, frees the fixer's seat) only once the whole decision has been read, the fixer's
+statuses included; a read that fails partway decides nothing. A bounce spends no verdict and counts
+against the fixer's daily cap. At most two happen per verdict. After that, and at a head whose
+bounce turn has ended, the review runs as before. A bounce turn that ends without a push (done,
+failed or cancelled, or a claim whose read failed for good) hands its head to the reviewer gate
+itself. If that hand-off does not get through, the watchdog's next sweep delivers the head's pending
+review request, as it does any request the gate never saw. It does so even when the sweep had
+already delivered that request before the bounce: each bounce that ends at the head is owed one more
+delivery.
+
+A maintainer's review request, a `review --reconsider` and a dispute are never sent back. While a
+bounce is open:
+
+- `explain` says the head "was sent back to the fixer before its review (a bounce; no verdict
+  spent)" and names the fixer turn as the bounce turn;
+- `ready` says "not approved at head …: sent back to the fixer before its review", with that
+  turn's state;
+- the watchdog neither delivers the head's review request nor calls the head a stall.
+
 The watchdog does not call the head a stall. With an adjudicator route it hands the head to a
 ruling (`escalated: the fixer disputed the review …`, `by: dispute`); without one, the notice
 names the operator's choices: dismiss the review and ask for a fresh one, `escalate`, or merge on

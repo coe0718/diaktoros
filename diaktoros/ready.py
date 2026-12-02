@@ -235,6 +235,11 @@ def _not_approved(loop: dict, st, number: int, head: str, reviews: list, author:
     """Why a head has no approval yet. A review-only author's PR that has spent its verdict cap
     (#1797) says so: no review is coming until a maintainer grants another round, and how (#2620:
     the re-request only once the reviewer is no longer pending)."""
+    from . import bounce
+    from .run_supervisor import production_ledger
+    if bounce.open_at(loop, number, head, production_ledger()):     # #2795: with the fixer
+        return _with_turn(loop, number, head, "fixer", f"not approved at head {head[:7]}: sent "
+                          "back to the fixer before its review; the review runs once that turn ends")
     said = f"not approved at head {head[:7]}" + _cap_reached(loop, st, number, head, reviews,
                                                             author, pr, push_first=False)
     return _with_turn(loop, number, head, "reviewer", said)

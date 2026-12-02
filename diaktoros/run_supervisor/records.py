@@ -12,7 +12,7 @@ import json
 import sqlite3
 import time
 
-from .. import ci_decline, run_supervisor, util
+from .. import bounce, ci_decline, run_supervisor, util
 from .shadow_records import ShadowIssueRecords
 from .. import filing_match  # own line: keeps clear of other PRs editing the import above
 
@@ -51,11 +51,13 @@ class LedgerRecords(ShadowIssueRecords):
         with self._connect() as con:
             con.execute('BEGIN IMMEDIATE')
             row = con.execute('SELECT repo,pr,head,seat,state,launch_intent,push_confirmed,'
-                              'partial_view FROM runs WHERE id=?', (run_id,)).fetchone()
+                              'partial_view,turn_key FROM runs WHERE id=?', (run_id,)).fetchone()
             # Answers follow a confirmed push — or, when the host recorded that this fixer could
             # not see the whole change (#93, #110), replace it, at the head it was given.
-            # A dispute (#401) likewise answers at the head it was given, with nothing pushed.
-            answers_only = bool(row is not None and (row['partial_view'] or dispute) and head == base)
+            # A dispute (#401) likewise answers at the head it was given, with nothing pushed, and
+            # so does a bounce turn (#2795) that found nothing to change: its row's own key says so.
+            answers_only = bool(row is not None and head == base and (
+                row['partial_view'] or dispute or bounce.is_bounce(row['turn_key'])))
             if (row is None or (row['repo'], row['pr'], row['head'], row['seat']) !=
                     (repo, pr, base, 'fixer') or row['launch_intent'] is None
                     or row['state'] not in ('launching', 'running')

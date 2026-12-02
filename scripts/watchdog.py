@@ -54,6 +54,7 @@ from diaktoros import shadow_issues  # noqa: E402
 from diaktoros import shadow_notice  # noqa: E402
 from diaktoros import review_kick  # noqa: E402
 from diaktoros import (  # noqa: E402
+    bounce,
     ci_fix,
     config,
     envnames,
@@ -702,6 +703,8 @@ def _stall_kind(c: _Sweep, pr: dict, number: int, head: str, author: str, review
         kind = _fixer_kind(c, number, head, latest)
     elif config.fix_ci(loop) and ci_fix.pending_at(loop["repo"], number, head):
         pass                                  # #539: the fixer takes this red head first
+    elif bounce.open_at(loop, number, head) is not False:
+        pass                                  # #2795: with the fixer, or unknown (open_at)
     else:
         # #2743: a failed merge-only read decides nothing: no review is delivered that a carried
         # change request may already answer (the next sweep reads again); a stall is still said.
@@ -818,7 +821,9 @@ def _reviewer_kind(c: _Sweep, pr: dict, number: int, head: str, author: str, bou
     # turn key; a pending request is not delivered across it.
     # An App reviewer (#1163) never shows as requested: its handoff is always the
     # host's, so a head with no verdict and no run is delivered the same way.
-    fresh = c.kicks.get(str(number)) != head and not boundary
+    # #2795: owed again once a bounce ends here (``delivery_mark``; None: unreadable).
+    mark = bounce.delivery_mark(loop, number, head)
+    fresh = mark is not None and c.kicks.get(str(number)) != mark and not boundary
     due = fresh and head_postdates_arming and (watch_mode.TEST or mins >= KICK_AFTER_MIN)
     requested = review_kick.already_requested(loop, pr) or config.reviewer_is_app(loop)
     # #2468: a review queued at an earlier head and cancelled because the head moved before it
@@ -836,13 +841,14 @@ def _reviewer_kind(c: _Sweep, pr: dict, number: int, head: str, author: str, bou
              else None)
     if deliver and ((due and requested) or moved):
         try:
-            sent = review_kick.kick(loop, pr, head, author, f"sweep-review-{number}")
+            sent = review_kick.kick(loop, pr, head, author, f"sweep-review-{number}",
+                                    recovered=True)
         except Exception as exc:
             sent = False
             log(f"#{number} @ {head[:7]}: review request not delivered: "
                 f"{type(exc).__name__}: {exc}")
         if sent:
-            c.kicks[str(number)] = head
+            c.kicks[str(number)] = mark
             log(f"#{number} @ {head[:7]}: " + (
                 f"the review queued at {moved[:7]} was cancelled when the head moved — delivered "
                 "it for this head" if moved else "a pending review request had started no review "

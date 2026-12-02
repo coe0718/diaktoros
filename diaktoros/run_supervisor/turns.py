@@ -182,12 +182,15 @@ def _nudged(row, prompt: str) -> str:
 
 def _turn_role(row) -> str:
     """The prompt a ledger row's turn runs under, for its recorded prompt revision: a fixer row
-    may be a conflict or a CI-fix turn, and a shadow turn is told what the reviewer is (#218)."""
-    from .. import ci_fix
+    may be a conflict, a CI-fix or a bounce turn, and a shadow turn is told what the reviewer is
+    (#218)."""
+    from .. import bounce, ci_fix
     if row['seat'] == 'fixer' and str(row['turn_key'] or '').startswith(run_supervisor.CONFLICT_KEY):
         return 'conflict'
     if row['seat'] == 'fixer' and ci_fix.is_ci_fix(row['turn_key']):
         return 'ci_fix'
+    if row['seat'] == 'fixer' and bounce.is_bounce(row['turn_key']):
+        return 'bounce'
     return 'reviewer' if row['seat'] == run_supervisor.SHADOW else row['seat']
 
 
@@ -492,7 +495,7 @@ class ClaimAndLaunch(TurnHolds):
     def _claim_read_fixer(self, row, read: _ClaimRead) -> None:
         """A fixer row's claim-time read: its push admission, the PR's state and head, and
         whether the latest effective verdict at this head still asks for changes."""
-        from .. import ci_fix, config, gh, gate
+        from .. import bounce, ci_fix, config, gh, gate
         try:
             loop = config.by_repo(row['repo'])
             if loop is None:
@@ -516,7 +519,8 @@ class ClaimAndLaunch(TurnHolds):
                     run_supervisor.SHADOW_FIX_KEY, run_supervisor.CONFLICT_KEY))
                 follows = (merge_only.leads_to(loop, new, row['head'])
                            if pr.get('state') == 'open' and plain
-                           and not ci_fix.is_ci_fix(row['turn_key']) else False)
+                           and not ci_fix.is_ci_fix(row['turn_key'])
+                           and not bounce.is_bounce(row['turn_key']) else False)
                 if follows is None:     # a read failed: retried and bounded, never decided (F1)
                     read.read_error = 'merge-only check unreadable (GitHub read failed)'
                 elif follows:
@@ -536,8 +540,9 @@ class ClaimAndLaunch(TurnHolds):
                 # unreviewed); the worker checks the merge itself before launch. #1907: but a
                 # change request at the head is the fixer's first: the row waits for it.
                 read.retry_read = read.retry_read or bool(_conflict_waits(loop, row))
-            elif ci_fix.is_ci_fix(row['turn_key']):
-                # #306: nor does a CI-fix turn; the worker re-reads CI before launch.
+            elif ci_fix.is_ci_fix(row['turn_key']) or bounce.is_bounce(row['turn_key']):
+                # #306: nor does a CI-fix turn; the worker re-reads CI before launch. #2795: nor
+                # a bounce turn, whose reason the launch re-reads.
                 pass
             else:
                 reviews = pr_facts.effective_reviews(loop, row, gh.reviews(loop, row['pr']),
@@ -589,6 +594,8 @@ class ClaimAndLaunch(TurnHolds):
         # #1786: a read that failed for good ends the shadow; a backed-off one is still open.
         self._refresh_check(None, row, 'waiting' if retries < run_supervisor.MAX_RETRIES
                                    else 'failed')
+        if retries >= run_supervisor.MAX_RETRIES:
+            self._bounce_failed_at_claim(row)
 
     @staticmethod
     def _limit_wait(row, current, now: float, since: float) -> tuple:
@@ -988,7 +995,7 @@ class ClaimAndLaunch(TurnHolds):
             "no turn launched")
 
     def _prepare_pr_launch(self, turn: _Turn) -> _Launch | None:
-        from .. import ci_fix, gh
+        from .. import bounce, ci_fix, gh
         row, loop = turn.row, turn.loop
         pr = gh.api(loop, f'/repos/{row["repo"]}/pulls/{row["pr"]}', login=loop["read_token"])
         if not isinstance(pr, dict):
@@ -1004,6 +1011,8 @@ class ClaimAndLaunch(TurnHolds):
             return self._prepare_conflict_launch(turn, head)
         if row['seat'] == 'fixer' and ci_fix.is_ci_fix(row['turn_key']):
             return self._prepare_ci_fix_launch(turn, head)
+        if row['seat'] == 'fixer' and bounce.is_bounce(row['turn_key']):
+            return self._prepare_bounce_launch(turn, head)
         if row['seat'] == 'fixer' and str(row['turn_key'] or '').startswith(run_supervisor.SHADOW_FIX_KEY):
             return self._prepare_shadow_fix_launch(turn, head)
         return self._prepare_verdict_launch(turn, head)
@@ -1346,4 +1355,5 @@ class ClaimAndLaunch(TurnHolds):
             self._shadow_notice(turn, state)
         else:
             self.failure_notice(run_id, state)
+            self._bounce_ended(turn, state)
         self.recover()

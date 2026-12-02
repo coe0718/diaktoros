@@ -161,6 +161,31 @@ class ScopeLock(unittest.TestCase):
             server._used = False                             # the retry's fresh broker
             self.assertEqual(server._dispatch(payload)["outcome"], "published")
 
+    def test_a_bounce_push_through_the_broker_keeps_to_its_findings(self):
+        """#2795 review F1: a bounce answers no new verdict, but finishes the same findings."""
+        import json
+        from diaktoros.state import ledger
+        from diaktoros.run_supervisor import Supervisor
+        db = self.root / "runs.sqlite"
+        sup = Supervisor(db)
+        sup.enqueue("bounce", REPO, 7, HEAD, "fixer", turn_key="bounce:1:1")
+        with ledger.connect(db) as con:
+            con.execute("UPDATE runs SET state='running',launch_intent=1,push_admitted=1")
+        scope = broker_ipc.RunScope(REPO, 7, HEAD, "fixer", "fix-7", sup.get("bounce")["id"],
+                                    str(db), bounce=True)
+        server = broker_ipc.RunBroker(self.loop, scope, self.root)
+        with mock.patch.object(config, "by_repo", return_value=self.loop), \
+                mock.patch.object(gh, "reviews", return_value=[]):       # no verdict needed
+            with self.assertRaises(scope_lock.ScopeHold):
+                server._dispatch(json.dumps({"operation": "push",
+                                             "manifest": manifest("src/helper.py")}).encode())
+            self.assertEqual(self.pushed, [])
+            server._used = False
+            self.assertEqual(server._dispatch(json.dumps(
+                {"operation": "push", "manifest": manifest("src/a.py")}).encode())["outcome"],
+                "published")
+        self.assertEqual(self.pushed, [["src/a.py"]])
+
     def test_setting_is_on_every_path(self):
         self.assertIn("fixer_scope_lock", settings_form.SETTINGS_SCHEMA)
         self.assertIn("  fixer_scope_lock:", (ROOT / "plugin.yaml").read_text())

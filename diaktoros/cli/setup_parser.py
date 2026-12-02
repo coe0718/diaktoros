@@ -146,6 +146,9 @@ def _setup_switch_flags(first) -> None:  # noqa: ANN001
                                      "repository_ruleset", "off"),
             ("--fixer-scope-lock", "hold a fix round that changes files its findings do not name "
                                    "for a maintainer", "off"),
+            ("--bounce-before-review", "send a fixer head back to the fixer before its review when "
+                                       "the PR changes code but no test or a finding is marked "
+                                       "not fixed", "on"),
             ("--adjudicator-approves", "on an ACCEPT ruling with green checks, approve as the "
                                        "adjudicator login and dismiss the change request it "
                                        "overruled", "off"),

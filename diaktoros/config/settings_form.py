@@ -409,6 +409,14 @@ SETTINGS_SCHEMA: dict = {
                                         "a maintainer, with a notice listing the extra files; "
                                         "`hermes dk retry` lets it through. Only takes effect "
                                         "with unattended fixer pushes on. Off: no check."},
+    "bounce_before_review": {"label": "Send unfinished fixes back before review", "type": "bool",
+                             "default": True,
+                             "description": "On: a fixer's head goes back to the fixer, before a "
+                                            "review verdict is spent on it, when its PR changes "
+                                            "code but no test or the fixer's answers mark a "
+                                            "finding not fixed; at most twice per verdict. Only "
+                                            "takes effect with unattended fixer pushes on. Off: "
+                                            "every fixer head is reviewed as it comes."},
     "adjudicator_approves": {"label": "Approve on an adjudicator ACCEPT", "type": "bool",
                              "default": False,
                              "description": "On: once the adjudicator rules ACCEPT at a PR's "

@@ -4,7 +4,7 @@ from __future__ import annotations
 # The on/off switches `set`, `init` and the settings form each move with ``--<key> on|off`` (or
 # the form's checkbox): one list, so a new switch is added once for all three (#323).
 SWITCHES = ("review_after_ci", "fix_ci", "ci_webhook", "comment_webhook", "protection_webhook",
-            "fixer_scope_lock", "adjudicator_approves", "adjudicator_file_issues", "change_proof",
+            "fixer_scope_lock", "bounce_before_review", "adjudicator_approves", "adjudicator_file_issues", "change_proof",
             "main_flake_rerun", "update_behind", "review_only_update", "review_only_rerequest_grants")
 
 # key -> what the message says after "must be a JSON boolean"
@@ -16,6 +16,8 @@ _BOOLEANS = {
     "review_only_rerequest_grants": " (true lets a maintainer's GitHub re-request at a review-only "
                                     "PR's cap grant one more verdict)",
     "fixer_scope_lock": " (true holds a fix round that changes files its findings do not name)",
+    "bounce_before_review": " (false lets a fixer head with no test, or a finding the fixer marks "
+                            "not fixed, go straight to its review)",
     "adjudicator_approves": " (true lets an ACCEPT ruling approve as the adjudicator and "
                             "dismiss the change request it overruled)",
     "adjudicator_file_issues": " (true files the findings a ruling lets through as issues)",

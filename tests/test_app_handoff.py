@@ -54,6 +54,147 @@ class Predicate(unittest.TestCase):
         self.assertIn("give the read token", config.reader_access_fix(loop, "hooks"))
 
 
+PR7 = {"number": 7, "state": "open", "draft": False, "base": {"ref": "main"},
+       "user": {"login": "fix"},
+       "head": {"sha": fa.NEW_HEAD, "ref": "fix-7", "repo": {"full_name": fa.REPO}}}
+
+
+def on_record(loop):
+    """Whether PR 7's fixer handoff of the new head is on record (#2795)."""
+    from diaktoros import bounce
+    return bounce.handed_off(loop, bounce.source(fa.REPO, "fix-7"), fa.NEW_HEAD, [])
+
+
+class HandoffRecord(fa.Base):
+    """#2795 review rounds 7 to 9: the broker records the fixer's handoff as pending before its
+    GitHub request, so the request's own event, which can reach the gate before the request
+    returns, finds the record and spends it. Only the request made confirms it: a request of
+    another origin, recovered by the host meanwhile, proves nothing (reviewed, never sent back,
+    no seat freed), nor does a later one at that head once the record is spent. Only the fixer's
+    own event spends it: another's request leaves it to the fixer's."""
+
+    def gate(self, event, pr, **kw):
+        from test_bounce import through_gate
+        seats = {name: {**seat, "route": f"widgets-{name}", "profile": name}
+                 for name, seat in self.loop["seats"].items()}
+        loop = config.normalize({**self.loop, "seats": seats})
+        return through_gate(loop, state_mod.state_for(loop), event, live=pr, **kw)
+
+    def test_the_requests_own_event_spends_the_record_however_early_it_arrives(self):
+        pr = dict(PR7)
+        real, seen = broker.perform, {}
+
+        def perform(loop, **kw):
+            # GitHub's review_requested reaches the real gate while the request is in flight.
+            event = review_kick.review_requested(self.loop, pr, kw["head"], "fix")
+            seen["webhook"] = self.gate(event, pr)
+            return real(loop, **kw)
+        with mock.patch.object(broker, "perform", side_effect=perform):
+            with self.serving() as server:
+                self.send(server, {"operation": "push", "manifest": fa.manifest()})
+                self.assertTrue(self.send(server, {"operation": "request_review"})["ok"])
+        _out, _review, _queued, release = seen["webhook"]
+        release.assert_called()                       # the fixer's handoff, as GitHub sent it
+        self.assertFalse(on_record(self.loop), "spent by its event")
+        later = review_kick.review_requested(self.loop, pr, fa.NEW_HEAD, "fix", recovered=True)
+        _out, review, queued, release = self.gate(later, pr)
+        self.assertEqual((review.called, queued.called, release.called), (True, False, False))
+
+    def recovered_during_the_request(self, outcome, sender="fix", recovered=True):
+        """Another request at the head reaching the gate while the fixer's own request is in
+        flight, then the fixer's request ending in ``outcome``. By default one of unknown origin,
+        recovered by the host (review round 8); else ``sender``'s, as GitHub sent it (round 9)."""
+        pr = dict(PR7)
+        seen = {}
+
+        def perform(loop, **kw):
+            event = review_kick.review_requested(self.loop, pr, kw["head"], sender,
+                                                 recovered=recovered)
+            _out, review, queued, release = self.gate(event, pr)
+            seen["recovered"] = (review.called, queued.called, release.called)
+            return outcome()
+        with mock.patch.object(broker, "perform", side_effect=perform):
+            with self.serving() as server:
+                self.send(server, {"operation": "push", "manifest": fa.manifest()})
+                ok = self.send(server, {"operation": "request_review"})["ok"]
+        return pr, ok, seen["recovered"]
+
+    def test_a_recovered_request_of_another_origin_before_a_refused_request_proves_nothing(self):
+        def refused():
+            raise broker.BrokerDenied("refused")
+        _pr, ok, recovered = self.recovered_during_the_request(refused)
+        self.assertFalse(ok)
+        self.assertEqual(recovered, (True, False, False), "reviewed, not sent back, no seat freed")
+        self.assertFalse(on_record(self.loop), "withdrawn")
+
+    def test_a_recovered_request_of_another_origin_leaves_the_record_to_the_request_made(self):
+        pr, ok, recovered = self.recovered_during_the_request(lambda: {"ok": True})
+        self.assertTrue(ok)
+        self.assertEqual(recovered, (True, False, False), "reviewed, not sent back, no seat freed")
+        self.assertTrue(on_record(self.loop), "the request's, once made")
+        own = review_kick.review_requested(self.loop, pr, fa.NEW_HEAD, "fix")
+        _out, _review, _queued, release = self.gate(own, pr)
+        release.assert_called()                       # the fixer's handoff, as GitHub sent it
+        self.assertFalse(on_record(self.loop), "spent by its event")
+
+    def anothers_request_while_the_request_is_in_flight(self, sender):
+        """Round 9: ``sender``'s request as GitHub sent it, during the fixer's request, which is
+        made; the fixer's own event is then lost, and the host recovers it."""
+        self.loop["fixers"] = ["fix", "fix2"]
+        pr, ok, other = self.recovered_during_the_request(
+            lambda: {"ok": True}, sender=sender, recovered=False)
+        self.assertTrue(ok)
+        self.assertEqual(other, (True, False, sender in self.loop["reviewers"]),
+                         "reviewed, not sent back, and the fixer's seat not freed")
+        self.assertTrue(on_record(self.loop), "still the fixer's")
+        lost = review_kick.review_requested(self.loop, pr, fa.NEW_HEAD, "fix", recovered=True)
+        _out, review, queued, release = self.gate(lost, pr)
+        self.assertEqual((review.called, queued.called), (False, True), "sent back")
+        release.assert_called()
+        self.assertFalse(on_record(self.loop), "spent")
+
+    def test_a_maintainers_request_while_the_request_is_in_flight_leaves_the_record(self):
+        self.anothers_request_while_the_request_is_in_flight("boss")
+
+    def test_another_fixers_request_while_the_request_is_in_flight_leaves_the_record(self):
+        self.anothers_request_while_the_request_is_in_flight("fix2")
+
+    def test_the_requests_own_event_deferred_by_a_locked_ledger_leaves_the_record(self):
+        # Round 14: the request's own event reaches the real gate while the request is in flight
+        # and the ledger is locked. The gate decides nothing and spends nothing, so the request,
+        # once made, confirms the record, and the host's later recovery of it is sent back.
+        import sqlite3
+        from diaktoros.state import ledger
+        pr, seen = dict(PR7), {}
+        real, connect = broker.perform, ledger.connect
+
+        def perform(loop, **kw):
+            event = review_kick.review_requested(self.loop, pr, kw["head"], "fix")
+            locked = sqlite3.OperationalError("database is locked")
+            with mock.patch.object(ledger, "connect", side_effect=locked):
+                seen["webhook"] = self.gate(event, pr, db=self.db)
+            return real(loop, **kw)
+        with mock.patch.object(broker, "perform", side_effect=perform):
+            with self.serving() as server:
+                self.send(server, {"operation": "push", "manifest": fa.manifest()})
+                self.assertTrue(self.send(server, {"operation": "request_review"})["ok"])
+        self.assertIs(ledger.connect, connect)
+        _out, review, queued, release = seen["webhook"]
+        self.assertEqual((review.called, queued.called, release.called), (False, False, False))
+        self.assertTrue(on_record(self.loop), "kept: the gate did not act on it")
+        later = review_kick.review_requested(self.loop, pr, fa.NEW_HEAD, "fix", recovered=True)
+        _out, review, queued, release = self.gate(later, pr)
+        self.assertEqual((review.called, queued.called, release.called), (False, True, True))
+        self.assertFalse(on_record(self.loop), "spent")
+
+    def test_a_request_that_fails_leaves_no_record(self):
+        with mock.patch.object(broker, "perform", side_effect=broker.BrokerDenied("refused")):
+            with self.serving() as server:
+                self.send(server, {"operation": "push", "manifest": fa.manifest()})
+                self.assertFalse(self.send(server, {"operation": "request_review"})["ok"])
+        self.assertFalse(on_record(self.loop))
+
+
 class AppSeat(fa.Base):
     """The real run broker, with the reviewer seat a GitHub App (its key mapped in ``apps``); its
     principal and token are the App path's (``github_app``), proven live in M1b."""
@@ -93,6 +234,15 @@ class AppReviewer(AppSeat):
         self.assertEqual((pr["number"], head, sender), (7, fa.NEW_HEAD, "fix"))
         audit = (Path(self.loop["state_dir"]) / "broker-audit.jsonl").read_text()
         self.assertIn('"operation": "request_review"', audit)
+
+    def test_the_fixers_request_is_on_record_as_its_own_handoff_though_its_delivery_failed(self):
+        # #2795: the sweep's recovery of this request is then known to be the fixer's handoff.
+        self.assertFalse(on_record(self.loop))
+        with mock.patch.object(review_kick, "kick", return_value=False):
+            with self.serving() as server:
+                self.send(server, {"operation": "push", "manifest": fa.manifest()})
+                self.assertTrue(self.send(server, {"operation": "request_review"})["ok"])
+        self.assertTrue(on_record(self.loop))
 
     def test_answers_still_post_before_the_handoff(self):
         with mock.patch.object(review_kick, "kick", return_value=True) as kick:

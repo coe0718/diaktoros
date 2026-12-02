@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-from .. import (broker, config, filing_match, fixer_answers, gh, issue_labels, repro_proof,
+from .. import (bounce, broker, config, filing_match, fixer_answers, gh, issue_labels, repro_proof,
                 safe_push)
 from . import filing as broker_filing
 
@@ -132,7 +132,7 @@ class IssueWrites:
             except broker.BrokerDenied as exc:
                 self._issue_fix_denied(supervisor, exc)
                 raise
-        supervisor.issue_fix_status(run_id, "pushed", new_head=pushed["new_head"])
+        self._pushed(current, supervisor, pushed["new_head"])
         try:
             pr = broker.open_issue_pr(current, repo=repo, number=number, branch=self.scope.branch,
                                       title=title.strip(), body=body, login=pushed["login"])
@@ -143,8 +143,19 @@ class IssueWrites:
             raise broker_ipc.ProtocolError("the branch was pushed but the PR could not be "
                                            "confirmed: do not retry; say so")
         supervisor.issue_fix_status(run_id, "opened", pr_number=pr)
+        return self._request_issue_review(current, supervisor, pr, pushed)
+
+    def _pushed(self, loop: dict, supervisor, head: str) -> None:
+        """The fix branch is pushed at ``head``. That is the fixer's handoff, recorded before the
+        PR exists, so the gate takes the PR's `opened` as that handoff (#2795)."""
+        supervisor.issue_fix_status(self.scope.run_id, "pushed", new_head=head)
+        bounce.record_handoff(loop, bounce.source(self.scope.repo, self.scope.branch), head)
+
+    def _request_issue_review(self, loop: dict, supervisor, pr: int, pushed: dict) -> dict:
+        """Ask for the new PR's review as the fixer."""
+        run_id = self.scope.run_id
         try:
-            broker.request_issue_pr_review(current, repo=repo, pr=pr, login=pushed["login"])
+            broker.request_issue_pr_review(loop, repo=self.scope.repo, pr=pr, login=pushed["login"])
         except Exception as exc:
             # The PR is open as the fixer, so the reviewer gate's `opened` still starts the loop.
             supervisor.issue_fix_status(

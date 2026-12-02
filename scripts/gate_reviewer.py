@@ -28,12 +28,14 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from diaktoros import (  # noqa: E402
     app_ingress,
+    bounce,
     config,
     gate,
     gh,
     merge_check,
     observer,
     review_asks,
+    review_kick,
     state as state_mod,
     transition,
 )
@@ -365,22 +367,117 @@ def decide(payload: dict, reconsider: str | None = None) -> None:
 
     rounds = check_caps(loop, st, number, head, reviews, action, sender, author, current,
                         dispute_key)
-    queue_review(loop, st, number, head, turn_key, action, sender, author, rounds)
+    explicit = bool(reconsider_key or dispute_key)
+    if not explicit:
+        wait_for_bounce(loop, number, head)     # before the record: a deferred event keeps it
+    where = head_source(current or pr)                  # this PR's, not the commit's
+    on_record = bounce.handed_off(loop, where, head, reviews)
+    recovered = payload.get(review_kick.RECOVERED) is True
+    own = by_author(loop, sender, author)
+    why = bounced(loop, number, head, author, rounds,
+                  held=own and not explicit and authors_handoff(action, recovered, on_record))
+    # Decided: only now is the handoff acted on (round 15), so a decision the ledger cut short
+    # keeps the record and the seat for the sweep's later delivery.
+    if spends(action, recovered, on_record, own):
+        bounce.forget_handoff(loop, where, head)    # acted on now: a later event is not it
+    if why:
+        release_handoff(loop, st, number, action, sender, author)
+        silence(why)
+    queue_review(loop, st, number, head, turn_key, action, sender, author, rounds,
+                 handoff=on_record or not recovered)
+
+
+def bounced(loop: dict, number: int, head: str, author: str, rounds: int, held: bool) -> str:
+    """#2795: why a fixer head that is not ready goes back to the fixer instead of to its review
+    (``bounce.hold``, which queues its bounce turn), ``""`` when it does not. Only on the fixer's
+    handoff of its own PR (``held``: ``authors_handoff``); another fixer's request is not its
+    author's handoff. Never when a maintainer asked for this review (their request, a
+    reconsider) or the fixer disputed it. Ends the gate with ``silence``, having acted on
+    nothing, when the ledger cannot be read: the sweep delivers the request once it can."""
+    if not held:
+        return ""
+    try:
+        return bounce.hold(loop, number, head, author, rounds, log=log)
+    except bounce.Unreadable as exc:
+        silence(f"head {head[:7]}: what its bounce depends on could not be read ({exc}); "
+                "nothing decided (the sweep delivers it once it reads)")
+
+
+def wait_for_bounce(loop: dict, number: int, head: str) -> None:
+    """#2795: while a bounce turn at ``head`` is queued, paced or running, no request queues its
+    review, whoever sent it; the bounce's end hands the head to the review. Nor while the ledger
+    cannot be read (round 13): whether one is open is unknown, and the watchdog's sweep
+    delivers the request once it reads. Ends the gate with ``silence`` when it waits, before the
+    fixer's handoff record is read or spent (round 14): the event is not acted on, so the
+    record still proves the request the sweep delivers later."""
+    held = bounce.open_at(loop, number, head)
+    if held is None:
+        silence(f"head {head[:7]}: its bounce turns could not be read, so whether it is back "
+                "with the fixer is unknown; nothing queued (the sweep delivers it once they read)")
+    if held:
+        silence(f"head {head[:7]} is back with the fixer before its review (a bounce turn is "
+                "open); its end hands the head to the review")
+
+
+def head_source(pr: dict) -> str:
+    """#2795: the repository and branch of ``pr``'s head (``bounce.source``): a fork's branch
+    is not the loop repository's of the same name."""
+    head = pr.get("head") or {}
+    return bounce.source((head.get("repo") or {}).get("full_name") or "", head.get("ref") or "")
+
+
+def by_author(loop: dict, sender: str, author: str) -> bool:
+    """#2795: the event's sender is the PR's author, a fixer: only its events can be its handoff."""
+    return sender in set(loop["fixers"]) and sender.lower() == author.lower()
+
+
+def authors_handoff(action: str, recovered: bool, on_record: bool) -> bool:
+    """#2795: whether an event from the PR author is its handoff of the head, the one a bounce
+    may hold. Its review request as GitHub sent it is. A request the host recovered
+    (``review_kick.RECOVERED``: the sweep's, an unstick's) names the author by stand-in, so it
+    is only with the fixer's handoff of the head on record (``bounce.handed_off``); without
+    that it may be a maintainer's or another fixer's, reviewed and freeing no seat. An opened,
+    reopened or ready PR may still be work in progress (its request comes once it is done), so
+    it is not, except an issue fix's ``opened``: its fix was pushed, and its handoff recorded,
+    before the PR was opened."""
+    if action == "review_requested":
+        return on_record or not recovered
+    return action == "opened" and on_record
+
+
+def spends(action: str, recovered: bool, on_record: bool, own: bool) -> bool:
+    """#2795: whether this event spends the fixer's handoff record of its head. Only the author's
+    own (``own``, ``by_author``): a maintainer's or another fixer's request leaves the record
+    to the fixer's. Its request as GitHub sent it, or an ``opened``, does, even while the record
+    is pending (``bounce.handing_off``): it may be the in-flight request's own event, beating
+    its return. A recovered request spends only a record that proves it; one of another origin,
+    recovered while the fixer's request is in flight, leaves that request's record to it."""
+    return own and action in ("review_requested", "opened") and (on_record or not recovered)
+
+
+def release_handoff(loop: dict, st, number: int, action: str, sender: str, author: str) -> None:
+    """Free the fixer's seat when this event is the fixer's handoff (see ``queue_review``): the
+    PR author's own request, the fixer working it (#2795: another fixer's request on its PR is
+    not the author finishing)."""
+    handoff = action == "review_requested" and (by_author(loop, sender, author)
+                                                or sender in loop["reviewers"])
+    if handoff and st.release_if("fixer", gate.seat_key(loop, number)):
+        log(f"released fixer seat for {gate.seat_key(loop, number)}")
 
 
 def queue_review(loop: dict, st, number: int, head: str, turn_key: str, action: str,
-                 sender: str, author: str, rounds: int) -> None:
-    """Free the fixer's seat on a handoff, then claim the reviewer seat (or queue for it)."""
+                 sender: str, author: str, rounds: int, handoff: bool = True) -> None:
+    """Free the fixer's seat on a handoff, then claim the reviewer seat (or queue for it).
+    ``handoff`` False: a recovered request of unknown origin (``recovered_elsewhere``) frees
+    no seat."""
     # A request *is* the handoff: the fixer pushes, then asks. That is the only signal that means
     # the fixer is finished with this PR, so it is what frees the fixer's slot. A review must never
     # start against a PR the fixer is still working — and everything else (opened, ready_for_review,
     # reopened) is *not* a handoff, so if the fixer still holds this PR the claim below queues us.
     # A maintainer's request (#375) asks for a review; it is not the fixer finishing, so it never
     # frees the fixer's slot — if the fixer still holds the PR, the claim below queues the review.
-    handoff = action == "review_requested" and (sender in set(loop["fixers"])
-                                                or sender in loop["reviewers"])
-    if handoff and st.release_if("fixer", gate.seat_key(loop, number)):
-        log(f"released fixer seat for {gate.seat_key(loop, number)}")
+    if handoff:
+        release_handoff(loop, st, number, action, sender, author)
     gate.drain_seat(loop, "fixer")
 
     gate.block_pr_agent(

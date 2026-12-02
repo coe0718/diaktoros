@@ -71,6 +71,8 @@ def _set_switch_flags(change) -> None:  # noqa: ANN001
             ("--fixer-scope-lock", "hold a fix round that changes files its findings do not name "
                                    "(other than their tests and docs) for a maintainer; off stops it; "
                                    "needs unattended fixer pushes"),
+            ("--bounce-before-review", "send an untested or unfinished fixer head back before its "
+                                       "review; needs unattended fixer pushes"),
             ("--adjudicator-approves", "on an ACCEPT ruling with green checks, approve as the "
                                        "adjudicator login and dismiss the change request it "
                                        "overruled; off stops it; needs the adjudicator comment login"),
