@@ -367,14 +367,14 @@ def decide(payload: dict, reconsider: str | None = None) -> None:
 
     rounds = check_caps(loop, st, number, head, reviews, action, sender, author, current,
                         dispute_key)
+    explicit = bool(reconsider_key or dispute_key)
+    if not explicit:
+        wait_for_bounce(loop, number, head)     # before the record: a deferred event keeps it
     where = head_source(current or pr)                  # this PR's, not the commit's
     on_record = bounce.handed_off(loop, where, head, reviews)
     recovered = payload.get(review_kick.RECOVERED) is True
     if spends(action, recovered, on_record, by_author(loop, sender, author)):
         bounce.forget_handoff(loop, where, head)    # acted on now: a later event is not it
-    explicit = bool(reconsider_key or dispute_key)
-    if not explicit:
-        wait_for_bounce(loop, number, head)
     bounced(loop, st, number, head, action, sender, author, rounds,
             asked=explicit or not authors_handoff(action, recovered, on_record))
     queue_review(loop, st, number, head, turn_key, action, sender, author, rounds,
@@ -400,7 +400,9 @@ def wait_for_bounce(loop: dict, number: int, head: str) -> None:
     """#2795: while a bounce turn at ``head`` is queued, paced or running, no request queues its
     review, whoever sent it; the bounce's end hands the head to the review. Nor while the ledger
     cannot be read (round 13): whether one is open is unknown, and the watchdog's sweep
-    delivers the request once it reads. Ends the gate with ``silence`` when it waits."""
+    delivers the request once it reads. Ends the gate with ``silence`` when it waits, before the
+    fixer's handoff record is read or spent (round 14): the event is not acted on, so the
+    record still proves the request the sweep delivers later."""
     held = bounce.open_at(loop, number, head)
     if held is None:
         silence(f"head {head[:7]}: its bounce turns could not be read, so whether it is back "

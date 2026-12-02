@@ -73,12 +73,12 @@ class HandoffRecord(fa.Base):
     no seat freed), nor does a later one at that head once the record is spent. Only the fixer's
     own event spends it: another's request leaves it to the fixer's."""
 
-    def gate(self, event, pr):
+    def gate(self, event, pr, **kw):
         from test_bounce import through_gate
         seats = {name: {**seat, "route": f"widgets-{name}", "profile": name}
                  for name, seat in self.loop["seats"].items()}
         loop = config.normalize({**self.loop, "seats": seats})
-        return through_gate(loop, state_mod.state_for(loop), event, live=pr)
+        return through_gate(loop, state_mod.state_for(loop), event, live=pr, **kw)
 
     def test_the_requests_own_event_spends_the_record_however_early_it_arrives(self):
         pr = dict(PR7)
@@ -158,6 +158,34 @@ class HandoffRecord(fa.Base):
 
     def test_another_fixers_request_while_the_request_is_in_flight_leaves_the_record(self):
         self.anothers_request_while_the_request_is_in_flight("fix2")
+
+    def test_the_requests_own_event_deferred_by_a_locked_ledger_leaves_the_record(self):
+        # Round 14: the request's own event reaches the real gate while the request is in flight
+        # and the ledger is locked. The gate decides nothing and spends nothing, so the request,
+        # once made, confirms the record, and the host's later recovery of it is sent back.
+        import sqlite3
+        from diaktoros.state import ledger
+        pr, seen = dict(PR7), {}
+        real, connect = broker.perform, ledger.connect
+
+        def perform(loop, **kw):
+            event = review_kick.review_requested(self.loop, pr, kw["head"], "fix")
+            locked = sqlite3.OperationalError("database is locked")
+            with mock.patch.object(ledger, "connect", side_effect=locked):
+                seen["webhook"] = self.gate(event, pr, db=self.db)
+            return real(loop, **kw)
+        with mock.patch.object(broker, "perform", side_effect=perform):
+            with self.serving() as server:
+                self.send(server, {"operation": "push", "manifest": fa.manifest()})
+                self.assertTrue(self.send(server, {"operation": "request_review"})["ok"])
+        self.assertIs(ledger.connect, connect)
+        _out, review, queued, release = seen["webhook"]
+        self.assertEqual((review.called, queued.called, release.called), (False, False, False))
+        self.assertTrue(on_record(self.loop), "kept: the gate did not act on it")
+        later = review_kick.review_requested(self.loop, pr, fa.NEW_HEAD, "fix", recovered=True)
+        _out, review, queued, release = self.gate(later, pr)
+        self.assertEqual((review.called, queued.called, release.called), (False, True, True))
+        self.assertFalse(on_record(self.loop), "spent")
 
     def test_a_request_that_fails_leaves_no_record(self):
         with mock.patch.object(broker, "perform", side_effect=broker.BrokerDenied("refused")):

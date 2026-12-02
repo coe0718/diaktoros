@@ -407,6 +407,41 @@ class SweepDeliversIt(fg.Base):
         review.assert_not_called()
         release.assert_called()
 
+    def test_the_fixers_own_handoff_deferred_by_a_locked_ledger_is_still_sent_back(self):
+        # #2795 review round 14: the author's own request reaches the real gate while the
+        # ledger is locked. The gate decides nothing, and so leaves the fixer's handoff record.
+        # Once the ledger reads, the sweep recovers the request, and the real gate sends the
+        # untested head back to the fixer and frees its seat, as the request itself would have.
+        import sqlite3
+        from diaktoros.state import ledger
+        from test_bounce import through_gate
+        self.arm()
+        self.observed_long_ago()
+        where = bounce.source(REPO, "fix-7")
+        bounce.record_handoff(self.loop, where, fg.HEAD)          # as the broker does
+        live = {**fg.LIVE, "head": {**fg.LIVE["head"], "repo": {"full_name": REPO}}}
+        own = {"action": "review_requested", "number": 7, "sender": {"login": "fixer"},
+               "requested_reviewer": {"login": self.loop["reviewer_seat"]}, "pull_request": live}
+        db, locked = new_ledger(self), sqlite3.OperationalError("database is locked")
+        with mock.patch.object(ledger, "connect", side_effect=locked):
+            _out, review, queued, release = through_gate(self.loop, self.st, own, live=live,
+                                                         db=db)
+        self.assertEqual((review.called, queued.called, release.called), (False, False, False))
+        self.assertTrue(bounce.handed_off(self.loop, where, fg.HEAD, []), "kept for the sweep")
+        fired = []
+
+        def fire(route, event, body, tag, host=None, **kw):
+            fired.append(body)
+            return True
+        with mock.patch.object(watchdog.review_kick, "already_requested", return_value=True), \
+                mock.patch.object(bounce, "rows", return_value=[]):
+            self.sweep([], fire=fire)
+        event, = [body for body in fired if body.get("action") == "review_requested"]
+        _out, review, queued, release = through_gate(self.loop, self.st, event, live=live)
+        self.assertEqual((review.called, queued.called), (False, True), "sent back")
+        release.assert_called()
+        self.assertFalse(bounce.handed_off(self.loop, where, fg.HEAD, []), "spent")
+
     def test_a_head_with_a_verdict_is_not_asked_again(self):
         self.arm()
         self.moved = OLD
