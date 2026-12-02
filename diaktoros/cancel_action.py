@@ -188,8 +188,10 @@ def _entry(row: dict, reveal_errors: bool) -> dict:
 
 
 def rearm_hint(loop_id: str, entry: dict) -> str:
-    """How to re-arm a cancelled run on purpose (only ``retry`` does)."""
-    return (f"hermes dk retry --loop {loop_id} --pr {entry['pr']} --seat {entry['seat']}")
+    """How to re-arm a cancelled run on purpose (only ``retry`` does), pinned to that run: an
+    unpinned retry re-arms the newest offerable head's run, maybe another (#2786)."""
+    return (f"hermes dk retry --loop {loop_id} --pr {entry['pr']} --seat {entry['seat']} "
+            f"--run {entry['id']}")
 
 
 def lines(result: dict) -> list[str]:

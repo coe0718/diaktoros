@@ -280,6 +280,23 @@ class NotStarted(Base):
         self.assertIn('hermes dk retry --loop loop --pr 1 --seat reviewer', step)
         self.assertNotIn('failed', views.describe_run(row, 'loop').split(' — ')[0])
 
+    def test_the_retry_named_for_an_operator_cancel_re_arms_that_row(self):
+        # #2786: a newer failed run at another head is what an unpinned retry would pick, so
+        # the step `status` and `explain` give names the cancelled row's own run.
+        sup = self.sup()
+        sup.submit('d', REPO, 1, OLD, 'reviewer')
+        cancelled = sup.get('d')['id']
+        sup.cancel(cancelled)
+        sup.submit('e', REPO, 1, HEAD, 'reviewer')
+        self.set_state('e', 'failed', error='boom')
+        with sup._connect() as con:      # the view scoped to the cancelled row's head
+            [row] = views.runs_view(con, REPO, 1, head=OLD)
+            self.assertIn(f'--seat reviewer --run {cancelled}', views.next_step(row, 'loop'))
+            unpinned = retry_action.plan(con, REPO, 1, 'reviewer')['rearmable']
+            pinned = retry_action.plan(con, REPO, 1, 'reviewer', run_id=cancelled)['rearmable']
+        self.assertEqual([r['id'] for r in unpinned], [sup.get('e')['id']])
+        self.assertEqual([r['id'] for r in pinned], [cancelled])
+
     def test_retry_rearms_an_operator_cancel_and_clears_the_stop_request(self):
         sup = self.sup()
         sup.submit('d', REPO, 1, HEAD, 'reviewer')
@@ -731,7 +748,8 @@ class Cli(Base):
         worker.join(10)
         self.assertEqual(code, 0)
         self.assertIn(f'[loop] reviewer #1 @ {HEAD[:7]} cancelled (was running); re-arm it on '
-                      'purpose: hermes dk retry --loop loop --pr 1 --seat reviewer', out)
+                      'purpose: hermes dk retry --loop loop --pr 1 --seat reviewer '
+                      f"--run {sup.get('d')['id']}", out)      # pinned to this run (#2786)
         self.assertNotIn('stop requested', out)
         self.assertEqual(sup.get('d')['state'], 'cancelled')
         self.assertFalse(alive(pid), 'the turn\'s process was stopped')
