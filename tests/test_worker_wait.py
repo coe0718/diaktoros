@@ -27,6 +27,10 @@ import worker_wait
 
 HANG = "import time; time.sleep(60)"
 HAVE_PS = shutil.which("ps") is not None      # the start-time source without /proc (#2448 F3)
+# An installed ps that does not answer pins nothing, so the tests that end a worker through
+# ps alone skip on it as on a host without ps (#2830).
+PS_ANSWERS = HAVE_PS and pidpin._ps_start(os.getpid()) is not None
+NO_PS_ANSWER = "no ps here that answers with a start time (#2830)"
 # A host with no pidfds, no readable /proc/<pid>/stat and no ps that answers can pin no process,
 # so signal_lingerer sends nothing there (#2448 F2): the tests that need a signal to land skip.
 needs_pin = unittest.skipUnless(
@@ -692,7 +696,7 @@ class SignalPinsTheProcess(unittest.TestCase):
             self.assertFalse(workers.signal_lingerer(self.db, proc.pid, signal.SIGTERM))
         self.assertIsNone(proc.poll())
 
-    @unittest.skipIf(not HAVE_PS, "no ps here to read a start time")
+    @unittest.skipUnless(PS_ANSWERS, NO_PS_ANSWER)
     def test_without_pidfds_or_proc_a_live_worker_is_signalled_through_ps(self):
         # #2448 F3: on macOS (no pidfds, no /proc) the start time comes from ps, so a lingering
         # worker is still ended, by the entry point and by the cleanup helper the tests use.
@@ -734,8 +738,9 @@ class SignalPinsTheProcess(unittest.TestCase):
             self.assertFalse(workers.signal_lingerer(self.db, proc.pid, signal.SIGTERM))
         self.assertIsNone(proc.poll())
 
-    @unittest.skipIf(run_supervisor._pid_start_ticks(os.getpid()) is None and not HAVE_PS,
-                     "no /proc/<pid>/stat or ps here: without pidfds nothing can be pinned")
+    @unittest.skipIf(run_supervisor._pid_start_ticks(os.getpid()) is None and not PS_ANSWERS,
+                     "no /proc/<pid>/stat or answering ps here: without pidfds nothing can be "
+                     "pinned (#2830)")
     def test_without_pidfds_a_live_worker_is_still_signalled(self):
         proc = self.lingerer()
         with patch(self.NO_PIDFD, return_value=None):
@@ -743,7 +748,7 @@ class SignalPinsTheProcess(unittest.TestCase):
         self.assertEqual(proc.wait(10), -signal.SIGTERM)
 
 
-@unittest.skipIf(not HAVE_PS, "no ps here to read a start time")
+@unittest.skipUnless(PS_ANSWERS, NO_PS_ANSWER)
 class SignalsWithoutProc(unittest.TestCase):
     """#2448 F3: existing signal tests of ``EndLingeringWorkers``, unchanged, run as on macOS
     (no pidfds, no ``/proc``): ``ps`` pins the worker, so a marked live worker is still

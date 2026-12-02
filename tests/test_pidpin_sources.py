@@ -28,6 +28,11 @@ import test_worker_wait
 SLOW = workers.GATE_WAIT + 0.5          # a ps slower than a leaving worker waits for its gate
 STARTED = "Sat Nov 28 10:00:00 2026"    # what the slow ps says of the worker, every time
 NO_PS = "diaktoros.run_supervisor.pidpin._ps_start"
+# The tests of test_worker_wait.SignalPinsTheProcess that need ps to answer (#2830).
+PS_SIGNAL_TESTS = (
+    "test_without_pidfds_or_proc_a_live_worker_is_signalled_through_ps",
+    "test_without_pidfds_a_live_worker_is_still_signalled",
+)
 # The tests of test_worker_wait.EndLingeringWorkers that need a signal to land (#2788).
 SIGNAL_TESTS = (
     "test_a_marked_lingering_worker_is_ended",
@@ -137,20 +142,43 @@ class PinnableHost(unittest.TestCase):
                 patch(NO_PS, return_value=None):
             self.assertTrue(pidpin.can_pin())           # /proc alone
 
-    def test_the_signal_tests_skip_on_a_host_that_cannot_pin(self):
-        # test_worker_wait loaded afresh with all three sources gone: its signal tests, which
-        # would fail there, are skipped with the reason instead (#2788).
+    @staticmethod
+    def unpinnable():
+        """test_worker_wait loaded afresh with all three sources gone. ``ps`` is still
+        installed here (or not), it only gives no start time: an installed ``ps`` that does
+        not answer is the case #2830 is about."""
         spec = importlib.util.spec_from_file_location(
             "test_worker_wait_unpinnable", Path(test_worker_wait.__file__))
         module = importlib.util.module_from_spec(spec)
         with test_worker_wait.no_proc(), patch(NO_PS, return_value=None):
             spec.loader.exec_module(module)
+        return module
+
+    def assert_all_skipped(self, tests, names, issue):
         result = unittest.TestResult()
-        unittest.TestSuite(module.EndLingeringWorkers(name) for name in SIGNAL_TESTS).run(result)
+        unittest.TestSuite(tests).run(result)
         self.assertEqual(sorted(test.id().rsplit(".", 1)[1] for test, _ in result.skipped),
-                         sorted(SIGNAL_TESTS))
-        self.assertTrue(all("#2788" in why for _, why in result.skipped))
+                         sorted(names))
+        self.assertTrue(all(issue in why for _, why in result.skipped))
         self.assertEqual((result.failures, result.errors), ([], []))
+
+    def test_the_signal_tests_skip_on_a_host_that_cannot_pin(self):
+        # Its signal tests, which would fail there, are skipped with the reason instead (#2788).
+        module = self.unpinnable()
+        self.assert_all_skipped((module.EndLingeringWorkers(name) for name in SIGNAL_TESTS),
+                                SIGNAL_TESTS, "#2788")
+
+    def test_the_ps_signal_tests_skip_when_ps_does_not_answer(self):
+        # #2830: the tests that end a worker through ps alone ask whether ps answers, not
+        # whether it is installed, so on such a host they skip instead of failing.
+        module = self.unpinnable()
+        self.assertFalse(module.PS_ANSWERS)
+        names = PS_SIGNAL_TESTS + tuple(
+            name for name in unittest.TestLoader().getTestCaseNames(module.SignalsWithoutProc))
+        tests = [module.SignalPinsTheProcess(name) for name in PS_SIGNAL_TESTS]
+        tests += [module.SignalsWithoutProc(name) for name in names[len(PS_SIGNAL_TESTS):]]
+        self.assert_all_skipped(tests, names, "#2830")
+
 
 if __name__ == "__main__":
     unittest.main()
