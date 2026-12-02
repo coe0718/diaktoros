@@ -416,17 +416,27 @@ class Sweep(unittest.TestCase):
         self.assertIn("CI-fix turn is already queued", sent[2][0])
         self.assertIn("also red on eeeeeee", sent[4][0])
 
-    def test_a_ledger_from_before_2790_with_the_base_first_still_orders_by_time(self):
+    def test_a_ledger_from_before_2790_with_the_base_first_still_orders_by_record(self):
         # #2835 F1: an older sweep recorded the base's plain identity, then the fixer's. The fixer's
         # is the newer, so the base red again is a change: a notice, then nothing while unchanged.
-        st, plain = self.ledger(), lambda loop, st, n, h, base: (
-            ci_fix.BASE_IDENTITY if base else "ci_failed")
-        with mock.patch.object(ci_fix, "_identity", plain):
-            legacy = self.ledger_sweeps(st, ("e" * 40, None))
-        self.assertEqual([len(s) for s in legacy], [1, 1], legacy)
-        sent = self.ledger_sweeps(st, ("e" * 40, "e" * 40), first=False)
-        self.assertEqual([len(s) for s in sent], [1, 0], sent)
-        self.assertIn("also red on eeeeeee", sent[0][0])
+        # Also when one digest receipt gave both the same ``at`` (round 2).
+        import time
+        def plain(loop, st, n, h, base):
+            return ci_fix.BASE_IDENTITY if base else "ci_failed"
+        for digest in (False, True):
+            with self.subTest(digest=digest):
+                st = self.ledger()
+                with mock.patch.object(ci_fix, "_identity", plain):
+                    legacy = self.ledger_sweeps(st, ("e" * 40, None))
+                self.assertEqual([len(s) for s in legacy], [1, 1], legacy)
+                if digest:
+                    data, now = json.loads(st.observations.read_text()), time.time()
+                    for entry in data["entries"].values():
+                        entry.update(status="delivered", at=now)
+                    st.observations.write_text(json.dumps(data))
+                sent = self.ledger_sweeps(st, ("e" * 40, "e" * 40), first=False)
+                self.assertEqual([len(s) for s in sent], [1, 0], sent)
+                self.assertIn("also red on eeeeeee", sent[0][0])
 
     def test_the_oldest_notice_pruned_leaves_an_unchanged_attribution_unsent(self):
         # #2835 F2: retention drops the first notice at the head; the newest still stands, so the

@@ -356,9 +356,11 @@ def sweep(loop: dict, st, prs: list, log=lambda _msg: None) -> None:
 def _identity(loop: dict, st, number: int, head: str, base: bool) -> str:
     """The ``ci_failed`` notice's identity at this head (#2790): the newest one the observer
     ledger holds here while the attribution is unchanged (sent once), a fresh ``<name>#<n>`` when
-    it changed. Newest is the highest ``#n`` (the plain names are 0, ordered by time, as an older
-    ledger may hold them either way round), over the entries ``notify`` would not prune, so the
-    order survives retention (#2835 F1, F2). An unreadable ledger: the plain name, as before."""
+    it changed. Newest is the one recorded last: ``notify`` only appends keys and rewrites
+    entries in place, so the ledger's order is the order of record, whatever a receipt or digest
+    did to ``at`` or however an older ledger named them (#2835 F1). Entries ``notify`` would prune
+    are skipped, so retention cannot make an unchanged attribution new (F2). An unreadable
+    ledger: the plain name, as before."""
     import time
     from . import observer, state
     want = BASE_IDENTITY if base else "ci_failed"
@@ -374,12 +376,11 @@ def _identity(loop: dict, st, number: int, head: str, base: bool) -> str:
         if (key.startswith(prefix) and isinstance(entry, dict) and not (
                 entry.get("status") in ("delivered", "failed")
                 and (at is None or now - at > observer.RETENTION_S))):
-            name, _, n = key[len(prefix):].partition("#")
-            seen.append((int(n) if n.isdigit() else 0, at or 0.0, name, key[len(prefix):]))
+            seen.append(key[len(prefix):])
     if not seen:
         return want
-    newest = max(seen)
-    return newest[3] if newest[2] == want else f"{want}#{newest[0] + 1}"
+    n = max(int(i.partition("#")[2]) if i.partition("#")[2].isdigit() else 0 for i in seen)
+    return seen[-1] if seen[-1].partition("#")[0] == want else f"{want}#{n + 1}"
 
 
 def _plan(loop: dict, number: int, head: str, failed: list[str]) -> tuple[str, str]:
