@@ -209,6 +209,29 @@ def payload(action, sender):
 UNTESTED = "the PR changes code but no test file"
 
 
+@contextlib.contextmanager
+def owed_record_fails(*ops):
+    """The owed-delivery records (``review_kick.owe``) fail ``ops``: "write", "remove" and/or
+    "read" raise ``OSError``, as a transient failure would; every other file works as usual."""
+    write, unlink, read = state_mod._atomic_write, pathlib.Path.unlink, pathlib.Path.read_text
+
+    def owed(path):
+        return review_kick.OWED in pathlib.Path(path).parts
+
+    def failing(op, real):
+        def call(path, *args, **kw):
+            if op in ops and owed(path):
+                raise OSError(f"temporary {op} failure")
+            return real(path, *args, **kw)
+        return call
+    with mock.patch.object(state_mod, "_atomic_write", side_effect=failing("write", write)), \
+            mock.patch.object(pathlib.Path, "unlink", autospec=True,
+                              side_effect=failing("remove", unlink)), \
+            mock.patch.object(pathlib.Path, "read_text", autospec=True,
+                              side_effect=failing("read", read)):
+        yield
+
+
 def through_gate(loop, st, event, why=UNTESTED, rounds=0, live=None, reviews=(), rows=(),
                  db=None):
     """``event`` through the real ``gate_reviewer.main``, GitHub (the live PR ``live``, by
@@ -300,16 +323,11 @@ class Gate(Home):
         owed = lambda: review_kick.owed(self.loop, 8, HEAD)   # noqa: E731
         delivery = lambda: review_kick.review_requested(   # noqa: E731
             self.loop, pr, HEAD, "fixer", review_kick.owe(self.loop, 8, HEAD))
-        event, write = delivery(), state_mod._atomic_write
-
-        def failing(path, data):
-            if pathlib.Path(path).name == review_kick.OWED:
-                raise OSError("temporary write failure")
-            return write(path, data)
+        event = delivery()
         with self.assertRaises(RuntimeError):
             through_gate(self.loop, self.st, event, why=RuntimeError("the gate crashed"), live=pr)
         self.assertTrue(owed(), "a crash answers nothing")
-        with mock.patch.object(state_mod, "_atomic_write", side_effect=failing):
+        with owed_record_fails("write", "remove"):
             _out, review, _queued, _release = through_gate(self.loop, self.st, event, why="",
                                                           live=pr)
         review.assert_called_once()
@@ -319,6 +337,26 @@ class Gate(Home):
         self.assertTrue(owed(), "the later delivery is still owed")
         through_gate(self.loop, self.st, later, why="", live=pr)
         self.assertFalse(owed())
+
+    def test_one_prs_owed_delivery_is_never_rewritten_by_anothers(self):
+        # #2834 review F3: recording PR 9's delivery reads and rewrites nothing of PR 8's, so
+        # PR 8's debt survives a failed read, and a malformed or non-object record of it stays
+        # owed. PR 8's own next delivery replaces it.
+        owed = lambda: review_kick.owed(self.loop, 8, HEAD)   # noqa: E731
+        path = review_kick._owed_path(self.loop, 8)
+        for record in (None, "[\"" + HEAD, "{}", "7"):        # owed, then malformed ones
+            with self.subTest(record=record):
+                if record is None:
+                    review_kick.owe(self.loop, 8, HEAD)
+                else:
+                    path.write_text(record)
+                before = path.read_text()
+                with owed_record_fails("read"):
+                    review_kick.owe(self.loop, 9, NEXT)
+                self.assertTrue(owed())
+                self.assertEqual(path.read_text(), before, "as it was")
+        review_kick.owe(self.loop, 8, NEXT)
+        self.assertEqual((owed(), review_kick.owed(self.loop, 8, NEXT)), (False, True))
 
     def test_a_request_the_host_recovered_is_reviewed_not_sent_back(self):
         # #2795 review round 3: the sweep's or an unstick's request names the author as its

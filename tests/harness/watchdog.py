@@ -220,12 +220,12 @@ def group_watchdog() -> None:
     # #2832: owed a decision until the gate answers it. This gateway runs no gate, so the next
     # sweep delivers it again; once answered (``review_kick.concluded``), never again.
     check("  recorded as owed, under the token the event carries",
-          load_state("owed-deliveries.json").get("7"), [HEAD_A, sent.get("diaktoros_delivery")])
+          load_state("owed-deliveries/7.json"), [HEAD_A, sent.get("diaktoros_delivery")])
     before = len(RECEIVED)
     run("watchdog.py", None, "--loop", "widgets")
     again = [json.loads(r["body"]) for r in RECEIVED[before:] if r["event"] == "pull_request"]
     check("  not answered: the next sweep delivers it again", len(again), 1)
-    state_file("owed-deliveries.json").write_text("{}")         # the gate answered it
+    state_file("owed-deliveries/7.json").unlink()               # the gate answered it
     before = len(RECEIVED)
     run("watchdog.py", None, "--loop", "widgets")
     check("  once per head: answered, the next sweep delivers nothing again",

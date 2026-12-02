@@ -236,51 +236,57 @@ def kick(loop: dict, pr: dict, head: str, sender: str, tag: str, recovered: bool
     return sent
 
 
-OWED = "owed-deliveries.json"    # {"<pr>": [head, token]}: a recovered delivery not yet decided
+OWED = "owed-deliveries"   # one file per PR, ``<pr>.json``: [head, token], not yet decided
+
+
+def _owed_path(loop: dict, number: object):
+    """PR ``number``'s own record of a recovered delivery not yet decided (``owe``). One file
+    per PR (#2834 review F3): recording one PR's delivery never reads or rewrites another's, so
+    a read that fails, or a record that is malformed, cannot erase another PR's debt."""
+    from . import state as state_mod      # here: state imports much more than this module needs
+    return state_mod.state_for(loop).dir / OWED / f"{int(number)}.json"
 
 
 def owe(loop: dict, number: object, head: str) -> str:
     """Record, before the host delivers a recovered request for ``head`` (``kick``), that the
     reviewer gate owes it a decision (#2832); returns the delivery's token, which the event
-    carries (``DELIVERY``). The gate removes the entry when it decides (``concluded``), and not
+    carries (``DELIVERY``). The gate removes the record when it decides (``concluded``), and not
     when it sets the event aside because its ledger cannot be read, so the watchdog's sweep,
     seeing it still there (``owed``), delivers the request again. Every other failure leaves it
     too: a gate that crashed, or whose removal failed, is delivered again rather than never.
+    This delivery replaces the PR's earlier one, whatever its record held: it is delivered now.
     Raises when it cannot be written: a delivery with no such record is not made."""
-    from . import state as state_mod      # here: state imports much more than this module needs
-    st = state_mod.state_for(loop)
-    token = f"{time.time_ns():x}"
+    from . import state as state_mod
+    st, token = state_mod.state_for(loop), f"{time.time_ns():x}"
     with st.locked():
-        record = st.kv_get(st.dir / OWED, {})
-        record = record if isinstance(record, dict) else {}
-        record[str(number)] = [head, token]
-        st.kv_set_strict(st.dir / OWED, record)
+        st.kv_set_strict(_owed_path(loop, number), [head, token])
     return token
 
 
 def owed(loop: dict, number: object, head: str) -> bool:
-    """Whether a recovered delivery of ``head`` is still owed a decision (``owe``). An
-    unreadable record is: it is delivered again, and the gate's answer rewrites the record."""
-    from . import state as state_mod
-    broken: list[str] = []
-    record = state_mod.read_record(state_mod.state_for(loop), OWED, broken.append)
-    entry = record.get(str(number))
-    return bool(broken) or (isinstance(entry, list) and entry[:1] == [head])
+    """Whether a recovered delivery of ``head`` is still owed a decision (``owe``). A record
+    that cannot be read, or is malformed, is: it is delivered again, and that delivery's
+    ``owe`` replaces it."""
+    try:
+        entry = json.loads(_owed_path(loop, number).read_text())
+    except FileNotFoundError:
+        return False
+    except Exception:
+        return True
+    return not (isinstance(entry, list) and len(entry) == 2) or entry[0] == head
 
 
 def concluded(loop: dict, number: object, head: str, token: object) -> None:
     """The reviewer gate decided the recovered delivery ``token`` of ``head``: it is owed no
-    longer (``owe``). A later delivery's entry is left to its own event. Best effort: a removal
+    longer (``owe``). A later delivery's record is left to its own event. Best effort: a removal
     that fails leaves the request to be delivered again."""
     from . import state as state_mod
     from .util import log
     try:
-        st = state_mod.state_for(loop)
+        st, path = state_mod.state_for(loop), _owed_path(loop, number)
         with st.locked():
-            record = st.kv_get(st.dir / OWED, {})
-            if isinstance(record, dict) and record.get(str(number)) == [head, token]:
-                del record[str(number)]
-                st.kv_set(st.dir / OWED, record)
+            if st.kv_get(path, None) == [head, token]:
+                path.unlink()
     except Exception as exc:
         log(f"#{number} @ {str(head)[:7]}: its delivery not recorded as decided: "
             f"{type(exc).__name__}: {exc}")
