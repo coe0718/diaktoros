@@ -255,6 +255,19 @@ class Ready(unittest.TestCase):
         self.assertIn("required checks not green — failed: \"tests\" — the review is held: "
                       + STEP, text)
 
+    def test_ready_names_the_base_on_a_merge_only_head_red_on_it(self):
+        # #2797: a fixer's merge-only head red on the base it merged gets explain's base step.
+        from diaktoros import merge_only
+        self.loop.update(fix_ci=True, unattended_fixer_push=True)
+        self.add(1, approved=False, ci_state=ci.CIState(failed=["tests"]))
+        self.ci[9] = ci.CIState(failed=["tests"])                   # the merged base, HEAD[9]
+        hold_reviewer(production_ledger(), self.loop["repo"], 1, tr.HEAD[1])
+        with mock.patch.object(merge_only, "merged_base", return_value=tr.HEAD[9]) as merged:
+            text = self.run_ready()
+        merged.assert_called_with(self.loop, tr.HEAD[1])
+        self.assertIn(f'the review is held: the base: "tests" also red on {tr.HEAD[9][:7]}', text)
+        self.assertNotIn(STEP, text)
+
     def test_ready_without_a_held_review_adds_no_step(self):
         self.add(1, approved=False, ci_state=ci.CIState(failed=["tests"]))
         text = self.run_ready()
