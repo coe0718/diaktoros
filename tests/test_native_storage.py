@@ -187,7 +187,7 @@ class StorageValidation(unittest.TestCase):
 
         def eject(argv):
             nonlocal attached
-            if run.call_count < 5:
+            if run.call_count < 6:
                 raise busy
             attached = False
             return b''
@@ -198,8 +198,58 @@ class StorageValidation(unittest.TestCase):
                 mock.patch.object(native_storage.time, 'sleep') as sleep:
             workspace._detach_owned()
         self.assertEqual(run.call_args_list, [
-            mock.call([native_storage.HDIUTIL, 'detach', '/dev/disk99'])] * 5)
-        self.assertEqual(sleep.call_args_list, [mock.call(n) for n in (2, 4, 6, 8)])
+            mock.call([native_storage.HDIUTIL, 'detach', '/dev/disk99'])] * 6)
+        self.assertEqual(sleep.call_args_list, [mock.call(n) for n in (2, 4, 6, 8, 10)])
+
+    def test_an_image_busy_as_long_as_the_slowest_measured_release_is_detached_without_force(self):
+        # #2826: on Intel runners an image the volume left busy freed 7 to 21.2 s after the
+        # first refusal, and a forced detach never freed one sooner. A twenty-second
+        # window forced the slowest, failed, and retained a workspace that was about to free.
+        workspace = native_storage.Workspace()
+        clock = 0.0
+        attached = True
+
+        def sleep(seconds):
+            nonlocal clock
+            clock += seconds
+
+        def eject(argv):
+            nonlocal attached
+            if '-force' in argv or clock < 21.2:
+                raise native_storage.StorageError('hdiutil: couldn\'t eject "disk99" - Resource busy')
+            attached = False
+            return b''
+
+        with mock.patch.object(workspace, '_devices', side_effect=lambda:
+                               ['/dev/disk99'] if attached else []), \
+                mock.patch.object(native_storage, '_run', side_effect=eject) as run, \
+                mock.patch.object(native_storage.time, 'sleep', side_effect=sleep):
+            workspace._detach_owned()
+        self.assertFalse(attached)
+        self.assertNotIn('-force', [arg for call in run.call_args_list for arg in call.args[0]])
+
+    def test_holders_are_listed_on_the_first_refusal_and_the_forced_attempt_only(self):
+        # #2826: a listing can take lsof's whole timeout, and one per retry spent the
+        # settling window. The first refusal and the forced attempt keep the evidence.
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = native_storage.Workspace()
+            workspace.root = Path(directory)
+            workspace.mount = workspace.root / 'mount'
+            workspace.mount.mkdir()
+            workspace.image = workspace.root / 'turn.dmg'
+            attachment = [{'image-path': str(workspace.image), 'system-entities': [{'dev-entry': '/dev/disk99'}]}]
+            listing = SimpleNamespace(stdout=b'diskimage 1 runner turn.dmg', stderr=b'', returncode=0)
+            with mock.patch.object(workspace, '_devices', return_value=['/dev/disk99']), \
+                    mock.patch.object(workspace, '_attachments', return_value=attachment), \
+                    mock.patch.object(native_storage, '_run', side_effect=
+                                      native_storage.StorageError('hdiutil: Resource busy')), \
+                    mock.patch.object(native_storage.subprocess, 'run', return_value=listing) as lsof, \
+                    mock.patch.object(native_storage.time, 'sleep'):
+                with self.assertRaisesRegex(native_storage.StorageError, 'Resource busy'):
+                    workspace._detach_owned()
+            self.assertEqual(lsof.call_count, 2)
+            self.assertEqual([('backing_users' in e, e['force']) for e in workspace.cleanup_events],
+                             [(True, False)] + [(False, False)] * 5 + [(True, True)])
 
     def test_nonbusy_failure_is_not_retried_or_forced(self):
         workspace = native_storage.Workspace()
@@ -223,7 +273,7 @@ class StorageValidation(unittest.TestCase):
             workspace.image.write_bytes(b'fixture')
             attached = True
 
-            def eject(device, *, force):
+            def eject(device, *, force, holders=True):
                 nonlocal attached
                 self.assertEqual(device, '/dev/disk99')
                 if force:
@@ -235,7 +285,7 @@ class StorageValidation(unittest.TestCase):
                     mock.patch.object(workspace, '_eject', side_effect=eject) as run, \
                     mock.patch.object(native_storage.time, 'sleep'):
                 workspace._cleanup()
-            self.assertEqual(run.call_count, 6)
+            self.assertEqual(run.call_count, 7)
             self.assertFalse(workspace.root.exists())
 
     def test_persistent_busy_eject_is_bounded_and_retains_image(self):
@@ -253,11 +303,11 @@ class StorageValidation(unittest.TestCase):
                     mock.patch.object(native_storage.time, 'sleep') as sleep:
                 with self.assertRaisesRegex(native_storage.StorageError, 'retained at'):
                     workspace._cleanup()
-            self.assertEqual(run.call_count, 6)
+            self.assertEqual(run.call_count, 7)
             self.assertEqual(run.call_args_list, [
-                mock.call([native_storage.HDIUTIL, 'detach', '/dev/disk99'])] * 5 + [
+                mock.call([native_storage.HDIUTIL, 'detach', '/dev/disk99'])] * 6 + [
                 mock.call([native_storage.HDIUTIL, 'detach', '-force', '/dev/disk99'])])
-            self.assertEqual(sleep.call_args_list, [mock.call(n) for n in (2, 4, 6, 8)])
+            self.assertEqual(sleep.call_args_list, [mock.call(n) for n in (2, 4, 6, 8, 10)])
             self.assertEqual(workspace.image.read_bytes(), b'fixture')
 
     def test_eject_records_partial_unmount_without_hiding_failure(self):
