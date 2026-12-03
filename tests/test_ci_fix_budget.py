@@ -120,10 +120,12 @@ class BaseRed(sm.Worker):
 
     red_review_turn = ReviewerHold.review_turn
 
-    def review_turn(self, base_state=RED, merged=BASE, rows=()):
+    def review_turn(self, base_state=RED, merged=BASE, rows=(), expired=False):
         states = {BASE: base_state}
         with mock.patch("diaktoros.merge_only.merged_base",
-                        side_effect=lambda loop, head: merged if head == sm.HEAD else None):
+                        side_effect=lambda loop, head: merged if head == sm.HEAD else None), \
+                mock.patch("diaktoros.run_supervisor.turns.ci_wait_expired",
+                           return_value=expired):
             return self.red_review_turn(rows=rows, read=lambda loop, sha: states.get(sha, RED))
 
     def test_red_on_the_base_it_merged_spends_no_ci_fix_and_holds_the_review(self):
@@ -131,6 +133,28 @@ class BaseRed(sm.Worker):
         self.assertEqual((seen, row[0], queued), ({}, "waiting", []))
         self.assertTrue(row[1].startswith(CI_HOLD))
         self.assertIn("also red on eeeeeee, the base commit this head only merged", row[1])
+
+    def test_past_the_ci_wait_the_held_line_still_names_the_red_base(self):
+        # #2791: past CI_WAIT_MAX_S the base is still read, so no spent budget is blamed.
+        seen, row, queued = self.review_turn(expired=True)
+        self.assertEqual((seen, row[0], queued), ({}, "waiting", []))
+        self.assertIn("also red on eeeeeee, the base commit this head only merged", row[1])
+        self.assertNotIn("CI fixes are done", row[1])
+
+    def test_no_ci_fix_spent_at_the_head_is_never_a_spent_budget(self):
+        # #2791: a turn ended on the base's red, whose base no longer reads red (unreadable or
+        # green); past the CI wait, a CI fix still to run, or none at the head yet.
+        ended = {"head": sm.HEAD, "state": "failed", "error": ci_fix.BASE_ENDED}
+        for rows, expired, base, said in (
+                ([ended], False, None, "no CI fix was spent at this head: its turn ended on"),
+                ([ended], True, ci.CIState(passed=["tests (3.11)"]), "no longer reads red"),
+                ([{"head": sm.HEAD, "state": "pending"}], True, None, "CI fix is still to run"),
+                ([], True, None, "no CI fix was spent at this head yet")):
+            with self.subTest(said=said):
+                seen, row, queued = self.review_turn(base_state=base, rows=rows, expired=expired)
+                self.assertEqual((seen, row[0], queued), ({}, "waiting", []))
+                self.assertIn(said, row[1])
+                self.assertNotIn("CI fixes are done", row[1])
 
     def test_a_base_green_or_red_on_other_checks_leaves_it_the_fixers(self):
         for base in (ci.CIState(passed=["tests (3.11)", "lint"]),

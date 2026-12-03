@@ -96,6 +96,9 @@ remain visible, but its explanation cannot claim head binding.
 - `ci_failed_wait`: a reviewer turn held for failed required checks that no fixer takes (a
   review-only PR, or the fixer's CI fixes are done, #1110). No time limit (`after_event`): it
   waits for the failed checks to pass (a re-run) or a new head, past `CI_WAIT_MAX_S` as well.
+  Its line says why no fixer takes them: the merged base red on them (#2743), read past
+  `CI_WAIT_MAX_S` too, or no CI fix spent at that head; it says the fixer's CI fixes are done
+  only when they are (#2791).
 - `provider_window`: `pacing.hold_line`'s closed account (a usage window or an unavailable
   provider). Time-based: `next_eligible_start` is the recorded window end.
 - `daily_cap`: a seat's daily turn cap, review-only cap or daily token budget. Time-based:
