@@ -19,7 +19,10 @@ import time
 
 HDIUTIL = '/usr/bin/hdiutil'
 DISKUTIL = '/usr/sbin/diskutil'
-EJECT_BACKOFF = (2, 4, 6, 8)  # Five normal attempts, twenty seconds of settling time.
+# Six normal attempts, thirty seconds of settling time. On Intel runners an image the
+# volume left busy freed 7 to 21.2 s after the first refusal, 45 of 45 (#2826); forcing
+# never freed one sooner. The window stays inside native_cleanup.SWEEP_SECONDS.
+EJECT_BACKOFF = (2, 4, 6, 8, 10)
 
 
 class StorageError(RuntimeError):

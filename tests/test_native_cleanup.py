@@ -302,6 +302,13 @@ class CleanupPoolTests(unittest.TestCase):
             self.assertEqual(len(second), 1)
             self.assertNotEqual(first[0]['root'], second[0]['root'])
 
+    def test_one_busy_images_eject_window_fits_in_a_sweeps_budget(self):
+        # #2826: a sweep disposes of one image by default. If its busy eject outlasted the
+        # budget, the sweep would be killed mid-eject and report a timeout, not a retained image.
+        # Ten seconds are left for the worker's start, inventory and the commands themselves.
+        self.assertEqual(native_cleanup.Policy().sweep_limit, 1)
+        self.assertLessEqual(sum(native_storage.EJECT_BACKOFF) + 10, native_cleanup.SWEEP_SECONDS)
+
     def test_unknown_orphan_blocks_admission_and_is_never_deleted(self):
         with tempfile.TemporaryDirectory() as directory:
             pool = self.pool(directory)

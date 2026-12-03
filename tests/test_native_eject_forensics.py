@@ -81,8 +81,8 @@ class ForensicsValidation(unittest.TestCase):
                 w._cleanup()  # Real recovery reconstructs the base Workspace here.
             self.assertIs(native_storage.Workspace._eject, original)
             self.assertTrue(w.had_busy)
-            self.assertEqual(len(w.cleanup_events), 6)
-            self.assertEqual([e['force'] for e in w.cleanup_events], [False]*5+[True])
+            self.assertEqual(len(w.cleanup_events), 7)
+            self.assertEqual([e['force'] for e in w.cleanup_events], [False]*6+[True])
             self.assertEqual(w.pending_cleanup['status'], 'pending')
             progress.assert_called_once_with(w, 'first-failure')
             def command(*args, **kwargs):
