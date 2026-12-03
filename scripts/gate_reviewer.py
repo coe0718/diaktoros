@@ -19,6 +19,7 @@ stdout: ``[SILENT]`` (eligible runs queue; whole-agent isolation not available)
 
 from __future__ import annotations
 
+import contextvars
 import functools
 import json
 import pathlib
@@ -64,6 +65,47 @@ def refreshes_declined_head(decide_fn):
                 refresh_declined(payload)
             raise
     return wrapper
+
+
+# #2832: the loop whose recovered delivery this gate owes a decision; None once it is set aside.
+OWED_TO: contextvars.ContextVar = contextvars.ContextVar("owed_to", default=None)
+
+
+def concludes_delivery(decide_fn):
+    """Wrap the gate so a recovered delivery the host recorded as owed (``review_kick.owe``,
+    #2832) is owed no longer once ``decide`` answers it, whatever the answer
+    (``review_kick.concluded``). Not when it set the event aside because its ledger cannot be
+    read (``set_aside``), nor when it crashed: the watchdog's sweep delivers it again."""
+    @functools.wraps(decide_fn)
+    def wrapper(payload: dict, *args, **kwargs):
+        token = OWED_TO.set(None)
+        try:
+            result = decide_fn(payload, *args, **kwargs)
+        except SystemExit as exc:
+            if exc.code in (None, 0):
+                conclude(payload)
+            raise
+        else:
+            conclude(payload)
+            return result
+        finally:
+            OWED_TO.reset(token)
+    return wrapper
+
+
+def conclude(payload: dict) -> None:
+    """``review_kick.concluded`` for the delivery this event is, when it is one still owed."""
+    loop = OWED_TO.get()
+    if loop is not None:
+        pr = payload.get("pull_request") or {}
+        review_kick.concluded(loop, pr.get("number") or payload.get("number"),
+                              (pr.get("head") or {}).get("sha") or "",
+                              payload.get(review_kick.DELIVERY))
+
+
+def set_aside() -> None:
+    """This event is not decided (an unreadable ledger): its delivery stays owed (#2832)."""
+    OWED_TO.set(None)
 
 
 def refresh_declined(payload: dict) -> None:
@@ -322,6 +364,7 @@ def check_caps(loop: dict, st, number: int, head: str, reviews: list, action: st
 
 
 @refreshes_declined_head
+@concludes_delivery
 def decide(payload: dict, reconsider: str | None = None) -> None:
     """The gate itself, on one payload: queue the review, or ``silence`` with the reason.
 
@@ -331,6 +374,8 @@ def decide(payload: dict, reconsider: str | None = None) -> None:
     reason for one fresh review at a head that already has a verdict. No webhook sets it.
     """
     loop, st = gate.context(payload)
+    if payload.get(review_kick.DELIVERY):
+        OWED_TO.set(loop)               # #2832: decided by any answer but ``set_aside``
     pr = gate.pr_of(payload)
     action = payload.get("action", "")
     if action == "closed":
@@ -399,6 +444,7 @@ def bounced(loop: dict, number: int, head: str, author: str, rounds: int, held: 
     try:
         return bounce.hold(loop, number, head, author, rounds, log=log)
     except bounce.Unreadable as exc:
+        set_aside()                             # #2832: the sweep delivers it again
         silence(f"head {head[:7]}: what its bounce depends on could not be read ({exc}); "
                 "nothing decided (the sweep delivers it once it reads)")
 
@@ -412,6 +458,7 @@ def wait_for_bounce(loop: dict, number: int, head: str) -> None:
     record still proves the request the sweep delivers later."""
     held = bounce.open_at(loop, number, head)
     if held is None:
+        set_aside()                             # #2832: the sweep delivers it again
         silence(f"head {head[:7]}: its bounce turns could not be read, so whether it is back "
                 "with the fixer is unknown; nothing queued (the sweep delivers it once they read)")
     if held:
