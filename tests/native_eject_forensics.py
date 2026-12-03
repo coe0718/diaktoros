@@ -302,9 +302,9 @@ class ObservedWorkspace(native_storage.Workspace):
         self.recorder = recorder
         self.had_busy = False
 
-    def _eject(self, device, *, force):
+    def _eject(self, device, *, force, holders=True):
         try:
-            return super()._eject(device, force=force)
+            return super()._eject(device, force=force, holders=holders)
         except native_storage.StorageError as error:
             self._note_busy(error, force=force)
             raise
@@ -330,12 +330,12 @@ class ObservedWorkspace(native_storage.Workspace):
         detach, ownership verification or durable queue decisions.
         """
         original = native_storage.Workspace._eject
-        def eject(actual, device, *, force):
+        def eject(actual, device, *, force, holders=True):
             if actual is self or actual.root != self.root or actual.image != self.image:
-                return original(actual, device, force=force)
+                return original(actual, device, force=force, holders=holders)
             offset = len(actual.cleanup_events)
             try:
-                return original(actual, device, force=force)
+                return original(actual, device, force=force, holders=holders)
             except native_storage.StorageError as error:
                 self._note_busy(error, force=force)
                 raise
