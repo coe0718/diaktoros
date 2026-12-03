@@ -91,6 +91,30 @@ class Settled(tct.Worker):
         self.assertEqual(base64.b64decode(entry["content_b64"]), REGENERATED)
         self.assertEqual(push["manifest"]["base_head"], sm.HEAD)
 
+    def regenerate_without_rust(self, **recorded):
+        """#2836 review, F3: ``regenerate`` indexed ``settings["rust"]``, so with none recorded it
+        raised and the conflict silently went to a fixer turn. With none, the generated-only
+        conflict is settled by the host, in a sandbox that mounts no toolchain."""
+        self.settings = {**{k: v for k, v in self.settings.items() if k != "rust"}, **recorded}
+        mounted = []
+
+        def sandbox(**kw):
+            mounted.append(kw["rust"])
+            return self.fake_sandbox(
+                lambda d: (d / "docs/commands.md").write_bytes(REGENERATED))(**kw)
+        seen, row, _, _ = self.settle(merged_of({"docs/commands.md": CONFLICT},
+                                                ["docs/commands.md"]), sandbox=sandbox)
+        self.assertEqual(seen, {}, "no fixer turn launched")
+        self.assertEqual(row[0], "succeeded")
+        self.assertEqual(len(self.pushes), 1)
+        self.assertEqual(mounted, [None], "regenerated once, with no toolchain mounted")
+
+    def test_regeneration_runs_on_a_host_whose_runtime_file_has_no_rust(self):
+        self.regenerate_without_rust()
+
+    def test_regeneration_runs_on_a_host_whose_rust_is_recorded_as_none(self):
+        self.regenerate_without_rust(rust="")
+
     def test_a_submodule_the_source_snapshot_left_out_is_logged(self):
         """#800: regeneration's snapshot records the Hermes checkout's skipped gitlinks."""
         self.source_skips = ["vendor/sub"]

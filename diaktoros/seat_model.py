@@ -61,7 +61,7 @@ from . import config, hostdirs, seat_resolver, util
 from .config import host_guards
 
 SEATS = ("reviewer", "fixer", "adjudicator", "triage", "shadow")
-HOST_KEYS = ("source", "venv", "runtime", "rust")
+HOST_KEYS = ("source", "venv", "runtime")
 OVERRIDE_KEYS = ("model", "upstream", "key_file")
 RESOLVE_TIMEOUT = 90
 
@@ -432,12 +432,14 @@ class SeatInference:
 def parse_runtime(settings: object) -> dict:
     """Validate the runtime file's shape; raise ``ValueError`` naming what is wrong.
 
-    Required: the four host paths. Optional: ``node``, a Node install root or ``""`` (#1149),
+    Required: the three host paths. Optional: ``rust``, a toolchain directory or ``""`` for
+    none (Linux; ``runtime_detect.problems`` requires it on macOS); ``node``, a Node install root
+    or ``""`` (#1149),
     the legacy global trio (all three or none) and a ``seats`` object of per-seat override trios.
     """
     if not isinstance(settings, dict):
         raise ValueError("runtime file must be a JSON object")
-    allowed = set(HOST_KEYS) | set(OVERRIDE_KEYS) | {"seats", "node"}
+    allowed = set(HOST_KEYS) | set(OVERRIDE_KEYS) | {"seats", "node", "rust"}
     extra = sorted(set(settings) - allowed)
     missing = [key for key in HOST_KEYS if key not in settings]
     if extra or missing:
@@ -447,6 +449,8 @@ def parse_runtime(settings: object) -> dict:
     bad = [key for key in HOST_KEYS if not isinstance(settings[key], str) or not settings[key]]
     if bad:
         raise ValueError(f"empty or non-string: {', '.join(bad)}")
+    if not isinstance(settings.get("rust", ""), str):
+        raise ValueError('rust must be a string: a toolchain directory, or "" for none')
     if not isinstance(settings.get("node", ""), str):
         raise ValueError('node must be a string: a Node install root, or "" for none')
     present = [key for key in OVERRIDE_KEYS if key in settings]
