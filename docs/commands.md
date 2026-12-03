@@ -638,7 +638,7 @@ keeps an existing loop; it does not automatically repair every missing hook/rout
 | `--venv` | `VENV` |  | runtime file's venv path (default: detected) |
 | `--runtime` | `RUNTIME` |  | runtime file's runtime path (default: detected) |
 | `--rust` | `RUST` |  | runtime file's rust: the toolchain directory seats get at /opt/rust (it holds bin/cargo), "" for none (default: kept, else detected, else none; needed only to build Rust repositories) |
-| `--go` | `GO` |  | runtime file's go: the Go install root seats get at /opt/go (it holds bin/go), "" for none (default: detected, else kept, else none; needed only to build Go repositories) |
+| `--go` | `GO` |  | runtime file's go: the Go install root seats get at /opt/go (it holds bin/go), "" for none (default: kept, else detected, else none; needed only to build Go repositories) |
 | `--node` | `NODE` |  | runtime file's node: the Node install root seats get at /opt/node, "" for none (default: detected, else kept) |
 <!-- /flags -->
 
