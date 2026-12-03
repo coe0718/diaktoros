@@ -474,7 +474,7 @@ A first install in one command, and the easiest way to start. It walks through s
 using the same code as the command named in it:
 
 1. **Runtime paths.** It finds the Hermes checkout, its virtualenv, the Python installation and,
-   when the host has one, a Rust toolchain (optional: none is recorded as none), and writes the private runtime file `~/.hermes/diaktoros-runtime.json`
+   when the host has one, a Rust toolchain (optional on Linux, where none is recorded as none; required on macOS), and writes the private runtime file `~/.hermes/diaktoros-runtime.json`
    (mode 600). A path already in the file that still works is kept; a broken one is replaced. The
    file is written only when every path passes the same checks `selftest` makes.
 2. **The loop.** It asks the [`init`](#init) questions (repository, accounts, profiles, token
@@ -555,8 +555,8 @@ later with `set --adjudicator-profile P` / `set --adjudicator off`
 **Defaults and limits.** Seat/login/host defaults come from the form; missing answers are
 prompted interactively. Token paths default to the form or a suggested key-file path. Runtime
 `--source` (Hermes checkout), `--venv` (its Python environment), `--runtime` (Python base install)
-override detection, and so do `--rust` (the optional toolchain root), `--node` (the optional
-Node root seats get) and `--go` (the optional Go root); `""` for any of the three records none. `--admin-token` is a login; its separate file
+override detection, and so do `--rust` (the toolchain root, optional on Linux), `--node` (the optional
+Node root seats get) and `--go` (the optional Go root); `""` for any of the three records none (not `--rust` on macOS, which requires one). `--admin-token` is a login; its separate file
 flag maps it. `--observer-profile` names a destination profile, not a model seat. The setup
 example uses `--repo` to select a repository and `--dry-run` to preview every step. Re-running
 keeps an existing loop; it does not automatically repair every missing hook/route. Check output.

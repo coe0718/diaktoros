@@ -429,12 +429,17 @@ class SeatInference:
 
 # -- the runtime file --------------------------------------------------------------------------
 
+def rust_required() -> bool:
+    """The native macOS backend mounts a toolchain on every turn; bubblewrap does not."""
+    return sys.platform == "darwin"
+
+
 def parse_runtime(settings: object) -> dict:
     """Validate the runtime file's shape; raise ``ValueError`` naming what is wrong.
 
-    Required: the three host paths. Optional: ``rust``, a toolchain directory or ``""`` for
-    none (Linux; ``runtime_detect.problems`` requires it on macOS); ``node``, a Node install root
-    or ``""`` (#1149),
+    Required: the three host paths. Optional on Linux: ``rust``, a toolchain directory or ``""``
+    for none. On macOS a non-empty ``rust`` is required here (``rust_required``, #2845).
+    Optional: ``node``, a Node install root or ``""`` (#1149),
     the legacy global trio (all three or none) and a ``seats`` object of per-seat override trios.
     """
     if not isinstance(settings, dict):
@@ -452,6 +457,12 @@ def parse_runtime(settings: object) -> dict:
     for key in ("rust", "go"):
         if not isinstance(settings.get(key, ""), str):
             raise ValueError(f'{key} must be a string: a toolchain directory, or "" for none')
+    if rust_required() and not settings.get("rust"):
+        # Refused here, where every reader of the file passes (the turn path included), not only
+        # in setup, doctor and selftest: a native turn with no toolchain was counted against the
+        # daily cap and then died on ``Path(None)`` (#2845).
+        raise ValueError("runtime keys: missing rust (the native macOS backend mounts a Rust "
+                         "toolchain on every turn: `hermes dk setup --rust PATH`)")
     if not isinstance(settings.get("node", ""), str):
         raise ValueError('node must be a string: a Node install root, or "" for none')
     present = [key for key in OVERRIDE_KEYS if key in settings]

@@ -358,6 +358,22 @@ class PrefetchTests(FakeCargo):
                 self.assertNotIn("Judge by reading", note)
         deps.release([result])
 
+    def test_the_no_toolchain_reason_says_unconfirmed_not_absent(self):
+        """#2844: ``seat_tools`` is None in three cases: the sandbox has no pair that runs, it
+        has one the host cannot show to be the same files, or the probe's sandbox never started.
+        One sentence covers all three, so it may only say what is true of all three."""
+        self.assertIn("could not confirm", deps.NO_TOOLCHAIN)
+        for untrue_of_some in ("found no cargo", "has no cargo", "there is no cargo"):
+            self.assertNotIn(untrue_of_some, deps.NO_TOOLCHAIN)
+        self.write()
+        for answer in (None,):
+            with self.seat(answer):
+                (result,) = deps.prepare(self.checkout, self.cache_parent, None,
+                                         seat=("v", "r", None))
+            note = deps.seat_note([result], "reviewer")
+            self.assertIn("could not confirm from outside this sandbox", note)
+            self.assertIn("run `cargo --version`", note, "the seat is still told to check")
+
     def test_a_seat_with_no_pair_that_runs_never_reports_ready(self):
         """F4, F5 and F6's shared symptom: a dependency-free lockfile was READY and the seat was
         told cargo works when its sandbox could not run cargo. Whatever the host's filesystem

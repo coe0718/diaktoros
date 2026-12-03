@@ -29,7 +29,7 @@ Diaktoros has three configuration layers: a repository's loop JSON, per-profile 
 |---|---|---|
 | Loop | `$HERMES_HOME/diaktoros.d/<id>.json` | Repository, branches, identities, routes, budgets, policy, and per-loop state paths. `DIAKTOROS_CONFIG_DIR` overrides the directory. |
 | Plugin settings | `plugins.entries.diaktoros.settings` in the active Hermes profile's configuration | Defaults for `init`; explicitly named values pushed to one existing loop by `apply`. |
-| Host runtime | `$HERMES_HOME/diaktoros-runtime.json` | Four host installation paths and optional model overrides. |
+| Host runtime | `$HERMES_HOME/diaktoros-runtime.json` | Three required host installation paths, the runtimes (`rust`, optional on Linux and required on macOS; `node` and `go`, optional) and optional model overrides. |
 | Seat profile | The selected Hermes profile's configuration and authentication sources | Provider, model, endpoint, and credentials resolved on the host for that seat. |
 
 `HERMES_HOME` defaults to `~/.hermes`. In this document it means the home used by the Diaktoros host process; do not assume a command launched under another profile sees the same loops or runtime file.
@@ -687,7 +687,7 @@ The isolated worker requires a private regular host runtime file at `$HERMES_HOM
 
 The worker never looks for Node itself: it runs with a clean `PATH` and `HOME` that hide your install, so seats get only the Node this file records, plus a system one (`/usr`) the sandbox already sees (#1149, #685). A recorded Node that is gone mounts nothing (a logged note, never a failed turn). `doctor` and `selftest` (`runtime:node`) run `node --version` inside a seat's sandbox, found on the seat's `PATH` as a turn finds it, for the recorded Node, or, with none recorded, for the host's Node when it is a system one (`/usr`), and report its version. These are warnings: a Node that runs on the host but not there (a script whose interpreter, or a binary whose loader or libraries, the sandbox lacks), another `node` ahead of it on the seat's `PATH` (in the venv's or the Rust toolchain's `bin`), and a host where no sandbox can start. A Node elsewhere on the host (not `/usr`) that the file does not record, while it records none (absent or `""`), is a warning: re-run `setup` to give it to seats. With a Node recorded, only that one is checked, and another Node on the host is not mentioned (#2488). A `/usr` Node is verified in a seat as it is, whether it is the recorded one or, with none recorded, the one found on the host (#2486); a seat that cannot start or run it is a warning, as above. With no Node, `runtime:node` is a reported skip (doctor) or warning (selftest), and JavaScript suites stay unverified. Nothing is downloaded, and a seat can't choose it.
 
-`source`, `venv` and `runtime` are mandatory non-empty strings; `rust`, `node` and `go` are optional; extra top-level runtime keys are rejected. Path-shape parsing does not prove the installation is usable: detection/selftest check the filesystem and interpreter. Use absolute paths. Unlike GitHub token-path helpers, runtime host paths are not generally tilde-expanded by consumers.
+`source`, `venv` and `runtime` are mandatory non-empty strings; `node` and `go` are optional, and so is `rust` on Linux; on macOS a file with no `rust` is refused when it is read, before any turn is launched or counted (#2845); extra top-level runtime keys are rejected. Path-shape parsing does not prove the installation is usable: detection/selftest check the filesystem and interpreter. Use absolute paths. Unlike GitHub token-path helpers, runtime host paths are not generally tilde-expanded by consumers.
 
 ### What a repository needs
 
@@ -747,7 +747,7 @@ A runtime `seats` object permits only `reviewer`, `fixer`, `adjudicator`, `triag
 }
 ```
 
-This is a fragment to merge with all four host-path keys. `upstream` must be a full HTTPS endpoint ending in `/chat/completions`, without credentials, query, or fragment. `key_file` holds a non-empty single-line static key, is a regular non-symlink file owned by the current user, and has no group/other permissions. These model-key checks differ from GitHub token references, which can follow symlinks.
+This is a fragment to merge with the three required host-path keys (`source`, `venv`, `runtime`) and whichever runtimes the file records (`rust` is one of the required keys on macOS). `upstream` must be a full HTTPS endpoint ending in `/chat/completions`, without credentials, query, or fragment. `key_file` holds a non-empty single-line static key, is a regular non-symlink file owned by the current user, and has no group/other permissions. These model-key checks differ from GitHub token references, which can follow symlinks.
 
 Overrides always use `chat_completions` with a static key; OAuth seats come from profiles. A legacy top-level trio must supply all three keys or none. `setup` preserves overrides; it does not silently migrate or remove a legacy shared-model fallback.
 

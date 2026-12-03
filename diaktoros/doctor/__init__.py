@@ -332,7 +332,7 @@ def check_runtime_paths(loop: dict) -> list[Check]:
     """Validate every path the runtime file names. (#67)
 
     ``diaktoros-runtime.json`` names the host paths (``source``, ``venv``, ``runtime``, and an
-    optional ``rust``) that the isolated worker mounts. A Hermes upgrade that moves the install
+    ``rust``, optional on Linux) that the isolated worker mounts. A Hermes upgrade that moves the install
     leaves those paths pointing at directories that no longer exist — and the worker fails
     on every turn while doctor says nothing. Each path is checked independently so the
     operator sees exactly which one is wrong; a missing runtime file is reported as such.

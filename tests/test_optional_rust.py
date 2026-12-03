@@ -99,6 +99,35 @@ class Paths(Layout):
             self.assertEqual(runtime_detect.problems(dict(self.required)).get("rust"), "not set")
 
 
+class NativeRuntimeFile(Layout):
+    """#2845: on macOS the native backend mounts a toolchain on every turn. A runtime file
+    without one parsed anyway (only setup, doctor and selftest checked), so the turn was counted
+    against the daily cap and then died on ``Path(None)``. It is refused where the file is
+    read, which every path goes through, the worker's included."""
+
+    def test_a_file_without_rust_is_refused_at_load_on_macos(self):
+        from diaktoros import seat_model
+        with mock.patch("sys.platform", "darwin"):
+            self.assertTrue(seat_model.rust_required() and runtime_detect.rust_required())
+            for extra in ({}, {"rust": ""}):
+                with self.subTest(extra=extra):
+                    with self.assertRaises(ValueError) as refused:
+                        seat_model.parse_runtime({**self.required, **extra})
+                    self.assertIn("missing rust", str(refused.exception))
+                    self.assertIn("hermes dk setup --rust PATH", str(refused.exception))
+                    with self.assertRaises(ValueError):
+                        seat_model.load_runtime(self.runtime_file(**extra))
+            seat_model.parse_runtime({**self.required, "rust": str(self.rust)})
+
+    def test_the_same_file_still_loads_on_linux(self):
+        from diaktoros import seat_model
+        with mock.patch("sys.platform", "linux"):
+            self.assertFalse(seat_model.rust_required())
+            for extra in ({}, {"rust": ""}):
+                seat_model.parse_runtime({**self.required, **extra})
+                seat_model.load_runtime(self.runtime_file(**extra))
+
+
 class Prefetch(Layout):
     def test_a_rust_head_with_no_toolchain_is_unavailable_and_the_seat_is_told(self):
         checkout = self.root / "head"

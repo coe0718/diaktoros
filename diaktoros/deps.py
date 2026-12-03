@@ -654,11 +654,14 @@ def _tools(rust) -> Tools:
                                                       Path(rust) / "bin" / "rustc")
 
 
-# The operator's choice, not a fault: nothing is recorded, and a probe run in the seat's own
-# sandbox found no cargo and rustc that run. ``seat_note`` still has the seat confirm it.
-NO_TOOLCHAIN = ("this host records no Rust toolchain, and a probe in this sandbox found no cargo "
-                "and rustc that run, so none is mounted at /opt/rust and the host fetched no "
-                "crates (`hermes dk setup --rust PATH` adds one)")
+# The operator's choice, not a fault: nothing is recorded, and the host could not *confirm* a
+# cargo and rustc for this turn. That is not "there is none": ``seat_tools`` is also None when
+# the probe found and ran a pair the host cannot show to be the same files, and when the probe's
+# sandbox did not start (#2844). So it says what the host did, and ``seat_note`` has the seat
+# check.
+NO_TOOLCHAIN = ("this host records no Rust toolchain, and it could not confirm from outside "
+                "this sandbox a cargo and rustc that run here, so none is mounted at /opt/rust "
+                "and the host fetched no crates (`hermes dk setup --rust PATH` adds one)")
 
 # Asked inside the sandbox, because only there is the answer true: which cargo and which rustc
 # does the seat's PATH find, each on its own, and does each one run? Four rounds of review on
