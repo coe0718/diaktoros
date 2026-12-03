@@ -105,7 +105,8 @@ class Prefetch(Layout):
         checkout.mkdir()
         (checkout / "Cargo.toml").write_text('[package]\nname = "x"\nversion = "0.1.0"\n')
         (checkout / "Cargo.lock").write_text("version = 3\n")
-        results = deps.prepare(checkout, self.root / "cache", None)
+        with mock.patch.object(deps, "SYSTEM_TOOLCHAIN", self.root / "no-usr"):
+            results = deps.prepare(checkout, self.root / "cache", None)
         self.assertEqual([(r.ecosystem, r.status, r.reason) for r in results],
                          [("rust", deps.UNAVAILABLE, deps.NO_TOOLCHAIN)])
         note = deps.seat_note(results, "reviewer")
@@ -166,6 +167,49 @@ class Checks(Layout):
             with self.subTest(outcome=outcome):
                 self.assertEqual(onboarding.stage_status(
                     "loop", onboarding.PASSED, {**required, "runtime:rust": outcome}), expected)
+
+
+class SelftestBuild(Layout):
+    """#2836 review, F3: ``selftest.check_build`` itself, on a staged Rust head, with no recorded
+    toolchain: by its own entry point, not through its helpers."""
+
+    def build(self, system):
+        loop = {"id": "w", "repo": "acme/w", "state_dir": str(self.root / "state")}
+        pr = {"number": 7, "head": {"sha": "a" * 40, "ref": "topic"}}
+
+        def stage(_loop, **kw):
+            head = kw["sandbox_root"]
+            head.mkdir(parents=True)
+            (head / "Cargo.toml").write_text('[package]\nname = "x"\nversion = "0.1.0"\n')
+            (head / "Cargo.lock").write_text('version = 4\n[[package]]\nname = "x"\nversion = "0.1.0"\n')
+            return head
+        ran = []
+
+        def run(**kw):
+            ran.append(kw)
+            return mock.Mock(returncode=0, stderr="", stdout="")
+        report = selftest.Report(out=io.StringIO())
+        with mock.patch.object(selftest.config, "state_dir", return_value=self.root / "state"), \
+                mock.patch("diaktoros.trusted_fetch.stage", side_effect=stage), \
+                mock.patch.object(deps, "SYSTEM_TOOLCHAIN", system), \
+                mock.patch.object(contained, "run", side_effect=run):
+            selftest.check_build(report, loop, dict(self.required), pr)
+        return {r[1]: (r[2], r[3]) for r in report.results}, ran
+
+    def test_a_host_with_no_toolchain_at_all_warns_and_tries_no_build(self):
+        rows, ran = self.build(self.root / "no-usr")
+        self.assertEqual(rows["build:rust:fetch"][0], selftest.WARN)
+        self.assertIn("records no Rust toolchain", rows["build:rust:fetch"][1])
+        self.assertNotIn("build:rust", rows)
+        self.assertEqual(ran, [], "no sandbox is started for a build that cannot run")
+
+    def test_a_system_toolchain_is_fetched_with_and_built_with_nothing_mounted(self):
+        (self.rust / "bin" / "rustc").write_text("")
+        rows, ran = self.build(self.rust)
+        self.assertEqual(rows["build:rust:fetch"][0], selftest.PASS, rows)
+        self.assertEqual(rows["build:rust"][0], selftest.PASS, rows)
+        (launch,) = ran
+        self.assertIsNone(launch["rust"], "the seat runs the cargo the sandbox already sees")
 
 
 if __name__ == "__main__":

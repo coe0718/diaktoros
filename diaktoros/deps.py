@@ -579,6 +579,7 @@ def prefetch_rust(checkout: Path, cache_parent: Path | None, rust: Path | None,
     lockfile, manifest = checkout / "Cargo.lock", checkout / "Cargo.toml"
     if not lockfile.exists() and not manifest.exists():
         return None
+    rust = rust or visible_toolchain()
     if rust is None:
         return Prefetch("rust", UNAVAILABLE, NO_TOOLCHAIN)
     if not lockfile.is_file() or lockfile.is_symlink():
@@ -640,10 +641,24 @@ def prefetch_rust(checkout: Path, cache_parent: Path | None, rust: Path | None,
         os.close(lock)
 
 
-# The operator's choice, not a fault: the runtime file names no toolchain, so the sandbox has no
-# cargo at all. Said to the seat as it is, so a missing build is never read as the PR's defect.
-NO_TOOLCHAIN = ("this host records no Rust toolchain, so the sandbox has no cargo or rustc "
+# A toolchain the sandbox sees without a mount: ``contained`` binds /usr read-only and puts
+# /usr/bin on a seat's PATH, so a distribution's cargo is there whatever the runtime file says.
+SYSTEM_TOOLCHAIN = Path("/usr")
+# The operator's choice, not a fault. It claims only what the host did (nothing mounted, nothing
+# fetched): a seat's PATH also holds /opt/venv/bin, so "there is no cargo" is not the host's to
+# promise (#2836 review, F2).
+NO_TOOLCHAIN = ("this host records no Rust toolchain and has none under /usr, so none is "
+                "mounted at /opt/rust and the host fetched no crates "
                 "(`hermes dk setup --rust PATH` adds one)")
+
+
+def visible_toolchain() -> Path | None:
+    """``SYSTEM_TOOLCHAIN`` when it holds cargo and rustc: with no toolchain recorded, that is the
+    one a seat runs, so it is the one the host fetches with. ``None`` when /usr has neither."""
+    binaries = [SYSTEM_TOOLCHAIN / "bin" / name for name in ("cargo", "rustc")]
+    return SYSTEM_TOOLCHAIN if all(binary.is_file() for binary in binaries) else None
+
+
 NO_GO_MODULES = ("the host does not prefetch Go modules yet, and the sandbox has no network; only "
                  "the standard library and a vendored tree (`vendor/`) build offline")
 

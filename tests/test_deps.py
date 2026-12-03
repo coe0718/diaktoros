@@ -188,6 +188,28 @@ class PrefetchTests(FakeCargo):
         self.assertIsNone(deps.prefetch_rust(self.checkout, self.cache_parent, self.rust))
         self.assertEqual(deps.prepare(self.checkout, self.cache_parent, self.rust), [])
 
+    def test_no_recorded_toolchain_fetches_with_the_one_the_sandbox_already_sees(self):
+        """#2836 review, F2: none recorded is not "no cargo". The sandbox binds /usr and has
+        /usr/bin on PATH, so a toolchain there is what a seat runs: the host fetches with it and
+        the seat is told it can build. Only a host with none there is told it cannot."""
+        self.write()
+        with mock.patch.object(deps, "SYSTEM_TOOLCHAIN", self.rust):
+            self.assertEqual(deps.visible_toolchain(), self.rust)
+            (result,) = deps.prepare(self.checkout, self.cache_parent, None)
+        self.assertTrue(result.ready, result.reason)
+        self.assertEqual(self.record()["env"]["CARGO"], str(self.rust / "bin/cargo"))
+        self.assertIn("dependencies are available offline", deps.seat_note([result], "fixer"))
+        deps.release([result])
+        with mock.patch.object(deps, "SYSTEM_TOOLCHAIN", self.root / "no-usr"):
+            self.assertIsNone(deps.visible_toolchain())
+            (result,) = deps.prepare(self.checkout, self.cache_parent, None)
+        self.assertEqual((result.status, result.reason), (deps.UNAVAILABLE, deps.NO_TOOLCHAIN))
+        self.assertNotIn("no cargo", result.reason, "the host cannot promise what PATH holds")
+        self.assertIn("none is mounted at /opt/rust", result.reason)
+        (self.rust / "bin/rustc").unlink()
+        with mock.patch.object(deps, "SYSTEM_TOOLCHAIN", self.rust):
+            self.assertIsNone(deps.visible_toolchain(), "cargo without rustc cannot fetch")
+
     def test_manifest_without_lockfile_is_unavailable(self):
         self.write(lock=None)
         result = deps.prefetch_rust(self.checkout, self.cache_parent, self.rust)

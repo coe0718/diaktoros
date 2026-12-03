@@ -77,16 +77,23 @@ def _chosen_node(args, current: dict | None, detected: dict) -> tuple[str | None
 
 
 # The optional runtimes setup chooses the same way (``toolchains.REGISTRY``; ``node`` has its own
-# rules, ``_chosen_node``): what a seat lacks without one, said on the "none" line.
-_OPTIONAL = {"rust": "seats have no cargo; a Rust repository is reviewed by reading",
-             "go": "seats have no go; a Go repository is reviewed by reading"}
+# rules, ``_chosen_node``): what recording none means for a seat, said on the "none" line. It
+# claims only what the host does: /usr/bin stays on a seat's PATH (#2836 review, F2).
+_OPTIONAL = {"rust": "nothing is mounted at /opt/rust; seats run only a cargo the sandbox "
+                     "already sees under /usr",
+             "go": "nothing is mounted at /opt/go; seats run only a go the sandbox already "
+                   "sees under /usr"}
 
 
 def _chosen_optional(args, key: str, have: dict, broken: dict,
                      detected: dict) -> tuple[str | None, str]:
     """The runtime file's optional ``key`` and where it came from: ``--<key>`` (``""`` is none),
     else the current file's while it still works, else the install detected now, else
-    ``(None, "")``. Unlike the required paths, finding none is not a failure on Linux."""
+    ``(None, "")``. Unlike the required paths, finding none is not a failure on Linux.
+
+    A recorded install that no longer works and has no detected replacement is kept, broken, so
+    ``problems`` names it and nothing is written: only ``--<key> ""`` turns a host that had the
+    runtime into one without (#2836 review, F1)."""
     given = getattr(args, key, None)
     if given is not None:
         return (str(pathlib.Path(given).expanduser()) if given else ""), "given"
@@ -94,6 +101,8 @@ def _chosen_optional(args, key: str, have: dict, broken: dict,
         return have[key], "kept"
     if detected.get(key):
         return detected[key], "detected"
+    if have.get(key):
+        return have[key], "kept"
     return None, ""
 
 

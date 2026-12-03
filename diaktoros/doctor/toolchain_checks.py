@@ -24,7 +24,7 @@ def check_go(settings: dict) -> doctor.Check:
     root = runtime_detect.recorded_go(settings)
     if root is None:
         return doctor.Check("runtime:go", doctor.SKIPPED,
-                            "skipped: no Go install recorded; seats have no `go`",
+                            "skipped: no Go install recorded; none is mounted at /opt/go",
                             "only if you review Go: `hermes dk setup --go PATH`")
     why = runtime_detect.problems(settings).get(runtime_detect.GO_KEY)
     if why:

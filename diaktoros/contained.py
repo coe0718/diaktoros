@@ -321,8 +321,8 @@ BROKER_MOUNT = "/run/review-loop/broker"
 SANDBOX_USER = "agent"
 NODE_MOUNT = "/opt/node"
 # The toolchain the runtime file records (``runtime_detect.recorded_rust``), bound read-only here.
-# None recorded mounts nothing and leaves its bin off PATH: a seat then has no ``cargo``, and
-# ``deps.NO_TOOLCHAIN`` has already told it so for a Rust head.
+# None recorded mounts nothing and leaves its bin off PATH. That is not "no cargo": /usr/bin and
+# /opt/venv/bin stay on PATH, and ``deps.visible_toolchain`` fetches with a /usr one.
 RUST_MOUNT = "/opt/rust"
 
 

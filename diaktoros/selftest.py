@@ -324,10 +324,17 @@ def _check_node_runtime(report: Report, settings: dict) -> None:
 
 
 def _rust(settings: dict) -> Path | None:
-    """The recorded toolchain, or ``None``: then no cargo is mounted, ``build:rust:fetch`` has
-    said so (``deps.NO_TOOLCHAIN``), and there is no offline build to try."""
+    """The recorded toolchain, or ``None``: then nothing is mounted at ``/opt/rust`` and a seat
+    runs only a cargo the sandbox already sees (``deps.visible_toolchain``)."""
     from . import runtime_detect
     return runtime_detect.recorded_rust(settings)
+
+
+def _no_cargo(rust) -> bool:
+    """``check_build`` has no offline build to try: the head is not Rust, or the host has no
+    toolchain to fetch with (``build:rust:fetch`` said so). A /usr toolchain still gets one."""
+    from . import deps
+    return rust is None or rust.reason == deps.NO_TOOLCHAIN
 
 
 def _check_rust_runtime(report: Report, settings: dict) -> bool:
@@ -341,8 +348,8 @@ def _check_rust_runtime(report: Report, settings: dict) -> bool:
     elif rust is None:
         # Optional, like Node: a warning the operator can leave alone on a host with no Rust.
         report.add(step, "runtime:rust", WARN,
-                   "no Rust toolchain recorded; seats have no cargo, and a Rust head is "
-                   "reviewed by reading (optional)",
+                   "no Rust toolchain recorded: none is mounted at /opt/rust, so seats run "
+                   "only a cargo the sandbox already sees under /usr, if any (optional)",
                    "only if you review Rust: `hermes dk setup --rust PATH`")
         return True
     elif not (rust / "bin/cargo").is_file():
@@ -1026,7 +1033,7 @@ def check_build(report: Report, loop: dict, settings: dict | None, pr: dict | No
                            "turns still run; the seat is told dependencies are unavailable and "
                            "judges by reading")
         rust = next((r for r in results if r.ecosystem == "rust"), None)
-        if rust is None or not _rust(settings):
+        if _no_cargo(rust):
             return
         scratch = {name: root / name for name in ("code", "home")}
         for directory in scratch.values():
@@ -1036,7 +1043,7 @@ def check_build(report: Report, loop: dict, settings: dict | None, pr: dict | No
         try:
             result = contained.run(code=scratch["code"], venv=Path(settings["venv"]),
                                    runtime=Path(settings["runtime"]), home=scratch["home"],
-                                   checkout=checkout, rust=Path(settings["rust"]), query=query,
+                                   checkout=checkout, rust=_rust(settings), query=query,
                                    entry=["/bin/sh", "-c", "cargo metadata --format-version 1 "
                                           "--locked --offline >/dev/null"],
                                    dependency_caches={"rust": rust.cache} if rust.ready else {},
