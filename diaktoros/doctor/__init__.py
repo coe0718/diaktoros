@@ -324,7 +324,7 @@ def check_turn_budget(loop: dict) -> Check:
 # Optional on Linux, like Node: none recorded is a reported skip, never a failure.
 _NO_RUST = Check("runtime:rust", SKIPPED,
                  "skipped: no Rust toolchain recorded; none is mounted at /opt/rust, so seats "
-                 "run only a cargo the sandbox already sees under /usr, if any",
+                 "run only a cargo already on their PATH (the venv, a recorded Node or /usr)",
                  "only if you review Rust: `hermes dk setup --rust PATH`")
 
 

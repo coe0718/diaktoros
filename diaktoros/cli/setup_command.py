@@ -79,10 +79,10 @@ def _chosen_node(args, current: dict | None, detected: dict) -> tuple[str | None
 # The optional runtimes setup chooses the same way (``toolchains.REGISTRY``; ``node`` has its own
 # rules, ``_chosen_node``): what recording none means for a seat, said on the "none" line. It
 # claims only what the host does: /usr/bin stays on a seat's PATH (#2836 review, F2).
-_OPTIONAL = {"rust": "nothing is mounted at /opt/rust; seats run only a cargo the sandbox "
-                     "already sees under /usr",
-             "go": "nothing is mounted at /opt/go; seats run only a go the sandbox already "
-                   "sees under /usr"}
+_OPTIONAL = {"rust": "nothing is mounted at /opt/rust; seats run only a cargo already on their "
+                     "PATH (the venv, a recorded Node or /usr)",
+             "go": "nothing is mounted at /opt/go; seats run only a go already on their PATH "
+                   "(the venv, a recorded Node or /usr)"}
 
 
 def _chosen_optional(args, key: str, have: dict, broken: dict,
