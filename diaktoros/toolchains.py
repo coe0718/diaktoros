@@ -1,0 +1,104 @@
+"""The language runtimes a seat's sandbox can be given, and which of them a repository needs.
+
+One table (``REGISTRY``) instead of a runtime wired in by hand: each entry names the runtime-file
+key that records the host's install, the files at a repository's root that mean the repository
+uses it, and the binary a recorded install must hold. ``rust`` and ``node`` were here before the
+table; ``go`` is the first entry added through it. Adding a runtime is an entry here, a detector
+in ``runtime_detect`` and its mount in ``contained``.
+
+The runtime file says what this *host* has; every entry is optional there. What a *loop* needs is
+read from its repository (``repo_needs``): a marker at the root of the base branch. A runtime the
+repository needs and the host does not record fails that loop's ``doctor`` (``check``), unless the
+loop waives it (``toolchains_waived``): then seats review that language by reading, as they are
+told at the start of the turn.
+
+Only the root is read. A monorepo whose manifests all sit in subdirectories needs nothing by this
+rule; that is a known limit, not a guess at which subdirectory matters.
+"""
+from __future__ import annotations
+
+from typing import NamedTuple
+
+
+class Toolchain(NamedTuple):
+    key: str                    # the runtime file's key, and the ``setup --<key>`` flag
+    label: str
+    markers: tuple[str, ...]    # root file names that mean "this repository uses it"
+    binary: str                 # ``<root>/bin/<binary>`` must exist in a recorded install
+
+
+REGISTRY = {
+    "rust": Toolchain("rust", "Rust", ("Cargo.toml",), "cargo"),
+    "node": Toolchain("node", "Node", ("package.json",), "node"),
+    "go": Toolchain("go", "Go", ("go.mod",), "go"),
+}
+
+
+def needed(names) -> list[str]:
+    """The registry keys whose marker is among ``names`` (a repository root's file names)."""
+    have = set(names)
+    return [key for key, entry in REGISTRY.items() if have.intersection(entry.markers)]
+
+
+def check_waived(value, where: str) -> list[str]:
+    """``toolchains_waived``: registry keys, lowercased, unique, in registry order."""
+    from . import config
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise config.ConfigError(f"{where}: 'toolchains_waived' must be a list of runtime names")
+    names = {item.strip().lower() for item in value if item.strip()}
+    unknown = sorted(names - set(REGISTRY))
+    if unknown:
+        raise config.ConfigError(f"{where}: 'toolchains_waived' names {', '.join(unknown)}; "
+                                 f"known runtimes: {', '.join(REGISTRY)}")
+    return [key for key in REGISTRY if key in names]
+
+
+def set_waived(args, loop: dict, changes: dict, refused) -> None:
+    """``set --waive-toolchain`` / ``--no-waived-toolchains``: the loop's ``toolchains_waived``
+    into ``changes`` when it differs; a bad name prints the refusal and raises ``refused``."""
+    from . import config
+    clear = getattr(args, "no_waived_toolchains", False)
+    if getattr(args, "waive_toolchain", None) is None and not clear:
+        return
+    try:
+        names = check_waived([] if clear else args.waive_toolchain, "--waive-toolchain")
+    except config.ConfigError as exc:
+        print(f"refused: {exc}")
+        raise refused from None
+    if names != waived(loop):
+        changes["toolchains_waived"] = names
+
+
+def waived(loop: dict) -> list[str]:
+    names = loop.get("toolchains_waived")
+    return [key for key in REGISTRY if key in names] if isinstance(names, list) else []
+
+
+def repo_needs(loop: dict) -> tuple[list[str] | None, str]:
+    """``(keys, "")`` for the runtimes the loop's base branch needs, read from its root listing
+    with the reader's token; ``(None, why)`` when GitHub could not be read. Never a guess."""
+    from urllib.parse import quote
+    from . import gh
+    listing, error = gh.fetch(loop, f"/repos/{loop['repo']}/contents/"
+                                    f"?ref={quote(str(loop.get('base') or ''), safe='')}")
+    if error or not isinstance(listing, list):
+        return None, gh.one_line(error or "the root listing was not a list")
+    return needed(item.get("name") for item in listing
+                  if isinstance(item, dict) and item.get("type") == "file"), ""
+
+
+def recorded(settings: dict) -> list[str]:
+    """The registry keys the runtime file records an install for."""
+    return [key for key in REGISTRY if isinstance(settings.get(key), str) and settings[key]]
+
+
+def missing(needs: list[str], settings: dict, loop: dict) -> list[str]:
+    """What the repository needs that the host does not record and the loop does not waive."""
+    have, skip = recorded(settings), waived(loop)
+    return [key for key in needs if key not in have and key not in skip]
+
+
+def waive_command(loop: dict, key: str) -> str:
+    return f"hermes dk set --loop {loop.get('id') or '<id>'} --waive-toolchain {key}"

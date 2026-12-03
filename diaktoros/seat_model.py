@@ -439,7 +439,7 @@ def parse_runtime(settings: object) -> dict:
     """
     if not isinstance(settings, dict):
         raise ValueError("runtime file must be a JSON object")
-    allowed = set(HOST_KEYS) | set(OVERRIDE_KEYS) | {"seats", "node", "rust"}
+    allowed = set(HOST_KEYS) | set(OVERRIDE_KEYS) | {"seats", "node", "rust", "go"}
     extra = sorted(set(settings) - allowed)
     missing = [key for key in HOST_KEYS if key not in settings]
     if extra or missing:
@@ -449,8 +449,9 @@ def parse_runtime(settings: object) -> dict:
     bad = [key for key in HOST_KEYS if not isinstance(settings[key], str) or not settings[key]]
     if bad:
         raise ValueError(f"empty or non-string: {', '.join(bad)}")
-    if not isinstance(settings.get("rust", ""), str):
-        raise ValueError('rust must be a string: a toolchain directory, or "" for none')
+    for key in ("rust", "go"):
+        if not isinstance(settings.get(key, ""), str):
+            raise ValueError(f'{key} must be a string: a toolchain directory, or "" for none')
     if not isinstance(settings.get("node", ""), str):
         raise ValueError('node must be a string: a Node install root, or "" for none')
     present = [key for key in OVERRIDE_KEYS if key in settings]

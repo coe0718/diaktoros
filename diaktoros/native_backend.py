@@ -129,7 +129,7 @@ def _layout(paths, volume, host, checkout_writable):
 
 
 def _inputs(volume, reads, mapping, env, inference_socket_dir, broker_socket_dir,
-            client_code, review_dir, node, dependency_caches):
+            client_code, review_dir, node, dependency_caches, go=None):
     sockets = []
     for directory, filename, name, virtual in (
         (inference_socket_dir, 'model.sock', 'DIAKTOROS_INFERENCE_SOCKET', '/opt/inference'),
@@ -155,6 +155,13 @@ def _inputs(volume, reads, mapping, env, inference_socket_dir, broker_socket_dir
         reads.append(node)
         mapping['/opt/node'] = node
         env['PATH'] = str(node / 'bin') + os.pathsep + env['PATH']
+    if go is not None:
+        go = Path(go).resolve(strict=True)
+        reads.append(go)
+        mapping['/opt/go'] = go
+        env['PATH'] = str(go / 'bin') + os.pathsep + env['PATH']
+        env.update(GOPATH=str(volume.scratch / 'go'), GOCACHE=str(volume.scratch / 'go-build'),
+                   GOPROXY='off', GOTOOLCHAIN='local', GOTELEMETRY='off')
     for ecosystem, raw in (dependency_caches or {}).items():
         if ecosystem != 'rust':
             raise contained.ContainmentUnavailable('unsupported native dependency cache')
@@ -237,6 +244,7 @@ def run(*, code: Path, venv: Path, runtime: Path, home: Path, checkout: Path,
         broker_socket_dir: Path | None = None, client_code: Path | None = None,
         checkout_writable: bool = True, dependency_caches: dict[str, Path] | None = None,
         review_dir: Path | None = None, node: Path | None = None, stop=None,
+        go: Path | None = None,
         workspace=None, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     """Run with strict kernel restrictions and verified process-group completion.
 
@@ -254,7 +262,7 @@ def run(*, code: Path, venv: Path, runtime: Path, home: Path, checkout: Path,
     paths = {name: Path(value).resolve(strict=True) for name, value in
              dict(code=code, venv=venv, runtime=runtime, home=home, checkout=checkout,
                   rust=rust, query=query).items()}
-    _check_roots(paths, node=node, client=client_code, review=review_dir,
+    _check_roots(paths, node=node, go=go, client=client_code, review=review_dir,
                  **{f'{key} cache': value for key, value in (dependency_caches or {}).items()})
     with ExitStack() as stack:
         from .native_backend import workspace as create_workspace
@@ -264,7 +272,7 @@ def run(*, code: Path, venv: Path, runtime: Path, home: Path, checkout: Path,
         host = Path(temporary).resolve()
         reads, mapping, env = _layout(paths, volume, host, checkout_writable)
         sockets = _inputs(volume, reads, mapping, env, inference_socket_dir, broker_socket_dir,
-                          client_code, review_dir, node, dependency_caches)
+                          client_code, review_dir, node, dependency_caches, go=go)
         _settings(reads, env, extra_env)
         return _launch(volume, host, reads, mapping, env, sockets, entry,
                        checkout_writable, timeout, stop)

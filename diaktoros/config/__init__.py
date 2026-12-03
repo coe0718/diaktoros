@@ -266,6 +266,7 @@ DEFAULTS: dict = {
     "prices": {},             # model -> $/M tokens, for stats' cost estimate (#1790); {} = none
     "review_only": [],        # authors reviewed but never fixed (#191); [] = fixers only
     "operator_agents": [],    # agents that post as the operator's account (#757); [] = none named
+    "toolchains_waived": [],  # runtimes the repo needs that this loop reviews by reading; [] = none
     "review_only_update": False,  # push a clean merge of the base into a review-only PR (opt-in)
     "review_only_cap": None,   # verdicts per review-only PR; None = the loop's `cap`
     "review_only_rerequest_grants": False,  # a maintainer's re-request at the cap grants (#2496)

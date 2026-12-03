@@ -12,6 +12,7 @@ from .. import (
     route_intent,
     routes,
     state as state_mod,
+    toolchains,
     util,
 )
 from ..gate import shims as gate_shims
@@ -188,6 +189,7 @@ def _list_changes(args, loop: dict, changes: dict) -> None:
             raise _Refused
         if agents != (loop.get("operator_agents") or []):
             changes["operator_agents"] = agents
+    toolchains.set_waived(args, loop, changes, _Refused)
 
 
 def _limit_changes(args, loop: dict, changes: dict) -> None:

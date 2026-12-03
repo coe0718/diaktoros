@@ -182,7 +182,7 @@ def command(*, code: Path, venv: Path, runtime: Path, home: Path,
             dependency_caches: dict[str, Path] | None = None,
             review_dir: Path | None = None,
             etc_dir: Path | None = None,
-            node: Path | None = None) -> list[str]:
+            node: Path | None = None, go: Path | None = None) -> list[str]:
     """Build an allowlisted mount namespace for the *entire* process tree.
 
     code must be a separately staged, audited, credentialless source snapshot;
@@ -191,7 +191,7 @@ def command(*, code: Path, venv: Path, runtime: Path, home: Path,
 
     ``node`` is the Node root the runtime file records (``runtime_detect.recorded_node``, #1149),
     bound read-only at ``/opt/node`` with ``/opt/node/bin`` on PATH (#685), the shape of the Rust
-    mount. ``None`` mounts nothing, and a seat then has no ``node``. ``rust`` likewise (RUST_MOUNT).
+    mount. ``None`` mounts nothing, and a seat then has no ``node``. ``rust`` and ``go`` likewise.
 
     A writable ``checkout`` is never bound into the namespace directly: it is staged into a sized
     tmpfs that the seat cannot grow past, and the old, unbounded ``--bind`` of the host filesystem
@@ -199,7 +199,7 @@ def command(*, code: Path, venv: Path, runtime: Path, home: Path,
     """
     if network:
         raise ValueError("host networking is forbidden")
-    for p in (code, venv, runtime, home, checkout, query, rust, node):
+    for p in (code, venv, runtime, home, checkout, query, rust, node, go):
         if p and not Path(p).exists():
             raise FileNotFoundError(p)
     if inference_socket_dir is not None:
@@ -278,8 +278,7 @@ def command(*, code: Path, venv: Path, runtime: Path, home: Path,
             "--ro-bind", str(runtime), str(runtime),
             "--ro-bind", str(venv), "/opt/venv",
             "--ro-bind", str(code), "/opt/code",
-            *(["--ro-bind", str(rust), RUST_MOUNT] if rust else []),
-            *(["--ro-bind", str(node), NODE_MOUNT] if node else []),
+            *_toolchain_binds(rust, node, go),
             "--bind", str(home), "/home/agent",
             *checkout_mount,
             *target_mount,
@@ -308,7 +307,7 @@ def command(*, code: Path, venv: Path, runtime: Path, home: Path,
             "--setenv", "RUSTUP_HOME", "/tmp/rustup", "--setenv", "CARGO_TARGET_DIR",
             "/work/target" if checkout_writable else "/target",
             "--setenv", "TMPDIR", "/tmp", "--setenv", "PATH",
-            _sandbox_path(rust, node),
+            _sandbox_path(rust, node, go), *(GO_ENV if go else []),
             "--setenv", "GIT_CONFIG_GLOBAL", "/dev/null", "--setenv", "GIT_CONFIG_SYSTEM", "/dev/null",
             "--setenv", "GIT_TERMINAL_PROMPT", "0", "--setenv", "USER", SANDBOX_USER,
             "--setenv", "LOGNAME", SANDBOX_USER, "--setenv", *OFFLINE_ENV, "--chdir", "/work",
@@ -327,10 +326,32 @@ NODE_MOUNT = "/opt/node"
 RUST_MOUNT = "/opt/rust"
 
 
-def _sandbox_path(rust, node) -> str:
+GO_MOUNT = "/opt/go"
+# Go in a sandbox with no network: its caches live in the /tmp scratch, it never downloads a module
+# (GOPROXY=off) or another toolchain (GOTOOLCHAIN=local), and it runs no telemetry. So `go build`
+# and `go test` work for the standard library and a vendored tree; ``deps.NO_GO_MODULES`` tells
+# the seat about the rest.
+GO_ENV = [arg for name, value in (("GOPATH", "/tmp/go"), ("GOCACHE", "/tmp/go-build"),
+                                  ("GOPROXY", "off"), ("GOTOOLCHAIN", "local"),
+                                  ("GOTELEMETRY", "off"))
+          for arg in ("--setenv", name, value)]
+
+
+def _toolchains(rust, node, go) -> list[tuple[str, str]]:
+    """``(host root, mount point)`` for each optional runtime that is recorded, in PATH order."""
+    return [(str(root), mount) for root, mount in
+            ((rust, RUST_MOUNT), (node, NODE_MOUNT), (go, GO_MOUNT)) if root]
+
+
+def _toolchain_binds(rust, node, go) -> list[str]:
+    return [arg for root, mount in _toolchains(rust, node, go)
+            for arg in ("--ro-bind", root, mount)]
+
+
+def _sandbox_path(rust, node, go=None) -> str:
     """A seat's PATH: the venv, then each optional toolchain that is mounted, then the system."""
-    return ":".join(["/opt/venv/bin", *([RUST_MOUNT + "/bin"] if rust else []),
-                     *([NODE_MOUNT + "/bin"] if node else []), "/usr/bin", "/bin"])
+    return ":".join(["/opt/venv/bin", *(mount + "/bin" for _, mount in _toolchains(rust, node, go)),
+                     "/usr/bin", "/bin"])
 
 
 def write_etc(directory: Path, uid: int | None = None, gid: int | None = None) -> Path:

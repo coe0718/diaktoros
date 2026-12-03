@@ -76,12 +76,17 @@ def _chosen_node(args, current: dict | None, detected: dict) -> tuple[str | None
     return None, ""
 
 
-def _chosen_rust(args, have: dict, broken: dict, detected: dict) -> tuple[str | None, str]:
-    """The runtime file's optional ``rust`` and where it came from: ``--rust`` (``""`` is none),
-    else the current file's while it still works, else the toolchain detected now, else
+# The optional runtimes setup chooses the same way (``toolchains.REGISTRY``; ``node`` has its own
+# rules, ``_chosen_node``): what a seat lacks without one, said on the "none" line.
+_OPTIONAL = {"rust": "seats have no cargo; a Rust repository is reviewed by reading",
+             "go": "seats have no go; a Go repository is reviewed by reading"}
+
+
+def _chosen_optional(args, key: str, have: dict, broken: dict,
+                     detected: dict) -> tuple[str | None, str]:
+    """The runtime file's optional ``key`` and where it came from: ``--<key>`` (``""`` is none),
+    else the current file's while it still works, else the install detected now, else
     ``(None, "")``. Unlike the required paths, finding none is not a failure on Linux."""
-    from .. import runtime_detect
-    key = runtime_detect.RUST_KEY
     given = getattr(args, key, None)
     if given is not None:
         return (str(pathlib.Path(given).expanduser()) if given else ""), "given"
@@ -103,7 +108,7 @@ def _setup_runtime(args, interactive: bool) -> bool:
     current, why = runtime_detect.read()
     if why and why != "absent":
         print(f"   the current file cannot be used ({why}); it will be replaced")
-    have = {key: current[key] for key in (*runtime_detect.HOST_KEYS, runtime_detect.RUST_KEY)
+    have = {key: current[key] for key in (*runtime_detect.HOST_KEYS, *_OPTIONAL)
             if current and isinstance(current.get(key), str) and current[key]}
     broken = runtime_detect.problems(have) if have else {}
     detected = runtime_detect.detect()
@@ -123,9 +128,10 @@ def _setup_runtime(args, interactive: bool) -> bool:
             if value:
                 chosen[key], origin[key] = str(pathlib.Path(value).expanduser()), source
                 break
-    rust, origin["rust"] = _chosen_rust(args, have, broken, detected)
-    if rust is not None:
-        chosen[runtime_detect.RUST_KEY] = rust
+    for key in _OPTIONAL:
+        value, origin[key] = _chosen_optional(args, key, have, broken, detected)
+        if value is not None:
+            chosen[key] = value
     node, origin["node"] = _chosen_node(args, current, detected)
     if node is not None:
         chosen[runtime_detect.NODE_KEY] = node
@@ -137,15 +143,16 @@ def _setup_runtime(args, interactive: bool) -> bool:
             print(f"   ❌ {key:<8} {left[key]} — pass --{key} PATH")
         else:
             print(f"   ✅ {key:<8} {chosen[key]} ({origin[key]})")
-    if "rust" in left:
-        print(f"   ❌ rust     {left['rust']} — pass --rust PATH"
-              + ("" if runtime_detect.rust_required() else ", or --rust \"\" for none"))
-    elif rust:
-        print(f"   ✅ rust     {rust} ({origin['rust']})")
-    else:
-        how = f" ({origin['rust']})" if origin["rust"] else ""
-        print(f"   ➖ rust     none{how}: seats have no cargo; a Rust repository is reviewed "
-              "by reading")
+    for key, without in _OPTIONAL.items():
+        required = key == "rust" and runtime_detect.rust_required()
+        if key in left:
+            print(f"   ❌ {key:<8} {left[key]} — pass --{key} PATH"
+                  + ("" if required else f", or --{key} \"\" for none"))
+        elif chosen.get(key):
+            print(f"   ✅ {key:<8} {chosen[key]} ({origin[key]})")
+        else:
+            how = f" ({origin[key]})" if origin[key] else ""
+            print(f"   ➖ {key:<8} none{how}: {without}")
     if "node" in left:
         print(f"   ❌ node     {left['node']} — pass --node PATH, or --node \"\" for none")
     elif node:

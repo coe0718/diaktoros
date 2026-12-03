@@ -1004,7 +1004,7 @@ def run_turn(loop: dict, scope: broker_ipc.RunScope, *, source: Path, venv: Path
              prefetch_timeout: int = deps.FETCH_TIMEOUT, progress=None,
              merged: dict | None = None, steps: int | None = None,
              reasoning_effort: str = '', stop=None, on_launch=None,
-             node: Path | None = None) -> int:
+             node: Path | None = None, go: Path | None = None) -> int:
     """Stage a live PR head, start host capabilities, execute Hermes within bwrap.
 
     ``api_mode`` picks the proxy contract and the sandbox's provider config; ``credential`` (a
@@ -1097,10 +1097,10 @@ def run_turn(loop: dict, scope: broker_ipc.RunScope, *, source: Path, venv: Path
                     native, inference=inference, observed=observed, timeout=timeout,
                     stop=stop, workspace=workspace, code=code, venv=venv, runtime=runtime,
                     home=home, checkout=checkout, rust=rust, query=query, entry=command,
-                    node=node, inference_socket_dir=inference.directory,
+                    node=node, go=go, inference_socket_dir=inference.directory,
                     broker_socket_dir=broker.socket_path.parent,
                     client_code=client.parent, review_dir=review,
-                    dependency_caches={r.ecosystem: r.cache for r in prefetched if r.ready},
+                    dependency_caches=deps.caches(prefetched),
                     # A ruling is judgement, not a change: the adjudicator's tree is mounted
                     # read-only so nothing it runs can dress up the head it rules on.
                     checkout_writable=scope.role not in ('adjudicator', 'triage'))

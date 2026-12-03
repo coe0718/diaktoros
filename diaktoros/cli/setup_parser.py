@@ -177,6 +177,10 @@ def _setup_turn_flags(first) -> None:  # noqa: ANN001
                        help="runtime file's rust: the toolchain directory seats get at /opt/rust "
                             "(it holds bin/cargo), \"\" for none (default: detected, else kept, "
                             "else none; needed only to build Rust repositories)")
+    first.add_argument("--go", default=None,
+                       help="runtime file's go: the Go install root seats get at /opt/go (it "
+                            "holds bin/go), \"\" for none (default: detected, else kept, else "
+                            "none; needed only to build Go repositories)")
     first.add_argument("--node", default=None,
                        help="runtime file's node: the Node install root seats get at /opt/node, "
                             "\"\" for none (default: detected, else kept)")

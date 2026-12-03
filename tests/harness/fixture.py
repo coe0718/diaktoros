@@ -206,6 +206,9 @@ elif path == "/user":
     print(json.dumps({"__gh_stub_response__": {"status": 200, "body": {"login": os.environ.get("GH_LOGIN", "")},
           "headers": {"github-authentication-token-expiration": "2099-01-01 00:00:00 UTC",
                       "x-oauth-scopes": "repo"}}}))
+elif "/contents/?ref=" in path:
+    # The base branch's root listing (toolchains.repo_needs); world "root" names its files.
+    print(json.dumps([{"name": name, "type": "file"} for name in world.get("root", ["README.md"])]))
 elif path.endswith("/releases/latest"):
     print(json.dumps({"tag_name": "v0.2.0"}))
 elif "/compare/" in path:
