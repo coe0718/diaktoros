@@ -57,6 +57,8 @@ from .doctor import cron_checks, hook_checks, identity_checks
 PASS, FAIL, WARN, SKIP = "pass", "fail", "warn", "skip"
 MARKS = {PASS: "✅", FAIL: "❌", WARN: "⚠️ ", SKIP: "⏭️ "}
 RUNTIME_KEYS = ("source", "venv", "runtime")   # required; the model comes from each seat
+_OPTIONAL_KEYS = ("optional node, go, seats.<seat> {model, upstream, key_file} overrides "
+                  "(and the legacy top-level trio)")
 # No selftest-only budget: the live turn runs for the loop's reviewer ``turn_budget_s``, the same
 # clock the production worker enforces, so a pass here means the turn fits in production (#49).
 DEFAULT_TIMEOUT = None
@@ -401,7 +403,7 @@ def check_runtime(report: Report, path: Path) -> dict | None:
     from . import seat_model
     step = "runtime"
     template = ('{"source": "/path/to/hermes-agent", "venv": "/path/to/hermes-agent/venv", '
-                '"runtime": "/path/to/python-runtime"} (optional: "rust": '
+                '"runtime": "/path/to/python-runtime"} (optional on Linux, required on macOS: "rust": '
                 '"~/.rustup/toolchains/stable-...")')
     ok, detail, fix = _private_file(path)
     if not ok:
@@ -419,8 +421,8 @@ def check_runtime(report: Report, path: Path) -> dict | None:
         seat_model.parse_runtime(settings)
     except ValueError as exc:
         report.add(step, "runtime:file", FAIL, str(exc),
-                   f"edit {path}: required {', '.join(RUNTIME_KEYS)}; optional rust, node, seats.<seat> "
-                   "{model, upstream, key_file} overrides (and the legacy top-level trio)")
+                   f"edit {path}: required {', '.join(RUNTIME_KEYS)}, and rust on macOS "
+                   f"(optional on Linux); {_OPTIONAL_KEYS}")
         return None
     report.add(step, "runtime:file", PASS, detail + ", host paths present")
     usable = True

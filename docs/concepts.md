@@ -299,7 +299,7 @@ Reviewer findings are graded P0–P3 and classified as blocking or issue-tier. B
 | Switch | Purpose | When absent/off |
 | --- | --- | --- |
 | Loop config and routes | Bind repository, allowlists, profiles and gates | No valid installed event path |
-| Private runtime file | Provide working Hermes/venv/Python paths (and, optionally, a Rust toolchain) | Eligible work is held with its reason |
+| Private runtime file | Provide working Hermes/venv/Python paths (and a Rust toolchain: optional on Linux, required on macOS) | Eligible work is held with its reason |
 | Active matching repo hooks | Deliver events and authorize armed queue draining | Paused loop does not drain or report ordinary stalls; unknown hook state is not treated as armed |
 | Unattended fixer-push policy | Explicit per-loop host authorization to publish fixes | Changes-requested work is held for operator decision |
 | Watchdog schedule | Poll for stalls, drain eligible work, retry safe failures, repair owned routes | No scheduled sweep; events/manual operations must drive eligible work |

@@ -64,7 +64,7 @@
     "diaktoros/selftest.py::check_build": 87,
     "diaktoros/selftest.py::check_bwrap": 130,
     "diaktoros/selftest.py::check_identities": 99,
-    "diaktoros/selftest.py::check_runtime": 93,
+    "diaktoros/selftest.py::check_runtime": 92,
     "diaktoros/stats.py::fix_outcomes": 89,
     "diaktoros/stats.py::report_text": 126,
     "diaktoros/trusted_turn.py::_export_committed_source": 105,

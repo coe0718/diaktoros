@@ -76,9 +76,14 @@ def waived(loop: dict) -> list[str]:
     return [key for key in REGISTRY if key in names] if isinstance(names, list) else []
 
 
+# What GitHub's contents API calls an entry that can be a manifest. A root ``go.mod`` that is a
+# link is still a repository that uses Go (#2850); a directory or a submodule of that name is not.
+_MANIFEST_TYPES = ("file", "symlink")
+
+
 def repo_root(loop: dict) -> tuple[list[str] | None, str]:
-    """``(names, "")``: the file names at the root of the loop's base branch, read with the
-    reader's token; ``(None, why)`` when GitHub could not be read. Never a guess."""
+    """``(names, "")``: the names of the files and links at the root of the loop's base branch,
+    read with the reader's token; ``(None, why)`` when GitHub could not be read. Never a guess."""
     from urllib.parse import quote
     from . import gh
     listing, error = gh.fetch(loop, f"/repos/{loop['repo']}/contents/"
@@ -89,7 +94,7 @@ def repo_root(loop: dict) -> tuple[list[str] | None, str]:
         if not (isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"]
                 and isinstance(item.get("type"), str)):
             return None, "the root listing has an entry that is not a named, typed item"
-    return [item["name"] for item in listing if item["type"] == "file"], ""
+    return [item["name"] for item in listing if item["type"] in _MANIFEST_TYPES], ""
 
 
 def repo_needs(loop: dict) -> tuple[list[str] | None, str]:

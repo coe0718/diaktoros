@@ -21,7 +21,7 @@ This guide installs one loop for one repository, verifies isolation before produ
 | Linux | Install `bwrap` from your distribution and enable working unprivileged user namespaces | Every seat turn uses bubblewrap; native macOS is unsupported. A Linux VM must run both Hermes and the plugin, not just hold the repository |
 | Hermes | Manifest requires >=0.21.5; keep a Git checkout with `run_agent.py`, `.git`, and a venv containing `bin/hermes` and `bin/python` | The isolated runtime mounts a filtered Hermes source snapshot and the environment; a desktop installation alone is not proof these paths exist |
 | Python runtime | Directory containing the venv interpreter's target and resolved installation | Mounting only the venv can leave its Python symlink broken |
-| Rust (optional) | Actual toolchain directory with `bin/cargo`, only if seats should build Rust | Without one, setup records none and nothing is mounted at `/opt/rust`: seats run only a cargo already on their PATH (the Hermes venv, a recorded Node or `/usr`), and with none there a Rust PR is reviewed by reading. The rustup proxy directory is not the toolchain |
+| Rust (optional on Linux) | Actual toolchain directory with `bin/cargo`, only if seats should build Rust | Without one, setup records none and nothing is mounted at `/opt/rust`: seats run only a cargo already on their PATH (the Hermes venv, a recorded Node or `/usr`), and with none there a Rust PR is reviewed by reading. The rustup proxy directory is not the toolchain |
 | Go (optional) | A Go install root with `bin/go`, only if seats should build Go | Without one, setup records none. `doctor` fails a loop whose repository has `go.mod` at its root until you record Go or waive it (`set --waive-toolchain go`); the same rule covers Rust (`Cargo.toml`) and Node (`package.json`) |
 | Gateway | Your public HTTPS origin, with webhook reception working | GitHub must reach your Hermes gateway; there is no shared host |
 | Profiles | Two existing, distinct Hermes profiles and homes, each with a configured provider/model | GitHub login and Hermes profile are different identities; model auth stays on the host |
@@ -111,7 +111,7 @@ hermes dk setup \
 
 Remove **only `--dry-run`** to install the previewed configuration, still paused. A separate hook administrator uses `--admin-token "<admin-login>" --admin-token-file "<absolute-admin-token-path>"`; the file option supplies a mapping only when the admin is not already reader/reviewer/fixer. Omit `--arm` until checks pass.
 
-If detection fails, supply the relevant `--source`, `--venv` or `--runtime` path, and `--rust`, `--node` or `--go` for the optional Rust toolchain, Node and Go (`""` records none). Their meanings are in the runtime table below. Setup keeps valid existing paths and model overrides; it cannot fix malformed overrides silently. A failed runtime detection can leave later setup steps installed, but will not arm.
+If detection fails, supply the relevant `--source`, `--venv` or `--runtime` path, and `--rust`, `--node` or `--go` for the Rust toolchain, Node and Go (optional, and `""` records none; the native macOS backend requires Rust). Their meanings are in the runtime table below. Setup keeps valid existing paths and model overrides; it cannot fix malformed overrides silently. A failed runtime detection can leave later setup steps installed, but will not arm.
 
 ### B. Explicit init (for controlled wiring)
 
