@@ -237,11 +237,13 @@ class NativeInputs(Base):
 
 
 @unittest.skipUnless(shutil.which("bwrap"), "needs bubblewrap")
-@unittest.skipIf(any(Path(d, "go").exists() for d in ("/usr/bin", "/bin")),
-                 "a system go would answer instead")
 class RealSandbox(Base):
     """``seat_version`` in real bubblewrap: a root whose ``go`` runs there is verified with what
-    it printed, and one that only looks right from the host is not."""
+    it printed, and one that only looks right from the host is not.
+
+    A system ``go`` under /usr does not excuse this test: /opt/go/bin is ahead of /usr/bin on a
+    seat's PATH, so the recorded root's binary is the one found either way. (CI's runner has
+    one; an earlier skip for it meant these never ran there.)"""
 
     def version(self, root: Path):
         for name in ("venv", "rt"):
