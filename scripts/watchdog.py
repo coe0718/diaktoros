@@ -805,6 +805,16 @@ def _disputed_kind(c: _Sweep, number: int, head: str, spent: int, latest: dict,
     return ""
 
 
+def _undelivered(c: _Sweep, number: int, head: str) -> tuple[str | None, bool]:
+    """The head's delivery mark (#532), and whether a delivery is owed: the sweep recorded
+    another mark (#2795: each bounce ended at the head is owed one; ``delivery_mark``, None and
+    owing none while the ledger cannot be read), or the gate has not decided the last delivery
+    (#2832: one it set aside, ``review_kick.owed``)."""
+    mark = bounce.delivery_mark(c.loop, number, head)
+    return mark, mark is not None and (c.kicks.get(str(number)) != mark
+                                       or review_kick.owed(c.loop, number, head))
+
+
 def _reviewer_kind(c: _Sweep, pr: dict, number: int, head: str, author: str, boundary,
                    observed_at: float | None, head_postdates_arming: bool,
                    deliver: bool = True) -> str:
@@ -821,9 +831,8 @@ def _reviewer_kind(c: _Sweep, pr: dict, number: int, head: str, author: str, bou
     # turn key; a pending request is not delivered across it.
     # An App reviewer (#1163) never shows as requested: its handoff is always the
     # host's, so a head with no verdict and no run is delivered the same way.
-    # #2795: owed again once a bounce ends here (``delivery_mark``; None: unreadable).
-    mark = bounce.delivery_mark(loop, number, head)
-    fresh = mark is not None and c.kicks.get(str(number)) != mark and not boundary
+    mark, owed = _undelivered(c, number, head)
+    fresh = owed and not boundary
     due = fresh and head_postdates_arming and (watch_mode.TEST or mins >= KICK_AFTER_MIN)
     requested = review_kick.already_requested(loop, pr) or config.reviewer_is_app(loop)
     # #2468: a review queued at an earlier head and cancelled because the head moved before it

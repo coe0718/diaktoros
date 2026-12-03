@@ -209,6 +209,29 @@ def payload(action, sender):
 UNTESTED = "the PR changes code but no test file"
 
 
+@contextlib.contextmanager
+def owed_record_fails(*ops):
+    """The owed-delivery records (``review_kick.owe``) fail ``ops``: "write", "remove" and/or
+    "read" raise ``OSError``, as a transient failure would; every other file works as usual."""
+    write, unlink, read = state_mod._atomic_write, pathlib.Path.unlink, pathlib.Path.read_text
+
+    def owed(path):
+        return review_kick.OWED in pathlib.Path(path).parts
+
+    def failing(op, real):
+        def call(path, *args, **kw):
+            if op in ops and owed(path):
+                raise OSError(f"temporary {op} failure")
+            return real(path, *args, **kw)
+        return call
+    with mock.patch.object(state_mod, "_atomic_write", side_effect=failing("write", write)), \
+            mock.patch.object(pathlib.Path, "unlink", autospec=True,
+                              side_effect=failing("remove", unlink)), \
+            mock.patch.object(pathlib.Path, "read_text", autospec=True,
+                              side_effect=failing("read", read)):
+        yield
+
+
 def through_gate(loop, st, event, why=UNTESTED, rounds=0, live=None, reviews=(), rows=(),
                  db=None):
     """``event`` through the real ``gate_reviewer.main``, GitHub (the live PR ``live``, by
@@ -290,6 +313,53 @@ class Gate(Home):
                 _out, review, _queued = self.run_gate("review_requested", sender, why="")
                 review.assert_called_once()
                 self.assertEqual(self.release.called, freed)
+
+    def test_a_recovered_delivery_is_owed_until_the_gate_answers_it(self):
+        # #2832: the gate's answer, whatever it is, ends a recovered delivery's debt
+        # (``review_kick.owe``). Not a crash, nor an answer whose removal of it fails (round 1,
+        # F2): the sweep delivers those again. An earlier delivery's answer leaves a later one's.
+        pr = payload("review_requested", "fixer")["pull_request"]
+        bounce.record_handoff(self.loop, WHERE, HEAD)     # its statuses are read: so it can crash
+        owed = lambda: review_kick.owed(self.loop, 8, HEAD)   # noqa: E731
+        delivery = lambda: review_kick.review_requested(   # noqa: E731
+            self.loop, pr, HEAD, "fixer", review_kick.owe(self.loop, 8, HEAD))
+        event = delivery()
+        with self.assertRaises(RuntimeError):
+            through_gate(self.loop, self.st, event, why=RuntimeError("the gate crashed"), live=pr)
+        self.assertTrue(owed(), "a crash answers nothing")
+        with owed_record_fails("write", "remove"):
+            _out, review, _queued, _release = through_gate(self.loop, self.st, event, why="",
+                                                          live=pr)
+        review.assert_called_once()
+        self.assertTrue(owed(), "answered, but not recorded as answered")
+        later = delivery()
+        through_gate(self.loop, self.st, event, why="", live=pr)
+        self.assertTrue(owed(), "the later delivery is still owed")
+        through_gate(self.loop, self.st, later, why="", live=pr)
+        self.assertFalse(owed())
+
+    def test_one_prs_owed_delivery_is_never_rewritten_by_anothers(self):
+        # #2834 review F3: recording PR 9's delivery reads and rewrites nothing of PR 8's, so
+        # PR 8's debt survives a failed read, and a malformed record of it stays owed, a pair
+        # that is not two non-empty strings included (F4). PR 8's own next delivery replaces it,
+        # and only that well-formed record of another head is not owed at this one.
+        owed = lambda: review_kick.owed(self.loop, 8, HEAD)   # noqa: E731
+        path = review_kick._owed_path(self.loop, 8)
+        malformed = ("[\"" + HEAD, "{}", "7", "[null, null]", '["", ""]', f'["{NEXT}", 5]',
+                     f'["{NEXT}"]', f'["{NEXT}", "t", "u"]', '[5, "t"]')     # F4: pairs too
+        for record in (None, *malformed):                     # owed, then malformed ones
+            with self.subTest(record=record):
+                if record is None:
+                    review_kick.owe(self.loop, 8, HEAD)
+                else:
+                    path.write_text(record)
+                before = path.read_text()
+                with owed_record_fails("read"):
+                    review_kick.owe(self.loop, 9, NEXT)
+                self.assertTrue(owed())
+                self.assertEqual(path.read_text(), before, "as it was")
+        review_kick.owe(self.loop, 8, NEXT)          # a well-formed record of another head
+        self.assertEqual((owed(), review_kick.owed(self.loop, 8, NEXT)), (False, True))
 
     def test_a_request_the_host_recovered_is_reviewed_not_sent_back(self):
         # #2795 review round 3: the sweep's or an unstick's request names the author as its
