@@ -70,6 +70,19 @@ class CleanupPoolTests(unittest.TestCase):
                     os.killpg(worker.pid, signal.SIGKILL)
                     worker.wait(timeout=2)
 
+    def test_the_bounded_worker_gives_its_pass_its_budget(self):
+        # #2826: the worker's pass bounds its disk commands by the budget bounded_sweep
+        # kills it at; without it, a slow eject is killed before reporting.
+        source = str(Path(native_cleanup.__file__).resolve().parent.parent)
+        with tempfile.TemporaryFile() as result, \
+                mock.patch.object(native_cleanup, 'Manager') as manager, \
+                mock.patch.object(sys, 'argv', ['-c', source, '/pool', str(os.dup(result.fileno())), '30']), \
+                mock.patch.object(sys, 'path', list(sys.path)), \
+                mock.patch.object(signal, 'signal'), mock.patch.object(signal, 'setitimer'):
+            manager.return_value.sweep.return_value = {'results': []}
+            exec(native_cleanup._SWEEP_WORKER_CODE, {})
+        self.assertEqual(manager.return_value.sweep.call_args.kwargs['seconds'], 30.0)
+
     def test_bounded_worker_completes_empty_inventory_in_a_fresh_process(self):
         with tempfile.TemporaryDirectory() as directory:
             pool = self.pool(directory)
@@ -303,55 +316,66 @@ class CleanupPoolTests(unittest.TestCase):
             self.assertEqual(len(second), 1)
             self.assertNotEqual(first[0]['root'], second[0]['root'])
 
-    def test_a_busy_image_ends_its_sweep_inside_the_budget_even_when_each_listing_times_out(self):
-        # #2826: the eject window is wall-clock time. Every command and holder listing
-        # counts against the sweep's SWEEP_SECONDS, so the forced attempt still lands
-        # inside it when each listing takes lsof's whole 5 s timeout. Five seconds are
-        # left for the worker's start and inventory, which this clock does not see.
-        for frees_at, status in ((None, 'pending'), (21.2, 'removed')):
-            with self.subTest(frees_at=frees_at), tempfile.TemporaryDirectory() as directory:
+    def test_a_busy_image_ends_its_sweep_before_the_budget_whatever_its_commands_take(self):
+        # #2826: a bounded sweep is killed at SWEEP_SECONDS, so every disk command in it
+        # ends SWEEP_RESERVE before then, and normal attempts leave the forced one its
+        # FORCE_RESERVE. Commands run through the real _run and holder listings, on a
+        # clock that a command advances by its cost, or by its timeout when it is slower.
+        fast = {'info': 0.05, 'detach': 0.05, 'lsof': 0.1, 'force': 0.05}
+        budget = native_cleanup.SWEEP_SECONDS
+        # A budget shorter than the window: only FORCE_RESERVE leaves the forced attempt time.
+        cases = (('every listing times out', {**fast, 'lsof': 60}, None, 'pending', budget),
+                 ('a slow forced detach', {**fast, 'info': 0.4, 'force': 12}, None, 'pending', budget),
+                 ('a forced detach that hangs', {**fast, 'force': 1000}, None, 'pending', budget),
+                 ('a normal detach that hangs', {**fast, 'detach': 1000}, None, 'pending', budget),
+                 ('it frees at 21.2 s', {**fast, 'lsof': 60}, 21.2, 'removed', budget),
+                 ('a budget shorter than the window', fast, None, 'pending', 30))
+        original = subprocess.run
+        for name, cost, frees_at, status, seconds in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
                 pool = self.pool(directory)
                 w = self.workspace(pool)
                 with self.fail_eject():
                     w._cleanup()
-                clock, attached, forced = [0.0], [True], []
+                clock, attached, detaches = [0.0], [True], []
 
                 def advance(seconds):
                     clock[0] += seconds
 
-                def run(argv):
-                    advance(0.05)
-                    if argv[:2] == [native_storage.HDIUTIL, 'info']:
-                        return plistlib.dumps({'images': [
-                            {'image-path': str(w.image), 'system-entities': [{'dev-entry': '/dev/disk99'}]}]
-                            if attached[0] else []})
-                    self.assertEqual(argv[:2], [native_storage.HDIUTIL, 'detach'])
-                    forced.append('-force' in argv)
-                    if '-force' in argv or frees_at is None or clock[0] < frees_at:
-                        raise native_storage.StorageError('hdiutil: couldn\'t eject "disk99" - Resource busy')
-                    attached[0] = False
-                    return b''
-
-                original = subprocess.run
-
-                def listing(argv, **kwargs):
-                    if argv[0] != '/usr/sbin/lsof':
+                def run(argv, **kwargs):
+                    if argv[0] not in (native_storage.HDIUTIL, '/usr/sbin/lsof'):
                         return original(argv, **kwargs)
-                    advance(5)
-                    raise subprocess.TimeoutExpired(argv, 5)
+                    kind = ('lsof' if argv[0] == '/usr/sbin/lsof' else 'info' if argv[1] == 'info'
+                            else 'force' if '-force' in argv else 'detach')
+                    if kind in ('detach', 'force'):
+                        detaches.append(kind)
+                    if cost[kind] > kwargs['timeout']:
+                        advance(kwargs['timeout'])
+                        raise subprocess.TimeoutExpired(argv, kwargs['timeout'])
+                    advance(cost[kind])
+                    if kind == 'info':
+                        return subprocess.CompletedProcess(argv, 0, plistlib.dumps({'images': [
+                            {'image-path': str(w.image), 'system-entities': [{'dev-entry': '/dev/disk99'}]}]
+                            if attached[0] else []}), b'')
+                    if kind == 'lsof':
+                        return subprocess.CompletedProcess(argv, 0, b'diskimage', b'')
+                    if kind == 'force' or frees_at is None or clock[0] < frees_at:
+                        return subprocess.CompletedProcess(
+                            argv, 16, b'', b'hdiutil: couldn\'t eject "disk99" - Resource busy\n')
+                    attached[0] = False
+                    return subprocess.CompletedProcess(argv, 0, b'', b'')
 
-                with mock.patch.object(native_storage, '_run', side_effect=run), \
-                        mock.patch.object(native_storage, 'time',
-                                          SimpleNamespace(monotonic=lambda: clock[0], sleep=advance)), \
-                        mock.patch.object(native_storage.subprocess, 'run', side_effect=listing):
-                    result = native_cleanup.Manager(pool.root, create=False).sweep()
+                with mock.patch.object(native_storage, 'time',
+                                       SimpleNamespace(monotonic=lambda: clock[0], sleep=advance)), \
+                        mock.patch.object(native_storage.subprocess, 'run', side_effect=run):
+                    result = native_cleanup.Manager(pool.root, create=False).sweep(seconds=seconds)
                 self.assertEqual(result['results'][0]['status'], status)
-                self.assertLessEqual(clock[0] + 5, native_cleanup.SWEEP_SECONDS)
+                self.assertLessEqual(clock[0], seconds - native_cleanup.SWEEP_RESERVE)
                 if frees_at is None:
-                    self.assertEqual(forced[-1:], [True])
+                    self.assertEqual(detaches[-1], 'force')
                     self.assertTrue(w.image.exists())
                 else:
-                    self.assertNotIn(True, forced)
+                    self.assertNotIn('force', detaches)
                     self.assertFalse(w.root.exists())
 
     def test_unknown_orphan_blocks_admission_and_is_never_deleted(self):

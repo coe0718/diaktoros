@@ -6,6 +6,8 @@ The limit bounds allocated filesystem storage, not sparse-file logical lengths.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from pathlib import Path
 import os
 import json
@@ -25,9 +27,19 @@ DISKUTIL = '/usr/sbin/diskutil'
 # diagnostics included, so the forced attempt still lands inside native_cleanup.SWEEP_SECONDS.
 EJECT_BACKOFF = (2, 4, 6, 8, 10)
 EJECT_SETTLE_SECONDS = 30
+# Under a disk deadline (a bounded cleanup sweep), normal attempts end this long before
+# it, so the forced attempt, its holder listing and the detach checks still have time.
+FORCE_RESERVE = 10
+# A bounded caller's monotonic end for disk commands (#2826): every hdiutil and lsof
+# timeout is capped by it, so the caller reports before its own budget kills it.
+_DISK_DEADLINE: ContextVar[float | None] = ContextVar('native_disk_deadline', default=None)
 
 
 class StorageError(RuntimeError):
+    pass
+
+
+class DeadlineReached(StorageError):
     pass
 
 
@@ -47,9 +59,32 @@ def _diagnostic(tag, event):
         pass
 
 
+@contextmanager
+def disk_deadline(seconds: float):
+    """End every disk command in this context within `seconds`, or at an earlier deadline."""
+    end = time.monotonic() + seconds
+    outer = _DISK_DEADLINE.get()
+    token = _DISK_DEADLINE.set(end if outer is None else min(outer, end))
+    try:
+        yield
+    finally:
+        _DISK_DEADLINE.reset(token)
+
+
+def _time_left(cap: float) -> float:
+    """A command's timeout: `cap`, cut to what the disk deadline leaves."""
+    end = _DISK_DEADLINE.get()
+    if end is None:
+        return cap
+    left = end - time.monotonic()
+    if left <= 0:
+        raise DeadlineReached('disk deadline reached; retained for a later sweep')
+    return min(cap, left)
+
+
 def _run(argv: list[str]) -> bytes:
     result = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            timeout=120, check=False)
+                            timeout=_time_left(120), check=False)
     if result.returncode:
         raise StorageError(f'{Path(argv[0]).name} failed: ' +
                            (result.stdout + result.stderr).decode(errors='replace')[-2000:])
@@ -292,26 +327,35 @@ class Workspace:
         Retries do not establish that detached seat descendants have exited.
         Holders are listed on the first refusal and the forced attempt only: each
         listing can take its whole timeout, and a retry's would spend the window.
+        Under a disk deadline, normal attempts end FORCE_RESERVE before it, so a slow
+        one cannot take the forced attempt's time; one cut off there goes straight to
+        the forced attempt, which ends by the deadline itself.
         """
         deadline = time.monotonic() + EJECT_SETTLE_SECONDS
+        bounded = _DISK_DEADLINE.get() is not None
+        if bounded:
+            deadline = min(deadline, _DISK_DEADLINE.get() - FORCE_RESERVE)
         for attempt in range(len(EJECT_BACKOFF) + 1):
             try:
-                for device in self._devices():
-                    if device not in self._devices():
-                        continue
-                    self._eject(device, force=False, holders=attempt == 0)
-                if not self._devices():
-                    return
+                with disk_deadline(deadline - time.monotonic()) if bounded else nullcontext():
+                    for device in self._devices():
+                        if device not in self._devices():
+                            continue
+                        self._eject(device, force=False, holders=attempt == 0)
+                    if not self._devices():
+                        return
                 raise StorageError('workspace remains attached')
-            except StorageError as exc:
-                if 'Resource busy' not in str(exc):
+            except (StorageError, subprocess.TimeoutExpired) as exc:
+                cut_off = bounded and isinstance(exc, (DeadlineReached, subprocess.TimeoutExpired))
+                if not cut_off and (isinstance(exc, subprocess.TimeoutExpired) or
+                                    'Resource busy' not in str(exc)):
                     raise
                 # A failed command may nevertheless have completed detachment.
                 # Do not wait or force a device that no longer belongs to us.
                 if not self._devices():
                     return
                 remaining = deadline - time.monotonic()
-                if attempt < len(EJECT_BACKOFF) and remaining > 0:
+                if not cut_off and attempt < len(EJECT_BACKOFF) and remaining > 0:
                     time.sleep(min(EJECT_BACKOFF[attempt], remaining))
                 else:
                     for device in self._devices():
@@ -353,7 +397,7 @@ class Workspace:
                         for attachment in event['attachments'] for e in attachment['entities']):
                     users = subprocess.run(['/usr/sbin/lsof', '-nP', '+f', '--', str(self.mount)],
                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                           timeout=5, check=False)
+                                           timeout=_time_left(5), check=False)
                     event['volume_users'] = (users.stdout + users.stderr).decode(
                         errors='replace')[-6000:]
                     event['volume_users_returncode'] = users.returncode
@@ -373,7 +417,7 @@ class Workspace:
                     event['backing_users_targets'] = targets
                     users = subprocess.run(['/usr/sbin/lsof', '-nP', '--', *targets],
                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                           timeout=5, check=False)
+                                           timeout=_time_left(5), check=False)
                     event['backing_users'] = users.stdout.decode(errors='replace')[-6000:]
                     event['backing_users_returncode'] = users.returncode
                     event['backing_users_stderr'] = users.stderr.decode(errors='replace')[-2000:]
