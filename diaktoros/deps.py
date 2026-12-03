@@ -51,6 +51,7 @@ import signal
 import subprocess
 import tempfile
 import time
+from typing import NamedTuple
 from . import envnames
 
 READY, UNAVAILABLE = "ready", "unavailable"
@@ -564,7 +565,7 @@ def _over(cap: int, why: str = "") -> Prefetch:
                     f"(host limit {CAP_ENV}){why}")
 
 
-def prefetch_rust(checkout: Path, cache_parent: Path | None, rust: Path | None,
+def prefetch_rust(checkout: Path, cache_parent: Path | None, rust: "Path | Tools | None",
                   timeout: float = FETCH_TIMEOUT, cap: int | None = None) -> Prefetch | None:
     """Fetch a staged Rust head's crates.io dependencies into ``cache_parent/cargo``.
 
@@ -596,7 +597,7 @@ def prefetch_rust(checkout: Path, cache_parent: Path | None, rust: Path | None,
         return Prefetch("rust", UNAVAILABLE, "the host dependency cache is unusable (it must be "
                         "a private 0700 directory under the loop's state_dir)")
     cap = cache_cap() if cap is None else cap
-    cargo, rustc = Path(rust) / "bin" / "cargo", Path(rust) / "bin" / "rustc"
+    cargo, rustc = _tools(rust)
     if crates and not (cargo.is_file() and rustc.is_file()):
         return Prefetch("rust", UNAVAILABLE, "the configured Rust toolchain has no cargo/rustc")
     parent = Path(cache_parent)
@@ -640,74 +641,117 @@ def prefetch_rust(checkout: Path, cache_parent: Path | None, rust: Path | None,
         os.close(lock)
 
 
-# The tail of a seat's PATH, as host roots: ``contained`` binds /usr and /bin read-only and ends
-# the PATH with /usr/bin:/bin, so a distribution's cargo is there whatever the runtime file says.
-SYSTEM_ROOTS = (Path("/usr"), Path("/"))
-# The operator's choice, not a fault. It says what the host did and what it looked at, from
-# outside the sandbox; ``seat_note`` has the seat confirm it (#2836 review, F2).
-NO_TOOLCHAIN = ("this host records no Rust toolchain and found no cargo and rustc on the "
-                "sandbox's PATH (the Hermes venv, a recorded Node, /usr), so none is mounted at "
-                "/opt/rust and the host fetched no crates (`hermes dk setup --rust PATH` adds one)")
+class Tools(NamedTuple):
+    """The host paths of the cargo and rustc a seat runs. Two paths, not one root: a seat's PATH
+    resolves each on its own, so they can come from different places (#2836 review, F6)."""
+    cargo: Path
+    rustc: Path
 
 
-# Host paths the sandbox binds at the same path (``contained.command``): only under these does a
-# host pathname mean the same file inside. A venv or a Node root is mounted somewhere else
-# (/opt/venv, /opt/node), so its own host pathname names nothing in the sandbox.
-SAME_PATH = (Path("/usr"), Path("/bin"), Path("/lib"), Path("/lib64"))
-_MAX_LINKS = 40
+def _tools(rust) -> Tools:
+    """``rust`` as the two binaries: a recorded toolchain root's, or ``seat_tools``' answer."""
+    return rust if isinstance(rust, Tools) else Tools(Path(rust) / "bin" / "cargo",
+                                                      Path(rust) / "bin" / "rustc")
 
 
-def _same_path(path: Path) -> bool:
-    return any(path == base or base in path.parents for base in SAME_PATH)
+# The operator's choice, not a fault: nothing is recorded, and a probe run in the seat's own
+# sandbox found no cargo and rustc that run. ``seat_note`` still has the seat confirm it.
+NO_TOOLCHAIN = ("this host records no Rust toolchain, and a probe in this sandbox found no cargo "
+                "and rustc that run, so none is mounted at /opt/rust and the host fetched no "
+                "crates (`hermes dk setup --rust PATH` adds one)")
+
+# Asked inside the sandbox, because only there is the answer true: which cargo and which rustc
+# does the seat's PATH find, each on its own, and does each one run? Four rounds of review on
+# #2836 (F2, F4, F5, F6) were each a way the host's own reading of the filesystem differed from
+# the mount namespace's: a venv mounted under another name, a link in a parent directory, an
+# earlier cargo shadowing a later toolchain. The host no longer reads; it asks, and then
+# checks by content that the file it would run is the file the sandbox ran.
+_SEAT_PROBE = ('c=$(command -v cargo) && r=$(command -v rustc) '
+               '&& "$c" --version >/dev/null 2>&1 && "$r" --version >/dev/null 2>&1 '
+               '&& sha256sum "$c" "$r"')
+_PROBE_LINE = re.compile(r"([0-9a-f]{64}) [ *](/[^\n]*)\Z")
+_MAX_TOOL_BYTES = 1 << 30
+_PROBE_TIMEOUT = 30
+# Sandbox paths that are the same file on the host: ``contained.command`` binds these at their
+# own path. Anything else a seat's PATH can name is under a mount ``_host_path`` knows.
+_SAME_PATH = ("/usr/", "/bin/", "/lib/", "/lib64/")
 
 
-def _runs_in_sandbox(root: Path, name: str) -> bool:
-    """``<root>/bin/<name>`` is an executable a seat can run where ``root`` is mounted.
+def _host_path(inside: str, mounts: dict[str, Path]) -> Path | None:
+    """The host path of the sandbox's ``inside``, or ``None`` when the host cannot name it."""
+    if not inside.startswith("/") or "/../" in inside or any(ord(ch) < 32 for ch in inside):
+        return None
+    for mount, host in mounts.items():
+        if inside.startswith(mount + "/"):
+            return host / inside[len(mount) + 1:]
+    return Path(inside) if inside.startswith(_SAME_PATH) else None
 
-    Links are followed the way the sandbox follows them, not the way the host does (#2836
-    review, F4). ``root`` is mounted under another name, so:
 
-    * a relative link is fine while it stays inside ``root``: the tree moves as a whole;
-    * an absolute link is fine only into ``SAME_PATH``. An absolute link back into ``root``'s own
-      host pathname resolves on the host and dangles in the seat;
-    * a link, relative or absolute, to anywhere else is not there at all.
+def _sha256(path: Path) -> str:
+    """The file's sha256, or ``""`` when it is not a readable regular file of a sane size."""
+    import hashlib
+    import stat
+    digest, left = hashlib.sha256(), _MAX_TOOL_BYTES
+    try:
+        with open(path, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return ""
+            while chunk := handle.read(min(1 << 20, left)):
+                digest.update(chunk)
+                left -= len(chunk)
+                if left <= 0:
+                    return ""
+    except OSError:
+        return ""
+    return digest.hexdigest()
 
-    A system root (``SYSTEM_ROOTS``) is bound at its own path, so there the host's answer is
-    the sandbox's, as long as it ends inside ``SAME_PATH``.
+
+def _same_file(line: str, mounts: dict[str, Path]) -> Path | None:
+    """The host path of one probe line (``<sha256>  <sandbox path>``), only when the host can
+    name that path and the file there has that digest. A path that means one file in the sandbox
+    and another on the host (a link written in the sandbox's own names) is not the same file."""
+    found = _PROBE_LINE.match(line)
+    host = _host_path(found.group(2), mounts) if found else None
+    return host if host is not None and _sha256(host) == found.group(1) else None
+
+
+def seat_tools(venv: Path, runtime: Path, node: Path | None = None) -> Tools | None:
+    """The cargo and rustc a seat runs with no toolchain recorded, as host paths; ``None`` when
+    it has none that run, or none the host can show to be the same files.
+
+    ``_SEAT_PROBE`` runs in a sandbox mounted as the turn's is (the same venv, runtime and Node,
+    nothing at /opt/rust). It resolves each tool through the seat's PATH, runs each, and prints
+    each one's digest. The host names the two paths on its side and takes them only if the
+    files there have those digests. So the host fetches with exactly the cargo the seat will
+    run: a READY prefetch is never about a different one.
+
+    Never raises: a sandbox that cannot start, a probe that times out and an answer the host
+    cannot confirm are all "none", which the seat is told to confirm.
     """
-    here = Path(os.path.normpath(root / "bin" / name))
-    top = Path(os.path.normpath(root))
-    for _ in range(_MAX_LINKS):
-        if _same_path(here):
-            try:
-                target = here.resolve(strict=True)
-            except (OSError, RuntimeError):
-                return False
-            return _same_path(target) and target.is_file() and os.access(target, os.X_OK)
-        if here != top and top not in here.parents:
-            return False                    # left the mounted tree: not in the sandbox
-        if not here.is_symlink():
-            return here.is_file() and os.access(here, os.X_OK)
-        link = os.readlink(here)
-        if os.path.isabs(link):
-            here = Path(os.path.normpath(link))
-            if not _same_path(here):
-                return False                # the host's name for a file the seat sees elsewhere
-        else:
-            here = Path(os.path.normpath(here.parent / link))
-    return False
+    from . import contained
+    try:
+        with tempfile.TemporaryDirectory(prefix="dk-rust-") as tmp:
+            base = Path(tmp)
+            for name in ("code", "home", "work"):
+                (base / name).mkdir(mode=0o700)
+            (base / "query.txt").write_text("which cargo and rustc\n")
+            done = contained.run(code=base / "code", home=base / "home", checkout=base / "work",
+                                 query=base / "query.txt", venv=Path(venv), runtime=Path(runtime),
+                                 rust=None, node=node, checkout_writable=False,
+                                 timeout=_PROBE_TIMEOUT, entry=["/bin/sh", "-c", _SEAT_PROBE])
+    except Exception:  # no sandbox, no answer: the seat confirms
+        return None
+    out = done.stdout.decode(errors="replace") if isinstance(done.stdout, bytes) else done.stdout
+    lines = (out or "").splitlines()
+    if done.returncode != 0 or len(lines) != 2:
+        return None
+    mounts = {"/opt/venv": Path(venv), **({contained.NODE_MOUNT: Path(node)} if node else {})}
+    found = [_same_file(line, mounts) for line in lines]
+    return Tools(*found) if all(found) else None
 
 
-def visible_toolchain(ahead=()) -> Path | None:
-    """The toolchain a seat runs when none is recorded: the first root, in the seat's PATH order,
-    that holds both cargo and rustc. ``ahead`` is the host roots mounted before the system ones
-    (the Hermes venv at /opt/venv, a recorded Node at /opt/node), then ``SYSTEM_ROOTS``. The
-    host fetches with that one, because it is the one the build will use. ``None`` when there is
-    none: only then is a Rust head told it cannot build."""
-    for root in (*(Path(r) for r in ahead if r), *SYSTEM_ROOTS):
-        if all(_runs_in_sandbox(root, name) for name in ("cargo", "rustc")):
-            return root
-    return None
+def _is_rust(checkout: Path) -> bool:
+    return (Path(checkout) / "Cargo.lock").exists() or (Path(checkout) / "Cargo.toml").exists()
 
 
 NO_GO_MODULES = ("the host does not prefetch Go modules yet, and the sandbox has no network; only "
@@ -729,17 +773,19 @@ ECOSYSTEMS = {"rust": prefetch_rust, "go": prefetch_go}
 
 
 def prepare(checkout: Path, cache_parent: Path | None, rust: Path | None,
-            timeout: float = FETCH_TIMEOUT, visible=()) -> list[Prefetch]:
+            timeout: float = FETCH_TIMEOUT, seat=None) -> list[Prefetch]:
     """Run every applicable prefetcher; a crash in one is an UNAVAILABLE outcome, not a raise.
 
     ``cache_parent`` is ``None`` when the host cache is unusable: nothing is fetched, and a
     project that needed it is reported UNAVAILABLE rather than failing the turn. Each outcome
     records how long it took; READY ones hold their cache until ``release``.
 
-    ``rust`` is the recorded toolchain; with none, the one the seat's PATH finds
-    (``visible_toolchain(visible)``), so a venv or system cargo is fetched with and built with.
+    ``rust`` is the recorded toolchain. With none, and a Rust head, ``seat`` (the turn's
+    ``(venv, runtime, node)``) is asked which cargo and rustc its sandbox runs
+    (``seat_tools``): one short sandbox run, and only then.
     """
-    rust = rust or visible_toolchain(visible)
+    if rust is None and seat and _is_rust(checkout):
+        rust = seat_tools(*seat)
     results = []
     for name, prefetcher in ECOSYSTEMS.items():
         started = time.monotonic()

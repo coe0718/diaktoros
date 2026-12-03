@@ -105,8 +105,7 @@ class Prefetch(Layout):
         checkout.mkdir()
         (checkout / "Cargo.toml").write_text('[package]\nname = "x"\nversion = "0.1.0"\n')
         (checkout / "Cargo.lock").write_text("version = 3\n")
-        with mock.patch.object(deps, "SYSTEM_ROOTS", ()):
-            results = deps.prepare(checkout, self.root / "cache", None)
+        results = deps.prepare(checkout, self.root / "cache", None)
         self.assertEqual([(r.ecosystem, r.status, r.reason) for r in results],
                          [("rust", deps.UNAVAILABLE, deps.NO_TOOLCHAIN)])
         note = deps.seat_note(results, "reviewer")
@@ -174,7 +173,11 @@ class SelftestBuild(Layout):
     """#2836 review, F3: ``selftest.check_build`` itself, on a staged Rust head, with no recorded
     toolchain: by its own entry point, not through its helpers."""
 
-    def build(self, system):
+    def build(self, tools):
+        """``check_build`` on a staged Rust head with nothing recorded. ``deps.seat_tools`` (the
+        probe in the seat's sandbox, tested in ``test_deps``) answers ``tools``; the build that
+        follows is a faked sandbox run that succeeds. Returns the report's rows, how the probe
+        was asked, and the build launches."""
         loop = {"id": "w", "repo": "acme/w", "state_dir": str(self.root / "state")}
         pr = {"number": 7, "head": {"sha": "a" * 40, "ref": "topic"}}
 
@@ -184,47 +187,40 @@ class SelftestBuild(Layout):
             (head / "Cargo.toml").write_text('[package]\nname = "x"\nversion = "0.1.0"\n')
             (head / "Cargo.lock").write_text('version = 4\n[[package]]\nname = "x"\nversion = "0.1.0"\n')
             return head
-        ran = []
+        builds = []
 
         def run(**kw):
-            ran.append(kw)
+            self.assertIn("cargo metadata", kw["entry"][-1])
+            builds.append(kw)
             return mock.Mock(returncode=0, stderr="", stdout="")
         report = selftest.Report(out=io.StringIO())
         with mock.patch.object(selftest.config, "state_dir", return_value=self.root / "state"), \
                 mock.patch("diaktoros.trusted_fetch.stage", side_effect=stage), \
-                mock.patch.object(deps, "SYSTEM_ROOTS", system), \
+                mock.patch.object(deps, "seat_tools", return_value=tools) as asked, \
                 mock.patch.object(contained, "run", side_effect=run):
             selftest.check_build(report, loop, dict(self.required), pr)
-        return {r[1]: (r[2], r[3]) for r in report.results}, ran
+        return {r[1]: (r[2], r[3]) for r in report.results}, asked, builds
 
-    def executable(self, root: Path) -> Path:
-        for name in ("cargo", "rustc"):
-            (root / "bin" / name).write_text("#!/bin/sh\n")
-            (root / "bin" / name).chmod(0o755)
-        return root
+    def pair(self, root: Path) -> "deps.Tools":
+        return deps.Tools(root / "bin" / "cargo", root / "bin" / "rustc")
 
-    def test_a_host_with_no_toolchain_at_all_warns_and_tries_no_build(self):
-        rows, ran = self.build(())
+    def test_the_sandbox_is_asked_with_the_mounts_the_build_will_have(self):
+        _, asked, _ = self.build(None)
+        asked.assert_called_once_with(self.required["venv"], self.required["runtime"], None)
+
+    def test_a_sandbox_with_no_cargo_that_runs_warns_and_tries_no_build(self):
+        rows, _, builds = self.build(None)
         self.assertEqual(rows["build:rust:fetch"][0], selftest.WARN)
         self.assertIn("records no Rust toolchain", rows["build:rust:fetch"][1])
         self.assertNotIn("build:rust", rows)
-        self.assertEqual(ran, [], "no sandbox is started for a build that cannot run")
+        self.assertEqual(builds, [], "no build is started that cannot run")
 
-    def test_a_system_toolchain_is_fetched_with_and_built_with_nothing_mounted(self):
-        rows, ran = self.build((self.executable(self.rust),))
+    def test_a_toolchain_the_seat_already_runs_is_built_with_nothing_mounted(self):
+        """#2836 review, round 2: cargo and rustc the sandbox finds on its own (the Hermes venv,
+        /usr). The build is tried, not skipped, and nothing is mounted at /opt/rust for it."""
+        rows, _, (launch,) = self.build(self.pair(Path(self.required["venv"])))
         self.assertEqual(rows["build:rust:fetch"][0], selftest.PASS, rows)
         self.assertEqual(rows["build:rust"][0], selftest.PASS, rows)
-        (launch,) = ran
-        self.assertIsNone(launch["rust"], "the seat runs the cargo the sandbox already sees")
-
-    def test_a_venv_only_toolchain_is_fetched_with_and_the_build_is_tried(self):
-        """#2836 review, round 2: cargo and rustc only in the Hermes venv. The build is tried,
-        not skipped, and nothing is mounted at /opt/rust for it."""
-        self.executable(Path(self.required["venv"]))
-        rows, ran = self.build(())
-        self.assertEqual(rows["build:rust:fetch"][0], selftest.PASS, rows)
-        self.assertEqual(rows["build:rust"][0], selftest.PASS, rows)
-        (launch,) = ran
         self.assertIsNone(launch["rust"])
         self.assertEqual(launch["venv"], Path(self.required["venv"]))
 

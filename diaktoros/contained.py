@@ -322,7 +322,7 @@ SANDBOX_USER = "agent"
 NODE_MOUNT = "/opt/node"
 # The toolchain the runtime file records (``runtime_detect.recorded_rust``), bound read-only here.
 # None recorded mounts nothing and leaves its bin off PATH. That is not "no cargo": /usr/bin and
-# /opt/venv/bin stay on PATH, and ``deps.visible_toolchain`` fetches with what they hold.
+# /opt/venv/bin stay on PATH; ``deps.seat_tools`` asks the sandbox what they hold.
 RUST_MOUNT = "/opt/rust"
 
 
