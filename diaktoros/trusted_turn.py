@@ -838,7 +838,7 @@ def _stage_review(root: Path, review_diff: str | None) -> Path | None:
 
 
 def _stage_checkout(loop: dict, scope, root: Path, *, merged, progress, prefetch_timeout,
-                    rust) -> tuple[Path, list, list]:
+                    rust, visible=()) -> tuple[Path, list, list]:
     """``(checkout, prefetched, not_exported)``: the tree the sandbox mounts at /work (empty
     for triage, the host's merge for a conflict turn, else the PR's staged head) and its
     prefetched dependencies."""
@@ -867,7 +867,7 @@ def _stage_checkout(loop: dict, scope, root: Path, *, merged, progress, prefetch
     _report(progress, time.strftime('fetching — started %H:%M:%SZ', time.gmtime())
             + f', bounded at {int(prefetch_timeout)}s, before the turn budget starts')
     prefetched = deps.prepare(checkout, cache, Path(rust) if rust else None,
-                              timeout=prefetch_timeout)
+                              timeout=prefetch_timeout, visible=visible)
     return checkout, prefetched, not_exported
 
 
@@ -1051,7 +1051,7 @@ def run_turn(loop: dict, scope: broker_ipc.RunScope, *, source: Path, venv: Path
         review = _stage_review(root, review_diff)
         checkout, prefetched, not_exported = _stage_checkout(
             loop, scope, root, merged=merged, progress=progress,
-            prefetch_timeout=prefetch_timeout, rust=rust)
+            prefetch_timeout=prefetch_timeout, rust=rust, visible=(venv, node))
         workspace = layout = None
         try:
             query = root / 'query.txt'
@@ -1100,7 +1100,7 @@ def run_turn(loop: dict, scope: broker_ipc.RunScope, *, source: Path, venv: Path
                     node=node, inference_socket_dir=inference.directory,
                     broker_socket_dir=broker.socket_path.parent,
                     client_code=client.parent, review_dir=review,
-                    dependency_caches={r.ecosystem: r.cache for r in prefetched if r.ready},
+                    dependency_caches=deps.caches(prefetched),
                     # A ruling is judgement, not a change: the adjudicator's tree is mounted
                     # read-only so nothing it runs can dress up the head it rules on.
                     checkout_writable=scope.role not in ('adjudicator', 'triage'))

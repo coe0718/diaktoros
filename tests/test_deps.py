@@ -188,27 +188,87 @@ class PrefetchTests(FakeCargo):
         self.assertIsNone(deps.prefetch_rust(self.checkout, self.cache_parent, self.rust))
         self.assertEqual(deps.prepare(self.checkout, self.cache_parent, self.rust), [])
 
-    def test_no_recorded_toolchain_fetches_with_the_one_the_sandbox_already_sees(self):
-        """#2836 review, F2: none recorded is not "no cargo". The sandbox binds /usr and has
-        /usr/bin on PATH, so a toolchain there is what a seat runs: the host fetches with it and
-        the seat is told it can build. Only a host with none there is told it cannot."""
+    def toolchain(self, name: str) -> Path:
+        """A root holding a working fake cargo and an executable rustc, like ``self.rust``."""
+        root = self.root / name
+        (root / "bin").mkdir(parents=True)
+        for binary in ("cargo", "mode"):
+            (root / "bin" / binary).write_bytes((self.rust / "bin" / binary).read_bytes())
+        (root / "bin" / "rustc").write_text("#!/bin/sh\n")
+        for binary in ("cargo", "rustc"):
+            (root / "bin" / binary).chmod(0o755)
+        return root
+
+    def test_no_recorded_toolchain_fetches_with_the_one_the_seats_path_finds(self):
+        """#2836 review, F2: none recorded is not "no cargo". A seat's PATH is the venv, a
+        recorded Node, then /usr and /bin; the host looks in the same places in the same order
+        and fetches with the first root that holds cargo and rustc."""
         self.write()
-        with mock.patch.object(deps, "SYSTEM_TOOLCHAIN", self.rust):
-            self.assertEqual(deps.visible_toolchain(), self.rust)
-            (result,) = deps.prepare(self.checkout, self.cache_parent, None)
+        venv, system = self.toolchain("venv"), self.toolchain("usr")
+        with mock.patch.object(deps, "SYSTEM_ROOTS", (system,)):
+            self.assertEqual(deps.visible_toolchain(), system)
+            self.assertEqual(deps.visible_toolchain((None, venv)), venv, "the venv is ahead of /usr")
+            (result,) = deps.prepare(self.checkout, self.cache_parent, None, visible=(venv,))
         self.assertTrue(result.ready, result.reason)
-        self.assertEqual(self.record()["env"]["CARGO"], str(self.rust / "bin/cargo"))
-        self.assertIn("dependencies are available offline", deps.seat_note([result], "fixer"))
+        self.assertEqual(self.record()["env"]["CARGO"], str(venv / "bin/cargo"))
         deps.release([result])
-        with mock.patch.object(deps, "SYSTEM_TOOLCHAIN", self.root / "no-usr"):
+        with mock.patch.object(deps, "SYSTEM_ROOTS", ()):
             self.assertIsNone(deps.visible_toolchain())
             (result,) = deps.prepare(self.checkout, self.cache_parent, None)
         self.assertEqual((result.status, result.reason), (deps.UNAVAILABLE, deps.NO_TOOLCHAIN))
-        self.assertNotIn("no cargo", result.reason, "the host cannot promise what PATH holds")
-        self.assertIn("none is mounted at /opt/rust", result.reason)
-        (self.rust / "bin/rustc").unlink()
-        with mock.patch.object(deps, "SYSTEM_TOOLCHAIN", self.rust):
-            self.assertIsNone(deps.visible_toolchain(), "cargo without rustc cannot fetch")
+
+    def test_a_venv_only_toolchain_builds_a_dependency_free_project(self):
+        """#2836 review, round 2: no recorded Rust, nothing under /usr, cargo and rustc in the
+        Hermes venv, a lockfile that pins no crates. The seat can build, so it is told it can:
+        never "you cannot build or test your fix here", never "judge by reading"."""
+        self.write('version = 4\n[[package]]\nname = "tiny"\nversion = "0.1.0"\n')
+        venv = self.toolchain("venv")
+        with mock.patch.object(deps, "SYSTEM_ROOTS", ()):
+            (result,) = deps.prepare(self.checkout, self.cache_parent, None, visible=(venv, None))
+        self.assertTrue(result.ready, result.reason)
+        for role in ("fixer", "reviewer", "adjudicator"):
+            with self.subTest(role=role):
+                note = deps.seat_note([result], role)
+                self.assertIn("dependencies are available offline", note)
+                self.assertNotIn("cannot build", note)
+                self.assertNotIn("Judge by reading", note)
+        deps.release([result])
+
+    def test_a_toolchain_the_sandbox_could_not_run_is_not_one(self):
+        """What the host finds must be what the seat can run where the root is mounted: both
+        binaries, executable, and not a link out to somewhere the sandbox lacks."""
+        with mock.patch.object(deps, "SYSTEM_ROOTS", ()):
+            only_cargo = self.toolchain("only-cargo")
+            (only_cargo / "bin" / "rustc").unlink()
+            self.assertIsNone(deps.visible_toolchain((only_cargo,)), "cargo without rustc")
+            not_executable = self.toolchain("no-x")
+            (not_executable / "bin" / "rustc").chmod(0o644)
+            self.assertIsNone(deps.visible_toolchain((not_executable,)))
+            real = self.toolchain("rustup-home")
+            linked = self.root / "linked"
+            (linked / "bin").mkdir(parents=True)
+            for binary in ("cargo", "rustc"):
+                (linked / "bin" / binary).symlink_to(real / "bin" / binary)
+            self.assertIsNone(deps.visible_toolchain((linked,)),
+                              "a link out of the mounted root dangles inside the sandbox")
+            self.assertEqual(deps.visible_toolchain((linked, real)), real)
+
+    def test_the_no_toolchain_note_has_the_seat_confirm_it_before_relying_on_it(self):
+        """The host looks at the sandbox's PATH from outside it. So "no toolchain" is told as
+        what the host found, with the check that settles it, and the "you cannot build" guidance
+        applies only if that check fails."""
+        self.write()
+        with mock.patch.object(deps, "SYSTEM_ROOTS", ()):
+            (result,) = deps.prepare(self.checkout, self.cache_parent, None)
+        for role in ("fixer", "reviewer", "adjudicator"):
+            with self.subTest(role=role):
+                note = deps.seat_note([result], role)
+                self.assertIn("run `cargo --version`", note)
+                self.assertIn("go by what that shows, not by this note", note)
+                self.assertIn("Only if it does not answer does the rest of this note apply", note)
+                self.assertNotIn("will fail on missing", note)
+        self.assertLess(deps.seat_note([result], "fixer").index("Only if it does not answer"),
+                        deps.seat_note([result], "fixer").index("You cannot build"))
 
     def test_manifest_without_lockfile_is_unavailable(self):
         self.write(lock=None)
@@ -595,7 +655,7 @@ class TurnPrefetchTests(unittest.TestCase):
             kw["sandbox_root"].mkdir()
             return kw["sandbox_root"]
 
-        def prepare(checkout, cache, rust, timeout):
+        def prepare(checkout, cache, rust, timeout, visible=()):
             events.append(("prepare", time.monotonic()))
             time.sleep(0.4)                     # a slow fetch, before any sandbox exists
             return [deps.Prefetch("rust", deps.READY, "1 crates.io crates from Cargo.lock",

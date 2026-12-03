@@ -579,7 +579,6 @@ def prefetch_rust(checkout: Path, cache_parent: Path | None, rust: Path | None,
     lockfile, manifest = checkout / "Cargo.lock", checkout / "Cargo.toml"
     if not lockfile.exists() and not manifest.exists():
         return None
-    rust = rust or visible_toolchain()
     if rust is None:
         return Prefetch("rust", UNAVAILABLE, NO_TOOLCHAIN)
     if not lockfile.is_file() or lockfile.is_symlink():
@@ -641,35 +640,58 @@ def prefetch_rust(checkout: Path, cache_parent: Path | None, rust: Path | None,
         os.close(lock)
 
 
-# A toolchain the sandbox sees without a mount: ``contained`` binds /usr read-only and puts
-# /usr/bin on a seat's PATH, so a distribution's cargo is there whatever the runtime file says.
-SYSTEM_TOOLCHAIN = Path("/usr")
-# The operator's choice, not a fault. It claims only what the host did (nothing mounted, nothing
-# fetched): a seat's PATH also holds /opt/venv/bin, so "there is no cargo" is not the host's to
-# promise (#2836 review, F2).
-NO_TOOLCHAIN = ("this host records no Rust toolchain and has none under /usr, so none is "
-                "mounted at /opt/rust and the host fetched no crates "
-                "(`hermes dk setup --rust PATH` adds one)")
+# The tail of a seat's PATH, as host roots: ``contained`` binds /usr and /bin read-only and ends
+# the PATH with /usr/bin:/bin, so a distribution's cargo is there whatever the runtime file says.
+SYSTEM_ROOTS = (Path("/usr"), Path("/"))
+# The operator's choice, not a fault. It says what the host did and what it looked at, from
+# outside the sandbox; ``seat_note`` has the seat confirm it (#2836 review, F2).
+NO_TOOLCHAIN = ("this host records no Rust toolchain and found no cargo and rustc on the "
+                "sandbox's PATH (the Hermes venv, a recorded Node, /usr), so none is mounted at "
+                "/opt/rust and the host fetched no crates (`hermes dk setup --rust PATH` adds one)")
 
 
-def visible_toolchain() -> Path | None:
-    """``SYSTEM_TOOLCHAIN`` when it holds cargo and rustc: with no toolchain recorded, that is the
-    one a seat runs, so it is the one the host fetches with. ``None`` when /usr has neither."""
-    binaries = [SYSTEM_TOOLCHAIN / "bin" / name for name in ("cargo", "rustc")]
-    return SYSTEM_TOOLCHAIN if all(binary.is_file() for binary in binaries) else None
+def _runs_in_sandbox(root: Path, name: str) -> bool:
+    """``<root>/bin/<name>`` is an executable the sandbox can run where ``root`` is mounted: it
+    is a file, and it does not link out of ``root`` to somewhere the sandbox lacks (a link into
+    /usr is fine: /usr is bound at its own path)."""
+    binary = root / "bin" / name
+    try:
+        target = binary.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return False
+    if not target.is_file() or not os.access(target, os.X_OK):
+        return False
+    home = root.resolve()
+    return home in target.parents or Path("/usr") in target.parents
+
+
+def visible_toolchain(ahead=()) -> Path | None:
+    """The toolchain a seat runs when none is recorded: the first root, in the seat's PATH order,
+    that holds both cargo and rustc. ``ahead`` is the host roots mounted before the system ones
+    (the Hermes venv at /opt/venv, a recorded Node at /opt/node), then ``SYSTEM_ROOTS``. The
+    host fetches with that one, because it is the one the build will use. ``None`` when there is
+    none: only then is a Rust head told it cannot build."""
+    for root in (*(Path(r) for r in ahead if r), *SYSTEM_ROOTS):
+        if all(_runs_in_sandbox(root, name) for name in ("cargo", "rustc")):
+            return root
+    return None
 
 
 ECOSYSTEMS = {"rust": prefetch_rust}
 
 
 def prepare(checkout: Path, cache_parent: Path | None, rust: Path | None,
-            timeout: float = FETCH_TIMEOUT) -> list[Prefetch]:
+            timeout: float = FETCH_TIMEOUT, visible=()) -> list[Prefetch]:
     """Run every applicable prefetcher; a crash in one is an UNAVAILABLE outcome, not a raise.
 
     ``cache_parent`` is ``None`` when the host cache is unusable: nothing is fetched, and a
     project that needed it is reported UNAVAILABLE rather than failing the turn. Each outcome
     records how long it took; READY ones hold their cache until ``release``.
+
+    ``rust`` is the recorded toolchain; with none, the one the seat's PATH finds
+    (``visible_toolchain(visible)``), so a venv or system cargo is fetched with and built with.
     """
+    rust = rust or visible_toolchain(visible)
     results = []
     for name, prefetcher in ECOSYSTEMS.items():
         started = time.monotonic()
@@ -680,6 +702,11 @@ def prepare(checkout: Path, cache_parent: Path | None, rust: Path | None,
         if outcome is not None:
             results.append(replace(outcome, seconds=time.monotonic() - started))
     return results
+
+
+def caches(results: list[Prefetch]) -> dict[str, Path]:
+    """The READY caches by ecosystem: what the sandbox mounts read-only for this turn."""
+    return {r.ecosystem: r.cache for r in results if r.ready}
 
 
 def _line(text: str) -> str:
@@ -716,8 +743,17 @@ def seat_note(results: list[Prefetch], role: str) -> str:
                          f"{unit} cache is read-only and the network is off, so {commands} work "
                          "as long as they need nothing beyond Cargo.lock.")
             continue
-        lines.append(f"- {label}: dependencies are NOT available in this sandbox — {result.reason}. "
-                     f"{commands} will fail on missing {unit}; that is the sandbox, not the PR.")
+        if result.reason == NO_TOOLCHAIN:
+            # The host looked at the sandbox's PATH from outside it. The seat is inside: it checks,
+            # and what it finds outranks this note (#2836 review, round 2).
+            lines.append(f"- {label}: {result.reason}. Confirm it before relying on it: run "
+                         "`cargo --version`. If it answers, build and test offline "
+                         "(`--offline --locked`) and go by what that shows, not by this note. "
+                         "Only if it does not answer does the rest of this note apply.")
+        else:
+            lines.append(f"- {label}: dependencies are NOT available in this sandbox — "
+                         f"{result.reason}. {commands} will fail on missing {unit}; that is the "
+                         "sandbox, not the PR.")
         if result.boundary:
             lines.append("  This is a deliberate host boundary, not a failure: the host fetches "
                          "nothing it cannot name. A git dependency or another registry is a URL "

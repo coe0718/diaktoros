@@ -151,7 +151,7 @@ def _setup_runtime(args, interactive: bool) -> bool:
     else:
         how = f" ({origin['rust']})" if origin["rust"] else ""
         print(f"   ➖ rust     none{how}: nothing is mounted at /opt/rust; seats run only a "
-              "cargo the sandbox already sees under /usr")
+              "cargo already on their PATH (the venv, a recorded Node or /usr)")
     if "node" in left:
         print(f"   ❌ node     {left['node']} — pass --node PATH, or --node \"\" for none")
     elif node:
