@@ -325,16 +325,18 @@ def _check_node_runtime(report: Report, settings: dict) -> None:
 
 def _rust(settings: dict) -> Path | None:
     """The recorded toolchain, or ``None``: then nothing is mounted at ``/opt/rust`` and a seat
-    runs only a cargo already on its PATH (``deps.visible_toolchain``)."""
+    runs only a cargo already on its PATH (``deps.seat_tools``)."""
     from . import runtime_detect
     return runtime_detect.recorded_rust(settings)
 
 
 def _prefetch(checkout: Path, cache, settings: dict) -> list:
-    """``deps.prepare`` as a turn asks it: the recorded toolchain, else the one a seat's PATH
-    finds. ``check_build``'s sandbox mounts the venv and no Node, so only the venv is ahead."""
+    """``deps.prepare`` as a turn asks it: the recorded toolchain, else the cargo and rustc a
+    probe finds in the sandbox ``check_build`` runs its build in (the venv, the runtime, no
+    Node)."""
     from . import deps
-    return deps.prepare(checkout, cache, _rust(settings), visible=(settings["venv"],))
+    return deps.prepare(checkout, cache, _rust(settings),
+                        seat=(settings["venv"], settings["runtime"], None))
 
 
 def _no_cargo(rust) -> bool:

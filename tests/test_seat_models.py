@@ -609,9 +609,10 @@ class Worker(Base):
                 seen, row, _ = self.run_seat("reviewer", settings=settings, launch=True)
                 argv = seen["argv"]
                 self.assertIsNone(prepare.call_args.args[2], "the prefetch gets no toolchain")
-                self.assertEqual(prepare.call_args.kwargs["visible"],
-                                 (pathlib.Path(settings["venv"]), None),
-                                 "and looks where the seat's PATH looks: the venv, a mounted Node")
+                self.assertEqual(prepare.call_args.kwargs["seat"],
+                                 (pathlib.Path(settings["venv"]), pathlib.Path(settings["runtime"]),
+                                  None),
+                                 "and can ask a sandbox mounted as this turn's is")
                 self.assertNotIn("/opt/rust", argv)
                 at = next(i for i in range(len(argv) - 1) if argv[i:i + 2] == ["--setenv", "PATH"])
                 self.assertEqual(argv[at + 2], "/opt/venv/bin:/usr/bin:/bin")

@@ -838,7 +838,7 @@ def _stage_review(root: Path, review_diff: str | None) -> Path | None:
 
 
 def _stage_checkout(loop: dict, scope, root: Path, *, merged, progress, prefetch_timeout,
-                    rust, visible=()) -> tuple[Path, list, list]:
+                    rust, seat=None) -> tuple[Path, list, list]:
     """``(checkout, prefetched, not_exported)``: the tree the sandbox mounts at /work (empty
     for triage, the host's merge for a conflict turn, else the PR's staged head) and its
     prefetched dependencies."""
@@ -867,7 +867,7 @@ def _stage_checkout(loop: dict, scope, root: Path, *, merged, progress, prefetch
     _report(progress, time.strftime('fetching — started %H:%M:%SZ', time.gmtime())
             + f', bounded at {int(prefetch_timeout)}s, before the turn budget starts')
     prefetched = deps.prepare(checkout, cache, Path(rust) if rust else None,
-                              timeout=prefetch_timeout, visible=visible)
+                              timeout=prefetch_timeout, seat=seat)
     return checkout, prefetched, not_exported
 
 
@@ -1051,7 +1051,7 @@ def run_turn(loop: dict, scope: broker_ipc.RunScope, *, source: Path, venv: Path
         review = _stage_review(root, review_diff)
         checkout, prefetched, not_exported = _stage_checkout(
             loop, scope, root, merged=merged, progress=progress,
-            prefetch_timeout=prefetch_timeout, rust=rust, visible=(venv, node))
+            prefetch_timeout=prefetch_timeout, rust=rust, seat=(venv, runtime, node))
         workspace = layout = None
         try:
             query = root / 'query.txt'
