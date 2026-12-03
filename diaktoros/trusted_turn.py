@@ -838,7 +838,7 @@ def _stage_review(root: Path, review_diff: str | None) -> Path | None:
 
 
 def _stage_checkout(loop: dict, scope, root: Path, *, merged, progress, prefetch_timeout,
-                    rust) -> tuple[Path, list, list]:
+                    rust, visible=()) -> tuple[Path, list, list]:
     """``(checkout, prefetched, not_exported)``: the tree the sandbox mounts at /work (empty
     for triage, the host's merge for a conflict turn, else the PR's staged head) and its
     prefetched dependencies."""
@@ -867,7 +867,7 @@ def _stage_checkout(loop: dict, scope, root: Path, *, merged, progress, prefetch
     _report(progress, time.strftime('fetching — started %H:%M:%SZ', time.gmtime())
             + f', bounded at {int(prefetch_timeout)}s, before the turn budget starts')
     prefetched = deps.prepare(checkout, cache, Path(rust) if rust else None,
-                              timeout=prefetch_timeout)
+                              timeout=prefetch_timeout, visible=visible)
     return checkout, prefetched, not_exported
 
 
@@ -995,6 +995,15 @@ def _broker_stuck(in_flight: BaseException | None) -> None:
 
 
 
+def _before_launch(stop, on_launch) -> None:
+    """The last step before the sandbox starts: a cancel that already landed stops the turn
+    here (#1148), and the caller is told the launch is happening."""
+    if stop is not None and stop.is_set():
+        raise contained.Stopped()
+    if on_launch is not None:
+        on_launch()
+
+
 def run_turn(loop: dict, scope: broker_ipc.RunScope, *, source: Path, venv: Path,
              runtime: Path, rust: Path | None, upstream: str, key: str, model: str,
              prompt: str, timeout: int = 600, work_root: Path | None = None,
@@ -1051,7 +1060,7 @@ def run_turn(loop: dict, scope: broker_ipc.RunScope, *, source: Path, venv: Path
         review = _stage_review(root, review_diff)
         checkout, prefetched, not_exported = _stage_checkout(
             loop, scope, root, merged=merged, progress=progress,
-            prefetch_timeout=prefetch_timeout, rust=rust)
+            prefetch_timeout=prefetch_timeout, rust=rust, visible=(venv, node))
         workspace = layout = None
         try:
             query = root / 'query.txt'
@@ -1089,10 +1098,7 @@ def run_turn(loop: dict, scope: broker_ipc.RunScope, *, source: Path, venv: Path
                 # there must never shadow the trusted bridge on sys.path.
                 command = _turn_entry(layout, provider=provider, model=model, max_steps=steps,
                                       timeout=timeout, api_mode=api_mode)
-                if stop is not None and stop.is_set():
-                    raise contained.Stopped()
-                if on_launch is not None:
-                    on_launch()
+                _before_launch(stop, on_launch)
                 result = _run_sandbox(
                     native, inference=inference, observed=observed, timeout=timeout,
                     stop=stop, workspace=workspace, code=code, venv=venv, runtime=runtime,

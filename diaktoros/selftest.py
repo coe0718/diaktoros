@@ -325,9 +325,16 @@ def _check_node_runtime(report: Report, settings: dict) -> None:
 
 def _rust(settings: dict) -> Path | None:
     """The recorded toolchain, or ``None``: then nothing is mounted at ``/opt/rust`` and a seat
-    runs only a cargo the sandbox already sees (``deps.visible_toolchain``)."""
+    runs only a cargo already on its PATH (``deps.visible_toolchain``)."""
     from . import runtime_detect
     return runtime_detect.recorded_rust(settings)
+
+
+def _prefetch(checkout: Path, cache, settings: dict) -> list:
+    """``deps.prepare`` as a turn asks it: the recorded toolchain, else the one a seat's PATH
+    finds. ``check_build``'s sandbox mounts the venv and no Node, so only the venv is ahead."""
+    from . import deps
+    return deps.prepare(checkout, cache, _rust(settings), visible=(settings["venv"],))
 
 
 def _no_cargo(rust) -> bool:
@@ -349,7 +356,8 @@ def _check_rust_runtime(report: Report, settings: dict) -> bool:
         # Optional, like Node: a warning the operator can leave alone on a host with no Rust.
         report.add(step, "runtime:rust", WARN,
                    "no Rust toolchain recorded: none is mounted at /opt/rust, so seats run "
-                   "only a cargo the sandbox already sees under /usr, if any (optional)",
+                   "only a cargo already on their PATH (the Hermes venv, a recorded Node or "
+                   "/usr), if any (optional)",
                    "only if you review Rust: `hermes dk setup --rust PATH`")
         return True
     elif not (rust / "bin/cargo").is_file():
@@ -1010,7 +1018,7 @@ def check_build(report: Report, loop: dict, settings: dict | None, pr: dict | No
             report.add(step, "build:deps", FAIL, f"could not stage head {head[:12]}: {exc}",
                        "the turn stages the same export; check the read token and the PR")
             return
-        results = deps.prepare(checkout, cache, _rust(settings))
+        results = _prefetch(checkout, cache, settings)
         if not results:
             report.add(step, "build:deps", SKIP,
                        "no Cargo.lock/Cargo.toml at the head's root: nothing to prefetch")
