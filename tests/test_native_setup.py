@@ -24,7 +24,9 @@ class NativeSetup(unittest.TestCase):
         platform = patch.object(sys, "platform", "darwin")
         platform.start()
         self.addCleanup(platform.stop)
-        self.settings = {key: str(self.root / key) for key in runtime_detect.HOST_KEYS}
+        # The native backend still requires the toolchain that Linux treats as optional.
+        self.settings = {key: str(self.root / key)
+                         for key in (*runtime_detect.HOST_KEYS, runtime_detect.RUST_KEY)}
         for value in self.settings.values():
             Path(value).mkdir()
         for key, names in (("venv", ("python", "hermes")), ("rust", ("cargo", "rustc"))):

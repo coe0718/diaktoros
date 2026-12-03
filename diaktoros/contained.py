@@ -174,7 +174,7 @@ def unavailable() -> str:
 # worker PID is gone, which proves the sandbox gone only because bwrap, the worker's direct
 # child (contained._run), dies with it and takes the sandbox's PID namespace along.
 def command(*, code: Path, venv: Path, runtime: Path, home: Path,
-            checkout: Path, rust: Path, query: Path, entry: list[str],
+            checkout: Path, rust: Path | None, query: Path, entry: list[str],
             network: bool = False, inference_socket_dir: Path | None = None,
             broker_socket_dir: Path | None = None,
             client_code: Path | None = None,
@@ -191,7 +191,7 @@ def command(*, code: Path, venv: Path, runtime: Path, home: Path,
 
     ``node`` is the Node root the runtime file records (``runtime_detect.recorded_node``, #1149),
     bound read-only at ``/opt/node`` with ``/opt/node/bin`` on PATH (#685), the shape of the Rust
-    mount. ``None`` mounts nothing, and a seat then has no ``node``.
+    mount. ``None`` mounts nothing, and a seat then has no ``node``. ``rust`` likewise (RUST_MOUNT).
 
     A writable ``checkout`` is never bound into the namespace directly: it is staged into a sized
     tmpfs that the seat cannot grow past, and the old, unbounded ``--bind`` of the host filesystem
@@ -199,8 +199,8 @@ def command(*, code: Path, venv: Path, runtime: Path, home: Path,
     """
     if network:
         raise ValueError("host networking is forbidden")
-    for p in (code, venv, runtime, home, checkout, rust, query, *([node] if node else [])):
-        if not Path(p).exists():
+    for p in (code, venv, runtime, home, checkout, query, rust, node):
+        if p and not Path(p).exists():
             raise FileNotFoundError(p)
     if inference_socket_dir is not None:
         socket_dir = Path(inference_socket_dir)
@@ -278,7 +278,7 @@ def command(*, code: Path, venv: Path, runtime: Path, home: Path,
             "--ro-bind", str(runtime), str(runtime),
             "--ro-bind", str(venv), "/opt/venv",
             "--ro-bind", str(code), "/opt/code",
-            "--ro-bind", str(rust), "/opt/rust",
+            *(["--ro-bind", str(rust), RUST_MOUNT] if rust else []),
             *(["--ro-bind", str(node), NODE_MOUNT] if node else []),
             "--bind", str(home), "/home/agent",
             *checkout_mount,
@@ -308,7 +308,7 @@ def command(*, code: Path, venv: Path, runtime: Path, home: Path,
             "--setenv", "RUSTUP_HOME", "/tmp/rustup", "--setenv", "CARGO_TARGET_DIR",
             "/work/target" if checkout_writable else "/target",
             "--setenv", "TMPDIR", "/tmp", "--setenv", "PATH",
-            "/opt/venv/bin:/opt/rust/bin:" + (NODE_MOUNT + "/bin:" if node else "") + "/usr/bin:/bin",
+            _sandbox_path(rust, node),
             "--setenv", "GIT_CONFIG_GLOBAL", "/dev/null", "--setenv", "GIT_CONFIG_SYSTEM", "/dev/null",
             "--setenv", "GIT_TERMINAL_PROMPT", "0", "--setenv", "USER", SANDBOX_USER,
             "--setenv", "LOGNAME", SANDBOX_USER, "--setenv", *OFFLINE_ENV, "--chdir", "/work",
@@ -321,6 +321,16 @@ def command(*, code: Path, venv: Path, runtime: Path, home: Path,
 BROKER_MOUNT = "/run/review-loop/broker"
 SANDBOX_USER = "agent"
 NODE_MOUNT = "/opt/node"
+# The toolchain the runtime file records (``runtime_detect.recorded_rust``), bound read-only here.
+# None recorded mounts nothing and leaves its bin off PATH. That is not "no cargo": /usr/bin and
+# /opt/venv/bin stay on PATH; ``deps.seat_tools`` asks the sandbox what they hold.
+RUST_MOUNT = "/opt/rust"
+
+
+def _sandbox_path(rust, node) -> str:
+    """A seat's PATH: the venv, then each optional toolchain that is mounted, then the system."""
+    return ":".join(["/opt/venv/bin", *([RUST_MOUNT + "/bin"] if rust else []),
+                     *([NODE_MOUNT + "/bin"] if node else []), "/usr/bin", "/bin"])
 
 
 def write_etc(directory: Path, uid: int | None = None, gid: int | None = None) -> Path:

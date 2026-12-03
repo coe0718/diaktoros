@@ -397,7 +397,7 @@ class Setup(unittest.TestCase):
         self.runtime_file.write_text(json.dumps(stale))
         self.runtime_file.chmod(0o600)
         argv = [a for a in self.flags() if not a.startswith(
-            tuple(f"--{key}=" for key in runtime_detect.HOST_KEYS))]
+            tuple(f"--{key}=" for key in (*runtime_detect.HOST_KEYS, "rust")))]
         with patch.object(runtime_detect, "detect", return_value={"rust": str(self.paths["rust"])}):
             rc, out = self.setup_cli(*argv)
         self.assertEqual(rc, 0, out)
@@ -434,12 +434,73 @@ class Setup(unittest.TestCase):
                                  str(self.paths["runtime"]))
 
     def test_a_path_that_cannot_be_found_is_named_and_nothing_is_armed(self):
-        argv = [a for a in self.flags("--arm") if not a.startswith("--rust=")]
-        rc, out = self.setup_cli(*argv)
+        argv = [a for a in self.flags("--arm") if not a.startswith("--source=")]
+        with patch.object(runtime_detect, "detect", return_value={}):
+            rc, out = self.setup_cli(*argv)
         self.assertEqual(rc, 1, out)
-        self.assertIn("pass --rust PATH", out)
+        self.assertIn("pass --source PATH", out)
         self.assertFalse(self.runtime_file.exists(), "a partial runtime file is never written")
         self.assertNotIn("arm", self.ran)
+
+    def test_rust_is_optional_given_kept_detected_or_none(self):
+        """A host with no Rust toolchain still sets up: ``rust`` is recorded only when given,
+        kept or detected, and ``--rust ""`` records none. A given path with no ``bin/cargo`` is
+        still refused, so a typo is never a silent "no Rust"."""
+        bare = [a for a in self.flags() if not a.startswith("--rust=")]
+
+        def setup(*argv, detected=None):
+            with patch.object(runtime_detect, "detect", return_value=detected or {}):
+                rc, out = self.setup_cli(*argv)
+            written = json.loads(self.runtime_file.read_text()) if self.runtime_file.exists() else None
+            return rc, out, written
+        rc, out, written = setup(*bare)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("rust", written)
+        self.assertIn("rust     none", out)
+        rc, out, written = setup(*bare, detected={"rust": str(self.paths["rust"])})
+        self.assertEqual((rc, written["rust"]), (0, str(self.paths["rust"])), out)
+        self.assertIn(f"rust     {self.paths['rust']} (detected)", out)
+        rc, out, written = setup(*bare)
+        self.assertEqual(written["rust"], str(self.paths["rust"]), "a recorded toolchain is kept")
+        self.assertIn(f"rust     {self.paths['rust']} (kept)", out)
+        rc, out, written = setup(*bare, "--rust=")
+        self.assertEqual((rc, written["rust"]), (0, ""), out)
+        rc, out, written = setup(*bare, f"--rust={self.root / 'no-such-toolchain'}")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("pass --rust PATH", out)
+        self.assertEqual(written["rust"], "", "a refused path leaves the file as it was")
+
+    def test_a_recorded_rust_that_broke_is_reported_never_dropped(self):
+        """#2836 review, F1: a recorded toolchain that lost its bin/cargo, with nothing detected
+        to replace it, must stop setup. Writing the file without ``rust`` would turn a host that
+        builds Rust into one that reads it, with no operator choice and no failing check."""
+        toolchain = self.root / "was-rust"
+        (toolchain / "bin").mkdir(parents=True)
+        (toolchain / "bin" / "cargo").write_text("")
+        bare = [a for a in self.flags() if not a.startswith("--rust=")]
+
+        def setup(*argv, detected=None):
+            with patch.object(runtime_detect, "detect", return_value=detected or {}):
+                rc, out = self.setup_cli(*argv)
+            return rc, out, json.loads(self.runtime_file.read_text())
+        rc, out, written = setup(*bare, f"--rust={toolchain}")
+        self.assertEqual((rc, written["rust"]), (0, str(toolchain)), out)
+        (toolchain / "bin" / "cargo").unlink()
+        before = self.runtime_file.read_text()
+        rc, out, written = setup(*bare)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"{toolchain}/bin/cargo does not exist", out)
+        self.assertIn("pass --rust PATH", out)
+        self.assertNotIn("rust     none", out)
+        self.assertEqual(self.runtime_file.read_text(), before, "nothing is written")
+        rc, out, written = setup(*bare, detected={"rust": str(self.paths["rust"])})
+        self.assertEqual((rc, written["rust"]), (0, str(self.paths["rust"])),
+                         "a detected toolchain replaces the broken one")
+        (toolchain / "bin" / "cargo").write_text("")
+        setup(*bare, f"--rust={toolchain}")
+        (toolchain / "bin" / "cargo").unlink()
+        rc, out, written = setup(*bare, "--rust=")
+        self.assertEqual((rc, written["rust"]), (0, ""), "only the operator's \"\" records none")
 
     def test_node_is_recorded_given_detected_or_kept(self):
         """#1149: the runtime file records the Node seats get, found here in the operator's

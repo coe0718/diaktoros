@@ -48,7 +48,9 @@ NOT_ATTEMPTED, STALE = "not_attempted", "stale"
 REQUIRED_CHECKS = {
     "identities": ("github:read", "github:reviewer", "github:fixer", "github:distinct",
                    "github:repo"),
-    "loop": ("runtime:file", "runtime:source", "runtime:venv", "runtime:runtime", "runtime:rust",
+    # ``runtime:rust`` and ``runtime:node`` are optional paths: a FAIL of either still fails
+    # the stage through FAILURE_SCOPE's ``runtime:``, but "none recorded" (a WARN) does not.
+    "loop": ("runtime:file", "runtime:source", "runtime:venv", "runtime:runtime",
              "bwrap:installed", "bwrap:userns", "sandbox:snapshot", "sandbox:secret-files",
              "sandbox:start", "sandbox:secrets", "sandbox:network", "sandbox:env",
              "sandbox:toolchain", "ledger"),
