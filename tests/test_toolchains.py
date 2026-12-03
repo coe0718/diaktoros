@@ -76,6 +76,25 @@ class RepoNeeds(unittest.TestCase):
         self.assertEqual((needs, error), (["go"], ""), "a directory named like a marker is not one")
         self.assertEqual(path, "/repos/acme/widgets/contents/?ref=release%2F1.x")
 
+    def test_a_symlinked_root_manifest_still_means_the_repository_uses_the_runtime(self):
+        """#2850: GitHub reports a root ``go.mod`` that is a link as ``"type": "symlink"``. It
+        was filtered out with directories, so the repository "needed nothing" and the check
+        went green. A directory or a submodule of that name is still not a manifest."""
+        def needs(*entries):
+            payload = [{"name": name, "type": kind} for name, kind in entries]
+            with mock.patch("diaktoros.gh.fetch", return_value=(payload, "")):
+                return toolchains.repo_needs(dict(LOOP))
+        self.assertEqual(needs(("go.mod", "symlink")), (["go"], ""))
+        self.assertEqual(needs(("Cargo.toml", "symlink"), ("README.md", "file"),
+                               ("package.json", "file")), (["rust", "node"], ""))
+        for kind in ("dir", "submodule"):
+            self.assertEqual(needs(("go.mod", kind), ("Cargo.toml", kind)), ([], ""), kind)
+        with mock.patch("diaktoros.gh.fetch",
+                        return_value=([{"name": "go.mod", "type": "symlink"}], "")):
+            found = toolchain_checks.check_needs(dict(LOOP), {})
+        self.assertEqual(found.status, doctor.MISMATCH, "no longer a false green")
+        self.assertIn("needs Go", found.detail)
+
     def test_a_failed_or_odd_read_is_unknown_never_a_guess(self):
         """#2837 review, F6: a list with a malformed entry was read as an empty root, and
         ``doctor`` then verified "needs nothing". Every entry must be a named, typed item."""

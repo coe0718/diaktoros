@@ -29,7 +29,7 @@ Diaktoros has three configuration layers: a repository's loop JSON, per-profile 
 |---|---|---|
 | Loop | `$HERMES_HOME/diaktoros.d/<id>.json` | Repository, branches, identities, routes, budgets, policy, and per-loop state paths. `DIAKTOROS_CONFIG_DIR` overrides the directory. |
 | Plugin settings | `plugins.entries.diaktoros.settings` in the active Hermes profile's configuration | Defaults for `init`; explicitly named values pushed to one existing loop by `apply`. |
-| Host runtime | `$HERMES_HOME/diaktoros-runtime.json` | Four host installation paths and optional model overrides. |
+| Host runtime | `$HERMES_HOME/diaktoros-runtime.json` | Three required host installation paths, the optional runtimes (`rust`, `node`, `go`) and optional model overrides. |
 | Seat profile | The selected Hermes profile's configuration and authentication sources | Provider, model, endpoint, and credentials resolved on the host for that seat. |
 
 `HERMES_HOME` defaults to `~/.hermes`. In this document it means the home used by the Diaktoros host process; do not assume a command launched under another profile sees the same loops or runtime file.
@@ -747,7 +747,7 @@ A runtime `seats` object permits only `reviewer`, `fixer`, `adjudicator`, `triag
 }
 ```
 
-This is a fragment to merge with all four host-path keys. `upstream` must be a full HTTPS endpoint ending in `/chat/completions`, without credentials, query, or fragment. `key_file` holds a non-empty single-line static key, is a regular non-symlink file owned by the current user, and has no group/other permissions. These model-key checks differ from GitHub token references, which can follow symlinks.
+This is a fragment to merge with the three required host-path keys (`source`, `venv`, `runtime`) and whichever optional runtimes the file records. `upstream` must be a full HTTPS endpoint ending in `/chat/completions`, without credentials, query, or fragment. `key_file` holds a non-empty single-line static key, is a regular non-symlink file owned by the current user, and has no group/other permissions. These model-key checks differ from GitHub token references, which can follow symlinks.
 
 Overrides always use `chat_completions` with a static key; OAuth seats come from profiles. A legacy top-level trio must supply all three keys or none. `setup` preserves overrides; it does not silently migrate or remove a legacy shared-model fallback.
 

@@ -559,6 +559,27 @@ class Worker(Base):
             row = con.execute("SELECT state, error FROM runs WHERE id=?", (run_id,)).fetchone()
         return seen, row, called_github
 
+    def test_a_native_turn_with_no_rust_is_held_before_it_is_launched_or_counted(self):
+        """#2845: on macOS a runtime file without ``rust`` parsed, the turn was counted against
+        the daily cap, and it then died on ``Path(None)`` in the native backend. The worker now
+        refuses the file where it reads it: nothing is launched and nothing is counted."""
+        from diaktoros import pacing, seat_model
+        bare = {k: v for k, v in self.settings.items() if k != "rust"}
+        for settings in (bare, {**bare, "rust": ""}):
+            with self.subTest(recorded="rust" in settings), \
+                    mock.patch.object(seat_model, "rust_required", return_value=True), \
+                    mock.patch.object(pacing, "count_turn") as counted:
+                seen, row, _ = self.run_seat("reviewer", settings=settings)
+                self.assertEqual(seen, {}, "no turn was launched")
+                self.assertIn("invalid production configuration", str(row[1]))
+                self.assertNotEqual(row[0], "succeeded")
+                counted.assert_not_called()
+        with mock.patch.object(seat_model, "rust_required", return_value=True):
+            seen, _, _ = self.run_seat("reviewer", settings=self.settings)
+        self.assertEqual(seen.get("role"), "reviewer", "with a toolchain recorded the turn runs")
+        seen, _, _ = self.run_seat("reviewer", settings=bare)
+        self.assertEqual(seen.get("role"), "reviewer", "and on Linux none is needed")
+
     def test_the_turn_gets_the_runtime_files_node_under_the_workers_own_environment(self):
         """#1149: the worker is spawned with ``PATH=/usr/bin:/bin`` and ``HOME`` the Hermes home,
         which hide the operator's Node from any lookup. The turn mounts the runtime file's."""

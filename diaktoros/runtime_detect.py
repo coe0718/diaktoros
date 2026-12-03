@@ -357,8 +357,10 @@ def recorded_rust(settings: dict) -> Path | None:
 
 
 def rust_required() -> bool:
-    """The native macOS backend still mounts a toolchain on every turn; bubblewrap does not."""
-    return sys.platform == "darwin"
+    """The native macOS backend still mounts a toolchain on every turn; bubblewrap does not.
+    One rule, kept where the runtime file is parsed (``seat_model.rust_required``)."""
+    from . import seat_model
+    return seat_model.rust_required()
 
 
 def turn_paths(settings: dict) -> dict:
