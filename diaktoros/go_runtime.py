@@ -7,6 +7,10 @@ and F2; #2836 review before it):
 * **The directory is judged, not its spelling.** A recorded path is resolved first. What is
   checked and what is mounted are that one real directory, so a link to a home or a credential
   store is that home, and is refused.
+* **Go has its own safety rule, with no exemptions** (``unsafe``). Node's helper lets ``/`` and
+  ``/usr`` through because a seat already sees a system Node there and nothing more is mounted
+  for it. Go's root is always bound whole at ``/opt/go``, so ``/`` would be the entire host,
+  every home in it, read-only in the seat (#2837 review, F9).
 * **No links between the root and its binary.** The root is mounted at ``/opt/go``, under
   another name. A link out of it, or an absolute link back into it, runs on the host and dangles
   in the seat. So ``bin`` is a real directory and ``bin/go`` a real, executable file. No Go
@@ -32,6 +36,34 @@ _VERSION = re.compile(r"go version (go\S{1,40}) \S{1,40}\Z")
 NOT_STARTED = "a seat's sandbox could not be started to run it"
 
 
+# Directories that hold what a seat must never be handed, whoever's they are. A Go root may not
+# be one of them or contain one. The operator's own homes (``runtime_detect._homes``) are added.
+_SENSITIVE = ("/root", "/home", "/Users", "/etc", "/var", "/run", "/proc", "/sys", "/dev")
+
+
+def unsafe(root: Path) -> str:
+    """Why the real directory ``root`` must never be bound into a seat as a Go root; ``""`` when
+    it may be. No exemptions: the filesystem root; anything that is or contains a home (the
+    operator's or anyone's), the Hermes home or a system directory in ``_SENSITIVE``; and a
+    credential store inside a home."""
+    from . import runtime_detect
+    if root == Path(root.anchor):
+        return f"{root} is the filesystem root: mounting it would hand a seat the whole host"
+    homes = {home for raw in runtime_detect._homes() for home in (raw, raw.resolve())}
+    if root.parent in (Path("/home"), Path("/Users")):
+        return f"{root} is a home directory (someone's, if not the operator's), never a Go root"
+    hermes = os.environ.get("HERMES_HOME")       # the profile's keys and state live here
+    stores = {Path(hermes), Path(hermes).resolve()} if hermes else set()
+    for held in sorted({*homes, *stores, *(Path(name) for name in _SENSITIVE)}):
+        if root == held or root in held.parents:
+            return (f"{root} is or contains {held}, which a seat must never be handed; a Go "
+                    "root is the Go install's own directory")
+    for home in homes:
+        if any(root == home / store for store in runtime_detect._NODE_UNSAFE_UNDER_HOME):
+            return f"{root} is a credential or state store in a home directory, never a Go root"
+    return ""
+
+
 def canonical(value: str) -> Path | None:
     """The real directory a recorded ``go`` names (every link resolved), or ``None``."""
     try:
@@ -43,7 +75,6 @@ def canonical(value: str) -> Path | None:
 def problem(value: object) -> str:
     """Why a recorded ``go`` would not give seats Go; ``""`` when it would, or none is recorded
     (absent or ``""``). The rules of this module's docstring, on the canonical root."""
-    from . import runtime_detect
     if value is None or value == "":
         return ""
     if not isinstance(value, str):
@@ -51,8 +82,9 @@ def problem(value: object) -> str:
     root = canonical(value)
     if root is None or not root.is_dir():
         return f"{value} does not exist"
-    if runtime_detect._node_root_is_unsafe(root):
-        return f"{root} is a home directory or credential store, never a Go root"
+    why = unsafe(root)
+    if why:
+        return why
     directory, binary = root / "bin", root / "bin" / "go"
     if directory.is_symlink() or binary.is_symlink():
         return (f"{binary} is reached through a link; the root is mounted at /opt/go, where a "
@@ -78,15 +110,21 @@ def recorded(settings: dict) -> Path | None:
     return canonical(value) if value else None
 
 
+def _resolved(binary: Path) -> Path | None:
+    try:
+        return binary.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+
+
 def detect() -> Path | None:
     """The host's Go install root: ``SYSTEM_GO``'s, else the ``go`` on PATH, each resolved to
     its real tree (a distribution's ``/usr/bin/go`` links into ``/usr/lib/go-*``). Only a root
     ``problem`` accepts; the first that it does."""
     found = shutil.which("go")
     for binary in (SYSTEM_GO, *([Path(found)] if found else [])):
-        try:
-            real = binary.resolve(strict=True)
-        except (OSError, RuntimeError):
+        real = _resolved(binary)
+        if real is None:
             continue
         root = real.parent.parent
         if real.parent.name == "bin" and real.name == "go" and not problem(str(root)):

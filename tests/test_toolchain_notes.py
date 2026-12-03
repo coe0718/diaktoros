@@ -81,6 +81,34 @@ class Reading(Base):
         self.assertEqual(notes.go_modules(self.head), "unreadable", "a link is not read")
 
 
+class LongManifest(Base):
+    """#2848: the host reads the first 256 KiB of go.mod. A ``require`` after that made it say
+    "go.mod has no `require` directive" of a file it had not finished."""
+
+    def manifest(self, tail: str, padding: int) -> None:
+        self.write("go.mod", "module x\n\ngo 1.22\n" + "// filler\n" * (padding // 10) + tail)
+
+    def test_no_require_is_never_said_of_a_file_the_host_did_not_read_to_the_end(self):
+        self.manifest("require example.com/y v1.2.3\n", notes._MAX_MANIFEST + 4096)
+        self.assertGreater((self.head / "go.mod").stat().st_size, notes._MAX_MANIFEST)
+        self.assertEqual(notes.go_modules(self.head), "too-large")
+        note = notes.seat_note({}, self.head, {"go": GO}, "reviewer")
+        self.assertIn("go.mod is longer than the 256 KiB the host reads", note)
+        self.assertIn("the rest was not read", note)
+        self.assertNotIn("go.mod has no `require` directive", note)
+
+    def test_a_require_inside_what_was_read_is_true_however_long_the_file_is(self):
+        self.write("go.mod", "module x\nrequire example.com/y v1.2.3\n"
+                             + "// filler\n" * (notes._MAX_MANIFEST // 10 + 500))
+        self.assertEqual(notes.go_modules(self.head), "require")
+
+    def test_a_file_of_exactly_the_limit_was_read_whole(self):
+        text = "module x\n"
+        self.write("go.mod", text + "#" * (notes._MAX_MANIFEST - len(text)))
+        self.assertEqual((self.head / "go.mod").stat().st_size, notes._MAX_MANIFEST)
+        self.assertEqual(notes.go_modules(self.head), "no-require")
+
+
 class MountedGo(Base):
     def assert_facts_only(self, note: str, fact: str) -> None:
         self.assertIn(f"checked no further: {fact}.", note)
