@@ -76,17 +76,23 @@ def waived(loop: dict) -> list[str]:
     return [key for key in REGISTRY if key in names] if isinstance(names, list) else []
 
 
-def repo_needs(loop: dict) -> tuple[list[str] | None, str]:
-    """``(keys, "")`` for the runtimes the loop's base branch needs, read from its root listing
-    with the reader's token; ``(None, why)`` when GitHub could not be read. Never a guess."""
+def repo_root(loop: dict) -> tuple[list[str] | None, str]:
+    """``(names, "")``: the file names at the root of the loop's base branch, read with the
+    reader's token; ``(None, why)`` when GitHub could not be read. Never a guess."""
     from urllib.parse import quote
     from . import gh
     listing, error = gh.fetch(loop, f"/repos/{loop['repo']}/contents/"
                                     f"?ref={quote(str(loop.get('base') or ''), safe='')}")
     if error or not isinstance(listing, list):
         return None, gh.one_line(error or "the root listing was not a list")
-    return needed(item.get("name") for item in listing
-                  if isinstance(item, dict) and item.get("type") == "file"), ""
+    return [str(item.get("name")) for item in listing
+            if isinstance(item, dict) and item.get("type") == "file"], ""
+
+
+def repo_needs(loop: dict) -> tuple[list[str] | None, str]:
+    """``(keys, "")`` for the runtimes the loop's base branch needs (``repo_root``'s markers)."""
+    names, error = repo_root(loop)
+    return (None, error) if names is None else (needed(names), "")
 
 
 def recorded(settings: dict) -> list[str]:

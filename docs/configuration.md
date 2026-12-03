@@ -699,7 +699,9 @@ The runtime file says what this host has. What a loop needs comes from its repos
 | Node | `package.json` | `setup --node PATH` |
 | Go | `go.mod` | `setup --go PATH` |
 
-`toolchains:repo` is a mismatch when the repository needs a runtime the runtime file does not record, and it names both ways out: install and record the runtime, or waive it for this loop with `set --loop ID --waive-toolchain RUNTIME` so seats review that language by reading. A root that cannot be read is reported as unknown, never guessed. Only the root is read: a monorepo whose manifests all sit in subdirectories needs nothing by this rule.
+`toolchains:repo` is a mismatch when the repository needs a runtime the runtime file does not record, and its fix line names the way out for each one: how to install it on this host, how to record it (`setup --<runtime> PATH`), or how to waive it for this loop with `set --loop ID --waive-toolchain RUNTIME` so seats review that language by reading.
+
+The install line is a suggestion: `doctor` runs nothing. When the base branch says which version it wants (`rust-toolchain.toml` or `rust-toolchain`; `.nvmrc` or `.node-version`; the `toolchain` or `go` line of `go.mod`), the suggestion is the project's own release of exactly that version, with where to check its checksum. When it does not, the suggestion is this host's package manager (`apt-get`, `dnf`, `pacman`, `zypper`, `apk` or `brew`), run as root, or the project's download page. A version is printed only when it is a plain release number or a Rust channel name, so nothing else a repository writes in those files reaches the line. Having `setup` do the install itself is #2838. A root that cannot be read is reported as unknown, never guessed. Only the root is read: a monorepo whose manifests all sit in subdirectories needs nothing by this rule.
 
 ### Reasoning effort
 
