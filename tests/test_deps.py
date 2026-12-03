@@ -68,6 +68,59 @@ def _bwrap_works() -> bool:
         return False
 
 
+def _real_toolchain(root: Path) -> Path:
+    """``root/libexec`` holding an executable cargo and rustc that exit 0, and an empty bin."""
+    for name in ("libexec", "bin"):
+        (root / name).mkdir(parents=True)
+    for name in ("cargo", "rustc"):
+        (root / "libexec" / name).write_text("#!/bin/sh\nexit 0\n")
+        (root / "libexec" / name).chmod(0o755)
+    return root
+
+
+def _linked(target):
+    """A builder: a toolchain root whose bin/cargo and bin/rustc are links, each to
+    ``target(root, name)`` (a string, as it is written into the link)."""
+    def build(root: Path) -> Path:
+        _real_toolchain(root)
+        for name in ("cargo", "rustc"):
+            (root / "bin" / name).symlink_to(target(root, name))
+        return root
+    return build
+
+
+def _plain(root: Path) -> Path:
+    _real_toolchain(root)
+    for name in ("cargo", "rustc"):
+        (root / "libexec" / name).rename(root / "bin" / name)
+    return root
+
+
+def _outside(root: Path, name: str) -> str:
+    other = root.parent / (root.name + "-elsewhere")
+    if not other.exists():
+        _real_toolchain(other)
+    return str(other / "libexec" / name)
+
+
+# shape -> (builder, whether a seat can run it with the root mounted at /opt/venv). One table for
+# the host's judgement (PrefetchTests) and for a real mount namespace (RealSandboxLinks), so the
+# two cannot drift apart (#2836 review, F4).
+LINKED_TOOLCHAINS = {
+    "plain files": (_plain, True),
+    "relative link inside the root": (_linked(lambda root, name: f"../libexec/{name}"), True),
+    "relative link through two hops": (
+        _linked(lambda root, name: f"../bin/../libexec/{name}"), True),
+    "absolute link into its own root": (
+        _linked(lambda root, name: str(root / "libexec" / name)), False),
+    "absolute link into usr": (_linked(lambda root, name: "/usr/bin/true"), True),
+    "absolute link to another tree": (_linked(_outside), False),
+    "relative link out of the root": (
+        _linked(lambda root, name: f"../../{root.name}-gone/libexec/{name}"), False),
+    "dangling link": (_linked(lambda root, name: f"../libexec/no-{name}"), False),
+}
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
@@ -236,7 +289,7 @@ class PrefetchTests(FakeCargo):
 
     def test_a_toolchain_the_sandbox_could_not_run_is_not_one(self):
         """What the host finds must be what the seat can run where the root is mounted: both
-        binaries, executable, and not a link out to somewhere the sandbox lacks."""
+        binaries, and executable."""
         with mock.patch.object(deps, "SYSTEM_ROOTS", ()):
             only_cargo = self.toolchain("only-cargo")
             (only_cargo / "bin" / "rustc").unlink()
@@ -244,14 +297,25 @@ class PrefetchTests(FakeCargo):
             not_executable = self.toolchain("no-x")
             (not_executable / "bin" / "rustc").chmod(0o644)
             self.assertIsNone(deps.visible_toolchain((not_executable,)))
-            real = self.toolchain("rustup-home")
-            linked = self.root / "linked"
-            (linked / "bin").mkdir(parents=True)
-            for binary in ("cargo", "rustc"):
-                (linked / "bin" / binary).symlink_to(real / "bin" / binary)
-            self.assertIsNone(deps.visible_toolchain((linked,)),
-                              "a link out of the mounted root dangles inside the sandbox")
-            self.assertEqual(deps.visible_toolchain((linked, real)), real)
+
+    def test_links_are_followed_the_way_the_sandbox_follows_them(self):
+        """#2836 review, F4: the venv is mounted at /opt/venv, not at its host pathname. Each
+        shape of link in ``LINKED_TOOLCHAINS`` is judged as the seat would find it;
+        ``RealSandboxLinks`` runs the same table in a real mount namespace."""
+        for shape, (build, runs) in LINKED_TOOLCHAINS.items():
+            with self.subTest(shape=shape), mock.patch.object(deps, "SYSTEM_ROOTS", ()):
+                venv = build(self.root / shape.replace(" ", "-"))
+                self.assertEqual(deps.visible_toolchain((venv,)), venv if runs else None)
+
+    def test_an_absolute_link_into_its_own_root_never_reports_ready(self):
+        """F4's symptom, end to end: with such a venv and a lockfile that pins no crates, the
+        prefetch must not be READY and the seat must not be told cargo works."""
+        self.write('version = 4\n[[package]]\nname = "tiny"\nversion = "0.1.0"\n')
+        venv = LINKED_TOOLCHAINS["absolute link into its own root"][0](self.root / "abs-venv")
+        with mock.patch.object(deps, "SYSTEM_ROOTS", ()):
+            (result,) = deps.prepare(self.checkout, self.cache_parent, None, visible=(venv,))
+        self.assertEqual((result.status, result.reason), (deps.UNAVAILABLE, deps.NO_TOOLCHAIN))
+        self.assertNotIn("dependencies are available offline", deps.seat_note([result], "fixer"))
 
     def test_the_no_toolchain_note_has_the_seat_confirm_it_before_relying_on_it(self):
         """The host looks at the sandbox's PATH from outside it. So "no toolchain" is told as
@@ -970,6 +1034,47 @@ class RealPrefetchAndOfflineBuild(Base):
         self.assertNotEqual(bare.returncode, 0)
         self.assertNotIn("BUILD-OK", bare.stdout)
         self.assertIn("itoa", bare.stderr)
+
+
+@unittest.skipUnless(shutil.which("bwrap"), "needs bubblewrap")
+class RealSandboxLinks(Base):
+    """#2836 review, F4, in the mount namespace itself: for every shape in ``LINKED_TOOLCHAINS``,
+    a real bubblewrap run with the toolchain mounted as the venv finds and runs ``cargo`` and
+    ``rustc`` at /opt/venv/bin exactly when ``deps.visible_toolchain`` says it will."""
+
+    PROBE = ('for tool in cargo rustc; do '
+             '[ "$(command -v "$tool")" = "/opt/venv/bin/$tool" ] || exit 3; '
+             '"$tool" || exit 4; done')
+
+    def runs_in_a_seat(self, venv: Path) -> bool:
+        from diaktoros import contained
+        dirs = {}
+        for name in ("code", "runtime", "home", "work"):
+            dirs[name] = self.root / f"{venv.name}-{name}"
+            dirs[name].mkdir()
+        query = self.root / f"{venv.name}-query"
+        query.write_text("q\n")
+        try:
+            result = contained.run(code=dirs["code"], venv=venv, runtime=dirs["runtime"],
+                                   home=dirs["home"], checkout=dirs["work"], rust=None,
+                                   query=query, entry=["/bin/sh", "-c", self.PROBE],
+                                   checkout_writable=False, timeout=60)
+        except (OSError, subprocess.SubprocessError) as exc:   # a host that cannot start bwrap
+            self.skipTest(f"bubblewrap could not start here: {exc}")
+        if result.returncode not in (0, 3, 4) and "namespace" in result.stderr.lower():
+            self.skipTest(f"no unprivileged namespaces here: {result.stderr.strip()[:200]}")
+        self.assertIn(result.returncode, (0, 3, 4), result.stderr)
+        return result.returncode == 0
+
+    def test_the_hosts_judgement_is_what_the_mount_namespace_does(self):
+        for shape, (build, runs) in LINKED_TOOLCHAINS.items():
+            with self.subTest(shape=shape):
+                venv = build(self.root / shape.replace(" ", "-"))
+                with mock.patch.object(deps, "SYSTEM_ROOTS", ()):
+                    judged = deps.visible_toolchain((venv,)) == venv
+                self.assertEqual(judged, runs, "the table and the host disagree")
+                self.assertEqual(self.runs_in_a_seat(venv), runs,
+                                 "the table and the sandbox disagree")
 
 
 if __name__ == "__main__":
