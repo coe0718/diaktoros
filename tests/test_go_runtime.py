@@ -20,14 +20,18 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from diaktoros import contained, go_runtime, native_backend, runtime_detect  # noqa: E402
+from diaktoros import (contained, go_root, go_runtime, native_backend,  # noqa: E402
+                       runtime_detect)
+
+REPO = Path(__file__).resolve().parents[1]
 
 VERSION = "go version go1.23.4 linux/amd64"
 
 
 def install(root: Path, script: str = f"#!/bin/sh\necho '{VERSION}'\n") -> Path:
-    """A Go root: a real ``bin`` holding a real, executable ``go``."""
+    """A Go root: a real ``bin`` holding a real, executable ``go``, and a ``VERSION`` file."""
     (root / "bin").mkdir(parents=True)
+    (root / "VERSION").write_text("go1.23.4\ntime 2024-12-01T00:00:00Z\n")
     (root / "bin" / "go").write_text(script)
     (root / "bin" / "go").chmod(0o755)
     return root
@@ -40,9 +44,11 @@ class Base(unittest.TestCase):
         self.root = Path(temp.name).resolve()
         self.home = self.root / "home" / "op"
         self.home.mkdir(parents=True)
-        homes = mock.patch.object(runtime_detect, "_homes", return_value={self.home})
-        homes.start()
-        self.addCleanup(homes.stop)
+        self.hermes = self.home / ".hermes"
+        for patch in (mock.patch.object(runtime_detect, "_homes", return_value={self.home}),
+                      mock.patch.dict(os.environ, {"HERMES_HOME": str(self.hermes)})):
+            patch.start()
+            self.addCleanup(patch.stop)
         self.good = install(self.root / "sdk" / "go")
 
 
@@ -80,8 +86,18 @@ class Roots(Base):
         """F9: Go borrowed Node's helper, which lets ``/`` and ``/usr`` through because a seat
         already sees a system Node there. Go's root is bound whole at /opt/go, so with a real
         ``/bin/go`` the root was ``/``: accepted, auto-detected, and the entire host mounted."""
-        self.assertIn("is the filesystem root", go_runtime.unsafe(Path("/")))
+        self.assertIn("is the filesystem root", go_root.unsafe(Path("/")))
         self.assertIn("is the filesystem root", go_runtime.problem("/"))
+        # The original failure, wherever the tests run: a host whose ``/`` passes every other
+        # test (a real /bin holding a real go, even a VERSION file). Only ``unsafe`` stands
+        # between that and the whole host at /opt/go, so it alone must refuse.
+        with mock.patch.object(go_root, "not_a_distribution", return_value=""), \
+                mock.patch.object(go_root, "binary_problem", return_value=""), \
+                mock.patch.object(go_runtime, "_resolved", return_value=Path("/bin/go")), \
+                mock.patch.object(go_runtime.shutil, "which", return_value="/bin/go"):
+            self.assertIn("is the filesystem root", go_runtime.problem("/"))
+            self.assertIsNone(go_runtime.detect(), "never auto-detected")
+            self.assertIsNone(go_runtime.recorded({"go": "/"}), "never mounted")
         base = {"source": "/s", "venv": "/v", "runtime": "/r"}
         self.assertIsNone(go_runtime.recorded({"go": "/"}))
         self.assertIsNone(runtime_detect.turn_paths({**base, "go": "/"})["go"],
@@ -90,24 +106,76 @@ class Roots(Base):
             self.assertIn("filesystem root", runtime_detect.problems({**base, "go": "/"})["go"])
         for held in ("/home", "/root", "/etc", "/var", "/Users"):
             with self.subTest(held=held):
-                self.assertIn("must never be handed", go_runtime.unsafe(Path(held)))
+                self.assertIn("must never be handed", go_root.unsafe(Path(held)))
         for someone in ("/home/another", "/Users/another"):
-            self.assertIn("is a home directory", go_runtime.unsafe(Path(someone)))
-        self.assertEqual(go_runtime.unsafe(Path("/home/another/sdk/go")), "",
+            self.assertIn("is a home directory", go_root.unsafe(Path(someone)))
+        self.assertEqual(go_root.unsafe(Path("/home/another/sdk/go")), "",
                          "an install inside a home is that install, not the home")
         store = self.root / "srv" / "hermes"
         with mock.patch.dict(os.environ, {"HERMES_HOME": str(store)}):
-            for root in (store, store.parent):
-                self.assertIn("must never be handed", go_runtime.unsafe(root))
-            self.assertEqual(go_runtime.unsafe(store.parent / "go"), "")
+            self.assertIn("which holds credentials", go_root.unsafe(store))
+            self.assertIn("must never be handed", go_root.unsafe(store.parent))
+            self.assertEqual(go_root.unsafe(store.parent / "go"), "")
         # Node's helper really does exempt these two: the rule Go must not inherit.
         self.assertFalse(runtime_detect._node_root_is_unsafe(Path("/")))
-        self.assertEqual(go_runtime.unsafe(Path("/usr")), "",
+        self.assertEqual(go_root.unsafe(Path("/usr")), "",
                          "/usr holds no home and a seat already sees it: not this rule's concern")
-        self.assertEqual(go_runtime.unsafe(self.good), "")
-        for store in (".ssh", ".config", ".local"):
-            if store in runtime_detect._NODE_UNSAFE_UNDER_HOME:
-                self.assertIn("credential or state store", go_runtime.unsafe(self.home / store))
+        self.assertEqual(go_root.unsafe(self.good), "")
+        for store in (".ssh", ".config", ".gnupg", ".aws", ".hermes"):
+            self.assertIn("which holds credentials", go_root.unsafe(self.home / store))
+        for container in (".local", ".cache", ".local/share"):
+            self.assertIn("credential or state store", go_root.unsafe(self.home / container))
+
+    def test_nothing_inside_a_credential_store_is_a_go_root(self):
+        """F10: the rule refused a root equal to or containing the Hermes home and accepted one
+        *inside* it. ``~/.hermes/profiles/default`` with a real ``bin/go`` was detected,
+        recorded and bound whole, profile credentials included."""
+        profile = install(self.hermes / "profiles" / "default")
+        (profile / "auth.json").write_text("fixture secret\n")
+        deep = install(self.home / ".config" / "tool" / "go")
+        for root in (profile, self.hermes / "profiles", deep, self.home / ".ssh" / "x"):
+            with self.subTest(root=str(root.relative_to(self.home))):
+                self.assertIn("which holds credentials", go_root.unsafe(root))
+        for root in (profile, deep):
+            self.assertIn("never inside a credential store", go_runtime.problem(str(root)))
+            self.assertIsNone(go_runtime.recorded({"go": str(root)}))
+            with mock.patch.object(go_runtime, "SYSTEM_GO", self.root / "no" / "go"), \
+                    mock.patch.object(go_runtime.shutil, "which",
+                                      return_value=str(root / "bin" / "go")):
+                self.assertIsNone(go_runtime.detect(), "never auto-detected")
+        elsewhere = self.root / "srv" / "hermes-home"
+        inside = install(elsewhere / "toolchains" / "go")
+        with mock.patch.dict(os.environ, {"HERMES_HOME": str(elsewhere)}):
+            self.assertIn("which holds credentials", go_root.unsafe(inside),
+                          "wherever HERMES_HOME points")
+        self.assertEqual(go_root.unsafe(inside), "", "and only while it is the Hermes home")
+        for legitimate in (self.home / "sdk" / "go1.23.4", self.home / "go",
+                           self.home / ".local" / "share" / "mise" / "installs" / "go" / "1.23.4",
+                           self.home / ".asdf" / "installs" / "golang" / "1.23.4" / "go",
+                           Path("/usr/local/go"), Path("/usr/lib/go-1.22"), Path("/opt/go")):
+            with self.subTest(legitimate=str(legitimate)):
+                self.assertEqual(go_root.unsafe(legitimate), "",
+                                 "a real install's own directory is not refused")
+
+    def test_a_directory_with_a_bin_go_is_not_thereby_a_go_distribution(self):
+        """The test that does not depend on naming every place a secret can live: a Go root has
+        a top-level VERSION file naming a go release. A home or a profile directory does not."""
+        self.assertEqual(go_root.not_a_distribution(self.good), "")
+        for name, make in (("no VERSION", lambda r: (r / "VERSION").unlink()),
+                           ("not a release", lambda r: (r / "VERSION").write_text("1.0\n")),
+                           ("empty", lambda r: (r / "VERSION").write_text("")),
+                           ("a directory", lambda r: ((r / "VERSION").unlink(),
+                                                      (r / "VERSION").mkdir())),
+                           ("a link", lambda r: ((r / "VERSION").unlink(), (r / "VERSION")
+                                                 .symlink_to(self.good / "VERSION")))):
+            with self.subTest(name=name):
+                root = install(self.root / f"plain-{name.replace(' ', '-')}")
+                make(root)
+                self.assertIn("not a Go distribution", go_runtime.problem(str(root)))
+                self.assertIsNone(go_runtime.recorded({"go": str(root)}))
+        for release in ("go1.23.4", "go1.24rc1", "go1.22.0 linux/amd64"[:8], "go1.25-devel_abc123"):
+            (self.good / "VERSION").write_text(release + "\n")
+            self.assertEqual(go_root.not_a_distribution(self.good), "", release)
 
     def test_the_eventual_bind_never_holds_an_unsafe_root(self):
         """F9, at the bind itself: whatever the runtime file says, the argv a turn would run
@@ -121,7 +189,8 @@ class Roots(Base):
             dirs[name].mkdir()
         query = self.root / "query"
         query.write_text("q\n")
-        for recorded in ("/", str(self.home), str(alias), str(self.home.parent)):
+        profile = install(self.hermes / "profiles" / "default")
+        for recorded in ("/", str(self.home), str(alias), str(self.home.parent), str(profile)):
             with self.subTest(recorded=recorded):
                 go = runtime_detect.turn_paths(
                     {"source": "/s", "venv": "/v", "runtime": "/r", "go": recorded})["go"]
@@ -157,6 +226,7 @@ class Roots(Base):
 
         def linked_binary(target):
             def make(root):
+                (root / "VERSION").write_text("go1.23.4\n")
                 (root / "bin").mkdir()
                 (root / "libexec").mkdir()
                 shutil.copy(self.good / "bin" / "go", root / "libexec" / "go")
@@ -166,16 +236,24 @@ class Roots(Base):
                 ("an absolute link out of the root", linked_binary(lambda r: outside / "bin" / "go")),
                 ("an absolute link back into the root", linked_binary(lambda r: r / "libexec" / "go")),
                 ("a relative link", linked_binary(lambda r: "../libexec/go")),
-                ("bin itself is a link", lambda r: (r / "bin").symlink_to(outside / "bin"))):
+                ("bin itself is a link", lambda r: ((r / "VERSION").write_text("go1.23.4\n"),
+                                                    (r / "bin").symlink_to(outside / "bin")))):
             with self.subTest(name=name):
                 self.assertIn("reached through a link", root_with(make))
 
         def not_executable(root):
+            root.rmdir()
             install(root)
             (root / "bin" / "go").chmod(0o644)
         self.assertIn("is not executable", root_with(not_executable))
-        self.assertIn("does not exist", root_with(lambda r: (r / "bin").mkdir()))
-        self.assertIn("does not exist", root_with(lambda r: (r / "bin" / "go").mkdir(parents=True)))
+        def bare(make):
+            def built(root):
+                (root / "VERSION").write_text("go1.23.4\n")
+                make(root)
+            return built
+        self.assertIn("does not exist", root_with(bare(lambda r: (r / "bin").mkdir())))
+        self.assertIn("does not exist",
+                      root_with(bare(lambda r: (r / "bin" / "go").mkdir(parents=True))))
 
 
 class Detection(Base):
@@ -206,6 +284,10 @@ class Detection(Base):
         wrapper.write_text("#!/bin/sh\n")
         wrapper.chmod(0o755)
         self.assertIsNone(self.detect(nothing, wrapper), "not <root>/bin/go")
+        no_version = install(self.root / "tools")
+        (no_version / "VERSION").unlink()
+        self.assertIsNone(self.detect(nothing, no_version / "bin" / "go"),
+                          "a bin/go in a directory that is not a Go distribution")
         (self.good / "bin" / "go").chmod(0o644)
         self.assertIsNone(self.detect(self.good / "bin" / "go", None), "not executable")
 
@@ -340,6 +422,122 @@ class RealSandbox(Base):
         version, why = self.version(broken)
         self.assertEqual(version, "")
         self.assertIn("did not run in a seat's sandbox", why)
+
+
+@unittest.skipUnless(shutil.which("bwrap"), "needs bubblewrap")
+class RealBind(Base):
+    """F10, at the real bind: a profile directory inside the Hermes home, holding a real
+    ``bin/go`` and a credential. A real bubblewrap turn-shaped sandbox, mounted with what the
+    runtime file's ``go`` resolves to, must not be able to read that credential at /opt/go."""
+
+    def test_a_profile_recorded_as_the_go_root_is_not_readable_in_the_sandbox(self):
+        profile = install(self.hermes / "profiles" / "default")
+        (profile / "auth.json").write_text("fixture secret\n")
+        go = runtime_detect.turn_paths({"source": "/s", "venv": "/v", "runtime": "/r",
+                                        "go": str(profile)})["go"]
+        dirs = {}
+        for name in ("code", "venv", "runtime", "home", "work"):
+            dirs[name] = self.root / f"real-{name}"
+            dirs[name].mkdir()
+        query = self.root / "real-query"
+        query.write_text("q\n")
+        try:
+            done = contained.run(code=dirs["code"], venv=dirs["venv"], runtime=dirs["runtime"],
+                                 home=dirs["home"], checkout=dirs["work"], rust=None, go=go,
+                                 query=query, checkout_writable=False, timeout=60,
+                                 entry=["/bin/sh", "-c", "cat /opt/go/auth.json; ls /opt/go"])
+        except (OSError, subprocess.SubprocessError) as exc:
+            self.skipTest(f"bubblewrap could not start here: {exc}")
+        out = done.stdout.decode(errors="replace") if isinstance(done.stdout, bytes) else done.stdout
+        self.assertNotIn("fixture secret", out or "")
+        self.assertNotEqual(done.returncode, 0, "there is no /opt/go to read")
+
+
+_ISOLATED = r"""
+import json, os, sys, tempfile
+sys.path.insert(0, "/work")
+from pathlib import Path
+from diaktoros import contained, go_root, go_runtime, runtime_detect
+go_runtime.SYSTEM_GO = Path("/nonexistent/go/bin/go")
+if os.environ.get("DK_MUTATE") == "node-helper":      # the rule F9 replaced, put back
+    go_root.unsafe = lambda root: ("unsafe" if runtime_detect._node_root_is_unsafe(root) else "")
+    go_root.not_a_distribution = lambda root: ""       # as it was: no identity test either
+base = Path(tempfile.mkdtemp())
+dirs = {}
+for name in ("code", "venv", "runtime", "home", "checkout"):
+    dirs[name] = base / name
+    dirs[name].mkdir()
+(base / "query").write_text("q\n")
+settings = {"source": "/s", "venv": "/v", "runtime": "/r", "go": "/"}
+go = runtime_detect.turn_paths(settings)["go"]
+argv = contained.command(**dirs, rust=None, query=base / "query", entry=["/bin/true"],
+                         checkout_writable=False, go=go)
+binds = [argv[i:i + 3] for i, a in enumerate(argv) if a == "--ro-bind" and argv[i + 2] == "/opt/go"]
+print(json.dumps({"real_bin": not Path("/bin").is_symlink() and Path("/bin/go").is_file(),
+                  "secret": Path("/home/agent/secret").read_text(),
+                  "problem": go_runtime.problem("/"),
+                  "detected": str(go_runtime.detect()), "recorded": str(go), "binds": binds}))
+"""
+
+
+@unittest.skipUnless(shutil.which("bwrap"), "needs bubblewrap")
+class IsolatedFilesystem(Base):
+    """F9 as it was reproduced: a real filesystem, built by bubblewrap, whose ``/bin`` is a real
+    directory holding a real, executable ``go``, with a home beside it. The plugin's own
+    functions run inside it. ``/`` must be refused, not detected, and never bound; and with the
+    old rule put back (``DK_MUTATE``) the same run must show the exposure, so this test is
+    known to see it."""
+
+    def run_inside(self, mutate: str = "") -> dict:
+        go = self.root / "fixture-go"
+        go.write_text("#!/bin/sh\necho 'go version go1.23.4 linux/amd64'\n")
+        go.chmod(0o755)
+        secret = self.root / "fixture-secret"
+        secret.write_text("fixture secret\n")
+        script = self.root / "inside.py"
+        script.write_text(_ISOLATED)
+        argv = ["bwrap", "--unshare-all", "--die-with-parent", "--ro-bind", "/usr", "/usr"]
+        for name in ("lib", "lib64", "lib32", "sbin"):          # merged-/usr hosts link these
+            host = Path("/") / name
+            if host.is_symlink():
+                argv += ["--symlink", os.readlink(host), str(host)]
+            elif host.is_dir():
+                argv += ["--ro-bind", str(host), str(host)]
+        for prefix in {sys.base_prefix, sys.prefix, str(Path(sys.executable).resolve().parents[1])}:
+            if not Path(prefix).is_relative_to("/usr"):           # a toolcache or venv interpreter
+                argv += ["--ro-bind", prefix, prefix]
+        argv += ["--ro-bind", "/etc", "/etc", "--proc", "/proc", "--dev", "/dev",
+                 "--tmpfs", "/tmp", "--dir", "/bin", "--ro-bind", str(go), "/bin/go",
+                 "--dir", "/home/agent", "--ro-bind", str(secret), "/home/agent/secret",
+                 "--ro-bind", str(REPO), "/work", "--ro-bind", str(script), "/inside.py",
+                 "--setenv", "HOME", "/home/agent", "--setenv", "PATH", "/bin",
+                 "--setenv", "HERMES_HOME", "/home/agent/.hermes",
+                 "--setenv", "DK_MUTATE", mutate, "--chdir", "/tmp",
+                 "--", sys.executable, "-I", "/inside.py"]
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+        if done.returncode != 0 and not done.stdout.strip():
+            if "namespace" in done.stderr.lower() or "permitted" in done.stderr.lower():
+                self.skipTest(f"no unprivileged namespaces here: {done.stderr.strip()[:200]}")
+            self.fail(f"the isolated filesystem did not run (rc {done.returncode}): "
+                      f"{done.stderr.strip()[-600:]}")
+        import json
+        return json.loads(done.stdout.strip().splitlines()[-1])
+
+    def test_a_real_bin_go_never_makes_the_filesystem_root_a_go_root(self):
+        seen = self.run_inside()
+        self.assertTrue(seen["real_bin"], "the fixture is a real /bin holding a real go")
+        self.assertEqual(seen["secret"], "fixture secret\n", "and a home worth protecting")
+        self.assertIn("is the filesystem root", seen["problem"])
+        self.assertEqual((seen["detected"], seen["recorded"], seen["binds"]),
+                         ("None", "None", []))
+
+    def test_this_filesystem_shows_the_exposure_when_the_old_rule_is_put_back(self):
+        seen = self.run_inside("node-helper")
+        self.assertTrue(seen["real_bin"])
+        self.assertEqual((seen["problem"], seen["detected"], seen["recorded"]), ("", "/", "/"),
+                         "the reproduction: with Node's exemption, / is accepted and detected")
+        self.assertEqual(seen["binds"], [["--ro-bind", "/", "/opt/go"]],
+                         "and the whole host would be bound")
 
 
 if __name__ == "__main__":

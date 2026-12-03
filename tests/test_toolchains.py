@@ -181,6 +181,7 @@ class Doctor(unittest.TestCase):
             (good / "bin").mkdir(parents=True)
             (good / "bin" / "go").write_text("#!/bin/sh\n")
             (good / "bin" / "go").chmod(0o755)
+            (good / "VERSION").write_text("go1.23.4\n")
             base = {key: "/x" for key in seat_model.HOST_KEYS}
             self.assertEqual(toolchain_checks.check_go(base).status, doctor.SKIPPED)
             self.assertEqual(toolchain_checks.check_go({**base, "go": ""}).status, doctor.SKIPPED)
@@ -216,6 +217,7 @@ class GoInTheSandbox(unittest.TestCase):
             self.dirs[name] = self.root / name
         (self.dirs["go"] / "bin").mkdir()
         (self.dirs["go"] / "bin" / "go").write_text("")
+        (self.dirs["go"] / "VERSION").write_text("go1.23.4\n")
         self.dirs["query"] = self.root / "query"
         self.dirs["query"].write_text("q\n")
 

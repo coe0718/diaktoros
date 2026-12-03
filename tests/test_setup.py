@@ -509,6 +509,7 @@ class Setup(unittest.TestCase):
         (go / "bin").mkdir(parents=True)
         (go / "bin" / "go").write_text("#!/bin/sh\n")
         (go / "bin" / "go").chmod(0o755)
+        (go / "VERSION").write_text("go1.23.4\n")
 
         def setup(*extra):
             with patch.object(runtime_detect, "detect", return_value={}):
