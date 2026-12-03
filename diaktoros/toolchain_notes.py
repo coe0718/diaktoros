@@ -33,7 +33,8 @@ _ASK = {"go": "go version", "node": "node --version", "rust": "cargo --version"}
 
 
 def _regular(path: Path) -> bytes | None:
-    """A regular, non-link file's first ``_MAX_MANIFEST`` bytes; ``None`` when it is not one."""
+    """A regular, non-link file's bytes, at most ``_MAX_MANIFEST + 1`` of them (so a caller can
+    tell a file it did not read to the end); ``None`` when it is not one."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     except OSError:
@@ -43,7 +44,7 @@ def _regular(path: Path) -> bytes | None:
             import stat
             if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                 return None
-            return handle.read(_MAX_MANIFEST)
+            return handle.read(_MAX_MANIFEST + 1)
     except OSError:
         return None
 
@@ -55,18 +56,21 @@ def used(checkout: Path) -> list[str]:
 
 
 def go_modules(checkout: Path) -> str:
-    """What the host can read about the root module, as one of four facts: ``"vendor-file"`` (a
+    """What the host can read about the root module, as one fact: ``"vendor-file"`` (a
     ``vendor/modules.txt`` exists), ``"no-require"`` (``go.mod`` has no ``require`` directive),
-    ``"require"`` (it has one, and there is no vendor file) or ``"unreadable"``. A reading of two
-    files, not a verdict: nothing is resolved, and a vendor file's contents are not looked at."""
+    ``"require"`` (it has one, and there is no vendor file), ``"too-large"`` (``go.mod`` is
+    longer than the host reads, so "no require" cannot be said of it: #2848) or
+    ``"unreadable"``. A reading of two files, not a verdict: nothing is resolved, and a vendor
+    file's contents are not looked at."""
     checkout = Path(checkout)
     if _regular(checkout / "vendor" / "modules.txt") is not None:
         return "vendor-file"
     manifest = _regular(checkout / "go.mod")
     if manifest is None:
         return "unreadable"
-    found = _REQUIRE.search(manifest.decode("utf-8", errors="replace"))
-    return "require" if found else "no-require"
+    if _REQUIRE.search(manifest[:_MAX_MANIFEST].decode("utf-8", errors="replace")):
+        return "require"            # true of the whole file, however long it is
+    return "too-large" if len(manifest) > _MAX_MANIFEST else "no-require"
 
 
 _GO_READ = {
@@ -74,6 +78,8 @@ _GO_READ = {
                    "were not checked)",
     "no-require": "go.mod has no `require` directive",
     "require": "go.mod has `require` directives and there is no vendor/modules.txt",
+    "too-large": "go.mod is longer than the 256 KiB the host reads, and that part has no "
+                 "`require` directive; the rest was not read",
     "unreadable": "go.mod could not be read as a regular file",
 }
 

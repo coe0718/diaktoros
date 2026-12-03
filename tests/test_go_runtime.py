@@ -65,7 +65,7 @@ class Roots(Base):
         alias.symlink_to(self.home)
         for spelled in (alias, self.home, self.root / "home"):
             with self.subTest(spelled=spelled.name):
-                self.assertIn("home directory or credential store",
+                self.assertIn("which a seat must never be handed",
                               go_runtime.problem(str(spelled)))
                 self.assertIsNone(go_runtime.recorded({"go": str(spelled)}),
                                   "what must not be mounted is not mounted")
@@ -74,7 +74,67 @@ class Roots(Base):
         with mock.patch("sys.platform", "linux"):
             found = runtime_detect.problems(
                 {"source": "/s", "venv": "/v", "runtime": "/r", "go": str(alias)})
-        self.assertIn("home directory or credential store", found["go"])
+        self.assertIn("which a seat must never be handed", found["go"])
+
+    def test_the_filesystem_root_and_whatever_contains_a_home_are_refused_with_no_exemption(self):
+        """F9: Go borrowed Node's helper, which lets ``/`` and ``/usr`` through because a seat
+        already sees a system Node there. Go's root is bound whole at /opt/go, so with a real
+        ``/bin/go`` the root was ``/``: accepted, auto-detected, and the entire host mounted."""
+        self.assertIn("is the filesystem root", go_runtime.unsafe(Path("/")))
+        self.assertIn("is the filesystem root", go_runtime.problem("/"))
+        base = {"source": "/s", "venv": "/v", "runtime": "/r"}
+        self.assertIsNone(go_runtime.recorded({"go": "/"}))
+        self.assertIsNone(runtime_detect.turn_paths({**base, "go": "/"})["go"],
+                          "so nothing is bound at /opt/go")
+        with mock.patch("sys.platform", "linux"):
+            self.assertIn("filesystem root", runtime_detect.problems({**base, "go": "/"})["go"])
+        for held in ("/home", "/root", "/etc", "/var", "/Users"):
+            with self.subTest(held=held):
+                self.assertIn("must never be handed", go_runtime.unsafe(Path(held)))
+        for someone in ("/home/another", "/Users/another"):
+            self.assertIn("is a home directory", go_runtime.unsafe(Path(someone)))
+        self.assertEqual(go_runtime.unsafe(Path("/home/another/sdk/go")), "",
+                         "an install inside a home is that install, not the home")
+        store = self.root / "srv" / "hermes"
+        with mock.patch.dict(os.environ, {"HERMES_HOME": str(store)}):
+            for root in (store, store.parent):
+                self.assertIn("must never be handed", go_runtime.unsafe(root))
+            self.assertEqual(go_runtime.unsafe(store.parent / "go"), "")
+        # Node's helper really does exempt these two: the rule Go must not inherit.
+        self.assertFalse(runtime_detect._node_root_is_unsafe(Path("/")))
+        self.assertEqual(go_runtime.unsafe(Path("/usr")), "",
+                         "/usr holds no home and a seat already sees it: not this rule's concern")
+        self.assertEqual(go_runtime.unsafe(self.good), "")
+        for store in (".ssh", ".config", ".local"):
+            if store in runtime_detect._NODE_UNSAFE_UNDER_HOME:
+                self.assertIn("credential or state store", go_runtime.unsafe(self.home / store))
+
+    def test_the_eventual_bind_never_holds_an_unsafe_root(self):
+        """F9, at the bind itself: whatever the runtime file says, the argv a turn would run
+        binds nothing at /opt/go for ``/``, a home, or a link to one."""
+        install(self.home)
+        alias = self.root / "alias"
+        alias.symlink_to(self.home)
+        dirs = {}
+        for name in ("code", "venv", "runtime", "home", "checkout"):
+            dirs[name] = self.root / f"bind-{name}"
+            dirs[name].mkdir()
+        query = self.root / "query"
+        query.write_text("q\n")
+        for recorded in ("/", str(self.home), str(alias), str(self.home.parent)):
+            with self.subTest(recorded=recorded):
+                go = runtime_detect.turn_paths(
+                    {"source": "/s", "venv": "/v", "runtime": "/r", "go": recorded})["go"]
+                argv = contained.command(**dirs, rust=None, query=query, entry=["/bin/true"],
+                                         checkout_writable=False, go=go)
+                self.assertNotIn(contained.GO_MOUNT, argv)
+                self.assertNotIn(recorded, [argv[i + 1] for i, a in enumerate(argv[:-1])
+                                            if a == "--ro-bind"])
+        go = runtime_detect.turn_paths(
+            {"source": "/s", "venv": "/v", "runtime": "/r", "go": str(self.good)})["go"]
+        argv = contained.command(**dirs, rust=None, query=query, entry=["/bin/true"],
+                                 checkout_writable=False, go=go)
+        self.assertIn(("--ro-bind", str(self.good), "/opt/go"), list(zip(argv, argv[1:], argv[2:])))
 
     def test_a_link_to_a_good_root_mounts_the_real_directory(self):
         alias = self.root / "current"
@@ -93,6 +153,7 @@ class Roots(Base):
             root.mkdir()
             make(root)
             return go_runtime.problem(str(root))
+
 
         def linked_binary(target):
             def make(root):
@@ -147,6 +208,17 @@ class Detection(Base):
         self.assertIsNone(self.detect(nothing, wrapper), "not <root>/bin/go")
         (self.good / "bin" / "go").chmod(0o644)
         self.assertIsNone(self.detect(self.good / "bin" / "go", None), "not executable")
+
+    def test_a_real_bin_go_at_the_filesystem_root_is_never_detected(self):
+        """F9: with a real ``/bin`` holding a real ``go``, detection returned ``/``. The binary
+        resolving to ``/bin/go`` (or ``/home/x/bin/go``) must detect nothing."""
+        for real in (Path("/bin/go"), self.home.parent / "bin" / "go"):
+            with self.subTest(real=str(real)), \
+                    mock.patch.object(go_runtime, "_resolved", return_value=real), \
+                    mock.patch.object(go_runtime.shutil, "which", return_value=str(real)):
+                self.assertIsNone(go_runtime.detect())
+                self.assertIsNone(runtime_detect._go())
+                self.assertNotIn("go", runtime_detect.detect())
 
     def test_runtime_detects_go_through_this_module(self):
         with mock.patch.object(go_runtime, "detect", return_value=self.good):
