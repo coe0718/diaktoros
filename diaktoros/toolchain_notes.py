@@ -6,9 +6,14 @@ Two rules, both learned in review:
   build" is not: a seat's PATH also holds /usr/bin and the venv. So a missing runtime is told as
   a host fact, with the command that settles it, and the seat goes by what that shows (#2836
   review, F2).
-* **Attempt, then report.** Nothing here tells a seat a build will fail. A Go module that needs
-  only the standard library builds offline; so does a vendored one. The seat runs what runs,
-  says what did not, and never claims a build or a test it did not run (#2837 review, F3, F4).
+* **Attempt, then report.** Nothing here tells a seat a build will fail, or that one will
+  succeed. The seat runs what applies, says what did not run, and never claims a build or a
+  test it did not run (#2837 review, F3, F4).
+* **Facts, not verdicts.** What the host read from a manifest is said as what it read, with
+  what it did not check. It never decides whose fault a failure is: a missing-module error can
+  be this sandbox's missing network, or a PR that removed a vendor tree or broke ``go.mod``. And
+  it never speaks for a runtime it is not describing: an absent Node says nothing about Go
+  (#2837 review, F8).
 
 Rust has its own note (``deps.seat_note``): its dependencies are prefetched and its toolchain
 is probed. This module covers the runtimes with neither: Go and Node.
@@ -50,33 +55,39 @@ def used(checkout: Path) -> list[str]:
 
 
 def go_modules(checkout: Path) -> str:
-    """``"vendored"``, ``"none"`` (``go.mod`` requires no module) or ``"unvendored"``, for the
-    head's root module. Anything unreadable is ``"unvendored"``: the cautious reading."""
+    """What the host can read about the root module, as one of four facts: ``"vendor-file"`` (a
+    ``vendor/modules.txt`` exists), ``"no-require"`` (``go.mod`` has no ``require`` directive),
+    ``"require"`` (it has one, and there is no vendor file) or ``"unreadable"``. A reading of two
+    files, not a verdict: nothing is resolved, and a vendor file's contents are not looked at."""
     checkout = Path(checkout)
     if _regular(checkout / "vendor" / "modules.txt") is not None:
-        return "vendored"
+        return "vendor-file"
     manifest = _regular(checkout / "go.mod")
     if manifest is None:
-        return "unvendored"
-    return "unvendored" if _REQUIRE.search(manifest.decode("utf-8", errors="replace")) else "none"
+        return "unreadable"
+    found = _REQUIRE.search(manifest.decode("utf-8", errors="replace"))
+    return "require" if found else "no-require"
+
+
+_GO_READ = {
+    "vendor-file": "a vendor/modules.txt exists (its contents, and whether it agrees with go.mod, "
+                   "were not checked)",
+    "no-require": "go.mod has no `require` directive",
+    "require": "go.mod has `require` directives and there is no vendor/modules.txt",
+    "unreadable": "go.mod could not be read as a regular file",
+}
 
 
 def _go_mounted(checkout: Path) -> str:
-    start = ("- Go: mounted read-only at /opt/go. The sandbox has no network and the host "
-             "fetched no modules (GOPROXY=off, GOTOOLCHAIN=local). ")
-    state = go_modules(checkout)
-    if state == "vendored":
-        what = "This head vendors its modules (vendor/modules.txt), so its builds run offline. "
-    elif state == "none":
-        what = ("This head's go.mod requires no modules, so it needs only the standard library "
-                "and its builds run offline. ")
-    else:
-        what = ("This head's go.mod requires modules that are not vendored: a package that "
-                "imports one fails with a missing-module error, which is the sandbox, not the "
-                "PR. Packages that need only the standard library still build and test. ")
-    return (start + what + "Run the builds and tests that apply (`go build ./...`, `go vet ./...`, "
-            "`go test ./...`, or scoped to the packages the change touches) and report what "
-            "actually happened; say plainly which ones could not run and why.")
+    return ("- Go: mounted read-only at /opt/go. The sandbox has no network and the host fetched "
+            "no modules (GOPROXY=off, GOTOOLCHAIN=local). What the host read at this head's "
+            f"root, and checked no further: {_GO_READ[go_modules(checkout)]}. Run the builds and "
+            "tests that apply (`go build ./...`, `go vet ./...`, `go test ./...`, or scoped to "
+            "the packages the change touches) and report what actually happened, with the "
+            "command. If one fails, read the error before saying why: the host has not decided "
+            "whether a failure is this sandbox's missing network or the change itself, and a "
+            "change can also remove a vendor tree or break go.mod. Say plainly which commands "
+            "could not run.")
 
 
 def _absent(key: str, waived: bool) -> str:
@@ -88,17 +99,22 @@ def _absent(key: str, waived: bool) -> str:
             "if it does not answer does the rest of this note apply.")
 
 
+# What follows only if the seat's own check finds the runtime absent, and only for that runtime's
+# part of the change: another runtime in the same checkout is described on its own line.
 _UNBUILT = {
-    "fixer": ("  Then you cannot build or test your fix here: check it by reading, and say in "
-              "your published answers that it is unbuilt."),
-    "adjudicator": ("  Then neither seat could build either. Rule on what can be shown from the "
-                    "code; a finding or answer that rests only on the missing build is not "
-                    "evidence either way."),
+    "fixer": ("  Then the {label} part of your fix cannot be built or tested here: check that part "
+              "by reading, and say in your published answers that it is unbuilt. This says "
+              "nothing about any other runtime in this note."),
+    "adjudicator": ("  Then neither seat could build the {label} part either. Rule on what can "
+                    "be shown from the code; a finding or answer that rests only on that missing "
+                    "build is not evidence either way. This says nothing about any other "
+                    "runtime in this note."),
 }
-_UNBUILT_REVIEW = ("  Then judge by reading the code and the diff. That the build could not run is "
-                   "not by itself a finding and not by itself a reason to request changes: say "
-                   "plainly in your review what you could not run, and base the verdict on what "
-                   "you can show from the code.")
+_UNBUILT_REVIEW = ("  Then judge the {label} part by reading the code and the diff. That it could "
+                   "not be built here is not by itself a finding and not by itself a reason to "
+                   "request changes: say plainly in your review what you could not run, and base "
+                   "the verdict on what you can show. This says nothing about any other runtime "
+                   "in this note.")
 
 
 def seat_note(loop: dict, checkout: Path, mounted: dict, role: str) -> str:
@@ -112,7 +128,8 @@ def seat_note(loop: dict, checkout: Path, mounted: dict, role: str) -> str:
             continue
         if mounted.get(key) is None:
             lines.append(_absent(key, key in waived))
-            lines.append(_UNBUILT.get(role, _UNBUILT_REVIEW))
+            lines.append(_UNBUILT.get(role, _UNBUILT_REVIEW).format(
+                label=toolchains.REGISTRY[key].label))
         elif key == "go":
             lines.append(_go_mounted(checkout))
     return "\n".join(["Runtimes (host-checked before this turn):", *lines]) if lines else ""

@@ -132,7 +132,30 @@ class Doctor(unittest.TestCase):
         self.assertIn("needs Go (go.mod", found.detail)
         self.assertNotIn("Rust", found.detail)
         self.assertIn("hermes dk setup --go PATH", found.fix)
-        self.assertIn("hermes dk set --loop widgets --waive-toolchain go", found.fix)
+        self.assertIn("`hermes dk set --loop widgets --waive-toolchain go`", found.fix)
+
+    def test_the_suggested_waiver_keeps_existing_waivers_and_covers_every_missing_runtime(self):
+        """#2847: ``--waive-toolchain`` replaces the list. A command naming only the newly
+        missing runtime dropped the others, and one command per runtime undid each other.
+        Applying the one suggested command must leave nothing missing."""
+        from types import SimpleNamespace
+        loop = {**LOOP, "toolchains_waived": ["rust"]}
+        with mock.patch("diaktoros.gh.fetch",
+                        return_value=(listing("Cargo.toml", "go.mod", "package.json"), "")):
+            found = toolchain_checks.check_needs(loop, {})
+        self.assertEqual(found.status, doctor.MISMATCH)
+        self.assertIn("needs Node, Go", found.detail)
+        command = ("hermes dk set --loop widgets --waive-toolchain rust "
+                   "--waive-toolchain node --waive-toolchain go")
+        self.assertIn(f"`{command}`", found.fix)
+        self.assertEqual(found.fix.count("hermes dk set "), 1, "one command, not one per runtime")
+        flags = command.split()[5:]
+        changes = {}
+        toolchains.set_waived(SimpleNamespace(waive_toolchain=flags[1::2],
+                                              no_waived_toolchains=False), loop, changes, Exception)
+        after = {**loop, **changes}
+        self.assertEqual(after["toolchains_waived"], ["rust", "node", "go"])
+        self.assertEqual(toolchains.missing(["rust", "node", "go"], {}, after), [])
 
     def test_recorded_or_waived_or_not_needed_is_verified(self):
         self.assertEqual(self.check(["go.mod"], {"go": "/g"}).status, doctor.VERIFIED)

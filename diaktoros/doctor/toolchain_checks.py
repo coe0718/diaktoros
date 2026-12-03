@@ -62,13 +62,14 @@ def check_needs(loop: dict, settings: dict, offline: bool = False) -> doctor.Che
     lacking = toolchains.missing(needs, settings, loop)
     if lacking:
         labels = ", ".join(toolchains.REGISTRY[key].label for key in lacking)
-        fixes = "; ".join(f"`hermes dk setup --{key} PATH`, or `{toolchains.waive_command(loop, key)}`"
-                          for key in lacking)
+        record = "; ".join(f"`hermes dk setup --{key} PATH`" for key in lacking)
         markers = ", ".join(toolchains.REGISTRY[key].markers[0] for key in lacking)
         return doctor.Check(name, doctor.MISMATCH,
                             f"{loop['repo']} needs {labels} ({markers} at its root), which this "
                             "host does not record: seats could not build or test it",
-                            f"install it and record it ({fixes} to review by reading instead)")
+                            f"install and record: {record}. Or review by reading instead, "
+                            f"keeping this loop's other waivers: "
+                            f"`{toolchains.waive_command(loop, lacking)}`")
     if not needs:
         return doctor.Check(name, doctor.VERIFIED, "the repository's root names no runtime "
                             f"the registry knows ({', '.join(toolchains.REGISTRY)})")

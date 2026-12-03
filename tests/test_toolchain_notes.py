@@ -6,6 +6,10 @@
 * F4: every unvendored ``go.mod`` was told "builds will fail" and "you cannot build or test",
   a standard-library-only module included. Nothing here says a build will fail: the seat is
   told what the host did and to run what runs.
+* F8: the replacement decided things too. It called any missing-module error "the sandbox, not
+  the PR", said any ``vendor/modules.txt`` means builds run offline, and told a fixer with no
+  Node that it could not build its fix at all, Go included. The note now says what the host
+  read and what it did not check, decides no cause, and scopes each runtime to itself.
 """
 from __future__ import annotations
 
@@ -22,7 +26,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from diaktoros import toolchain_notes as notes, trusted_turn  # noqa: E402
 
 GO = Path("/host/go")
-NEVER = ("will fail", "cannot build or test your fix here: check", "Judge by reading")
+# Verdicts the host has no standing to give (F4, F8): that a build fails or succeeds, whose
+# fault a failure is, and anything about the whole fix when only one runtime is absent.
+NEVER = ("will fail", "builds run offline", "the sandbox, not the PR", "not the PR",
+         "cannot build or test your fix here", "Judge by reading", "still build and test")
 
 
 class Base(unittest.TestCase):
@@ -56,50 +63,68 @@ class Reading(Base):
         (self.head / "Cargo.toml").mkdir()
         self.assertEqual(notes.used(self.head), ["node", "go"])
 
-    def test_go_modules_tells_none_from_vendored_from_unvendored(self):
-        for text, state in (("module x\n\ngo 1.22\n", "none"),
-                            ("module x\ngo 1.22\n// require nothing\n", "none"),
-                            ("module x\nrequire example.com/y v1.2.3\n", "unvendored"),
-                            ("module x\n\nrequire (\n\texample.com/y v1.2.3\n)\n", "unvendored"),
-                            ("module x\n\trequire example.com/y v1.2.3\n", "unvendored")):
+    def test_go_modules_reports_what_was_read_as_one_of_four_facts(self):
+        for text, state in (("module x\n\ngo 1.22\n", "no-require"),
+                            ("module x\ngo 1.22\n// require nothing\n", "no-require"),
+                            ("module x\nrequire example.com/y v1.2.3\n", "require"),
+                            ("module x\n\nrequire (\n\texample.com/y v1.2.3\n)\n", "require"),
+                            ("module x\n\trequire example.com/y v1.2.3\n", "require")):
             with self.subTest(text=text):
                 self.write("go.mod", text)
                 self.assertEqual(notes.go_modules(self.head), state)
-        self.write("vendor/modules.txt", "# example.com/y v1.2.3\n")
-        self.assertEqual(notes.go_modules(self.head), "vendored")
+        self.write("vendor/modules.txt", "")
+        self.assertEqual(notes.go_modules(self.head), "vendor-file")
         (self.head / "vendor" / "modules.txt").unlink()
         (self.head / "go.mod").unlink()
-        self.assertEqual(notes.go_modules(self.head), "unvendored", "unreadable is the cautious reading")
+        self.assertEqual(notes.go_modules(self.head), "unreadable")
+        (self.head / "go.mod").symlink_to(self.head / "vendor")
+        self.assertEqual(notes.go_modules(self.head), "unreadable", "a link is not read")
 
 
 class MountedGo(Base):
-    def test_a_standard_library_only_module_is_told_it_builds(self):
+    def assert_facts_only(self, note: str, fact: str) -> None:
+        self.assertIn(f"checked no further: {fact}.", note)
+        self.assertIn("report what actually happened", note)
+        self.assertIn("the host has not decided whether a failure is this sandbox's missing "
+                      "network or the change itself", note)
+        for never in NEVER:
+            self.assertNotIn(never, note)
+
+    def test_a_standard_library_only_module_is_told_to_build_never_that_it_cannot(self):
         """F4's probe: a go.mod with no requirements and a main.go importing only fmt."""
         self.write("go.mod", "module example.com/tiny\n\ngo 1.22\n")
         self.write("main.go", 'package main\nimport "fmt"\nfunc main() { fmt.Println("hi") }\n')
         for role in ("fixer", "reviewer", "adjudicator"):
             with self.subTest(role=role):
-                note = self.note(role, go=GO)
-                self.assertIn("requires no modules", note)
-                self.assertIn("its builds run offline", note)
-                self.assertIn("report what actually happened", note)
-                for never in NEVER:
-                    self.assertNotIn(never, note)
+                self.assert_facts_only(self.note(role, go=GO), "go.mod has no `require` directive")
 
-    def test_an_unvendored_dependency_is_named_as_the_sandbox_and_the_rest_still_runs(self):
+    def test_unvendored_requirements_are_a_fact_and_the_cause_of_a_failure_is_not_decided(self):
+        """F8: this head may be one whose PR removed the vendor tree or broke go.mod. The host
+        cannot tell, so it must not call a missing-module error the sandbox's."""
         self.write("go.mod", "module x\n\nrequire example.com/y v1.2.3\n")
-        note = self.note(go=GO)
-        self.assertIn("requires modules that are not vendored", note)
-        self.assertIn("missing-module error, which is the sandbox, not the PR", note)
-        self.assertIn("only the standard library still build and test", note)
-        self.assertIn("say plainly which ones could not run", note)
-        for never in NEVER:
-            self.assertNotIn(never, note)
+        note = self.note("reviewer", go=GO)
+        self.assert_facts_only(note, "go.mod has `require` directives and there is no "
+                                     "vendor/modules.txt")
+        self.assertIn("a change can also remove a vendor tree or break go.mod", note)
 
-    def test_a_vendored_tree_is_told_it_builds(self):
+    def test_a_vendor_file_is_said_to_exist_never_to_prove_the_build_runs(self):
+        """F8: an empty or stale vendor/modules.txt proves nothing about the build."""
         self.write("go.mod", "module x\n\nrequire example.com/y v1.2.3\n")
-        self.write("vendor/modules.txt", "# example.com/y v1.2.3\n")
-        self.assertIn("vendors its modules", self.note(go=GO))
+        for contents in ("", "# example.com/other v9.9.9\n", "# example.com/y v1.2.3\n"):
+            with self.subTest(contents=contents):
+                self.write("vendor/modules.txt", contents)
+                self.assert_facts_only(
+                    self.note(go=GO), "a vendor/modules.txt exists (its contents, and whether it "
+                                      "agrees with go.mod, were not checked)")
+
+    def test_an_unreadable_manifest_is_said_as_that(self):
+        self.write("go.mod", "module x\n")
+        (self.head / "go.mod").unlink()
+        (self.head / "go.mod").mkdir()
+        self.write("go.mod/keep")
+        self.assertEqual(notes.used(self.head), [], "a directory is not the manifest: no note")
+        self.assertEqual(notes._GO_READ[notes.go_modules(self.head)],
+                         "go.mod could not be read as a regular file")
 
 
 class Absent(Base):
@@ -108,9 +133,9 @@ class Absent(Base):
         got no build-environment note at all."""
         self.write("go.mod", "module x\n\nrequire example.com/y v1.2.3\n")
         self.write("vendor/modules.txt", "# example.com/y v1.2.3\n")
-        for role, then in (("fixer", "say in your published answers that it is unbuilt"),
-                           ("reviewer", "not by itself a reason to request changes"),
-                           ("adjudicator", "is not evidence either way")):
+        for role, then in (("fixer", "the Go part of your fix cannot be built or tested here"),
+                           ("reviewer", "judge the Go part by reading"),
+                           ("adjudicator", "neither seat could build the Go part either")):
             with self.subTest(role=role):
                 note = self.note(role, waived=["go"])
                 self.assertIn("the operator waived Go for this loop, so the host mounts none", note)
@@ -119,6 +144,23 @@ class Absent(Base):
                 self.assertIn(then, note)
                 self.assertLess(note.index("Only if it does not answer"), note.index(then),
                                 "the unbuilt guidance is conditional on the check failing")
+
+    def test_an_absent_runtime_says_nothing_about_another_that_is_mounted(self):
+        """F8's mixed checkout: package.json and go.mod, no Node, Go mounted. The fixer was told
+        "you cannot build or test your fix here" beside an instruction to run the Go builds."""
+        self.write("package.json", "{}")
+        self.write("go.mod", "module x\n\ngo 1.22\n")
+        for role in ("fixer", "reviewer", "adjudicator"):
+            with self.subTest(role=role):
+                note = self.note(role, go=GO)
+                self.assertNotIn("cannot build or test your fix here", note)
+                self.assertNotIn("neither seat could build either", note)
+                self.assertNotIn("judge by reading the code", note)
+                self.assertIn("Node part", note)
+                self.assertIn("This says nothing about any other runtime in this note.", note)
+                self.assertIn("- Go: mounted read-only at /opt/go", note)
+                self.assertIn("Run the builds and tests that apply", note)
+                self.assertNotIn("Go part", note, "Go is mounted: nothing about it is unbuilt")
 
     def test_a_runtime_that_is_neither_mounted_nor_waived_is_said_as_a_host_fact(self):
         self.write("package.json", "{}")
@@ -169,9 +211,20 @@ class InTheQuery(Base):
     def test_a_mounted_standard_library_module_is_never_told_it_cannot_build(self):
         self.write("go.mod", "module x\n\ngo 1.22\n")
         text = self.query("fixer", mounted=(("node", None), ("go", GO)))
-        self.assertIn("requires no modules", text)
+        self.assertIn("go.mod has no `require` directive", text)
         self.assertNotIn("You cannot build or test", text)
         self.assertNotIn("will fail on missing", text)
+
+    def test_the_query_decides_no_cause_and_keeps_runtimes_apart(self):
+        """F8, through the turn's own writer: a head with unvendored requirements and an absent
+        Node. No verdict on a failure's cause, and Node's absence leaves Go's line alone."""
+        self.write("go.mod", "module x\n\nrequire example.com/y v1.2.3\n")
+        self.write("package.json", "{}")
+        text = self.query("fixer", mounted=(("node", None), ("go", GO)))
+        for never in NEVER:
+            self.assertNotIn(never, text)
+        self.assertIn("the Node part of your fix cannot be built or tested here", text)
+        self.assertIn("the host has not decided whether a failure", text)
 
     def test_a_checkout_with_no_registry_runtime_and_a_triage_turn_get_no_runtimes_note(self):
         self.write("README.md")
