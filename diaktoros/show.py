@@ -265,6 +265,10 @@ def _rows_identity(plain, tokens, enable, loop) -> None:  # noqa: ANN001
           "the login the reviewer seat acts as", derived="seats.reviewer.login")
     plain("read_token", ("read_token",), loop.get("read_token"),
           "login the gates read GitHub as (the reader; never a seat)")
+    plain("toolchains_waived", ("toolchains_waived",), list(loop.get("toolchains_waived") or []),
+          "runtimes the repository needs that seats review by reading (set --waive-toolchain)",
+          on=bool(loop.get("toolchains_waived")),
+          off="every runtime the repository needs must be recorded on this host")
     plain("tokens", ("tokens",), {k: str(v) for k, v in tokens.items()},
           "login -> token file path (paths only; token values are never read)")
     plain("apps", ("apps",),

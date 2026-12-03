@@ -39,6 +39,7 @@ from .util import atomic_write
 
 HOST_KEYS = ("source", "venv", "runtime")     # required: no turn starts without them
 RUST_KEY = "rust"   # an optional host path on Linux: absent or "" is none
+GO_KEY = "go"       # an optional host path (``toolchains.REGISTRY``): absent or "" is none
 NODE_KEY = "node"   # an optional host path: absent or "" is none (#1149)
 # Keys of the runtime file that are not host paths, kept as they are when setup rewrites it.
 _KEPT_KEYS = ("model", "upstream", "key_file", "seats")
@@ -136,6 +137,19 @@ def _rust() -> Path | None:
         if ".cargo" not in cargo.parts and cargo.parent.name == "bin":
             return cargo.parent.parent
     return None
+
+
+def _go() -> Path | None:
+    """The host's Go install root, or ``None`` (``go_runtime.detect``)."""
+    from . import go_runtime
+    return go_runtime.detect()
+
+
+def recorded_go(settings: dict) -> Path | None:
+    """The Go root a turn's sandbox mounts at ``/opt/go`` (``go_runtime.recorded``): the canonical
+    directory, and ``None`` for none recorded or one that must not be mounted."""
+    from . import go_runtime
+    return go_runtime.recorded(settings)
 
 
 # Install roots whose ``bin/node`` a seat already runs: the sandbox's PATH holds only /usr/bin and
@@ -348,11 +362,12 @@ def rust_required() -> bool:
 
 
 def turn_paths(settings: dict) -> dict:
-    """``trusted_turn.run_turn``'s host paths from the runtime file: the ``HOST_KEYS``, the
-    recorded Rust (``recorded_rust``) and the recorded Node (``recorded_node``), so every caller
-    mounts what the worker does."""
+    """``trusted_turn.run_turn``'s host paths from the runtime file: the ``HOST_KEYS`` and the
+    recorded optional runtimes (``recorded_rust``, ``recorded_node``, ``recorded_go``), so every
+    caller mounts what the worker does."""
     return {**{key: Path(settings[key]) for key in HOST_KEYS},
-            RUST_KEY: recorded_rust(settings), NODE_KEY: recorded_node(settings)}
+            RUST_KEY: recorded_rust(settings), NODE_KEY: recorded_node(settings),
+            GO_KEY: recorded_go(settings)}
 
 
 def node_version(root: Path | None = None) -> tuple[Path | None, str]:
@@ -462,7 +477,7 @@ def detect() -> dict[str, str]:
     if venv is None:
         venv = _venv(source)
     found = {"source": source, "venv": venv,
-             "runtime": runtime_for(venv) if venv else None, "rust": _rust(),
+             "runtime": runtime_for(venv) if venv else None, "rust": _rust(), GO_KEY: _go(),
              NODE_KEY: _node_install()}     # a /usr install too: it is what seats get (#2478 F11)
     return {key: str(value) for key, value in found.items() if value is not None}
 
@@ -621,6 +636,10 @@ def problems(settings: dict) -> dict[str, str]:
             out[RUST_KEY] = f"{rust}/bin/cargo does not exist"
     elif rust_required():
         out[RUST_KEY] = "not set"
+    from . import go_runtime
+    why = go_runtime.problem(settings.get(GO_KEY))
+    if why:
+        out[GO_KEY] = why
     if sys.platform == "darwin":
         out.update(native_problems(settings))
     return out

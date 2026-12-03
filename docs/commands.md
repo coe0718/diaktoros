@@ -555,8 +555,8 @@ later with `set --adjudicator-profile P` / `set --adjudicator off`
 **Defaults and limits.** Seat/login/host defaults come from the form; missing answers are
 prompted interactively. Token paths default to the form or a suggested key-file path. Runtime
 `--source` (Hermes checkout), `--venv` (its Python environment), `--runtime` (Python base install)
-override detection, and so do `--rust` (the optional toolchain root) and `--node` (the optional
-Node root seats get); `--rust ""` or `--node ""` records none. `--admin-token` is a login; its separate file
+override detection, and so do `--rust` (the optional toolchain root), `--node` (the optional
+Node root seats get) and `--go` (the optional Go root); `""` for any of the three records none. `--admin-token` is a login; its separate file
 flag maps it. `--observer-profile` names a destination profile, not a model seat. The setup
 example uses `--repo` to select a repository and `--dry-run` to preview every step. Re-running
 keeps an existing loop; it does not automatically repair every missing hook/route. Check output.
@@ -638,6 +638,7 @@ keeps an existing loop; it does not automatically repair every missing hook/rout
 | `--venv` | `VENV` |  | runtime file's venv path (default: detected) |
 | `--runtime` | `RUNTIME` |  | runtime file's runtime path (default: detected) |
 | `--rust` | `RUST` |  | runtime file's rust: the toolchain directory seats get at /opt/rust (it holds bin/cargo), "" for none (default: kept, else detected, else none; needed only to build Rust repositories) |
+| `--go` | `GO` |  | runtime file's go: the Go install root seats get at /opt/go (it holds bin/go), "" for none (default: kept, else detected, else none; needed only to build Go repositories) |
 | `--node` | `NODE` |  | runtime file's node: the Node install root seats get at /opt/node, "" for none (default: detected, else kept) |
 <!-- /flags -->
 
@@ -885,6 +886,8 @@ accepts these combinations, and the handler applies flags in order (unmute wins 
 | `--no-review-only` |  |  | clear the review-only list (one of `--review-only`, `--no-review-only`) |
 | `--operator-agent` | `OPERATOR_AGENT` (repeatable) |  | a GitHub login of an agent that posts as the operator's own account; its comments reach the seats as maintainer data, labelled operator agent (repeat it, or comma-separated); replaces the list (one of `--operator-agent`, `--no-operator-agents`) |
 | `--no-operator-agents` |  |  | clear the operator-agents list (one of `--operator-agent`, `--no-operator-agents`) |
+| `--waive-toolchain` | `RUNTIME` (repeatable) |  | a runtime the repository needs that this loop reviews by reading instead (rust, node or go; repeat it); replaces the list (one of `--waive-toolchain`, `--no-waived-toolchains`) |
+| `--no-waived-toolchains` |  |  | clear the waived-toolchains list (one of `--waive-toolchain`, `--no-waived-toolchains`) |
 | `--required-check` | `REQUIRED_CHECK` (repeatable) |  | a check run or status context that gates an approval, exactly as GitHub names it (repeat it; none = every check gates); replaces the list (one of `--required-check`, `--no-required-checks`) |
 | `--no-required-checks` |  |  | clear the list: every check gates again (one of `--required-check`, `--no-required-checks`) |
 | `--shadow-profile` | `SHADOW_PROFILE` |  | the Hermes profile shadow reviews run as (#218): a second reviewer model whose verdicts are recorded, never posted; 'off' turns them off (one of `--shadow-profile`, `--no-shadow`) |

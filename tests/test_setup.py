@@ -502,6 +502,33 @@ class Setup(unittest.TestCase):
         rc, out, written = setup(*bare, "--rust=")
         self.assertEqual((rc, written["rust"]), (0, ""), "only the operator's \"\" records none")
 
+    def test_go_is_optional_and_a_recorded_one_that_broke_is_reported(self):
+        """The registry's ``go`` goes through the same helper as ``rust``: none is fine, a given
+        root is recorded, and one that lost its bin/go stops setup instead of being dropped."""
+        go = (self.root / "go").resolve()
+        (go / "bin").mkdir(parents=True)
+        (go / "bin" / "go").write_text("#!/bin/sh\n")
+        (go / "bin" / "go").chmod(0o755)
+        (go / "VERSION").write_text("go1.23.4\n")
+
+        def setup(*extra):
+            with patch.object(runtime_detect, "detect", return_value={}):
+                rc, out = self.setup_cli(*self.flags(*extra))
+            return rc, out, json.loads(self.runtime_file.read_text())
+        rc, out, written = setup()
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("go", written)
+        self.assertIn("go       none", out)
+        rc, out, written = setup(f"--go={go}")
+        self.assertEqual((rc, written["go"]), (0, str(go)), out)
+        (go / "bin" / "go").unlink()
+        rc, out, written = setup()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("pass --go PATH", out)
+        self.assertEqual(written["go"], str(go), "nothing is written")
+        rc, out, written = setup("--go=")
+        self.assertEqual((rc, written["go"]), (0, ""), out)
+
     def test_node_is_recorded_given_detected_or_kept(self):
         """#1149: the runtime file records the Node seats get, found here in the operator's
         environment; the worker never looks for it. A re-run refreshes it: ``--node``, else what
@@ -647,6 +674,37 @@ class Setup(unittest.TestCase):
         # The end of setup is the onboard summary, the same function `onboard` prints with.
         self.assertIn(f"[{LOOP_ID}] onboarding for {t.REPO}", out)
         self.assertIn("next: hermes dk selftest --loop " + LOOP_ID, out)
+
+    def test_a_current_record_still_checks_what_the_repository_needs(self):
+        """#2837 review, F5: a current record skips ``doctor``, and with it the only check of what
+        the repository needs. A base branch that has gained a ``go.mod`` (or a record older than
+        the check) must still stop setup before arming."""
+        from diaktoros import doctor
+        from diaktoros.doctor import toolchain_checks
+        loop = self.installed()
+        self.record_checks(loop)
+
+        def found(status):
+            return patch.object(toolchain_checks, "check", return_value=[
+                doctor.Check("toolchains:repo", status, "acme/widgets needs Go (go.mod at its "
+                             "root), which this host does not record", "hermes dk setup --go PATH")])
+        with found(doctor.MISMATCH) as checked:
+            rc, out = self.setup_cli(*self.flags("--arm"))
+        checked.assert_called_once()
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.ran, [], "doctor itself is still skipped")
+        self.assertIn("❌ toolchains:repo — acme/widgets needs Go", out)
+        self.assertIn("fix: hermes dk setup --go PATH", out)
+        self.assertIn("setup stopped before arming", out)
+        self.assertNotIn("arm", self.ran)
+        with found(doctor.UNKNOWN):
+            rc, out = self.setup_cli(*self.flags())
+        self.assertEqual(rc, 0, "a root GitHub could not show is a warning, not a stop: " + out)
+        self.assertIn("⚠️ toolchains:repo", out)
+        with found(doctor.VERIFIED):
+            rc, out = self.setup_cli(*self.flags())
+        self.assertEqual(rc, 0, out)
+        self.assertIn("the repository's runtimes were checked again", out)
 
     def test_a_partial_record_resumes_at_the_first_stage_it_does_not_cover(self):
         loop = self.installed()

@@ -1171,7 +1171,7 @@ def check_loop(loop: dict, offline: bool = False) -> list[Check]:
     """Every check, in the order an operator reads an install: what it is, who runs it, what
     wakes it, what schedules it, and where it works."""
     from . import (backup_checks, cron_checks, hook_checks,   # here, not module level (#676)
-                   identity_checks, route_checks, seat_checks)
+                   identity_checks, route_checks, seat_checks, toolchain_checks)
     checks = [check_config(loop), check_turn_budget(loop), check_host_names()]
     checks.extend(check_native_platform())
     if cleanup := check_native_cleanup():
@@ -1211,6 +1211,7 @@ def check_loop(loop: dict, offline: bool = False) -> list[Check]:
     checks.append(cron_checks.check_watchdog_last_run(loop))
     checks.append(backup_checks.check_backup_fresh())
     checks.extend(check_runtime_paths(loop))
+    checks.extend(toolchain_checks.check(loop, offline))
     checks.append(check_clone(loop))
     checks.append(check_state_dir(loop))
     checks.append(check_roots(loop))

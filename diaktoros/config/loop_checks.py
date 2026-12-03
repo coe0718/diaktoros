@@ -7,7 +7,7 @@ core and calls them as ``loop_checks.<name>``. Each step reaches the core throug
 from __future__ import annotations
 
 
-from .. import config, util
+from .. import config, toolchains, util
 from ..config import blocks, credentials, lists, number_settings, prices
 
 
@@ -17,6 +17,7 @@ def _check_lists_and_modes(loop: dict, where: str) -> None:
     loop["required_checks"] = lists.check_required_checks(loop["required_checks"], where)
     loop["human_paths"] = lists.check_human_paths(loop["human_paths"], where)
     loop["generated"] = lists.check_generated(loop["generated"], where)
+    loop["toolchains_waived"] = toolchains.check_waived(loop.get("toolchains_waived"), where)
     loop["ci_coverage"] = lists.check_ci_coverage(loop["ci_coverage"], where)
     loop["prices"] = prices.check_prices(loop["prices"], where)
     if loop.get("ingress") not in config.INGRESS_MODES:

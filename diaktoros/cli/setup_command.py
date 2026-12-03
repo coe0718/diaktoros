@@ -76,16 +76,24 @@ def _chosen_node(args, current: dict | None, detected: dict) -> tuple[str | None
     return None, ""
 
 
-def _chosen_rust(args, have: dict, broken: dict, detected: dict) -> tuple[str | None, str]:
-    """The runtime file's optional ``rust`` and where it came from: ``--rust`` (``""`` is none),
-    else the current file's while it still works, else the toolchain detected now, else
+# The optional runtimes setup chooses the same way (``toolchains.REGISTRY``; ``node`` has its own
+# rules, ``_chosen_node``): what recording none means for a seat, said on the "none" line. It
+# claims only what the host does: /usr/bin stays on a seat's PATH (#2836 review, F2).
+_OPTIONAL = {"rust": "nothing is mounted at /opt/rust; seats run only a cargo already on their "
+                     "PATH (the venv, a recorded Node or /usr)",
+             "go": "nothing is mounted at /opt/go; seats run only a go already on their PATH "
+                   "(the venv, a recorded Node or /usr)"}
+
+
+def _chosen_optional(args, key: str, have: dict, broken: dict,
+                     detected: dict) -> tuple[str | None, str]:
+    """The runtime file's optional ``key`` and where it came from: ``--<key>`` (``""`` is none),
+    else the current file's while it still works, else the install detected now, else
     ``(None, "")``. Unlike the required paths, finding none is not a failure on Linux.
 
-    A recorded toolchain that no longer works and has no detected replacement is kept, broken, so
-    ``problems`` names it and nothing is written: only ``--rust ""`` turns a host that had Rust
-    into one without (#2836 review, F1)."""
-    from .. import runtime_detect
-    key = runtime_detect.RUST_KEY
+    A recorded install that no longer works and has no detected replacement is kept, broken, so
+    ``problems`` names it and nothing is written: only ``--<key> ""`` turns a host that had the
+    runtime into one without (#2836 review, F1)."""
     given = getattr(args, key, None)
     if given is not None:
         return (str(pathlib.Path(given).expanduser()) if given else ""), "given"
@@ -109,7 +117,7 @@ def _setup_runtime(args, interactive: bool) -> bool:
     current, why = runtime_detect.read()
     if why and why != "absent":
         print(f"   the current file cannot be used ({why}); it will be replaced")
-    have = {key: current[key] for key in (*runtime_detect.HOST_KEYS, runtime_detect.RUST_KEY)
+    have = {key: current[key] for key in (*runtime_detect.HOST_KEYS, *_OPTIONAL)
             if current and isinstance(current.get(key), str) and current[key]}
     broken = runtime_detect.problems(have) if have else {}
     detected = runtime_detect.detect()
@@ -129,9 +137,10 @@ def _setup_runtime(args, interactive: bool) -> bool:
             if value:
                 chosen[key], origin[key] = str(pathlib.Path(value).expanduser()), source
                 break
-    rust, origin["rust"] = _chosen_rust(args, have, broken, detected)
-    if rust is not None:
-        chosen[runtime_detect.RUST_KEY] = rust
+    for key in _OPTIONAL:
+        value, origin[key] = _chosen_optional(args, key, have, broken, detected)
+        if value is not None:
+            chosen[key] = value
     node, origin["node"] = _chosen_node(args, current, detected)
     if node is not None:
         chosen[runtime_detect.NODE_KEY] = node
@@ -143,15 +152,16 @@ def _setup_runtime(args, interactive: bool) -> bool:
             print(f"   ❌ {key:<8} {left[key]} — pass --{key} PATH")
         else:
             print(f"   ✅ {key:<8} {chosen[key]} ({origin[key]})")
-    if "rust" in left:
-        print(f"   ❌ rust     {left['rust']} — pass --rust PATH"
-              + ("" if runtime_detect.rust_required() else ", or --rust \"\" for none"))
-    elif rust:
-        print(f"   ✅ rust     {rust} ({origin['rust']})")
-    else:
-        how = f" ({origin['rust']})" if origin["rust"] else ""
-        print(f"   ➖ rust     none{how}: nothing is mounted at /opt/rust; seats run only a "
-              "cargo already on their PATH (the venv, a recorded Node or /usr)")
+    for key, without in _OPTIONAL.items():
+        required = key == "rust" and runtime_detect.rust_required()
+        if key in left:
+            print(f"   ❌ {key:<8} {left[key]} — pass --{key} PATH"
+                  + ("" if required else f", or --{key} \"\" for none"))
+        elif chosen.get(key):
+            print(f"   ✅ {key:<8} {chosen[key]} ({origin[key]})")
+        else:
+            how = f" ({origin[key]})" if origin[key] else ""
+            print(f"   ➖ {key:<8} none{how}: {without}")
     if "node" in left:
         print(f"   ❌ node     {left['node']} — pass --node PATH, or --node \"\" for none")
     elif node:
@@ -475,6 +485,26 @@ def _say_checks(rows: dict, first: str) -> None:
           + (f": {reason}" if reason else "") + ")")
 
 
+def _toolchains_still_met(loop_id: str) -> int:
+    """With a current onboarding record ``doctor`` is skipped, but what the repository needs is
+    not a recorded fact: its base branch can gain a ``go.mod`` after the record was written, and
+    the record predates this check on an upgraded install. So the live toolchain checks run
+    anyway (#2837 review, F5). 1 when one is a mismatch, which stops setup before arming."""
+    from ..doctor import MISMATCH, VERIFIED, SKIPPED, toolchain_checks
+    failed = 0
+    for check in toolchain_checks.check(config.load_id(loop_id)):
+        if check.status in (VERIFIED, SKIPPED):
+            continue
+        bad = check.status == MISMATCH
+        failed |= bad
+        print(f"   {'❌' if bad else '⚠️'} {check.name} — {check.detail}")
+        if check.fix:
+            print(f"      fix: {check.fix}")
+    if not failed:
+        print("   the repository's runtimes were checked again (not part of the record)")
+    return int(failed)
+
+
 def _setup_checks(repo: str, loop_id: str, scheduled: bool,
                   runtime_ok: bool) -> int | None:
     """Step 4: ``doctor`` and ``selftest --no-model``, unless the onboarding record says they
@@ -492,6 +522,8 @@ def _setup_checks(repo: str, loop_id: str, scheduled: bool,
     if first:
         doctor_rc = _verb("doctor", f"--loop={loop_id}")
         selftest_rc = _verb("selftest", f"--loop={loop_id}", "--no-model")
+    else:
+        doctor_rc = _toolchains_still_met(loop_id)
     if doctor_rc or selftest_rc or not scheduled or not runtime_ok:
         print("\nsetup stopped before arming: fix each ❌ above (its fix line says how), then "
               f"re-run `hermes dk setup --repo {shlex.quote(repo)}` — it keeps what is done")

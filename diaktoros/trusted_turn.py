@@ -95,12 +95,12 @@ def sandbox_prover(*, checkout: Path, code: Path, venv: Path, runtime: Path, hom
 
 
 def query_text(prompt: str, role: str, prefetched, not_exported: list[str],
-               proof: tuple[str, str], *, layout=None) -> str:
+               proof: tuple[str, str], *, layout=None, runtimes: str = "") -> str:
     """The seat's query. The host's note goes ahead of every PR record (``compose_prompt`` says
     why): the prefetch, how many paths were not exported, and the change proof's verdict
     (#1782). The PR's own names come after the record, quoted and bounded: the unexported paths
     and the proof's test ids. Then the seat's tool instructions."""
-    note = deps.seat_note(prefetched, role)
+    note = "\n\n".join(part for part in (deps.seat_note(prefetched, role), runtimes) if part)
     if not_exported:
         # The host fact is the count; the names are the PR author's, so they go with the
         # PR data at the end, quoted and bounded — never into this leading host note.
@@ -872,7 +872,7 @@ def _stage_checkout(loop: dict, scope, root: Path, *, merged, progress, prefetch
 
 
 def _write_query(query: Path, loop: dict, scope, *, prompt, checkout, root, prefetched,
-                 not_exported, layout, review, progress, observed, **sandbox) -> None:
+                 not_exported, layout, review, progress, observed, mounted=(), **sandbox) -> None:
     """Report the prefetch's outcome, run the change proof and write the seat's query.
     ``review`` is given only on the native backend, whose query names the diff's path;
     ``sandbox`` is ``change_proof_parts``'s sandbox arguments."""
@@ -885,7 +885,11 @@ def _write_query(query: Path, loop: dict, scope, *, prompt, checkout, root, pref
     if observed is not None:
         observed['dependencies'] = [(r.ecosystem, r.status, r.reason) for r in prefetched]
     proof = change_proof_parts(loop, scope, checkout, root, progress, **sandbox)
-    text = query_text(prompt, scope.role, prefetched, not_exported, proof, layout=layout)
+    from . import toolchain_notes
+    runtimes = "" if scope.role == "triage" else toolchain_notes.seat_note(
+        loop, checkout, {"rust": sandbox.get("rust"), **dict(mounted)}, scope.role)
+    text = query_text(prompt, scope.role, prefetched, not_exported, proof, layout=layout,
+                      runtimes=runtimes)
     if review is not None:
         import shlex
         text = compose_prompt(text, 'The host-provided PR diff is at '
@@ -995,6 +999,15 @@ def _broker_stuck(in_flight: BaseException | None) -> None:
 
 
 
+def _before_launch(stop, on_launch) -> None:
+    """The last step before the sandbox starts: a cancel that already landed stops the turn
+    here (#1148), and the caller is told the launch is happening."""
+    if stop is not None and stop.is_set():
+        raise contained.Stopped()
+    if on_launch is not None:
+        on_launch()
+
+
 def run_turn(loop: dict, scope: broker_ipc.RunScope, *, source: Path, venv: Path,
              runtime: Path, rust: Path | None, upstream: str, key: str, model: str,
              prompt: str, timeout: int = 600, work_root: Path | None = None,
@@ -1004,7 +1017,7 @@ def run_turn(loop: dict, scope: broker_ipc.RunScope, *, source: Path, venv: Path
              prefetch_timeout: int = deps.FETCH_TIMEOUT, progress=None,
              merged: dict | None = None, steps: int | None = None,
              reasoning_effort: str = '', stop=None, on_launch=None,
-             node: Path | None = None) -> int:
+             node: Path | None = None, go: Path | None = None) -> int:
     """Stage a live PR head, start host capabilities, execute Hermes within bwrap.
 
     ``api_mode`` picks the proxy contract and the sandbox's provider config; ``credential`` (a
@@ -1065,7 +1078,7 @@ def run_turn(loop: dict, scope: broker_ipc.RunScope, *, source: Path, venv: Path
                          prefetched=prefetched, not_exported=not_exported, layout=layout,
                          review=review if native else None, progress=progress,
                          observed=observed, code=code, venv=venv, runtime=runtime, home=home,
-                         rust=rust, stop=stop)
+                         rust=rust, stop=stop, mounted=(("node", node), ("go", go)))
         except BaseException:
             deps.release(prefetched)
             raise
@@ -1089,15 +1102,12 @@ def run_turn(loop: dict, scope: broker_ipc.RunScope, *, source: Path, venv: Path
                 # there must never shadow the trusted bridge on sys.path.
                 command = _turn_entry(layout, provider=provider, model=model, max_steps=steps,
                                       timeout=timeout, api_mode=api_mode)
-                if stop is not None and stop.is_set():
-                    raise contained.Stopped()
-                if on_launch is not None:
-                    on_launch()
+                _before_launch(stop, on_launch)
                 result = _run_sandbox(
                     native, inference=inference, observed=observed, timeout=timeout,
                     stop=stop, workspace=workspace, code=code, venv=venv, runtime=runtime,
                     home=home, checkout=checkout, rust=rust, query=query, entry=command,
-                    node=node, inference_socket_dir=inference.directory,
+                    node=node, go=go, inference_socket_dir=inference.directory,
                     broker_socket_dir=broker.socket_path.parent,
                     client_code=client.parent, review_dir=review,
                     dependency_caches=deps.caches(prefetched),

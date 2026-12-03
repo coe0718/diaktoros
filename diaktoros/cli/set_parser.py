@@ -112,6 +112,12 @@ def _set_review_only_flags(change) -> None:  # noqa: ANN001
                         help="a GitHub login of an agent that posts as the operator's own account; its comments reach the seats as maintainer data, labelled operator agent (repeat it, or comma-separated); replaces the list")
     agents.add_argument("--no-operator-agents", action="store_true",
                         help="clear the operator-agents list")
+    waived = change.add_mutually_exclusive_group()
+    waived.add_argument("--waive-toolchain", action="append", default=None, metavar="RUNTIME",
+                        help="a runtime the repository needs that this loop reviews by reading "
+                             "instead (rust, node or go; repeat it); replaces the list")
+    waived.add_argument("--no-waived-toolchains", action="store_true",
+                        help="clear the waived-toolchains list")
 
 
 def _set_check_flags(change) -> None:  # noqa: ANN001

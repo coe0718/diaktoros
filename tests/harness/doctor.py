@@ -442,10 +442,19 @@ def doctor_runtime_fixture() -> list[pathlib.Path]:
     node.parent.mkdir(parents=True, exist_ok=True)
     node.write_text("#!/bin/sh\necho v22.0.0\n")
     node.chmod(0o755)
+    # ``runtime:go`` (the toolchain registry): a complete install records a Go root too; none
+    # recorded is a reported skip, pinned in tests/test_toolchains.py.
+    go = TMP / "doctor-go"
+    (go / "bin").mkdir(parents=True, exist_ok=True)
+    # ``runtime:go`` is verified by running ``go version`` in a seat's sandbox, so the
+    # fixture's go answers it.
+    (go / "bin" / "go").write_text("#!/bin/sh\necho 'go version go1.23.4 linux/amd64'\n")
+    (go / "bin" / "go").chmod(0o755)
+    (go / "VERSION").write_text("go1.23.4\n")      # a Go distribution's top-level marker
     runtime = home / "diaktoros-runtime.json"
     runtime.write_text(json.dumps({"source": fake_hermes_source(), "venv": resolver_venv(venv),
                                    "runtime": str(TMP), "rust": str(rust),
-                                   "node": str(node.parent.parent)}))
+                                   "node": str(node.parent.parent), "go": str(go)}))
     runtime.chmod(0o600)
     return [runtime, node] + write_seat_models()
 
@@ -531,6 +540,9 @@ DOCTOR_FIXTURE_CHECKS = frozenset({
     "token-expiry:rev-coach", "token-expiry:dev-fixer", "token-expiry:read-acct",
     "token-scopes:rev-coach", "token-scopes:dev-fixer", "token-scopes:read-acct",
     "runtime:runtime", "runtime:rust", "runtime:source", "runtime:venv", "runtime:node",
+    # The toolchain registry: the recorded Go root, and whether the repository's root names a
+    # runtime this host does not record (``toolchains:repo``; the stub's root names none).
+    "runtime:go", "toolchains:repo",
     # #556: the installed plugin against the latest release and main (skipped with --offline).
     "plugin-version",
 })
@@ -1428,10 +1440,12 @@ def group_doctor() -> None:
     install_watchdog_state(load_loop())
     added = doctor_runtime_fixture()
     rc, out = run_doctor("--loop", "widgets", "--offline")
-    check("--offline leaves seven checks undecided", rc, 0)
-    # authorship (PR commits), gateway, hooks, the three token-expiry reads (#474) and the
-    # plugin version (#809)
-    check("  and counts them", "0 failed, 7 unknown" in out, True)
+    check("--offline leaves eight checks undecided", rc, 0)
+    # authorship (PR commits), gateway, hooks, the three token-expiry reads (#474), the
+    # plugin version (#809) and the repository's root listing (toolchains:repo)
+    check("  and counts them", "0 failed, 8 unknown" in out, True)
+    check("  the repository's root is among them",
+          "⚠️ toolchains:repo" in out and "the repository's root was not read" in out, True)
     check("  authorship is among them", "⚠️ authorship" in out, True)
     check("  the gateway is not probed", "⚠️ gateway" in out and "not probed" in out, True)
     check("  nor the hooks", "⚠️ hooks" in out, True)
