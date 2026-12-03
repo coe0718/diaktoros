@@ -49,12 +49,12 @@ def check_go(settings: dict) -> doctor.Check:
 
 
 def _fix(loop: dict, key: str, names: list[str]) -> str:
-    """One missing runtime's way out: the version the repository asks for (when it says), how to
-    install it on this host and how to record it. A suggestion: nothing is run. The waiver is one
+    """One missing runtime's way out: the version the repository names and where (when it says),
+    how to install it on this host and how to record it. A suggestion: nothing is run. The waiver is one
     command for all of them (``toolchains.waive_command``, #2847)."""
     label = toolchains.REGISTRY[key].label
-    version = toolchain_hints.wanted_version(loop, key, names)
-    what = f"{label} {version} (the repository asks for it)" if version else label
+    version, where = toolchain_hints.wanted_version(loop, key, names)
+    what = f"{label} {version} ({where})" if version else label
     return (f"{what}: {toolchain_hints.install_hint(key, version)}; then record it with "
             f"`hermes dk setup --{key} PATH`")
 

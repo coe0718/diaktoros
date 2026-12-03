@@ -1,12 +1,21 @@
 """What to tell an operator whose repository needs a runtime this host does not record: the
-version the repository asks for, and the command that installs it here.
+version the repository names, and how to install it here.
 
 Only a suggestion. Nothing in this module downloads, installs or runs anything (that is #2838);
 it reads at most one small file per missing runtime from the base branch and prints text.
 
-Everything read from the repository is untrusted, and it ends up in a line an operator may paste
-into a shell. So a version is taken only when it matches ``_VERSION`` (digits and dots, or a Rust
-channel name), and anything else is treated as "the repository does not say".
+Three rules, each learned in review of the code this sits on (#2836, #2837):
+
+* **Untrusted text never reaches a command.** Everything read from the repository ends up in a
+  line an operator may paste into a shell. A version is taken only when it matches ``_VERSION``
+  (digits and dots, or a Rust channel name); anything else is "the repository does not say".
+* **Say what was read, and where.** A version is given with the file and line it came from. A
+  ``go`` line is a minimum, and is said to be one. A file the host did not read to the end is
+  not judged.
+* **Suggest only what is known to work here.** A Go root is mounted whole at ``/opt/go`` and
+  must be a Go distribution outside every credential store (``go_root``). Only the upstream
+  tarball is known to satisfy that, so that is the only Go suggestion. A package manager that
+  refuses to run as root is not prefixed "as root".
 """
 from __future__ import annotations
 
@@ -14,36 +23,33 @@ import base64
 import platform
 import re
 import shutil
+import tomllib
 from urllib.parse import quote
 
 # A release number (1.81, 1.81.0, 22.11.0) or a Rust channel, optionally dated. Nothing a shell
 # would read as more than one word.
 _VERSION = re.compile(r"(?:\d{1,4}(?:\.\d{1,4}){0,2}|(?:stable|beta|nightly)(?:-\d{4}-\d{2}-\d{2})?)\Z")
-_MAX_FILE = 64 * 1024
+_MAX_FILE = 256 * 1024
+_GO_DIRECTIVE = {"toolchain": re.compile(r"^toolchain[ \t]+go(\S+)[ \t]*(?://.*)?$", re.M),
+                 "go": re.compile(r"^go[ \t]+(\S+)[ \t]*(?://.*)?$", re.M)}
+# The root files that can name a version, per runtime, in the order they win.
+_FILES = {"rust": ("rust-toolchain.toml", "rust-toolchain"),
+          "node": (".nvmrc", ".node-version"), "go": ("go.mod",)}
 
-# Per runtime: the root files that can name a version, in the order they win, and how to find it
-# in each. The first group of the pattern is the version.
-_SOURCES = {
-    "rust": (("rust-toolchain.toml", r'^\s*channel\s*=\s*"([^"\s]+)"'),
-             ("rust-toolchain", r"^\s*([^\s\[#]\S*)\s*$")),
-    "node": ((".nvmrc", r"^\s*v?(\S+)\s*$"), (".node-version", r"^\s*v?(\S+)\s*$")),
-    "go": (("go.mod", r"^toolchain\s+go(\S+)\s*$"), ("go.mod", r"^go\s+(\S+)\s*$")),
-}
-
-# The distribution packages, by the package manager found on this host. They need root, and they
-# install the distribution's version, so they are offered only when the repository names none.
+# Distribution packages for the runtimes whose distribution layout is known to work when mounted,
+# by the package manager found on this host: ``(command, needs root)``. They install the
+# distribution's version, so they are offered only when the repository names none.
 _PACKAGES = {
-    "apt-get": {"rust": "apt-get install cargo rustc", "node": "apt-get install nodejs",
-                "go": "apt-get install golang-go"},
-    "dnf": {"rust": "dnf install cargo rust", "node": "dnf install nodejs",
-            "go": "dnf install golang"},
-    "pacman": {"rust": "pacman -S rust", "node": "pacman -S nodejs", "go": "pacman -S go"},
-    "zypper": {"rust": "zypper install cargo rust", "node": "zypper install nodejs",
-               "go": "zypper install go"},
-    "apk": {"rust": "apk add cargo rust", "node": "apk add nodejs", "go": "apk add go"},
-    "brew": {"rust": "brew install rust", "node": "brew install node", "go": "brew install go"},
+    "apt-get": {"rust": "apt-get install cargo rustc", "node": "apt-get install nodejs"},
+    "dnf": {"rust": "dnf install cargo rust", "node": "dnf install nodejs"},
+    "pacman": {"rust": "pacman -S rust", "node": "pacman -S nodejs"},
+    "apk": {"rust": "apk add cargo rust", "node": "apk add nodejs"},
+    "brew": {"rust": "brew install rust", "node": "brew install node"},
 }
+_NOT_AS_ROOT = ("brew",)        # Homebrew refuses to run as root
 _ARCH = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
+_GO_WHERE = ("into a directory of its own, not inside ~/.hermes or another credential store "
+             "(check its sha256 against https://go.dev/dl/)")
 
 
 def clean_version(text) -> str:
@@ -52,40 +58,68 @@ def clean_version(text) -> str:
     return text if _VERSION.match(text) else ""
 
 
-def parse_version(key: str, name: str, text: str) -> str:
-    """The version ``name``'s content asks for, for runtime ``key``; ``""`` when it names none
-    or names something this module will not print."""
-    for source, pattern in _SOURCES.get(key, ()):
-        if source != name:
-            continue
-        found = re.search(pattern, text, re.M)
-        if found and clean_version(found.group(1)):
-            return clean_version(found.group(1))
+def _first_line(text: str) -> str:
+    """The first line that is neither blank nor a ``#`` comment, without a leading ``v``."""
+    for line in text.splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            return line[1:] if line[:1] in "vV" and line[1:2].isdigit() else line
     return ""
 
 
-def wanted_version(loop: dict, key: str, names) -> str:
-    """The version the base branch asks for, read from the first of ``key``'s version files that
-    ``names`` (the root listing) holds. ``""`` when none says, or GitHub could not be read: a
-    hint without a version is still a hint."""
+def _rust_channel(text: str, legacy: bool) -> str:
+    """``[toolchain] channel`` of a rust-toolchain file. The extensionless legacy file may be
+    that TOML or a single line naming the channel."""
+    try:
+        table = tomllib.loads(text).get("toolchain")
+        if isinstance(table, dict) and isinstance(table.get("channel"), str):
+            return table["channel"]
+        return ""
+    except (tomllib.TOMLDecodeError, RecursionError, ValueError):
+        return _first_line(text) if legacy else ""
+
+
+def parse_version(key: str, name: str, text: str) -> tuple[str, str]:
+    """``(version, where)``: the version ``name``'s content names for runtime ``key`` and the
+    words that say where it was read; ``("", "")`` when it names none this module will print."""
+    if key == "rust":
+        return clean_version(_rust_channel(text, name == "rust-toolchain")), name
+    if key == "node":
+        return clean_version(_first_line(text)), name
+    if key == "go":
+        for directive, pattern in _GO_DIRECTIVE.items():
+            found = pattern.search(text)
+            version = clean_version(found.group(1)) if found else ""
+            if version:
+                return version, (f"go.mod's `{directive}` line"
+                                 + (", a minimum" if directive == "go" else ""))
+    return "", ""
+
+
+def wanted_version(loop: dict, key: str, names) -> tuple[str, str]:
+    """``(version, where)`` for the version the base branch names, read from the first of
+    ``key``'s version files that ``names`` (the root listing) holds. ``("", "")`` when none
+    says, GitHub could not be read, or the file is longer than the host reads: a hint without
+    a version is still a hint, and a file read in part is not judged."""
     from . import gh
-    have, seen = set(names), set()
-    for name, _ in _SOURCES.get(key, ()):
-        if name not in have or name in seen:
+    have = set(names)
+    for name in _FILES.get(key, ()):
+        if name not in have:
             continue
-        seen.add(name)
         data, error = gh.fetch(loop, f"/repos/{loop['repo']}/contents/{quote(name)}"
                                      f"?ref={quote(str(loop.get('base') or ''), safe='')}")
         if error or not isinstance(data, dict) or data.get("encoding") != "base64":
             continue
         try:
-            raw = base64.b64decode(str(data.get("content") or ""), validate=False)[:_MAX_FILE]
+            raw = base64.b64decode(str(data.get("content") or ""), validate=False)
         except ValueError:
             continue
-        version = parse_version(key, name, raw.decode("utf-8", errors="replace"))
+        if len(raw) > _MAX_FILE:
+            continue
+        version, where = parse_version(key, name, raw.decode("utf-8", errors="replace"))
         if version:
-            return version
-    return ""
+            return version, where
+    return "", ""
 
 
 def package_manager() -> str:
@@ -93,32 +127,29 @@ def package_manager() -> str:
     return next((name for name in _PACKAGES if shutil.which(name)), "")
 
 
-def _pinned(key: str, version: str) -> str:
-    """How to get exactly ``version``: the project's own release, never a distribution package."""
-    if key == "rust":
-        return (f"rustup toolchain install {version}" if shutil.which("rustup") else
-                f"install rustup from https://rustup.rs, then `rustup toolchain install {version}`")
+def _go(version: str) -> str:
     arch = _ARCH.get(platform.machine().lower(), "")
-    if key == "go" and arch and version.count(".") == 2:
-        return (f"unpack https://go.dev/dl/go{version}.linux-{arch}.tar.gz into a directory of "
-                "its own (check its sha256 against https://go.dev/dl/)")
-    if key == "go":
-        return f"install Go {version} from https://go.dev/dl/ into a directory of its own"
-    return (f"install Node {version} from https://nodejs.org/dist/ into a directory of its own "
-            "(check its SHASUMS256.txt)")
+    if version.count(".") == 2 and arch and platform.system() == "Linux":
+        return f"unpack https://go.dev/dl/go{version}.linux-{arch}.tar.gz {_GO_WHERE}"
+    which = f"Go {version}" if version else "Go"
+    return f"unpack the {which} archive for this machine from https://go.dev/dl/ {_GO_WHERE}"
 
 
 def install_hint(key: str, version: str = "", manager: str | None = None) -> str:
-    """One line: how to install runtime ``key`` on this host. With a ``version`` the repository
-    asks for, the project's own release of exactly that; without one, the host's package manager
-    (as root) when it is known, else the project's download page."""
+    """One line: how to install runtime ``key`` on this host. Go: always the upstream archive.
+    Rust and Node with a ``version``: the project's own release of exactly that; without one:
+    the host's package manager when it is known, else the project's download page."""
     version = clean_version(version)
+    if key == "go":
+        return _go(version)
+    if version and key == "rust":
+        return (f"rustup toolchain install {version}" if shutil.which("rustup") else
+                f"install rustup from https://rustup.rs, then `rustup toolchain install {version}`")
     if version:
-        return _pinned(key, version)
+        return f"install Node {version} from https://nodejs.org/en/download"
     manager = package_manager() if manager is None else manager
     package = _PACKAGES.get(manager, {}).get(key)
     if package:
-        return f"as root: `{package}`"
+        return f"`{package}`" if manager in _NOT_AS_ROOT else f"as root: `{package}`"
     return {"rust": "install rustup from https://rustup.rs",
-            "node": "install Node from https://nodejs.org/en/download",
-            "go": "install Go from https://go.dev/dl/"}.get(key, "")
+            "node": "install Node from https://nodejs.org/en/download"}.get(key, "")
