@@ -556,6 +556,18 @@ def bounded_request(body: bytes, model: str, contract: Contract,
 NUDGE_LEAD = 5
 NUDGE = ("You are near the end of this turn's steps. Submit now through the broker with what you "
          "have verified, and put the rest under `Not verified:`.")
+# A fixer's (#2789): a partial push spends a verdict on unfinished work, and a fixer that ran out
+# of steps lost its drafted answers with its sandbox (#2773), so it is told to keep them instead.
+FIXER_NUDGE = ("You are near the end of this turn's steps. If fixes are done and tested, push them "
+               "now and request the review, answering each finding you did not finish as not "
+               "fixed. If nothing is ready, do not push unfinished work: leave your draft answers "
+               "and plan with the broker's `note` operation (see your instructions), which keeps "
+               "them for the next fix turn at this head.")
+
+
+def nudge_text(role: str) -> str:
+    """The submit-now nudge a turn of ``role`` gets (#554): the fixer's own (#2789), else NUDGE."""
+    return FIXER_NUDGE if role == 'fixer' else NUDGE
 
 
 def nudge_request_at(steps: int) -> int:
@@ -571,9 +583,9 @@ def nudge_request_at(steps: int) -> int:
     return max(1, steps - NUDGE_LEAD)
 
 
-def nudge_body(body: bytes, contract: Contract) -> bytes | None:
-    """``body`` with the nudge appended as one trailing message, or None when the request has no
-    conversation this module can append to (it is then forwarded unchanged)."""
+def nudge_body(body: bytes, contract: Contract, text: str = NUDGE) -> bytes | None:
+    """``body`` with the nudge ``text`` appended as one trailing message, or None when the request
+    has no conversation this module can append to (it is then forwarded unchanged)."""
     try:
         payload = json.loads(body)
     except (ValueError, UnicodeDecodeError):
@@ -584,9 +596,9 @@ def nudge_body(body: bytes, contract: Contract) -> bytes | None:
         items = payload.get('input')
         if isinstance(items, list):
             items.append({'type': 'message', 'role': 'user',
-                          'content': [{'type': 'input_text', 'text': NUDGE}]})
+                          'content': [{'type': 'input_text', 'text': text}]})
         elif isinstance(items, str):
-            payload['input'] = items + '\n\n' + NUDGE
+            payload['input'] = items + '\n\n' + text
         else:
             return None
     else:
@@ -600,13 +612,13 @@ def nudge_body(body: bytes, contract: Contract) -> bytes | None:
             # instead of opening a second user message.
             content = last.get('content')
             if isinstance(content, str):
-                last['content'] = content + '\n\n' + NUDGE
+                last['content'] = content + '\n\n' + text
             elif isinstance(content, list):
-                content.append({'type': 'text', 'text': NUDGE})
+                content.append({'type': 'text', 'text': text})
             else:
                 return None
         else:
-            messages.append({'role': 'user', 'content': NUDGE})
+            messages.append({'role': 'user', 'content': text})
     return json.dumps(payload).encode('utf-8')
 
 
@@ -827,19 +839,9 @@ class InferenceCapability:
 
     def __init__(self, socket_dir: Path, upstream: str, key: str | None = None, *, model: str,
                  quota: int = 8, api_mode: str = 'chat_completions', credential=None,
-                 nudge_steps: int | None = None):
+                 nudge_steps: int | None = None, nudge_text: str = NUDGE):
         contract = contract_for(api_mode)   # unsupported modes: refused before any credential use
-        if credential is None:
-            if not isinstance(key, str) or not key or '\r' in key or '\n' in key:
-                raise ValueError('invalid key, model or quota')
-            credential = StaticCredential(Credential(key))
-        elif key is not None or not hasattr(credential, 'current'):
-            raise ValueError('pass either a key or a credential provider')
-        if (not isinstance(model, str) or not model or type(quota) is not int or
-                not 1 <= quota <= MAX_CALLS):
-            raise ValueError('invalid key, model or quota')
-        if nudge_steps is not None and (type(nudge_steps) is not int or nudge_steps < 1):
-            raise ValueError('invalid nudge steps')
+        credential = self._checked(key, credential, model, quota, nudge_steps)
         self.contract = contract
         self.process_backend = getattr(credential, 'backend', '') == 'directsdk'
         if self.process_backend:
@@ -886,6 +888,7 @@ class InferenceCapability:
         # The seat's step cap when this turn gets the submit-now nudge (#554), else None: only
         # the writing seats are nudged. ``nudged`` counts the requests it was on.
         self.nudge_steps = nudge_steps
+        self.nudge_text = nudge_text
         self.nudged = 0
         self.used = 0
         self.lock = threading.Lock()
@@ -893,6 +896,23 @@ class InferenceCapability:
         self.socket_path = self.directory / 'model.sock'
         self.server = None
         self.thread = None
+
+    @staticmethod
+    def _checked(key, credential, model, quota, nudge_steps):
+        """The turn's credential provider, once every constructor argument is checked. Moved out
+        of ``__init__`` unchanged (#2789)."""
+        if credential is None:
+            if not isinstance(key, str) or not key or '\r' in key or '\n' in key:
+                raise ValueError('invalid key, model or quota')
+            credential = StaticCredential(Credential(key))
+        elif key is not None or not hasattr(credential, 'current'):
+            raise ValueError('pass either a key or a credential provider')
+        if (not isinstance(model, str) or not model or type(quota) is not int or
+                not 1 <= quota <= MAX_CALLS):
+            raise ValueError('invalid key, model or quota')
+        if nudge_steps is not None and (type(nudge_steps) is not int or nudge_steps < 1):
+            raise ValueError('invalid nudge steps')
+        return credential
 
     @property
     def key(self) -> str:
@@ -974,7 +994,7 @@ class InferenceCapability:
         with self.lock:
             if self.nudge_steps is None or self.used < nudge_request_at(self.nudge_steps):
                 return body
-            nudged = nudge_body(body, self.contract)
+            nudged = nudge_body(body, self.contract, self.nudge_text)
             if nudged is None:
                 return body
             self.nudged += 1

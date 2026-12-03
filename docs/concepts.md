@@ -92,6 +92,16 @@ one line naming each status at the end of the answers comment and keeps the stat
 without `--findings` clear them. A CI-fix turn's and a conflict-resolution turn's answers answer
 no finding: they leave the statuses as they were, and `--findings` is refused on them.
 
+### A fix turn's note
+
+A fix turn that runs out of steps before a fix is ready to push can keep its draft answers and
+plan for the next fix turn: `note --body-file F` (#2789, at most 8 KiB). The host keeps it in the
+ledger's `fixer_notes` table and shows the newest one to the next fix turn at the same head, as a
+previous turn's unverified plan. A note is never posted, answers no finding and spends no write,
+so a turn that leaves only a note still ends unpublished. Near its step cap, a fixer's nudge says
+to push only finished, tested work and to leave a note otherwise. `hermes dk history --pr N` shows
+each note.
+
 ### A head sent back before its review
 
 With `bounce_before_review` on (the default; it needs unattended fixer pushes), the reviewer gate

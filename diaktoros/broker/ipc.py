@@ -35,8 +35,9 @@ import stat
 import threading
 from dataclasses import dataclass
 
-from .. import broker, ci_decline, config, contained, finding_status, fixer_answers, safe_push
+from .. import broker, ci_decline, config, contained, finding_status, fixer_answers
 from . import issues as broker_issues   # RunBroker's issue writes: broker_issues.IssueWrites, inherited
+from . import fixer_writes   # the fixer's push and note (#2789): fixer_writes.FixerWrites, inherited
 
 MAX_REQUEST = 16 * 1024
 MAX_BODY = 12 * 1024
@@ -280,7 +281,7 @@ def _read_line(conn: socket.socket, limit: int) -> bytes:
     raise ProtocolError("request too large")
 
 
-class RunBroker(broker_issues.IssueWrites):
+class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
     """Single-threaded server: reviewer writes once; fixer may push then request review."""
 
     def __init__(self, loop: dict, scope: RunScope, directory: str | Path,
@@ -554,62 +555,9 @@ class RunBroker(broker_issues.IssueWrites):
                 "operation") in ("open_pr", "issue_comment")):
             return self._issue_fix(raw, request)
         if isinstance(request, dict) and request.get("operation") == "push":
-            if set(request) != {"operation", "manifest"} or self.scope.role != "fixer":
-                raise ProtocolError("operation out of scope")
-            hold = self._policy_hold()
-            if hold:
-                # (#81) Every write this turn would make is refused: say so before anything
-                # else, instead of an unrelated "must publish a confirmed push first" or
-                # "run capability already used" (or a late post-capability policy read).
-                raise ProtocolError(FIXER_WRITE_DENIED.format(reason=hold))
-            if self._used:
-                raise ProtocolError("run capability already used")
-            reason = self._partial_view()
-            if reason:
-                # Before the capability, the policy reads and any Git call: a fixer that was not
-                # shown the whole change cannot publish a change to it (#93, #110).
-                raise ProtocolError(PARTIAL_VIEW_PUSH_REFUSAL.format(reason=reason[:300]))
-            # The socket request and launch-time loop snapshot are not policy sources.
-            # Reload the host-owned repository configuration at the write boundary.
-            current_loop = config.by_repo(self.scope.repo)
-            if current_loop is None or not config.unattended_fixer_push_enabled(current_loop):
-                raise ProtocolError("unattended fixer push is not enabled by the host operator")
-            if (self._loop.get("repo") != current_loop.get("repo")
-                    or self._loop.get("id") != current_loop.get("id")
-                    or self._loop.get("state_dir") != current_loop.get("state_dir")):
-                raise ProtocolError("run configuration changed")
-            # Validation precedes consuming the capability, but no write can be replayed.
-            safe_push._manifest(request["manifest"])
-            self._used = True
-            try:
-                # Lock covers the final host policy read and the complete ref operation.
-                # Disable cannot return while an authorized push is still in progress.
-                with config.push_policy_lock():
-                    current_loop = config.by_repo(self.scope.repo)
-                    if (current_loop is None or
-                            not config.unattended_fixer_push_enabled(current_loop) or
-                            current_loop.get('id') != self._loop.get('id') or
-                            current_loop.get('state_dir') != self._loop.get('state_dir')):
-                        raise ProtocolError('unattended fixer push policy changed before write')
-                    # A newly enabled config must not authorize a worker that
-                    # was admitted while the policy was off (or a legacy row).
-                    if not self.scope.run_id or not self.scope.ledger_db:
-                        raise ProtocolError('host run admission unavailable')
-                    from ..run_supervisor import Supervisor
-                    supervisor = Supervisor(self.scope.ledger_db, create=False)
-                    if not supervisor.push_admitted(
-                            self.scope.run_id, self.scope.repo, self.scope.number,
-                            self.scope.head):
-                        raise ProtocolError('fixer push not authorized at run admission')
-                    result = self._push_under_intent(supervisor, current_loop, request)
-            except (broker.BrokerDenied, ProtocolError):
-                raise
-            except Exception:
-                # Failure to obtain the policy lock or reload configuration is
-                # pre-write; the capability was consumed but Git was not called.
-                raise
-            self._pushed_head = result["new_head"]
-            return result
+            return self._push(request)
+        if isinstance(request, dict) and request.get("operation") == "note":
+            return self._record_note(request)    # #2789: host-only, spends nothing
         statuses = self._review_fields(request, raw)
         operation, verdict, body = (request[key] for key in ("operation", "verdict", "body"))
         expected = {"reviewer": "review", "fixer": "request_review"}.get(self.scope.role)

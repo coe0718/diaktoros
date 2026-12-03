@@ -135,6 +135,11 @@ operator and no fixer turn starts. Your one publish is a push followed by the re
    never describe a fix as published without an `ok`.
    The comment is **public** to everyone who can see the PR: write it for that audience, and never
    include secrets, credentials or anything from outside this repository.
+6. **If your steps run out before a fix is ready**, do not push unfinished work. Leave your draft
+   answers and plan for the next fix turn instead:
+   `python -P -m diaktoros.broker_client note --body-file /tmp/note.md` (at most 8 KiB). The host
+   keeps it and shows it to the next fix turn at this head as an unverified plan; it is never
+   posted, answers nothing and spends no write.
 
 **Never merge, never mark your own work verified.** The push is exact-head: if the branch moved
 while you worked, it is refused rather than overwriting someone else's commits.

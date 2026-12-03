@@ -622,7 +622,7 @@ class SubmitNowNudge(unittest.TestCase):
     """
 
     @staticmethod
-    def capability(test, mode='chat_completions', steps=None, quota=12):
+    def capability(test, mode='chat_completions', steps=None, quota=12, **extra):
         """A real capability on a socket in front of a capturing upstream: ``(cap, seen, send)``."""
         seen = []
         contract = inference_proxy.contract_for(mode)
@@ -654,7 +654,7 @@ class SubmitNowNudge(unittest.TestCase):
         cap = InferenceCapability(
             Path(directory.name) / 'cap',
             f'http://127.0.0.1:{upstream.server_port}{contract.upstream_suffix}',
-            'DUMMY_KEY', model='m', quota=quota, api_mode=mode, nudge_steps=steps)
+            'DUMMY_KEY', model='m', quota=quota, api_mode=mode, nudge_steps=steps, **extra)
         test.addCleanup(cap.__exit__)
 
         def send(body):
@@ -700,6 +700,23 @@ class SubmitNowNudge(unittest.TestCase):
         self.assertEqual(last[-1], {'role': 'user', 'content': inference_proxy.NUDGE})
         self.assertEqual(seen[6]['model'], 'm')
         self.assertIn('Not verified:', inference_proxy.NUDGE)
+
+    def test_a_fixers_turn_is_nudged_with_the_text_it_was_given(self):
+        # #2789: the fixer's own nudge, in every wire mode's shape, in place of the shared one.
+        for mode in ('chat_completions', 'anthropic_messages', 'codex_responses'):
+            with self.subTest(mode=mode):
+                cap, seen, send = self.capability(self, mode, steps=8,
+                                                  nudge_text=inference_proxy.FIXER_NUDGE)
+                if mode == 'codex_responses':
+                    body = {'input': [{'type': 'message', 'role': 'user',
+                                       'content': [{'type': 'input_text', 'text': 'fix PR 7'}]}]}
+                else:
+                    body = {'messages': self.conversation(0)}
+                for _ in range(3):
+                    self.assertEqual(send(body), 200)
+                self.assertEqual(cap.nudged, 1)
+                self.assertIn(inference_proxy.FIXER_NUDGE, json.dumps(seen[-1]))
+                self.assertNotIn(inference_proxy.NUDGE, json.dumps(seen))
 
     def test_a_turn_that_finishes_early_never_gets_it(self):
         cap, seen, send = self.capability(self, steps=60)     # nudge on request 55

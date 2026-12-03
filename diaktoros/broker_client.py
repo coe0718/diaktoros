@@ -63,6 +63,7 @@ MAX_PATCH_PATHS = 64               # safe_push.MAX_PATCH_PATHS
 MAX_DIFF_SOURCE = 16 * 1024 * 1024  # the largest file the client will read to diff
 # diaktoros.fixer_answers.ANSWERS_MAX, and the broker's request line limit the answers travel in.
 MAX_ANSWERS = 8 * 1024
+MAX_NOTE = 8 * 1024                # diaktoros.fixer_notes.NOTE_MAX
 FILED_ISSUE_BODY_MAX = 6 * 1024    # broker_filing.FILED_ISSUE_BODY_MAX
 ISSUE_TITLE_MAX = 120              # broker.ISSUE_PR_TITLE_MAX
 MAX_REQUEST = 16 * 1024
@@ -261,6 +262,8 @@ def call(operation: str, *, verdict: str = '', body: str = '', manifest=None,
         payload = {'operation': 'issue_comment', 'body': body}
         if ask:
             payload['kind'] = ask
+    elif operation == 'note':
+        payload = {'operation': 'note', 'body': body}     # #2789: kept on the host, never posted
     elif operation == 'file_issue':
         payload = {'operation': 'file_issue', 'title': verdict, 'body': body,
                    'labels': list(labels or [])}
@@ -331,7 +334,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
     parser.add_argument('operation', choices=('review', 'request_review', 'push', 'ruling',
                                               'triage', 'open_pr', 'issue_comment',
-                                              'file_issue'))
+                                              'file_issue', 'note'))
     parser.add_argument('--verdict', default='')
     parser.add_argument('--body-file')
     parser.add_argument('--manifest-file')
@@ -424,6 +427,23 @@ def _file_issue(parser, args):
     return lambda: call('file_issue', verdict=title, body=body, labels=args.label)
 
 
+def _note(parser, args):
+    """``note``'s checks (#2789): one bounded, non-empty text file, read before sending."""
+    if (args.files or args.message is not None or args.message_file or args.dry_run
+            or args.verdict or args.manifest_file or not args.body_file):
+        parser.error('note takes only --body-file')
+    with open(args.body_file, 'rb') as stream:
+        raw = stream.read(MAX_NOTE + 1)
+    try:
+        body = raw.decode('utf-8')
+    except UnicodeError:
+        body = ''
+    if len(raw) > MAX_NOTE or not body.strip() or '\x00' in body:
+        parser.error(f'note refused before sending: it must be non-empty text of at most '
+                     f'{MAX_NOTE} bytes')
+    return lambda: call('note', body=body)
+
+
 def _request_review(parser, args):
     """``request_review``'s checks: the answers read (and bounded) before anything is sent."""
     if (args.files or args.message is not None or args.message_file or args.dry_run
@@ -501,6 +521,8 @@ def main() -> None:
         operation = _push(parser, args)
     elif args.operation == 'request_review':
         operation = _request_review(parser, args)
+    elif args.operation == 'note':
+        operation = _note(parser, args)
     else:
         if args.files or args.message is not None or args.message_file or args.dry_run:
             parser.error('--files, --message, --message-file and --dry-run are push options')

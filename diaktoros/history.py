@@ -25,6 +25,7 @@ _TABLES = {
     "review_receipts": ("review", "t.verdict, t.review_id, COALESCE(t.confirmed, t.created) AS at"),
     "fixer_answers": ("answers", "t.body, t.state, t.comment_id, t.created AS at"),
     "disputes": ("dispute", "t.body, t.created AS at"),
+    "fixer_notes": ("note", "t.body, t.created AS at"),       # #2789: kept on the host only
     "declines": ("decline", "t.kind AS decline_kind, t.body, t.created AS at"),
     "rulings": ("ruling", "t.verdict, t.turn_key, t.body, t.comment_id, t.created AS at"),
     "shadow_reviews": ("shadow", "t.model AS shadow_model, t.verdict, t.body, t.created AS at"),
@@ -140,6 +141,8 @@ def _describe(e: dict) -> dict:
         text = f"answers ({e['state']}): {excerpt(e['body'])}"
     elif kind == "dispute":
         text = f"dispute: {excerpt(e['body'])}"
+    elif kind == "note":
+        text = f"note for the next fix turn (host only, not posted): {excerpt(e['body'])}"
     elif kind == "decline":
         text = f"decline ({e['decline_kind']}): {excerpt(e['body'])}"
     elif kind == "ruling":

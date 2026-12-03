@@ -12,7 +12,7 @@ import json
 import sqlite3
 import time
 
-from .. import bounce, ci_decline, run_supervisor, util
+from .. import bounce, ci_decline, fixer_notes, run_supervisor, util
 from .shadow_records import ShadowIssueRecords
 from .. import filing_match  # own line: keeps clear of other PRs editing the import above
 
@@ -71,6 +71,25 @@ class LedgerRecords(ShadowIssueRecords):
                         'error,created,updated,statuses) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                         (run_id, repo, pr, base, head, body, state, error, now, now,
                          None if statuses is None else json.dumps(statuses, sort_keys=True)))
+            con.execute('COMMIT')
+
+    def record_note(self, run_id: str, repo: str, pr: int, head: str, body: str) -> None:
+        """Keep a fix turn's note (#2789, ``fixer_notes``): its draft answers or plan, for the
+        next fix turn at this head. Only a running fixer run at that head may record one, at any
+        point of its turn; a later note replaces its earlier one. Host-only: nothing is posted,
+        and the note is no write record, so the turn still ends unpublished without a push."""
+        if not isinstance(body, str) or not body.strip() or len(body.encode()) > fixer_notes.NOTE_MAX:
+            raise ValueError(f'a note must be non-empty and at most {fixer_notes.NOTE_MAX} bytes')
+        with self._connect() as con:
+            con.execute('BEGIN IMMEDIATE')
+            row = con.execute('SELECT repo,pr,head,seat,state,launch_intent FROM runs WHERE id=?',
+                              (run_id,)).fetchone()
+            if (row is None or (row['repo'], row['pr'], row['head'], row['seat']) !=
+                    (repo, pr, head, 'fixer') or row['launch_intent'] is None
+                    or row['state'] not in ('launching', 'running')):
+                raise ValueError('note run identity unavailable')
+            con.execute('INSERT OR REPLACE INTO fixer_notes(run_id,repo,pr,head,body,created) '
+                        'VALUES(?,?,?,?,?,?)', (run_id, repo, pr, head, body, time.time()))
             con.execute('COMMIT')
 
     def record_dispute(self, run_id: str, repo: str, pr: int, head: str, body: str) -> None:
