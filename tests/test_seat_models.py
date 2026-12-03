@@ -596,6 +596,23 @@ class Worker(Base):
                     self.assertEqual(binds, [])
                     self.assertNotIn("/opt/node", argv[at + 2])
 
+    def test_a_production_turn_with_no_recorded_rust_mounts_none_and_prefetches_with_none(self):
+        """#2836 review, F3: the worker's real launch on a runtime file with no ``rust`` (absent
+        or ``""``): the prefetch is asked with no toolchain and the sandbox mounts none."""
+        from diaktoros import deps
+        worker_env = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "HERMES_HOME": str(self.home)}
+        bare = {k: v for k, v in self.settings.items() if k != "rust"}
+        for settings in (bare, {**bare, "rust": ""}):
+            with self.subTest(settings="rust" in settings), \
+                    mock.patch.dict(os.environ, worker_env, clear=True), \
+                    mock.patch.object(deps, "prepare", wraps=deps.prepare) as prepare:
+                seen, row, _ = self.run_seat("reviewer", settings=settings, launch=True)
+                argv = seen["argv"]
+                self.assertIsNone(prepare.call_args.args[2], "the prefetch gets no toolchain")
+                self.assertNotIn("/opt/rust", argv)
+                at = next(i for i in range(len(argv) - 1) if argv[i:i + 2] == ["--setenv", "PATH"])
+                self.assertEqual(argv[at + 2], "/opt/venv/bin:/usr/bin:/bin")
+
     def test_a_review_whose_head_moved_before_launch_is_cancelled_for_the_new_head(self):
         """#2468: a head that moved between the claim and the launch cancels a review with the
         claim's own reason, so the watchdog delivers it to the new head. A fix still fails."""

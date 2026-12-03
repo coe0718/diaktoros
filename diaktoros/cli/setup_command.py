@@ -79,7 +79,11 @@ def _chosen_node(args, current: dict | None, detected: dict) -> tuple[str | None
 def _chosen_rust(args, have: dict, broken: dict, detected: dict) -> tuple[str | None, str]:
     """The runtime file's optional ``rust`` and where it came from: ``--rust`` (``""`` is none),
     else the current file's while it still works, else the toolchain detected now, else
-    ``(None, "")``. Unlike the required paths, finding none is not a failure on Linux."""
+    ``(None, "")``. Unlike the required paths, finding none is not a failure on Linux.
+
+    A recorded toolchain that no longer works and has no detected replacement is kept, broken, so
+    ``problems`` names it and nothing is written: only ``--rust ""`` turns a host that had Rust
+    into one without (#2836 review, F1)."""
     from .. import runtime_detect
     key = runtime_detect.RUST_KEY
     given = getattr(args, key, None)
@@ -89,6 +93,8 @@ def _chosen_rust(args, have: dict, broken: dict, detected: dict) -> tuple[str | 
         return have[key], "kept"
     if detected.get(key):
         return detected[key], "detected"
+    if have.get(key):
+        return have[key], "kept"
     return None, ""
 
 
@@ -144,8 +150,8 @@ def _setup_runtime(args, interactive: bool) -> bool:
         print(f"   ✅ rust     {rust} ({origin['rust']})")
     else:
         how = f" ({origin['rust']})" if origin["rust"] else ""
-        print(f"   ➖ rust     none{how}: seats have no cargo; a Rust repository is reviewed "
-              "by reading")
+        print(f"   ➖ rust     none{how}: nothing is mounted at /opt/rust; seats run only a "
+              "cargo the sandbox already sees under /usr")
     if "node" in left:
         print(f"   ❌ node     {left['node']} — pass --node PATH, or --node \"\" for none")
     elif node:

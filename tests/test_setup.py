@@ -470,6 +470,38 @@ class Setup(unittest.TestCase):
         self.assertIn("pass --rust PATH", out)
         self.assertEqual(written["rust"], "", "a refused path leaves the file as it was")
 
+    def test_a_recorded_rust_that_broke_is_reported_never_dropped(self):
+        """#2836 review, F1: a recorded toolchain that lost its bin/cargo, with nothing detected
+        to replace it, must stop setup. Writing the file without ``rust`` would turn a host that
+        builds Rust into one that reads it, with no operator choice and no failing check."""
+        toolchain = self.root / "was-rust"
+        (toolchain / "bin").mkdir(parents=True)
+        (toolchain / "bin" / "cargo").write_text("")
+        bare = [a for a in self.flags() if not a.startswith("--rust=")]
+
+        def setup(*argv, detected=None):
+            with patch.object(runtime_detect, "detect", return_value=detected or {}):
+                rc, out = self.setup_cli(*argv)
+            return rc, out, json.loads(self.runtime_file.read_text())
+        rc, out, written = setup(*bare, f"--rust={toolchain}")
+        self.assertEqual((rc, written["rust"]), (0, str(toolchain)), out)
+        (toolchain / "bin" / "cargo").unlink()
+        before = self.runtime_file.read_text()
+        rc, out, written = setup(*bare)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"{toolchain}/bin/cargo does not exist", out)
+        self.assertIn("pass --rust PATH", out)
+        self.assertNotIn("rust     none", out)
+        self.assertEqual(self.runtime_file.read_text(), before, "nothing is written")
+        rc, out, written = setup(*bare, detected={"rust": str(self.paths["rust"])})
+        self.assertEqual((rc, written["rust"]), (0, str(self.paths["rust"])),
+                         "a detected toolchain replaces the broken one")
+        (toolchain / "bin" / "cargo").write_text("")
+        setup(*bare, f"--rust={toolchain}")
+        (toolchain / "bin" / "cargo").unlink()
+        rc, out, written = setup(*bare, "--rust=")
+        self.assertEqual((rc, written["rust"]), (0, ""), "only the operator's \"\" records none")
+
     def test_node_is_recorded_given_detected_or_kept(self):
         """#1149: the runtime file records the Node seats get, found here in the operator's
         environment; the worker never looks for it. A re-run refreshes it: ``--node``, else what
