@@ -51,7 +51,7 @@ def dependency_cache(loop: dict) -> Path | None:
 KILL_GRACE_S = 30
 
 
-def unittest_runner(*, code: Path, venv: Path, runtime: Path, home: Path, rust: Path,
+def unittest_runner(*, code: Path, venv: Path, runtime: Path, home: Path, rust: Path | None,
                     query: Path, timeout: int = 300, ledger_db: Path | None = None, stop=None):
     """Run the named unittest ids with their import path; return combined sandbox output."""
     def run(tree: Path, ids: list[str], pythonpath: str = ".") -> str:
@@ -80,7 +80,8 @@ def unittest_runner(*, code: Path, venv: Path, runtime: Path, home: Path, rust: 
 
 
 def sandbox_prover(*, checkout: Path, code: Path, venv: Path, runtime: Path, home: Path,
-                   rust: Path, query: Path, timeout: int = 300, ledger_db: Path | None = None, stop=None):
+                   rust: Path | None, query: Path, timeout: int = 300,
+                   ledger_db: Path | None = None, stop=None):
     """The host's reproduction prover (#484) for an issue-fix turn: ``prover(manifest, ids)``
     copies the staged original head twice, applies the fix's test files to one and the whole fix
     to the other, and runs only the named ``unittest`` ids in the same network-less sandbox a
@@ -837,7 +838,7 @@ def _stage_review(root: Path, review_diff: str | None) -> Path | None:
 
 
 def _stage_checkout(loop: dict, scope, root: Path, *, merged, progress, prefetch_timeout,
-                    rust) -> tuple[Path, list, list]:
+                    rust, seat=None) -> tuple[Path, list, list]:
     """``(checkout, prefetched, not_exported)``: the tree the sandbox mounts at /work (empty
     for triage, the host's merge for a conflict turn, else the PR's staged head) and its
     prefetched dependencies."""
@@ -865,7 +866,8 @@ def _stage_checkout(loop: dict, scope, root: Path, *, merged, progress, prefetch
     cache = dependency_cache(loop)
     _report(progress, time.strftime('fetching — started %H:%M:%SZ', time.gmtime())
             + f', bounded at {int(prefetch_timeout)}s, before the turn budget starts')
-    prefetched = deps.prepare(checkout, cache, Path(rust), timeout=prefetch_timeout)
+    prefetched = deps.prepare(checkout, cache, Path(rust) if rust else None,
+                              timeout=prefetch_timeout, seat=seat)
     return checkout, prefetched, not_exported
 
 
@@ -994,7 +996,7 @@ def _broker_stuck(in_flight: BaseException | None) -> None:
 
 
 def run_turn(loop: dict, scope: broker_ipc.RunScope, *, source: Path, venv: Path,
-             runtime: Path, rust: Path, upstream: str, key: str, model: str,
+             runtime: Path, rust: Path | None, upstream: str, key: str, model: str,
              prompt: str, timeout: int = 600, work_root: Path | None = None,
              no_write: bool = False, observed: dict | None = None,
              api_mode: str = 'chat_completions', credential=None, proxy_model: str = '',
@@ -1049,7 +1051,7 @@ def run_turn(loop: dict, scope: broker_ipc.RunScope, *, source: Path, venv: Path
         review = _stage_review(root, review_diff)
         checkout, prefetched, not_exported = _stage_checkout(
             loop, scope, root, merged=merged, progress=progress,
-            prefetch_timeout=prefetch_timeout, rust=rust)
+            prefetch_timeout=prefetch_timeout, rust=rust, seat=(venv, runtime, node))
         workspace = layout = None
         try:
             query = root / 'query.txt'
@@ -1098,7 +1100,7 @@ def run_turn(loop: dict, scope: broker_ipc.RunScope, *, source: Path, venv: Path
                     node=node, inference_socket_dir=inference.directory,
                     broker_socket_dir=broker.socket_path.parent,
                     client_code=client.parent, review_dir=review,
-                    dependency_caches={r.ecosystem: r.cache for r in prefetched if r.ready},
+                    dependency_caches=deps.caches(prefetched),
                     # A ruling is judgement, not a change: the adjudicator's tree is mounted
                     # read-only so nothing it runs can dress up the head it rules on.
                     checkout_writable=scope.role not in ('adjudicator', 'triage'))

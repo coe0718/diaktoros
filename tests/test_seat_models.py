@@ -458,12 +458,15 @@ class Precedence(Base):
         seat_model.parse_runtime({**base, "model": "m", "upstream": "u", "key_file": "k"})
         seat_model.parse_runtime({**base, "seats": {"reviewer": {"model": "m", "upstream": "u",
                                                                  "key_file": "k"}}})
-        for bad in ({**base, "model": "m"}, {k: "/x" for k in ("source", "venv", "runtime")},
-                    {**base, "extra": 1}, {**base, "seats": {"observer": {}}},
+        for bad in ({**base, "model": "m"}, {k: "/x" for k in ("source", "venv")},
+                    {**base, "rust": 1}, {**base, "rust": None}, {**base, "extra": 1}, {**base, "seats": {"observer": {}}},
                     {**base, "seats": {"fixer": {"model": "m"}}}, [], {**base, "source": ""},
                     {**base, "node": 22}, {**base, "node": None}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 seat_model.parse_runtime(bad)
+        for rust in ("/opt/toolchain", ""):       # optional: a toolchain, or "" for none
+            with self.subTest(rust=rust):
+                seat_model.parse_runtime({**base, "rust": rust})
         for node in ("/opt/node-v22", ""):        # optional (#1149): a root, or "" for none
             with self.subTest(node=node):
                 seat_model.parse_runtime({**base, "node": node})
@@ -592,6 +595,27 @@ class Worker(Base):
                 else:
                     self.assertEqual(binds, [])
                     self.assertNotIn("/opt/node", argv[at + 2])
+
+    def test_a_production_turn_with_no_recorded_rust_mounts_none_and_prefetches_with_none(self):
+        """#2836 review, F3: the worker's real launch on a runtime file with no ``rust`` (absent
+        or ``""``): the prefetch is asked with no toolchain and the sandbox mounts none."""
+        from diaktoros import deps
+        worker_env = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "HERMES_HOME": str(self.home)}
+        bare = {k: v for k, v in self.settings.items() if k != "rust"}
+        for settings in (bare, {**bare, "rust": ""}):
+            with self.subTest(settings="rust" in settings), \
+                    mock.patch.dict(os.environ, worker_env, clear=True), \
+                    mock.patch.object(deps, "prepare", wraps=deps.prepare) as prepare:
+                seen, row, _ = self.run_seat("reviewer", settings=settings, launch=True)
+                argv = seen["argv"]
+                self.assertIsNone(prepare.call_args.args[2], "the prefetch gets no toolchain")
+                self.assertEqual(prepare.call_args.kwargs["seat"],
+                                 (pathlib.Path(settings["venv"]), pathlib.Path(settings["runtime"]),
+                                  None),
+                                 "and can ask a sandbox mounted as this turn's is")
+                self.assertNotIn("/opt/rust", argv)
+                at = next(i for i in range(len(argv) - 1) if argv[i:i + 2] == ["--setenv", "PATH"])
+                self.assertEqual(argv[at + 2], "/opt/venv/bin:/usr/bin:/bin")
 
     def test_a_review_whose_head_moved_before_launch_is_cancelled_for_the_new_head(self):
         """#2468: a head that moved between the claim and the launch cancels a review with the

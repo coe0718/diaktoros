@@ -68,6 +68,113 @@ def _bwrap_works() -> bool:
         return False
 
 
+def _tool(path: Path, status: int = 0) -> Path:
+    """An executable that answers anything, ``--version`` included, with ``status``."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!/bin/sh\nexit {status}\n")
+    path.chmod(0o755)
+    return path
+
+
+def _both(directory: Path, status: int = 0) -> None:
+    for name in ("cargo", "rustc"):
+        _tool(directory / name, status)
+
+
+def _links(venv: Path, target) -> None:
+    """``venv/bin/cargo`` and ``rustc`` as links to ``target(name)`` (the text of the link);
+    the real files are in ``venv/libexec``."""
+    _both(venv / "libexec")
+    (venv / "bin").mkdir()
+    for name in ("cargo", "rustc"):
+        (venv / "bin" / name).symlink_to(target(name))
+
+
+def _elsewhere(venv: Path) -> Path:
+    """A tree beside the venv that no sandbox mounts, holding a working cargo and rustc."""
+    other = venv.parent / "host-only"
+    _both(other / "bin")
+    return other
+
+
+def _shape_plain(venv, node):
+    _both(venv / "bin")
+
+
+def _shape_relative(venv, node):
+    _links(venv, lambda name: f"../libexec/{name}")
+
+
+def _shape_absolute_own_root(venv, node):          # F4
+    _links(venv, lambda name: str(venv / "libexec" / name))
+
+
+def _shape_absolute_usr(venv, node):
+    _links(venv, lambda name: "/usr/bin/true")
+
+
+def _shape_other_tree(venv, node):
+    other = _elsewhere(venv)
+    _links(venv, lambda name: str(other / "bin" / name))
+
+
+def _shape_relative_out(venv, node):
+    _elsewhere(venv)
+    _links(venv, lambda name: f"../../host-only/bin/{name}")
+
+
+def _shape_dangling(venv, node):
+    _links(venv, lambda name: f"../libexec/no-{name}")
+
+
+def _shape_bin_is_a_link(venv, node):               # F5: the link is a parent directory
+    (venv / "bin").symlink_to(_elsewhere(venv) / "bin")
+
+
+def _shape_shadowed_by_a_broken_cargo(venv, node):  # F6: an earlier cargo alone shadows
+    _tool(venv / "bin" / "cargo", status=42)
+    _both(node / "bin")
+
+
+def _shape_split_across_roots(venv, node):          # F6: each tool resolves on its own
+    _tool(venv / "bin" / "cargo")
+    _both(node / "bin")
+
+
+def _shape_only_cargo(venv, node):
+    _tool(venv / "bin" / "cargo")
+
+
+def _shape_sandbox_names(venv, node):
+    """Links written in the sandbox's own names: they run in the seat and dangle on the host
+    (or, worse, name some other file there), so the host must not claim them."""
+    _links(venv, lambda name: f"/opt/venv/libexec/{name}")
+
+
+# shape -> (builder(venv, node), the (cargo, rustc) a seat runs as paths under the case's root,
+# or None when it has no pair that runs). One table for every way the host's own reading of the
+# filesystem has differed from the mount namespace's (#2836 review: F2, F4, F5, F6).
+# ``RealSandboxTools`` runs it in a real namespace; nothing here is judged on the host.
+SEAT_SHAPES = {
+    "plain files in the venv": (_shape_plain, ("venv/bin/cargo", "venv/bin/rustc")),
+    "relative links inside the venv": (_shape_relative, ("venv/bin/cargo", "venv/bin/rustc")),
+    "absolute links into the venv's host path": (_shape_absolute_own_root, None),
+    "absolute links into usr": (_shape_absolute_usr, ("venv/bin/cargo", "venv/bin/rustc")),
+    "absolute links to another tree": (_shape_other_tree, None),
+    "relative links out of the venv": (_shape_relative_out, None),
+    "dangling links": (_shape_dangling, None),
+    "bin is a link to a host-only directory": (_shape_bin_is_a_link, None),
+    "a broken cargo ahead of a whole toolchain": (_shape_shadowed_by_a_broken_cargo, None),
+    "cargo in the venv, rustc in node": (_shape_split_across_roots,
+                                         ("venv/bin/cargo", "node/bin/rustc")),
+    "cargo with no rustc anywhere": (_shape_only_cargo, None),
+    "links in the sandbox's own names": (_shape_sandbox_names, None),
+}
+# Shapes a seat does run, although the host must answer "none": it cannot show its own copy to
+# be the same file. The seat is then told to confirm, and finds its cargo.
+RUNS_BUT_UNNAMED = {"links in the sandbox's own names"}
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
@@ -187,6 +294,95 @@ class PrefetchTests(FakeCargo):
     def test_not_a_rust_head(self):
         self.assertIsNone(deps.prefetch_rust(self.checkout, self.cache_parent, self.rust))
         self.assertEqual(deps.prepare(self.checkout, self.cache_parent, self.rust), [])
+
+    def seat(self, tools):
+        """``deps.seat_tools`` answering ``tools``; the mock records how it was asked."""
+        return mock.patch.object(deps, "seat_tools", return_value=tools)
+
+    def fake_tools(self, name: str) -> "deps.Tools":
+        """A second working fake cargo and rustc, as a seat's answer."""
+        root = self.root / name
+        (root / "bin").mkdir(parents=True)
+        for binary in ("cargo", "mode"):
+            (root / "bin" / binary).write_bytes((self.rust / "bin" / binary).read_bytes())
+        (root / "bin" / "cargo").chmod(0o755)
+        (root / "bin" / "rustc").write_text("")
+        return deps.Tools(root / "bin" / "cargo", root / "bin" / "rustc")
+
+    def test_no_recorded_toolchain_fetches_with_exactly_what_the_seat_runs(self):
+        """#2836 review, F2 and F6: none recorded is not "no cargo", and the cargo that counts is
+        the one the seat's own sandbox names. The host fetches with those two files, wherever
+        each came from."""
+        self.write()
+        tools = self.fake_tools("venv")
+        split = deps.Tools(tools.cargo, self.root / "node" / "bin" / "rustc")
+        split.rustc.parent.mkdir(parents=True)
+        split.rustc.write_text("")
+        with self.seat(split) as asked:
+            (result,) = deps.prepare(self.checkout, self.cache_parent, None,
+                                     seat=("/venv", "/runtime", "/node"))
+        asked.assert_called_once_with("/venv", "/runtime", "/node")
+        self.assertTrue(result.ready, result.reason)
+        env = self.record()["env"]
+        self.assertEqual((env["CARGO"], env["RUSTC"]), (str(split.cargo), str(split.rustc)))
+        deps.release([result])
+
+    def test_the_seat_is_asked_only_for_a_rust_head_with_nothing_recorded(self):
+        with self.seat(None) as asked:
+            self.assertEqual(deps.prepare(self.checkout, self.cache_parent, None, seat=("v", "r", None)), [])
+            asked.assert_not_called()       # not a Rust head: no sandbox is started for it
+            self.write()
+            deps.release(deps.prepare(self.checkout, self.cache_parent, self.rust,
+                                      seat=("v", "r", None)))
+            asked.assert_not_called()       # a recorded toolchain is not second-guessed
+            (result,) = deps.prepare(self.checkout, self.cache_parent, None)
+            asked.assert_not_called()       # no seat to ask
+            self.assertEqual(result.reason, deps.NO_TOOLCHAIN)
+            (result,) = deps.prepare(self.checkout, self.cache_parent, None, seat=("v", "r", None))
+            asked.assert_called_once_with("v", "r", None)
+        self.assertEqual((result.status, result.reason), (deps.UNAVAILABLE, deps.NO_TOOLCHAIN))
+
+    def test_a_venv_only_toolchain_builds_a_dependency_free_project(self):
+        """#2836 review, round 2: no recorded Rust, cargo and rustc only in the Hermes venv, a
+        lockfile that pins no crates. The seat can build, so it is told it can: never "you
+        cannot build or test your fix here", never "judge by reading"."""
+        self.write('version = 4\n[[package]]\nname = "tiny"\nversion = "0.1.0"\n')
+        with self.seat(self.fake_tools("venv")):
+            (result,) = deps.prepare(self.checkout, self.cache_parent, None, seat=("v", "r", None))
+        self.assertTrue(result.ready, result.reason)
+        for role in ("fixer", "reviewer", "adjudicator"):
+            with self.subTest(role=role):
+                note = deps.seat_note([result], role)
+                self.assertIn("dependencies are available offline", note)
+                self.assertNotIn("cannot build", note)
+                self.assertNotIn("Judge by reading", note)
+        deps.release([result])
+
+    def test_a_seat_with_no_pair_that_runs_never_reports_ready(self):
+        """F4, F5 and F6's shared symptom: a dependency-free lockfile was READY and the seat was
+        told cargo works when its sandbox could not run cargo. Whatever the host's filesystem
+        looks like, a sandbox that answers "none" is NO_TOOLCHAIN."""
+        self.write('version = 4\n[[package]]\nname = "tiny"\nversion = "0.1.0"\n')
+        with self.seat(None):
+            (result,) = deps.prepare(self.checkout, self.cache_parent, None, seat=("v", "r", None))
+        self.assertEqual((result.status, result.reason), (deps.UNAVAILABLE, deps.NO_TOOLCHAIN))
+        self.assertNotIn("dependencies are available offline", deps.seat_note([result], "fixer"))
+
+    def test_the_no_toolchain_note_has_the_seat_confirm_it_before_relying_on_it(self):
+        """The host looks at the sandbox's PATH from outside it. So "no toolchain" is told as
+        what the host found, with the check that settles it, and the "you cannot build" guidance
+        applies only if that check fails."""
+        self.write()
+        (result,) = deps.prepare(self.checkout, self.cache_parent, None)
+        for role in ("fixer", "reviewer", "adjudicator"):
+            with self.subTest(role=role):
+                note = deps.seat_note([result], role)
+                self.assertIn("run `cargo --version`", note)
+                self.assertIn("go by what that shows, not by this note", note)
+                self.assertIn("Only if it does not answer does the rest of this note apply", note)
+                self.assertNotIn("will fail on missing", note)
+        self.assertLess(deps.seat_note([result], "fixer").index("Only if it does not answer"),
+                        deps.seat_note([result], "fixer").index("You cannot build"))
 
     def test_manifest_without_lockfile_is_unavailable(self):
         self.write(lock=None)
@@ -573,7 +769,7 @@ class TurnPrefetchTests(unittest.TestCase):
             kw["sandbox_root"].mkdir()
             return kw["sandbox_root"]
 
-        def prepare(checkout, cache, rust, timeout):
+        def prepare(checkout, cache, rust, timeout, seat=None):
             events.append(("prepare", time.monotonic()))
             time.sleep(0.4)                     # a slow fetch, before any sandbox exists
             return [deps.Prefetch("rust", deps.READY, "1 crates.io crates from Cargo.lock",
@@ -888,6 +1084,136 @@ class RealPrefetchAndOfflineBuild(Base):
         self.assertNotEqual(bare.returncode, 0)
         self.assertNotIn("BUILD-OK", bare.stdout)
         self.assertIn("itoa", bare.stderr)
+
+
+class SeatProbe(Base):
+    """``deps.seat_tools`` around a faked sandbox: what it asks for, and how it reads the answer.
+    What a real mount namespace answers is ``RealSandboxTools``'."""
+
+    def setUp(self):
+        super().setUp()
+        self.venv, self.node = self.root / "venv", self.root / "node"
+        self.cargo = _tool(self.venv / "bin" / "cargo")
+        self.rustc = _tool(self.node / "bin" / "rustc", status=1)   # other bytes: another digest
+
+    def digest(self, path: Path) -> str:
+        import hashlib
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def answer(self, *pairs) -> str:
+        return "".join(f"{digest}  {inside}\n" for digest, inside in pairs)
+
+    def ask(self, stdout="", returncode=0, node="node", raises=None):
+        seen = {}
+
+        def run(**kw):
+            seen.update(kw)
+            if raises:
+                raise raises
+            return subprocess.CompletedProcess([], returncode, stdout, "")
+        with mock.patch.object(contained, "run", side_effect=run):
+            return deps.seat_tools(self.venv, self.root / "runtime",
+                                   self.node if node else None), seen
+
+    def good(self) -> str:
+        return self.answer((self.digest(self.cargo), "/opt/venv/bin/cargo"),
+                           (self.digest(self.rustc), "/opt/node/bin/rustc"))
+
+    def test_it_asks_in_a_sandbox_mounted_as_the_turns_is_with_nothing_at_opt_rust(self):
+        tools, seen = self.ask(self.good())
+        self.assertEqual(tools, deps.Tools(self.cargo, self.rustc),
+                         "each tool from where the seat's PATH found it (F6)")
+        self.assertEqual((seen["venv"], seen["runtime"], seen["node"], seen["rust"]),
+                         (self.venv, self.root / "runtime", self.node, None))
+        self.assertEqual(seen["entry"][:2], ["/bin/sh", "-c"])
+        for needed in ("command -v cargo", "command -v rustc", '"$c" --version',
+                       '"$r" --version', 'sha256sum "$c" "$r"'):
+            self.assertIn(needed, seen["entry"][2])
+
+    def test_sandbox_paths_are_named_on_the_host_only_where_the_host_can_name_them(self):
+        mounts = {"/opt/venv": Path("/h/venv"), "/opt/node": Path("/h/node")}
+        for inside, host in (("/opt/venv/bin/cargo", Path("/h/venv/bin/cargo")),
+                             ("/opt/node/bin/rustc", Path("/h/node/bin/rustc")),
+                             ("/usr/bin/cargo", Path("/usr/bin/cargo")),
+                             ("/bin/cargo", Path("/bin/cargo")),
+                             ("/opt/rust/bin/cargo", None), ("/work/cargo", None),
+                             ("/tmp/cargo", None), ("cargo", None), ("", None),
+                             ("/opt/venv/../../etc/cargo", None), ("/opt/venvx/bin/cargo", None),
+                             ("/usr/bin/car\tgo", None)):
+            with self.subTest(inside=inside):
+                self.assertEqual(deps._host_path(inside, mounts), host)
+
+    def test_a_path_the_host_names_is_taken_only_when_it_is_the_same_file(self):
+        """A path can mean one file in the sandbox and another on the host. The digest the
+        sandbox printed decides: the host's file must have it."""
+        other = self.digest(self.rustc)
+        tools, _ = self.ask(self.answer((other, "/opt/venv/bin/cargo"),
+                                        (other, "/opt/node/bin/rustc")))
+        self.assertIsNone(tools, "the host's venv/bin/cargo is not what the sandbox ran")
+        good = self.good()
+        self.assertIsNotNone(self.ask(good)[0])
+        self.cargo.unlink()
+        self.assertIsNone(self.ask(good)[0], "nothing at the host's name for it")
+
+    def test_anything_but_two_confirmed_files_and_a_clean_exit_is_none(self):
+        cargo, rustc = self.digest(self.cargo), self.digest(self.rustc)
+        for kw in ({"stdout": self.good(), "returncode": 1},
+                   {"stdout": self.answer((cargo, "/opt/venv/bin/cargo"))}, {"stdout": ""},
+                   {"stdout": self.answer((cargo, "/opt/venv/bin/cargo"), (rustc, "/work/rustc"))},
+                   {"stdout": "/opt/venv/bin/cargo\n/opt/node/bin/rustc\n"},
+                   {"stdout": self.good() + self.good()},
+                   {"stdout": self.good(), "node": None},
+                   {"raises": contained.ContainmentUnavailable("no bwrap")},
+                   {"raises": subprocess.TimeoutExpired("bwrap", 30)}, {"raises": OSError()}):
+            with self.subTest(kw=str(kw)[:70]):
+                self.assertIsNone(self.ask(**kw)[0])
+
+
+@unittest.skipUnless(shutil.which("bwrap"), "needs bubblewrap")
+@unittest.skipIf(any(Path(d, tool).exists() for d in ("/usr/bin", "/bin")
+                     for tool in ("cargo", "rustc")),
+                 "a system cargo or rustc would answer for every shape")
+class RealSandboxTools(Base):
+    """#2836 review, F2/F4/F5/F6, in the mount namespace itself. For every shape in
+    ``SEAT_SHAPES``, ``deps.seat_tools`` runs its real probe in real bubblewrap and must name
+    exactly the cargo and rustc the table says a seat runs, or none. A second, independent run
+    then executes ``cargo`` and ``rustc`` by name in the same mounts: it succeeds exactly when
+    ``seat_tools`` named a pair."""
+
+    def case(self, shape: str):
+        root = self.root / "".join(ch if ch.isalnum() else "-" for ch in shape)
+        venv, node, runtime = root / "venv", root / "node", root / "runtime"
+        for directory in (venv, node, runtime):
+            directory.mkdir(parents=True)
+        SEAT_SHAPES[shape][0](venv, node)
+        return root, venv, node, runtime
+
+    def runs_by_name(self, root: Path, venv: Path, node: Path, runtime: Path) -> bool:
+        for name in ("code", "home", "work"):
+            (root / name).mkdir()
+        (root / "query").write_text("q\n")
+        try:
+            result = contained.run(code=root / "code", venv=venv, runtime=runtime,
+                                   home=root / "home", checkout=root / "work", rust=None,
+                                   node=node, query=root / "query", checkout_writable=False,
+                                   entry=["/bin/sh", "-c", "cargo --version && rustc --version"],
+                                   timeout=60)
+        except (OSError, subprocess.SubprocessError) as exc:   # a host that cannot start bwrap
+            self.skipTest(f"bubblewrap could not start here: {exc}")
+        if result.returncode != 0 and "namespace" in result.stderr.lower():
+            self.skipTest(f"no unprivileged namespaces here: {result.stderr.strip()[:200]}")
+        return result.returncode == 0
+
+    def test_the_probe_names_exactly_what_the_mount_namespace_runs(self):
+        for shape, (_, expected) in SEAT_SHAPES.items():
+            with self.subTest(shape=shape):
+                root, venv, node, runtime = self.case(shape)
+                by_name = self.runs_by_name(root, venv, node, runtime)
+                self.assertEqual(by_name, expected is not None or shape in RUNS_BUT_UNNAMED,
+                                 "the table and the sandbox disagree")
+                tools = deps.seat_tools(venv, runtime, node)
+                want = deps.Tools(*(root / part for part in expected)) if expected else None
+                self.assertEqual(tools, want)
 
 
 if __name__ == "__main__":

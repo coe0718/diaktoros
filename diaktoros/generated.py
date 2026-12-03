@@ -91,7 +91,7 @@ def regenerate(loop: dict, merged: dict, settings: dict, *, work_root) -> dict[s
             for entry in entries:
                 run = contained.run(
                     code=code, venv=Path(settings["venv"]), runtime=Path(settings["runtime"]),
-                    home=home, checkout=checkout, rust=Path(settings["rust"]), query=query,
+                    home=home, checkout=checkout, rust=Path(settings["rust"]) if settings.get("rust") else None, query=query,
                     entry=["/bin/sh", "-c", WRAPPER, "sh", entry["command"], *entry["paths"]],
                     timeout=GENERATE_TIMEOUT_S)
                 if run.returncode:

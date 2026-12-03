@@ -51,6 +51,7 @@ import signal
 import subprocess
 import tempfile
 import time
+from typing import NamedTuple
 from . import envnames
 
 READY, UNAVAILABLE = "ready", "unavailable"
@@ -564,7 +565,7 @@ def _over(cap: int, why: str = "") -> Prefetch:
                     f"(host limit {CAP_ENV}){why}")
 
 
-def prefetch_rust(checkout: Path, cache_parent: Path | None, rust: Path,
+def prefetch_rust(checkout: Path, cache_parent: Path | None, rust: "Path | Tools | None",
                   timeout: float = FETCH_TIMEOUT, cap: int | None = None) -> Prefetch | None:
     """Fetch a staged Rust head's crates.io dependencies into ``cache_parent/cargo``.
 
@@ -579,6 +580,8 @@ def prefetch_rust(checkout: Path, cache_parent: Path | None, rust: Path,
     lockfile, manifest = checkout / "Cargo.lock", checkout / "Cargo.toml"
     if not lockfile.exists() and not manifest.exists():
         return None
+    if rust is None:
+        return Prefetch("rust", UNAVAILABLE, NO_TOOLCHAIN)
     if not lockfile.is_file() or lockfile.is_symlink():
         return Prefetch("rust", UNAVAILABLE, "the head has no Cargo.lock at its root, so there is "
                         "nothing pinned the host could fetch")
@@ -594,7 +597,7 @@ def prefetch_rust(checkout: Path, cache_parent: Path | None, rust: Path,
         return Prefetch("rust", UNAVAILABLE, "the host dependency cache is unusable (it must be "
                         "a private 0700 directory under the loop's state_dir)")
     cap = cache_cap() if cap is None else cap
-    cargo, rustc = Path(rust) / "bin" / "cargo", Path(rust) / "bin" / "rustc"
+    cargo, rustc = _tools(rust)
     if crates and not (cargo.is_file() and rustc.is_file()):
         return Prefetch("rust", UNAVAILABLE, "the configured Rust toolchain has no cargo/rustc")
     parent = Path(cache_parent)
@@ -638,17 +641,136 @@ def prefetch_rust(checkout: Path, cache_parent: Path | None, rust: Path,
         os.close(lock)
 
 
+class Tools(NamedTuple):
+    """The host paths of the cargo and rustc a seat runs. Two paths, not one root: a seat's PATH
+    resolves each on its own, so they can come from different places (#2836 review, F6)."""
+    cargo: Path
+    rustc: Path
+
+
+def _tools(rust) -> Tools:
+    """``rust`` as the two binaries: a recorded toolchain root's, or ``seat_tools``' answer."""
+    return rust if isinstance(rust, Tools) else Tools(Path(rust) / "bin" / "cargo",
+                                                      Path(rust) / "bin" / "rustc")
+
+
+# The operator's choice, not a fault: nothing is recorded, and a probe run in the seat's own
+# sandbox found no cargo and rustc that run. ``seat_note`` still has the seat confirm it.
+NO_TOOLCHAIN = ("this host records no Rust toolchain, and a probe in this sandbox found no cargo "
+                "and rustc that run, so none is mounted at /opt/rust and the host fetched no "
+                "crates (`hermes dk setup --rust PATH` adds one)")
+
+# Asked inside the sandbox, because only there is the answer true: which cargo and which rustc
+# does the seat's PATH find, each on its own, and does each one run? Four rounds of review on
+# #2836 (F2, F4, F5, F6) were each a way the host's own reading of the filesystem differed from
+# the mount namespace's: a venv mounted under another name, a link in a parent directory, an
+# earlier cargo shadowing a later toolchain. The host no longer reads; it asks, and then
+# checks by content that the file it would run is the file the sandbox ran.
+_SEAT_PROBE = ('c=$(command -v cargo) && r=$(command -v rustc) '
+               '&& "$c" --version >/dev/null 2>&1 && "$r" --version >/dev/null 2>&1 '
+               '&& sha256sum "$c" "$r"')
+_PROBE_LINE = re.compile(r"([0-9a-f]{64}) [ *](/[^\n]*)\Z")
+_MAX_TOOL_BYTES = 1 << 30
+_PROBE_TIMEOUT = 30
+# Sandbox paths that are the same file on the host: ``contained.command`` binds these at their
+# own path. Anything else a seat's PATH can name is under a mount ``_host_path`` knows.
+_SAME_PATH = ("/usr/", "/bin/", "/lib/", "/lib64/")
+
+
+def _host_path(inside: str, mounts: dict[str, Path]) -> Path | None:
+    """The host path of the sandbox's ``inside``, or ``None`` when the host cannot name it."""
+    if not inside.startswith("/") or "/../" in inside or any(ord(ch) < 32 for ch in inside):
+        return None
+    for mount, host in mounts.items():
+        if inside.startswith(mount + "/"):
+            return host / inside[len(mount) + 1:]
+    return Path(inside) if inside.startswith(_SAME_PATH) else None
+
+
+def _sha256(path: Path) -> str:
+    """The file's sha256, or ``""`` when it is not a readable regular file of a sane size."""
+    import hashlib
+    import stat
+    digest, left = hashlib.sha256(), _MAX_TOOL_BYTES
+    try:
+        with open(path, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return ""
+            while chunk := handle.read(min(1 << 20, left)):
+                digest.update(chunk)
+                left -= len(chunk)
+                if left <= 0:
+                    return ""
+    except OSError:
+        return ""
+    return digest.hexdigest()
+
+
+def _same_file(line: str, mounts: dict[str, Path]) -> Path | None:
+    """The host path of one probe line (``<sha256>  <sandbox path>``), only when the host can
+    name that path and the file there has that digest. A path that means one file in the sandbox
+    and another on the host (a link written in the sandbox's own names) is not the same file."""
+    found = _PROBE_LINE.match(line)
+    host = _host_path(found.group(2), mounts) if found else None
+    return host if host is not None and _sha256(host) == found.group(1) else None
+
+
+def seat_tools(venv: Path, runtime: Path, node: Path | None = None) -> Tools | None:
+    """The cargo and rustc a seat runs with no toolchain recorded, as host paths; ``None`` when
+    it has none that run, or none the host can show to be the same files.
+
+    ``_SEAT_PROBE`` runs in a sandbox mounted as the turn's is (the same venv, runtime and Node,
+    nothing at /opt/rust). It resolves each tool through the seat's PATH, runs each, and prints
+    each one's digest. The host names the two paths on its side and takes them only if the
+    files there have those digests. So the host fetches with exactly the cargo the seat will
+    run: a READY prefetch is never about a different one.
+
+    Never raises: a sandbox that cannot start, a probe that times out and an answer the host
+    cannot confirm are all "none", which the seat is told to confirm.
+    """
+    from . import contained
+    try:
+        with tempfile.TemporaryDirectory(prefix="dk-rust-") as tmp:
+            base = Path(tmp)
+            for name in ("code", "home", "work"):
+                (base / name).mkdir(mode=0o700)
+            (base / "query.txt").write_text("which cargo and rustc\n")
+            done = contained.run(code=base / "code", home=base / "home", checkout=base / "work",
+                                 query=base / "query.txt", venv=Path(venv), runtime=Path(runtime),
+                                 rust=None, node=node, checkout_writable=False,
+                                 timeout=_PROBE_TIMEOUT, entry=["/bin/sh", "-c", _SEAT_PROBE])
+    except Exception:  # no sandbox, no answer: the seat confirms
+        return None
+    out = done.stdout.decode(errors="replace") if isinstance(done.stdout, bytes) else done.stdout
+    lines = (out or "").splitlines()
+    if done.returncode != 0 or len(lines) != 2:
+        return None
+    mounts = {"/opt/venv": Path(venv), **({contained.NODE_MOUNT: Path(node)} if node else {})}
+    found = [_same_file(line, mounts) for line in lines]
+    return Tools(*found) if all(found) else None
+
+
+def _is_rust(checkout: Path) -> bool:
+    return (Path(checkout) / "Cargo.lock").exists() or (Path(checkout) / "Cargo.toml").exists()
+
+
 ECOSYSTEMS = {"rust": prefetch_rust}
 
 
-def prepare(checkout: Path, cache_parent: Path | None, rust: Path,
-            timeout: float = FETCH_TIMEOUT) -> list[Prefetch]:
+def prepare(checkout: Path, cache_parent: Path | None, rust: Path | None,
+            timeout: float = FETCH_TIMEOUT, seat=None) -> list[Prefetch]:
     """Run every applicable prefetcher; a crash in one is an UNAVAILABLE outcome, not a raise.
 
     ``cache_parent`` is ``None`` when the host cache is unusable: nothing is fetched, and a
     project that needed it is reported UNAVAILABLE rather than failing the turn. Each outcome
     records how long it took; READY ones hold their cache until ``release``.
+
+    ``rust`` is the recorded toolchain. With none, and a Rust head, ``seat`` (the turn's
+    ``(venv, runtime, node)``) is asked which cargo and rustc its sandbox runs
+    (``seat_tools``): one short sandbox run, and only then.
     """
+    if rust is None and seat and _is_rust(checkout):
+        rust = seat_tools(*seat)
     results = []
     for name, prefetcher in ECOSYSTEMS.items():
         started = time.monotonic()
@@ -659,6 +781,11 @@ def prepare(checkout: Path, cache_parent: Path | None, rust: Path,
         if outcome is not None:
             results.append(replace(outcome, seconds=time.monotonic() - started))
     return results
+
+
+def caches(results: list[Prefetch]) -> dict[str, Path]:
+    """The READY caches by ecosystem: what the sandbox mounts read-only for this turn."""
+    return {r.ecosystem: r.cache for r in results if r.ready}
 
 
 def _line(text: str) -> str:
@@ -695,8 +822,17 @@ def seat_note(results: list[Prefetch], role: str) -> str:
                          f"{unit} cache is read-only and the network is off, so {commands} work "
                          "as long as they need nothing beyond Cargo.lock.")
             continue
-        lines.append(f"- {label}: dependencies are NOT available in this sandbox — {result.reason}. "
-                     f"{commands} will fail on missing {unit}; that is the sandbox, not the PR.")
+        if result.reason == NO_TOOLCHAIN:
+            # The host looked at the sandbox's PATH from outside it. The seat is inside: it checks,
+            # and what it finds outranks this note (#2836 review, round 2).
+            lines.append(f"- {label}: {result.reason}. Confirm it before relying on it: run "
+                         "`cargo --version`. If it answers, build and test offline "
+                         "(`--offline --locked`) and go by what that shows, not by this note. "
+                         "Only if it does not answer does the rest of this note apply.")
+        else:
+            lines.append(f"- {label}: dependencies are NOT available in this sandbox — "
+                         f"{result.reason}. {commands} will fail on missing {unit}; that is the "
+                         "sandbox, not the PR.")
         if result.boundary:
             lines.append("  This is a deliberate host boundary, not a failure: the host fetches "
                          "nothing it cannot name. A git dependency or another registry is a URL "
