@@ -220,11 +220,14 @@ INTERACTION_PATHS = (
     "diaktoros/merge_check.py", "scripts/gate_*.py", "scripts/watchdog.py",
 )
 _INTERACTIONS = re.compile(r"^[ \t>*_#-]*Interactions:[ \t*_]*(.*)$", re.IGNORECASE)
+# #2765: the paths are matched in any repository, so the refusal says so: a loop over another
+# repository may hold a file there that is no refusal, gate or check of this plugin.
 INTERACTIONS_REFUSAL = (
-    "review has no `Interactions:` line, and this PR changes {names}, where the loop's refusals, "
-    "gates and checks live: add one listing each neighbouring check on the same path, which runs "
+    "review has no `Interactions:` line, and this PR changes {names}, the paths of this plugin's "
+    "refusals, gates and checks (matched by path in any repository, so in another one the file "
+    "may be unrelated): add one listing each neighbouring check on the same path, which runs "
     "first, and whether either asks for what the other refuses (or `Interactions: none`, saying "
-    "why); nothing was written, resubmit")
+    "why, such as a file unrelated to this plugin); nothing was written, resubmit")
 
 
 def has_interactions(body: str) -> bool:

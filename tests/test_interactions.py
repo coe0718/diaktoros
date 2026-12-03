@@ -94,6 +94,21 @@ class Entry(Base):
                 self.assertEqual(self.posts, [])
                 self.assertFalse(server.completed)
 
+    def test_the_refusal_says_the_paths_match_in_any_repository(self):
+        # #2765: the list is this plugin's layout, but it is matched by path alone, so a loop
+        # over another repository is refused for a file there too. The refusal, and the prompt
+        # that states the rule to the seat, say so, and that `Interactions: none` answers it.
+        _, got = self.review([{"filename": "src/ci.py"}, {"filename": "diaktoros/ci.py"}],
+                             "APPROVE", BODY)
+        error = flat(got["error"])
+        self.assertIn("diaktoros/ci.py", error)
+        self.assertNotIn("src/ci.py", error)
+        for text in (error, flat(prompts.ISOLATED_REVIEWER)):
+            with self.subTest(text=text[:40]):
+                self.assertIn("any repository", text)
+                self.assertIn("unrelated", text)
+                self.assertIn("`Interactions: none`", text)
+
     def test_request_changes_needs_it_too(self):
         _, got = self.review([{"filename": "diaktoros/ci.py"}], "REQUEST_CHANGES",
                              "F1 [correctness]: diaktoros/ci.py:1: wrong\n" + BODY)
