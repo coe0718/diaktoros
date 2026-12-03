@@ -25,6 +25,7 @@ from . import native_storage
 SWEEP_SECONDS = 45
 # Held back from a bounded sweep's budget for the worker's start, before its clock
 # starts, and the receipts and result it writes after its last disk command (#2826).
+# A short budget holds back at most half, so its disk commands still get time.
 SWEEP_RESERVE = 5
 _SWEEP_WORKER_CODE = '''
 import json, os, signal, sys
@@ -44,6 +45,11 @@ with os.fdopen(int(sys.argv[3]), 'w') as target:
     json.dump(value, target)
     target.flush()
 '''
+
+
+def disk_seconds(seconds: float) -> float:
+    """A bounded sweep's time for disk commands: its budget less its reserve."""
+    return seconds - min(SWEEP_RESERVE, seconds / 2)
 
 
 def bounded_sweep(root: Path, *, seconds=SWEEP_SECONDS):
@@ -285,7 +291,7 @@ class Manager:
         `seconds` is a bounded worker's budget: its disk commands end SWEEP_RESERVE
         before it, so the pass reports a retained image before the worker is killed.
         """
-        bound = (native_storage.disk_deadline(seconds - SWEEP_RESERVE)
+        bound = (native_storage.disk_deadline(disk_seconds(seconds))
                  if seconds is not None else nullcontext())
         with bound, recovery.Record(self.root, create=True) as lease:
             state = self._load(lease)

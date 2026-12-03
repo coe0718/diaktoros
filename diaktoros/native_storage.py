@@ -29,6 +29,7 @@ EJECT_BACKOFF = (2, 4, 6, 8, 10)
 EJECT_SETTLE_SECONDS = 30
 # Under a disk deadline (a bounded cleanup sweep), normal attempts end this long before
 # it, so the forced attempt, its holder listing and the detach checks still have time.
+# A short deadline reserves at most half of what is left, so normal attempts get time too.
 FORCE_RESERVE = 10
 # A bounded caller's monotonic end for disk commands (#2826): every hdiutil and lsof
 # timeout is capped by it, so the caller reports before its own budget kills it.
@@ -327,14 +328,17 @@ class Workspace:
         Retries do not establish that detached seat descendants have exited.
         Holders are listed on the first refusal and the forced attempt only: each
         listing can take its whole timeout, and a retry's would spend the window.
-        Under a disk deadline, normal attempts end FORCE_RESERVE before it, so a slow
-        one cannot take the forced attempt's time; one cut off there goes straight to
-        the forced attempt, which ends by the deadline itself.
+        Under a disk deadline, normal attempts end FORCE_RESERVE before it, or halfway
+        to it when it is closer, so a slow one cannot take the forced attempt's time;
+        one cut off there goes straight to the forced attempt, which ends by the
+        deadline itself.
         """
-        deadline = time.monotonic() + EJECT_SETTLE_SECONDS
-        bounded = _DISK_DEADLINE.get() is not None
+        now = time.monotonic()
+        deadline = now + EJECT_SETTLE_SECONDS
+        end = _DISK_DEADLINE.get()
+        bounded = end is not None
         if bounded:
-            deadline = min(deadline, _DISK_DEADLINE.get() - FORCE_RESERVE)
+            deadline = min(deadline, end - min(FORCE_RESERVE, (end - now) / 2))
         for attempt in range(len(EJECT_BACKOFF) + 1):
             try:
                 with disk_deadline(deadline - time.monotonic()) if bounded else nullcontext():
