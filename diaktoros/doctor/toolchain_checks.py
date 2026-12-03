@@ -4,7 +4,7 @@ does not have. Reaches the core through ``doctor`` (``from .. import doctor``), 
 """
 from __future__ import annotations
 
-from .. import config, doctor, go_runtime, seat_model, toolchains
+from .. import config, doctor, go_runtime, seat_model, toolchain_hints, toolchains
 
 
 def _settings() -> dict | None:
@@ -48,13 +48,25 @@ def check_go(settings: dict) -> doctor.Check:
                         "sandbox at /opt/go)")
 
 
+def _fix(loop: dict, key: str, names: list[str]) -> str:
+    """One missing runtime's way out: the version the repository names and where (when it says),
+    how to install it on this host and how to record it. A suggestion: nothing is run. The waiver is one
+    command for all of them (``toolchains.waive_command``, #2847)."""
+    label = toolchains.REGISTRY[key].label
+    version, where = toolchain_hints.wanted_version(loop, key, names)
+    what = f"{label} {version} ({where})" if version else label
+    return (f"{what}: {toolchain_hints.install_hint(key, version)}; then record it with "
+            f"`hermes dk setup --{key} PATH`")
+
+
 def check_needs(loop: dict, settings: dict, offline: bool = False) -> doctor.Check:
     """``toolchains:repo``: every runtime the base branch's root names is recorded or waived."""
     name, waived = "toolchains:repo", toolchains.waived(loop)
     if offline:
         return doctor.Check(name, doctor.UNKNOWN, "not probed (--offline): the repository's "
                             "root was not read")
-    needs, error = toolchains.repo_needs(loop)
+    names, error = toolchains.repo_root(loop)
+    needs = None if names is None else toolchains.needed(names)
     if needs is None:
         return doctor.Check(name, doctor.UNKNOWN,
                             f"could not read the root of {loop['repo']}@{loop.get('base')}: {error}",
@@ -62,14 +74,13 @@ def check_needs(loop: dict, settings: dict, offline: bool = False) -> doctor.Che
     lacking = toolchains.missing(needs, settings, loop)
     if lacking:
         labels = ", ".join(toolchains.REGISTRY[key].label for key in lacking)
-        record = "; ".join(f"`hermes dk setup --{key} PATH`" for key in lacking)
         markers = ", ".join(toolchains.REGISTRY[key].markers[0] for key in lacking)
         return doctor.Check(name, doctor.MISMATCH,
                             f"{loop['repo']} needs {labels} ({markers} at its root), which this "
                             "host does not record: seats could not build or test it",
-                            f"install and record: {record}. Or review by reading instead, "
-                            f"keeping this loop's other waivers: "
-                            f"`{toolchains.waive_command(loop, lacking)}`")
+                            "; ".join(_fix(loop, key, names) for key in lacking)
+                            + ". Or review by reading instead, keeping this loop's other "
+                            f"waivers: `{toolchains.waive_command(loop, lacking)}`")
     if not needs:
         return doctor.Check(name, doctor.VERIFIED, "the repository's root names no runtime "
                             f"the registry knows ({', '.join(toolchains.REGISTRY)})")
