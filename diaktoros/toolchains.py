@@ -109,5 +109,10 @@ def missing(needs: list[str], settings: dict, loop: dict) -> list[str]:
     return [key for key in needs if key not in have and key not in skip]
 
 
-def waive_command(loop: dict, key: str) -> str:
-    return f"hermes dk set --loop {loop.get('id') or '<id>'} --waive-toolchain {key}"
+def waive_command(loop: dict, keys) -> str:
+    """One ``set`` command that waives ``keys`` *as well as* what the loop already waives.
+    ``--waive-toolchain`` replaces the list, so a command naming only the new runtime would
+    drop the others, and one command per runtime would undo each other (#2847)."""
+    names = set(waived(loop)) | set(keys)
+    flags = " ".join(f"--waive-toolchain {key}" for key in REGISTRY if key in names)
+    return f"hermes dk set --loop {loop.get('id') or '<id>'} {flags}"

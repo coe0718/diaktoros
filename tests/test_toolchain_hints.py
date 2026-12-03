@@ -140,7 +140,10 @@ class DoctorFix(unittest.TestCase):
     def test_each_missing_runtime_gets_its_own_way_out(self):
         fix = self.fix({"go.mod": "module x\ngo 1.23.4\n", "Cargo.toml": "",
                         "rust-toolchain.toml": 'channel = "1.81.0"\n'})
-        self.assertEqual(fix.count("; or review it by reading instead"), 2)
+        self.assertEqual(fix.count("; then record it with"), 2)
+        self.assertEqual(fix.count("hermes dk set --loop widgets"), 1,
+                         "one waiver command for both, not one each (#2847)")
+        self.assertIn("--waive-toolchain rust --waive-toolchain go", fix)
         self.assertIn("Rust 1.81.0", fix)
         self.assertIn("Go 1.23.4", fix)
 

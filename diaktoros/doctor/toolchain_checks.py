@@ -50,13 +50,13 @@ def check_go(settings: dict) -> doctor.Check:
 
 def _fix(loop: dict, key: str, names: list[str]) -> str:
     """One missing runtime's way out: the version the repository asks for (when it says), how to
-    install it on this host, how to record it, and the waiver. A suggestion: nothing is run."""
+    install it on this host and how to record it. A suggestion: nothing is run. The waiver is one
+    command for all of them (``toolchains.waive_command``, #2847)."""
     label = toolchains.REGISTRY[key].label
     version = toolchain_hints.wanted_version(loop, key, names)
     what = f"{label} {version} (the repository asks for it)" if version else label
     return (f"{what}: {toolchain_hints.install_hint(key, version)}; then record it with "
-            f"`hermes dk setup --{key} PATH`; or review it by reading instead: "
-            f"`{toolchains.waive_command(loop, key)}`")
+            f"`hermes dk setup --{key} PATH`")
 
 
 def check_needs(loop: dict, settings: dict, offline: bool = False) -> doctor.Check:
@@ -78,7 +78,9 @@ def check_needs(loop: dict, settings: dict, offline: bool = False) -> doctor.Che
         return doctor.Check(name, doctor.MISMATCH,
                             f"{loop['repo']} needs {labels} ({markers} at its root), which this "
                             "host does not record: seats could not build or test it",
-                            "; ".join(_fix(loop, key, names) for key in lacking))
+                            "; ".join(_fix(loop, key, names) for key in lacking)
+                            + ". Or review by reading instead, keeping this loop's other "
+                            f"waivers: `{toolchains.waive_command(loop, lacking)}`")
     if not needs:
         return doctor.Check(name, doctor.VERIFIED, "the repository's root names no runtime "
                             f"the registry knows ({', '.join(toolchains.REGISTRY)})")
