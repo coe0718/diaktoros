@@ -1436,10 +1436,12 @@ def group_doctor() -> None:
     install_watchdog_state(load_loop())
     added = doctor_runtime_fixture()
     rc, out = run_doctor("--loop", "widgets", "--offline")
-    check("--offline leaves seven checks undecided", rc, 0)
-    # authorship (PR commits), gateway, hooks, the three token-expiry reads (#474) and the
-    # plugin version (#809)
-    check("  and counts them", "0 failed, 7 unknown" in out, True)
+    check("--offline leaves eight checks undecided", rc, 0)
+    # authorship (PR commits), gateway, hooks, the three token-expiry reads (#474), the
+    # plugin version (#809) and the repository's root listing (toolchains:repo)
+    check("  and counts them", "0 failed, 8 unknown" in out, True)
+    check("  the repository's root is among them",
+          "⚠️ toolchains:repo" in out and "the repository's root was not read" in out, True)
     check("  authorship is among them", "⚠️ authorship" in out, True)
     check("  the gateway is not probed", "⚠️ gateway" in out and "not probed" in out, True)
     check("  nor the hooks", "⚠️ hooks" in out, True)
