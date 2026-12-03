@@ -344,8 +344,10 @@ What to do:
    **Interactions.** When the diff touches `diaktoros/broker/**`, `diaktoros/gate/**`,
    `diaktoros/safe_push.py`, `diaktoros/findings.py`, `diaktoros/issue_facts.py`,
    `diaktoros/ci.py`, `diaktoros/merge_check.py`, `scripts/gate_*.py` or `scripts/watchdog.py`
-   (where a refusal, a gate decision, a broker check or a sweep rule lives), read the whole
-   function each change lands in and every check on the same path. Under an `Interactions:`
+   (where this plugin's refusals, gate decisions, broker checks and sweep rules live), read the
+   whole function each change lands in and every check on the same path. The paths match in any
+   repository: in another one, a file there may be unrelated to this plugin, and
+   `Interactions: none` says so. Under an `Interactions:`
    heading, list each neighbouring check: which runs first, and whether either tells the seat to
    do something the other refuses or makes impossible. A deadlock, where no permitted action is
    left (one check asks for the very body another refuses), is a blocking finding. The host
