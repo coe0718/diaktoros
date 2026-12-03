@@ -650,19 +650,52 @@ NO_TOOLCHAIN = ("this host records no Rust toolchain and found no cargo and rust
                 "/opt/rust and the host fetched no crates (`hermes dk setup --rust PATH` adds one)")
 
 
+# Host paths the sandbox binds at the same path (``contained.command``): only under these does a
+# host pathname mean the same file inside. A venv or a Node root is mounted somewhere else
+# (/opt/venv, /opt/node), so its own host pathname names nothing in the sandbox.
+SAME_PATH = (Path("/usr"), Path("/bin"), Path("/lib"), Path("/lib64"))
+_MAX_LINKS = 40
+
+
+def _same_path(path: Path) -> bool:
+    return any(path == base or base in path.parents for base in SAME_PATH)
+
+
 def _runs_in_sandbox(root: Path, name: str) -> bool:
-    """``<root>/bin/<name>`` is an executable the sandbox can run where ``root`` is mounted: it
-    is a file, and it does not link out of ``root`` to somewhere the sandbox lacks (a link into
-    /usr is fine: /usr is bound at its own path)."""
-    binary = root / "bin" / name
-    try:
-        target = binary.resolve(strict=True)
-    except (OSError, RuntimeError):
-        return False
-    if not target.is_file() or not os.access(target, os.X_OK):
-        return False
-    home = root.resolve()
-    return home in target.parents or Path("/usr") in target.parents
+    """``<root>/bin/<name>`` is an executable a seat can run where ``root`` is mounted.
+
+    Links are followed the way the sandbox follows them, not the way the host does (#2836
+    review, F4). ``root`` is mounted under another name, so:
+
+    * a relative link is fine while it stays inside ``root``: the tree moves as a whole;
+    * an absolute link is fine only into ``SAME_PATH``. An absolute link back into ``root``'s own
+      host pathname resolves on the host and dangles in the seat;
+    * a link, relative or absolute, to anywhere else is not there at all.
+
+    A system root (``SYSTEM_ROOTS``) is bound at its own path, so there the host's answer is
+    the sandbox's, as long as it ends inside ``SAME_PATH``.
+    """
+    here = Path(os.path.normpath(root / "bin" / name))
+    top = Path(os.path.normpath(root))
+    for _ in range(_MAX_LINKS):
+        if _same_path(here):
+            try:
+                target = here.resolve(strict=True)
+            except (OSError, RuntimeError):
+                return False
+            return _same_path(target) and target.is_file() and os.access(target, os.X_OK)
+        if here != top and top not in here.parents:
+            return False                    # left the mounted tree: not in the sandbox
+        if not here.is_symlink():
+            return here.is_file() and os.access(here, os.X_OK)
+        link = os.readlink(here)
+        if os.path.isabs(link):
+            here = Path(os.path.normpath(link))
+            if not _same_path(here):
+                return False                # the host's name for a file the seat sees elsewhere
+        else:
+            here = Path(os.path.normpath(here.parent / link))
+    return False
 
 
 def visible_toolchain(ahead=()) -> Path | None:
