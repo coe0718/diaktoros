@@ -77,7 +77,15 @@ class RepoNeeds(unittest.TestCase):
         self.assertEqual(path, "/repos/acme/widgets/contents/?ref=release%2F1.x")
 
     def test_a_failed_or_odd_read_is_unknown_never_a_guess(self):
-        for payload, error in ((None, "HTTP 404"), ({"name": "go.mod"}, "")):
+        """#2837 review, F6: a list with a malformed entry was read as an empty root, and
+        ``doctor`` then verified "needs nothing". Every entry must be a named, typed item."""
+        good = {"name": "go.mod", "type": "file"}
+        for payload, error in ((None, "HTTP 404"), ({"name": "go.mod"}, ""),
+                               ([None, {"unexpected": 1}], ""), ([good, None], ""),
+                               ([good, {"name": "x"}], ""), ([good, {"type": "file"}], ""),
+                               ([good, {"name": 7, "type": "file"}], ""),
+                               ([good, {"name": "", "type": "file"}], ""),
+                               ([good, {"name": "x", "type": None}], ""), ([[good]], "")):
             with self.subTest(payload=payload):
                 (needs, why), _ = self.needs(payload, error)
                 self.assertIsNone(needs)
@@ -136,24 +144,42 @@ class Doctor(unittest.TestCase):
 
     def test_an_unread_root_or_offline_is_unknown(self):
         self.assertEqual(self.check(None, error="HTTP 403").status, doctor.UNKNOWN)
+        with mock.patch("diaktoros.gh.fetch", return_value=([None, {"unexpected": 1}], "")):
+            malformed = toolchain_checks.check_needs(dict(LOOP), {})
+        self.assertEqual(malformed.status, doctor.UNKNOWN, "a malformed root is never verified")
         self.assertEqual(self.check(["go.mod"], offline=True).status, doctor.UNKNOWN)
 
-    def test_runtime_go_skips_none_verifies_one_and_fails_a_broken_one(self):
+    def test_runtime_go_is_verified_only_by_running_it_in_a_seats_sandbox(self):
+        """#2837 review, F2: ``runtime:go`` verified a root from the host's reading of it. It is
+        verified now only when ``go version`` ran in a sandbox (``go_runtime.seat_version``)."""
+        from diaktoros import go_runtime
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            good = Path(tmp) / "go"
+            good = Path(tmp).resolve() / "go"
             (good / "bin").mkdir(parents=True)
-            (good / "bin" / "go").write_text("")
+            (good / "bin" / "go").write_text("#!/bin/sh\n")
+            (good / "bin" / "go").chmod(0o755)
             base = {key: "/x" for key in seat_model.HOST_KEYS}
-            with mock.patch("sys.platform", "linux"), \
-                    mock.patch.object(runtime_detect, "problems",
-                                      side_effect=lambda s: {} if s.get("go") == str(good)
-                                      else {"go": "bin/go does not exist"}):
-                self.assertEqual(toolchain_checks.check_go(base).status, doctor.SKIPPED)
-                self.assertEqual(toolchain_checks.check_go({**base, "go": ""}).status, doctor.SKIPPED)
-                self.assertEqual(toolchain_checks.check_go({**base, "go": str(good)}).status,
-                                 doctor.VERIFIED)
-                self.assertEqual(toolchain_checks.check_go({**base, "go": tmp}).status,
-                                 doctor.MISMATCH)
+            self.assertEqual(toolchain_checks.check_go(base).status, doctor.SKIPPED)
+            self.assertEqual(toolchain_checks.check_go({**base, "go": ""}).status, doctor.SKIPPED)
+            with mock.patch.object(go_runtime, "seat_version", return_value=("go1.23.4", "")) as ran:
+                found = toolchain_checks.check_go({**base, "go": str(good)})
+                self.assertEqual(found.status, doctor.VERIFIED)
+                self.assertIn("go1.23.4, run in a seat's sandbox", found.detail)
+                ran.assert_called_once()
+                broken = toolchain_checks.check_go({**base, "go": tmp})
+                self.assertEqual(broken.status, doctor.MISMATCH, "no bin/go: never probed")
+                ran.assert_called_once()
+            with mock.patch.object(go_runtime, "seat_version",
+                                   return_value=("", "`go version` did not run")):
+                found = toolchain_checks.check_go({**base, "go": str(good)})
+            self.assertEqual((found.status, found.detail),
+                             (doctor.MISMATCH, "`go version` did not run"),
+                             "a root the host likes and the seat cannot run is not verified")
+            with mock.patch.object(go_runtime, "seat_version", return_value=(
+                    "", go_runtime.NOT_STARTED + " (ContainmentUnavailable)")):
+                found = toolchain_checks.check_go({**base, "go": str(good)})
+            self.assertEqual(found.status, doctor.UNKNOWN,
+                             "no sandbox to ask: undecided, never verified on the host's word")
 
 
 class GoInTheSandbox(unittest.TestCase):
@@ -200,26 +226,23 @@ class GoInTheSandbox(unittest.TestCase):
 
     def test_turn_paths_and_problems_treat_go_as_optional(self):
         base = {"source": "/s", "venv": "/v", "runtime": "/r"}
+        (self.dirs["go"] / "bin" / "go").chmod(0o755)
+        real = self.dirs["go"].resolve()
         self.assertIsNone(runtime_detect.turn_paths(base)["go"])
-        self.assertEqual(runtime_detect.turn_paths({**base, "go": "/g"})["go"], Path("/g"))
+        self.assertEqual(runtime_detect.turn_paths({**base, "go": str(self.dirs["go"])})["go"], real)
         with mock.patch("sys.platform", "linux"):
             self.assertNotIn("go", runtime_detect.problems({**base, "go": ""}))
-            self.assertIn("bin/go does not exist",
+            self.assertIn("does not exist",
                           runtime_detect.problems({**base, "go": str(self.root / "moved")})["go"])
             self.assertNotIn("go", runtime_detect.problems({**base, "go": str(self.dirs["go"])}))
 
-    def test_the_seat_is_told_go_modules_are_not_prefetched_unless_vendored(self):
+    def test_go_is_not_a_dependency_prefetch(self):
+        """Go has no host prefetch, so it is not a ``deps`` ecosystem: what a seat is told about
+        it is ``toolchain_notes``' (#2837 review, F4)."""
         head = self.dirs["checkout"]
-        self.assertEqual(deps.prepare(head, None, None), [])
         (head / "go.mod").write_text("module example.com/x\n")
-        results = deps.prepare(head, None, None)
-        self.assertEqual([(r.ecosystem, r.status, r.reason) for r in results],
-                         [("go", deps.UNAVAILABLE, deps.NO_GO_MODULES)])
-        self.assertIn("Go: dependencies are NOT available", deps.seat_note(results, "reviewer"))
-        self.assertEqual(deps.caches(results), {})
-        (head / "vendor").mkdir()
-        (head / "vendor" / "modules.txt").write_text("")
         self.assertEqual(deps.prepare(head, None, None), [])
+        self.assertEqual(list(deps.ECOSYSTEMS), ["rust"])
 
 
 if __name__ == "__main__":

@@ -485,6 +485,26 @@ def _say_checks(rows: dict, first: str) -> None:
           + (f": {reason}" if reason else "") + ")")
 
 
+def _toolchains_still_met(loop_id: str) -> int:
+    """With a current onboarding record ``doctor`` is skipped, but what the repository needs is
+    not a recorded fact: its base branch can gain a ``go.mod`` after the record was written, and
+    the record predates this check on an upgraded install. So the live toolchain checks run
+    anyway (#2837 review, F5). 1 when one is a mismatch, which stops setup before arming."""
+    from ..doctor import MISMATCH, VERIFIED, SKIPPED, toolchain_checks
+    failed = 0
+    for check in toolchain_checks.check(config.load_id(loop_id)):
+        if check.status in (VERIFIED, SKIPPED):
+            continue
+        bad = check.status == MISMATCH
+        failed |= bad
+        print(f"   {'❌' if bad else '⚠️'} {check.name} — {check.detail}")
+        if check.fix:
+            print(f"      fix: {check.fix}")
+    if not failed:
+        print("   the repository's runtimes were checked again (not part of the record)")
+    return int(failed)
+
+
 def _setup_checks(repo: str, loop_id: str, scheduled: bool,
                   runtime_ok: bool) -> int | None:
     """Step 4: ``doctor`` and ``selftest --no-model``, unless the onboarding record says they
@@ -502,6 +522,8 @@ def _setup_checks(repo: str, loop_id: str, scheduled: bool,
     if first:
         doctor_rc = _verb("doctor", f"--loop={loop_id}")
         selftest_rc = _verb("selftest", f"--loop={loop_id}", "--no-model")
+    else:
+        doctor_rc = _toolchains_still_met(loop_id)
     if doctor_rc or selftest_rc or not scheduled or not runtime_ok:
         print("\nsetup stopped before arming: fix each ❌ above (its fix line says how), then "
               f"re-run `hermes dk setup --repo {shlex.quote(repo)}` — it keeps what is done")

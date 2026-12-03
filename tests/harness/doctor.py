@@ -446,7 +446,10 @@ def doctor_runtime_fixture() -> list[pathlib.Path]:
     # recorded is a reported skip, pinned in tests/test_toolchains.py.
     go = TMP / "doctor-go"
     (go / "bin").mkdir(parents=True, exist_ok=True)
-    (go / "bin" / "go").write_text("")
+    # ``runtime:go`` is verified by running ``go version`` in a seat's sandbox, so the
+    # fixture's go answers it.
+    (go / "bin" / "go").write_text("#!/bin/sh\necho 'go version go1.23.4 linux/amd64'\n")
+    (go / "bin" / "go").chmod(0o755)
     runtime = home / "diaktoros-runtime.json"
     runtime.write_text(json.dumps({"source": fake_hermes_source(), "venv": resolver_venv(venv),
                                    "runtime": str(TMP), "rust": str(rust),

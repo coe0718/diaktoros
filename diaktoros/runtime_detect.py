@@ -140,22 +140,16 @@ def _rust() -> Path | None:
 
 
 def _go() -> Path | None:
-    """The host Go install root (it holds ``bin/go``): ``/usr/local/go``, else the ``go`` on PATH
-    resolved to its real tree (a distribution's ``/usr/bin/go`` links into ``/usr/lib/go-*``).
-    Never a root that is a home directory or a credential store (``_node_root_is_unsafe``)."""
-    found = shutil.which("go")
-    for binary in (Path("/usr/local/go/bin/go"), *([Path(found).resolve()] if found else [])):
-        root = binary.parent.parent
-        if binary.is_file() and binary.parent.name == "bin" and not _node_root_is_unsafe(root):
-            return root
-    return None
+    """The host's Go install root, or ``None`` (``go_runtime.detect``)."""
+    from . import go_runtime
+    return go_runtime.detect()
 
 
 def recorded_go(settings: dict) -> Path | None:
-    """The Go root a turn's sandbox mounts at ``/opt/go``: the runtime file's ``go``, or ``None``
-    when none is recorded. Like ``recorded_rust``, a broken one is failed by ``problems``."""
-    value = settings.get(GO_KEY) or ""
-    return Path(value) if value else None
+    """The Go root a turn's sandbox mounts at ``/opt/go`` (``go_runtime.recorded``): the canonical
+    directory, and ``None`` for none recorded or one that must not be mounted."""
+    from . import go_runtime
+    return go_runtime.recorded(settings)
 
 
 # Install roots whose ``bin/node`` a seat already runs: the sandbox's PATH holds only /usr/bin and
@@ -642,13 +636,10 @@ def problems(settings: dict) -> dict[str, str]:
             out[RUST_KEY] = f"{rust}/bin/cargo does not exist"
     elif rust_required():
         out[RUST_KEY] = "not set"
-    go = settings.get(GO_KEY)
-    if go is not None and not isinstance(go, str):
-        out[GO_KEY] = "must be a string: a Go install root, or \"\" for none"
-    elif go and not (Path(go) / "bin" / "go").is_file():
-        out[GO_KEY] = f"{go}/bin/go does not exist"
-    elif go and _node_root_is_unsafe(Path(go)):
-        out[GO_KEY] = f"{go} is a home or credential directory, not a Go install root"
+    from . import go_runtime
+    why = go_runtime.problem(settings.get(GO_KEY))
+    if why:
+        out[GO_KEY] = why
     if sys.platform == "darwin":
         out.update(native_problems(settings))
     return out

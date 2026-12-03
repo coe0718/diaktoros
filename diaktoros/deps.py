@@ -754,22 +754,7 @@ def _is_rust(checkout: Path) -> bool:
     return (Path(checkout) / "Cargo.lock").exists() or (Path(checkout) / "Cargo.toml").exists()
 
 
-NO_GO_MODULES = ("the host does not prefetch Go modules yet, and the sandbox has no network; only "
-                 "the standard library and a vendored tree (`vendor/`) build offline")
-
-
-def prefetch_go(checkout: Path, cache_parent: Path | None = None, rust: Path | None = None,
-                timeout: float = FETCH_TIMEOUT) -> Prefetch | None:
-    """Nothing is fetched for Go yet: a ``go.mod`` head with no ``vendor/modules.txt`` is told
-    its modules are unavailable, so a failed ``go build`` is not read as the PR's defect.
-    ``None`` when the head is not a Go module, or vendors everything it needs."""
-    checkout = Path(checkout)
-    if not (checkout / "go.mod").exists() or (checkout / "vendor" / "modules.txt").is_file():
-        return None
-    return Prefetch("go", UNAVAILABLE, NO_GO_MODULES)
-
-
-ECOSYSTEMS = {"rust": prefetch_rust, "go": prefetch_go}
+ECOSYSTEMS = {"rust": prefetch_rust}
 
 
 def prepare(checkout: Path, cache_parent: Path | None, rust: Path | None,
@@ -821,8 +806,7 @@ def ledger_text(results: list[Prefetch]) -> str:
     return text if len(text) <= LEDGER_MAX else text[:LEDGER_MAX - 1] + "…"
 
 
-_LABEL = {"rust": ("Rust", "crates", "`cargo build`, `cargo test` and `cargo metadata`"),
-          "go": ("Go", "modules", "`go build` and `go test`")}
+_LABEL = {"rust": ("Rust", "crates", "`cargo build`, `cargo test` and `cargo metadata`")}
 
 
 def seat_note(results: list[Prefetch], role: str) -> str:

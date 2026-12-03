@@ -85,8 +85,11 @@ def repo_root(loop: dict) -> tuple[list[str] | None, str]:
                                     f"?ref={quote(str(loop.get('base') or ''), safe='')}")
     if error or not isinstance(listing, list):
         return None, gh.one_line(error or "the root listing was not a list")
-    return [str(item.get("name")) for item in listing
-            if isinstance(item, dict) and item.get("type") == "file"], ""
+    for item in listing:
+        if not (isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"]
+                and isinstance(item.get("type"), str)):
+            return None, "the root listing has an entry that is not a named, typed item"
+    return [item["name"] for item in listing if item["type"] == "file"], ""
 
 
 def repo_needs(loop: dict) -> tuple[list[str] | None, str]:
