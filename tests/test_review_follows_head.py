@@ -442,6 +442,116 @@ class SweepDeliversIt(fg.Base):
         release.assert_called()
         self.assertFalse(bounce.handed_off(self.loop, where, fg.HEAD, []), "spent")
 
+    def set_aside_then_delivered_again(self, fails_at, crowd=0, writes_fail=False,
+                                       other_reads_fail=False, record=None):
+        """#2832: the sweep reads the ledger and delivers the fixer's pending request; by the time
+        it reaches the real gate, the ledger is locked from its ``fails_at``-th connection (1:
+        the gate's wait; 2: the bounce decision's later read). The gate decides nothing and keeps
+        the handoff. The sweep had recorded that delivery, but the delivery is still owed a
+        decision (``review_kick.owe``), so the next sweep delivers it again, and the real gate,
+        the ledger readable, sends the untested head back to the fixer. That answer ends the
+        debt: the sweep after delivers nothing. ``crowd``: that many other PRs' deliveries are
+        owed too (round 1, F1). ``writes_fail``: the owed record cannot be written or removed
+        while the gate sets the event aside (F2). ``other_reads_fail``: then PR 8's delivery is
+        recorded while the owed records cannot be read (round 2, F3). ``record``: then PR 7's
+        owed record holds that, malformed (round 3, F4)."""
+        import sqlite3
+        from diaktoros import review_kick
+        from diaktoros.state import ledger
+        from test_bounce import owed_record_fails, through_gate
+        live = {**fg.LIVE, "head": {**fg.LIVE["head"], "repo": {"full_name": REPO}}}
+        where, connect = bounce.source(REPO, "fix-7"), ledger.connect
+        self.arm()
+        self.observed_long_ago()
+        bounce.record_handoff(self.loop, where, fg.HEAD)          # as the broker does
+        db, fired, calls = new_ledger(self), [], []
+
+        def fire(route, event, body, tag, host=None, **kw):
+            fired.append(body)
+            return True
+
+        def locked(*args, **kw):
+            calls.append(args)
+            if len(calls) >= fails_at:
+                raise sqlite3.OperationalError("database is locked")
+            return connect(*args, **kw)
+        with mock.patch.object(watchdog.review_kick, "already_requested", return_value=True):
+            self.sweep([], fire=fire)
+            first, = [b for b in fired if b.get("action") == "review_requested"]
+            for other in range(100, 100 + crowd):
+                review_kick.owe(self.loop, other, fg.HEAD)
+            with mock.patch.object(ledger, "connect", side_effect=locked), \
+                    owed_record_fails(*(("write", "remove") if writes_fail else ())):
+                _out, review, queued, release = through_gate(self.loop, self.st, first,
+                                                             live=live, db=db)
+            if other_reads_fail:
+                with owed_record_fails("read"):
+                    review_kick.owe(self.loop, 8, fg.HEAD)
+            if record is not None:
+                review_kick._owed_path(self.loop, 7).write_text(record)
+            self.assertEqual(len(calls), fails_at)
+            self.assertEqual((review.called, queued.called, release.called),
+                             (False, False, False))
+            self.assertTrue(bounce.handed_off(self.loop, where, fg.HEAD, []), "kept")
+            self.sweep([], fire=fire)
+        again = [b for b in fired if b.get("action") == "review_requested"]
+        self.assertEqual(len(again), 2, "delivered once more")
+        _out, review, queued, release = through_gate(self.loop, self.st, again[-1], live=live,
+                                                     db=db)
+        self.assertEqual((review.called, queued.called), (False, True), "sent back")
+        release.assert_called()
+        self.assertFalse(bounce.handed_off(self.loop, where, fg.HEAD, []), "spent")
+        self.assertFalse(review_kick.owed(self.loop, 7, fg.HEAD), "decided")
+        with mock.patch.object(watchdog.review_kick, "already_requested", return_value=True):
+            self.sweep([], fire=fire)
+        self.assertEqual(len([b for b in fired if b.get("action") == "review_requested"]), 2)
+
+    def test_a_delivery_the_gate_set_aside_at_its_wait_is_delivered_again(self):
+        self.set_aside_then_delivered_again(fails_at=1)
+
+    def test_a_delivery_the_gate_set_aside_at_its_bounce_decision_is_delivered_again(self):
+        self.set_aside_then_delivered_again(fails_at=2)
+
+    def test_a_set_aside_delivery_stays_owed_however_many_others_are(self):
+        # Round 1, F1: the debt is no bounded count a crowd of other PRs can evict and recreate.
+        self.set_aside_then_delivered_again(fails_at=1, crowd=300)
+
+    def test_a_set_aside_delivery_is_delivered_again_when_state_writes_fail(self):
+        # Round 1, F2: setting the event aside writes nothing, so no failed write can lose it.
+        self.set_aside_then_delivered_again(fails_at=2, writes_fail=True)
+
+    def test_a_set_aside_delivery_survives_another_prs_delivery_recorded_unread(self):
+        # Round 2, F3: PR 8's delivery, recorded while the owed records cannot be read, leaves
+        # PR 7's alone.
+        self.set_aside_then_delivered_again(fails_at=1, other_reads_fail=True)
+
+    def test_a_set_aside_delivery_whose_record_is_a_malformed_pair_is_delivered_again(self):
+        # Round 3, F4: a pair that is not two non-empty strings is no record of another head.
+        self.set_aside_then_delivered_again(fails_at=2, record="[null, null]")
+
+    def test_a_delivery_not_recorded_as_owed_is_not_made_until_it_is(self):
+        # #2832: a recovered delivery is made only once it is recorded as owed: unrecorded, a
+        # gate that set it aside would leave it undelivered for good. Not made, it is no
+        # delivery either: the next sweep makes it.
+        import json
+        from diaktoros import review_kick
+        from test_bounce import owed_record_fails
+        self.arm()
+        self.observed_long_ago()
+        fired = []
+
+        def fire(route, event, body, tag, host=None, **kw):
+            fired.append(body)
+            return True
+        with mock.patch.object(watchdog.review_kick, "already_requested", return_value=True):
+            with owed_record_fails("write"):
+                self.sweep([], fire=fire)
+            self.assertEqual(fired, [], "not recorded: not delivered")
+            self.sweep([], fire=fire)
+        delivered, = fired
+        record = json.loads(review_kick._owed_path(self.loop, 7).read_text())
+        self.assertEqual(record, [fg.HEAD, delivered[review_kick.DELIVERY]], "owed")
+
     def test_a_head_with_a_verdict_is_not_asked_again(self):
         self.arm()
         self.moved = OLD
