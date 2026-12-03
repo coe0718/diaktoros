@@ -41,6 +41,7 @@ class Registry(unittest.TestCase):
                 self.assertTrue(entry.markers and entry.binary and entry.label)
         self.assertEqual(list(toolchains.REGISTRY), ["rust", "node", "go"])
 
+    @mock.patch("diaktoros.seat_model.rust_required", new=lambda: False)   # Linux's rule
     def test_the_runtime_file_accepts_every_registry_key_as_optional(self):
         base = {key: "/x" for key in seat_model.HOST_KEYS}
         for key in toolchains.REGISTRY:

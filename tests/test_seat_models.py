@@ -452,6 +452,7 @@ class Precedence(Base):
         self.assertEqual((adj.origin, adj.model), ("legacy", "legacy-model"))
         self.assertIn("bedrock", adj.warning)
 
+    @mock.patch("diaktoros.seat_model.rust_required", new=lambda: False)   # Linux's rule
     def test_runtime_file_shapes(self):
         base = {k: "/x" for k in seat_model.HOST_KEYS}
         seat_model.parse_runtime(base)
@@ -577,7 +578,8 @@ class Worker(Base):
         with mock.patch.object(seat_model, "rust_required", return_value=True):
             seen, _, _ = self.run_seat("reviewer", settings=self.settings)
         self.assertEqual(seen.get("role"), "reviewer", "with a toolchain recorded the turn runs")
-        seen, _, _ = self.run_seat("reviewer", settings=bare)
+        with mock.patch.object(seat_model, "rust_required", return_value=False):
+            seen, _, _ = self.run_seat("reviewer", settings=bare)
         self.assertEqual(seen.get("role"), "reviewer", "and on Linux none is needed")
 
     def test_the_turn_gets_the_runtime_files_node_under_the_workers_own_environment(self):
@@ -617,6 +619,7 @@ class Worker(Base):
                     self.assertEqual(binds, [])
                     self.assertNotIn("/opt/node", argv[at + 2])
 
+    @mock.patch("diaktoros.seat_model.rust_required", new=lambda: False)   # Linux's rule
     def test_a_production_turn_with_no_recorded_rust_mounts_none_and_prefetches_with_none(self):
         """#2836 review, F3: the worker's real launch on a runtime file with no ``rust`` (absent
         or ``""``): the prefetch is asked with no toolchain and the sandbox mounts none."""

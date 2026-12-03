@@ -91,6 +91,7 @@ class Settled(tct.Worker):
         self.assertEqual(base64.b64decode(entry["content_b64"]), REGENERATED)
         self.assertEqual(push["manifest"]["base_head"], sm.HEAD)
 
+    @mock.patch("diaktoros.seat_model.rust_required", new=lambda: False)   # Linux's rule
     def regenerate_without_rust(self, **recorded):
         """#2836 review, F3: ``regenerate`` indexed ``settings["rust"]``, so with none recorded it
         raised and the conflict silently went to a fixer turn. With none, the generated-only
