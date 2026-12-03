@@ -228,6 +228,29 @@ class StorageValidation(unittest.TestCase):
         self.assertFalse(attached)
         self.assertNotIn('-force', [arg for call in run.call_args_list for arg in call.args[0]])
 
+    def test_holders_are_listed_on_the_first_refusal_and_the_forced_attempt_only(self):
+        # #2826: a listing can take lsof's whole timeout, and one per retry spent the
+        # settling window. The first refusal and the forced attempt keep the evidence.
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = native_storage.Workspace()
+            workspace.root = Path(directory)
+            workspace.mount = workspace.root / 'mount'
+            workspace.mount.mkdir()
+            workspace.image = workspace.root / 'turn.dmg'
+            attachment = [{'image-path': str(workspace.image), 'system-entities': [{'dev-entry': '/dev/disk99'}]}]
+            listing = SimpleNamespace(stdout=b'diskimage 1 runner turn.dmg', stderr=b'', returncode=0)
+            with mock.patch.object(workspace, '_devices', return_value=['/dev/disk99']), \
+                    mock.patch.object(workspace, '_attachments', return_value=attachment), \
+                    mock.patch.object(native_storage, '_run', side_effect=
+                                      native_storage.StorageError('hdiutil: Resource busy')), \
+                    mock.patch.object(native_storage.subprocess, 'run', return_value=listing) as lsof, \
+                    mock.patch.object(native_storage.time, 'sleep'):
+                with self.assertRaisesRegex(native_storage.StorageError, 'Resource busy'):
+                    workspace._detach_owned()
+            self.assertEqual(lsof.call_count, 2)
+            self.assertEqual([('backing_users' in e, e['force']) for e in workspace.cleanup_events],
+                             [(True, False)] + [(False, False)] * 5 + [(True, True)])
+
     def test_nonbusy_failure_is_not_retried_or_forced(self):
         workspace = native_storage.Workspace()
         with mock.patch.object(workspace, '_devices', return_value=['/dev/disk99']), \
@@ -250,7 +273,7 @@ class StorageValidation(unittest.TestCase):
             workspace.image.write_bytes(b'fixture')
             attached = True
 
-            def eject(device, *, force):
+            def eject(device, *, force, holders=True):
                 nonlocal attached
                 self.assertEqual(device, '/dev/disk99')
                 if force:

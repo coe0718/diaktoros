@@ -19,10 +19,12 @@ import time
 
 HDIUTIL = '/usr/bin/hdiutil'
 DISKUTIL = '/usr/sbin/diskutil'
-# Six normal attempts, thirty seconds of settling time. On Intel runners an image the
-# volume left busy freed 7 to 21.2 s after the first refusal, 45 of 45 (#2826); forcing
-# never freed one sooner. The window stays inside native_cleanup.SWEEP_SECONDS.
+# Up to six normal attempts within thirty seconds, then one forced attempt. On Intel
+# runners an image the volume left busy freed 7 to 21.2 s after the first refusal, 45 of
+# 45 (#2826); forcing never freed one sooner. The window is wall-clock time, commands and
+# diagnostics included, so the forced attempt still lands inside native_cleanup.SWEEP_SECONDS.
 EJECT_BACKOFF = (2, 4, 6, 8, 10)
+EJECT_SETTLE_SECONDS = 30
 
 
 class StorageError(RuntimeError):
@@ -288,13 +290,16 @@ class Workspace:
         A failed eject may already have unmounted the filesystem. Never reuse its
         disk id without checking the exact image again, including before force.
         Retries do not establish that detached seat descendants have exited.
+        Holders are listed on the first refusal and the forced attempt only: each
+        listing can take its whole timeout, and a retry's would spend the window.
         """
+        deadline = time.monotonic() + EJECT_SETTLE_SECONDS
         for attempt in range(len(EJECT_BACKOFF) + 1):
             try:
                 for device in self._devices():
                     if device not in self._devices():
                         continue
-                    self._eject(device, force=False)
+                    self._eject(device, force=False, holders=attempt == 0)
                 if not self._devices():
                     return
                 raise StorageError('workspace remains attached')
@@ -305,8 +310,9 @@ class Workspace:
                 # Do not wait or force a device that no longer belongs to us.
                 if not self._devices():
                     return
-                if attempt < len(EJECT_BACKOFF):
-                    time.sleep(EJECT_BACKOFF[attempt])
+                remaining = deadline - time.monotonic()
+                if attempt < len(EJECT_BACKOFF) and remaining > 0:
+                    time.sleep(min(EJECT_BACKOFF[attempt], remaining))
                 else:
                     for device in self._devices():
                         if device in self._devices():
@@ -322,7 +328,7 @@ class Workspace:
                         raise StorageError('workspace remains attached after final eject')
                     return
 
-    def _eject(self, device: str, *, force: bool):
+    def _eject(self, device: str, *, force: bool, holders: bool = True):
         started = time.monotonic()
         event = {'device': device, 'force': force}
         try:
@@ -342,7 +348,7 @@ class Workspace:
                     for attachment in self._attachments()] if self.root is not None else []
                 event['mounted'] = (self.mount.stat().st_dev != self.root.stat().st_dev
                                     if self.root is not None else None)
-                if event.get('error') and event['mounted'] and any(
+                if holders and event.get('error') and event['mounted'] and any(
                         e.get('mount-point') == str(self.mount)
                         for attachment in event['attachments'] for e in attachment['entities']):
                     users = subprocess.run(['/usr/sbin/lsof', '-nP', '+f', '--', str(self.mount)],
@@ -352,7 +358,7 @@ class Workspace:
                         errors='replace')[-6000:]
                     event['volume_users_returncode'] = users.returncode
                     event['volume_users_stderr'] = users.stderr.decode(errors='replace')[-2000:]
-                elif event.get('error') and event['attachments'] and not event['mounted']:
+                elif holders and event.get('error') and event['attachments'] and not event['mounted']:
                     # Partial unmount removes the volume-holder query target.
                     # Observe the exact backing image and freshly rediscovered
                     # owned disk nodes; these opens do not by themselves prove
