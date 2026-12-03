@@ -443,7 +443,7 @@ class SweepDeliversIt(fg.Base):
         self.assertFalse(bounce.handed_off(self.loop, where, fg.HEAD, []), "spent")
 
     def set_aside_then_delivered_again(self, fails_at, crowd=0, writes_fail=False,
-                                       other_reads_fail=False):
+                                       other_reads_fail=False, record=None):
         """#2832: the sweep reads the ledger and delivers the fixer's pending request; by the time
         it reaches the real gate, the ledger is locked from its ``fails_at``-th connection (1:
         the gate's wait; 2: the bounce decision's later read). The gate decides nothing and keeps
@@ -453,7 +453,8 @@ class SweepDeliversIt(fg.Base):
         debt: the sweep after delivers nothing. ``crowd``: that many other PRs' deliveries are
         owed too (round 1, F1). ``writes_fail``: the owed record cannot be written or removed
         while the gate sets the event aside (F2). ``other_reads_fail``: then PR 8's delivery is
-        recorded while the owed records cannot be read (round 2, F3)."""
+        recorded while the owed records cannot be read (round 2, F3). ``record``: then PR 7's
+        owed record holds that, malformed (round 3, F4)."""
         import sqlite3
         from diaktoros import review_kick
         from diaktoros.state import ledger
@@ -486,6 +487,8 @@ class SweepDeliversIt(fg.Base):
             if other_reads_fail:
                 with owed_record_fails("read"):
                     review_kick.owe(self.loop, 8, fg.HEAD)
+            if record is not None:
+                review_kick._owed_path(self.loop, 7).write_text(record)
             self.assertEqual(len(calls), fails_at)
             self.assertEqual((review.called, queued.called, release.called),
                              (False, False, False))
@@ -521,6 +524,10 @@ class SweepDeliversIt(fg.Base):
         # Round 2, F3: PR 8's delivery, recorded while the owed records cannot be read, leaves
         # PR 7's alone.
         self.set_aside_then_delivered_again(fails_at=1, other_reads_fail=True)
+
+    def test_a_set_aside_delivery_whose_record_is_a_malformed_pair_is_delivered_again(self):
+        # Round 3, F4: a pair that is not two non-empty strings is no record of another head.
+        self.set_aside_then_delivered_again(fails_at=2, record="[null, null]")
 
     def test_a_delivery_not_recorded_as_owed_is_not_made_until_it_is(self):
         # #2832: a recovered delivery is made only once it is recorded as owed: unrecorded, a

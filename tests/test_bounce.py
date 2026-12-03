@@ -340,11 +340,14 @@ class Gate(Home):
 
     def test_one_prs_owed_delivery_is_never_rewritten_by_anothers(self):
         # #2834 review F3: recording PR 9's delivery reads and rewrites nothing of PR 8's, so
-        # PR 8's debt survives a failed read, and a malformed or non-object record of it stays
-        # owed. PR 8's own next delivery replaces it.
+        # PR 8's debt survives a failed read, and a malformed record of it stays owed, a pair
+        # that is not two non-empty strings included (F4). PR 8's own next delivery replaces it,
+        # and only that well-formed record of another head is not owed at this one.
         owed = lambda: review_kick.owed(self.loop, 8, HEAD)   # noqa: E731
         path = review_kick._owed_path(self.loop, 8)
-        for record in (None, "[\"" + HEAD, "{}", "7"):        # owed, then malformed ones
+        malformed = ("[\"" + HEAD, "{}", "7", "[null, null]", '["", ""]', f'["{NEXT}", 5]',
+                     f'["{NEXT}"]', f'["{NEXT}", "t", "u"]', '[5, "t"]')     # F4: pairs too
+        for record in (None, *malformed):                     # owed, then malformed ones
             with self.subTest(record=record):
                 if record is None:
                     review_kick.owe(self.loop, 8, HEAD)
@@ -355,7 +358,7 @@ class Gate(Home):
                     review_kick.owe(self.loop, 9, NEXT)
                 self.assertTrue(owed())
                 self.assertEqual(path.read_text(), before, "as it was")
-        review_kick.owe(self.loop, 8, NEXT)
+        review_kick.owe(self.loop, 8, NEXT)          # a well-formed record of another head
         self.assertEqual((owed(), review_kick.owed(self.loop, 8, NEXT)), (False, True))
 
     def test_a_request_the_host_recovered_is_reviewed_not_sent_back(self):

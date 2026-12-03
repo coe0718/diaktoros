@@ -265,15 +265,18 @@ def owe(loop: dict, number: object, head: str) -> str:
 
 def owed(loop: dict, number: object, head: str) -> bool:
     """Whether a recovered delivery of ``head`` is still owed a decision (``owe``). A record
-    that cannot be read, or is malformed, is: it is delivered again, and that delivery's
-    ``owe`` replaces it."""
+    that cannot be read, or is malformed (anything but two non-empty strings, #2834 review F4),
+    is: it is delivered again, and that delivery's ``owe`` replaces it. Only a well-formed
+    record of another head is not."""
     try:
         entry = json.loads(_owed_path(loop, number).read_text())
     except FileNotFoundError:
         return False
     except Exception:
         return True
-    return not (isinstance(entry, list) and len(entry) == 2) or entry[0] == head
+    well_formed = (isinstance(entry, list) and len(entry) == 2
+                   and all(isinstance(part, str) and part for part in entry))
+    return not well_formed or entry[0] == head
 
 
 def concluded(loop: dict, number: object, head: str, token: object) -> None:
