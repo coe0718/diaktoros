@@ -480,6 +480,54 @@ print(json.dumps({"real_bin": not Path("/bin").is_symlink() and Path("/bin/go").
 """
 
 
+def isolated_python(executable: str = sys.executable) -> tuple[str, list[str]]:
+    """The interpreter to run inside an isolated filesystem, and the prefixes to bind for it.
+
+    ``executable`` is often a venv's ``bin/python``, an absolute link to a runtime installed
+    somewhere else entirely (#2837 review, F11: ``/opt/venv/bin/python`` linking into a Python
+    under the Hermes home). Binding the venv would bind a dangling link. So the link is followed
+    to the real interpreter, that file is what is run, and its own prefix is what is bound: the
+    script needs the standard library only, never the venv's packages. A prefix under ``/usr``
+    is already there."""
+    real = Path(os.path.realpath(executable))
+    prefixes = {real.parents[1], Path(os.path.realpath(sys.base_prefix))}
+    binds = sorted(str(prefix) for prefix in prefixes
+                   if prefix != Path("/usr") and Path("/usr") not in prefix.parents)
+    return str(real), binds
+
+
+class IsolatedPython(Base):
+    """F11: the fixture's interpreter, on any host, for the layouts a test runner really has."""
+
+    def test_a_venv_python_linking_into_a_runtime_elsewhere_is_followed_to_that_runtime(self):
+        runtime = self.root / "runtimes" / "cpython-3.11" / "bin"
+        runtime.mkdir(parents=True)
+        (runtime / "python3.11").write_text("#!/bin/sh\n")
+        venv = self.root / "venv" / "bin"
+        venv.mkdir(parents=True)
+        (venv / "python").symlink_to(runtime / "python3.11")        # absolute, out of the venv
+        real, binds = isolated_python(str(venv / "python"))
+        self.assertEqual(real, str(runtime / "python3.11"), "the real file is what is run")
+        self.assertIn(str(runtime.parent), binds, "and its own prefix is what is bound")
+        self.assertNotIn(str(venv.parent), binds, "the venv is a dangling link in there")
+        chained = self.root / "venv2" / "bin"
+        chained.mkdir(parents=True)
+        (chained / "python3").symlink_to(venv / "python")           # a link to a link
+        (chained / "python").symlink_to("python3")                  # and a relative one
+        self.assertEqual(isolated_python(str(chained / "python"))[0], str(runtime / "python3.11"))
+
+    def test_a_system_interpreter_needs_no_extra_bind_for_itself(self):
+        with mock.patch.object(sys, "base_prefix", "/usr"):
+            real, binds = isolated_python("/usr/bin/true")
+        self.assertEqual(binds, [], "/usr is already bound whole")
+        self.assertTrue(real.startswith("/usr/"))
+
+    def test_this_runners_own_interpreter_resolves_to_a_real_file_inside_a_bound_prefix(self):
+        real, binds = isolated_python()
+        self.assertTrue(Path(real).is_file() and not Path(real).is_symlink())
+        self.assertTrue(real.startswith("/usr/") or any(real.startswith(b + "/") for b in binds))
+
+
 @unittest.skipUnless(shutil.which("bwrap"), "needs bubblewrap")
 class IsolatedFilesystem(Base):
     """F9 as it was reproduced: a real filesystem, built by bubblewrap, whose ``/bin`` is a real
@@ -488,7 +536,7 @@ class IsolatedFilesystem(Base):
     old rule put back (``DK_MUTATE``) the same run must show the exposure, so this test is
     known to see it."""
 
-    def run_inside(self, mutate: str = "") -> dict:
+    def run_inside(self, mutate: str = "", executable: str = sys.executable) -> dict:
         go = self.root / "fixture-go"
         go.write_text("#!/bin/sh\necho 'go version go1.23.4 linux/amd64'\n")
         go.chmod(0o755)
@@ -503,9 +551,9 @@ class IsolatedFilesystem(Base):
                 argv += ["--symlink", os.readlink(host), str(host)]
             elif host.is_dir():
                 argv += ["--ro-bind", str(host), str(host)]
-        for prefix in {sys.base_prefix, sys.prefix, str(Path(sys.executable).resolve().parents[1])}:
-            if not Path(prefix).is_relative_to("/usr"):           # a toolcache or venv interpreter
-                argv += ["--ro-bind", prefix, prefix]
+        python, prefixes = isolated_python(executable)
+        for prefix in prefixes:                                 # a toolcache or standalone runtime
+            argv += ["--ro-bind", prefix, prefix]
         argv += ["--ro-bind", "/etc", "/etc", "--proc", "/proc", "--dev", "/dev",
                  "--tmpfs", "/tmp", "--dir", "/bin", "--ro-bind", str(go), "/bin/go",
                  "--dir", "/home/agent", "--ro-bind", str(secret), "/home/agent/secret",
@@ -513,7 +561,7 @@ class IsolatedFilesystem(Base):
                  "--setenv", "HOME", "/home/agent", "--setenv", "PATH", "/bin",
                  "--setenv", "HERMES_HOME", "/home/agent/.hermes",
                  "--setenv", "DK_MUTATE", mutate, "--chdir", "/tmp",
-                 "--", sys.executable, "-I", "/inside.py"]
+                 "--", python, "-I", "/inside.py"]
         done = subprocess.run(argv, capture_output=True, text=True, timeout=120)
         if done.returncode != 0 and not done.stdout.strip():
             if "namespace" in done.stderr.lower() or "permitted" in done.stderr.lower():
@@ -530,6 +578,17 @@ class IsolatedFilesystem(Base):
         self.assertIn("is the filesystem root", seen["problem"])
         self.assertEqual((seen["detected"], seen["recorded"], seen["binds"]),
                          ("None", "None", []))
+
+    def test_it_runs_from_a_venv_whose_python_is_an_absolute_link_to_a_runtime_elsewhere(self):
+        """F11: the layout an ordinary Hermes venv has. The fixture must run, and show the same
+        refusal, when the runner's interpreter is such a link."""
+        venv = self.root / "venv" / "bin"
+        venv.mkdir(parents=True)
+        (venv / "python").symlink_to(os.path.realpath(sys.executable))
+        seen = self.run_inside(executable=str(venv / "python"))
+        self.assertTrue(seen["real_bin"])
+        self.assertIn("is the filesystem root", seen["problem"])
+        self.assertEqual((seen["detected"], seen["recorded"], seen["binds"]), ("None", "None", []))
 
     def test_this_filesystem_shows_the_exposure_when_the_old_rule_is_put_back(self):
         seen = self.run_inside("node-helper")
