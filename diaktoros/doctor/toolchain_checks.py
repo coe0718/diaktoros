@@ -4,7 +4,7 @@ does not have. Reaches the core through ``doctor`` (``from .. import doctor``), 
 """
 from __future__ import annotations
 
-from .. import config, doctor, runtime_detect, seat_model, toolchains
+from .. import config, doctor, go_runtime, seat_model, toolchains
 
 
 def _settings() -> dict | None:
@@ -18,20 +18,34 @@ def _settings() -> dict | None:
         return None
 
 
+_GO_FIX = ("point go at the real Go install root (it holds bin/go): "
+           '`hermes dk setup --go PATH`, or `--go ""` for none')
+
+
 def check_go(settings: dict) -> doctor.Check:
-    """``runtime:go``: optional, so none recorded is a reported skip; a recorded one that would
-    not start a seat (no ``bin/go``, or a home or credential directory) is a mismatch."""
-    root = runtime_detect.recorded_go(settings)
-    if root is None:
+    """``runtime:go``: optional, so none recorded is a reported skip. A recorded one is verified
+    only by running ``go version`` in a seat's sandbox (``go_runtime.seat_version``); a root that
+    must not be mounted, or whose binary the seat cannot run, is a mismatch. With no sandbox to
+    ask it is undecided: never verified on the host's word."""
+    value = settings.get(go_runtime.KEY)
+    if not value:
         return doctor.Check("runtime:go", doctor.SKIPPED,
                             "skipped: no Go install recorded; none is mounted at /opt/go",
                             "only if you review Go: `hermes dk setup --go PATH`")
-    why = runtime_detect.problems(settings).get(runtime_detect.GO_KEY)
+    why = go_runtime.problem(value)
     if why:
-        return doctor.Check("runtime:go", doctor.MISMATCH, why,
-                            "point go at the Go install root (it holds bin/go): "
-                            "`hermes dk setup --go PATH`, or `--go \"\"` for none")
-    return doctor.Check("runtime:go", doctor.VERIFIED, f"go = {root}, mounted at /opt/go")
+        return doctor.Check("runtime:go", doctor.MISMATCH, why, _GO_FIX)
+    version, why = go_runtime.seat_version(settings)
+    if why.startswith(go_runtime.NOT_STARTED):
+        # No sandbox, no answer: undecided, not verified and not this root's fault. The sandbox's
+        # own checks say why it did not start.
+        return doctor.Check("runtime:go", doctor.UNKNOWN, f"go = {value}: {why}",
+                            "fix the sandbox (see the bwrap checks), then run doctor again")
+    if why:
+        return doctor.Check("runtime:go", doctor.MISMATCH, why, _GO_FIX)
+    return doctor.Check("runtime:go", doctor.VERIFIED,
+                        f"go = {go_runtime.canonical(value)} ({version}, run in a seat's "
+                        "sandbox at /opt/go)")
 
 
 def check_needs(loop: dict, settings: dict, offline: bool = False) -> doctor.Check:

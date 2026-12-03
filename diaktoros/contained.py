@@ -329,7 +329,7 @@ RUST_MOUNT = "/opt/rust"
 GO_MOUNT = "/opt/go"
 # Go in a sandbox with no network: its caches live in the /tmp scratch, it never downloads a module
 # (GOPROXY=off) or another toolchain (GOTOOLCHAIN=local), and it runs no telemetry. So `go build`
-# and `go test` work for the standard library and a vendored tree; ``deps.NO_GO_MODULES`` tells
+# and `go test` work for the standard library and a vendored tree; ``toolchain_notes`` tells
 # the seat about the rest.
 GO_ENV = [arg for name, value in (("GOPATH", "/tmp/go"), ("GOCACHE", "/tmp/go-build"),
                                   ("GOPROXY", "off"), ("GOTOOLCHAIN", "local"),

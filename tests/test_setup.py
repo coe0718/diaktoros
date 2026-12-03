@@ -505,9 +505,10 @@ class Setup(unittest.TestCase):
     def test_go_is_optional_and_a_recorded_one_that_broke_is_reported(self):
         """The registry's ``go`` goes through the same helper as ``rust``: none is fine, a given
         root is recorded, and one that lost its bin/go stops setup instead of being dropped."""
-        go = self.root / "go"
+        go = (self.root / "go").resolve()
         (go / "bin").mkdir(parents=True)
-        (go / "bin" / "go").write_text("")
+        (go / "bin" / "go").write_text("#!/bin/sh\n")
+        (go / "bin" / "go").chmod(0o755)
 
         def setup(*extra):
             with patch.object(runtime_detect, "detect", return_value={}):
@@ -672,6 +673,37 @@ class Setup(unittest.TestCase):
         # The end of setup is the onboard summary, the same function `onboard` prints with.
         self.assertIn(f"[{LOOP_ID}] onboarding for {t.REPO}", out)
         self.assertIn("next: hermes dk selftest --loop " + LOOP_ID, out)
+
+    def test_a_current_record_still_checks_what_the_repository_needs(self):
+        """#2837 review, F5: a current record skips ``doctor``, and with it the only check of what
+        the repository needs. A base branch that has gained a ``go.mod`` (or a record older than
+        the check) must still stop setup before arming."""
+        from diaktoros import doctor
+        from diaktoros.doctor import toolchain_checks
+        loop = self.installed()
+        self.record_checks(loop)
+
+        def found(status):
+            return patch.object(toolchain_checks, "check", return_value=[
+                doctor.Check("toolchains:repo", status, "acme/widgets needs Go (go.mod at its "
+                             "root), which this host does not record", "hermes dk setup --go PATH")])
+        with found(doctor.MISMATCH) as checked:
+            rc, out = self.setup_cli(*self.flags("--arm"))
+        checked.assert_called_once()
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.ran, [], "doctor itself is still skipped")
+        self.assertIn("❌ toolchains:repo — acme/widgets needs Go", out)
+        self.assertIn("fix: hermes dk setup --go PATH", out)
+        self.assertIn("setup stopped before arming", out)
+        self.assertNotIn("arm", self.ran)
+        with found(doctor.UNKNOWN):
+            rc, out = self.setup_cli(*self.flags())
+        self.assertEqual(rc, 0, "a root GitHub could not show is a warning, not a stop: " + out)
+        self.assertIn("⚠️ toolchains:repo", out)
+        with found(doctor.VERIFIED):
+            rc, out = self.setup_cli(*self.flags())
+        self.assertEqual(rc, 0, out)
+        self.assertIn("the repository's runtimes were checked again", out)
 
     def test_a_partial_record_resumes_at_the_first_stage_it_does_not_cover(self):
         loop = self.installed()

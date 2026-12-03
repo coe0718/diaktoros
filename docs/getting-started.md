@@ -175,7 +175,7 @@ For manual runtime configuration, create the following JSON at `$HERMES_HOME/dia
 | `runtime` | Python installation root covering both literal and resolved interpreter link targets |
 | `rust` | Optional. Actual toolchain containing `bin/cargo`, not `~/.cargo/bin` rustup proxies; leave the key out, or set `""`, for none |
 | `node` | Optional: the Node install seats get at `/opt/node` (`setup` records it; `--node ""` for none) |
-| `go` | Optional: the Go install root seats get at `/opt/go` (`setup` records it; `--go ""` for none) |
+| `go` | Optional: the real Go install root seats get at `/opt/go` (`setup` records it; `--go ""` for none). Not a link, and never a home directory |
 
 Create/edit this file with a private umask and enforce mode 600. Keep models in the profiles for the basic setup; do not paste secrets into runtime JSON. [Runtime and seat-model reference](configuration.md) covers overrides. Alternatively, run `setup` for the already-created loop: it keeps that loop and detects/writes missing runtime paths.
 

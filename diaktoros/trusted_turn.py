@@ -95,12 +95,12 @@ def sandbox_prover(*, checkout: Path, code: Path, venv: Path, runtime: Path, hom
 
 
 def query_text(prompt: str, role: str, prefetched, not_exported: list[str],
-               proof: tuple[str, str], *, layout=None) -> str:
+               proof: tuple[str, str], *, layout=None, runtimes: str = "") -> str:
     """The seat's query. The host's note goes ahead of every PR record (``compose_prompt`` says
     why): the prefetch, how many paths were not exported, and the change proof's verdict
     (#1782). The PR's own names come after the record, quoted and bounded: the unexported paths
     and the proof's test ids. Then the seat's tool instructions."""
-    note = deps.seat_note(prefetched, role)
+    note = "\n\n".join(part for part in (deps.seat_note(prefetched, role), runtimes) if part)
     if not_exported:
         # The host fact is the count; the names are the PR author's, so they go with the
         # PR data at the end, quoted and bounded — never into this leading host note.
@@ -872,7 +872,7 @@ def _stage_checkout(loop: dict, scope, root: Path, *, merged, progress, prefetch
 
 
 def _write_query(query: Path, loop: dict, scope, *, prompt, checkout, root, prefetched,
-                 not_exported, layout, review, progress, observed, **sandbox) -> None:
+                 not_exported, layout, review, progress, observed, mounted=(), **sandbox) -> None:
     """Report the prefetch's outcome, run the change proof and write the seat's query.
     ``review`` is given only on the native backend, whose query names the diff's path;
     ``sandbox`` is ``change_proof_parts``'s sandbox arguments."""
@@ -885,7 +885,11 @@ def _write_query(query: Path, loop: dict, scope, *, prompt, checkout, root, pref
     if observed is not None:
         observed['dependencies'] = [(r.ecosystem, r.status, r.reason) for r in prefetched]
     proof = change_proof_parts(loop, scope, checkout, root, progress, **sandbox)
-    text = query_text(prompt, scope.role, prefetched, not_exported, proof, layout=layout)
+    from . import toolchain_notes
+    runtimes = "" if scope.role == "triage" else toolchain_notes.seat_note(
+        loop, checkout, {"rust": sandbox.get("rust"), **dict(mounted)}, scope.role)
+    text = query_text(prompt, scope.role, prefetched, not_exported, proof, layout=layout,
+                      runtimes=runtimes)
     if review is not None:
         import shlex
         text = compose_prompt(text, 'The host-provided PR diff is at '
@@ -1074,7 +1078,7 @@ def run_turn(loop: dict, scope: broker_ipc.RunScope, *, source: Path, venv: Path
                          prefetched=prefetched, not_exported=not_exported, layout=layout,
                          review=review if native else None, progress=progress,
                          observed=observed, code=code, venv=venv, runtime=runtime, home=home,
-                         rust=rust, stop=stop)
+                         rust=rust, stop=stop, mounted=(("node", node), ("go", go)))
         except BaseException:
             deps.release(prefetched)
             raise
