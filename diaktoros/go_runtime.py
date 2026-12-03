@@ -7,10 +7,9 @@ and F2; #2836 review before it):
 * **The directory is judged, not its spelling.** A recorded path is resolved first. What is
   checked and what is mounted are that one real directory, so a link to a home or a credential
   store is that home, and is refused.
-* **Go has its own safety rule, with no exemptions** (``unsafe``). Node's helper lets ``/`` and
-  ``/usr`` through because a seat already sees a system Node there and nothing more is mounted
-  for it. Go's root is always bound whole at ``/opt/go``, so ``/`` would be the entire host,
-  every home in it, read-only in the seat (#2837 review, F9).
+* **It must be a Go distribution, somewhere a seat may see** (``go_root``). Go's root is always
+  bound whole at ``/opt/go``, so what else the directory holds is the question: ``/`` would be
+  the entire host, and a profile directory its credentials (#2837 review, F9, F10).
 * **No links between the root and its binary.** The root is mounted at ``/opt/go``, under
   another name. A link out of it, or an absolute link back into it, runs on the host and dangles
   in the seat. So ``bin`` is a real directory and ``bin/go`` a real, executable file. No Go
@@ -21,12 +20,13 @@ and F2; #2836 review before it):
 """
 from __future__ import annotations
 
-import os
 import re
 import shutil
 import sys
 import tempfile
 from pathlib import Path
+
+from . import go_root
 
 KEY = "go"
 SYSTEM_GO = Path("/usr/local/go/bin/go")   # the upstream tarball's documented home
@@ -34,34 +34,6 @@ _VERSION = re.compile(r"go version (go\S{1,40}) \S{1,40}\Z")
 # ``seat_version``'s reason when no sandbox ran at all. That is the sandbox's fault, which its
 # own checks report; it says nothing about this root either way.
 NOT_STARTED = "a seat's sandbox could not be started to run it"
-
-
-# Directories that hold what a seat must never be handed, whoever's they are. A Go root may not
-# be one of them or contain one. The operator's own homes (``runtime_detect._homes``) are added.
-_SENSITIVE = ("/root", "/home", "/Users", "/etc", "/var", "/run", "/proc", "/sys", "/dev")
-
-
-def unsafe(root: Path) -> str:
-    """Why the real directory ``root`` must never be bound into a seat as a Go root; ``""`` when
-    it may be. No exemptions: the filesystem root; anything that is or contains a home (the
-    operator's or anyone's), the Hermes home or a system directory in ``_SENSITIVE``; and a
-    credential store inside a home."""
-    from . import runtime_detect
-    if root == Path(root.anchor):
-        return f"{root} is the filesystem root: mounting it would hand a seat the whole host"
-    homes = {home for raw in runtime_detect._homes() for home in (raw, raw.resolve())}
-    if root.parent in (Path("/home"), Path("/Users")):
-        return f"{root} is a home directory (someone's, if not the operator's), never a Go root"
-    hermes = os.environ.get("HERMES_HOME")       # the profile's keys and state live here
-    stores = {Path(hermes), Path(hermes).resolve()} if hermes else set()
-    for held in sorted({*homes, *stores, *(Path(name) for name in _SENSITIVE)}):
-        if root == held or root in held.parents:
-            return (f"{root} is or contains {held}, which a seat must never be handed; a Go "
-                    "root is the Go install's own directory")
-    for home in homes:
-        if any(root == home / store for store in runtime_detect._NODE_UNSAFE_UNDER_HOME):
-            return f"{root} is a credential or state store in a home directory, never a Go root"
-    return ""
 
 
 def canonical(value: str) -> Path | None:
@@ -82,18 +54,8 @@ def problem(value: object) -> str:
     root = canonical(value)
     if root is None or not root.is_dir():
         return f"{value} does not exist"
-    why = unsafe(root)
-    if why:
-        return why
-    directory, binary = root / "bin", root / "bin" / "go"
-    if directory.is_symlink() or binary.is_symlink():
-        return (f"{binary} is reached through a link; the root is mounted at /opt/go, where a "
-                "link out of it (or back to its host path) dangles. Record the real install root")
-    if not binary.is_file():
-        return f"{binary} does not exist"
-    if not os.access(binary, os.X_OK):
-        return f"{binary} is not executable"
-    return ""
+    return (go_root.unsafe(root) or go_root.not_a_distribution(root)
+            or go_root.binary_problem(root))
 
 
 def recorded(settings: dict) -> Path | None:

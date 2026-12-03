@@ -450,6 +450,7 @@ def doctor_runtime_fixture() -> list[pathlib.Path]:
     # fixture's go answers it.
     (go / "bin" / "go").write_text("#!/bin/sh\necho 'go version go1.23.4 linux/amd64'\n")
     (go / "bin" / "go").chmod(0o755)
+    (go / "VERSION").write_text("go1.23.4\n")      # a Go distribution's top-level marker
     runtime = home / "diaktoros-runtime.json"
     runtime.write_text(json.dumps({"source": fake_hermes_source(), "venv": resolver_venv(venv),
                                    "runtime": str(TMP), "rust": str(rust),
