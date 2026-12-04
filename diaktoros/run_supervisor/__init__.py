@@ -845,22 +845,24 @@ class Supervisor(records.LedgerRecords, turns.ClaimAndLaunch, shadow_turns.Shado
 
     def record_usage(self, run_id: str, owner: str, observed: dict, loop_id: str = "",
                      seat: str = "") -> None:
-        """The tokens and cost the turn's proxy counted (#480), into the run's ledger columns,
-        and the tokens into today's per-seat spend that ``daily_tokens`` is checked against.
-        A turn that never reached the proxy records nothing (NULL), not zero."""
+        """The tokens and cost the turn's proxy counted (#480), and the requests it nudged
+        (#2789), into the run's ledger columns, and the tokens into today's per-seat spend that
+        ``daily_tokens`` is checked against. A turn that never reached the proxy records
+        nothing (NULL), not zero."""
         t_in, t_out = observed.get('tokens_in'), observed.get('tokens_out')
         if not isinstance(t_in, int) or not isinstance(t_out, int):
             return
         cost = observed.get('cost')
-        trace = observed.get('requests')
+        trace, nudged = observed.get('requests'), observed.get('nudged')
         with self._connect() as con:
             cached = observed.get('cache_read')
             con.execute("UPDATE runs SET tokens_in=?, tokens_out=?, cost=?, cache_read=?, "
-                        "requests=? WHERE id=? AND owner=?",
+                        "requests=?, nudged=? WHERE id=? AND owner=?",
                         (t_in, t_out, cost if isinstance(cost, (int, float)) else None,
                          cached if isinstance(cached, int) and not isinstance(cached, bool)
                          else None, json.dumps(trace) if isinstance(trace, list) and trace
-                         else None, run_id, owner))
+                         else None, nudged if isinstance(nudged, int)
+                         and not isinstance(nudged, bool) else None, run_id, owner))
         if loop_id and seat and t_in + t_out > 0:
             from .. import pacing
             pacing.count_tokens(loop_id, seat, t_in + t_out)

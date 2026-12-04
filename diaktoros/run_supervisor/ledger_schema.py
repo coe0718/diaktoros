@@ -259,6 +259,10 @@ MIGRATIONS = (
     # base's tip before staging: the run's enqueue identity, which ``submit`` compares a
     # redelivery with. NULL: ``head`` was never moved, and is that identity.
     ("queued_head", "ALTER TABLE runs ADD COLUMN queued_head TEXT", ()),
+    # How many of the turn's model requests carried the step-cap nudge (#554), as the proxy
+    # counted them: a fix turn that reached it and wrote nothing is owed one retry (#2789,
+    # ``fix_retry``). NULL: not recorded (rows from before, or a turn that never reached the proxy).
+    ("nudged", "ALTER TABLE runs ADD COLUMN nudged INTEGER", ()),
 )
 
 

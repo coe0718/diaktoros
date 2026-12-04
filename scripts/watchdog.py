@@ -45,6 +45,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from diaktoros import ci_event, conflict_person  # noqa: E402
 from diaktoros import escalate_pending  # noqa: E402
 from diaktoros import fix_rescue  # noqa: E402
+from diaktoros import fix_retry  # noqa: E402
 from diaktoros import merge_check  # noqa: E402
 from diaktoros import merge_only  # noqa: E402
 from diaktoros import push_settle  # noqa: E402
@@ -720,7 +721,7 @@ def _fixer_kind(c: _Sweep, number: int, head: str, latest: dict) -> str:
     this head is not a stall: the grace covers a turn's run, not its wait in the queue (behind
     another PR, paced, held)."""
     mins = age_min(latest.get("submitted_at"))
-    if _rescued_fix(c, number, head, mins, latest):
+    if _rescued_fix(c, number, head, mins, latest) or _retried_fix(c, number, head, latest):
         return ""
     if past(mins, c.grace["fixer"]) and not watch_health.live_turn(c.loop, number, head, "fixer"):
         return (f"fixer never pushed — changes requested {ago(mins)} at head "
@@ -746,6 +747,28 @@ def _rescued_fix(c: _Sweep, number: int, head: str, mins: float | None, latest: 
             f"{type(exc).__name__}: {exc}")
         return False
     log(f"#{number} @ {head[:7]}: the fix a head move ended is owed here — fixer {outcome}")
+    return outcome in gate.SCHEDULED_OUTCOMES
+
+
+def _retried_fix(c: _Sweep, number: int, head: str, latest: dict) -> bool:
+    """#2789: a fix turn at this head that ran out of steps and wrote nothing gets its one retry
+    (``fix_retry``) while the change request it answered stands and the fixer's daily cap has
+    room. True when one was scheduled."""
+    run_id = fix_retry.owed(c.loop, config.host_path("ledger"), number, head, latest)
+    if not run_id:
+        return False
+    if not fix_retry.cap_room(c.loop):
+        log(f"#{number} @ {head[:7]}: the fix turn that ran out of steps is not retried — the "
+            "fixer's daily turn cap is reached")
+        return False
+    try:
+        outcome = fix_retry.queue(c.loop, number, head, run_id)
+    except Exception as exc:
+        log(f"#{number} @ {head[:7]}: the fix turn's retry was not queued: "
+            f"{type(exc).__name__}: {exc}")
+        return False
+    log(f"#{number} @ {head[:7]}: run {run_id[:12]} ran out of steps without a push — "
+        f"its one retry: fixer {outcome}")
     return outcome in gate.SCHEDULED_OUTCOMES
 
 

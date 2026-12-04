@@ -170,12 +170,13 @@ def _ci_hold_text(head: str, checks, fixing: bool, red: bool, review_only: bool,
 
 def _nudged(row, prompt: str) -> str:
     """The turn's prompt, with the publish nudge when an earlier turn at this row ended without
-    publishing: placed before "This round", not first, so a retry's prompt keeps the same stable
-    prefix (#1649)."""
-    from .. import prompts
-    if not run_supervisor.unpublished_before(row):
-        return prompt
-    return prompts.before_this_round(prompt, run_supervisor.PUBLISH_NUDGE)
+    publishing, and a fix turn's retry after it ran out of steps (#2789) told so: placed before
+    "This round", not first, so a retry's prompt keeps the same stable prefix (#1649)."""
+    from .. import fix_retry, prompts
+    nudge = (run_supervisor.PUBLISH_NUDGE if run_supervisor.unpublished_before(row) else '')
+    if dict(row).get('seat') == 'fixer' and fix_retry.is_retry(dict(row).get('turn_key')):
+        nudge += fix_retry.RETRY_NUDGE
+    return prompts.before_this_round(prompt, nudge) if nudge else prompt
 
 
 def _turn_role(row) -> str:

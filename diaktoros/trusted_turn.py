@@ -161,7 +161,9 @@ def usage_of(inference) -> dict:
             'cost': (float(getattr(inference, 'cost', 0.0))
                      if getattr(inference, 'cost_known', False) else None),
             # Each request's entry (#1790): what it kept of the one before, what the cache served.
-            'requests': list(getattr(getattr(inference, 'trace', None), 'entries', None) or [])}
+            'requests': list(getattr(getattr(inference, 'trace', None), 'entries', None) or []),
+            # The requests that carried the step-cap nudge (#554, #2789).
+            'nudged': int(getattr(inference, 'nudged', 0) or 0)}
 
 
 def _provider_note(inference) -> str:
