@@ -25,8 +25,9 @@ Dropped, and why that is safe when nothing is written:
 * **A same-repository head, on the loop's base branch, not a draft** (``_live_head``). Those bound
   what a credentialed fixer may push to and what the loop spends turns on. Here the tree is named
   by its SHA alone, so a fork's pull request, a draft, and one aimed at another branch are all
-  just a tree to read. (GitHub keeps a fork's pull request commits reachable from the base
-  repository, as ``refs/pull/N/head``; that is relied on here and not yet run against GitHub.)
+  just a tree to read. GitHub keeps a fork's pull request head in the base repository as
+  ``refs/pull/N/head`` and serves it from there; what of that was checked against GitHub, and
+  what was not, is in #2871.
 
 What this does not do:
 
