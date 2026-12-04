@@ -24,8 +24,8 @@ _GO_FIX = ("point go at the real Go install root (it holds bin/go): "
 
 def check_go(settings: dict) -> doctor.Check:
     """``runtime:go``: optional, so none recorded is a reported skip. A recorded one is verified
-    only by running ``go version`` in a seat's sandbox (``go_runtime.seat_version``); a root that
-    must not be mounted, or whose binary the seat cannot run, is a mismatch. With no sandbox to
+    only by building a standard-library program in a seat's sandbox (``go_runtime.seat_version``,
+    #2851); a root that must not be mounted, or that a seat cannot run or build with, is a mismatch. With no sandbox to
     ask it is undecided: never verified on the host's word."""
     value = settings.get(go_runtime.KEY)
     if not value:
@@ -44,8 +44,8 @@ def check_go(settings: dict) -> doctor.Check:
     if why:
         return doctor.Check("runtime:go", doctor.MISMATCH, why, _GO_FIX)
     return doctor.Check("runtime:go", doctor.VERIFIED,
-                        f"go = {go_runtime.canonical(value)} ({version}, run in a seat's "
-                        "sandbox at /opt/go)")
+                        f"go = {go_runtime.canonical(value)} ({version}, built a standard-"
+                        "library program in a seat's sandbox at /opt/go)")
 
 
 def _fix(loop: dict, key: str, names: list[str]) -> str:
