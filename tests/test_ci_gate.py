@@ -768,8 +768,24 @@ class CITestsUnit(unittest.TestCase):
             "    def test_d(self):\n        pass\n"
             "    def test_p(self):\n"
             f"        self.fail('held:\\n\\n{rule}\\nFAIL: test_d (test_sample.C.test_d)\\n{dash}\\n')\n")
-        self.assertEqual(ci_tests.parse(mixed)["test_sample.C.test_d"], "ok")
-        self.assertEqual(ci_tests.parse(mixed)["test_sample.C.test_p"], "FAIL")
+        # Round 6: I had left the hidden test_b unasserted here, and it read ok. unittest
+        # counted two failures and the lines show one, so some test that reads ok failed. Which
+        # one cannot be told, so no test in the run is credited as ok: test_b is never ok, and
+        # test_d, which did pass, is not reported at all rather than reported on a guess.
+        for text in (mixed, self.stamped(mixed)):
+            got = ci_tests.parse(text)
+            self.assertEqual(got, {"test_sample.C.test_p": "FAIL"})
+            self.assertNotEqual(got.get("test_sample.C.test_b"), "ok")
+        fixed = ("test_s (m.C.test_s) ... skipped 'x'\ntest_b (m.C.test_b) ... ok\n"
+                 "test_p (m.C.test_p) ... FAIL\n  test_u (m.C.test_u) (i=1) ... FAIL\n"
+                 "  test_u (m.C.test_u) (i=2) ... FAIL\n\n"
+                 + (self.RULE + "FAIL: x\n" + self.DASH) * 5 + self.DASH
+                 + "Ran 4 tests in 0.1s\n\nFAILED (failures=%d, skipped=1)\n")
+        self.assertEqual(ci_tests.parse(fixed % 4),
+                         {"m.C.test_s": "skipped", "m.C.test_p": "FAIL", "m.C.test_u": "FAIL"},
+                         "four counted, three shown (a test and two subtests): no ok is kept")
+        self.assertEqual(ci_tests.parse(fixed % 3)["m.C.test_b"], "ok",
+                         "three counted, three shown: the lines account for every failure")
 
     def test_a_banner_a_passing_test_prints_is_not_unittests(self):
         # #2863 review, round 3, F6: test_a passes; test_b passes and writes a failure banner
