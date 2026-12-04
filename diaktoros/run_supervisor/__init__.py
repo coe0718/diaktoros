@@ -995,6 +995,18 @@ class Supervisor(records.LedgerRecords, turns.ClaimAndLaunch, shadow_turns.Shado
         if changed != 1:
             raise ValueError("run ownership lost before the ruling's view was recorded")
 
+    def record_verdict(self, run_id: str, owner: str, review_id) -> None:
+        """The owning worker's record of the change request a fix turn answers (#2789), before
+        the seat starts: the review id its prompt was built from (NULL when it has none). A
+        write that lands nowhere raises, so no fix turn launches without it."""
+        value = review_id if type(review_id) is int else None
+        with self._connect() as con:
+            changed = con.execute("UPDATE runs SET verdict_id=?, updated=? WHERE id=? AND owner=? "
+                                  "AND state IN ('launching','running')",
+                                  (value, time.time(), run_id, owner)).rowcount
+        if changed != 1:
+            raise ValueError("run ownership lost before the fix turn's verdict was recorded")
+
     def quarantine_push(self, run_id: str, repo: str, pr: int, head: str,
                         outcome: str, seat: str = 'fixer') -> None:
         """Persist an ambiguous post-write push before answering the sandbox.

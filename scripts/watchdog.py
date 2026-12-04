@@ -752,8 +752,8 @@ def _rescued_fix(c: _Sweep, number: int, head: str, mins: float | None, latest: 
 
 def _retried_fix(c: _Sweep, number: int, head: str, latest: dict) -> bool:
     """#2789: a fix turn at this head that ran out of steps and wrote nothing gets its one retry
-    (``fix_retry``) while the change request it answered stands and the fixer's daily cap has
-    room. True when one was scheduled."""
+    (``fix_retry``), pinned to the change request it answered, while that is still the latest
+    verdict here and the fixer's daily cap has room. True when one was scheduled."""
     run_id = fix_retry.owed(c.loop, config.host_path("ledger"), number, head, latest)
     if not run_id:
         return False
@@ -762,7 +762,7 @@ def _retried_fix(c: _Sweep, number: int, head: str, latest: dict) -> bool:
             "fixer's daily turn cap is reached")
         return False
     try:
-        outcome = fix_retry.queue(c.loop, number, head, run_id)
+        outcome = fix_retry.queue(c.loop, number, head, latest)
     except Exception as exc:
         log(f"#{number} @ {head[:7]}: the fix turn's retry was not queued: "
             f"{type(exc).__name__}: {exc}")

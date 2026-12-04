@@ -263,6 +263,11 @@ MIGRATIONS = (
     # counted them: a fix turn that reached it and wrote nothing is owed one retry (#2789,
     # ``fix_retry``). NULL: not recorded (rows from before, or a turn that never reached the proxy).
     ("nudged", "ALTER TABLE runs ADD COLUMN nudged INTEGER", ()),
+    # The GitHub review id of the change request a fix turn answered (#2789), written at its
+    # launch from the same read its prompt is built from: only that verdict's turn is retried,
+    # and a retry pinned to it launches only while it is still the latest. NULL: not a verdict's
+    # fix turn, or one from before.
+    ("verdict_id", "ALTER TABLE runs ADD COLUMN verdict_id INTEGER", ()),
 )
 
 
