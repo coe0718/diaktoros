@@ -17,18 +17,22 @@ Two different runs can print the same bytes above the summary: "test_a passed, a
 test_b printed ``ok`` and failed" and "test_a printed all of that and failed". So the lines are
 checked against the two things only unittest writes, after every test has finished (#2863 review):
 
-* ``Ran N tests``. Each line that starts a test is counted. More starts than N means some of them
+* ``Ran N tests``, confirmed by the status line unittest writes right after it (``OK`` or
+  ``FAILED (...)``); without one the line is a test's output. Each line that starts a test is
+  counted. More starts than N means some of them
   were printed by a test, and nothing above the summary says which. That run's line-by-line
   results are then not used at all.
-* The failure banners. unittest's status line says how many there are (``failures=a, errors=b``),
-  and they are the last a+b banners before ``Ran N``, each right after a rule of ``=``. A test
-  named in one failed, whatever the lines above say. A banner anywhere else is a test's output.
+* The failure banners, for such a run. unittest's status line says how many there are
+  (``failures=a, errors=b``), and they are the last a+b banners before ``Ran N``, each right after
+  a rule of ``=``. A banner anywhere else is a test's output.
 
-So a run whose lines do not add up reports exactly the tests unittest says failed, and no test
-as passed. A run with no summary in the log (cut short) is read line by line, as it always was.
+So a run whose lines add up is read line by line, and one whose lines do not reports exactly the
+tests unittest says failed and no test as passed. A run with no summary in the log (cut short) is
+read line by line, as it always was.
 
-Not defended against: a test that prints a complete, consistent transcript, summary included.
-Code that goes that far decides its own result anyway, by passing.
+Not defended against: a test that prints a complete, consistent transcript of a run, its
+``Ran N`` and status line included, with a count that matches what it printed. Code that goes
+that far decides its own result anyway, by passing.
 """
 from __future__ import annotations
 
@@ -112,12 +116,17 @@ class _Reader:
         if status is not None:
             counts = {kind: int(n) for kind, n in _COUNT.findall(status.group(1) or "")}
             failed = counts.get("failures", 0) + counts.get("errors", 0)
+            shown = any(result in ("FAIL", "ERROR") for result in results.values())
             if self.starts > self.ran:
                 results = {}            # lines unittest did not write, and no telling which
-            for kind, text in self.banners[len(self.banners) - failed:] if failed else ():
-                found = _BANNER_ID.match(text)
-                if found:
-                    self._keep(results, _name(*found.groups()), kind)
+            if self.starts > self.ran or not shown:
+                # What failed is what unittest's banners name, when the lines cannot be used or
+                # show no failure where unittest counted one. Not otherwise: lines that add up
+                # already say it, and a failing test's own message can hold banner text.
+                for kind, text in self.banners[len(self.banners) - failed:] if failed else ():
+                    found = _BANNER_ID.match(text)
+                    if found:
+                        self._keep(results, _name(*found.groups()), kind)
         for name, result in results.items():
             self._keep(self.out, name, result)
         self._new_run()
@@ -139,13 +148,17 @@ class _Reader:
 
     def feed(self, line: str) -> None:
         after_rule, self.after_rule = self.after_rule, line == _RULE
-        if self.ran is not None:            # past "Ran N": the next line with text is the status
+        if self.ran is not None:
+            # unittest follows "Ran N" with a blank line and its status. Anything else there
+            # means a test printed the "Ran N" line: it is output, the run goes on, and nothing
+            # is settled or kept on its word (#2863 review, round 4).
             if not line:
                 return
             status = _STATUS.match(line)
-            self.close(status)
             if status:
+                self.close(status)
                 return
+            self.ran = None
         head, self.candidate = self.candidate, None
         if head and self._docstring(head, line):
             return
@@ -170,8 +183,7 @@ class _Reader:
             return
         ran = _RAN.match(line)
         if ran:
-            self.settle()
-            self.ran = int(ran.group(1))
+            self.ran = int(ran.group(1))    # provisional until the status line confirms it
             return
         banner = _BANNER.match(line)
         if banner and after_rule:

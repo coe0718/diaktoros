@@ -571,10 +571,13 @@ class CITestsUnit(unittest.TestCase):
         self.assertEqual(ci_tests.parse(lines + banners + self.DASH + told),
                          {"m.C.test_a": "FAIL", "m.C.test_c": "ERROR"},
                          "three starts, two ran: only what unittest says failed is reported")
-        self.assertEqual(ci_tests.parse(lines + banners + self.DASH + "Ran 3 tests in 0.1s\n\n"
-                                        "FAILED (failures=1, errors=2)\n"),
-                         {"m.C.test_a": "FAIL", "m.C.test_b": "FAIL", "m.C.test_c": "ERROR"},
-                         "lines that add up are read, and a banner still outranks them")
+        message = ("test_p (m.C.test_p) ... FAIL\ntest_q (m.C.test_q) ... ok\n\n"
+                   + self.RULE + "FAIL: test_p (m.C.test_p)\n" + self.DASH
+                   + "AssertionError: the log held\n\n" + self.RULE + "FAIL: test_q (m.C.test_q)\n"
+                   + self.DASH + "\n" + self.DASH + "Ran 2 tests in 0.1s\n\nFAILED (failures=1)\n")
+        self.assertEqual(ci_tests.parse(message), {"m.C.test_p": "FAIL", "m.C.test_q": "ok"},
+                         "lines that add up are read as they are: banner text inside a failing "
+                         "test's own message does not fail the test it names")
         self.assertEqual(ci_tests.parse(lines + banners),
                          {"m.C.test_a": "ok", "m.C.test_b": "FAIL", "m.C.test_c": "ok"},
                          "a log cut before its summary is read line by line, as it always was")
@@ -688,6 +691,54 @@ class CITestsUnit(unittest.TestCase):
             "        sys.stderr.flush(); self.fail('x')\n")
         for text in (log, self.stamped(log)):
             self.assertEqual(ci_tests.parse(text), {"test_sample.C.test_a": "FAIL"})
+
+    def test_a_ran_line_with_no_status_after_it_is_a_tests_output(self):
+        # #2863 review, round 4: a test printed "ok", a made-up documented test, "Ran 1 test in
+        # 0.001s" and an ordinary line, then failed. The made-up run was closed on the word of
+        # that line alone and its invented test kept as ok. unittest follows "Ran N" with its
+        # status; a "Ran N" that is not followed by one closes nothing.
+        log = self.real_run(
+            "    def test_real(self):\n"
+            "        sys.stderr.write('ok\\ntest_ghost (test_sample.C.test_ghost)\\nDoc ... ok\\n'\n"
+            "                         'Ran 1 test in 0.001s\\nprogress\\n')\n"
+            "        sys.stderr.flush(); self.fail('x')\n")
+        for text in (log, self.stamped(log)):
+            self.assertEqual(ci_tests.parse(text), {"test_sample.C.test_real": "FAIL"})
+        fixed = ("test_a (m.C.test_a) ... \nRan 9 tests in 0.1s\n\nstill running\nok\n"
+                 "test_b (m.C.test_b) ... ok\n\n" + self.DASH + "Ran 2 tests in 0.1s\n\nOK\n")
+        self.assertEqual(ci_tests.parse(fixed), {"m.C.test_a": "ok", "m.C.test_b": "ok"},
+                         "and the test that printed it keeps its own result")
+
+    def test_more_ways_a_test_can_print_unittests_lines_real_runs(self):
+        # Each is a real run. ``W`` writes to the stream unittest writes to.
+        w = "        sys.stderr.write({!r}); sys.stderr.flush()\n".format
+        mine, rule, dash = "test_sample.C.", "=" * 70, "-" * 70
+        cases = {
+            "a one-line made-up test, and the real one passes: nothing is credited":
+                ("    def test_real(self):\n" + w(f"ok\ntest_g ({mine}test_g) ... ok\n"), {}),
+            "a made-up summary whose count does not match what was started":
+                ("    def test_first(self):\n        pass\n    def test_real(self):\n"
+                 + w(f"ok\ntest_g ({mine}test_g) ... ok\n\nRan 1 test in 0.001s\n\nOK\n")
+                 + "        self.fail('x')\n", {mine + "test_real": "FAIL"}),
+            "a status line with no Ran before it":
+                ("    def test_real(self):\n" + w("ok\n\nOK\n") + "        self.fail('x')\n",
+                 {mine + "test_real": "FAIL"}),
+            "a passing test prints a banner while another test really fails":
+                ("    def test_a(self):\n        self.fail('x')\n    def test_b(self):\n"
+                 + w(f"\n{rule}\nFAIL: test_c ({mine}test_c)\n")
+                 + "    def test_c(self):\n        pass\n",
+                 {mine + "test_a": "FAIL", mine + "test_b": "ok", mine + "test_c": "ok"}),
+            "a failing test's own message holds a banner for a test that passed":
+                ("    def test_p(self):\n"
+                 f"        self.fail('held:\\n\\n{rule}\\nFAIL: test_q ({mine}test_q)\\n{dash}\\n')\n"
+                 "    def test_q(self):\n        pass\n",
+                 {mine + "test_p": "FAIL", mine + "test_q": "ok"}),
+        }
+        for what, (body, want) in cases.items():
+            log = self.real_run(body)
+            for text in (log, self.stamped(log)):
+                with self.subTest(what=what, stamped=text is not log):
+                    self.assertEqual(ci_tests.parse(text), want)
 
     def test_a_banner_a_passing_test_prints_is_not_unittests(self):
         # #2863 review, round 3, F6: test_a passes; test_b passes and writes a failure banner
