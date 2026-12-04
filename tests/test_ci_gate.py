@@ -575,9 +575,9 @@ class CITestsUnit(unittest.TestCase):
                    + self.RULE + "FAIL: test_p (m.C.test_p)\n" + self.DASH
                    + "AssertionError: the log held\n\n" + self.RULE + "FAIL: test_q (m.C.test_q)\n"
                    + self.DASH + "\n" + self.DASH + "Ran 2 tests in 0.1s\n\nFAILED (failures=1)\n")
-        self.assertEqual(ci_tests.parse(message), {"m.C.test_p": "FAIL", "m.C.test_q": "ok"},
-                         "lines that add up are read as they are: banner text inside a failing "
-                         "test's own message does not fail the test it names")
+        self.assertEqual(ci_tests.parse(message), {"m.C.test_p": "FAIL"},
+                         "banner text inside a failing test's own message does not fail the "
+                         "test it names; with two banners for one failure no pass is credited")
         self.assertEqual(ci_tests.parse(lines + banners),
                          {"m.C.test_a": "ok", "m.C.test_b": "FAIL", "m.C.test_c": "ok"},
                          "a log cut before its summary is read line by line, as it always was")
@@ -727,12 +727,12 @@ class CITestsUnit(unittest.TestCase):
                 ("    def test_a(self):\n        self.fail('x')\n    def test_b(self):\n"
                  + w(f"\n{rule}\nFAIL: test_c ({mine}test_c)\n")
                  + "    def test_c(self):\n        pass\n",
-                 {mine + "test_a": "FAIL", mine + "test_b": "ok", mine + "test_c": "ok"}),
+                 {mine + "test_a": "FAIL"}),      # test_c is not failed; no pass is credited
             "a failing test's own message holds a banner for a test that passed":
                 ("    def test_p(self):\n"
                  f"        self.fail('held:\\n\\n{rule}\\nFAIL: test_q ({mine}test_q)\\n{dash}\\n')\n"
                  "    def test_q(self):\n        pass\n",
-                 {mine + "test_p": "FAIL", mine + "test_q": "ok"}),
+                 {mine + "test_p": "FAIL"}),      # test_q is not failed; no pass is credited
         }
         for what, (body, want) in cases.items():
             log = self.real_run(body)
@@ -781,11 +781,33 @@ class CITestsUnit(unittest.TestCase):
                  "  test_u (m.C.test_u) (i=2) ... FAIL\n\n"
                  + (self.RULE + "FAIL: x\n" + self.DASH) * 5 + self.DASH
                  + "Ran 4 tests in 0.1s\n\nFAILED (failures=%d, skipped=1)\n")
-        self.assertEqual(ci_tests.parse(fixed % 4),
-                         {"m.C.test_s": "skipped", "m.C.test_p": "FAIL", "m.C.test_u": "FAIL"},
-                         "four counted, three shown (a test and two subtests): no ok is kept")
-        self.assertEqual(ci_tests.parse(fixed % 3)["m.C.test_b"], "ok",
-                         "three counted, three shown: the lines account for every failure")
+        for counted in (3, 4):
+            self.assertEqual(ci_tests.parse(fixed % counted),
+                             {"m.C.test_s": "skipped", "m.C.test_p": "FAIL", "m.C.test_u": "FAIL"},
+                             "five banners where unittest counted fewer: no ok is kept, however "
+                             "many failures the lines themselves show")
+        self.assertEqual(ci_tests.parse(fixed % 5)["m.C.test_b"], "ok",
+                         "five banners and five counted: they are unittest's, and none names it")
+
+    def test_lines_a_test_prints_cannot_account_for_a_hidden_failure(self):
+        # #2863 review, round 7. The round-6 rule compared unittest's failure count with the
+        # failures the lines show, and a test printed subtest-shaped FAIL lines to be counted.
+        # Nothing a test can print decides it now: with banners that cannot be trusted and a
+        # status that says something failed, no test is credited as ok.
+        rule, dash, mine = "=" * 70, "-" * 70, "test_sample.C."
+        log = self.real_run(
+            "    def test_b(self):\n        \"\"\"Documented.\"\"\"\n"
+            f"        sys.stderr.write('ok\\n{rule}\\n'); sys.stderr.flush(); self.fail('y')\n"
+            "    def test_d(self):\n        pass\n"
+            "    def test_p(self):\n"
+            f"        sys.stderr.write('\\n  test_p ({mine}test_p) (i=1) ... FAIL\\n'\n"
+            f"                         '  test_p ({mine}test_p) (i=2) ... FAIL\\n')\n"
+            "        sys.stderr.flush()\n"
+            f"        self.fail('held:\\n\\n{rule}\\nFAIL: test_d ({mine}test_d)\\n{dash}\\n')\n")
+        for text in (log, self.stamped(log)):
+            got = ci_tests.parse(text)
+            self.assertEqual(got, {mine + "test_p": "FAIL"})
+            self.assertNotEqual(got.get(mine + "test_b"), "ok")
 
     def test_a_banner_a_passing_test_prints_is_not_unittests(self):
         # #2863 review, round 3, F6: test_a passes; test_b passes and writes a failure banner

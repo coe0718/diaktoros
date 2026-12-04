@@ -25,12 +25,13 @@ checked against the two things only unittest writes, after every test has finish
 * The failure banners (``FAIL: test_x (id)``, each right after a rule of ``=``). unittest's status
   line says how many it wrote (``failures=a, errors=b``). When the run holds exactly that many,
   every one is unittest's, and a test named in one failed whatever its own lines say. When it
-  holds more, one of them is a test's output or text inside a failure message, and none is used.
-  If unittest then counted more failures than the lines show, some test that reads ok failed,
-  and no test in that run is reported as ok.
+  holds any other number, one of them is a test's output or text inside a failure message, and
+  none is used. Then what failed is not known from anything only unittest wrote, so no test in
+  that run is reported as ok.
 
-So a run whose lines add up is read line by line, with unittest's banners over it; one whose lines
-do not reports exactly the tests unittest says failed and no test as passed. A run with no summary
+So a pass is credited only in a run whose starts add up and whose failures are either none
+(unittest says OK) or each named by a banner that is certainly its own. Any other run reports
+failures and no passes. A run with no summary
 in the log (cut short) is read line by line, as it always was.
 
 Not defended against: a test that prints a complete, consistent transcript of a run, its
@@ -84,7 +85,7 @@ class _Reader:
 
     def _new_run(self) -> None:
         self.run: dict[str, str] = {}
-        self.starts, self.ran, self.failures = 0, None, 0
+        self.starts, self.ran = 0, None
         self.banners: list[tuple[str, str]] = []
         self.after_rule = False
 
@@ -97,7 +98,6 @@ class _Reader:
         result = _worse(self.last, self.worst_sub)
         if self.waiting and result is not None:
             self._keep(self.run, self.waiting, result)
-            self.failures += self.last in ("FAIL", "ERROR")     # its subtests were counted
         self.waiting = self.last = self.worst_sub = None
         self.sub_owns_bare = False
 
@@ -109,7 +109,6 @@ class _Reader:
     def result(self, raw: str, sub: bool) -> None:
         if sub:
             self.worst_sub = _worse(self.worst_sub, _word(raw))
-            self.failures += raw in ("FAIL", "ERROR")   # unittest counts each failing subtest
         else:
             self.last = _word(raw)
 
@@ -133,10 +132,12 @@ class _Reader:
                     found = _BANNER_ID.match(text)
                     if found:
                         self._keep(results, _name(*found.groups()), kind)
-            elif self.failures < failed:
-                # unittest counted a failure the lines do not show, and the banners cannot say
-                # whose it is. Some test read here as ok failed. No telling which, so none is
-                # credited as ok (#2863 review, round 6).
+            elif failed:
+                # unittest says something failed, and its banners cannot be told from text a
+                # test wrote, so they cannot say what. A test that reads ok may be the one, and
+                # nothing a test can print is allowed to settle that (counting the failures the
+                # lines show was tried, and a test printed lines to be counted: round 7). So no
+                # test in the run is credited as ok. Failures, errors and skips stand.
                 results = {name: result for name, result in results.items() if result != "ok"}
         for name, result in results.items():
             self._keep(self.out, name, result)
