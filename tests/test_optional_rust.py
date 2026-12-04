@@ -239,11 +239,17 @@ class SelftestBuild(Layout):
                                       Path(self.required["runtime"]), None, None, rust=None)
 
     def test_a_sandbox_with_no_cargo_that_runs_warns_and_tries_no_build(self):
-        rows, _, builds = self.build(None)
-        self.assertEqual(rows["build:rust:fetch"][0], selftest.WARN)
-        self.assertIn("records no Rust toolchain", rows["build:rust:fetch"][1])
-        self.assertNotIn("build:rust", rows)
-        self.assertEqual(builds, [], "no build is started that cannot run")
+        # None: no pair runs. And, with nothing recorded, the same for a question that got no
+        # answer or named a pair the host could not identify (#2855 review, F6): the selftest
+        # says no toolchain is recorded, never that one is, and starts no build.
+        for answer in (None, deps.NO_ANSWER, deps.UNCONFIRMED):
+            with self.subTest(answer=answer):
+                rows, _, builds = self.build(answer)
+                self.assertEqual(rows["build:rust:fetch"][0], selftest.WARN)
+                self.assertIn("records no Rust toolchain", rows["build:rust:fetch"][1])
+                self.assertNotIn("records a Rust toolchain", rows["build:rust:fetch"][1])
+                self.assertNotIn("build:rust", rows)
+                self.assertEqual(builds, [], "no build is started that cannot run")
 
     def test_the_question_and_the_build_have_every_runtime_a_turn_mounts(self):
         # #2855 review, F3: a turn's PATH has the recorded Node and Go on it, and either can

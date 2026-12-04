@@ -699,7 +699,12 @@ def prepare(checkout: Path, cache_parent: Path | None, rust: Path | None,
     """
     if seat and _is_rust(checkout):
         asked = seat_tools(*seat, rust=rust)
-        rust = asked if asked or not rust else _RECORDED_NONE if asked is None else asked
+        if asked:
+            rust = asked
+        elif rust:      # recorded, and not confirmed: which of the three it was is the reason
+            rust = _RECORDED_NONE if asked is None else asked
+        else:           # nothing recorded and no confirmed pair, however the question ended:
+            rust = None     # NO_TOOLCHAIN, which claims no more than that (#2855 review, F6)
     results = []
     for name, prefetcher in ECOSYSTEMS.items():
         started = time.monotonic()

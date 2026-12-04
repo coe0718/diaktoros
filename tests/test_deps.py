@@ -399,6 +399,29 @@ class PrefetchTests(FakeCargo):
                     self.assertNotIn("records no Rust toolchain", note)
                     self.assertNotIn("dependencies are available offline", note)
 
+    def test_with_nothing_recorded_no_answer_never_says_a_toolchain_is_recorded(self):
+        # #2855 review, F6: with no toolchain recorded, a probe that timed out or named a pair
+        # the host could not identify told the seat "this host records a Rust toolchain". The
+        # reasons for a recorded toolchain are for a recorded toolchain only.
+        self.write()
+        for answer in (deps.NO_ANSWER, deps.UNCONFIRMED, None):
+            with self.subTest(answer=answer), self.seat(answer), \
+                    mock.patch.object(deps, "_fetch") as fetch:
+                (result,) = deps.prepare(self.checkout, self.cache_parent, None,
+                                         seat=("v", "r", None))
+                fetch.assert_not_called()
+                self.assertEqual((result.status, result.reason),
+                                 (deps.UNAVAILABLE, deps.NO_TOOLCHAIN))
+                note = deps.seat_note([result], "fixer")
+                self.assertIn("records no Rust toolchain", note)
+                self.assertNotIn("records a Rust toolchain", note)
+                self.assertIn("run `cargo --version`", note)
+        with mock.patch.object(contained, "run",
+                               side_effect=subprocess.TimeoutExpired("bwrap", 30)):
+            (result,) = deps.prepare(self.checkout, self.cache_parent, None,
+                                     seat=(self.root / "venv", self.root / "rt", None))
+        self.assertEqual(result.reason, deps.NO_TOOLCHAIN, "through the real probe, timed out")
+
     def test_a_late_probe_never_yields_ready_for_a_cargo_the_turn_does_not_run(self):
         # Review F1, end to end through the real probe: the sandbox times out for the question,
         # then would start normally for the turn, where the venv's cargo is first on PATH.
