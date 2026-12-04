@@ -74,6 +74,10 @@ if _home and os.path.exists(os.path.join(_home, 'offline-port')):
     http.client.HTTPSConnection = http.client.HTTPConnection
 
     def _fake_bwrap(*, timeout=180, **kwargs):
+        if 'inference_socket_dir' not in kwargs:
+            # Not a turn: a host probe of the sandbox (which cargo a seat runs, #2841). It is
+            # not a launch and gets no answer here, so the recorded toolchain is used.
+            raise OSError(errno.ENOENT, 'no sandbox for a host probe in this test')
         modes = json.load(open(os.path.join(_home, 'agent-modes.json')))
         launches = os.path.join(_home, 'agent-launches')
         n = len(open(launches).read().splitlines()) if os.path.exists(launches) else 0

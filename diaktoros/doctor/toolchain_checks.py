@@ -4,6 +4,8 @@ does not have. Reaches the core through ``doctor`` (``from .. import doctor``), 
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 from .. import config, doctor, go_runtime, seat_model, toolchain_hints, toolchains
 
 
@@ -46,6 +48,38 @@ def check_go(settings: dict) -> doctor.Check:
     return doctor.Check("runtime:go", doctor.VERIFIED,
                         f"go = {go_runtime.canonical(value)} ({version}, built a standard-"
                         "library program in a seat's sandbox at /opt/go)")
+
+
+def check_rust_seat(settings: dict) -> doctor.Check | None:
+    """``runtime:rust:seat``: a recorded toolchain is the one a seat runs (#2841). /opt/venv/bin
+    is ahead of /opt/rust/bin on a seat's PATH, so a cargo or rustc in the Hermes venv shadows
+    the recorded one. The host fetches with whatever the seat runs, so that is a warning the
+    operator almost certainly wants, not a fault. ``None`` when no usable toolchain is recorded
+    (``runtime:rust`` has that line); with no sandbox to ask it is a reported skip."""
+    from .. import runtime_detect, seat_rust
+    name, rust = "runtime:rust:seat", runtime_detect.recorded_rust(settings)
+    if rust is None or not (rust / "bin" / "cargo").is_file():
+        return None
+    mine = seat_rust.Tools(rust / "bin" / "cargo", rust / "bin" / "rustc")
+    seen = seat_rust.seat_tools(Path(settings.get("venv") or "/usr"),
+                                Path(settings.get("runtime") or "/usr"),
+                                runtime_detect.recorded_node(settings), rust=rust)
+    if seen == mine:
+        return doctor.Check(name, doctor.VERIFIED, "a seat's PATH finds the recorded "
+                            f"toolchain's cargo and rustc ({rust}, asked in a seat's sandbox)")
+    if seen is None:
+        return doctor.Check(name, doctor.SKIPPED, "skipped: a seat's sandbox gave no cargo and "
+                            "rustc that run, or could not be started, so which pair a seat "
+                            "runs was not checked")
+    fix = ("remove the cargo and rustc ahead of it on a seat's PATH (the Hermes venv's bin), or "
+           "record the toolchain you mean seats to use: `hermes dk setup --rust PATH`")
+    if seen is seat_rust.UNCONFIRMED:
+        return doctor.Check(name, doctor.UNKNOWN, f"the recorded toolchain ({rust}) is shadowed: "
+                            "a seat's PATH finds a cargo or rustc the host cannot identify, so "
+                            "the host fetches no crates for a Rust head", fix)
+    return doctor.Check(name, doctor.UNKNOWN, f"the recorded toolchain ({rust}) is shadowed: a "
+                        f"seat runs cargo = {seen.cargo} and rustc = {seen.rustc}, and the host "
+                        "fetches crates with that pair, not the recorded one", fix)
 
 
 def _fix(loop: dict, key: str, names: list[str]) -> str:
@@ -95,4 +129,5 @@ def check(loop: dict, offline: bool = False) -> list[doctor.Check]:
     settings = _settings()
     if settings is None:
         return []
-    return [check_go(settings), check_needs(loop, settings, offline)]
+    found = [check_rust_seat(settings), check_go(settings), check_needs(loop, settings, offline)]
+    return [check for check in found if check is not None]

@@ -235,7 +235,8 @@ class SelftestBuild(Layout):
 
     def test_the_sandbox_is_asked_with_the_mounts_the_build_will_have(self):
         _, asked, _ = self.build(None)
-        asked.assert_called_once_with(self.required["venv"], self.required["runtime"], None)
+        asked.assert_called_once_with(self.required["venv"], self.required["runtime"], None,
+                                      rust=None)
 
     def test_a_sandbox_with_no_cargo_that_runs_warns_and_tries_no_build(self):
         rows, _, builds = self.build(None)
