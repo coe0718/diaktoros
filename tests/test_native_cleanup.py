@@ -387,6 +387,25 @@ class CleanupPoolTests(unittest.TestCase):
                     self.assertNotIn('force', detaches)
                     self.assertFalse(w.root.exists())
 
+    def test_a_sweep_makes_its_last_normal_attempt_before_the_force_cutoff(self):
+        # #2849: with fast commands, the last pause slept right to the normal attempts'
+        # cutoff, so the sixth normal attempt was refused and the image went to force at
+        # 30 s although it freed at 21.2 s. Every normal attempt now runs, still leaving
+        # the forced attempt its FORCE_RESERVE.
+        fast = {kind: 0.001 for kind in self.FAST}
+        for frees_at, status, tried in ((21.2, 'removed', ['detach'] * 6),
+                                        (None, 'pending', ['detach'] * 6 + ['force'])):
+            with self.subTest(frees_at=frees_at), tempfile.TemporaryDirectory() as directory:
+                pool = self.pool(directory)
+                w = self.workspace(pool)
+                with self.fail_eject():
+                    w._cleanup()
+                seconds = native_cleanup.SWEEP_SECONDS
+                result, clock, detaches = self.timed_sweep(pool, w, seconds, cost=fast,
+                                                           frees_at=frees_at)
+                self.assertEqual((result, detaches), (status, tried))
+                self.assertLessEqual(clock, native_cleanup.disk_seconds(seconds))
+
     def test_a_short_sweep_budget_still_leaves_its_disk_commands_time(self):
         # #2846 review F3: bounded_sweep takes any budget above zero. One of SWEEP_RESERVE
         # or less must still verify and dispose of a detached image, and one shorter than
