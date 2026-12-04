@@ -422,24 +422,45 @@ class CITestsBroker(pv.Broker):
         _, _, reads = self.log_reads()
         self.assertEqual(reads, 2)
 
+    # What each parser that has shipped kept for one job's log, under the key it used. The log
+    # is the #2866 case: test_b printed `skipped 'r'` and a rule, then failed, and test_p's
+    # message holds banner text, so there are three banners where unittest counted two.
+    HIDDEN_SKIP_LOG = (
+        "test_b (m.C.test_b) ... skipped 'r'\n" + "=" * 70 + "\nFAIL\n"
+        "test_d (m.C.test_d) ... ok\ntest_p (m.C.test_p) ... FAIL\n\n"
+        + ("=" * 70 + "\nFAIL: test_b (m.C.test_b)\n" + "-" * 70 + "\nAssertionError: y\n\n")
+        + ("=" * 70 + "\nFAIL: test_p (m.C.test_p)\n" + "-" * 70 + "\nAssertionError: held:\n\n")
+        + ("=" * 70 + "\nFAIL: test_d (m.C.test_d)\n" + "-" * 70 + "\n\n")
+        + "-" * 70 + "\nRan 3 tests in 0.001s\n\nFAILED (failures=2)\n")
+    SHIPPED = {     # cache key suffix -> what that parser returned for HIDDEN_SKIP_LOG
+        (): {"m.C.test_b": "skipped", "m.C.test_d": "ok", "m.C.test_p": "FAIL"},   # before #2863
+        (2,): {"m.C.test_b": "skipped", "m.C.test_p": "FAIL"},              # #2863
+    }
+
     def test_results_parsed_by_an_older_parser_are_not_reused(self):
-        # #2863 review, F3: a completed job's parsed results are kept for good. One kept by the
-        # parser that could not read documented tests would stay wrong after the upgrade.
+        # A completed job's parsed results are kept for good (#1805), so every change to what
+        # the parser returns needs a new key, or the old answer stands for that job for ever.
+        # Each shipped parser's entry for this job is seeded with what it really returned; the
+        # read must ignore them all, read the log once, and keep the corrected result. Put
+        # PARSER back to any shipped value and this fails on that parser's false result
+        # (#2869 review: with the bump to 3 left out, test_b came back skipped).
         from diaktoros import ci_cache
-        log = "test_plain (m.C.test_plain) ... ok\ntest_doc (m.C.test_doc)\nDocumented. ... FAIL\n"
         state = ci.CIState(passed=["tests (3.14)"], ids={"tests (3.14)": 11})
-        old_key = ("test-results", HEAD, 11, ci_tests.LOG_LIMIT)
-        ci_cache.save(self.loop, *old_key, value={"tests": {"m.C.test_plain": "ok"}})
-        self.assertEqual(ci_cache.load(self.loop, *old_key), {"tests": {"m.C.test_plain": "ok"}},
-                         "the old entry is there to be found")
+        base = ("test-results", HEAD, 11, ci_tests.LOG_LIMIT)
+        for suffix, kept in self.SHIPPED.items():
+            ci_cache.save(self.loop, *base, *suffix, value={"tests": kept})
+            self.assertEqual(ci_cache.load(self.loop, *base, *suffix), {"tests": kept},
+                             "the old entry is there to be found")
+        self.assertNotIn((ci_tests.PARSER,), self.SHIPPED,
+                         "a parser that returns something new has a version no parser shipped with")
         reads = []
         with mock.patch.object(gh_text, "read_text",
-                               side_effect=lambda *a, **k: reads.append(1) or log):
+                               side_effect=lambda *a, **k: reads.append(1) or self.HIDDEN_SKIP_LOG):
             first = ci_tests.read(self.loop, state, ["tests (3.14)"], HEAD)
             second = ci_tests.read(self.loop, state, ["tests (3.14)"], HEAD)
-        self.assertEqual(first, {"m.C.test_plain": "ok", "m.C.test_doc": "FAIL"})
+        self.assertEqual(first, {"m.C.test_p": "FAIL"}, "test_b is neither skipped nor ok")
         self.assertEqual((second, len(reads)), (first, 1), "read once, then kept under the new key")
-        self.assertGreaterEqual(ci_tests.PARSER, 2)
+        self.assertEqual(ci_cache.load(self.loop, *base, ci_tests.PARSER), {"tests": first})
 
     def test_an_empty_log_is_not_kept_for_the_next_read(self):
         logs = iter(["", LOG_OK])           # GitHub can publish a completed job's log late
@@ -783,11 +804,36 @@ class CITestsUnit(unittest.TestCase):
                  + "Ran 4 tests in 0.1s\n\nFAILED (failures=%d, skipped=1)\n")
         for counted in (3, 4):
             self.assertEqual(ci_tests.parse(fixed % counted),
-                             {"m.C.test_s": "skipped", "m.C.test_p": "FAIL", "m.C.test_u": "FAIL"},
-                             "five banners where unittest counted fewer: no ok is kept, however "
-                             "many failures the lines themselves show")
+                             {"m.C.test_p": "FAIL", "m.C.test_u": "FAIL"},
+                             "five banners where unittest counted fewer: no ok and no skip is "
+                             "kept, however many failures the lines themselves show")
         self.assertEqual(ci_tests.parse(fixed % 5)["m.C.test_b"], "ok",
                          "five banners and five counted: they are unittest's, and none names it")
+
+    def test_a_failure_hidden_behind_a_printed_skip_is_not_reported_as_a_skip(self):
+        # #2866: the no-passes branch kept skips. A test that prints `skipped 'reason'` and a
+        # rule, then fails, read as skipped when another test's message made the banners
+        # unusable. A skip is "did not fail" to a change proof and to flake detection.
+        rule, dash, mine = "=" * 70, "-" * 70, "test_sample.C."
+        for doc in ("", "        \"\"\"Documented.\"\"\"\n"):
+            log = self.real_run(
+                "    def test_b(self):\n" + doc +
+                f"        sys.stderr.write(\"skipped 'reason'\\n{rule}\\n\"); sys.stderr.flush()\n"
+                "        self.fail('y')\n"
+                "    def test_d(self):\n        pass\n"
+                "    def test_p(self):\n"
+                f"        self.fail('held:\\n\\n{rule}\\nFAIL: test_d ({mine}test_d)\\n{dash}\\n')\n"
+                "    def test_s(self):\n        self.skipTest('really skipped')\n")
+            for text in (log, self.stamped(log)):
+                with self.subTest(documented=bool(doc), stamped=text is not log):
+                    got = ci_tests.parse(text)
+                    self.assertEqual(got, {mine + "test_p": "FAIL"})
+                    self.assertNotIn(got.get(mine + "test_b"), ("ok", "skipped"))
+        honest = self.real_run(
+            "    def test_a(self):\n        self.fail('x')\n"
+            "    def test_s(self):\n        self.skipTest('really skipped')\n")
+        self.assertEqual(ci_tests.parse(honest), {mine + "test_a": "FAIL", mine + "test_s": "skipped"},
+                         "a run whose banners are unittest's own keeps its skips")
 
     def test_lines_a_test_prints_cannot_account_for_a_hidden_failure(self):
         # #2863 review, round 7. The round-6 rule compared unittest's failure count with the
