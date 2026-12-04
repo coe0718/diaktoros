@@ -28,7 +28,12 @@ REPO = Path(__file__).resolve().parents[1]
 VERSION = "go version go1.23.4 linux/amd64"
 
 
-def install(root: Path, script: str = f"#!/bin/sh\necho '{VERSION}'\n") -> Path:
+# A stand-in ``go``: it answers ``go version`` and "builds" silently, as the real one does.
+GO = f"#!/bin/sh\ncase \"$1\" in version) echo '{VERSION}';; esac\n"
+BUILT = f"/opt/go/bin/go\n{VERSION}\n{go_runtime.BUILT}\n"
+
+
+def install(root: Path, script: str = GO) -> Path:
     """A Go root: a real ``bin`` holding a real, executable ``go``, and a ``VERSION`` file."""
     (root / "bin").mkdir(parents=True)
     (root / "VERSION").write_text("go1.23.4\ntime 2024-12-01T00:00:00Z\n")
@@ -325,22 +330,28 @@ class SeatVersion(Base):
                 mock.patch.object(runtime_detect, "recorded_node", return_value=None):
             return go_runtime.seat_version(self.settings()), seen
 
-    def test_it_runs_go_version_in_a_sandbox_mounted_as_a_turns_is(self):
-        (version, why), seen = self.ask(f"/opt/go/bin/go\n{VERSION}\n")
+    def test_it_builds_in_a_sandbox_mounted_as_a_turns_is(self):
+        (version, why), seen = self.ask(BUILT)
         self.assertEqual((version, why), ("go1.23.4", ""))
         self.assertEqual((seen["go"], seen["venv"], seen["runtime"], seen["rust"], seen["node"]),
                          (self.good, self.root / "venv", self.root / "rt", None, None))
-        self.assertEqual(seen["entry"], ["/bin/sh", "-c", "command -v go && exec go version"])
+        self.assertEqual(seen["entry"], ["/bin/sh", "-c", go_runtime.PROBE])
+        self.assertEqual(seen["timeout"], go_runtime.PROBE_TIMEOUT)
+        self.assertGreaterEqual(go_runtime.PROBE_TIMEOUT, 60, "a cold build, not a version print")
+        (version, why), _ = self.ask(BUILT.replace(go_runtime.BUILT, "go: a warning\n" + go_runtime.BUILT))
+        self.assertEqual((version, why), ("go1.23.4", ""), "a warning does not unbuild it")
 
     def test_the_native_backend_expects_the_roots_own_path(self):
-        (version, _), _ = self.ask(f"{self.good}/bin/go\n{VERSION}\n", platform="darwin")
+        (version, _), _ = self.ask(f"{self.good}/bin/go\n{VERSION}\n{go_runtime.BUILT}\n",
+                                   platform="darwin")
         self.assertEqual(version, "go1.23.4")
 
     def test_anything_but_this_roots_go_answering_is_a_reason_not_a_version(self):
-        for kw, said in (({"stdout": f"/opt/venv/bin/go\n{VERSION}\n"}, "finds /opt/venv/bin/go first"),
+        for kw, said in (({"stdout": BUILT.replace("/opt/go/", "/opt/venv/")},
+                          "finds /opt/venv/bin/go first"),
                          ({"stdout": "", "returncode": 127}, "did not run in a seat's sandbox (rc 127"),
                          ({"stdout": "/opt/go/bin/go\nhello\n"}, "did not run"),
-                         ({"stdout": f"/opt/go/bin/go\n{VERSION}\n", "returncode": 1}, "did not run"),
+                         ({"stdout": f"/opt/go/bin/go\nhello\n{go_runtime.BUILT}\n"}, "did not run"),
                          ({"raises": contained.ContainmentUnavailable("no bwrap")},
                           "could not be started"),
                          ({"raises": OSError()}, "could not be started")):
@@ -348,6 +359,27 @@ class SeatVersion(Base):
                 (version, why), _ = self.ask(**kw)
                 self.assertEqual(version, "")
                 self.assertIn(said, why)
+
+    def test_a_go_that_runs_but_does_not_build_is_a_reason_not_a_version(self):
+        """#2851: ``go version`` needs the binary alone. Verified means a build ran: anything
+        short of the build's own marker, alone and with a zero exit, is not a version."""
+        std = "main.go:3:8: package fmt is not in std (/opt/go/src/fmt)"
+        head = f"/opt/go/bin/go\n{VERSION}\n"
+        for kw, said in (({"stdout": head + std + "\npackage x: cannot find package\n",
+                           "returncode": 1}, f"(rc 1: {std})"),
+                         ({"stdout": head, "returncode": 96}, "(rc 96)"),
+                         ({"stdout": head}, "(rc 0)"),
+                         ({"stdout": head + go_runtime.BUILT + "\n", "returncode": 1}, "(rc 1)"),
+                         ({"stdout": head + go_runtime.BUILT + "\ntrailing\n"},
+                          "(rc 0)"),
+                         ({"stdout": head + "\x1b[31m" + "x" * 400 + "\n", "returncode": 1},
+                          "(rc 1: [31m" + "x" * 156 + ")")):
+            with self.subTest(said=said):
+                (version, why), _ = self.ask(**kw)
+                self.assertEqual(version, "")
+                self.assertIn("go1.23.4 runs in a seat's sandbox, but a program importing only "
+                              "the standard library did not build there", why)
+                self.assertTrue(why.endswith(said), why)
 
     def test_a_root_that_must_not_be_mounted_is_never_probed(self):
         install(self.home)
@@ -417,11 +449,97 @@ class RealSandbox(Base):
         tool.parent.mkdir()
         tool.write_text("#!/bin/sh\n")
         tool.chmod(0o755)
-        broken = install(self.root / "sdk2" / "go", f"#!{tool}\necho '{VERSION}'\n")
+        broken = install(self.root / "sdk2" / "go", GO.replace("/bin/sh", str(tool)))
         self.assertEqual(go_runtime.problem(str(broken)), "", "the host sees nothing wrong")
         version, why = self.version(broken)
         self.assertEqual(version, "")
         self.assertIn("did not run in a seat's sandbox", why)
+
+
+def real_go() -> Path | None:
+    """A real Go distribution on this machine (CI's runner has one), or ``None``."""
+    found = shutil.which("go")
+    for binary in (*([Path(found)] if found else []), *sorted(Path("/usr/local").glob("go*/bin/go"))):
+        root = binary.resolve().parent.parent
+        if (root / "src" / "fmt").is_dir() and (root / "pkg" / "tool").is_dir():
+            return root
+    return None
+
+
+def link_tree(src: Path, dst: Path) -> None:
+    """Copy a tree as hard links where the filesystem allows, as files where it does not."""
+    def link(a, b):
+        try:
+            os.link(a, b)
+        except OSError:
+            shutil.copy2(a, b)
+    shutil.copytree(src, dst, copy_function=link, symlinks=True)
+
+
+@unittest.skipUnless(real_go(), "needs a real Go distribution")
+class RealGo(Base):
+    """#2851, with a real Go: ``go version`` is not a build. ``split`` is a real distribution
+    whose ``src`` is a link that leads nowhere, the shape a root has at ``/opt/go`` when its
+    tree is split across the host and linked together: its binary runs, ``problem`` sees nothing
+    wrong, and it cannot compile ``fmt``."""
+
+    def setUp(self):
+        super().setUp()
+        self.real = real_go()
+        self.split = self.root / "split" / "go"
+        self.split.mkdir(parents=True)
+        for name in ("bin", "pkg"):
+            link_tree(self.real / name, self.split / name)
+        for name in ("VERSION", "go.env"):
+            shutil.copy2(self.real / name, self.split / name)
+        (self.split / "src").symlink_to("../moved/src")
+        for name in ("venv", "rt"):
+            (self.root / name).mkdir()
+
+    def settings(self, root: Path) -> dict:
+        return {"venv": str(self.root / "venv"), "runtime": str(self.root / "rt"), "go": str(root)}
+
+    def on_the_host(self, root: Path):
+        """``seat_version`` with the probe run by /bin/sh here, the root at its own path: the
+        probe and the reading of its answer, with no sandbox needed."""
+        scratch = Path(tempfile.mkdtemp(dir=self.root))
+        env = {"PATH": f"{root}/bin:/usr/bin:/bin", "HOME": str(scratch), "TMPDIR": str(scratch),
+               "GOPATH": str(scratch / "go"), "GOCACHE": str(scratch / "go-build"),
+               "GOPROXY": "off", "GOTOOLCHAIN": "local", "GOTELEMETRY": "off"}
+
+        def run(**kw):
+            return subprocess.run(kw["entry"], env=env, capture_output=True, timeout=kw["timeout"])
+        with mock.patch.object(contained, "run", side_effect=run), \
+                mock.patch.object(contained, "GO_MOUNT", str(root)), \
+                mock.patch.object(runtime_detect, "recorded_node", return_value=None):
+            return go_runtime.seat_version(self.settings(root))
+
+    def in_bubblewrap(self, root: Path):
+        if not shutil.which("bwrap"):
+            self.skipTest("needs bubblewrap")
+        with mock.patch.object(runtime_detect, "recorded_node", return_value=None):
+            version, why = go_runtime.seat_version(self.settings(root))
+        if why.startswith(go_runtime.NOT_STARTED):
+            self.skipTest(f"bubblewrap could not start here: {why}")
+        return version, why
+
+    def check(self, ask):
+        version, why = ask(self.real)
+        self.assertEqual(why, "")
+        self.assertEqual(version, (self.real / "VERSION").read_text().split()[0])
+        self.assertEqual(go_runtime.problem(str(self.split)), "", "the host sees nothing wrong")
+        self.assertEqual(subprocess.run([self.split / "bin" / "go", "version"],
+                                        capture_output=True).returncode, 0, "and its go runs")
+        version, why = ask(self.split)
+        self.assertEqual(version, "")
+        self.assertIn("did not build there", why)
+        self.assertIn("package fmt is not in std", why)
+
+    def test_the_probe_builds_with_a_real_root_and_not_with_one_that_has_no_source(self):
+        self.check(self.on_the_host)
+
+    def test_in_a_real_sandbox_a_root_with_no_source_at_opt_go_is_not_verified(self):
+        self.check(self.in_bubblewrap)
 
 
 @unittest.skipUnless(shutil.which("bwrap"), "needs bubblewrap")

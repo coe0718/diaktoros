@@ -14,9 +14,12 @@ and F2; #2836 review before it):
   another name. A link out of it, or an absolute link back into it, runs on the host and dangles
   in the seat. So ``bin`` is a real directory and ``bin/go`` a real, executable file. No Go
   distribution ships either as a link; a wrapper that does is refused with the reason.
-* **Verified means it ran in the sandbox.** ``seat_version`` runs ``go version`` in a sandbox
-  mounted as a turn's is and requires the seat's PATH to find this root's binary. ``doctor``
-  reports that, never the host's opinion of the file.
+* **Verified means it built in the sandbox.** ``seat_version`` runs ``go version`` in a sandbox
+  mounted as a turn's is, requires the seat's PATH to find this root's binary, and then builds a
+  program that imports only the standard library. ``go version`` needs the binary alone; a build
+  needs the root's ``src`` and ``pkg/tool`` too, and a root whose ``src`` is a link that dangles
+  at ``/opt/go`` passed the first and failed every seat's build (#2851). ``doctor`` reports
+  that, never the host's opinion of the files.
 """
 from __future__ import annotations
 
@@ -34,6 +37,23 @@ _VERSION = re.compile(r"go version (go\S{1,40}) \S{1,40}\Z")
 # ``seat_version``'s reason when no sandbox ran at all. That is the sandbox's fault, which its
 # own checks report; it says nothing about this root either way.
 NOT_STARTED = "a seat's sandbox could not be started to run it"
+# What the sandbox is asked. Three lines of answer on stdout: which ``go`` the PATH finds, what
+# it says it is, and ``BUILT`` last, once a one-file program importing ``fmt`` compiled and
+# linked (to /dev/null: nothing is run or kept). A failed build ends with the compiler's own
+# lines instead. The scratch is the sandbox's TMPDIR, where the Go caches already live.
+BUILT = "dk-go-built"
+PROBE = """command -v go && go version || exit
+cd "${TMPDIR:-/tmp}" && mkdir -p dk-go-probe && cd dk-go-probe || exit 96
+printf 'package main\\n\\nimport "fmt"\\n\\nfunc main() { fmt.Println("ok") }\\n' > main.go || exit 96
+go build -o /dev/null main.go 2>&1 || exit
+echo """ + BUILT + "\n"
+# The runtime and ``fmt`` compile cold: about five seconds on two cores, bounded generously.
+PROBE_TIMEOUT = 120
+
+
+def _line(text: str) -> str:
+    """One line of a tool's output, fit to quote in a report: printable, at most 160."""
+    return "".join(ch for ch in text if ch.isprintable())[:160]
 
 
 def canonical(value: str) -> Path | None:
@@ -95,8 +115,9 @@ def detect() -> Path | None:
 
 
 def seat_version(settings: dict) -> tuple[str, str]:
-    """``(version, "")`` when ``go version`` runs in a sandbox mounted as a turn's is and the
-    seat's PATH finds the recorded root's binary; ``("", why)`` otherwise. Never raises."""
+    """``(version, "")`` when, in a sandbox mounted as a turn's is, the seat's PATH finds the
+    recorded root's binary, ``go version`` runs and a standard-library-only program builds
+    (``PROBE``); ``("", why)`` otherwise. Never raises."""
     from . import contained, runtime_detect
     root = recorded(settings)
     if root is None:
@@ -113,18 +134,26 @@ def seat_version(settings: dict) -> tuple[str, str]:
                 (base / name).mkdir(mode=0o700)
             (base / "query.txt").write_text("go version\n")
             done = contained.run(code=base / "code", home=base / "home", checkout=base / "work",
-                                 query=base / "query.txt", timeout=30, **mounts,
-                                 entry=["/bin/sh", "-c", "command -v go && exec go version"])
+                                 query=base / "query.txt", timeout=PROBE_TIMEOUT, **mounts,
+                                 entry=["/bin/sh", "-c", PROBE])
     except Exception as exc:
         return "", f"{NOT_STARTED} ({type(exc).__name__})"
     out = done.stdout.decode(errors="replace") if isinstance(done.stdout, bytes) else done.stdout
-    found, _, version = (out or "").strip().partition("\n")
+    found, version, *rest = [*(out or "").strip().splitlines(), "", ""]
+    said = [line for line in rest if line.strip()]
     if found and found != expected:
         return "", f"a seat's PATH finds {found} first, not this one ({expected})"
     match = _VERSION.match(version.strip())
-    if done.returncode != 0 or not match:
+    if not match:
         err = done.stderr.decode(errors="replace") if isinstance(done.stderr, bytes) else done.stderr
-        last = ((err or "").strip().splitlines() or [""])[-1][:160]
+        last = _line(((err or "").strip().splitlines() or [""])[-1])
         return "", ("`go version` did not run in a seat's sandbox "
                     f"(rc {done.returncode}{': ' + last if last else ''})")
+    if done.returncode != 0 or said[-1:] != [BUILT]:
+        # ``BUILT`` is printed only after the build exits zero, so it is the last line or the
+        # build failed. Lines before it are the compiler's own (a warning does not unbuild it).
+        first = _line(said[0]) if said and said[0] != BUILT else ""
+        return "", (f"{match.group(1)} runs in a seat's sandbox, but a program importing only "
+                    "the standard library did not build there, so no seat could build with "
+                    f"this root (rc {done.returncode}{': ' + first if first else ''})")
     return match.group(1), ""

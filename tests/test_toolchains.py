@@ -208,7 +208,8 @@ class Doctor(unittest.TestCase):
             with mock.patch.object(go_runtime, "seat_version", return_value=("go1.23.4", "")) as ran:
                 found = toolchain_checks.check_go({**base, "go": str(good)})
                 self.assertEqual(found.status, doctor.VERIFIED)
-                self.assertIn("go1.23.4, run in a seat's sandbox", found.detail)
+                self.assertIn("go1.23.4, built a standard-library program in a seat's sandbox",
+                              found.detail)
                 ran.assert_called_once()
                 broken = toolchain_checks.check_go({**base, "go": tmp})
                 self.assertEqual(broken.status, doctor.MISMATCH, "no bin/go: never probed")
