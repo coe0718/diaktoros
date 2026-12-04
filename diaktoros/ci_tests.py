@@ -31,6 +31,11 @@ _RANK = {"skipped": 0, "ok": 1, "FAIL": 2, "ERROR": 3}   # a test that ran beats
 # on that line, and the result landed alone on a later line.
 _START = re.compile(r"^(?:\S+Z )?(test\w*) \(([\w.]+)\)(?: \(.*\))? \.\.\.(?: |$)")
 _ALONE = re.compile(r"^(ok|FAIL|ERROR|skipped\b.*)$")
+# A test with a docstring: unittest prints its id alone on one line and the docstring's first
+# line, then ` ... ` and the result, on the next. Without these two every documented test read as
+# missing, so a change proof could not see it run on either head.
+_HEAD = re.compile(r"^(?:\S+Z )?(test\w*) \(([\w.]+)\)( \(.*\))?$")
+_DOC = re.compile(r"^.* \.\.\.(?: (.*))?$")
 # Where a test's output ends: unittest's failure banners and its run summary.
 _SUMMARY = re.compile(r"^(?:={20,}|-{20,}|Ran \d+ tests? in |(?:FAIL|ERROR): test)")
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -62,12 +67,16 @@ def parse(log: str) -> dict[str, str]:
     # "FAIL" and passes reads ok (review on #1006). Subtest lines (they carry their parameters)
     # are separate results, and the worst of them stands.
     waiting, last, worst_sub = None, None, None
+    # ``doc``: the previous line was a documented test's id (``"test"``) or a subtest's
+    # (``"sub"``), so this line is its docstring. ``alone_is_sub``: whose result a bare word is.
+    doc, alone_is_sub = None, False
 
     def worse(a, b):
         return b if a is None or (b is not None and _RANK[b] >= _RANK[a]) else a
 
     def settle() -> None:
-        nonlocal waiting, last, worst_sub
+        nonlocal waiting, last, worst_sub, alone_is_sub
+        alone_is_sub = False
         if waiting:
             result = worse(last, worst_sub)
             if result is not None and _RANK[result] >= _RANK.get(out.get(waiting), -1):
@@ -83,6 +92,24 @@ def parse(log: str) -> dict[str, str]:
 
     for raw in (_ANSI.sub("", log or "")).replace("\r", "").splitlines():
         line = raw.strip()
+        if doc:
+            kind, doc = doc, None
+            described = _DOC.match(line)
+            if described:
+                result = _ALONE.match(described.group(1) or "")
+                alone_is_sub = kind == "sub"
+                if result and alone_is_sub:
+                    worst_sub = worse(worst_sub, word(result.group(1)))
+                elif result:
+                    last = word(result.group(1))
+                continue
+        head = _HEAD.match(line)
+        if head:
+            if not head.group(3) or waiting != name_of(head):
+                settle()
+                waiting = name_of(head)
+            doc = "sub" if head.group(3) else "test"
+            continue
         m = _PLAIN.match(line)
         if m:
             if waiting != name_of(m):
@@ -102,7 +129,9 @@ def parse(log: str) -> dict[str, str]:
             settle()
             continue
         alone = _ALONE.match(line)
-        if alone and waiting:
+        if alone and waiting and alone_is_sub:
+            worst_sub = worse(worst_sub, word(alone.group(1)))
+        elif alone and waiting:
             last = word(alone.group(1))
     settle()
     return out

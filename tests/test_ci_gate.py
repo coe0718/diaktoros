@@ -485,6 +485,59 @@ class CITestsUnit(unittest.TestCase):
         self.assertEqual(ci_tests.parse(log), {"m.C.test_sub": "ERROR", "m.C.test_mixed": "ok",
                                                "m.C.test_one_line": "FAIL"})
 
+    def test_a_test_with_a_docstring_is_read_from_the_two_lines_unittest_prints_for_it(self):
+        # unittest -v prints a documented test's id on one line and "<docstring> ... <result>"
+        # on the next. Neither line matched, so every documented test read as missing and a
+        # change proof reported it missing on the head that added it (#2855 review, F5).
+        # (No docstring here on purpose: an old parser must be able to see this test fail.)
+        log = ("test_ok (m.C.test_ok)\n"
+               "It works. ... ok\n"
+               "2026-01-01T00:00:00Z test_stamped (m.C.test_stamped)\n"
+               "2026-01-01T00:00:00Z #2841: with a `cargo` ahead ... FAIL\n"
+               "test_skip (m.C.test_skip)\n"
+               "Skips. ... skipped 'no bwrap'\n"
+               "test_logs (m.C.test_logs)\n"
+               "Prints first. ... noise ... ok\n"
+               "FAIL\n"
+               "test_says_ok_then_errors (m.C.test_says_ok_then_errors)\n"
+               "Lies. ... ok\n"
+               "ERROR\n"
+               "test_sub (m.C.test_sub)\n"
+               "Has subtests. ... \n"
+               "  test_sub (m.C.test_sub) (i=2)\n"
+               "Has subtests. ... FAIL\n"
+               "test_plain (m.C.test_plain) ... ok\n"
+               "test_after (m.C.test_after)\n"
+               "not a docstring line\n"
+               "ok\n")
+        self.assertEqual(ci_tests.parse(log), {
+            "m.C.test_ok": "ok", "m.C.test_stamped": "FAIL", "m.C.test_skip": "skipped",
+            "m.C.test_logs": "FAIL", "m.C.test_says_ok_then_errors": "ERROR",
+            "m.C.test_sub": "FAIL", "m.C.test_plain": "ok", "m.C.test_after": "ok"})
+
+    def test_what_this_pythons_unittest_prints_for_documented_tests_is_read(self):
+        # The same, from a real run: the format is unittest's, so ask unittest.
+        import subprocess
+        import tempfile
+        source = ("import unittest\n"
+                  "class C(unittest.TestCase):\n"
+                  "    def test_ok(self):\n        \"\"\"Documented.\n\n        More.\"\"\"\n"
+                  "    def test_fail(self):\n        \"\"\"Documented.\"\"\"\n        self.fail('x')\n"
+                  "    def test_skip(self):\n        \"\"\"Documented.\"\"\"\n        self.skipTest('y')\n"
+                  "    def test_sub(self):\n        \"\"\"Documented.\"\"\"\n"
+                  "        for i in (1, 2):\n            with self.subTest(i=i):\n"
+                  "                self.assertEqual(i, 1)\n"
+                  "    def test_plain(self):\n        pass\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "test_documented.py").write_text(source)
+            ran = subprocess.run([sys.executable, "-I", "-m", "unittest", "discover", "-v", "-s",
+                                  tmp, "-p", "test_documented.py"],
+                                 capture_output=True, text=True, timeout=120)
+        self.assertEqual(ci_tests.parse(ran.stdout + ran.stderr), {
+            "test_documented.C.test_ok": "ok", "test_documented.C.test_fail": "FAIL",
+            "test_documented.C.test_skip": "skipped", "test_documented.C.test_sub": "FAIL",
+            "test_documented.C.test_plain": "ok"})
+
     def test_parse_and_section(self):
         got = ci_tests.parse("\x1b[0m2026-01-01T00:00:00Z " + LOG_OK)
         self.assertEqual(got["test_desktop.Surface.test_it_parses_as_an_es_module"], "ok")
