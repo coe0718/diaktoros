@@ -331,7 +331,9 @@ class Workspace:
         Under a disk deadline, normal attempts end FORCE_RESERVE before it, or halfway
         to it when it is closer, so a slow one cannot take the forced attempt's time;
         one cut off there goes straight to the forced attempt, which ends by the
-        deadline itself.
+        deadline itself. A pause there takes at most half the normal time left, so the
+        last normal attempt runs before the cutoff instead of meeting it (#2849); the
+        forced attempt still waits for the cutoff, so it is no earlier than before.
         """
         now = time.monotonic()
         deadline = now + EJECT_SETTLE_SECONDS
@@ -360,8 +362,10 @@ class Workspace:
                     return
                 remaining = deadline - time.monotonic()
                 if not cut_off and attempt < len(EJECT_BACKOFF) and remaining > 0:
-                    time.sleep(min(EJECT_BACKOFF[attempt], remaining))
+                    time.sleep(min(EJECT_BACKOFF[attempt], remaining / 2 if bounded else remaining))
                 else:
+                    if bounded and not cut_off and remaining > 0:
+                        time.sleep(remaining)
                     for device in self._devices():
                         if device in self._devices():
                             try:
