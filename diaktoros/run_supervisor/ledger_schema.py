@@ -48,6 +48,13 @@ CREATE TABLE IF NOT EXISTS fixer_answers (
  base TEXT NOT NULL, head TEXT NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL,
  comment_id INTEGER, error TEXT, created REAL NOT NULL, updated REAL NOT NULL, statuses TEXT
 );
+-- A fixer's note (#2789): the draft answers or plan of a fix turn that could not push, kept on the
+-- host only. Never posted, never an answer and never a write record; the next fix turn at the
+-- same PR and head is shown the newest one as unverified. One per run; a later note replaces it.
+CREATE TABLE IF NOT EXISTS fixer_notes (
+ run_id TEXT PRIMARY KEY REFERENCES runs(id), repo TEXT NOT NULL, pr INTEGER NOT NULL,
+ head TEXT NOT NULL, body TEXT NOT NULL, created REAL NOT NULL
+);
 -- A fixer's dispute (#401): every finding answered as not a defect, nothing pushed. One per
 -- run; notice is the operator outbox state (pending -> sending -> delivered), claim-before-send.
 CREATE TABLE IF NOT EXISTS disputes (

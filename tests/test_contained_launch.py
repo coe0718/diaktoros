@@ -190,6 +190,7 @@ class ProductionLaunch(Base):
                 self.last_error = provider_error
                 seen["quota"] = k.get("quota")
                 seen["nudge_steps"] = k.get("nudge_steps")
+                seen["nudge_text"] = k.get("nudge_text")
 
             def __enter__(self):
                 self.directory.mkdir()
@@ -576,6 +577,14 @@ class ProductionLaunch(Base):
         self.assertEqual(set(trusted_turn.NUDGED_ROLES), {"reviewer", "fixer", "issue_fixer"})
         self.assertEqual((trusted_turn.gets_nudge("reviewer"), trusted_turn.gets_nudge("triage")),
                          (True, False))
+
+    def test_a_fixer_is_nudged_with_its_own_text_and_every_other_seat_with_the_shared_one(self):
+        # #2789: a fixer is told to keep unfinished work in a note, not to push it.
+        for role, text in (("fixer", trusted_turn.inference_proxy.FIXER_NUDGE),
+                           ("reviewer", trusted_turn.inference_proxy.NUDGE),
+                           ("issue_fixer", trusted_turn.inference_proxy.NUDGE)):
+            with self.subTest(role=role):
+                self.assertEqual(self.launch(role)["nudge_text"], text)
 
     def test_a_budget_kill_keeps_the_output_and_the_agents_last_step(self):
         """Live #271: two budget kills reported only that the clock ran out. The sandbox's
