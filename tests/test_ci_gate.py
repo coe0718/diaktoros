@@ -783,11 +783,36 @@ class CITestsUnit(unittest.TestCase):
                  + "Ran 4 tests in 0.1s\n\nFAILED (failures=%d, skipped=1)\n")
         for counted in (3, 4):
             self.assertEqual(ci_tests.parse(fixed % counted),
-                             {"m.C.test_s": "skipped", "m.C.test_p": "FAIL", "m.C.test_u": "FAIL"},
-                             "five banners where unittest counted fewer: no ok is kept, however "
-                             "many failures the lines themselves show")
+                             {"m.C.test_p": "FAIL", "m.C.test_u": "FAIL"},
+                             "five banners where unittest counted fewer: no ok and no skip is "
+                             "kept, however many failures the lines themselves show")
         self.assertEqual(ci_tests.parse(fixed % 5)["m.C.test_b"], "ok",
                          "five banners and five counted: they are unittest's, and none names it")
+
+    def test_a_failure_hidden_behind_a_printed_skip_is_not_reported_as_a_skip(self):
+        # #2866: the no-passes branch kept skips. A test that prints `skipped 'reason'` and a
+        # rule, then fails, read as skipped when another test's message made the banners
+        # unusable. A skip is "did not fail" to a change proof and to flake detection.
+        rule, dash, mine = "=" * 70, "-" * 70, "test_sample.C."
+        for doc in ("", "        \"\"\"Documented.\"\"\"\n"):
+            log = self.real_run(
+                "    def test_b(self):\n" + doc +
+                f"        sys.stderr.write(\"skipped 'reason'\\n{rule}\\n\"); sys.stderr.flush()\n"
+                "        self.fail('y')\n"
+                "    def test_d(self):\n        pass\n"
+                "    def test_p(self):\n"
+                f"        self.fail('held:\\n\\n{rule}\\nFAIL: test_d ({mine}test_d)\\n{dash}\\n')\n"
+                "    def test_s(self):\n        self.skipTest('really skipped')\n")
+            for text in (log, self.stamped(log)):
+                with self.subTest(documented=bool(doc), stamped=text is not log):
+                    got = ci_tests.parse(text)
+                    self.assertEqual(got, {mine + "test_p": "FAIL"})
+                    self.assertNotIn(got.get(mine + "test_b"), ("ok", "skipped"))
+        honest = self.real_run(
+            "    def test_a(self):\n        self.fail('x')\n"
+            "    def test_s(self):\n        self.skipTest('really skipped')\n")
+        self.assertEqual(ci_tests.parse(honest), {mine + "test_a": "FAIL", mine + "test_s": "skipped"},
+                         "a run whose banners are unittest's own keeps its skips")
 
     def test_lines_a_test_prints_cannot_account_for_a_hidden_failure(self):
         # #2863 review, round 7. The round-6 rule compared unittest's failure count with the

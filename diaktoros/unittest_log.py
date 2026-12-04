@@ -27,11 +27,11 @@ checked against the two things only unittest writes, after every test has finish
   every one is unittest's, and a test named in one failed whatever its own lines say. When it
   holds any other number, one of them is a test's output or text inside a failure message, and
   none is used. Then what failed is not known from anything only unittest wrote, so no test in
-  that run is reported as ok.
+  that run is reported as ok or as skipped.
 
 So a pass is credited only in a run whose starts add up and whose failures are either none
 (unittest says OK) or each named by a banner that is certainly its own. Any other run reports
-failures and no passes. A run with no summary
+failures and nothing else: no passes, no skips. A run with no summary
 in the log (cut short) is read line by line, as it always was.
 
 Not defended against: a test that prints a complete, consistent transcript of a run, its
@@ -137,8 +137,11 @@ class _Reader:
                 # test wrote, so they cannot say what. A test that reads ok may be the one, and
                 # nothing a test can print is allowed to settle that (counting the failures the
                 # lines show was tried, and a test printed lines to be counted: round 7). So no
-                # test in the run is credited as ok. Failures, errors and skips stand.
-                results = {name: result for name, result in results.items() if result != "ok"}
+                # test in the run is credited with anything but a failure. A skip is not kept
+                # either: a test can print `skipped 'x'` and a rule as easily as `ok`, and a
+                # skip reads as "did not fail" to a change proof and to flake detection (#2866).
+                results = {name: result for name, result in results.items()
+                           if result in ("FAIL", "ERROR")}
         for name, result in results.items():
             self._keep(self.out, name, result)
         self._new_run()
