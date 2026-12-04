@@ -20,12 +20,27 @@ class Tools(NamedTuple):
     rustc: Path
 
 
-class _Unconfirmed:
-    """``seat_tools``' answer when a toolchain is recorded and the seat's PATH finds a cargo or
-    rustc that runs but that the host cannot show to be a file it knows."""
+class _Outcome:
+    """A ``seat_tools`` answer that is not a pair. Falsy, so ``tools or fallback`` and
+    ``if tools`` read as they did when the only such answer was ``None``."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __bool__(self) -> bool:
+        return False
+
+    def __repr__(self) -> str:
+        return self.name
 
 
-UNCONFIRMED = _Unconfirmed()
+# The seat's PATH finds a cargo and a rustc that run, and the host cannot show either to be a
+# file it knows: it must not fetch with some other pair and call the result this seat's.
+UNCONFIRMED = _Outcome("UNCONFIRMED")
+# The question was not answered: the sandbox did not start, the probe timed out, or what came
+# back was not an answer. Nothing is known, so nothing may be claimed (#2855 review, F1): a
+# probe that times out is followed by a turn that starts normally and finds another cargo.
+NO_ANSWER = _Outcome("NO_ANSWER")
 
 # Asked inside the sandbox, because only there is the answer true: which cargo and which rustc
 # does the seat's PATH find, each on its own, and does each one run? Four rounds of review on
@@ -33,9 +48,15 @@ UNCONFIRMED = _Unconfirmed()
 # the mount namespace's: a venv mounted under another name, a link in a parent directory, an
 # earlier cargo shadowing a later toolchain. The host no longer reads; it asks, and then
 # checks by content that the file it would run is the file the sandbox ran.
-_SEAT_PROBE = ('c=$(command -v cargo) && r=$(command -v rustc) '
-               '&& "$c" --version >/dev/null 2>&1 && "$r" --version >/dev/null 2>&1 '
-               '&& sha256sum "$c" "$r"')
+_FOUND = ('c=$(command -v cargo) && r=$(command -v rustc) '
+          '&& "$c" --version >/dev/null 2>&1 && "$r" --version >/dev/null 2>&1 && ')
+# ``NO_PAIR`` is the probe's own word for "this PATH has no cargo and rustc that both run", so a
+# sandbox that answered "none" is told apart from one that did not answer.
+NO_PAIR = "dk-no-pair"
+_SEAT_PROBE = _FOUND + 'sha256sum "$c" "$r" || echo ' + NO_PAIR
+# The native macOS backend has no mount namespace: a seat's paths are the host's own, so a path
+# names the same file on both sides and there is nothing for a digest to settle.
+_NATIVE_PROBE = _FOUND + 'printf "%s\\n" "$c" "$r" || echo ' + NO_PAIR
 _PROBE_LINE = re.compile(r"([0-9a-f]{64}) [ *](/[^\n]*)\Z")
 _MAX_TOOL_BYTES = 1 << 30
 _PROBE_TIMEOUT = 30
@@ -82,30 +103,41 @@ def _same_file(line: str, mounts: dict[str, Path]) -> Path | None:
     return host if host is not None and _sha256(host) == found.group(1) else None
 
 
-def seat_tools(venv: Path, runtime: Path, node: Path | None = None,
-               rust: Path | None = None) -> Tools | _Unconfirmed | None:
-    """The cargo and rustc a seat runs, as host paths; ``None`` when the sandbox gave no pair
-    that runs. A pair that runs but that the host cannot show to be the same files is ``None``
-    with nothing recorded (``NO_TOOLCHAIN`` says so) and ``UNCONFIRMED`` with ``rust`` recorded.
+def _native_file(line: str, roots: list[Path]) -> Path | None:
+    """One native probe line (a path) as a host path: a regular file under a root the turn
+    reads, or under the system prefixes. Anything else is not a file the host can name."""
+    if not line.startswith("/") or "/../" in line or any(ord(ch) < 32 for ch in line):
+        return None
+    path = Path(line)
+    inside = line.startswith(_SAME_PATH) or any(path.is_relative_to(root) for root in roots)
+    return path if inside and path.is_file() else None
+
+
+def seat_tools(venv: Path, runtime: Path, node: Path | None = None, go: Path | None = None,
+               rust: Path | None = None) -> Tools | _Outcome | None:
+    """The cargo and rustc a seat runs, as host paths, or why there is no such pair:
+
+    * ``Tools``: the pair, each file confirmed to be the one the sandbox ran;
+    * ``None``: the sandbox answered, and its PATH has no cargo and rustc that both run;
+    * ``UNCONFIRMED``: a pair runs there that the host cannot show to be files it knows;
+    * ``NO_ANSWER``: the sandbox did not answer. Every one but ``Tools`` is falsy.
 
     A recorded toolchain is asked about too, not assumed (#2841): /opt/venv/bin is ahead of
     /opt/rust/bin on a seat's PATH, so a cargo in the Hermes venv is the one the seat runs, and
     the host fetched with the recorded one.
 
-    ``_SEAT_PROBE`` runs in a sandbox mounted as the turn's is (the same venv, runtime, Node
-    and recorded toolchain). It resolves each tool through the seat's PATH, runs each, and prints
-    each one's digest. The host names the two paths on its side and takes them only if the
-    files there have those digests. So the host fetches with exactly the cargo the seat will
-    run: a READY prefetch is never about a different one.
+    The probe runs in a sandbox mounted as the turn's is: the same venv, runtime, Node, Go and
+    recorded toolchain, because every one of them is a directory on the seat's PATH and any of
+    them can hold a cargo (#2855 review, F4). It resolves each tool through that PATH and runs
+    each. Under bubblewrap it prints each one's digest, and the host takes a path only if its
+    own file there has that digest. The native macOS backend has no mount namespace, so the
+    paths it prints are the host's own. So the host fetches with exactly the cargo the seat
+    will run: a READY prefetch is never about a different one.
 
-    Never raises: a sandbox that cannot start, a probe that times out and an answer the host
-    cannot confirm are all "none", which the seat is told to confirm.
+    Never raises.
     """
     from . import contained
-    if rust and sys.platform == "darwin":
-        # The native backend mounts nothing under /opt names, so its answer is in host paths
-        # this function cannot check against a mount. No answer: the recorded one is used.
-        return None
+    native = sys.platform == "darwin"
     try:
         with tempfile.TemporaryDirectory(prefix="dk-rust-") as tmp:
             base = Path(tmp)
@@ -114,15 +146,20 @@ def seat_tools(venv: Path, runtime: Path, node: Path | None = None,
             (base / "query.txt").write_text("which cargo and rustc\n")
             done = contained.run(code=base / "code", home=base / "home", checkout=base / "work",
                                  query=base / "query.txt", venv=Path(venv), runtime=Path(runtime),
-                                 rust=rust, node=node, checkout_writable=False,
-                                 timeout=_PROBE_TIMEOUT, entry=["/bin/sh", "-c", _SEAT_PROBE])
-    except Exception:  # no sandbox, no answer: the seat confirms
-        return None
+                                 rust=rust, node=node, go=go, checkout_writable=False,
+                                 timeout=_PROBE_TIMEOUT,
+                                 entry=["/bin/sh", "-c", _NATIVE_PROBE if native else _SEAT_PROBE])
+    except Exception:
+        return NO_ANSWER
     out = done.stdout.decode(errors="replace") if isinstance(done.stdout, bytes) else done.stdout
     lines = (out or "").splitlines()
-    if done.returncode != 0 or len(lines) != 2:
+    if done.returncode == 0 and lines[-1:] == [NO_PAIR]:
         return None
-    mounts = {"/opt/venv": Path(venv), **({contained.NODE_MOUNT: Path(node)} if node else {}),
-              **({contained.RUST_MOUNT: Path(rust)} if rust else {})}
-    found = [_same_file(line, mounts) for line in lines]
-    return Tools(*found) if all(found) else UNCONFIRMED if rust else None
+    if done.returncode != 0 or len(lines) != 2:
+        return NO_ANSWER
+    mounted = {"/opt/venv": venv, contained.NODE_MOUNT: node, contained.GO_MOUNT: go,
+               contained.RUST_MOUNT: rust}
+    mounts = {inside: Path(host) for inside, host in mounted.items() if host}
+    found = ([_native_file(line, list(mounts.values())) for line in lines] if native
+             else [_same_file(line, mounts) for line in lines])
+    return Tools(*found) if all(found) else UNCONFIRMED

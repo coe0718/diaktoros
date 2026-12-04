@@ -52,7 +52,8 @@ import subprocess
 import tempfile
 import time
 from . import envnames
-from .seat_rust import UNCONFIRMED, Tools, seat_tools
+from . import seat_rust
+from .seat_rust import NO_ANSWER, UNCONFIRMED, Tools, seat_tools
 
 READY, UNAVAILABLE = "ready", "unavailable"
 
@@ -580,10 +581,8 @@ def prefetch_rust(checkout: Path, cache_parent: Path | None, rust: "Path | Tools
     lockfile, manifest = checkout / "Cargo.lock", checkout / "Cargo.toml"
     if not lockfile.exists() and not manifest.exists():
         return None
-    if rust is None:
-        return Prefetch("rust", UNAVAILABLE, NO_TOOLCHAIN)
-    if rust is UNCONFIRMED:
-        return Prefetch("rust", UNAVAILABLE, SHADOWED)
+    if not rust:
+        return Prefetch("rust", UNAVAILABLE, _NO_FETCH.get(rust, NO_TOOLCHAIN))
     if not lockfile.is_file() or lockfile.is_symlink():
         return Prefetch("rust", UNAVAILABLE, "the head has no Cargo.lock at its root, so there is "
                         "nothing pinned the host could fetch")
@@ -658,12 +657,22 @@ NO_TOOLCHAIN = ("this host records no Rust toolchain, and it could not confirm f
                 "this sandbox a cargo and rustc that run here, so none is mounted at /opt/rust "
                 "and the host fetched no crates (`hermes dk setup --rust PATH` adds one)")
 
-# ``seat_tools`` answered ``UNCONFIRMED``: a toolchain is recorded, and the seat's PATH finds a
-# cargo or rustc the host cannot name. Then the host fetches nothing: a cache written by the recorded cargo would be offered to a
-# seat running another one, which is the fault #2841 is about. What the host did, not a verdict.
+# A toolchain is recorded, and the seat was asked which cargo and rustc it runs. Unless the
+# answer is a pair the host can confirm, the host fetches nothing: a cache the recorded cargo
+# wrote would be offered to a seat that may run another, which is the fault #2841 is about.
+# Each is what the host did, not a verdict; ``seat_note`` has the seat check for itself.
 SHADOWED = ("this host records a Rust toolchain, but this sandbox's PATH finds a cargo or rustc "
             "the host could not identify from outside, so it fetched no crates rather than fetch "
             "with a different toolchain from the one that runs here")
+UNASKED = ("this host records a Rust toolchain, but its question to a sandbox mounted like this "
+           "one (which cargo and rustc run here) got no answer, so it fetched no crates rather "
+           "than fetch with a toolchain it could not confirm is the one that runs here")
+NOT_RUNNING = ("this host records a Rust toolchain, but in a sandbox mounted like this one it "
+               "found no cargo and rustc that both run, so it fetched no crates")
+_RECORDED_NONE = seat_rust._Outcome("RECORDED_NONE")
+_NO_FETCH = {UNCONFIRMED: SHADOWED, NO_ANSWER: UNASKED, _RECORDED_NONE: NOT_RUNNING}
+# The reasons that are about which toolchain runs, where the seat is inside and can look.
+SEAT_CHECKS = frozenset({NO_TOOLCHAIN, SHADOWED, UNASKED, NOT_RUNNING})
 
 
 def _is_rust(checkout: Path) -> bool:
@@ -682,13 +691,15 @@ def prepare(checkout: Path, cache_parent: Path | None, rust: Path | None,
     records how long it took; READY ones hold their cache until ``release``.
 
     ``rust`` is the recorded toolchain, or none. For a Rust head, ``seat`` (the turn's
-    ``(venv, runtime, node)``) is asked which cargo and rustc its sandbox runs (``seat_tools``):
-    one short sandbox run, and only then. The host fetches with that pair. With a toolchain
-    recorded and no answer (no sandbox to ask), it fetches with the recorded one, as it always
-    did: the turn's own sandbox is the same one, and fails on its own if it cannot start.
+    ``(venv, runtime, node, go)``) is asked which cargo and rustc its sandbox runs
+    (``seat_tools``): one short sandbox run, and only then. The host fetches with that pair and
+    with no other. With a toolchain recorded, any answer that is not a confirmed pair (another
+    pair it cannot identify, none that runs, or no answer at all) fetches nothing and says
+    which: a probe that timed out is not permission to assume (#2855 review, F1).
     """
     if seat and _is_rust(checkout):
-        rust = seat_tools(*seat, rust=rust) or rust
+        asked = seat_tools(*seat, rust=rust)
+        rust = asked if asked or not rust else _RECORDED_NONE if asked is None else asked
     results = []
     for name, prefetcher in ECOSYSTEMS.items():
         started = time.monotonic()
@@ -740,7 +751,7 @@ def seat_note(results: list[Prefetch], role: str) -> str:
                          f"{unit} cache is read-only and the network is off, so {commands} work "
                          "as long as they need nothing beyond Cargo.lock.")
             continue
-        if result.reason == NO_TOOLCHAIN:
+        if result.reason in SEAT_CHECKS:
             # The host looked at the sandbox's PATH from outside it. The seat is inside: it checks,
             # and what it finds outranks this note (#2836 review, round 2).
             lines.append(f"- {label}: {result.reason}. Confirm it before relying on it: run "

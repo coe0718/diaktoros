@@ -54,8 +54,9 @@ def check_rust_seat(settings: dict) -> doctor.Check | None:
     """``runtime:rust:seat``: a recorded toolchain is the one a seat runs (#2841). /opt/venv/bin
     is ahead of /opt/rust/bin on a seat's PATH, so a cargo or rustc in the Hermes venv shadows
     the recorded one. The host fetches with whatever the seat runs, so that is a warning the
-    operator almost certainly wants, not a fault. ``None`` when no usable toolchain is recorded
-    (``runtime:rust`` has that line); with no sandbox to ask it is a reported skip."""
+    operator almost certainly wants, not a fault. A recorded toolchain that does not run in a
+    seat is a mismatch; a question that got no answer is a warning, never a pass. ``None``
+    when no usable toolchain is recorded (``runtime:rust`` has that line)."""
     from .. import runtime_detect, seat_rust
     name, rust = "runtime:rust:seat", runtime_detect.recorded_rust(settings)
     if rust is None or not (rust / "bin" / "cargo").is_file():
@@ -63,14 +64,22 @@ def check_rust_seat(settings: dict) -> doctor.Check | None:
     mine = seat_rust.Tools(rust / "bin" / "cargo", rust / "bin" / "rustc")
     seen = seat_rust.seat_tools(Path(settings.get("venv") or "/usr"),
                                 Path(settings.get("runtime") or "/usr"),
-                                runtime_detect.recorded_node(settings), rust=rust)
+                                runtime_detect.recorded_node(settings),
+                                runtime_detect.recorded_go(settings), rust=rust)
     if seen == mine:
         return doctor.Check(name, doctor.VERIFIED, "a seat's PATH finds the recorded "
                             f"toolchain's cargo and rustc ({rust}, asked in a seat's sandbox)")
     if seen is None:
-        return doctor.Check(name, doctor.SKIPPED, "skipped: a seat's sandbox gave no cargo and "
-                            "rustc that run, or could not be started, so which pair a seat "
-                            "runs was not checked")
+        return doctor.Check(name, doctor.MISMATCH, f"the recorded toolchain ({rust}) does not "
+                            "run in a seat's sandbox: its PATH finds no cargo and rustc that "
+                            "both run, so the host fetches no crates for a Rust head",
+                            "point rust at a toolchain whose bin/cargo and bin/rustc run: "
+                            "`hermes dk setup --rust PATH`")
+    if seen is seat_rust.NO_ANSWER:
+        return doctor.Check(name, doctor.UNKNOWN, "a seat's sandbox did not answer which cargo "
+                            "and rustc it runs, so the recorded toolchain is not confirmed; "
+                            "while that is so the host fetches no crates for a Rust head",
+                            "fix the sandbox (see the bwrap checks), then run doctor again")
     fix = ("remove the cargo and rustc ahead of it on a seat's PATH (the Hermes venv's bin), or "
            "record the toolchain you mean seats to use: `hermes dk setup --rust PATH`")
     if seen is seat_rust.UNCONFIRMED:

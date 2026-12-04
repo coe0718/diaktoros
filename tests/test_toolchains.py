@@ -193,9 +193,11 @@ class Doctor(unittest.TestCase):
         self.assertEqual(self.check(["go.mod"], offline=True).status, doctor.UNKNOWN)
 
     def test_doctor_says_when_a_recorded_rust_is_not_the_one_a_seat_runs(self):
-        """#2841: ``runtime:rust:seat`` asks a seat's sandbox which cargo and rustc it runs.
-        The recorded pair is verified; another pair is a warning naming it; one the host cannot
-        identify is a warning that nothing is fetched; no answer is a reported skip."""
+        # #2841: ``runtime:rust:seat`` asks a seat's sandbox which cargo and rustc it runs.
+        # The recorded pair is verified; another pair is a warning naming it; one the host
+        # cannot identify, and no answer at all, are warnings that nothing is fetched; a
+        # recorded toolchain that does not run in a seat is a mismatch. Never a pass or a skip
+        # on an unanswered question (#2855 review, F1).
         from diaktoros import seat_rust
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
             rust = Path(tmp).resolve() / "toolchain"
@@ -215,15 +217,18 @@ class Doctor(unittest.TestCase):
                         (mine, doctor.VERIFIED, "finds the recorded toolchain's cargo and rustc"),
                         (venv, doctor.UNKNOWN, "is shadowed: a seat runs cargo = /x/bin/cargo"),
                         (seat_rust.UNCONFIRMED, doctor.UNKNOWN, "the host fetches no crates"),
-                        (None, doctor.SKIPPED, "was not checked")):
+                        (seat_rust.NO_ANSWER, doctor.UNKNOWN, "did not answer"),
+                        (None, doctor.MISMATCH, "does not run in a seat's sandbox")):
                     with self.subTest(status=status, said=said):
                         asked.return_value = answer
                         found = toolchain_checks.check_rust_seat(settings)
                         self.assertEqual((found.name, found.status),
                                          ("runtime:rust:seat", status))
                         self.assertIn(said, found.detail)
-                        self.assertEqual(bool(found.fix), status == doctor.UNKNOWN)
-                asked.assert_called_with(Path("/x"), Path("/x"), None, rust=rust)
+                        self.assertEqual(bool(found.fix), status != doctor.VERIFIED)
+                        if answer in (seat_rust.NO_ANSWER, None):
+                            self.assertIn("fetches no crates", found.detail)
+                asked.assert_called_with(Path("/x"), Path("/x"), None, None, rust=rust)
 
     def test_runtime_go_is_verified_only_by_running_it_in_a_seats_sandbox(self):
         """#2837 review, F2: ``runtime:go`` verified a root from the host's reading of it. It is

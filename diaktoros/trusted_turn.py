@@ -1064,7 +1064,7 @@ def run_turn(loop: dict, scope: broker_ipc.RunScope, *, source: Path, venv: Path
         review = _stage_review(root, review_diff)
         checkout, prefetched, not_exported = _stage_checkout(
             loop, scope, root, merged=merged, progress=progress,
-            prefetch_timeout=prefetch_timeout, rust=rust, seat=(venv, runtime, node))
+            prefetch_timeout=prefetch_timeout, rust=rust, seat=(venv, runtime, node, go))
         workspace = layout = None
         try:
             query = root / 'query.txt'
