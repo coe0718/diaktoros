@@ -5,6 +5,7 @@ GitHub, the model provider and bubblewrap are all mocked; nothing here needs a n
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import _ci_green  # noqa: E402  CI reads as green unless a test says otherwise
 import _pr_files  # noqa: E402  a PR file list outside the Interactions paths (#538)
+import _seat_runs_recorded  # noqa: E402  the faked sandbox runs the recorded toolchain (#2841)
 import argparse
 import ast
 import io
@@ -131,6 +132,7 @@ class SelftestBase(unittest.TestCase):
             mock.patch.object(trusted_turn, "_safe_code_snapshot",
                               side_effect=lambda source, dest: dest.mkdir()),
             mock.patch.object(contained, "run", side_effect=self.fx.contained_run),
+            _seat_runs_recorded.patch(),
             mock.patch.object(trusted_fetch, "stage", side_effect=self.stage),
             mock.patch.object(inference_proxy._NoRedirectConnection, "post", autospec=True,
                               side_effect=self.model_post),

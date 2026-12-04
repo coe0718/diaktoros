@@ -200,6 +200,24 @@ class History(fg.Base):
         self.assertIn("findings.json is unreadable", out)
         self.assertIn("[gap: ended without a write on record]", out)
 
+    def test_a_fix_turn_that_left_only_a_note_ended_without_a_write(self):
+        """#2789 (review of #2853, F1): a note is kept on the host, never a write. A turn that
+        left only a note is the writeless gap; one that also answered (a real write) is not."""
+        noted = self.run_row("fixer", A, T, key="k1", state="failed")
+        answered = self.run_row("fixer", B, T + 100, key="k2", state="failed")
+        for run, head, at in ((noted, A, T + 30), (answered, B, T + 130)):
+            self.insert("INSERT INTO fixer_notes(run_id,repo,pr,head,body,created) "
+                        "VALUES(?,?,?,?,?,?)", run, fg.REPO, 7, head, "F1: plan", at)
+        self.insert("INSERT INTO fixer_answers(run_id,repo,pr,base,head,body,state,created,"
+                    "updated) VALUES(?,?,?,?,?,?,?,?,?)",
+                    answered, fg.REPO, 7, B, B, "F1 fixed", "posted", T + 140, T + 140)
+        data = self.collect(offline=True)
+        turns = {e["run"]: e for r in data["rounds"] for e in r["events"] if e["kind"] == "turn"}
+        self.assertEqual(turns[noted]["gap"], "ended without a write on record")
+        self.assertEqual(turns[answered]["gap"], "")
+        notes = [e for r in data["rounds"] for e in r["events"] if e["kind"] == "note"]
+        self.assertEqual(len(notes), 2)                      # both still shown on the timeline
+
     def test_a_turn_still_coming_or_uncertain_is_no_writeless_gap(self):
         """#2133: pending, claimed, blocked and uncertain turns have not ended without a write."""
         for at, state in enumerate(("pending", "claimed", "blocked", "waiting")):

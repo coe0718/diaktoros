@@ -51,8 +51,9 @@ import signal
 import subprocess
 import tempfile
 import time
-from typing import NamedTuple
 from . import envnames
+from . import seat_rust
+from .seat_rust import NO_ANSWER, UNCONFIRMED, Tools, seat_tools
 
 READY, UNAVAILABLE = "ready", "unavailable"
 
@@ -580,8 +581,8 @@ def prefetch_rust(checkout: Path, cache_parent: Path | None, rust: "Path | Tools
     lockfile, manifest = checkout / "Cargo.lock", checkout / "Cargo.toml"
     if not lockfile.exists() and not manifest.exists():
         return None
-    if rust is None:
-        return Prefetch("rust", UNAVAILABLE, NO_TOOLCHAIN)
+    if not rust:
+        return Prefetch("rust", UNAVAILABLE, _NO_FETCH.get(rust, NO_TOOLCHAIN))
     if not lockfile.is_file() or lockfile.is_symlink():
         return Prefetch("rust", UNAVAILABLE, "the head has no Cargo.lock at its root, so there is "
                         "nothing pinned the host could fetch")
@@ -641,13 +642,6 @@ def prefetch_rust(checkout: Path, cache_parent: Path | None, rust: "Path | Tools
         os.close(lock)
 
 
-class Tools(NamedTuple):
-    """The host paths of the cargo and rustc a seat runs. Two paths, not one root: a seat's PATH
-    resolves each on its own, so they can come from different places (#2836 review, F6)."""
-    cargo: Path
-    rustc: Path
-
-
 def _tools(rust) -> Tools:
     """``rust`` as the two binaries: a recorded toolchain root's, or ``seat_tools``' answer."""
     return rust if isinstance(rust, Tools) else Tools(Path(rust) / "bin" / "cargo",
@@ -663,94 +657,22 @@ NO_TOOLCHAIN = ("this host records no Rust toolchain, and it could not confirm f
                 "this sandbox a cargo and rustc that run here, so none is mounted at /opt/rust "
                 "and the host fetched no crates (`hermes dk setup --rust PATH` adds one)")
 
-# Asked inside the sandbox, because only there is the answer true: which cargo and which rustc
-# does the seat's PATH find, each on its own, and does each one run? Four rounds of review on
-# #2836 (F2, F4, F5, F6) were each a way the host's own reading of the filesystem differed from
-# the mount namespace's: a venv mounted under another name, a link in a parent directory, an
-# earlier cargo shadowing a later toolchain. The host no longer reads; it asks, and then
-# checks by content that the file it would run is the file the sandbox ran.
-_SEAT_PROBE = ('c=$(command -v cargo) && r=$(command -v rustc) '
-               '&& "$c" --version >/dev/null 2>&1 && "$r" --version >/dev/null 2>&1 '
-               '&& sha256sum "$c" "$r"')
-_PROBE_LINE = re.compile(r"([0-9a-f]{64}) [ *](/[^\n]*)\Z")
-_MAX_TOOL_BYTES = 1 << 30
-_PROBE_TIMEOUT = 30
-# Sandbox paths that are the same file on the host: ``contained.command`` binds these at their
-# own path. Anything else a seat's PATH can name is under a mount ``_host_path`` knows.
-_SAME_PATH = ("/usr/", "/bin/", "/lib/", "/lib64/")
-
-
-def _host_path(inside: str, mounts: dict[str, Path]) -> Path | None:
-    """The host path of the sandbox's ``inside``, or ``None`` when the host cannot name it."""
-    if not inside.startswith("/") or "/../" in inside or any(ord(ch) < 32 for ch in inside):
-        return None
-    for mount, host in mounts.items():
-        if inside.startswith(mount + "/"):
-            return host / inside[len(mount) + 1:]
-    return Path(inside) if inside.startswith(_SAME_PATH) else None
-
-
-def _sha256(path: Path) -> str:
-    """The file's sha256, or ``""`` when it is not a readable regular file of a sane size."""
-    import hashlib
-    import stat
-    digest, left = hashlib.sha256(), _MAX_TOOL_BYTES
-    try:
-        with open(path, "rb") as handle:
-            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                return ""
-            while chunk := handle.read(min(1 << 20, left)):
-                digest.update(chunk)
-                left -= len(chunk)
-                if left <= 0:
-                    return ""
-    except OSError:
-        return ""
-    return digest.hexdigest()
-
-
-def _same_file(line: str, mounts: dict[str, Path]) -> Path | None:
-    """The host path of one probe line (``<sha256>  <sandbox path>``), only when the host can
-    name that path and the file there has that digest. A path that means one file in the sandbox
-    and another on the host (a link written in the sandbox's own names) is not the same file."""
-    found = _PROBE_LINE.match(line)
-    host = _host_path(found.group(2), mounts) if found else None
-    return host if host is not None and _sha256(host) == found.group(1) else None
-
-
-def seat_tools(venv: Path, runtime: Path, node: Path | None = None) -> Tools | None:
-    """The cargo and rustc a seat runs with no toolchain recorded, as host paths; ``None`` when
-    it has none that run, or none the host can show to be the same files.
-
-    ``_SEAT_PROBE`` runs in a sandbox mounted as the turn's is (the same venv, runtime and Node,
-    nothing at /opt/rust). It resolves each tool through the seat's PATH, runs each, and prints
-    each one's digest. The host names the two paths on its side and takes them only if the
-    files there have those digests. So the host fetches with exactly the cargo the seat will
-    run: a READY prefetch is never about a different one.
-
-    Never raises: a sandbox that cannot start, a probe that times out and an answer the host
-    cannot confirm are all "none", which the seat is told to confirm.
-    """
-    from . import contained
-    try:
-        with tempfile.TemporaryDirectory(prefix="dk-rust-") as tmp:
-            base = Path(tmp)
-            for name in ("code", "home", "work"):
-                (base / name).mkdir(mode=0o700)
-            (base / "query.txt").write_text("which cargo and rustc\n")
-            done = contained.run(code=base / "code", home=base / "home", checkout=base / "work",
-                                 query=base / "query.txt", venv=Path(venv), runtime=Path(runtime),
-                                 rust=None, node=node, checkout_writable=False,
-                                 timeout=_PROBE_TIMEOUT, entry=["/bin/sh", "-c", _SEAT_PROBE])
-    except Exception:  # no sandbox, no answer: the seat confirms
-        return None
-    out = done.stdout.decode(errors="replace") if isinstance(done.stdout, bytes) else done.stdout
-    lines = (out or "").splitlines()
-    if done.returncode != 0 or len(lines) != 2:
-        return None
-    mounts = {"/opt/venv": Path(venv), **({contained.NODE_MOUNT: Path(node)} if node else {})}
-    found = [_same_file(line, mounts) for line in lines]
-    return Tools(*found) if all(found) else None
+# A toolchain is recorded, and the seat was asked which cargo and rustc it runs. Unless the
+# answer is a pair the host can confirm, the host fetches nothing: a cache the recorded cargo
+# wrote would be offered to a seat that may run another, which is the fault #2841 is about.
+# Each is what the host did, not a verdict; ``seat_note`` has the seat check for itself.
+SHADOWED = ("this host records a Rust toolchain, but this sandbox's PATH finds a cargo or rustc "
+            "the host could not identify from outside, so it fetched no crates rather than fetch "
+            "with a different toolchain from the one that runs here")
+UNASKED = ("this host records a Rust toolchain, but its question to a sandbox mounted like this "
+           "one (which cargo and rustc run here) got no answer, so it fetched no crates rather "
+           "than fetch with a toolchain it could not confirm is the one that runs here")
+NOT_RUNNING = ("this host records a Rust toolchain, but in a sandbox mounted like this one it "
+               "found no cargo and rustc that both run, so it fetched no crates")
+_RECORDED_NONE = seat_rust._Outcome("RECORDED_NONE")
+_NO_FETCH = {UNCONFIRMED: SHADOWED, NO_ANSWER: UNASKED, _RECORDED_NONE: NOT_RUNNING}
+# The reasons that are about which toolchain runs, where the seat is inside and can look.
+SEAT_CHECKS = frozenset({NO_TOOLCHAIN, SHADOWED, UNASKED, NOT_RUNNING})
 
 
 def _is_rust(checkout: Path) -> bool:
@@ -768,12 +690,21 @@ def prepare(checkout: Path, cache_parent: Path | None, rust: Path | None,
     project that needed it is reported UNAVAILABLE rather than failing the turn. Each outcome
     records how long it took; READY ones hold their cache until ``release``.
 
-    ``rust`` is the recorded toolchain. With none, and a Rust head, ``seat`` (the turn's
-    ``(venv, runtime, node)``) is asked which cargo and rustc its sandbox runs
-    (``seat_tools``): one short sandbox run, and only then.
+    ``rust`` is the recorded toolchain, or none. For a Rust head, ``seat`` (the turn's
+    ``(venv, runtime, node, go)``) is asked which cargo and rustc its sandbox runs
+    (``seat_tools``): one short sandbox run, and only then. The host fetches with that pair and
+    with no other. With a toolchain recorded, any answer that is not a confirmed pair (another
+    pair it cannot identify, none that runs, or no answer at all) fetches nothing and says
+    which: a probe that timed out is not permission to assume (#2855 review, F1).
     """
-    if rust is None and seat and _is_rust(checkout):
-        rust = seat_tools(*seat)
+    if seat and _is_rust(checkout):
+        asked = seat_tools(*seat, rust=rust)
+        if asked:
+            rust = asked
+        elif rust:      # recorded, and not confirmed: which of the three it was is the reason
+            rust = _RECORDED_NONE if asked is None else asked
+        else:           # nothing recorded and no confirmed pair, however the question ended:
+            rust = None     # NO_TOOLCHAIN, which claims no more than that (#2855 review, F6)
     results = []
     for name, prefetcher in ECOSYSTEMS.items():
         started = time.monotonic()
@@ -825,7 +756,7 @@ def seat_note(results: list[Prefetch], role: str) -> str:
                          f"{unit} cache is read-only and the network is off, so {commands} work "
                          "as long as they need nothing beyond Cargo.lock.")
             continue
-        if result.reason == NO_TOOLCHAIN:
+        if result.reason in SEAT_CHECKS:
             # The host looked at the sandbox's PATH from outside it. The seat is inside: it checks,
             # and what it finds outranks this note (#2836 review, round 2).
             lines.append(f"- {label}: {result.reason}. Confirm it before relying on it: run "

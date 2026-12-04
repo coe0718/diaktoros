@@ -235,14 +235,36 @@ class SelftestBuild(Layout):
 
     def test_the_sandbox_is_asked_with_the_mounts_the_build_will_have(self):
         _, asked, _ = self.build(None)
-        asked.assert_called_once_with(self.required["venv"], self.required["runtime"], None)
+        asked.assert_called_once_with(Path(self.required["venv"]),
+                                      Path(self.required["runtime"]), None, None, rust=None)
 
     def test_a_sandbox_with_no_cargo_that_runs_warns_and_tries_no_build(self):
-        rows, _, builds = self.build(None)
-        self.assertEqual(rows["build:rust:fetch"][0], selftest.WARN)
-        self.assertIn("records no Rust toolchain", rows["build:rust:fetch"][1])
-        self.assertNotIn("build:rust", rows)
-        self.assertEqual(builds, [], "no build is started that cannot run")
+        # None: no pair runs. And, with nothing recorded, the same for a question that got no
+        # answer or named a pair the host could not identify (#2855 review, F6): the selftest
+        # says no toolchain is recorded, never that one is, and starts no build.
+        for answer in (None, deps.NO_ANSWER, deps.UNCONFIRMED):
+            with self.subTest(answer=answer):
+                rows, _, builds = self.build(answer)
+                self.assertEqual(rows["build:rust:fetch"][0], selftest.WARN)
+                self.assertIn("records no Rust toolchain", rows["build:rust:fetch"][1])
+                self.assertNotIn("records a Rust toolchain", rows["build:rust:fetch"][1])
+                self.assertNotIn("build:rust", rows)
+                self.assertEqual(builds, [], "no build is started that cannot run")
+
+    def test_the_question_and_the_build_have_every_runtime_a_turn_mounts(self):
+        # #2855 review, F3: a turn's PATH has the recorded Node and Go on it, and either can
+        # hold the cargo a seat runs. The selftest asked and built with neither, so it could
+        # warn of no cargo, or pass with the system's, while a turn ran Node's.
+        from diaktoros import runtime_detect
+        node, go = self.root / "node", self.root / "go"
+        with mock.patch.object(runtime_detect, "recorded_node", return_value=node), \
+                mock.patch.object(runtime_detect, "recorded_go", return_value=go):
+            rows, asked, (launch,) = self.build(self.pair(node))
+        asked.assert_called_once_with(Path(self.required["venv"]),
+                                      Path(self.required["runtime"]), node, go, rust=None)
+        self.assertEqual((launch["node"], launch["go"], launch["rust"]), (node, go, None),
+                         "the build runs in the mounts the question was asked in")
+        self.assertEqual(rows["build:rust"][0], selftest.PASS, rows)
 
     def test_a_toolchain_the_seat_already_runs_is_built_with_nothing_mounted(self):
         """#2836 review, round 2: cargo and rustc the sandbox finds on its own (the Hermes venv,

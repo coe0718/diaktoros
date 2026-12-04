@@ -621,6 +621,12 @@ TOOLS = {
               'and the comment is public to everyone who can see the PR. If no finding is a '
               'defect and you changed nothing, add `--dispute` (no push; cite commands run and '
               'output): the operator is told and no re-review is asked. '
+              'If your steps run out before a fix is ready to push, do not push unfinished work: '
+              'leave your draft answers and plan for the next fix turn with `python -P -m '
+              'diaktoros.broker_client note --body-file /tmp/note.md` (at most '
+              f'{broker_client.MAX_NOTE // 1024} KiB). The host keeps it and shows it to the '
+              'next fix turn at this head as an unverified plan; it is never posted, answers '
+              'nothing and spends no write, and a later note replaces it. '
               'A fixer gets one push followed by one review request. '
               '(`--manifest-file` still takes a hand-built manifest: '
               '{"base_head", "message", "files": [{"path", "content_b64", "sha256"}]} or '
@@ -912,8 +918,10 @@ def _start_capabilities(stack: ExitStack, loop: dict, scope, *, native: bool, st
         model=model, quota=config.model_calls(steps), api_mode=api_mode,
         credential=credential,
         # #554: the writing seats are nudged to submit before their steps run out; a
-        # judging seat (adjudicator, triage) is not.
-        nudge_steps=steps if gets_nudge(scope.role) else None))
+        # judging seat (adjudicator, triage) is not. A fixer's says what to do with unfinished
+        # work (#2789).
+        nudge_steps=steps if gets_nudge(scope.role) else None,
+        nudge_text=inference_proxy.nudge_text(scope.role)))
     broker_root = sockets / 'b'
     broker_root.mkdir(mode=0o700)
     broker = stack.enter_context(broker_ipc.RunBroker(
@@ -1064,7 +1072,7 @@ def run_turn(loop: dict, scope: broker_ipc.RunScope, *, source: Path, venv: Path
         review = _stage_review(root, review_diff)
         checkout, prefetched, not_exported = _stage_checkout(
             loop, scope, root, merged=merged, progress=progress,
-            prefetch_timeout=prefetch_timeout, rust=rust, seat=(venv, runtime, node))
+            prefetch_timeout=prefetch_timeout, rust=rust, seat=(venv, runtime, node, go))
         workspace = layout = None
         try:
             query = root / 'query.txt'

@@ -431,7 +431,11 @@ def doctor_runtime_fixture() -> list[pathlib.Path]:
     (rust / "bin").mkdir(parents=True, exist_ok=True)
     # #67's ``runtime:rust`` checks for the toolchain's cargo: a Rust toolchain dir, not the
     # Python install root. Give it one so the fixture is a complete, correct installation.
-    (rust / "bin" / "cargo").write_text("")
+    # ``runtime:rust:seat`` (#2841) asks a seat's sandbox which cargo and rustc it runs, so the
+    # fixture's toolchain is a pair that runs.
+    for tool in ("cargo", "rustc"):
+        (rust / "bin" / tool).write_text(f"#!/bin/sh\necho '{tool} 1.81.0'\n")
+        (rust / "bin" / tool).chmod(0o755)
     # #685's ``runtime:node`` reports the host Node; a complete install has one (the absent case
     # is a reported skip, pinned in tests/test_node_runtime.py). The host here is the fake operator
     # home ``fake_operator_home`` pins — the check resolves it through ``HERMES_REAL_HOME``, and the
@@ -543,6 +547,8 @@ DOCTOR_FIXTURE_CHECKS = frozenset({
     # The toolchain registry: the recorded Go root, and whether the repository's root names a
     # runtime this host does not record (``toolchains:repo``; the stub's root names none).
     "runtime:go", "toolchains:repo",
+    # #2841: whether the recorded Rust toolchain is the cargo and rustc a seat's PATH finds.
+    "runtime:rust:seat",
     # #556: the installed plugin against the latest release and main (skipped with --offline).
     "plugin-version",
 })

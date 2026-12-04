@@ -146,7 +146,7 @@ def isolated_prompt(loop: dict, row, reviews, marker=None, change=None, shadow=_
     (``newest_shadow_review``); left out, it is read here. ``steps`` is the step budget of a
     shadow prompted as the reviewer; left out, a review gets the reviewer seat's. ``seen``: as
     ``pr_facts.pr_record``'s."""
-    from .. import filing_match, gate, gh, prompts
+    from .. import filing_match, fixer_notes, gate, gh, prompts
     seat = row['seat']
     seats = loop.get('seats') or {}
     counted = gate.verdicts(reviews, loop) if isinstance(reviews, list) else None
@@ -186,6 +186,7 @@ def isolated_prompt(loop: dict, row, reviews, marker=None, change=None, shadow=_
         if seat == 'fixer':
             # #577: the registries this fix round's diff touches.
             text += prompts.registry_section(change.diff if change is not None else None)
+            text += fixer_notes.section(row)     # #2789: a previous fix turn's note at this head
         text += ci_sections(loop, row, seat)
         if seat == 'reviewer':
             text += reviewer_sections(loop, row)

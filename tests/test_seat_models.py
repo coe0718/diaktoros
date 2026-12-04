@@ -635,7 +635,7 @@ class Worker(Base):
                 self.assertIsNone(prepare.call_args.args[2], "the prefetch gets no toolchain")
                 self.assertEqual(prepare.call_args.kwargs["seat"],
                                  (pathlib.Path(settings["venv"]), pathlib.Path(settings["runtime"]),
-                                  None),
+                                  None, None),
                                  "and can ask a sandbox mounted as this turn's is")
                 self.assertNotIn("/opt/rust", argv)
                 at = next(i for i in range(len(argv) - 1) if argv[i:i + 2] == ["--setenv", "PATH"])

@@ -27,7 +27,7 @@
   },
   "functions": {
     "diaktoros/arm_action.py::set_hooks": 157,
-    "diaktoros/broker/ipc.py::RunBroker._dispatch": 290,
+    "diaktoros/broker/ipc.py::RunBroker._dispatch": 230,
     "diaktoros/broker/issues.py::IssueWrites._issue_fix_write": 113,
     "diaktoros/cli/apply_command.py::_apply": 113,
     "diaktoros/cli/identity_command.py::cmd_identity": 120,
@@ -61,7 +61,7 @@
     "diaktoros/seat_model.py::describe_seat_wire": 140,
     "diaktoros/seat_model.py::extras_for": 84,
     "diaktoros/seat_model.py::resolve_profile": 93,
-    "diaktoros/selftest.py::check_build": 87,
+    "diaktoros/selftest.py::check_build": 85,
     "diaktoros/selftest.py::check_bwrap": 130,
     "diaktoros/selftest.py::check_identities": 99,
     "diaktoros/selftest.py::check_runtime": 92,

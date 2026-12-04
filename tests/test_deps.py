@@ -16,7 +16,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from diaktoros import contained, deps  # noqa: E402
+from diaktoros import contained, deps, seat_rust  # noqa: E402
 from diaktoros.state import ledger  # noqa: E402
 from diaktoros.run_supervisor import turn_prompts  # noqa: E402
 from diaktoros.run_supervisor import pr_facts  # noqa: E402
@@ -321,26 +321,119 @@ class PrefetchTests(FakeCargo):
         with self.seat(split) as asked:
             (result,) = deps.prepare(self.checkout, self.cache_parent, None,
                                      seat=("/venv", "/runtime", "/node"))
-        asked.assert_called_once_with("/venv", "/runtime", "/node")
+        asked.assert_called_once_with("/venv", "/runtime", "/node", rust=None)
         self.assertTrue(result.ready, result.reason)
         env = self.record()["env"]
         self.assertEqual((env["CARGO"], env["RUSTC"]), (str(split.cargo), str(split.rustc)))
         deps.release([result])
 
-    def test_the_seat_is_asked_only_for_a_rust_head_with_nothing_recorded(self):
+    def test_the_seat_is_asked_only_for_a_rust_head(self):
         with self.seat(None) as asked:
-            self.assertEqual(deps.prepare(self.checkout, self.cache_parent, None, seat=("v", "r", None)), [])
+            for rust in (None, self.rust):
+                self.assertEqual(deps.prepare(self.checkout, self.cache_parent, rust,
+                                              seat=("v", "r", None)), [])
             asked.assert_not_called()       # not a Rust head: no sandbox is started for it
             self.write()
-            deps.release(deps.prepare(self.checkout, self.cache_parent, self.rust,
-                                      seat=("v", "r", None)))
-            asked.assert_not_called()       # a recorded toolchain is not second-guessed
             (result,) = deps.prepare(self.checkout, self.cache_parent, None)
             asked.assert_not_called()       # no seat to ask
             self.assertEqual(result.reason, deps.NO_TOOLCHAIN)
             (result,) = deps.prepare(self.checkout, self.cache_parent, None, seat=("v", "r", None))
-            asked.assert_called_once_with("v", "r", None)
+            asked.assert_called_once_with("v", "r", None, rust=None)
         self.assertEqual((result.status, result.reason), (deps.UNAVAILABLE, deps.NO_TOOLCHAIN))
+
+    def test_a_recorded_toolchain_is_asked_about_and_the_host_fetches_with_what_the_seat_runs(self):
+        # #2841: /opt/venv/bin is ahead of /opt/rust/bin on a seat's PATH. With a cargo in the
+        # venv the host fetched with the recorded toolchain and the seat built with the venv's.
+        # The seat is asked now, recorded or not, and the fetch uses its answer.
+        # (A comment, not a docstring, so a host whose proof parser predates #2862 sees it run.)
+        self.write()
+        shadow = self.fake_tools("venv")
+        with self.seat(shadow) as asked:
+            (result,) = deps.prepare(self.checkout, self.cache_parent, self.rust,
+                                     seat=("/venv", "/runtime", "/node"))
+        asked.assert_called_once_with("/venv", "/runtime", "/node", rust=self.rust)
+        self.assertTrue(result.ready, result.reason)
+        env = self.record()["env"]
+        self.assertEqual((env["CARGO"], env["RUSTC"]), (str(shadow.cargo), str(shadow.rustc)),
+                         "fetched with the venv's pair, which is what the seat runs")
+        with self.seat(shadow) as asked:        # Go is on a turn's PATH too (review F4)
+            deps.release(deps.prepare(self.checkout, self.cache_parent, self.rust,
+                                      seat=("/venv", "/runtime", "/node", "/go")))
+        asked.assert_called_once_with("/venv", "/runtime", "/node", "/go", rust=self.rust)
+        self.assertNotEqual(env["CARGO"], str(self.rust / "bin" / "cargo"))
+        deps.release([result])
+
+    def test_a_recorded_toolchain_the_seat_does_run_is_the_one_fetched_with(self):
+        self.write()
+        mine = deps.Tools(self.rust / "bin" / "cargo", self.rust / "bin" / "rustc")
+        with self.seat(mine):
+            (result,) = deps.prepare(self.checkout, self.cache_parent, self.rust,
+                                     seat=("v", "r", None))
+        self.assertTrue(result.ready, result.reason)
+        self.assertEqual(self.record()["env"]["CARGO"], str(mine.cargo))
+        deps.release([result])
+
+    def test_a_shadow_the_host_cannot_identify_fetches_nothing_and_says_what_the_host_did(self):
+        # A cache the recorded cargo wrote is never offered to a seat that may run another.
+        # With a toolchain recorded, only a confirmed pair fetches. A pair the host cannot
+        # identify, none that runs, and no answer at all (#2855 review, F1: a probe that timed
+        # out, followed by a turn that starts and finds the venv's cargo) each fetch nothing
+        # and say which, as what the host did.
+        self.write()
+        for answer, reason, said in (
+                (deps.UNCONFIRMED, deps.SHADOWED, "could not identify"),
+                (deps.NO_ANSWER, deps.UNASKED, "got no answer"),
+                (None, deps.NOT_RUNNING, "found no cargo and rustc that both run")):
+            with self.subTest(answer=answer), self.seat(answer), \
+                    mock.patch.object(deps, "_fetch") as fetch:
+                (result,) = deps.prepare(self.checkout, self.cache_parent, self.rust,
+                                         seat=("v", "r", None))
+                fetch.assert_not_called()
+                self.assertEqual((result.status, result.reason), (deps.UNAVAILABLE, reason))
+                self.assertFalse(result.ready)
+                for role in ("reviewer", "fixer", "adjudicator"):
+                    note = deps.seat_note([result], role)
+                    self.assertIn("fetched no crates", note)
+                    self.assertIn(said, note)
+                    self.assertIn("run `cargo --version`", note, "the seat is inside: it checks")
+                    self.assertNotIn("records no Rust toolchain", note)
+                    self.assertNotIn("dependencies are available offline", note)
+
+    def test_with_nothing_recorded_no_answer_never_says_a_toolchain_is_recorded(self):
+        # #2855 review, F6: with no toolchain recorded, a probe that timed out or named a pair
+        # the host could not identify told the seat "this host records a Rust toolchain". The
+        # reasons for a recorded toolchain are for a recorded toolchain only.
+        self.write()
+        for answer in (deps.NO_ANSWER, deps.UNCONFIRMED, None):
+            with self.subTest(answer=answer), self.seat(answer), \
+                    mock.patch.object(deps, "_fetch") as fetch:
+                (result,) = deps.prepare(self.checkout, self.cache_parent, None,
+                                         seat=("v", "r", None))
+                fetch.assert_not_called()
+                self.assertEqual((result.status, result.reason),
+                                 (deps.UNAVAILABLE, deps.NO_TOOLCHAIN))
+                note = deps.seat_note([result], "fixer")
+                self.assertIn("records no Rust toolchain", note)
+                self.assertNotIn("records a Rust toolchain", note)
+                self.assertIn("run `cargo --version`", note)
+        with mock.patch.object(contained, "run",
+                               side_effect=subprocess.TimeoutExpired("bwrap", 30)):
+            (result,) = deps.prepare(self.checkout, self.cache_parent, None,
+                                     seat=(self.root / "venv", self.root / "rt", None))
+        self.assertEqual(result.reason, deps.NO_TOOLCHAIN, "through the real probe, timed out")
+
+    def test_a_late_probe_never_yields_ready_for_a_cargo_the_turn_does_not_run(self):
+        # Review F1, end to end through the real probe: the sandbox times out for the question,
+        # then would start normally for the turn, where the venv's cargo is first on PATH.
+        self.write()
+        shadow = self.fake_tools("venv")
+        with mock.patch.object(contained, "run",
+                               side_effect=subprocess.TimeoutExpired("bwrap", 30)), \
+                mock.patch.object(deps, "_fetch") as fetch:
+            (result,) = deps.prepare(self.checkout, self.cache_parent, self.rust,
+                                     seat=(shadow.cargo.parent.parent, self.root / "rt", None))
+        fetch.assert_not_called()
+        self.assertEqual((result.status, result.reason), (deps.UNAVAILABLE, deps.UNASKED))
 
     def test_a_venv_only_toolchain_builds_a_dependency_free_project(self):
         """#2836 review, round 2: no recorded Rust, cargo and rustc only in the Hermes venv, a
@@ -1119,7 +1212,7 @@ class SeatProbe(Base):
     def answer(self, *pairs) -> str:
         return "".join(f"{digest}  {inside}\n" for digest, inside in pairs)
 
-    def ask(self, stdout="", returncode=0, node="node", raises=None):
+    def ask(self, stdout="", returncode=0, node="node", raises=None, rust=None, go=None):
         seen = {}
 
         def run(**kw):
@@ -1129,7 +1222,7 @@ class SeatProbe(Base):
             return subprocess.CompletedProcess([], returncode, stdout, "")
         with mock.patch.object(contained, "run", side_effect=run):
             return deps.seat_tools(self.venv, self.root / "runtime",
-                                   self.node if node else None), seen
+                                   self.node if node else None, go, rust=rust), seen
 
     def good(self) -> str:
         return self.answer((self.digest(self.cargo), "/opt/venv/bin/cargo"),
@@ -1139,12 +1232,70 @@ class SeatProbe(Base):
         tools, seen = self.ask(self.good())
         self.assertEqual(tools, deps.Tools(self.cargo, self.rustc),
                          "each tool from where the seat's PATH found it (F6)")
-        self.assertEqual((seen["venv"], seen["runtime"], seen["node"], seen["rust"]),
-                         (self.venv, self.root / "runtime", self.node, None))
+        self.assertEqual((seen["venv"], seen["runtime"], seen["node"], seen["go"], seen["rust"]),
+                         (self.venv, self.root / "runtime", self.node, None, None))
         self.assertEqual(seen["entry"][:2], ["/bin/sh", "-c"])
         for needed in ("command -v cargo", "command -v rustc", '"$c" --version',
-                       '"$r" --version', 'sha256sum "$c" "$r"'):
+                       '"$r" --version', 'sha256sum "$c" "$r"', "|| echo " + seat_rust.NO_PAIR):
             self.assertIn(needed, seen["entry"][2])
+
+    def test_a_go_root_is_mounted_for_the_question_because_it_is_on_a_turns_path(self):
+        # #2855 review, F4: /opt/go/bin is on a seat's PATH, and a Go root can hold a cargo.
+        go = self.root / "go"
+        cargo, rustc = _tool(go / "bin" / "cargo", status=4), _tool(go / "bin" / "rustc", 5)
+        answer = self.answer((self.digest(cargo), "/opt/go/bin/cargo"),
+                             (self.digest(rustc), "/opt/go/bin/rustc"))
+        tools, seen = self.ask(answer, go=go)
+        self.assertEqual((tools, seen["go"]), (deps.Tools(cargo, rustc), go))
+        self.assertIs(self.ask(answer)[0], deps.UNCONFIRMED, "/opt/go names nothing unmounted")
+
+    def test_a_recorded_toolchain_is_mounted_for_the_question_and_named_in_the_answer(self):
+        # #2841: asked with the recorded toolchain at /opt/rust, as the turn mounts it. Its
+        # own pair is named when the seat finds it; the venv's when that is ahead; and a pair
+        # that runs but cannot be named is UNCONFIRMED, never the recorded one by default.
+        rust = self.root / "toolchain"
+        cargo, rustc = _tool(rust / "bin" / "cargo", status=2), _tool(rust / "bin" / "rustc", 3)
+        own = self.answer((self.digest(cargo), "/opt/rust/bin/cargo"),
+                          (self.digest(rustc), "/opt/rust/bin/rustc"))
+        tools, seen = self.ask(own, rust=rust)
+        self.assertEqual(tools, deps.Tools(cargo, rustc))
+        self.assertEqual(seen["rust"], rust)
+        shadowed = self.answer((self.digest(self.cargo), "/opt/venv/bin/cargo"),
+                               (self.digest(rustc), "/opt/rust/bin/rustc"))
+        self.assertEqual(self.ask(shadowed, rust=rust)[0], deps.Tools(self.cargo, rustc))
+        unnamed = self.answer((self.digest(cargo), "/work/cargo"),
+                              (self.digest(rustc), "/opt/rust/bin/rustc"))
+        self.assertIs(self.ask(unnamed, rust=rust)[0], deps.UNCONFIRMED)
+        self.assertIs(self.ask(own)[0], deps.UNCONFIRMED, "/opt/rust names nothing unmounted")
+        for kw in ({"stdout": own, "returncode": 1}, {"stdout": ""}, {"raises": OSError()},
+                   {"raises": subprocess.TimeoutExpired("bwrap", 30)}):
+            with self.subTest(kw=str(kw)[:40]):
+                self.assertIs(self.ask(**kw, rust=rust)[0], deps.NO_ANSWER,
+                              "no answer is neither a shadow nor the recorded pair")
+        self.assertIsNone(self.ask(seat_rust.NO_PAIR + "\n", rust=rust)[0],
+                          "the sandbox's own word for no pair that runs")
+
+    def test_the_native_backend_is_asked_in_its_own_paths(self):
+        # #2855 review, F2: macOS was not asked, so a venv cargo still shadowed the recorded
+        # one there. The native backend has no mount namespace: a seat's paths are the host's,
+        # so the answer is two paths, taken when each is a file under a root the turn reads.
+        rust = self.root / "toolchain"
+        cargo, rustc = _tool(rust / "bin" / "cargo"), _tool(rust / "bin" / "rustc")
+        stray = _tool(self.root / "elsewhere" / "cargo")
+        with mock.patch("sys.platform", "darwin"):
+            tools, seen = self.ask(f"{self.cargo}\n{rustc}\n", rust=rust)
+            self.assertEqual(tools, deps.Tools(self.cargo, rustc), "the venv's cargo shadows")
+            self.assertEqual(seen["rust"], rust)
+            self.assertIn('printf "%s\\n" "$c" "$r"', seen["entry"][2])
+            self.assertNotIn("sha256sum", seen["entry"][2], "macOS has no sha256sum")
+            self.assertEqual(self.ask(f"{cargo}\n{rustc}\n", rust=rust)[0],
+                             deps.Tools(cargo, rustc))
+            for answer in (f"{stray}\n{rustc}\n", f"{rust}/bin/gone\n{rustc}\n",
+                           f"{rust}/bin/../bin/cargo\n{rustc}\n", f"cargo\n{rustc}\n"):
+                with self.subTest(answer=answer[-40:]):
+                    self.assertIs(self.ask(answer, rust=rust)[0], deps.UNCONFIRMED)
+            self.assertIsNone(self.ask(seat_rust.NO_PAIR + "\n", rust=rust)[0])
+            self.assertIs(self.ask("", returncode=1, rust=rust)[0], deps.NO_ANSWER)
 
     def test_sandbox_paths_are_named_on_the_host_only_where_the_host_can_name_them(self):
         mounts = {"/opt/venv": Path("/h/venv"), "/opt/node": Path("/h/node")}
@@ -1157,7 +1308,7 @@ class SeatProbe(Base):
                              ("/opt/venv/../../etc/cargo", None), ("/opt/venvx/bin/cargo", None),
                              ("/usr/bin/car\tgo", None)):
             with self.subTest(inside=inside):
-                self.assertEqual(deps._host_path(inside, mounts), host)
+                self.assertEqual(seat_rust._host_path(inside, mounts), host)
 
     def test_a_path_the_host_names_is_taken_only_when_it_is_the_same_file(self):
         """A path can mean one file in the sandbox and another on the host. The digest the
@@ -1165,24 +1316,36 @@ class SeatProbe(Base):
         other = self.digest(self.rustc)
         tools, _ = self.ask(self.answer((other, "/opt/venv/bin/cargo"),
                                         (other, "/opt/node/bin/rustc")))
-        self.assertIsNone(tools, "the host's venv/bin/cargo is not what the sandbox ran")
+        self.assertIs(tools, deps.UNCONFIRMED,
+                      "the host's venv/bin/cargo is not what the sandbox ran")
         good = self.good()
-        self.assertIsNotNone(self.ask(good)[0])
+        self.assertIsInstance(self.ask(good)[0], deps.Tools)
         self.cargo.unlink()
-        self.assertIsNone(self.ask(good)[0], "nothing at the host's name for it")
+        self.assertIs(self.ask(good)[0], deps.UNCONFIRMED, "nothing at the host's name for it")
 
-    def test_anything_but_two_confirmed_files_and_a_clean_exit_is_none(self):
+    def test_anything_but_two_confirmed_files_and_a_clean_exit_is_not_a_pair(self):
         cargo, rustc = self.digest(self.cargo), self.digest(self.rustc)
-        for kw in ({"stdout": self.good(), "returncode": 1},
-                   {"stdout": self.answer((cargo, "/opt/venv/bin/cargo"))}, {"stdout": ""},
-                   {"stdout": self.answer((cargo, "/opt/venv/bin/cargo"), (rustc, "/work/rustc"))},
-                   {"stdout": "/opt/venv/bin/cargo\n/opt/node/bin/rustc\n"},
-                   {"stdout": self.good() + self.good()},
-                   {"stdout": self.good(), "node": None},
-                   {"raises": contained.ContainmentUnavailable("no bwrap")},
-                   {"raises": subprocess.TimeoutExpired("bwrap", 30)}, {"raises": OSError()}):
+        no_answer, unconfirmed = deps.NO_ANSWER, deps.UNCONFIRMED
+        for kw, want in (
+                ({"stdout": self.good(), "returncode": 1}, no_answer),
+                ({"stdout": self.answer((cargo, "/opt/venv/bin/cargo"))}, no_answer),
+                ({"stdout": ""}, no_answer),
+                ({"stdout": self.good() + self.good()}, no_answer),
+                ({"stdout": seat_rust.NO_PAIR + "\n", "returncode": 1}, no_answer),
+                ({"raises": contained.ContainmentUnavailable("no bwrap")}, no_answer),
+                ({"raises": subprocess.TimeoutExpired("bwrap", 30)}, no_answer),
+                ({"raises": OSError()}, no_answer),
+                ({"stdout": self.answer((cargo, "/opt/venv/bin/cargo"), (rustc, "/work/rustc"))},
+                 unconfirmed),
+                ({"stdout": "/opt/venv/bin/cargo\n/opt/node/bin/rustc\n"}, unconfirmed),
+                ({"stdout": self.good(), "node": None}, unconfirmed),
+                ({"stdout": seat_rust.NO_PAIR + "\n"}, None),
+                ({"stdout": self.answer((cargo, "/opt/venv/bin/cargo")) + seat_rust.NO_PAIR + "\n"},
+                 None)):
             with self.subTest(kw=str(kw)[:70]):
-                self.assertIsNone(self.ask(**kw)[0])
+                tools = self.ask(**kw)[0]
+                self.assertIs(tools, want)
+                self.assertFalse(tools, "and none of them reads as a pair")
 
 
 @unittest.skipUnless(shutil.which("bwrap"), "needs bubblewrap")
@@ -1228,8 +1391,43 @@ class RealSandboxTools(Base):
                 self.assertEqual(by_name, expected is not None or shape in RUNS_BUT_UNNAMED,
                                  "the table and the sandbox disagree")
                 tools = deps.seat_tools(venv, runtime, node)
-                want = deps.Tools(*(root / part for part in expected)) if expected else None
-                self.assertEqual(tools, want)
+                want = (deps.Tools(*(root / part for part in expected)) if expected
+                        else deps.UNCONFIRMED if shape in RUNS_BUT_UNNAMED else None)
+                self.assertEqual(tools, want, "a pair, one it cannot name, or none that runs")
+
+    def test_a_pair_inside_a_recorded_go_root_is_the_one_a_seat_runs(self):
+        # #2855 review, F4, in the mount namespace: cargo and rustc only in the Go root.
+        root = self.root / "go-pair"
+        venv, runtime, go = (root / n for n in ("venv", "runtime", "go"))
+        for directory in (venv, runtime):
+            directory.mkdir(parents=True)
+        _both(go / "bin")
+        tools = deps.seat_tools(venv, runtime, None, go)
+        if tools is deps.NO_ANSWER:
+            self.skipTest("bubblewrap could not start here")
+        self.assertEqual(tools, deps.Tools(go / "bin" / "cargo", go / "bin" / "rustc"))
+        self.assertIsNone(deps.seat_tools(venv, runtime, None), "and without it there is none")
+
+    def test_a_recorded_toolchain_behind_a_venv_cargo_is_named_as_the_seat_runs_it(self):
+        # #2841 in the mount namespace: a whole toolchain at /opt/rust, and for each shape of
+        # the venv, the pair a seat's PATH really finds.
+        for shape, want in (("cargo with no rustc anywhere", ("venv/bin/cargo", "rust/bin/rustc")),
+                            ("plain files in the venv", ("venv/bin/cargo", "venv/bin/rustc")),
+                            ("dangling links", ("rust/bin/cargo", "rust/bin/rustc")),
+                            ("nothing in the venv", ("rust/bin/cargo", "rust/bin/rustc"))):
+            with self.subTest(shape=shape):
+                root = self.root / ("rec-" + "".join(ch if ch.isalnum() else "-" for ch in shape))
+                venv, node, runtime, rust = (root / n for n in ("venv", "node", "runtime", "rust"))
+                for directory in (venv, node, runtime):
+                    directory.mkdir(parents=True)
+                if shape in SEAT_SHAPES:
+                    SEAT_SHAPES[shape][0](venv, node)
+                for name, text in (("cargo", "recorded cargo"), ("rustc", "recorded rustc")):
+                    _tool(rust / "bin" / name).write_text(f"#!/bin/sh\n# {text}\nexit 0\n")
+                tools = deps.seat_tools(venv, runtime, node, rust=rust)
+                if tools is deps.NO_ANSWER:
+                    self.skipTest("bubblewrap could not start here")
+                self.assertEqual(tools, deps.Tools(*(root / part for part in want)))
 
 
 if __name__ == "__main__":
