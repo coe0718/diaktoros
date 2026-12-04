@@ -102,6 +102,14 @@ class Owed(Ledger):
         run_id = self.ran_out(verdict=4)
         self.assertEqual(self.owed(fg.verdict(4)), run_id)
 
+    def test_not_a_turn_whose_row_already_had_144s_re_run(self):
+        # Review of #2867 round 2: that re-run was the fix turn's one.
+        run_id = self.ran_out()
+        self.set(run_id, reran=1)
+        self.assertEqual(self.owed(), "")
+        self.set(run_id, reran=None)
+        self.assertEqual(self.owed(), run_id)
+
     def test_once_per_head(self):
         # A retry of any state at the head is that head's one retry.
         for state in ("pending", "running", "failed", "succeeded"):
@@ -217,7 +225,8 @@ class Notice(Ledger):
         self.assertTrue(observer.is_urgent("failed"))
 
     def test_every_other_writeless_verdict_turn_names_unstick(self):
-        # A retry; a turn never nudged; one its budget killed (review of #2867, F1).
+        # A retry; a turn never nudged; one its budget killed (review of #2867, F1); one whose
+        # row already had #144's re-run (round 2).
         never = self.ran_out(nudged=0)
         retry = self.turn("failed", WRITELESS, head=fg.HEAD, key=RETRY)
         killed = self.turn("failed", tfr.TIMEOUT, head=fg.HEAD, key=f"{fix_retry.RETRY_KEY}9")
@@ -226,10 +235,13 @@ class Notice(Ledger):
             self.assertIn(f"pushed nothing; if the change request still stands, nobody else will "
                           f"move it: {self.UNSTICK}", outcome)
             self.assertNotIn("one retry", outcome)
-        self.setUp()
-        outcome = self.notice(self.ran_out(tfr.TIMEOUT))
-        self.assertIn(self.UNSTICK, outcome)
-        self.assertNotIn("one retry", outcome)
+        for error, reran in ((tfr.TIMEOUT, None), (WRITELESS, 1)):
+            self.setUp()
+            run_id = self.ran_out(error)
+            self.set(run_id, reran=reran)
+            outcome = self.notice(run_id)
+            self.assertIn(self.UNSTICK, outcome)
+            self.assertNotIn("one retry", outcome)
 
     def test_the_next_step_survives_a_long_error(self):
         outcome = self.notice(self.ran_out(WRITELESS + " " + "x" * 600))
@@ -252,27 +264,32 @@ class Worker(tsm.Base):
 
     LATEST = {**fg.verdict(), "commit_id": tsm.HEAD}
 
-    def run_fix(self, turn, key="", latest=None, retries=0):
-        """The worker's production turn for a fixer row under ``key``, with ``latest`` the
-        verdict at the head: the run's (state, error, nudged, verdict_id), and its id."""
+    ANSWERED = {"tokens_in": 10, "tokens_out": 2, "nudged": 3}
+
+    def run_fix(self, turn, key="", latest=None, retries=0, again=None, observed=None):
+        """The worker's production turn for a fixer row under ``key`` (or the next attempt of
+        row ``again``), with ``latest`` the verdict at the head and ``observed`` what the proxy
+        counted: the run's (state, error, nudged, verdict_id), and its id."""
         runtime = self.root / "runtime.json"
         runtime.write_text(json.dumps(self.settings))
         runtime.chmod(0o600)
         self.sup = run_supervisor.Supervisor(self.root / "ledger.sqlite",
                                              production_config=runtime, hermes_home=self.home)
         delivery = f"d-{key or 'plain'}"
-        with mock.patch.object(self.sup, "_spawn"):
-            self.sup.enqueue(delivery, "acme/widgets", 7, tsm.HEAD, "fixer", turn_key=key)
+        if again is None:
+            with mock.patch.object(self.sup, "_spawn"):
+                self.sup.enqueue(delivery, "acme/widgets", 7, tsm.HEAD, "fixer", turn_key=key)
         with ledger.connect(self.sup.db) as con:
             con.execute("UPDATE runs SET state='launching', owner='w', generation='g', "
-                        "push_admitted=1, retries=? WHERE delivery=?", (retries, delivery))
-            run_id = con.execute("SELECT id FROM runs WHERE delivery=?",
-                                 (delivery,)).fetchone()[0]
+                        "push_admitted=1, retries=? WHERE delivery=? OR id=?",
+                        (retries, delivery if again is None else None, again))
+            run_id = again or con.execute("SELECT id FROM runs WHERE delivery=?",
+                                          (delivery,)).fetchone()[0]
         self.launched = False
 
         def run_turn(_loop, scope, **kw):
             self.launched = True
-            kw["observed"].update(tokens_in=10, tokens_out=2, nudged=3)
+            kw["observed"].update(self.ANSWERED if observed is None else observed)
             return turn()
         with mock.patch.object(config, "by_repo", return_value=self.loop), \
                 mock.patch.object(gh, "api", return_value={"number": 7, "head": {
@@ -316,15 +333,53 @@ class Worker(tsm.Base):
 
     def test_the_retry_that_never_called_the_broker_ends_there(self):
         # F3: #144's re-run is a first attempt's; the retry is already the one re-run.
-        def unpublished():
-            raise trusted_turn.TurnUnpublished(run_supervisor.UNPUBLISHED
-                                               + " (it never called the broker)")
-        row, _ = self.run_fix(unpublished)
+        row, _ = self.run_fix(self.unpublished)
         self.assertEqual(row[0], "waiting", "a first attempt still gets #144's re-run")
-        row, _ = self.run_fix(unpublished, key=RETRY)
+        row, _ = self.run_fix(self.unpublished, key=RETRY, observed={})
         self.assertEqual(row[0], "failed")
         self.assertTrue(any("unstick --loop demo --pr 7" in o for o in self.notified),
                         self.notified)
+
+    def unpublished(self):
+        raise trusted_turn.TurnUnpublished(run_supervisor.UNPUBLISHED
+                                           + " (it never called the broker)")
+
+    def test_after_144s_re_run_of_the_row_no_retry_is_owed(self):
+        # Review of #2867 round 2: #144's re-run is the fix turn's one re-run, however it ends.
+        exited = lambda: 1  # noqa: E731
+        for end, retries in ((self.unpublished, 0), (exited, run_supervisor.MAX_RETRIES - 1)):
+            with self.subTest(end=end):
+                self.setUp()
+                row, run_id = self.run_fix(self.unpublished)
+                self.assertEqual(row[0], "waiting", "#144's re-run")
+                row, _ = self.run_fix(end, again=run_id, retries=retries)
+                self.assertEqual((row[0], row[2], row[3]), ("failed", 3, 5))
+                self.assertEqual(self.owed(), "")
+                self.assertTrue(any("unstick --loop demo --pr 7" in o and "one retry" not in o
+                                    for o in self.notified), self.notified)
+        # Without the re-run, the same end is owed the retry.
+        self.setUp()
+        _, run_id = self.run_fix(exited, retries=run_supervisor.MAX_RETRIES - 1)
+        self.assertEqual(self.owed(), run_id)
+
+    def test_a_retry_whose_model_answered_ends_with_that_attempt(self):
+        # Review of #2867 round 2: no backed-off retry after a non-zero exit, and no wait for a
+        # held account, where the gate's own turn gets both; the notice names unstick at once.
+        held = {**self.ANSWERED, "rate_limited_until": time.time() + 600}
+        for observed in (None, held):
+            with self.subTest(held=observed is not None):
+                self.setUp()     # each from a fresh ledger: a held account holds the next launch
+                row, _ = self.run_fix(lambda: 1, observed=observed)
+                self.assertEqual(row[0], "waiting", "the gate's own fix turn")
+                self.setUp()
+                row, _ = self.run_fix(lambda: 1, key=RETRY, observed=observed)
+                self.assertEqual(row[0], "failed")
+                self.assertTrue(any("unstick --loop demo --pr 7" in o for o in self.notified),
+                                self.notified)
+
+    def test_a_retry_that_never_reached_the_model_keeps_its_retries(self):
+        row, _ = self.run_fix(lambda: 1, key=RETRY, observed={"tokens_in": 0, "tokens_out": 0})
+        self.assertEqual(row[:2], ("waiting", "turn exited with status 1"))
 
     def test_a_retry_launches_only_on_the_change_request_it_was_pinned_to(self):
         # F2: another change request is latest now; the retry does not launch.

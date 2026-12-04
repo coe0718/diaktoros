@@ -170,8 +170,8 @@ def _ci_hold_text(head: str, checks, fixing: bool, red: bool, review_only: bool,
 
 def _nudged(row, prompt: str) -> str:
     """The turn's prompt, with the publish nudge when an earlier turn at this row ended without
-    publishing (and a fix turn's retry's, #2789): placed before "This round", not first, so a
-    retry's prompt keeps the same stable prefix (#1649)."""
+    publishing, and a fix turn's retry's (#2789): before "This round", so a retry's prompt keeps
+    the same stable prefix (#1649)."""
     from .. import fix_retry, prompts
     nudge = (run_supervisor.PUBLISH_NUDGE if run_supervisor.unpublished_before(row) else ''
              ) + fix_retry.prompt_nudge(row)
@@ -1146,7 +1146,8 @@ class ClaimAndLaunch(TurnHolds):
                 raise ValueError('fixer verdict no longer current')
             if self._policy_hold(turn):
                 return None
-            self.record_verdict(turn.run_id, turn.owner, latest.get('id'))
+            self.record_verdict(turn.run_id, turn.owner, latest.get('id'),
+                                run_supervisor.unpublished_before(row))
         elif row['seat'] == 'adjudicator':
             # Again before launch: the claim's reads may be minutes old; a moved or approved head's ruling is noise.
             status, facts = pr_facts.adjudication_state(loop, row, self.db)
@@ -1327,6 +1328,8 @@ class ClaimAndLaunch(TurnHolds):
             if recorded:
                 turn.error = (f"verdict recorded, then the turn exited with status {turn.rc} "
                               "(its output is in the run's detail)")
+        from .. import fix_retry
+        fix_retry.settle(turn)      # #2789
         state = self.complete_uncertain(
             run_id, owner, turn.rc, turn.error, stopped=turn.stopped, retry=turn.retry,
             detail=run_supervisor.output_detail(observed.get('stdout'), observed.get('stderr'),

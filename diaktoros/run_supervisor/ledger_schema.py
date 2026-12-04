@@ -268,6 +268,10 @@ MIGRATIONS = (
     # and a retry pinned to it launches only while it is still the latest. NULL: not a verdict's
     # fix turn, or one from before.
     ("verdict_id", "ALTER TABLE runs ADD COLUMN verdict_id INTEGER", ()),
+    # 1 once a fix turn's row launched #144's re-run (``unpublished_before`` at its launch,
+    # written with ``verdict_id``): that re-run is the turn's one re-run, so the sweep owes it no
+    # retry after (#2789). NULL: none launched, or a row from before.
+    ("reran", "ALTER TABLE runs ADD COLUMN reran INTEGER", ()),
 )
 
 

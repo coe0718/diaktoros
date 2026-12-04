@@ -113,14 +113,22 @@ answered when it launches. The watchdog's sweep queues one more fix turn at the 
 
 The retry's claim and launch check that the change request it was queued for is still the latest
 one there. The retry is told that the turn before it ran out of steps, and it sees that turn's
-note. Like the fixer's nudge, it is told to push only finished, tested fixes. There is one retry
-per head, and a retry that ends without calling the broker is not run again (#144's re-run is
-for first attempts).
+note. Like the fixer's nudge, it is told to push only finished, tested fixes.
+
+A fix turn gets one re-run, whichever comes first:
+
+- A turn that exits without calling the broker gets #144's re-run of the same row. The sweep
+  then queues no retry after it, however that re-run ends.
+- Otherwise there is one retry per head. Once the retry's model has answered, that attempt is
+  its last: a non-zero exit is not retried, and it does not wait out a held account (the hold
+  still stands for other turns). A retry that ends without calling the broker is not run again
+  either. A retry that never reached the model (staging, prefetch, a provider that never
+  answered) keeps the worker's usual retries.
 
 A fix turn that ends without a write sends a `failed` notice (urgent) that says what comes next,
 however it ended: the retry, or `hermes dk unstick --loop <loop> --pr N`, which re-arms the fix
-turn. `unstick` covers a retry that ended the same way, a turn that was never nudged or was
-killed by its budget, and a retry that could not run.
+turn. `unstick` covers a retry that ended the same way, a turn that was never nudged, was killed
+by its budget or already had #144's re-run, and a retry that could not run.
 
 ### A head sent back before its review
 

@@ -6,8 +6,10 @@ move it: no review is owed, and ``fix_rescue`` never re-runs a turn that ran (#2
 queues one more fix turn at that head under its own turn key, pinned to the change request the
 first one answered (``runs.verdict_id``, written at its launch), while that is still the latest
 effective verdict there and the fixer's daily turn cap has room. The claim and the launch check
-the pin again (``current``). That turn is shown the note the first one left. Once per head: a retry that also
-ends writeless, a writeless turn that was never nudged or that the turn budget killed, is the
+the pin again (``current``). That turn is shown the note the first one left. One re-run per fix
+turn: none after #144's re-run of the same row (``runs.reran``), and a retry whose model answered
+ends with that attempt, never re-run by the worker (``settle``). A retry that also ends writeless,
+a writeless turn that was never nudged, already re-run or killed by the turn budget, is the
 operator's, and its ``failed`` notice names ``hermes dk unstick`` (``failed_tail``).
 """
 from __future__ import annotations
@@ -75,11 +77,29 @@ def ran_out(run: sqlite3.Row) -> bool:
             and BUDGET_KILL not in str(run['error'] or ''))
 
 
+def retryable(run: sqlite3.Row) -> bool:
+    """Whether the gate's fix turn ``run`` ran out of steps having had no re-run: not after
+    #144's re-run of its row (``reran``), which was its one."""
+    return ran_out(run) and not run['reran']
+
+
+def settle(turn) -> None:
+    """A fix turn's retry whose model answered (the proxy counted its output) ends with that
+    attempt: no backed-off retry after a non-zero exit, no wait for a held account (the hold
+    stands for other turns), so its ``failed`` notice names ``unstick`` at once. One that never
+    reached the model (staging, prefetch, a provider that never answered) keeps them."""
+    row = turn.row
+    if (row is not None and row['seat'] == 'fixer' and is_retry(row['turn_key'])
+            and int(turn.observed.get('tokens_out') or 0) > 0):
+        turn.retry, turn.paced_until = False, None
+
+
 def owed(loop: dict, db, number: int, head: str, latest: dict) -> str | None:
     """The id of the fix turn at ``head`` owed its one retry, else ''; None when the ledger cannot
     be read (a later sweep decides). ``latest`` is the change request standing at ``head``: the
     gate's own turn there answered exactly it (``verdict_id``), ran out of steps and ended
-    writeless; no fixer turn is out at this head and no retry was ever queued here."""
+    writeless with no re-run yet (``retryable``); no fixer turn is out at this head and no retry
+    was ever queued here."""
     review = latest.get('id')
     if type(review) is not int:
         return ''
@@ -90,13 +110,13 @@ def owed(loop: dict, db, number: int, head: str, latest: dict) -> str | None:
         con.row_factory = sqlite3.Row
         try:
             rows = con.execute("SELECT id, state, error, COALESCE(turn_key, '') AS turn_key, "
-                               "nudged, verdict_id FROM runs WHERE repo=? AND pr=? AND head=? "
+                               "nudged, verdict_id, reran FROM runs WHERE repo=? AND pr=? AND head=? "
                                "AND seat='fixer'", (loop['repo'], number, head)).fetchall()
             if any(is_retry(r['turn_key']) or r['state'] in run_supervisor.NOT_ENDED
                    for r in rows):
                 return ''
             first = next((r for r in rows if not r['turn_key']), None)
-            if (first is None or first['verdict_id'] != review or not ran_out(first)
+            if (first is None or first['verdict_id'] != review or not retryable(first)
                     or not writeless(con, first)):
                 return ''
             return first['id']
@@ -125,12 +145,12 @@ def failed_tail(con, run_id: str, loop_id: str) -> str:
     it, or the ``unstick`` that re-arms it. '' for any other run: only a verdict's fix turn (the
     gate's key, or a retry) answers a change request."""
     run = con.execute("SELECT id, pr, seat, state, error, COALESCE(turn_key, '') AS turn_key, "
-                      "nudged FROM runs WHERE id=?", (run_id,)).fetchone()
+                      "nudged, reran FROM runs WHERE id=?", (run_id,)).fetchone()
     if (run is None or run['seat'] != 'fixer' or (run['turn_key'] and not is_retry(run['turn_key']))
             or not writeless(con, run)):
         return ''
     unstick = f"`hermes dk unstick --loop {loop_id} --pr {run['pr']}`"
-    if not run['turn_key'] and ran_out(run):
+    if not run['turn_key'] and retryable(run):
         return (" — it ran out of steps and pushed nothing. While the change request stands and "
                 "the fixer's daily cap has room, the sweep queues one retry at this head, which "
                 f"sees any note this turn left; if none runs, or it ends the same way, {unstick} "
