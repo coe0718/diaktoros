@@ -25,7 +25,7 @@ SKIPPED_SHOWN = 60
 
 # Reading the log itself is ``unittest_log``'s. Bumped when it reads a log differently, so that
 # results parsed before are not reused (#2863 review, F3).
-PARSER = 2
+PARSER = 3
 _ANSI, _RANK, parse = unittest_log.ANSI, unittest_log.RANK, unittest_log.parse
 # A finding that blocks only because the seat could not run the test itself (#763). Words that can
 # describe the code's behaviour (unavailable, not installed, cannot run) count only when the same
