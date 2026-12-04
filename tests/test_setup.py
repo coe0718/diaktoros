@@ -51,7 +51,12 @@ def host_layout(root: pathlib.Path) -> dict[str, pathlib.Path]:
     (venv / "bin" / "hermes").write_text("")
     rust = root / "rustup" / "toolchains" / "stable-x86_64-unknown-linux-gnu"
     (rust / "bin").mkdir(parents=True)
-    (rust / "bin" / "cargo").write_text("")
+    # A pair that runs: where there is a sandbox, setup's live toolchain checks ask it which
+    # cargo and rustc a seat runs (``runtime:rust:seat``, #2841), and an empty file is a
+    # recorded toolchain that does not run.
+    for tool in ("cargo", "rustc"):
+        (rust / "bin" / tool).write_text("#!/bin/sh\nexit 0\n")
+        (rust / "bin" / tool).chmod(0o755)
     return {"source": source, "venv": venv, "runtime": python, "rust": rust}
 
 

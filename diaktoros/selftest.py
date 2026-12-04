@@ -325,20 +325,22 @@ def _check_node_runtime(report: Report, settings: dict) -> None:
         report.add(step, "runtime:node", WARN, f"{detail} (optional)", fix)
 
 
-def _rust(settings: dict) -> Path | None:
-    """The recorded toolchain, or ``None``: then nothing is mounted at ``/opt/rust`` and a seat
-    runs only a cargo already on its PATH (``deps.seat_tools``)."""
+def _mounts(settings: dict) -> dict:
+    """What a turn mounts from the runtime file: the venv, the runtime and every recorded
+    optional runtime. ``check_build`` asks and builds with all of them, because each is a
+    directory on a seat's PATH and any can hold the cargo a turn runs (#2855 review, F3)."""
     from . import runtime_detect
-    return runtime_detect.recorded_rust(settings)
+    paths = runtime_detect.turn_paths(settings)
+    return {key: paths[key] for key in ("venv", "runtime", "rust", "node", "go")}
 
 
 def _prefetch(checkout: Path, cache, settings: dict) -> list:
-    """``deps.prepare`` as a turn asks it: the recorded toolchain, else the cargo and rustc a
-    probe finds in the sandbox ``check_build`` runs its build in (the venv, the runtime, no
-    Node)."""
+    """``deps.prepare`` as a turn asks it: fetched with the cargo and rustc a probe finds in a
+    sandbox mounted as ``check_build``'s build is, which is as a turn's is (``_mounts``)."""
     from . import deps
-    return deps.prepare(checkout, cache, _rust(settings),
-                        seat=(settings["venv"], settings["runtime"], None))
+    m = _mounts(settings)
+    return deps.prepare(checkout, cache, m["rust"],
+                        seat=(m["venv"], m["runtime"], m["node"], m["go"]))
 
 
 def _no_cargo(rust) -> bool:
@@ -1053,9 +1055,8 @@ def check_build(report: Report, loop: dict, settings: dict | None, pr: dict | No
         query = root / "query.txt"
         query.write_text("selftest\n")
         try:
-            result = contained.run(code=scratch["code"], venv=Path(settings["venv"]),
-                                   runtime=Path(settings["runtime"]), home=scratch["home"],
-                                   checkout=checkout, rust=_rust(settings), query=query,
+            result = contained.run(code=scratch["code"], home=scratch["home"],
+                                   checkout=checkout, query=query, **_mounts(settings),
                                    entry=["/bin/sh", "-c", "cargo metadata --format-version 1 "
                                           "--locked --offline >/dev/null"],
                                    dependency_caches={"rust": rust.cache} if rust.ready else {},
