@@ -890,6 +890,9 @@ class InferenceCapability:
         self.nudge_steps = nudge_steps
         self.nudge_text = nudge_text
         self.nudged = 0
+        # Replies the provider answered (below 400) that reached the agent, whole or in part,
+        # whether or not they reported usage (#2789): what tells a turn the model answered.
+        self.answered = 0
         self.used = 0
         self.lock = threading.Lock()
         self.directory = Path(socket_dir)
@@ -1000,9 +1003,13 @@ class InferenceCapability:
             self.nudged += 1
             return nudged
 
-    def add_usage(self, meter: 'UsageMeter') -> None:
-        """Add one reply's tokens (and the cost the provider reported) to this turn's totals (#480)."""
+    def add_usage(self, meter: 'UsageMeter', status: int = 0, seen: bytes = b'') -> None:
+        """Add one reply's tokens (and the cost the provider reported) to this turn's totals (#480),
+        and count it ``answered`` when it is the provider's answer (``status`` below 400) and some
+        of it (``seen``) reached the agent (#2789)."""
         with self.lock:
+            if status < 400 and seen:
+                self.answered += 1
             self.tokens_in += meter.tokens_in
             self.tokens_out += meter.tokens_out
             if meter.cache_read is None and meter.tokens_in > 0:
@@ -1105,7 +1112,7 @@ class InferenceCapability:
                     _relay(self, status, content_type, data, seen, meter)
                 finally:
                     meter.finish()
-                    capability.add_usage(meter)
+                    capability.add_usage(meter, status, seen)
                     reply = reply_activity(bytes(seen), _is_stream(content_type))
                     capability.last_activity = (f"{capability.last_activity} → then {reply}"
                                                 if reply else capability.last_activity)

@@ -119,11 +119,14 @@ A fix turn gets one re-run, whichever comes first:
 
 - A turn that exits without calling the broker gets #144's re-run of the same row. The sweep
   then queues no retry after it, however that re-run ends.
-- Otherwise there is one retry per head. Once the retry's model has answered, that attempt is
-  its last: a non-zero exit is not retried, and it does not wait out a held account (the hold
-  still stands for other turns). A retry that ends without calling the broker is not run again
-  either. A retry that never reached the model (staging, prefetch, a provider that never
-  answered) keeps the worker's usual retries.
+- Otherwise there is one retry per head.
+
+Once that re-run's or that retry's model has answered, the attempt is its last: a non-zero exit
+is not retried, and it does not wait out a held account (the hold still stands for other turns).
+"Answered" means the proxy relayed a reply from the provider that was not an error, whether or
+not the reply reported its token usage. A retry that ends without calling the broker is not run
+again either. An attempt that never reached the model (staging, prefetch, a provider that never
+answered) keeps the worker's usual retries.
 
 A fix turn that ends without a write sends a `failed` notice (urgent) that says what comes next,
 however it ended: the retry, or `hermes dk unstick --loop <loop> --pr N`, which re-arms the fix

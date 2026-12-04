@@ -7,8 +7,8 @@ queues one more fix turn at that head under its own turn key, pinned to the chan
 first one answered (``runs.verdict_id``, written at its launch), while that is still the latest
 effective verdict there and the fixer's daily turn cap has room. The claim and the launch check
 the pin again (``current``). That turn is shown the note the first one left. One re-run per fix
-turn: none after #144's re-run of the same row (``runs.reran``), and a retry whose model answered
-ends with that attempt, never re-run by the worker (``settle``). A retry that also ends writeless,
+turn: none after #144's re-run of the same row (``runs.reran``), and the attempt of a retry or of
+that re-run whose model answered is its last, never re-run by the worker (``settle``). A retry that also ends writeless,
 a writeless turn that was never nudged, already re-run or killed by the turn budget, is the
 operator's, and its ``failed`` notice names ``hermes dk unstick`` (``failed_tail``).
 """
@@ -84,13 +84,18 @@ def retryable(run: sqlite3.Row) -> bool:
 
 
 def settle(turn) -> None:
-    """A fix turn's retry whose model answered (the proxy counted its output) ends with that
-    attempt: no backed-off retry after a non-zero exit, no wait for a held account (the hold
-    stands for other turns), so its ``failed`` notice names ``unstick`` at once. One that never
-    reached the model (staging, prefetch, a provider that never answered) keeps them."""
+    """The attempt of a verdict's fix turn that has had its one re-run (a retry, or the gate's
+    row from #144's re-run on: ``unpublished_before`` or ``reran``) ends there once its model
+    answered (the proxy relayed a reply, ``answered``, usage reported or not): no backed-off
+    retry after a non-zero exit, no wait for a held account (the hold stands for other turns),
+    so its ``failed`` notice names ``unstick`` at once. One that never reached the model
+    (staging, prefetch, a provider that never answered) keeps them."""
     row = turn.row
-    if (row is not None and row['seat'] == 'fixer' and is_retry(row['turn_key'])
-            and int(turn.observed.get('tokens_out') or 0) > 0):
+    if row is None or row['seat'] != 'fixer':
+        return
+    key = row['turn_key']
+    reran = not key and (run_supervisor.unpublished_before(row) or row['reran'])
+    if (is_retry(key) or reran) and int(turn.observed.get('answered') or 0) > 0:
         turn.retry, turn.paced_until = False, None
 
 

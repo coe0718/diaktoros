@@ -10,9 +10,13 @@ from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import contextlib
+import http.server
 import json
+import os
 import sqlite3
 import sys
+import tempfile
+import threading
 import time
 import types
 import unittest
@@ -24,7 +28,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import test_fix_rescue as tfr  # noqa: E402
 import test_fixer_gating as fg  # noqa: E402
 import test_seat_models as tsm  # noqa: E402
-from diaktoros import config, explain_next, fix_retry, gate, gh, observer, pacing  # noqa: E402
+from diaktoros import config, explain_next, fix_retry, gate, gh, inference_proxy  # noqa: E402
+from diaktoros import observer, pacing  # noqa: E402
 from diaktoros import prompts, run_supervisor, trusted_turn  # noqa: E402
 from diaktoros.run_supervisor import pr_facts, turn_prompts, turns  # noqa: E402
 from diaktoros.state import ledger  # noqa: E402
@@ -264,9 +269,9 @@ class Worker(tsm.Base):
 
     LATEST = {**fg.verdict(), "commit_id": tsm.HEAD}
 
-    ANSWERED = {"tokens_in": 10, "tokens_out": 2, "nudged": 3}
+    ANSWERED = {"tokens_in": 10, "tokens_out": 2, "nudged": 3, "answered": 4}
 
-    def run_fix(self, turn, key="", latest=None, retries=0, again=None, observed=None):
+    def run_fix(self, turn, key="", latest=None, retries=None, again=None, observed=None):
         """The worker's production turn for a fixer row under ``key`` (or the next attempt of
         row ``again``), with ``latest`` the verdict at the head and ``observed`` what the proxy
         counted: the run's (state, error, nudged, verdict_id), and its id."""
@@ -281,7 +286,7 @@ class Worker(tsm.Base):
                 self.sup.enqueue(delivery, "acme/widgets", 7, tsm.HEAD, "fixer", turn_key=key)
         with ledger.connect(self.sup.db) as con:
             con.execute("UPDATE runs SET state='launching', owner='w', generation='g', "
-                        "push_admitted=1, retries=? WHERE delivery=? OR id=?",
+                        "push_admitted=1, retries=COALESCE(?, retries) WHERE delivery=? OR id=?",
                         (retries, delivery if again is None else None, again))
             run_id = again or con.execute("SELECT id FROM runs WHERE delivery=?",
                                           (delivery,)).fetchone()[0]
@@ -345,14 +350,15 @@ class Worker(tsm.Base):
                                            + " (it never called the broker)")
 
     def test_after_144s_re_run_of_the_row_no_retry_is_owed(self):
-        # Review of #2867 round 2: #144's re-run is the fix turn's one re-run, however it ends.
+        # Review of #2867 rounds 2 and 3: #144's re-run is the fix turn's one re-run, and it ends
+        # at once, however it ends, with the row's own retry count (round 3: not one injected).
         exited = lambda: 1  # noqa: E731
-        for end, retries in ((self.unpublished, 0), (exited, run_supervisor.MAX_RETRIES - 1)):
+        for end in (self.unpublished, exited):
             with self.subTest(end=end):
                 self.setUp()
                 row, run_id = self.run_fix(self.unpublished)
                 self.assertEqual(row[0], "waiting", "#144's re-run")
-                row, _ = self.run_fix(end, again=run_id, retries=retries)
+                row, _ = self.run_fix(end, again=run_id)
                 self.assertEqual((row[0], row[2], row[3]), ("failed", 3, 5))
                 self.assertEqual(self.owed(), "")
                 self.assertTrue(any("unstick --loop demo --pr 7" in o and "one retry" not in o
@@ -377,8 +383,30 @@ class Worker(tsm.Base):
                 self.assertTrue(any("unstick --loop demo --pr 7" in o for o in self.notified),
                                 self.notified)
 
+    def test_after_144s_re_run_an_attempt_whose_model_answered_is_its_last(self):
+        # Review of #2867 round 3, F3: nor does it wait out a held account. An attempt that never
+        # reached the model keeps its retries, and the next one that did is still the last.
+        held = {**self.ANSWERED, "rate_limited_until": time.time() + 600}
+        _, run_id = self.run_fix(self.unpublished)
+        row, _ = self.run_fix(lambda: 1, again=run_id, observed=held)
+        self.assertEqual(row[0], "failed")
+        self.assertTrue(any("unstick --loop demo --pr 7" in o for o in self.notified),
+                        self.notified)
+        self.setUp()
+        _, run_id = self.run_fix(self.unpublished)
+        row, _ = self.run_fix(lambda: 1, again=run_id, observed={"answered": 0})
+        self.assertEqual(row[:2], ("waiting", "turn exited with status 1"))
+        row, _ = self.run_fix(lambda: 1, again=run_id)
+        self.assertEqual(row[:2], ("failed", "turn exited with status 1"))
+
+    def test_a_reply_with_no_usage_is_still_an_answer(self):
+        # Review of #2867 round 3, F5: the provider reported no usage, so no output tokens.
+        row, _ = self.run_fix(lambda: 1, key=RETRY, observed={"tokens_out": 0, "answered": 1})
+        self.assertEqual(row[0], "failed")
+
     def test_a_retry_that_never_reached_the_model_keeps_its_retries(self):
-        row, _ = self.run_fix(lambda: 1, key=RETRY, observed={"tokens_in": 0, "tokens_out": 0})
+        row, _ = self.run_fix(lambda: 1, key=RETRY,
+                              observed={"tokens_in": 0, "tokens_out": 0, "answered": 0})
         self.assertEqual(row[:2], ("waiting", "turn exited with status 1"))
 
     def test_a_retry_launches_only_on_the_change_request_it_was_pinned_to(self):
@@ -415,6 +443,56 @@ class Worker(tsm.Base):
                     run_supervisor.Supervisor(self.root / "claim.sqlite")._claim_read_fixer(
                         row, read)
                 self.assertEqual((read.superseded, read.read_error), (superseded, ""))
+
+
+class Answered(unittest.TestCase):
+    """What tells a turn its model answered (review of #2867 round 3, F5): a reply the proxy
+    relayed below 400, whether or not it reported usage; not a provider's error."""
+
+    def test_a_reply_without_usage_counts_and_an_error_does_not(self):
+        text = json.dumps({"choices": [{"message": {"content": "fixed it"}}]}).encode()
+        stream = b'data: {"choices": [{"delta": {"content": "fixed"}}]}\n\n'
+        replies = [(200, "application/json", text), (500, "application/json", b'{"error": "x"}'),
+                   (200, "text/event-stream", stream)]
+        served = []
+
+        class Upstream(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                status, label, data = replies[len(served)]
+                served.append(1)
+                self.send_response(status)
+                self.send_header("Content-Type", label)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        upstream = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+        thread = threading.Thread(target=upstream.serve_forever)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as d, \
+                    inference_proxy.InferenceCapability(
+                        Path(d) / "cap", f"http://127.0.0.1:{upstream.server_port}"
+                        f"{inference_proxy.PATH}", "DUMMY_KEY", model="m", quota=3) as cap:
+                for _ in replies:
+                    conn = inference_proxy._UnixHTTP(str(cap.socket_path))
+                    conn.request("POST", inference_proxy.PATH, body=b'{"messages": []}')
+                    conn.getresponse().read()
+                    conn.close()
+                for _ in range(100):                      # the handler records after relaying
+                    if cap.answered == 2:
+                        break
+                    threading.Event().wait(0.02)
+                usage = trusted_turn.usage_of(cap)
+                self.assertEqual((usage["answered"], usage["tokens_out"]), (2, 0))
+        finally:
+            upstream.shutdown()
+            upstream.server_close()
+            thread.join()
 
 
 class Recorded(Ledger):
