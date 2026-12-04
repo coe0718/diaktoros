@@ -422,6 +422,25 @@ class CITestsBroker(pv.Broker):
         _, _, reads = self.log_reads()
         self.assertEqual(reads, 2)
 
+    def test_results_parsed_by_an_older_parser_are_not_reused(self):
+        # #2863 review, F3: a completed job's parsed results are kept for good. One kept by the
+        # parser that could not read documented tests would stay wrong after the upgrade.
+        from diaktoros import ci_cache
+        log = "test_plain (m.C.test_plain) ... ok\ntest_doc (m.C.test_doc)\nDocumented. ... FAIL\n"
+        state = ci.CIState(passed=["tests (3.14)"], ids={"tests (3.14)": 11})
+        old_key = ("test-results", HEAD, 11, ci_tests.LOG_LIMIT)
+        ci_cache.save(self.loop, *old_key, value={"tests": {"m.C.test_plain": "ok"}})
+        self.assertEqual(ci_cache.load(self.loop, *old_key), {"tests": {"m.C.test_plain": "ok"}},
+                         "the old entry is there to be found")
+        reads = []
+        with mock.patch.object(gh_text, "read_text",
+                               side_effect=lambda *a, **k: reads.append(1) or log):
+            first = ci_tests.read(self.loop, state, ["tests (3.14)"], HEAD)
+            second = ci_tests.read(self.loop, state, ["tests (3.14)"], HEAD)
+        self.assertEqual(first, {"m.C.test_plain": "ok", "m.C.test_doc": "FAIL"})
+        self.assertEqual((second, len(reads)), (first, 1), "read once, then kept under the new key")
+        self.assertGreaterEqual(ci_tests.PARSER, 2)
+
     def test_an_empty_log_is_not_kept_for_the_next_read(self):
         logs = iter(["", LOG_OK])           # GitHub can publish a completed job's log late
         state = ci.CIState(passed=["tests (3.14)"], ids={"tests (3.14)": 11})
@@ -484,6 +503,348 @@ class CITestsUnit(unittest.TestCase):
                "test_one_line (m.C.test_one_line) ... ok\n")
         self.assertEqual(ci_tests.parse(log), {"m.C.test_sub": "ERROR", "m.C.test_mixed": "ok",
                                                "m.C.test_one_line": "FAIL"})
+
+    def test_a_test_with_a_docstring_is_read_from_the_two_lines_unittest_prints_for_it(self):
+        # unittest -v prints a documented test's id on one line and "<docstring> ... <result>"
+        # on the next. Neither line matched, so every documented test read as missing and a
+        # change proof reported it missing on the head that added it (#2855 review, F5).
+        # (No docstring here on purpose: an old parser must be able to see this test fail.)
+        log = ("test_ok (m.C.test_ok)\n"
+               "It works. ... ok\n"
+               "2026-01-01T00:00:00Z test_stamped (m.C.test_stamped)\n"
+               "2026-01-01T00:00:00Z #2841: with a `cargo` ahead ... FAIL\n"
+               "test_skip (m.C.test_skip)\n"
+               "Skips. ... skipped 'no bwrap'\n"
+               "test_logs (m.C.test_logs)\n"
+               "Prints first. ... noise ... ok\n"
+               "FAIL\n"
+               "test_says_ok_then_errors (m.C.test_says_ok_then_errors)\n"
+               "Lies. ... ok\n"
+               "ERROR\n"
+               "test_sub (m.C.test_sub)\n"
+               "Has subtests. ... \n"
+               "  test_sub (m.C.test_sub) (i=2)\n"
+               "Has subtests. ... FAIL\n"
+               "test_plain (m.C.test_plain) ... ok\n")
+        self.assertEqual(ci_tests.parse(log), {
+            "m.C.test_ok": "ok", "m.C.test_stamped": "FAIL", "m.C.test_skip": "skipped",
+            "m.C.test_logs": "FAIL", "m.C.test_says_ok_then_errors": "ERROR",
+            "m.C.test_sub": "FAIL", "m.C.test_plain": "ok"})
+
+    def test_an_id_alone_starts_a_test_only_where_unittest_could_have_written_it(self):
+        # #2863 review, F2 (twice) and F4. A running test can print an id-like line, and a
+        # ` ... ` line after it. While a test is waiting for its result those are its output:
+        # the real test keeps its result and no other test appears. Once it has its result,
+        # the next id alone is a documented test, as it must be for those to be read at all.
+        log = ("test_real (m.C.test_real) ... \n"
+               "test_other (m.C.test_other)\n"
+               "progress ... ok\n"
+               "FAIL\n"
+               "test_documented (m.C.test_documented)\n"
+               "Reads after a settled test. ... ok\n"
+               "test_doc_prints (m.C.test_doc_prints)\n"
+               "Documented, then prints an id. ... test_ghost (m.C.test_ghost)\n"
+               "test_ghost2 (m.C.test_ghost2)\n"
+               "more ... ok\n"
+               "ERROR\n"
+               "test_plain (m.C.test_plain) ... ok\n")
+        self.assertEqual(ci_tests.parse(log), {
+            "m.C.test_real": "FAIL", "m.C.test_documented": "ok",
+            "m.C.test_doc_prints": "ERROR", "m.C.test_plain": "ok"})
+
+    RULE, DASH = "=" * 70 + "\n", "-" * 70 + "\n"
+
+    def test_unittests_summary_decides_what_the_lines_cannot(self):
+        # #2863 review, rounds 2 and 3. The lines above the summary can be printed by a test.
+        # Two things cannot: how many tests unittest says it ran, and its failure banners (the
+        # last failures+errors of them before "Ran N", each after a rule). A run whose lines
+        # start more tests than ran is not read line by line at all.
+        banners = (self.RULE + "FAIL: test_a (m.C.test_a)\n" + self.DASH + "AssertionError: x\n\n"
+                   + self.RULE + "ERROR: test_c (m.C.test_c) (i=2)\nDocumented.\n" + self.DASH
+                   + "RuntimeError\n\n" + self.RULE + "ERROR: setUpClass (m.D)\n" + self.DASH)
+        lines = ("test_a (m.C.test_a) ... ok\n"          # printed "ok", then failed
+                 "test_b (m.C.test_b)\n"                 # printed by test_a: no such test
+                 "progress ... ok\n"
+                 "FAIL\n"
+                 "test_c (m.C.test_c) ... ok\n\n")
+        told = "Ran 2 tests in 0.001s\n\nFAILED (failures=1, errors=2)\n"
+        self.assertEqual(ci_tests.parse(lines + banners + self.DASH + told),
+                         {"m.C.test_a": "FAIL", "m.C.test_c": "ERROR"},
+                         "three starts, two ran: only what unittest says failed is reported")
+        message = ("test_p (m.C.test_p) ... FAIL\ntest_q (m.C.test_q) ... ok\n\n"
+                   + self.RULE + "FAIL: test_p (m.C.test_p)\n" + self.DASH
+                   + "AssertionError: the log held\n\n" + self.RULE + "FAIL: test_q (m.C.test_q)\n"
+                   + self.DASH + "\n" + self.DASH + "Ran 2 tests in 0.1s\n\nFAILED (failures=1)\n")
+        self.assertEqual(ci_tests.parse(message), {"m.C.test_p": "FAIL"},
+                         "banner text inside a failing test's own message does not fail the "
+                         "test it names; with two banners for one failure no pass is credited")
+        self.assertEqual(ci_tests.parse(lines + banners),
+                         {"m.C.test_a": "ok", "m.C.test_b": "FAIL", "m.C.test_c": "ok"},
+                         "a log cut before its summary is read line by line, as it always was")
+        ok_run = ("test_a (m.C.test_a) ... ok\n"
+                  "test_b (m.C.test_b) ... " + self.RULE.strip() + "\n"
+                  "FAIL: test_a (m.C.test_a)\n" + self.DASH + "ok\n\n" + self.DASH
+                  + "Ran 2 tests in 0.001s\n\nOK\n")
+        self.assertEqual(ci_tests.parse(ok_run), {"m.C.test_a": "ok", "m.C.test_b": "ok"},
+                         "a banner a passing test printed is its output: unittest said OK")
+        two = ("test_a (m.C.test_a) ... ok\n\n" + self.DASH + "Ran 1 test in 0.1s\n\nOK\n"
+               "test_a (m.C.test_a) ... ok\ntest_z (m.C.test_z) ... ok\n\n" + self.DASH
+               + "Ran 1 test in 0.1s\n\nOK (skipped=1)\n"
+               "test_y (m.C.test_y) ... skipped 'x'\n")
+        self.assertEqual(ci_tests.parse(two), {"m.C.test_a": "ok", "m.C.test_y": "skipped"},
+                         "each run is checked on its own; one that does not add up taints no other")
+
+    STAMP = "2026-01-01T00:00:00.1234567Z "
+
+    def real_run(self, body: str) -> str:
+        # What this interpreter's ``unittest -v`` prints for a generated module.
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "test_sample.py").write_text("import sys, unittest\n"
+                                                   "class C(unittest.TestCase):\n" + body)
+            ran = subprocess.run([sys.executable, "-I", "-m", "unittest", "discover", "-v", "-s",
+                                  tmp, "-p", "test_sample.py"],
+                                 capture_output=True, text=True, timeout=120)
+        return ran.stdout + ran.stderr
+
+    def test_a_stamped_log_reads_as_the_bare_one_with_output_and_subtests_together(self):
+        # #2863 review, F1: the shapes were each tested alone. With a CI timestamp on every
+        # line, a test that printed "ok" and then failed, and a failing subtest (documented or
+        # not), read as ok: the stamp sits before a subtest line's indentation, and a bare
+        # result word after printed output had no stamp handling.
+        log = self.real_run(
+            "    def test_print(self):\n"
+            "        sys.stderr.write('ok\\n'); sys.stderr.flush(); self.fail('x')\n"
+            "    def test_sub(self):\n"
+            "        for i in (1, 2):\n            with self.subTest(i=i):\n"
+            "                self.assertEqual(i, 1)\n"
+            "    def test_doc_print(self):\n        \"\"\"Documented.\"\"\"\n"
+            "        sys.stderr.write('ok\\n'); sys.stderr.flush(); self.fail('x')\n"
+            "    def test_doc_sub(self):\n        \"\"\"Documented.\"\"\"\n"
+            "        for i in (1, 2):\n            with self.subTest(i=i):\n"
+            "                self.assertEqual(i, 1)\n"
+            "    def test_fine(self):\n        \"\"\"Documented.\"\"\"\n")
+        want = {"test_sample.C.test_print": "FAIL", "test_sample.C.test_sub": "FAIL",
+                "test_sample.C.test_doc_print": "FAIL", "test_sample.C.test_doc_sub": "FAIL",
+                "test_sample.C.test_fine": "ok"}
+        self.assertEqual(ci_tests.parse(log), want)
+        self.assertEqual(ci_tests.parse(self.stamped(log)), want,
+                         "and the same with every line stamped")
+        self.assertEqual(ci_tests.parse("FIZZ ok\ntest_a (m.C.test_a) ... \nBUZZ FAIL\n"), {},
+                         "only a timestamp is taken off a line, not any word ending in Z")
+
+    def stamped(self, log: str) -> str:
+        return "".join(self.STAMP + line + "\n" for line in log.splitlines())
+
+    def test_a_real_test_that_prints_an_id_like_line_keeps_its_own_result(self):
+        # Round 1's report, and round 2's variant with a ` ... ` progress line right after it.
+        for printed in ("\\ntest_other (m.C.test_other)\\n",
+                        "\\ntest_other (m.C.test_other)\\nprogress ... ok\\n"):
+            log = self.real_run(
+                "    def test_real(self):\n"
+                f"        sys.stderr.write('{printed}'); sys.stderr.flush()\n"
+                "        self.fail('x')\n")
+            for text in (log, self.stamped(log)):
+                with self.subTest(printed=printed, stamped=text is not log):
+                    self.assertEqual(ci_tests.parse(text), {"test_sample.C.test_real": "FAIL"})
+
+    def test_a_docstring_that_looks_like_a_result_line_is_still_the_docstring(self):
+        # #2863 review, F5: the line after a documented test's id is its docstring whatever it
+        # looks like. Read as another test's result, the documented failure was lost.
+        log = self.real_run(
+            "    def test_doc(self):\n        \"\"\"test_other (m.C.test_other)\"\"\"\n"
+            "        self.fail('x')\n"
+            "    def test_doc_ok(self):\n        \"\"\"test_more (m.C.test_more) ... FAIL\"\"\"\n")
+        for text in (log, self.stamped(log)):
+            self.assertEqual(ci_tests.parse(text), {"test_sample.C.test_doc": "FAIL",
+                                                    "test_sample.C.test_doc_ok": "ok"})
+
+    def test_two_runs_that_print_the_same_bytes_are_told_apart_by_the_banners(self):
+        # What cannot be decided from the lines above the summary, shown rather than claimed.
+        # ``honest``: test_a passes; a documented test_b prints "ok" and fails. ``mimic``: a
+        # lone test_a prints exactly what unittest printed for that, and fails. The two streams
+        # are identical up to the summary, so no reading of those lines can be right for both.
+        honest = self.real_run(
+            "    def test_a(self):\n        pass\n"
+            "    def test_b(self):\n        \"\"\"progress\"\"\"\n"
+            "        sys.stderr.write('ok\\n'); sys.stderr.flush(); self.fail('x')\n")
+        mimic = self.real_run(
+            "    def test_a(self):\n"
+            "        sys.stderr.write('ok\\ntest_b (test_sample.C.test_b)\\nprogress ... ok\\n')\n"
+            "        sys.stderr.flush(); self.fail('x')\n")
+        rule = "=" * 70
+        self.assertEqual(honest.split(rule)[0], mimic.split(rule)[0], "the same bytes")
+        self.assertEqual(ci_tests.parse(honest), {"test_sample.C.test_a": "ok",
+                                                  "test_sample.C.test_b": "FAIL"})
+        self.assertEqual(ci_tests.parse(mimic), {"test_sample.C.test_a": "FAIL"},
+                         "one test ran and two were started: only unittest's banner is believed")
+        self.assertEqual(ci_tests.parse(self.stamped(mimic)), {"test_sample.C.test_a": "FAIL"})
+
+    def test_a_test_cannot_credit_an_invented_test_as_passing(self):
+        # #2863 review, round 3, F2: a lone test printed "ok", a made-up documented test ending
+        # "Doc ... ok", and the start of a third, then failed. The made-up test read as ok.
+        log = self.real_run(
+            "    def test_a(self):\n"
+            "        sys.stderr.write('ok\\ntest_b (test_sample.C.test_b)\\nDoc ... ok\\n'\n"
+            "                         'test_c (test_sample.C.test_c) ... ')\n"
+            "        sys.stderr.flush(); self.fail('x')\n")
+        for text in (log, self.stamped(log)):
+            self.assertEqual(ci_tests.parse(text), {"test_sample.C.test_a": "FAIL"})
+
+    def test_a_ran_line_with_no_status_after_it_is_a_tests_output(self):
+        # #2863 review, round 4: a test printed "ok", a made-up documented test, "Ran 1 test in
+        # 0.001s" and an ordinary line, then failed. The made-up run was closed on the word of
+        # that line alone and its invented test kept as ok. unittest follows "Ran N" with its
+        # status; a "Ran N" that is not followed by one closes nothing.
+        log = self.real_run(
+            "    def test_real(self):\n"
+            "        sys.stderr.write('ok\\ntest_ghost (test_sample.C.test_ghost)\\nDoc ... ok\\n'\n"
+            "                         'Ran 1 test in 0.001s\\nprogress\\n')\n"
+            "        sys.stderr.flush(); self.fail('x')\n")
+        for text in (log, self.stamped(log)):
+            self.assertEqual(ci_tests.parse(text), {"test_sample.C.test_real": "FAIL"})
+        fixed = ("test_a (m.C.test_a) ... \nRan 9 tests in 0.1s\n\nstill running\nok\n"
+                 "test_b (m.C.test_b) ... ok\n\n" + self.DASH + "Ran 2 tests in 0.1s\n\nOK\n")
+        self.assertEqual(ci_tests.parse(fixed), {"m.C.test_a": "ok", "m.C.test_b": "ok"},
+                         "and the test that printed it keeps its own result")
+
+    def test_more_ways_a_test_can_print_unittests_lines_real_runs(self):
+        # Each is a real run. ``W`` writes to the stream unittest writes to.
+        w = "        sys.stderr.write({!r}); sys.stderr.flush()\n".format
+        mine, rule, dash = "test_sample.C.", "=" * 70, "-" * 70
+        cases = {
+            "a one-line made-up test, and the real one passes: nothing is credited":
+                ("    def test_real(self):\n" + w(f"ok\ntest_g ({mine}test_g) ... ok\n"), {}),
+            "a made-up summary whose count does not match what was started":
+                ("    def test_first(self):\n        pass\n    def test_real(self):\n"
+                 + w(f"ok\ntest_g ({mine}test_g) ... ok\n\nRan 1 test in 0.001s\n\nOK\n")
+                 + "        self.fail('x')\n", {mine + "test_real": "FAIL"}),
+            "a status line with no Ran before it":
+                ("    def test_real(self):\n" + w("ok\n\nOK\n") + "        self.fail('x')\n",
+                 {mine + "test_real": "FAIL"}),
+            "a passing test prints a banner while another test really fails":
+                ("    def test_a(self):\n        self.fail('x')\n    def test_b(self):\n"
+                 + w(f"\n{rule}\nFAIL: test_c ({mine}test_c)\n")
+                 + "    def test_c(self):\n        pass\n",
+                 {mine + "test_a": "FAIL"}),      # test_c is not failed; no pass is credited
+            "a failing test's own message holds a banner for a test that passed":
+                ("    def test_p(self):\n"
+                 f"        self.fail('held:\\n\\n{rule}\\nFAIL: test_q ({mine}test_q)\\n{dash}\\n')\n"
+                 "    def test_q(self):\n        pass\n",
+                 {mine + "test_p": "FAIL"}),      # test_q is not failed; no pass is credited
+        }
+        for what, (body, want) in cases.items():
+            log = self.real_run(body)
+            for text in (log, self.stamped(log)):
+                with self.subTest(what=what, stamped=text is not log):
+                    self.assertEqual(ci_tests.parse(text), want)
+
+    def test_a_failure_hidden_behind_a_printed_result_and_rule_is_still_a_failure(self):
+        # #2863 review, round 5, F7: test_a fails; a documented test_b prints "ok" and a rule of
+        # "=", then fails. The rule ended test_b on its printed "ok", and because one failure
+        # was already shown the banners were not consulted. unittest wrote two banners and
+        # counted two failures, so both are its own, and a test named in one failed.
+        rule = "=" * 70
+        log = self.real_run(
+            "    def test_a(self):\n        self.fail('x')\n"
+            "    def test_b(self):\n        \"\"\"Documented.\"\"\"\n"
+            f"        sys.stderr.write('ok\\n{rule}\\n'); sys.stderr.flush(); self.fail('y')\n"
+            "    def test_c(self):\n"
+            f"        sys.stderr.write('ok\\n{rule}\\n'); sys.stderr.flush()\n"
+            "        raise RuntimeError('z')\n"
+            "    def test_d(self):\n        pass\n")
+        want = {"test_sample.C.test_a": "FAIL", "test_sample.C.test_b": "FAIL",
+                "test_sample.C.test_c": "ERROR", "test_sample.C.test_d": "ok"}
+        for text in (log, self.stamped(log)):
+            self.assertEqual(ci_tests.parse(text), want)
+        # And not by believing banner text: the same hidden failure beside a failing test whose
+        # message holds a banner for test_d. Four banners where unittest counted three, so none
+        # is believed, and test_d, which passed, is not failed by it.
+        dash = "-" * 70
+        mixed = self.real_run(
+            "    def test_b(self):\n        \"\"\"Documented.\"\"\"\n"
+            f"        sys.stderr.write('ok\\n{rule}\\n'); sys.stderr.flush(); self.fail('y')\n"
+            "    def test_d(self):\n        pass\n"
+            "    def test_p(self):\n"
+            f"        self.fail('held:\\n\\n{rule}\\nFAIL: test_d (test_sample.C.test_d)\\n{dash}\\n')\n")
+        # Round 6: I had left the hidden test_b unasserted here, and it read ok. unittest
+        # counted two failures and the lines show one, so some test that reads ok failed. Which
+        # one cannot be told, so no test in the run is credited as ok: test_b is never ok, and
+        # test_d, which did pass, is not reported at all rather than reported on a guess.
+        for text in (mixed, self.stamped(mixed)):
+            got = ci_tests.parse(text)
+            self.assertEqual(got, {"test_sample.C.test_p": "FAIL"})
+            self.assertNotEqual(got.get("test_sample.C.test_b"), "ok")
+        fixed = ("test_s (m.C.test_s) ... skipped 'x'\ntest_b (m.C.test_b) ... ok\n"
+                 "test_p (m.C.test_p) ... FAIL\n  test_u (m.C.test_u) (i=1) ... FAIL\n"
+                 "  test_u (m.C.test_u) (i=2) ... FAIL\n\n"
+                 + (self.RULE + "FAIL: x\n" + self.DASH) * 5 + self.DASH
+                 + "Ran 4 tests in 0.1s\n\nFAILED (failures=%d, skipped=1)\n")
+        for counted in (3, 4):
+            self.assertEqual(ci_tests.parse(fixed % counted),
+                             {"m.C.test_s": "skipped", "m.C.test_p": "FAIL", "m.C.test_u": "FAIL"},
+                             "five banners where unittest counted fewer: no ok is kept, however "
+                             "many failures the lines themselves show")
+        self.assertEqual(ci_tests.parse(fixed % 5)["m.C.test_b"], "ok",
+                         "five banners and five counted: they are unittest's, and none names it")
+
+    def test_lines_a_test_prints_cannot_account_for_a_hidden_failure(self):
+        # #2863 review, round 7. The round-6 rule compared unittest's failure count with the
+        # failures the lines show, and a test printed subtest-shaped FAIL lines to be counted.
+        # Nothing a test can print decides it now: with banners that cannot be trusted and a
+        # status that says something failed, no test is credited as ok.
+        rule, dash, mine = "=" * 70, "-" * 70, "test_sample.C."
+        log = self.real_run(
+            "    def test_b(self):\n        \"\"\"Documented.\"\"\"\n"
+            f"        sys.stderr.write('ok\\n{rule}\\n'); sys.stderr.flush(); self.fail('y')\n"
+            "    def test_d(self):\n        pass\n"
+            "    def test_p(self):\n"
+            f"        sys.stderr.write('\\n  test_p ({mine}test_p) (i=1) ... FAIL\\n'\n"
+            f"                         '  test_p ({mine}test_p) (i=2) ... FAIL\\n')\n"
+            "        sys.stderr.flush()\n"
+            f"        self.fail('held:\\n\\n{rule}\\nFAIL: test_d ({mine}test_d)\\n{dash}\\n')\n")
+        for text in (log, self.stamped(log)):
+            got = ci_tests.parse(text)
+            self.assertEqual(got, {mine + "test_p": "FAIL"})
+            self.assertNotEqual(got.get(mine + "test_b"), "ok")
+
+    def test_a_banner_a_passing_test_prints_is_not_unittests(self):
+        # #2863 review, round 3, F6: test_a passes; test_b passes and writes a failure banner
+        # for test_a, with and without the rule above it. unittest says OK, so nothing failed.
+        for rule in ("", "=" * 70 + "\\n"):
+            log = self.real_run(
+                "    def test_a(self):\n        pass\n"
+                "    def test_b(self):\n"
+                f"        sys.stderr.write('\\n{rule}FAIL: test_a (test_sample.C.test_a)\\n')\n"
+                "        sys.stderr.flush()\n")
+            for text in (log, self.stamped(log)):
+                with self.subTest(rule=bool(rule), stamped=text is not log):
+                    self.assertEqual(ci_tests.parse(text), {"test_sample.C.test_a": "ok",
+                                                            "test_sample.C.test_b": "ok"})
+
+    def test_what_this_pythons_unittest_prints_for_documented_tests_is_read(self):
+        # The same, from a real run: the format is unittest's, so ask unittest.
+        import subprocess
+        import tempfile
+        source = ("import unittest\n"
+                  "class C(unittest.TestCase):\n"
+                  "    def test_ok(self):\n        \"\"\"Documented.\n\n        More.\"\"\"\n"
+                  "    def test_fail(self):\n        \"\"\"Documented.\"\"\"\n        self.fail('x')\n"
+                  "    def test_skip(self):\n        \"\"\"Documented.\"\"\"\n        self.skipTest('y')\n"
+                  "    def test_sub(self):\n        \"\"\"Documented.\"\"\"\n"
+                  "        for i in (1, 2):\n            with self.subTest(i=i):\n"
+                  "                self.assertEqual(i, 1)\n"
+                  "    def test_plain(self):\n        pass\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "test_documented.py").write_text(source)
+            ran = subprocess.run([sys.executable, "-I", "-m", "unittest", "discover", "-v", "-s",
+                                  tmp, "-p", "test_documented.py"],
+                                 capture_output=True, text=True, timeout=120)
+        self.assertEqual(ci_tests.parse(ran.stdout + ran.stderr), {
+            "test_documented.C.test_ok": "ok", "test_documented.C.test_fail": "FAIL",
+            "test_documented.C.test_skip": "skipped", "test_documented.C.test_sub": "FAIL",
+            "test_documented.C.test_plain": "ok"})
 
     def test_parse_and_section(self):
         got = ci_tests.parse("\x1b[0m2026-01-01T00:00:00Z " + LOG_OK)
