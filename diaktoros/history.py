@@ -32,6 +32,9 @@ _TABLES = {
     "filed_issues": ("filed", "t.title, t.state, t.issue_number, t.created AS at"),
     "shadow_issues": ("shadow-filed", "t.title, t.state, t.issue_number, t.created AS at"),
 }
+# Run-owned rows that are no write: a fix turn's note is kept on the host only (#2789), so a turn
+# that left only a note still ended without a write on record.
+_NOT_WRITES = ("note",)
 _OWN_HEAD = {
     "ruled_approvals": ("ruled-approval", "head, ruling, approve, review_id, dismiss, created AS at"),
     "overrides": ("override", "head, kind AS override_kind, findings, merged_at AS at"),
@@ -177,7 +180,7 @@ def _ledger_link(e: dict) -> str:
 def _mark_writeless(runs: list, events: list) -> None:
     """A turn that ended with no write on record (no ledger row of its own, no journaled write
     by its seat at its head while it ran) is shown as a gap, never as a step that happened."""
-    owned = {e.get("run") for e in events if e.get("run")}
+    owned = {e.get("run") for e in events if e.get("run") and e["kind"] not in _NOT_WRITES}
     writes = [e for e in events if e["kind"] == "write"]
     for run in runs:
         if run["state"] in NOT_ENDED or run["state"] in ("blocked", "uncertain"):
