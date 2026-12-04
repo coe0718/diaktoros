@@ -740,6 +740,37 @@ class CITestsUnit(unittest.TestCase):
                 with self.subTest(what=what, stamped=text is not log):
                     self.assertEqual(ci_tests.parse(text), want)
 
+    def test_a_failure_hidden_behind_a_printed_result_and_rule_is_still_a_failure(self):
+        # #2863 review, round 5, F7: test_a fails; a documented test_b prints "ok" and a rule of
+        # "=", then fails. The rule ended test_b on its printed "ok", and because one failure
+        # was already shown the banners were not consulted. unittest wrote two banners and
+        # counted two failures, so both are its own, and a test named in one failed.
+        rule = "=" * 70
+        log = self.real_run(
+            "    def test_a(self):\n        self.fail('x')\n"
+            "    def test_b(self):\n        \"\"\"Documented.\"\"\"\n"
+            f"        sys.stderr.write('ok\\n{rule}\\n'); sys.stderr.flush(); self.fail('y')\n"
+            "    def test_c(self):\n"
+            f"        sys.stderr.write('ok\\n{rule}\\n'); sys.stderr.flush()\n"
+            "        raise RuntimeError('z')\n"
+            "    def test_d(self):\n        pass\n")
+        want = {"test_sample.C.test_a": "FAIL", "test_sample.C.test_b": "FAIL",
+                "test_sample.C.test_c": "ERROR", "test_sample.C.test_d": "ok"}
+        for text in (log, self.stamped(log)):
+            self.assertEqual(ci_tests.parse(text), want)
+        # And not by believing banner text: the same hidden failure beside a failing test whose
+        # message holds a banner for test_d. Four banners where unittest counted three, so none
+        # is believed, and test_d, which passed, is not failed by it.
+        dash = "-" * 70
+        mixed = self.real_run(
+            "    def test_b(self):\n        \"\"\"Documented.\"\"\"\n"
+            f"        sys.stderr.write('ok\\n{rule}\\n'); sys.stderr.flush(); self.fail('y')\n"
+            "    def test_d(self):\n        pass\n"
+            "    def test_p(self):\n"
+            f"        self.fail('held:\\n\\n{rule}\\nFAIL: test_d (test_sample.C.test_d)\\n{dash}\\n')\n")
+        self.assertEqual(ci_tests.parse(mixed)["test_sample.C.test_d"], "ok")
+        self.assertEqual(ci_tests.parse(mixed)["test_sample.C.test_p"], "FAIL")
+
     def test_a_banner_a_passing_test_prints_is_not_unittests(self):
         # #2863 review, round 3, F6: test_a passes; test_b passes and writes a failure banner
         # for test_a, with and without the rule above it. unittest says OK, so nothing failed.

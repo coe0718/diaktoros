@@ -22,13 +22,14 @@ checked against the two things only unittest writes, after every test has finish
   counted. More starts than N means some of them
   were printed by a test, and nothing above the summary says which. That run's line-by-line
   results are then not used at all.
-* The failure banners, for such a run. unittest's status line says how many there are
-  (``failures=a, errors=b``), and they are the last a+b banners before ``Ran N``, each right after
-  a rule of ``=``. A banner anywhere else is a test's output.
+* The failure banners (``FAIL: test_x (id)``, each right after a rule of ``=``). unittest's status
+  line says how many it wrote (``failures=a, errors=b``). When the run holds exactly that many,
+  every one is unittest's, and a test named in one failed whatever its own lines say. When it
+  holds more, one of them is a test's output or text inside a failure message, and none is used.
 
-So a run whose lines add up is read line by line, and one whose lines do not reports exactly the
-tests unittest says failed and no test as passed. A run with no summary in the log (cut short) is
-read line by line, as it always was.
+So a run whose lines add up is read line by line, with unittest's banners over it; one whose lines
+do not reports exactly the tests unittest says failed and no test as passed. A run with no summary
+in the log (cut short) is read line by line, as it always was.
 
 Not defended against: a test that prints a complete, consistent transcript of a run, its
 ``Ran N`` and status line included, with a count that matches what it printed. Code that goes
@@ -116,14 +117,15 @@ class _Reader:
         if status is not None:
             counts = {kind: int(n) for kind, n in _COUNT.findall(status.group(1) or "")}
             failed = counts.get("failures", 0) + counts.get("errors", 0)
-            shown = any(result in ("FAIL", "ERROR") for result in results.values())
             if self.starts > self.ran:
                 results = {}            # lines unittest did not write, and no telling which
-            if self.starts > self.ran or not shown:
-                # What failed is what unittest's banners name, when the lines cannot be used or
-                # show no failure where unittest counted one. Not otherwise: lines that add up
-                # already say it, and a failing test's own message can hold banner text.
-                for kind, text in self.banners[len(self.banners) - failed:] if failed else ():
+            if len(self.banners) == failed:
+                # As many banners as unittest counted failures: every one is its own, and a
+                # test named in one failed, whatever its lines say (it printed a result and a
+                # rule, and its real result came after). One more than that and some banner is
+                # a test's output or text inside a failure message, with no telling which, so
+                # none is believed.
+                for kind, text in self.banners:
                     found = _BANNER_ID.match(text)
                     if found:
                         self._keep(results, _name(*found.groups()), kind)
