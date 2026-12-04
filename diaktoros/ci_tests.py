@@ -33,9 +33,16 @@ _START = re.compile(r"^(?:\S+Z )?(test\w*) \(([\w.]+)\)(?: \(.*\))? \.\.\.(?: |$
 _ALONE = re.compile(r"^(ok|FAIL|ERROR|skipped\b.*)$")
 # A test with a docstring: unittest prints its id alone on one line and the docstring's first
 # line, then ` ... ` and the result, on the next. Without these two every documented test read as
-# missing, so a change proof could not see it run on either head.
-_HEAD = re.compile(r"^(?:\S+Z )?(test\w*) \(([\w.]+)\)( \(.*\))?$")
+# missing, so a change proof could not see it run on either head. An id alone is only a
+# candidate: a running test can print a line that looks like one, so it counts when the line
+# after it is a docstring line and is otherwise that test's output (#2863 review, F2).
+_HEAD = re.compile(r"^(test\w*) \(([\w.]+)\)( \(.*\))?$")
 _DOC = re.compile(r"^.* \.\.\.(?: (.*))?$")
+# A CI log line's timestamp. It comes before the line's own indentation (a subtest's), so it is
+# taken off first: every pattern above then reads a stamped log as it reads a bare one (F1).
+_STAMP = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ")
+# Bumped when ``parse`` reads a log differently: results parsed before are then not reused (F3).
+PARSER = 2
 # Where a test's output ends: unittest's failure banners and its run summary.
 _SUMMARY = re.compile(r"^(?:={20,}|-{20,}|Ran \d+ tests? in |(?:FAIL|ERROR): test)")
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -67,9 +74,9 @@ def parse(log: str) -> dict[str, str]:
     # "FAIL" and passes reads ok (review on #1006). Subtest lines (they carry their parameters)
     # are separate results, and the worst of them stands.
     waiting, last, worst_sub = None, None, None
-    # ``doc``: the previous line was a documented test's id (``"test"``) or a subtest's
-    # (``"sub"``), so this line is its docstring. ``alone_is_sub``: whose result a bare word is.
-    doc, alone_is_sub = None, False
+    # ``candidate``: the previous line, when it looked like a documented test's (or subtest's)
+    # id. ``alone_is_sub``: whether a bare result word belongs to a documented subtest.
+    candidate, alone_is_sub = None, False
 
     def worse(a, b):
         return b if a is None or (b is not None and _RANK[b] >= _RANK[a]) else a
@@ -91,24 +98,25 @@ def parse(log: str) -> dict[str, str]:
         return where if where.endswith("." + name) else f"{where}.{name}"
 
     for raw in (_ANSI.sub("", log or "")).replace("\r", "").splitlines():
-        line = raw.strip()
-        if doc:
-            kind, doc = doc, None
-            described = _DOC.match(line)
-            if described:
-                result = _ALONE.match(described.group(1) or "")
-                alone_is_sub = kind == "sub"
-                if result and alone_is_sub:
-                    worst_sub = worse(worst_sub, word(result.group(1)))
-                elif result:
-                    last = word(result.group(1))
-                continue
-        head = _HEAD.match(line)
-        if head:
+        line = _STAMP.sub("", raw, count=1).strip()
+        head, candidate = candidate, None
+        # A docstring line ends ` ... ` and whatever followed; a line that is itself a test's
+        # own result line is that test's, never the docstring of the id before it.
+        described = (_DOC.match(line) if head and not (_PLAIN.match(line) or _START.match(line))
+                     else None)
+        if described:
             if not head.group(3) or waiting != name_of(head):
                 settle()
                 waiting = name_of(head)
-            doc = "sub" if head.group(3) else "test"
+            alone_is_sub = bool(head.group(3))
+            result = _ALONE.match(described.group(1) or "")
+            if result and alone_is_sub:
+                worst_sub = worse(worst_sub, word(result.group(1)))
+            elif result:
+                last = word(result.group(1))
+            continue
+        candidate = _HEAD.match(line)
+        if candidate:
             continue
         m = _PLAIN.match(line)
         if m:
@@ -166,7 +174,7 @@ def _job_results(loop: dict, job_id: int, head: str, runs: dict) -> dict[str, st
     that head, so a hit skips the metadata, run and log reads (#1805). A job not ``completed``,
     or a log that came back empty (GitHub can publish it a moment late), is never kept.
     """
-    key = ("test-results", head, job_id, LOG_LIMIT)
+    key = ("test-results", head, job_id, LOG_LIMIT, PARSER)
     hit = ci_cache.load(loop, *key)
     if hit and isinstance(hit.get("tests"), dict):
         return {str(t): str(r) for t, r in hit["tests"].items()}
