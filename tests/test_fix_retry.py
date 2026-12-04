@@ -271,10 +271,12 @@ class Worker(tsm.Base):
 
     ANSWERED = {"tokens_in": 10, "tokens_out": 2, "nudged": 3, "answered": 4}
 
-    def run_fix(self, turn, key="", latest=None, retries=None, again=None, observed=None):
+    def run_fix(self, turn, key="", latest=None, retries=None, again=None, observed=None,
+                unreadable=False):
         """The worker's production turn for a fixer row under ``key`` (or the next attempt of
-        row ``again``), with ``latest`` the verdict at the head and ``observed`` what the proxy
-        counted: the run's (state, error, nudged, verdict_id), and its id."""
+        row ``again``), with ``latest`` the verdict at the head, ``observed`` what the proxy
+        counted, and with ``unreadable`` the launch's review read failing: the run's (state,
+        error, nudged, verdict_id), and its id. ``self.prompt``: what the turn was given."""
         runtime = self.root / "runtime.json"
         runtime.write_text(json.dumps(self.settings))
         runtime.chmod(0o600)
@@ -290,10 +292,10 @@ class Worker(tsm.Base):
                         (retries, delivery if again is None else None, again))
             run_id = again or con.execute("SELECT id FROM runs WHERE delivery=?",
                                           (delivery,)).fetchone()[0]
-        self.launched = False
+        self.launched, self.prompt = False, None
 
         def run_turn(_loop, scope, **kw):
-            self.launched = True
+            self.launched, self.prompt = True, kw["prompt"]
             kw["observed"].update(self.ANSWERED if observed is None else observed)
             return turn()
         with mock.patch.object(config, "by_repo", return_value=self.loop), \
@@ -306,6 +308,8 @@ class Worker(tsm.Base):
                 mock.patch.object(pr_facts, "pr_change",
                                   return_value=pr_facts.PRChange("CHANGE", "DIFF")), \
                 mock.patch.object(trusted_turn, "run_turn", side_effect=run_turn), \
+                (mock.patch.object(pr_facts, "effective_reviews", return_value=None)
+                 if unreadable else contextlib.nullcontext()), \
                 mock.patch.object(self.sup, "recover"), \
                 mock.patch.object(observer, "notify") as notify:
             self.sup._run_production(run_id, "w")
@@ -398,6 +402,33 @@ class Worker(tsm.Base):
         self.assertEqual(row[:2], ("waiting", "turn exited with status 1"))
         row, _ = self.run_fix(lambda: 1, again=run_id)
         self.assertEqual(row[:2], ("failed", "turn exited with status 1"))
+
+    def test_a_re_run_that_failed_before_its_launch_is_still_the_re_run(self):
+        # The adjudicator's ruling at 9e271e5 (shadow F3): the re-run's launch read fails, which
+        # overwrites the row's error; the grant is kept (``reran``), so the next attempt still
+        # gets the publish nudge, and once its model answered it ends with no retry owed.
+        _, run_id = self.run_fix(self.unpublished)
+        row, _ = self.run_fix(lambda: 1, again=run_id, unreadable=True)
+        self.assertEqual(row[:2], ("waiting", "isolated turn failed: RetryableError: reviews or "
+                                              "receipts unreadable before launch"))
+        self.assertFalse(self.launched)
+        row, _ = self.run_fix(lambda: 1, again=run_id)
+        self.assertIn(run_supervisor.PUBLISH_NUDGE.strip(), self.prompt)
+        self.assertEqual(row[:2], ("failed", "turn exited with status 1"))
+        self.assertEqual(self.owed(), "")
+        self.assertTrue(any("unstick --loop demo --pr 7" in o and "one retry" not in o
+                            for o in self.notified), self.notified)
+
+    def test_a_wait_for_anything_else_grants_no_re_run(self):
+        # Only an exit that never called the broker is #144's: the gate's own turn keeps its
+        # provider retries (F1), unnudged, and is still owed the retry once they are spent.
+        _, run_id = self.run_fix(lambda: 1)
+        row, _ = self.run_fix(lambda: 1, again=run_id)
+        self.assertEqual(row[:2], ("waiting", "turn exited with status 1"))
+        self.assertNotIn(run_supervisor.PUBLISH_NUDGE.strip(), self.prompt)
+        row, _ = self.run_fix(lambda: 1, again=run_id, retries=run_supervisor.MAX_RETRIES - 1)
+        self.assertEqual(row[0], "failed")
+        self.assertEqual(self.owed(), run_id)
 
     def test_a_reply_with_no_usage_is_still_an_answer(self):
         # Review of #2867 round 3, F5: the provider reported no usage, so no output tokens.

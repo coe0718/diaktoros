@@ -1146,8 +1146,7 @@ class ClaimAndLaunch(TurnHolds):
                 raise ValueError('fixer verdict no longer current')
             if self._policy_hold(turn):
                 return None
-            self.record_verdict(turn.run_id, turn.owner, latest.get('id'),
-                                run_supervisor.unpublished_before(row))
+            self.record_verdict(turn.run_id, turn.owner, latest.get('id'))
         elif row['seat'] == 'adjudicator':
             # Again before launch: the claim's reads may be minutes old; a moved or approved head's ruling is noise.
             status, facts = pr_facts.adjudication_state(loop, row, self.db)

@@ -117,8 +117,9 @@ note. Like the fixer's nudge, it is told to push only finished, tested fixes.
 
 A fix turn gets one re-run, whichever comes first:
 
-- A turn that exits without calling the broker gets #144's re-run of the same row. The sweep
-  then queues no retry after it, however that re-run ends.
+- A turn that exits without calling the broker gets #144's re-run of the same row. The re-run
+  is recorded when it is granted, so a re-run that fails before it launches (a read error, a
+  policy hold) is still the re-run. The sweep then queues no retry after it, however it ends.
 - Otherwise there is one retry per head.
 
 Once that re-run's or that retry's model has answered, the attempt is its last: a non-zero exit
