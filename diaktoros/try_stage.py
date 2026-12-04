@@ -11,8 +11,9 @@ Kept, because each protects the host or the reader from the pull request:
 * the tree is the one at the head's exact SHA, checked against the commit and tree GitHub returns;
 * the head is re-read before, during and after the export, and a moved head refuses;
 * ``trusted_fetch``'s bounds on file count, total bytes, path length and response size;
-* symlinks, submodules and credential-shaped paths are not exported, and are reported;
-* the tarball comes only from GitHub's own redirect target, without the token;
+* symlinks, submodules and ``.gitmodules`` are not exported, and are reported;
+* the tarball is read from GitHub's API with the token, or from the one place the API redirects
+  to (codeload), where the token is not sent; no other host, and no second redirect;
 * the export appears at its destination whole or not at all, and never over an existing path or
   over the token's own file.
 
@@ -27,8 +28,17 @@ Dropped, and why that is safe when nothing is written:
   just a tree to read. (GitHub keeps a fork's pull request commits reachable from the base
   repository, as ``refs/pull/N/head``; that is relied on here and not yet run against GitHub.)
 
-What this does not do: it does not make the tree safe to run. It is the pull request author's
-code, and it goes nowhere but a sandbox.
+What this does not do:
+
+* It does not make the tree safe to run. It is the pull request author's code, and it goes
+  nowhere but a sandbox.
+* It does not leave out files that look like credentials (``.env``, a key file). Neither does the
+  loop's export: a file the pull request commits is the pull request's content, the reviewer is
+  the one who should say it does not belong there, and it cannot say so about a file it was not
+  shown. So such a file is exported and is not in ``not_exported``. An earlier version of this
+  docstring said otherwise, from a filter that belongs to a different export (the Hermes source
+  snapshot, ``trusted_turn``); #2871's review caught it. The host's own credentials are a
+  separate matter: the token is never written into the export, and the export never lands on it.
 """
 from __future__ import annotations
 
@@ -54,7 +64,7 @@ class Staged(NamedTuple):
     author: str             # "" when GitHub's answer is not a login
     fork: bool              # the head is in another repository (or its repository is gone)
     draft: bool
-    not_exported: list      # paths the export left out (symlinks, submodules, credential-shaped)
+    not_exported: list      # paths the export left out: symlinks, submodules, .gitmodules
 
 
 def _loop(repo: str, token_file: pathlib.Path) -> dict:

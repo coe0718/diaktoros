@@ -226,6 +226,42 @@ class TryStage(unittest.TestCase):
         self.fx.tarball = self.fx._tarball({"hello.txt": b"other"})
         self.refused("blob size or hash mismatch")          # a blob that is not the tree's
 
+    def test_a_credential_shaped_file_the_pull_request_commits_is_exported_as_the_loop_does(self):
+        # #2871 review, F1. This module's docstring said credential-shaped paths were left out.
+        # They are not, here or in the loop's export, and the claim is withdrawn rather than
+        # built: a reviewer that is not shown a committed `.env` cannot say it should not be
+        # there. What is pinned is that the two exports agree file for file, and that
+        # ``not_exported`` names exactly what was left out and nothing that was not.
+        import hashlib
+        files = {"hello.txt": self.fx.blob, ".env": b"API_KEY=committed\n",
+                 "config/id_rsa": b"-----BEGIN OPENSSH PRIVATE KEY-----\n",
+                 "deploy/secrets.pem": b"pem\n", "src/app.py": b"print('ok')\n"}
+        self.fx.tree = {**self.fx.tree, "tree": [
+            {"path": name, "mode": "100644", "type": "blob", "size": len(data),
+             "sha": hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()}
+            for name, data in files.items()]
+            + [{"path": "link", "mode": "120000", "type": "blob", "size": 4,
+                "sha": hashlib.sha1(b"blob 4\0x.py\n").hexdigest()}]}
+        self.fx.tarball = self.fx._tarball(files)
+        staged = self.stage()
+
+        def exported(root):
+            return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+        self.assertEqual(exported(staged.checkout), files, "every committed file, credential-shaped or not")
+        self.assertEqual(staged.not_exported, ["link"], "and the report names only what was left out")
+        self.pr = {**self.pr}
+        api = ApiServer(location=f"{self.fx._codeload.base}/acme-widgets-{self.fx.head}.tar.gz")
+        self.addCleanup(api.close)
+        with mock.patch.object(trusted_fetch.gh, "token", return_value="dummy"), \
+                mock.patch.object(trusted_fetch.gh, "API", api.base), \
+                mock.patch.object(trusted_fetch, "_TARBALL_REDIRECT", ("http", "127.0.0.1")), \
+                mock.patch.object(trusted_fetch, "_request", side_effect=self.answer):
+            loops = trusted_fetch.stage(self.fx.loop, repo=REPO, number=NUMBER, head=self.fx.head,
+                                        ref="work", role="reviewer",
+                                        sandbox_root=self.root / "loop-export")
+        self.assertEqual(exported(loops), exported(staged.checkout),
+                         "the loop's reviewer and this one are shown the same tree")
+
     def test_the_export_never_lands_on_an_existing_path_or_on_the_token(self):
         self.sandbox.mkdir()
         with self.assertRaisesRegex(FetchDenied, "exists, follows a symlink or overlaps"):
