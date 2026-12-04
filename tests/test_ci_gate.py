@@ -531,19 +531,49 @@ class CITestsUnit(unittest.TestCase):
             "m.C.test_logs": "FAIL", "m.C.test_says_ok_then_errors": "ERROR",
             "m.C.test_sub": "FAIL", "m.C.test_plain": "ok"})
 
-    def test_a_line_that_looks_like_a_test_id_is_one_only_when_a_docstring_line_follows(self):
-        # #2863 review, F2: a running test printed "test_other (m.C.test_other)" and failed.
-        # The id-looking line was taken for a new documented test at once, so the real test
-        # was lost and its FAIL was given to a test that does not exist.
+    def test_an_id_alone_starts_a_test_only_where_unittest_could_have_written_it(self):
+        # #2863 review, F2 (twice) and F4. A running test can print an id-like line, and a
+        # ` ... ` line after it. While a test is waiting for its result those are its output:
+        # the real test keeps its result and no other test appears. Once it has its result,
+        # the next id alone is a documented test, as it must be for those to be read at all.
         log = ("test_real (m.C.test_real) ... \n"
                "test_other (m.C.test_other)\n"
+               "progress ... ok\n"
                "FAIL\n"
-               "test_prints_two (m.C.test_prints_two) ... test_x (m.C.test_x)\n"
-               "test_y (m.C.test_y)\n"
-               "test_z (m.C.test_z) ... ok\n"
-               "test_last (m.C.test_last) ... \n"
-               "test_never (m.C.test_never)\n")
-        self.assertEqual(ci_tests.parse(log), {"m.C.test_real": "FAIL", "m.C.test_z": "ok"})
+               "test_documented (m.C.test_documented)\n"
+               "Reads after a settled test. ... ok\n"
+               "test_doc_prints (m.C.test_doc_prints)\n"
+               "Documented, then prints an id. ... test_ghost (m.C.test_ghost)\n"
+               "test_ghost2 (m.C.test_ghost2)\n"
+               "more ... ok\n"
+               "ERROR\n"
+               "test_plain (m.C.test_plain) ... ok\n")
+        self.assertEqual(ci_tests.parse(log), {
+            "m.C.test_real": "FAIL", "m.C.test_documented": "ok",
+            "m.C.test_doc_prints": "ERROR", "m.C.test_plain": "ok"})
+
+    def test_unittests_failure_banners_say_which_tests_failed(self):
+        # Two different runs can print the same bytes before the summary (the real-run test
+        # below shows a pair). The banners are unittest's own list of what failed, so a test
+        # named in one is never read as better than that.
+        log = ("test_a (m.C.test_a) ... ok\n"
+               "test_b (m.C.test_b)\n"
+               "progress ... ok\n"
+               "FAIL\n"
+               "\n"
+               "======================================================================\n"
+               "FAIL: test_a (m.C.test_a)\n"
+               "----------------------------------------------------------------------\n"
+               "AssertionError: x\n"
+               "======================================================================\n"
+               "ERROR: test_c (m.C.test_c) (i=2)\n"
+               "Documented.\n"
+               "----------------------------------------------------------------------\n"
+               "ERROR: setUpClass (m.D)\n"
+               "Ran 2 tests in 0.001s\n")
+        got = ci_tests.parse(log)
+        self.assertEqual((got["m.C.test_a"], got["m.C.test_c"]), ("FAIL", "ERROR"))
+        self.assertNotIn("m.D", " ".join(got), "a fixture's banner names no test")
 
     STAMP = "2026-01-01T00:00:00.1234567Z "
 
@@ -580,18 +610,60 @@ class CITestsUnit(unittest.TestCase):
                 "test_sample.C.test_doc_print": "FAIL", "test_sample.C.test_doc_sub": "FAIL",
                 "test_sample.C.test_fine": "ok"}
         self.assertEqual(ci_tests.parse(log), want)
-        stamped = "".join(self.STAMP + line + "\n" for line in log.splitlines())
-        self.assertEqual(ci_tests.parse(stamped), want, "and the same with every line stamped")
+        self.assertEqual(ci_tests.parse(self.stamped(log)), want,
+                         "and the same with every line stamped")
         self.assertEqual(ci_tests.parse("FIZZ ok\ntest_a (m.C.test_a) ... \nBUZZ FAIL\n"), {},
                          "only a timestamp is taken off a line, not any word ending in Z")
 
+    def stamped(self, log: str) -> str:
+        return "".join(self.STAMP + line + "\n" for line in log.splitlines())
+
     def test_a_real_test_that_prints_an_id_like_line_keeps_its_own_result(self):
+        # Round 1's report, and round 2's variant with a ` ... ` progress line right after it.
+        for printed in ("\\ntest_other (m.C.test_other)\\n",
+                        "\\ntest_other (m.C.test_other)\\nprogress ... ok\\n"):
+            log = self.real_run(
+                "    def test_real(self):\n"
+                f"        sys.stderr.write('{printed}'); sys.stderr.flush()\n"
+                "        self.fail('x')\n")
+            for text in (log, self.stamped(log)):
+                with self.subTest(printed=printed, stamped=text is not log):
+                    self.assertEqual(ci_tests.parse(text), {"test_sample.C.test_real": "FAIL"})
+
+    def test_a_docstring_that_looks_like_a_result_line_is_still_the_docstring(self):
+        # #2863 review, F5: the line after a documented test's id is its docstring whatever it
+        # looks like. Read as another test's result, the documented failure was lost.
         log = self.real_run(
-            "    def test_real(self):\n"
-            "        sys.stderr.write('\\ntest_other (m.C.test_other)\\n'); sys.stderr.flush()\n"
-            "        self.fail('x')\n")
-        for text in (log, "".join(self.STAMP + line + "\n" for line in log.splitlines())):
-            self.assertEqual(ci_tests.parse(text), {"test_sample.C.test_real": "FAIL"})
+            "    def test_doc(self):\n        \"\"\"test_other (m.C.test_other)\"\"\"\n"
+            "        self.fail('x')\n"
+            "    def test_doc_ok(self):\n        \"\"\"test_more (m.C.test_more) ... FAIL\"\"\"\n")
+        for text in (log, self.stamped(log)):
+            self.assertEqual(ci_tests.parse(text), {"test_sample.C.test_doc": "FAIL",
+                                                    "test_sample.C.test_doc_ok": "ok"})
+
+    def test_two_runs_that_print_the_same_bytes_are_told_apart_by_the_banners(self):
+        # What cannot be decided from the lines above the summary, shown rather than claimed.
+        # ``honest``: test_a passes; a documented test_b prints "ok" and fails. ``mimic``: a
+        # lone test_a prints exactly what unittest printed for that, and fails. The two streams
+        # are identical up to the summary, so no reading of those lines can be right for both.
+        honest = self.real_run(
+            "    def test_a(self):\n        pass\n"
+            "    def test_b(self):\n        \"\"\"progress\"\"\"\n"
+            "        sys.stderr.write('ok\\n'); sys.stderr.flush(); self.fail('x')\n")
+        mimic = self.real_run(
+            "    def test_a(self):\n"
+            "        sys.stderr.write('ok\\ntest_b (test_sample.C.test_b)\\nprogress ... ok\\n')\n"
+            "        sys.stderr.flush(); self.fail('x')\n")
+        rule = "=" * 70
+        self.assertEqual(honest.split(rule)[0], mimic.split(rule)[0], "the same bytes")
+        self.assertEqual(ci_tests.parse(honest), {"test_sample.C.test_a": "ok",
+                                                  "test_sample.C.test_b": "FAIL"})
+        got = ci_tests.parse(mimic)
+        self.assertEqual(got["test_sample.C.test_a"], "FAIL",
+                         "the test that failed is read as failed: its banner says so")
+        # The price, stated: the mimic's invented test_b is also read as FAIL. A test can add a
+        # result for a name that does not exist; it cannot hide its own failure.
+        self.assertEqual(got, {"test_sample.C.test_a": "FAIL", "test_sample.C.test_b": "FAIL"})
 
     def test_what_this_pythons_unittest_prints_for_documented_tests_is_read(self):
         # The same, from a real run: the format is unittest's, so ask unittest.

@@ -33,9 +33,18 @@ _START = re.compile(r"^(?:\S+Z )?(test\w*) \(([\w.]+)\)(?: \(.*\))? \.\.\.(?: |$
 _ALONE = re.compile(r"^(ok|FAIL|ERROR|skipped\b.*)$")
 # A test with a docstring: unittest prints its id alone on one line and the docstring's first
 # line, then ` ... ` and the result, on the next. Without these two every documented test read as
-# missing, so a change proof could not see it run on either head. An id alone is only a
-# candidate: a running test can print a line that looks like one, so it counts when the line
-# after it is a docstring line and is otherwise that test's output (#2863 review, F2).
+# missing, so a change proof could not see it run on either head.
+#
+# A running test can print any of these lines itself, and some streams are the same bytes for two
+# different runs: "test_a passed; documented test_b printed `ok` and failed" and "test_a printed
+# `ok`, an id-like line and a ` ... ` line, and failed" differ only in unittest's summary. So
+# (#2863 review, F2 and F5):
+# * an id alone starts a test only where unittest could have written it: when no test is waiting
+#   for its result. While one is, the line is that test's output;
+# * the line after such an id is its docstring line whatever it looks like (unittest writes the
+#   two in one piece), provided it ends ` ... `;
+# * unittest's own failure banners (``FAIL: test_x (id)``) say which tests failed, and a test
+#   named in one is never read as better than that. They are how the identical streams differ.
 _HEAD = re.compile(r"^(test\w*) \(([\w.]+)\)( \(.*\))?$")
 _DOC = re.compile(r"^.* \.\.\.(?: (.*))?$")
 # A CI log line's timestamp. It comes before the line's own indentation (a subtest's), so it is
@@ -45,6 +54,7 @@ _STAMP = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ")
 PARSER = 2
 # Where a test's output ends: unittest's failure banners and its run summary.
 _SUMMARY = re.compile(r"^(?:={20,}|-{20,}|Ran \d+ tests? in |(?:FAIL|ERROR): test)")
+_BANNER = re.compile(r"^(FAIL|ERROR): (test\w*) \(([\w.]+)\)(?: \(.*\))?$")
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # A finding that blocks only because the seat could not run the test itself (#763). Words that can
 # describe the code's behaviour (unavailable, not installed, cannot run) count only when the same
@@ -100,10 +110,7 @@ def parse(log: str) -> dict[str, str]:
     for raw in (_ANSI.sub("", log or "")).replace("\r", "").splitlines():
         line = _STAMP.sub("", raw, count=1).strip()
         head, candidate = candidate, None
-        # A docstring line ends ` ... ` and whatever followed; a line that is itself a test's
-        # own result line is that test's, never the docstring of the id before it.
-        described = (_DOC.match(line) if head and not (_PLAIN.match(line) or _START.match(line))
-                     else None)
+        described = _DOC.match(line) if head else None
         if described:
             if not head.group(3) or waiting != name_of(head):
                 settle()
@@ -115,8 +122,13 @@ def parse(log: str) -> dict[str, str]:
             elif result:
                 last = word(result.group(1))
             continue
-        candidate = _HEAD.match(line)
-        if candidate:
+        found = _HEAD.match(line)
+        if found:
+            # A subtest's id belongs under its own test. Any other id is a new test, which
+            # unittest starts only after the one before it has its result.
+            settled = waiting is None or last is not None or worst_sub is not None
+            if waiting == name_of(found) if found.group(3) else settled:
+                candidate = found
             continue
         m = _PLAIN.match(line)
         if m:
@@ -132,6 +144,14 @@ def parse(log: str) -> dict[str, str]:
         if start:
             settle()
             waiting = name_of(start)
+            continue
+        banner = _BANNER.match(line)
+        if banner:
+            settle()
+            named = banner.group(3) if banner.group(3).endswith("." + banner.group(2)) else (
+                f"{banner.group(3)}.{banner.group(2)}")
+            if _RANK[banner.group(1)] > _RANK.get(out.get(named), -1):
+                out[named] = banner.group(1)
             continue
         if _SUMMARY.match(line):
             settle()
