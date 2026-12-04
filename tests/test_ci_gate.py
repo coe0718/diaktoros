@@ -552,28 +552,44 @@ class CITestsUnit(unittest.TestCase):
             "m.C.test_real": "FAIL", "m.C.test_documented": "ok",
             "m.C.test_doc_prints": "ERROR", "m.C.test_plain": "ok"})
 
-    def test_unittests_failure_banners_say_which_tests_failed(self):
-        # Two different runs can print the same bytes before the summary (the real-run test
-        # below shows a pair). The banners are unittest's own list of what failed, so a test
-        # named in one is never read as better than that.
-        log = ("test_a (m.C.test_a) ... ok\n"
-               "test_b (m.C.test_b)\n"
-               "progress ... ok\n"
-               "FAIL\n"
-               "\n"
-               "======================================================================\n"
-               "FAIL: test_a (m.C.test_a)\n"
-               "----------------------------------------------------------------------\n"
-               "AssertionError: x\n"
-               "======================================================================\n"
-               "ERROR: test_c (m.C.test_c) (i=2)\n"
-               "Documented.\n"
-               "----------------------------------------------------------------------\n"
-               "ERROR: setUpClass (m.D)\n"
-               "Ran 2 tests in 0.001s\n")
-        got = ci_tests.parse(log)
-        self.assertEqual((got["m.C.test_a"], got["m.C.test_c"]), ("FAIL", "ERROR"))
-        self.assertNotIn("m.D", " ".join(got), "a fixture's banner names no test")
+    RULE, DASH = "=" * 70 + "\n", "-" * 70 + "\n"
+
+    def test_unittests_summary_decides_what_the_lines_cannot(self):
+        # #2863 review, rounds 2 and 3. The lines above the summary can be printed by a test.
+        # Two things cannot: how many tests unittest says it ran, and its failure banners (the
+        # last failures+errors of them before "Ran N", each after a rule). A run whose lines
+        # start more tests than ran is not read line by line at all.
+        banners = (self.RULE + "FAIL: test_a (m.C.test_a)\n" + self.DASH + "AssertionError: x\n\n"
+                   + self.RULE + "ERROR: test_c (m.C.test_c) (i=2)\nDocumented.\n" + self.DASH
+                   + "RuntimeError\n\n" + self.RULE + "ERROR: setUpClass (m.D)\n" + self.DASH)
+        lines = ("test_a (m.C.test_a) ... ok\n"          # printed "ok", then failed
+                 "test_b (m.C.test_b)\n"                 # printed by test_a: no such test
+                 "progress ... ok\n"
+                 "FAIL\n"
+                 "test_c (m.C.test_c) ... ok\n\n")
+        told = "Ran 2 tests in 0.001s\n\nFAILED (failures=1, errors=2)\n"
+        self.assertEqual(ci_tests.parse(lines + banners + self.DASH + told),
+                         {"m.C.test_a": "FAIL", "m.C.test_c": "ERROR"},
+                         "three starts, two ran: only what unittest says failed is reported")
+        self.assertEqual(ci_tests.parse(lines + banners + self.DASH + "Ran 3 tests in 0.1s\n\n"
+                                        "FAILED (failures=1, errors=2)\n"),
+                         {"m.C.test_a": "FAIL", "m.C.test_b": "FAIL", "m.C.test_c": "ERROR"},
+                         "lines that add up are read, and a banner still outranks them")
+        self.assertEqual(ci_tests.parse(lines + banners),
+                         {"m.C.test_a": "ok", "m.C.test_b": "FAIL", "m.C.test_c": "ok"},
+                         "a log cut before its summary is read line by line, as it always was")
+        ok_run = ("test_a (m.C.test_a) ... ok\n"
+                  "test_b (m.C.test_b) ... " + self.RULE.strip() + "\n"
+                  "FAIL: test_a (m.C.test_a)\n" + self.DASH + "ok\n\n" + self.DASH
+                  + "Ran 2 tests in 0.001s\n\nOK\n")
+        self.assertEqual(ci_tests.parse(ok_run), {"m.C.test_a": "ok", "m.C.test_b": "ok"},
+                         "a banner a passing test printed is its output: unittest said OK")
+        two = ("test_a (m.C.test_a) ... ok\n\n" + self.DASH + "Ran 1 test in 0.1s\n\nOK\n"
+               "test_a (m.C.test_a) ... ok\ntest_z (m.C.test_z) ... ok\n\n" + self.DASH
+               + "Ran 1 test in 0.1s\n\nOK (skipped=1)\n"
+               "test_y (m.C.test_y) ... skipped 'x'\n")
+        self.assertEqual(ci_tests.parse(two), {"m.C.test_a": "ok", "m.C.test_y": "skipped"},
+                         "each run is checked on its own; one that does not add up taints no other")
 
     STAMP = "2026-01-01T00:00:00.1234567Z "
 
@@ -658,12 +674,34 @@ class CITestsUnit(unittest.TestCase):
         self.assertEqual(honest.split(rule)[0], mimic.split(rule)[0], "the same bytes")
         self.assertEqual(ci_tests.parse(honest), {"test_sample.C.test_a": "ok",
                                                   "test_sample.C.test_b": "FAIL"})
-        got = ci_tests.parse(mimic)
-        self.assertEqual(got["test_sample.C.test_a"], "FAIL",
-                         "the test that failed is read as failed: its banner says so")
-        # The price, stated: the mimic's invented test_b is also read as FAIL. A test can add a
-        # result for a name that does not exist; it cannot hide its own failure.
-        self.assertEqual(got, {"test_sample.C.test_a": "FAIL", "test_sample.C.test_b": "FAIL"})
+        self.assertEqual(ci_tests.parse(mimic), {"test_sample.C.test_a": "FAIL"},
+                         "one test ran and two were started: only unittest's banner is believed")
+        self.assertEqual(ci_tests.parse(self.stamped(mimic)), {"test_sample.C.test_a": "FAIL"})
+
+    def test_a_test_cannot_credit_an_invented_test_as_passing(self):
+        # #2863 review, round 3, F2: a lone test printed "ok", a made-up documented test ending
+        # "Doc ... ok", and the start of a third, then failed. The made-up test read as ok.
+        log = self.real_run(
+            "    def test_a(self):\n"
+            "        sys.stderr.write('ok\\ntest_b (test_sample.C.test_b)\\nDoc ... ok\\n'\n"
+            "                         'test_c (test_sample.C.test_c) ... ')\n"
+            "        sys.stderr.flush(); self.fail('x')\n")
+        for text in (log, self.stamped(log)):
+            self.assertEqual(ci_tests.parse(text), {"test_sample.C.test_a": "FAIL"})
+
+    def test_a_banner_a_passing_test_prints_is_not_unittests(self):
+        # #2863 review, round 3, F6: test_a passes; test_b passes and writes a failure banner
+        # for test_a, with and without the rule above it. unittest says OK, so nothing failed.
+        for rule in ("", "=" * 70 + "\\n"):
+            log = self.real_run(
+                "    def test_a(self):\n        pass\n"
+                "    def test_b(self):\n"
+                f"        sys.stderr.write('\\n{rule}FAIL: test_a (test_sample.C.test_a)\\n')\n"
+                "        sys.stderr.flush()\n")
+            for text in (log, self.stamped(log)):
+                with self.subTest(rule=bool(rule), stamped=text is not log):
+                    self.assertEqual(ci_tests.parse(text), {"test_sample.C.test_a": "ok",
+                                                            "test_sample.C.test_b": "ok"})
 
     def test_what_this_pythons_unittest_prints_for_documented_tests_is_read(self):
         # The same, from a real run: the format is unittest's, so ask unittest.

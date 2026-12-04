@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 
-from . import ci, ci_cache, gh, gh_text
+from . import ci, ci_cache, gh, gh_text, unittest_log
 
 # Required jobs whose logs are read per review. This repository's own loop requires 12 (#850: the
 # unit suite sharded per Python, plus the harness and four other checks); one log read each.
@@ -23,39 +23,10 @@ LOG_LIMIT = 4 * 1024 * 1024
 OK_SHOWN = 300
 SKIPPED_SHOWN = 60
 
-# A subtest's result line carries its parameters after the id (`test_x (m.C.test_x) (v=1) ... FAIL`,
-# indented under its test on Python 3.11+); it counts for its test, and the worst result wins.
-_PLAIN = re.compile(r"^(?:\S+Z )?(test\w*) \(([\w.]+)\)( \(.*\))? \.\.\. (ok|FAIL|ERROR|skipped\b.*)$")
-_RANK = {"skipped": 0, "ok": 1, "FAIL": 2, "ERROR": 3}   # a test that ran beats a skip
-# A test that logged while it ran: unittest wrote `test_x (id) ... `, the test's own output followed
-# on that line, and the result landed alone on a later line.
-_START = re.compile(r"^(?:\S+Z )?(test\w*) \(([\w.]+)\)(?: \(.*\))? \.\.\.(?: |$)")
-_ALONE = re.compile(r"^(ok|FAIL|ERROR|skipped\b.*)$")
-# A test with a docstring: unittest prints its id alone on one line and the docstring's first
-# line, then ` ... ` and the result, on the next. Without these two every documented test read as
-# missing, so a change proof could not see it run on either head.
-#
-# A running test can print any of these lines itself, and some streams are the same bytes for two
-# different runs: "test_a passed; documented test_b printed `ok` and failed" and "test_a printed
-# `ok`, an id-like line and a ` ... ` line, and failed" differ only in unittest's summary. So
-# (#2863 review, F2 and F5):
-# * an id alone starts a test only where unittest could have written it: when no test is waiting
-#   for its result. While one is, the line is that test's output;
-# * the line after such an id is its docstring line whatever it looks like (unittest writes the
-#   two in one piece), provided it ends ` ... `;
-# * unittest's own failure banners (``FAIL: test_x (id)``) say which tests failed, and a test
-#   named in one is never read as better than that. They are how the identical streams differ.
-_HEAD = re.compile(r"^(test\w*) \(([\w.]+)\)( \(.*\))?$")
-_DOC = re.compile(r"^.* \.\.\.(?: (.*))?$")
-# A CI log line's timestamp. It comes before the line's own indentation (a subtest's), so it is
-# taken off first: every pattern above then reads a stamped log as it reads a bare one (F1).
-_STAMP = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ")
-# Bumped when ``parse`` reads a log differently: results parsed before are then not reused (F3).
+# Reading the log itself is ``unittest_log``'s. Bumped when it reads a log differently, so that
+# results parsed before are not reused (#2863 review, F3).
 PARSER = 2
-# Where a test's output ends: unittest's failure banners and its run summary.
-_SUMMARY = re.compile(r"^(?:={20,}|-{20,}|Ran \d+ tests? in |(?:FAIL|ERROR): test)")
-_BANNER = re.compile(r"^(FAIL|ERROR): (test\w*) \(([\w.]+)\)(?: \(.*\))?$")
-_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_ANSI, _RANK, parse = unittest_log.ANSI, unittest_log.RANK, unittest_log.parse
 # A finding that blocks only because the seat could not run the test itself (#763). Words that can
 # describe the code's behaviour (unavailable, not installed, cannot run) count only when the same
 # clause ties them to the reviewer's own run: "here", "locally", "in this sandbox".
@@ -68,101 +39,6 @@ _UNRUN = re.compile(
     r"(?:\s+(?:it|them|this|that|the|tests?|test\w*|again|at all))*\s+" + _WHERE
     + r"|skipped (?:here|locally)", re.IGNORECASE)
 _FINDING = re.compile(r"^[ \t>*_#-]*(F\d+)\s*:\s*(.*)$", re.MULTILINE)
-
-
-def parse(log: str) -> dict[str, str]:
-    """Qualified test name (``mod.Class.test_x``) -> ``ok`` / ``FAIL`` / ``ERROR`` / ``skipped``.
-
-    Tests sharing a method name in different classes or modules stay distinct. A test whose
-    subtests failed is ``FAIL``/``ERROR``: its own line then carries no result, only theirs do. A
-    test that logged while it ran gets unittest's result: the last one read for it before the next
-    test or the summary."""
-    out: dict[str, str] = {}
-    # unittest prints a test's own result after everything the test printed, so it is the last
-    # result read for that test before the next one starts (or the summary): on the test's line
-    # or alone on a later one. A test that prints "ok" and then fails reads FAIL, one that prints
-    # "FAIL" and passes reads ok (review on #1006). Subtest lines (they carry their parameters)
-    # are separate results, and the worst of them stands.
-    waiting, last, worst_sub = None, None, None
-    # ``candidate``: the previous line, when it looked like a documented test's (or subtest's)
-    # id. ``alone_is_sub``: whether a bare result word belongs to a documented subtest.
-    candidate, alone_is_sub = None, False
-
-    def worse(a, b):
-        return b if a is None or (b is not None and _RANK[b] >= _RANK[a]) else a
-
-    def settle() -> None:
-        nonlocal waiting, last, worst_sub, alone_is_sub
-        alone_is_sub = False
-        if waiting:
-            result = worse(last, worst_sub)
-            if result is not None and _RANK[result] >= _RANK.get(out.get(waiting), -1):
-                out[waiting] = result
-        waiting, last, worst_sub = None, None, None
-
-    def word(raw_word: str) -> str:
-        return "skipped" if raw_word.startswith("skipped") else raw_word
-
-    def name_of(m) -> str:
-        name, where = m.group(1), m.group(2)
-        return where if where.endswith("." + name) else f"{where}.{name}"
-
-    for raw in (_ANSI.sub("", log or "")).replace("\r", "").splitlines():
-        line = _STAMP.sub("", raw, count=1).strip()
-        head, candidate = candidate, None
-        described = _DOC.match(line) if head else None
-        if described:
-            if not head.group(3) or waiting != name_of(head):
-                settle()
-                waiting = name_of(head)
-            alone_is_sub = bool(head.group(3))
-            result = _ALONE.match(described.group(1) or "")
-            if result and alone_is_sub:
-                worst_sub = worse(worst_sub, word(result.group(1)))
-            elif result:
-                last = word(result.group(1))
-            continue
-        found = _HEAD.match(line)
-        if found:
-            # A subtest's id belongs under its own test. Any other id is a new test, which
-            # unittest starts only after the one before it has its result.
-            settled = waiting is None or last is not None or worst_sub is not None
-            if waiting == name_of(found) if found.group(3) else settled:
-                candidate = found
-            continue
-        m = _PLAIN.match(line)
-        if m:
-            if waiting != name_of(m):
-                settle()
-                waiting = name_of(m)
-            if m.group(3):                    # a subtest's result
-                worst_sub = worse(worst_sub, word(m.group(4)))
-            else:
-                last = word(m.group(4))
-            continue
-        start = _START.match(line)
-        if start:
-            settle()
-            waiting = name_of(start)
-            continue
-        banner = _BANNER.match(line)
-        if banner:
-            settle()
-            named = banner.group(3) if banner.group(3).endswith("." + banner.group(2)) else (
-                f"{banner.group(3)}.{banner.group(2)}")
-            if _RANK[banner.group(1)] > _RANK.get(out.get(named), -1):
-                out[named] = banner.group(1)
-            continue
-        if _SUMMARY.match(line):
-            settle()
-            continue
-        alone = _ALONE.match(line)
-        if alone and waiting and alone_is_sub:
-            worst_sub = worse(worst_sub, word(alone.group(1)))
-        elif alone and waiting:
-            last = word(alone.group(1))
-    settle()
-    return out
 
 
 def _job_at_head(loop: dict, job_id: int, head: str, runs: dict | None = None) -> dict | None:
