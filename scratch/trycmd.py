@@ -61,15 +61,22 @@ def main():
         print("-" * 72)
         print("exit status: %s   took %ds" % (status, time.time() - clock))
         new = sorted(paths(home) - before)
-        mine = [p for p in new if "try" in os.path.basename(p).lower()]
+        # try's own names all start dk-try; a plain "try" also matches retry, entry, registry.
+        mine = [p for p in new if "dk-try" in p]
         print("paths that appeared under %s during the run: %d" % (home, len(new)))
-        for p in new[:15]:
-            print("   ", p)
+        groups = {}
+        for p in new:
+            parts = os.path.relpath(p, home).split(os.sep)
+            key = os.sep.join(parts[:3])
+            groups[key] = groups.get(key, 0) + 1
+        for key, count in sorted(groups.items(), key=lambda kv: -kv[1])[:20]:
+            print("   %6d  %s" % (count, key))
         left = scratch_dirs() - before_tmp
         left = {p for p in left if not p.startswith(str(tmp))}
-        print("of those, named like try's: %d" % len(mine))
+        print("of those, with dk-try in the path: %d" % len(mine))
         print("dk-try* directories left in temp: %d" % len(left))
-        print("OVERALL:", "OK" if status == 0 and not mine and not left else "NOT OK")
+        print("OVERALL:", "OK" if status == 0 and not mine and not left else "NOT OK",
+              "(the list above is for a person to read: other Hermes processes write here too)")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
         print("cleaned up:", not tmp.exists())
