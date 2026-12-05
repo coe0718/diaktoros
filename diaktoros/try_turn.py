@@ -1,0 +1,165 @@
+"""One sandboxed reviewer turn on one pull request, writing nothing (``hermes dk try``, #2857).
+
+A look before anything is set up: no loop, no seats, one read-only GitHub token. This module runs
+the reviewer exactly as the loop does (the same prompt, sandbox, inference proxy and turn budget,
+through ``trusted_turn.run_turn``) with two parts swapped for ones that need no loop:
+
+* **the checkout** comes from ``try_stage``, which reads with the one token and does not require
+  the loop's three identities (its docstring says what it keeps and drops);
+* **the broker** is ``TryBroker``. The loop's broker, even in its no-write mode, authorizes a
+  verdict by reading GitHub as the reviewer and consults the loop's ledger. This one is given
+  no loop and no credential. It accepts one review, records it in memory, and refuses every
+  other operation before looking at it. It cannot write to GitHub: it has nothing to write with.
+
+So what comes back is what this reviewer would say about this pull request. It is a sample of
+the reviewer, not of the loop: no CI gate, findings history, human-path hold or second opinion
+is applied to the verdict, and it is the reviewer's first look (it is shown no earlier review).
+
+Everything the turn creates on the host lives under one private temporary directory, removed
+when ``review`` returns or raises.
+"""
+from __future__ import annotations
+
+import json
+import pathlib
+import tempfile
+from typing import NamedTuple
+
+from . import broker, runtime_detect, trusted_turn, try_stage
+from .broker import ipc as broker_ipc
+from .trusted_fetch import FetchDenied
+
+VERDICTS = ("APPROVE", "REQUEST_CHANGES")
+# What the reviewer is told if it tries to file an issue: where to put the finding instead.
+NOT_FILED = ("this is a trial review: no issue is filed; put the finding in your review body. "
+             "Nothing was written")
+ROUND_CAP = 3            # the loop's default cap, so the prompt reads as a first round of a loop's
+
+
+class TryFailed(Exception):
+    """The turn ended without a review. ``output`` is the end of what the sandbox printed."""
+
+    def __init__(self, message: str, output: str = ""):
+        super().__init__(message)
+        self.output = output
+
+
+class Review(NamedTuple):
+    verdict: str             # APPROVE or REQUEST_CHANGES
+    body: str
+    head: str                # the commit it looked at
+    ref: str
+    base: str
+    author: str              # "" when GitHub's answer is not a login
+    fork: bool
+    draft: bool
+    not_exported: list       # paths the export left out: symlinks, submodules, .gitmodules
+    tokens_in: int
+    tokens_out: int
+
+
+class TryBroker(broker_ipc.RunBroker):
+    """The reviewer's broker with nothing behind it: one review, recorded, never sent.
+
+    It reuses ``RunBroker``'s socket and framing, and replaces the whole of its dispatch. The
+    loop it hands the base class is empty, so even a path this class did not mean to keep has no
+    repository, token or ledger to act on."""
+
+    def __init__(self, scope: broker_ipc.RunScope, directory):
+        super().__init__({}, scope, directory, no_write=True)
+
+    def _dispatch(self, raw: bytes) -> object:
+        self.requests += 1
+        request = json.loads(raw)
+        if isinstance(request, dict) and request.get("operation") == "file_issue":
+            raise broker_ipc.ProtocolError(NOT_FILED)
+        if not isinstance(request, dict) or request.get("operation") != "review":
+            raise broker_ipc.ProtocolError("operation out of scope")
+        self._review_fields(request, raw)
+        verdict, body = request["verdict"], request["body"]
+        if (not isinstance(verdict, str) or not isinstance(body, str)
+                or len(body.encode()) > broker_ipc.MAX_BODY):
+            raise broker_ipc.ProtocolError("invalid review fields")
+        if self._used:
+            raise broker_ipc.ProtocolError("run capability already used")
+        if verdict not in VERDICTS or not body.strip():
+            raise broker.BrokerDenied("invalid review verdict or empty body")
+        self._used = self.completed = True
+        self.recorded.append({"verdict": verdict, "body": body})
+        return {"recorded": True}
+
+
+class _Sample:
+    """``trusted_turn.run_turn``'s ``sample``: this turn's checkout and broker."""
+
+    def __init__(self, token_file: pathlib.Path):
+        self._token_file = token_file
+        self.staged: try_stage.Staged | None = None
+
+    def checkout(self, _loop, scope, sandbox_root, not_exported: list) -> pathlib.Path:
+        staged = try_stage.stage(self._token_file, repo=scope.repo, number=scope.number,
+                                 sandbox_root=sandbox_root)
+        if staged.head != scope.head:        # the prompt was built for another commit
+            raise FetchDenied("stale PR head")
+        not_exported.extend(staged.not_exported)
+        self.staged = staged
+        return staged.checkout
+
+    def broker(self, scope, directory) -> TryBroker:
+        return TryBroker(scope, directory)
+
+
+def _loop(repo: str, token_file: pathlib.Path, state: pathlib.Path) -> dict:
+    """The least a turn reads of a loop: where to read (one token) and where to put its files."""
+    return {**try_stage._loop(repo, token_file), "id": "try", "state_dir": str(state),
+            "cap": ROUND_CAP, "seats": {}}
+
+
+def review(token_file, *, repo: str, number: int, settings: dict, reviewer,
+           timeout: int) -> Review:
+    """Run one reviewer turn on pull request ``number`` of ``repo`` and return its review.
+
+    ``token_file`` holds a GitHub token that can read the repository; nothing needs it to write.
+    ``settings`` is the runtime file's content (``runtime_detect``) and ``reviewer`` a
+    ``seat_model.SeatInference``: the sandbox and the model, both the caller's to choose.
+
+    Raises ``FetchDenied`` when the pull request cannot be staged, ``TryFailed`` when the turn
+    ends without a review, and whatever ``run_turn`` raises for a sandbox it could not run."""
+    from .run_supervisor.pr_facts import pr_change
+    from .run_supervisor.turn_prompts import isolated_prompt
+    token_file = pathlib.Path(token_file)
+    with tempfile.TemporaryDirectory(prefix="dk-try-") as tmp:
+        root = pathlib.Path(tmp)
+        loop = _loop(repo, token_file, root / "state")
+        pr = try_stage._pull(loop, repo, number)
+        head = pr["head"]["sha"]
+        row = {"seat": "reviewer", "repo": repo, "pr": number, "head": head}
+        change = pr_change(loop, row)
+        # A first look: no earlier verdict or answer is shown (as ``corpus.live_review``).
+        prompt = isolated_prompt(loop, row, [], change=change)
+        scope = broker_ipc.RunScope(repo, number, head, "reviewer", pr["head"]["ref"])
+        sample, observed = _Sample(token_file), {}
+        try:
+            code = trusted_turn.run_turn(
+                loop, scope, **runtime_detect.turn_paths(settings), upstream=reviewer.upstream,
+                key=reviewer.key, model=reviewer.model, prompt=prompt, review_diff=change.diff,
+                api_mode=reviewer.api_mode, credential=reviewer.credential_provider(),
+                proxy_model=reviewer.proxy_model, client_identity=reviewer.client_identity,
+                reasoning_effort=getattr(reviewer, "reasoning_effort", "") or "",
+                timeout=timeout, work_root=root / "runs", no_write=True, observed=observed,
+                sample=sample)
+        except trusted_turn.TurnDenied as exc:
+            raise TryFailed(str(exc), _tail(observed)) from exc
+        submissions = observed.get("submissions") or []
+        if code != 0 or not submissions:
+            raise TryFailed(f"the reviewer ended without a review (exit status {code})",
+                            _tail(observed))
+        last, staged = submissions[-1], sample.staged
+        return Review(last["verdict"], last["body"], staged.head, staged.ref, staged.base,
+                      staged.author, staged.fork, staged.draft, list(staged.not_exported),
+                      int(observed.get("tokens_in") or 0), int(observed.get("tokens_out") or 0))
+
+
+def _tail(observed: dict, lines: int = 20) -> str:
+    text = (observed.get("stderr") or observed.get("stdout") or "").strip()
+    return "\n".join(text.splitlines()[-lines:])

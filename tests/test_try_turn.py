@@ -1,0 +1,316 @@
+"""``try_turn``: one reviewer turn on one pull request with one read token, writing nothing.
+
+Two halves. ``Broker`` talks to ``TryBroker`` over its real socket, the way the sandbox does.
+``Turn`` runs the real ``trusted_turn.run_turn`` through ``try_turn.review``, with the real
+``try_stage`` behind the fetch boundary's fixture; only the sandbox process, the model proxy and
+GitHub are stand-ins, and the stand-in agent submits its review over the broker's socket.
+"""
+import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import json
+import pathlib
+import socket
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import test_try_stage  # noqa: E402  its fixture: a pull request behind the fetch boundary
+from _tarball_redirect_fixture import ApiServer  # noqa: E402
+from diaktoros import ci, contained, gh, trusted_fetch, trusted_turn, try_stage, try_turn  # noqa: E402
+from diaktoros.broker import ipc as broker_ipc  # noqa: E402
+from diaktoros.trusted_fetch import FetchDenied  # noqa: E402
+
+REPO, NUMBER, HEAD = "acme/widgets", 7, "a" * 40
+BODY = "F1: P1 the parser drops the last line\n\nVerified by reading."
+# Every operation the loop's broker knows, and some it does not.
+OTHER = ("push", "request_review", "ruling", "triage", "open_pr", "issue_comment", "note",
+         "merge", "", None, 7)
+
+
+def send(path, payload) -> dict:
+    """One request line to the broker socket, as raw as the sandbox could make it."""
+    raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.settimeout(5)
+        conn.connect(str(path))
+        conn.sendall(raw + b"\n")
+        return json.loads(conn.makefile("rb").readline())
+
+
+def review(verdict="REQUEST_CHANGES", body=BODY, **extra) -> dict:
+    return {"operation": "review", "verdict": verdict, "body": body, **extra}
+
+
+class Broker(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(dir="/tmp")       # AF_UNIX paths are short
+        self.addCleanup(temp.cleanup)
+        scope = broker_ipc.RunScope(REPO, NUMBER, HEAD, "reviewer", "work")
+        self.broker = try_turn.TryBroker(scope, temp.name)
+        self.broker.__enter__()
+        self.addCleanup(self.broker.close)
+        thread = broker_ipc.serve_in_thread(self.broker)
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(self.broker.close)
+        # Anything that would reach GitHub, or a credential, fails the test that caused it.
+        for target, name in ((gh, "api"), (gh, "fetch"), (gh, "token"), (gh, "principal"),
+                             (broker_ipc.broker, "authorize"), (subprocess, "run")):
+            patch = mock.patch.object(target, name, side_effect=AssertionError(name))
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def ask(self, payload) -> dict:
+        return send(self.broker.socket_path, payload)
+
+    def test_it_holds_no_loop_and_no_credential(self):
+        self.assertEqual(self.broker._loop, {})
+        self.assertIs(self.broker.no_write, True)
+
+    def test_one_review_is_recorded_and_answered_as_a_real_one_is(self):
+        self.assertEqual(self.ask(review()), {"ok": True, "result": {"accepted": True}})
+        self.assertEqual(self.broker.recorded, [{"verdict": "REQUEST_CHANGES", "body": BODY}])
+        self.assertIs(self.broker.completed, True)
+        self.assertEqual(self.ask(review("APPROVE")),
+                         {"ok": False, "error": "run capability already used"})
+        self.assertEqual(len(self.broker.recorded), 1)
+
+    def test_a_review_that_is_not_one_is_refused_and_leaves_the_one_review_unspent(self):
+        denied = {"ok": False, "error": "write denied: invalid review verdict or empty body"}
+        for bad in (review("COMMENT"), review(""), review("approve"), review(body=""),
+                    review(body=" \n")):
+            self.assertEqual(self.ask(bad), denied, bad)
+        for bad, why in ((review(verdict=7), "invalid review fields"),
+                         (review(body=["x"]), "invalid review fields"),
+                         (review(body="x" * (broker_ipc.MAX_BODY + 1)), "invalid review fields"),
+                         (review(findings={}), "unsupported request fields"),
+                         (review(repo="other/repo"), "unsupported request fields"),
+                         ({"operation": "review"}, "unsupported request fields")):
+            self.assertEqual(self.ask(bad), {"ok": False, "error": why}, bad)
+        self.assertEqual(self.broker.recorded, [])
+        self.assertIs(self.broker.completed, False)
+        self.assertEqual(self.ask(review("APPROVE", "LGTM, verified")),
+                         {"ok": True, "result": {"accepted": True}})
+
+    def test_every_other_operation_is_refused_before_it_is_looked_at(self):
+        for operation in OTHER:
+            for shape in ({"operation": operation, "verdict": "APPROVE", "body": BODY},
+                          {"operation": operation, "manifest": {"files": []}},
+                          {"operation": operation, "labels": ["bug"], "body": BODY}):
+                self.assertEqual(self.ask(shape),
+                                 {"ok": False, "error": "operation out of scope"}, shape)
+        for raw in (b"[]", b'"review"', b"7", b"null"):
+            self.assertEqual(self.ask(raw), {"ok": False, "error": "operation out of scope"}, raw)
+        self.assertEqual(self.ask(b"{not json"), {"ok": False, "error": "write denied"})
+        self.assertEqual(self.broker.recorded, [])
+        self.assertIs(self.broker.completed, False)
+        self.assertEqual(self.broker.requests, 3 * len(OTHER) + 5)     # refused ones count too
+
+    def test_an_issue_is_not_filed_and_the_reviewer_is_told_where_the_finding_goes(self):
+        answer = self.ask({"operation": "file_issue", "title": "t", "body": "b", "labels": []})
+        self.assertEqual(answer, {"ok": False, "error": try_turn.NOT_FILED})
+        self.assertIn("put the finding in your review body", answer["error"])
+        self.assertEqual(self.broker.recorded, [])
+        self.assertEqual(self.ask(review()), {"ok": True, "result": {"accepted": True}})
+
+
+class Inference:
+    """The model proxy's place in the turn: a directory for its socket, and its counters."""
+    tokens_in, tokens_out = 1200, 340
+
+    def __init__(self, directory, *args, **kwargs):
+        self.directory = directory
+
+    def __enter__(self):
+        self.directory.mkdir()
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class Turn(unittest.TestCase):
+    def setUp(self):
+        self.s = test_try_stage.TryStage("test_one_token_stages_the_head_and_asks_who_nobody_is")
+        self.s.setUp()
+        self.addCleanup(self.s.doCleanups)
+        self.fx, self.root = self.s.fx, self.s.root
+        for name in ("source", "venv", "runtime"):
+            (self.root / name).mkdir()
+        self.settings = {name: str(self.root / name) for name in ("source", "venv", "runtime")}
+        self.reviewer = mock.Mock(upstream="https://model.invalid", key="MODEL-KEY", model="m",
+                                  api_mode="chat_completions", proxy_model="", client_identity="",
+                                  reasoning_effort="")
+        self.reviewer.credential_provider.return_value = None
+        self.github, self.seen, self.scratch = [], {}, []
+        self.agent = lambda sock: broker_ipc.request("review", verdict="REQUEST_CHANGES",
+                                                     body=BODY, socket_path=sock)
+
+    def gh_read(self, name):
+        def read(loop, path="", method="GET", body=None, login=None, **kw):
+            self.github.append((name, path, method, login))
+            pr = {**self.s.pr, "title": "Fix the parser", "body": "It dropped a line.",
+                  "changed_files": 0, "base": {**self.s.pr["base"], "sha": "b" * 40}}
+            return (pr, None) if name == "fetch" else pr
+        return read
+
+    def run_sandbox(self, **kw):
+        checkout = pathlib.Path(kw["checkout"])
+        self.seen.update(
+            files={p.relative_to(checkout).as_posix(): p.read_bytes()
+                   for p in checkout.rglob("*") if p.is_file()},
+            query=pathlib.Path(kw["query"]).read_text(),
+            diff=(pathlib.Path(kw["review_dir"]) / "pr.diff").exists(),
+            answer=self.agent(str(pathlib.Path(kw["broker_socket_dir"]) / "broker.sock")))
+        self.scratch.append(checkout)
+        return subprocess.CompletedProcess([], self.seen.get("exit", 0), "out", "last words")
+
+    def review(self, **changes):
+        api = ApiServer(location=f"{self.fx._codeload.base}/acme-widgets-{self.fx.head}.tar.gz")
+        self.addCleanup(api.close)
+        self.fx._codeload.body = self.fx.tarball
+        real_temp = tempfile.TemporaryDirectory
+
+        def temp(*args, **kw):
+            made = real_temp(*args, **kw)
+            self.scratch.append(pathlib.Path(made.name))
+            return made
+        kw = {"repo": REPO, "number": NUMBER, "settings": self.settings,
+              "reviewer": self.reviewer, "timeout": 30, **changes}
+        token = lambda loop, login=None: pathlib.Path(loop["tokens"][login]).read_text()  # noqa: E731
+        with mock.patch.object(trusted_fetch.gh, "token", side_effect=token), \
+                mock.patch.object(trusted_fetch.gh, "API", api.base), \
+                mock.patch.object(trusted_fetch, "_TARBALL_REDIRECT", ("http", "127.0.0.1")), \
+                mock.patch.object(trusted_fetch, "_request", side_effect=self.s.answer), \
+                mock.patch.object(gh, "api", side_effect=self.gh_read("api")), \
+                mock.patch.object(gh, "fetch", side_effect=self.gh_read("fetch")), \
+                mock.patch.object(gh, "pr_files_read", return_value=([], "")), \
+                mock.patch.object(gh, "issue_comments_read", return_value=([], "")), \
+                mock.patch.object(ci, "read", return_value=ci.CIState(passed=["unit"])), \
+                mock.patch.object(broker_ipc.broker, "authorize",
+                                  side_effect=AssertionError("try never authorizes a write")), \
+                mock.patch.object(broker_ipc, "RunBroker", wraps=broker_ipc.RunBroker) as loop_broker, \
+                mock.patch.object(trusted_turn, "_safe_code_snapshot",
+                                  side_effect=lambda src, dst: dst.mkdir()), \
+                mock.patch.object(trusted_turn.deps, "prepare", return_value=[]), \
+                mock.patch.object(trusted_turn.inference_proxy, "InferenceCapability", Inference), \
+                mock.patch.object(try_turn.tempfile, "TemporaryDirectory", side_effect=temp), \
+                mock.patch.object(contained, "run", side_effect=self.run_sandbox):
+            try:
+                return try_turn.review(kw.pop("token_file", self.s.token_file), **kw)
+            finally:
+                self.loop_brokers = loop_broker.call_count
+
+    def test_it_returns_the_review_the_agent_submitted_for_the_staged_head(self):
+        got = self.review()
+        self.assertEqual((got.verdict, got.body), ("REQUEST_CHANGES", BODY))
+        self.assertEqual((got.head, got.ref, got.base, got.author, got.fork, got.draft),
+                         (self.fx.head, "work", "main", "mona", False, False))
+        self.assertEqual((got.tokens_in, got.tokens_out), (1200, 340))
+        self.assertEqual(self.seen["answer"], {"ok": True, "result": {"accepted": True}})
+        self.assertEqual(self.seen["files"], {"hello.txt": self.fx.blob})
+        self.assertTrue(self.seen["diff"])
+        self.assertIn(self.fx.head, self.seen["query"])
+        self.assertIn("Fix the parser", self.seen["query"])
+
+    def test_the_loops_broker_is_never_built_and_github_is_only_read_with_the_one_token(self):
+        self.review()
+        self.assertEqual(self.loop_brokers, 0)
+        self.assertTrue(self.github)
+        for name, path, method, login in self.github:
+            self.assertIn(login, (try_stage.READER, None), (name, path))
+            self.assertTrue(method == "GET" or path == "/graphql", (name, path, method))
+        self.assertEqual({login for _path, login in self.s.calls}, {try_stage.READER})
+
+    def test_a_fork_draft_pull_request_on_another_base_is_reviewed_all_the_same(self):
+        self.s.pr["head"]["repo"] = {"full_name": "mallory/widgets"}
+        self.s.pr["draft"] = True
+        self.s.pr["base"]["ref"] = "stable"
+        got = self.review()
+        self.assertEqual((got.verdict, got.fork, got.draft, got.base),
+                         ("REQUEST_CHANGES", True, True, "stable"))
+
+    def test_nothing_is_left_on_the_host_whether_it_works_or_not(self):
+        self.review()
+        self.assertTrue(self.scratch)
+        self.assertFalse([p for p in self.scratch if p.exists()])
+        self.scratch.clear()
+        self.agent = lambda sock: None                       # the agent says nothing
+        with self.assertRaises(try_turn.TryFailed):
+            self.review()
+        self.assertTrue(self.scratch)
+        self.assertFalse([p for p in self.scratch if p.exists()])
+
+    def test_the_token_reaches_neither_the_sandbox_nor_the_result(self):
+        got = self.review()
+        secret = self.s.token_file.read_text()
+        self.assertNotIn(secret, self.seen["query"])
+        self.assertNotIn(secret.encode(), b"".join(self.seen["files"].values()))
+        self.assertNotIn(secret, repr(got))
+
+    def test_a_turn_that_ends_without_a_review_fails_and_says_what_it_printed(self):
+        for agent, exit_code, why in (
+                (lambda sock: None, 0, "never called the broker"),
+                (lambda sock: broker_ipc.request("review", verdict="COMMENT", body="x",
+                                                 socket_path=sock), 0, "without a confirmed"),
+                (lambda sock: None, 3, "exit status 3")):
+            self.agent, self.seen = agent, {"exit": exit_code}
+            with self.subTest(why), self.assertRaisesRegex(try_turn.TryFailed, why) as caught:
+                self.review()
+            self.assertEqual(caught.exception.output, "last words")
+
+    def test_a_review_from_an_agent_that_then_crashed_is_not_passed_off_as_a_finished_turn(self):
+        self.seen = {"exit": 3}                     # it submitted (the default agent), then died
+        with self.assertRaisesRegex(try_turn.TryFailed, "exit status 3"):
+            self.review()
+        self.assertEqual(self.seen["answer"], {"ok": True, "result": {"accepted": True}})
+
+    def test_a_clean_exit_with_nothing_recorded_is_a_failure_whatever_the_runner_says(self):
+        # run_turn refuses that itself today; review() does not lean on it.
+        with mock.patch.object(trusted_turn, "run_turn", return_value=0), \
+                self.assertRaisesRegex(try_turn.TryFailed, "ended without a review"):
+            self.review()
+
+    def test_a_head_that_moves_between_the_prompt_and_the_checkout_is_refused(self):
+        calls = []
+
+        def stage(token_file, **kw):
+            calls.append(kw)
+            checkout = pathlib.Path(kw["sandbox_root"]) / "repo"
+            checkout.mkdir(parents=True)
+            return try_stage.Staged(checkout, "c" * 40, "work", "main", "mona", False, False, [])
+        with mock.patch.object(try_stage, "stage", side_effect=stage), \
+                self.assertRaisesRegex(FetchDenied, "stale PR head"):
+            self.review()
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("answer", self.seen, "the sandbox never started")
+
+    def test_a_pull_request_that_cannot_be_staged_is_refused_before_any_turn(self):
+        self.s.pr["state"] = "closed"
+        with self.assertRaisesRegex(FetchDenied, "PR unavailable or closed"):
+            self.review()
+        self.assertNotIn("answer", self.seen)
+
+    def test_what_the_export_left_out_is_reported_and_told_to_the_reviewer(self):
+        self.fx.tree = {**self.fx.tree, "tree": [
+            *self.fx.tree["tree"],
+            {"path": "link", "mode": "120000", "type": "blob", "sha": "d" * 40, "size": 3}]}
+        got = self.review()
+        self.assertEqual(got.not_exported, ["link"])
+        self.assertIn('"link"', self.seen["query"])
+
+
+class SampleOnlyWithoutWrites(unittest.TestCase):
+    def test_run_turn_refuses_a_sample_that_is_not_no_write(self):
+        sample = mock.Mock()
+        with self.assertRaisesRegex(trusted_turn.TurnDenied, "a sample turn writes nothing"):
+            trusted_turn._start_capabilities(
+                mock.MagicMock(), {}, mock.Mock(role="reviewer"), native=False, steps=1,
+                upstream="u", key="k", model="m", api_mode="chat_completions", credential=None,
+                no_write=False, sandbox={}, sample=sample)
+        sample.broker.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
