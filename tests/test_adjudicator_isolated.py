@@ -485,6 +485,48 @@ class Ruling(Base):
                     self.assertEqual(con.execute("SELECT count(*) FROM runs WHERE "
                                                  "seat!='adjudicator'").fetchone()[0], 0)
 
+    def test_the_ruling_notice_waits_for_the_comment_while_the_run_can_deliver_it(self):
+        # #2755 review F1: a drain during the observer notice (the watchdog's, concurrently) sent
+        # the notice before the POST, as "not attempted", and never sent the link.
+        self.configure_identity()
+        messages = []
+
+        def feed(*args, **kwargs):
+            self.assertEqual(Supervisor(self.db).notify(messages.append), 0)
+            return True
+        observer.notify.side_effect = feed
+        self.assertTrue(self.send(self.start(), self.ruling("REJECT"))["ok"])
+        self.assertEqual(messages, [])
+        self.assertEqual(Supervisor(self.db).notify(messages.append), 1)
+        self.assertIn("pull/7#issuecomment-991", messages[0])
+        # A run that cannot deliver any more releases a held notice, saying how far it got.
+        for comment, run_state, says in (("pending", "uncertain", "delivery interrupted"),
+                                         ("posting", "succeeded", "POST outcome unknown")):
+            with self.subTest(comment):
+                with ledger.connect(self.db) as con:
+                    con.execute("UPDATE rulings SET comment=?,comment_id=NULL,notice='pending'",
+                                (comment,))
+                    con.execute("UPDATE runs SET state='running'")
+                messages.clear()
+                self.assertEqual(Supervisor(self.db).notify(messages.append), 0)
+                with ledger.connect(self.db) as con:
+                    con.execute("UPDATE runs SET state=?", (run_state,))
+                Supervisor(self.db).notify(messages.append)   # a lost run has its own notice
+                [ruled] = [m for m in messages if "adjudicator ruling" in m]
+                self.assertIn(says, ruled)
+
+    def test_a_ruling_whose_delivery_failed_is_noticed_without_waiting_for_the_run(self):
+        # #2755 review F1: an undelivered 'pending' comment would hold the notice to the run's end.
+        self.configure_identity()
+        observer.notify.side_effect = RuntimeError("feed down")
+        self.assertTrue(self.send(self.start(), self.ruling())["ok"])
+        [row] = self.recorded()
+        self.assertEqual((row["comment"], row["comment_error"]),
+                         ("denied", "delivery failed: RuntimeError"))
+        messages = []
+        self.assertEqual(Supervisor(self.db).notify(messages.append), 1)
+        self.assertIn("not posted (delivery failed: RuntimeError)", messages[0])
+
     def test_a_shadow_rulings_comment_posts_on_the_head_the_reviewer_approved(self):
         # #2755: a shadow escalation rules on a head the reviewer approved, so the "approved
         # since" refusal turned every such comment away. A cap ruling still is refused there.

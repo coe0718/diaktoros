@@ -1022,9 +1022,15 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
         self.completed = True
         try:
             _deliver_ruling(self._loop, self.scope, supervisor, recorded["turn_key"], verdict, body)
-        except Exception:
-            # Already durable, and the operator outbox reports it regardless.
-            pass
+        except Exception as exc:
+            # Already durable, and the operator outbox reports it regardless. A comment never
+            # attempted is settled, so that notice is not held for it (#2755); a 'posting' one
+            # stays, and the run's end releases its notice as POST unknown.
+            try:
+                supervisor.ruling_status(self.scope.run_id, comment="denied",
+                                         comment_error=f"delivery failed: {type(exc).__name__}")
+            except Exception:
+                pass
         from .. import merge_check
         merge_check.refresh_quietly(self._loop, self.scope.number)       # #1163: a ruling
         if verdict == "REJECT" and self.scope.shadow_run:
