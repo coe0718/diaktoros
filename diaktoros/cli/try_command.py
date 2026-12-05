@@ -1,0 +1,160 @@
+"""``hermes dk try``: one sandboxed reviewer turn on one pull request, nothing posted (#2857).
+
+The command is the thin part. It collects four answers (repository, pull request, a GitHub token
+that can read it, a Hermes profile for the model), checks what the turn needs before spending
+anything, calls ``try_turn.review``, and prints what came back and what it is not.
+
+It installs nothing and writes nothing outside a private temporary directory, which is gone when
+it returns: no loop config, hook, job, ledger row or onboarding record. A token given in the
+environment is held in that directory for the length of the run; one given as a file is read
+where it is.
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import pathlib
+import re
+import sys
+import tempfile
+
+from .. import config
+
+REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+")
+# Printed text comes from a model and from GitHub: no escape sequence reaches the terminal.
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+WHAT_IT_IS = ("This is one first-look turn of the reviewer, not the loop: no fixer, no adjudicator, "
+              "no earlier rounds, and the loop's CI gate, findings history and human-path holds "
+              "were not applied to the verdict.")
+
+
+def add_try(sub) -> None:  # noqa: ANN001
+    """The ``try`` subcommand's parser, registered by ``cli.register_cli``."""
+    cmd = sub.add_parser("try", help="Run one sandboxed reviewer turn on a pull request and "
+                                     "print its review. Posts nothing and installs nothing")
+    cmd.add_argument("--repo", required=True, help="owner/name of the repository")
+    cmd.add_argument("--pr", required=True, type=int, help="pull request number")
+    cmd.add_argument("--reviewer-profile", default="default",
+                     help="Hermes profile whose model reviews (default: the launch profile)")
+    cmd.add_argument("--token-file", default="",
+                     help="file holding a GitHub token that can read the repository (default: "
+                          "$GH_TOKEN or $GITHUB_TOKEN). It is only read with; never an argument")
+    cmd.add_argument("--timeout", type=int, default=None,
+                     help="seconds the turn may run (default: a reviewer turn's budget)")
+    cmd.set_defaults(func=cmd_try)
+
+
+def _plain(text: object) -> str:
+    return _CONTROL.sub("", str(text))
+
+
+def _token(args, scratch: pathlib.Path) -> tuple[pathlib.Path | None, str]:
+    """``(token file, "")`` or ``(None, what to do)``."""
+    if args.token_file:
+        path = pathlib.Path(args.token_file).expanduser()
+        if not path.is_file():
+            return None, f"no token file at {path}"
+        return path, ""
+    value = (os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or "").strip()
+    if not value:
+        return None, ("no GitHub token: pass --token-file PATH, or set GH_TOKEN, to a token that "
+                      "can read the repository (read-only is enough; nothing is written)")
+    path = scratch / "token"
+    path.touch(mode=0o600)
+    path.write_text(value)
+    return path, ""
+
+
+def _runtime(report, scratch: pathlib.Path):
+    """The runtime settings a turn can start from, or ``None`` with the reasons in ``report``.
+
+    The runtime file when there is one (it is read, never written). Without one, the host paths
+    are detected and checked the same way from a copy in ``scratch``: nothing is installed."""
+    from .. import runtime_detect, selftest
+    path = selftest.runtime_path()
+    if not path.exists():
+        path = scratch / "runtime.json"
+        path.touch(mode=0o600)
+        path.write_text(json.dumps(runtime_detect.detect()))
+    return selftest.check_runtime(report, path)
+
+
+def _preflight(args, scratch: pathlib.Path, redact):
+    """``(settings, reviewer)``, or ``None`` after printing each thing missing with its fix."""
+    from .. import seat_model, selftest
+    report = selftest.Report(io.StringIO(), redact)
+    settings = _runtime(report, scratch)
+    selftest._sandbox_prerequisites(report, sys.platform == "darwin")
+    failed = [(name, detail, fix) for _step, name, status, detail, fix in report.results
+              if status == selftest.FAIL]
+    reviewer = None
+    if not failed and settings is not None:
+        try:
+            reviewer = seat_model.resolve_profile(args.reviewer_profile, "reviewer", settings)
+        except seat_model.SeatModelError as exc:
+            others = sorted(p.name for p in config.profiles_root().glob("*")
+                            if config.profile_exists(p.name))
+            failed.append(("profile", str(exc),
+                           "pass --reviewer-profile NAME" + (f" (profiles here: {', '.join(others)})"
+                                                    if others else "")
+                           + ", or create one with `hermes profile create NAME`"))
+    for name, detail, fix in failed:
+        print(f"  ✗ {name}: {_plain(redact(detail))}")
+        if fix:
+            print(f"      fix: {_plain(redact(fix))}")
+    return None if failed or reviewer is None else (settings, reviewer)
+
+
+def _print_review(got, redact) -> None:
+    print(f"\n== the review it would post: {got.verdict} ==")
+    print(_plain(redact(got.body)).rstrip())
+    print("== end ==\n")
+    origin = (", from a fork" if got.fork else "") + (", a draft" if got.draft else "")
+    print(f"  head {got.head[:12]} ({_plain(got.ref)} into {_plain(got.base)}){origin}")
+    if got.partial:
+        print(f"  the reviewer was not shown the whole change: {_plain(redact(got.partial))}")
+    if got.not_exported:
+        print(f"  left out of the sandbox's copy: {len(got.not_exported)} path(s) "
+              "(symlinks, submodules)")
+    print(f"  model tokens: {got.tokens_in:,} in / {got.tokens_out:,} out")
+    print(f"\n{WHAT_IT_IS}\nNothing was posted to GitHub and nothing was installed.")
+
+
+def cmd_try(args) -> int:
+    """0 with a review printed; 1 when the turn could not produce one; 2 when it could not start."""
+    from .. import selftest, try_turn
+    from ..trusted_fetch import FetchDenied
+    if not REPO.fullmatch(args.repo or "") or args.pr < 1:
+        print("cannot try: --repo is owner/name and --pr a pull request number")
+        return 2
+    redact = selftest.Redactor()
+    with tempfile.TemporaryDirectory(prefix="dk-try-cmd-") as tmp:
+        scratch = pathlib.Path(tmp)
+        token_file, problem = _token(args, scratch)
+        if token_file is None:
+            print(f"cannot try: {problem}")
+            return 2
+        redact.add_file(token_file)
+        print(f"hermes dk try: one reviewer turn on {args.repo}#{args.pr}. "
+              "Nothing is posted; nothing is installed.")
+        ready = _preflight(args, scratch, redact)
+        if ready is None:
+            print("cannot try until the above is fixed")
+            return 2
+        settings, reviewer = ready
+        redact.add(reviewer.key)
+        timeout = args.timeout or config.turn_budget({}, "reviewer")
+        print(f"  reviewer: {_plain(redact(reviewer.describe()))}")
+        print(f"  running in the sandbox (up to {timeout}s)...", flush=True)
+        try:
+            got = try_turn.review(token_file, repo=args.repo, number=args.pr, settings=settings,
+                                  reviewer=reviewer, timeout=timeout)
+        except (FetchDenied, try_turn.TryFailed) as exc:
+            print(f"no review: {_plain(redact(exc))}")
+            for line in getattr(exc, "output", "").splitlines():
+                print(f"    {_plain(redact(line))}")
+            print("Nothing was posted to GitHub and nothing was installed.")
+            return 1
+        _print_review(got, redact)
+        return 0

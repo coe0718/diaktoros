@@ -216,7 +216,8 @@ class Turn(unittest.TestCase):
         self.scratch.append(checkout)
         return subprocess.CompletedProcess([], self.seen.get("exit", 0), "out", "last words")
 
-    def review(self, **changes):
+    def review(self, call=None, **changes):
+        """``try_turn.review`` behind the stand-ins; or ``call()``, for a caller of it (the command)."""
         api = ApiServer(location=f"{self.fx._codeload.base}/acme-widgets-{self.fx.head}.tar.gz")
         self.addCleanup(api.close)
         self.fx._codeload.body = self.fx.tarball
@@ -248,6 +249,8 @@ class Turn(unittest.TestCase):
                 mock.patch.object(try_turn.tempfile, "TemporaryDirectory", side_effect=temp), \
                 mock.patch.object(contained, "run", side_effect=self.run_sandbox):
             try:
+                if call is not None:
+                    return call()
                 return try_turn.review(kw.pop("token_file", self.s.token_file), **kw)
             finally:
                 self.loop_brokers = loop_broker.call_count

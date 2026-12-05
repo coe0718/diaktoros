@@ -9,6 +9,7 @@ This guide installs one loop for one repository, verifies isolation before produ
 - [Prepare the host and identities](#prepare-the-host-and-identities)
 - [Example conventions](#example-conventions)
 - [Install the plugin](#install-the-plugin)
+- [See a review before setting anything up](#see-a-review-before-setting-anything-up)
 - [Choose one setup path](#choose-one-setup-path)
 - [Verify and arm](#verify-and-arm)
 - [Exercise the first production review](#exercise-the-first-production-review)
@@ -52,6 +53,16 @@ hermes plugins install diaktoros
 This installs the plugin from the Hermes plugin catalog, at the commit the catalog reviewed and pinned; Desktop can install it from the catalog as well. It is the plugin, **not** the repository to review; reviewed-repository examples remain placeholders.
 
 The install scanner rates the plugin **caution**, which a catalog install accepts without a prompt. To update later, run `hermes plugins update diaktoros`: it moves to the commit the catalog has reviewed. Typical findings concern subprocesses (`bwrap`, Git, workers and fixtures), security probes, and setup advice mentioning privileged commands; review the actual report rather than assuming a fixed finding count. Plugins execute trusted host code, so a scanner pass is not proof of safety.
+
+## See a review before setting anything up
+
+With the plugin installed, one command runs the reviewer once on a pull request and prints what it would have posted. It needs no loop, no second account, no webhook and no gateway: only the sandbox prerequisites above (bubblewrap, the Hermes checkout and venv), one Hermes profile with a model, and a GitHub token that can read the repository.
+
+```bash
+GH_TOKEN=... hermes dk try --repo "<owner>/<repository>" --pr <number>
+```
+
+Nothing is posted to GitHub and nothing is installed; it checks what is missing first and prints each fix. It spends one reviewer turn of that profile's model. What it shows is the reviewer alone, on a first look, not the loop: see [`try`](commands.md#try) for exactly what is and is not applied.
 
 ## Choose one setup path
 
