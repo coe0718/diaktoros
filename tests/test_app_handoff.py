@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_fixer_answers as fa  # noqa: E402
 from diaktoros import broker, config, explain, gate, github_app, review_kick, state as state_mod  # noqa: E402
 from diaktoros import routes, watch_mode  # noqa: E402
-from diaktoros import merge_only  # noqa: E402
+from diaktoros import handoff_prune, merge_only  # noqa: E402
 
 
 class Predicate(unittest.TestCase):
@@ -601,23 +601,51 @@ class WatchdogBackstop(__import__("test_fixer_gating").Base):
         self.assertEqual(set(record), {"8", "9"})
         self.assertEqual(review_kick._acknowledged_heads(record["9"]), ["c" * 40, "f" * 40])
 
-    def test_a_confirmed_entry_is_dropped_before_the_next_candidate_is_read_2664(self):
-        """#2664: #1 reads closed, then reopens while #2 is read. Its entry was dropped as of its
-        own read, before #2's read began, not after a batch of later reads while it was open
-        again; #2, still open on its read, keeps its entry."""
+    def test_a_pr_reopened_after_its_read_keeps_its_entry_2664(self):
+        """#2664: #1 reads closed, then reopens while #2 is read. Its entry is set aside as of
+        its own read (before #2's read began), still answers ``explain`` for #1, and the next
+        sweep, which lists #1 open, puts it back; #2, open on its read, keeps its entry."""
         from diaktoros import gh
         self.write_handoffs([1, 2])
-        seen_during = {}
+        seen_during, states = {}, {1: "closed"}
 
         def read_pr(loop, number):
             if number == 2:
                 seen_during[2] = set(state_mod.read_record(self.st, review_kick.HANDOFFS))
+                states[1] = "open"                # #1 reopens during #2's read
                 return {"number": 2, "state": "open"}
-            return {"number": number, "state": "closed"}
-        with mock.patch.object(gh, "pr", side_effect=read_pr):
+            return {"number": number, "state": states[number]}
+        with mock.patch.object(gh, "pr", side_effect=read_pr), \
+                mock.patch.object(config, "reviewer_is_app", return_value=True):
             self.assertEqual(review_kick.prune(self.loop, self.st, []), ["1"])
-        self.assertEqual(seen_during[2], {"2"}, "#1 dropped before #2 was read")
-        self.assertEqual(set(state_mod.read_record(self.st, review_kick.HANDOFFS)), {"2"})
+            self.assertEqual(seen_during[2], {"2"}, "#1 set aside before #2 was read")
+            self.assertTrue(review_kick.app_handoff_delivered(self.loop, 1, "a" * 40))
+            self.assertEqual(review_kick.prune(self.loop, self.st, [1, 2]), [])
+        record = state_mod.read_record(self.st, review_kick.HANDOFFS)
+        self.assertEqual(set(record), {"1", "2"})
+        self.assertEqual(review_kick._acknowledged_heads(record["1"]), ["a" * 40])
+        self.assertEqual(state_mod.read_record(self.st, handoff_prune.CLOSED), {})
+
+    def test_a_set_aside_entry_goes_on_a_second_closed_read_or_comes_back_on_an_open_one(self):
+        """#2664: a set-aside entry is read again like any candidate. Closed a second time, it
+        goes for good; read open (the listing missed it), it is restored, merged with a handoff
+        written for the PR meanwhile; a failed read leaves it set aside."""
+        from diaktoros import gh
+        self.write_handoffs([1, 2, 3])
+        with mock.patch.object(gh, "pr", side_effect=lambda loop, n: {"number": n,
+                                                                      "state": "closed"}):
+            self.assertEqual(review_kick.prune(self.loop, self.st, []), ["1", "2", "3"])
+        review_kick._record_handoff(self.loop, 2, "b" * 40, 5.0)
+        answers = {1: {"number": 1, "state": "closed"}, 2: {"number": 2, "state": "open"}, 3: None}
+        with mock.patch.object(gh, "pr", side_effect=lambda loop, n: answers[n]):
+            self.assertEqual(review_kick.prune(self.loop, self.st, []), [])
+        record = state_mod.read_record(self.st, review_kick.HANDOFFS)
+        self.assertEqual(set(record), {"2"})
+        self.assertEqual(review_kick._acknowledged_heads(record["2"]), ["a" * 40, "b" * 40])
+        self.assertEqual(set(state_mod.read_record(self.st, handoff_prune.CLOSED)), {"3"})
+        with mock.patch.object(config, "reviewer_is_app", return_value=True):
+            self.assertFalse(review_kick.app_handoff_delivered(self.loop, 1, "a" * 40))
+            self.assertTrue(review_kick.app_handoff_delivered(self.loop, 3, "a" * 40))
 
     def write_handoffs(self, numbers, extra=(), lead=()):
         """A handoff record with one entry per key in ``lead``, then per PR number in
@@ -635,7 +663,7 @@ class WatchdogBackstop(__import__("test_fixer_gating").Base):
         self.write_handoffs(range(1, 31), extra=["x", "8.5"])
         with mock.patch.object(gh, "pr", return_value=None) as read:
             self.assertEqual(review_kick.prune(self.loop, self.st, [7]), [])
-        self.assertEqual(read.call_count, review_kick.PRUNE_CONFIRMS_PER_SWEEP)
+        self.assertEqual(read.call_count, handoff_prune.PRUNE_CONFIRMS_PER_SWEEP)
         self.assertTrue(all(isinstance(c.args[1], int) for c in read.call_args_list))
 
     def test_leading_keys_that_name_no_pr_take_no_slot(self):
@@ -644,7 +672,7 @@ class WatchdogBackstop(__import__("test_fixer_gating").Base):
         numbers, the closed #21 among them, and never reads (or drops) a key that names none;
         a selection that let those keys use up slots would read fewer and miss #21."""
         from diaktoros import gh
-        bound = review_kick.PRUNE_CONFIRMS_PER_SWEEP
+        bound = handoff_prune.PRUNE_CONFIRMS_PER_SWEEP
         bad = ["x", "8.5", ""] + [f"bad{i}" for i in range(bound)]
         self.write_handoffs(list(range(1, 20)) + [21, 22, 23], lead=bad)
 
@@ -667,11 +695,11 @@ class WatchdogBackstop(__import__("test_fixer_gating").Base):
 
         def read_pr(loop, number):
             return {"number": number, "state": "closed"} if number > 20 else None
-        dropped, sweeps = [], -(-25 // review_kick.PRUNE_CONFIRMS_PER_SWEEP)
+        dropped, sweeps = [], -(-25 // handoff_prune.PRUNE_CONFIRMS_PER_SWEEP)
         for _ in range(sweeps):
             with mock.patch.object(gh, "pr", side_effect=read_pr) as read:
                 dropped += review_kick.prune(self.loop, self.st, [])
-            self.assertLessEqual(read.call_count, review_kick.PRUNE_CONFIRMS_PER_SWEEP)
+            self.assertLessEqual(read.call_count, handoff_prune.PRUNE_CONFIRMS_PER_SWEEP)
         self.assertEqual(sorted(dropped, key=int), [str(n) for n in range(21, 26)])
         record = state_mod.read_record(self.st, review_kick.HANDOFFS)
         self.assertEqual(set(record), {str(n) for n in range(1, 21)})

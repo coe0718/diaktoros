@@ -110,87 +110,11 @@ def _record_handoff(loop: dict, number: object, head: str, requested_at: float) 
         st.kv_set(path, record)
 
 
-PRUNE_CONFIRMS_PER_SWEEP = 20
-PRUNE_CURSOR = "review-handoffs-prune.json"   # {"after": the last PR number a prune read}
-
-
-def _pr_key(key: object) -> int | None:
-    """The PR number a handoff record key names, or None for a key that names none (#2663)."""
-    try:
-        return int(key)
-    except (TypeError, ValueError):
-        return None
-
-
-def _prune_candidates(st, current: dict, keep: set[str]) -> list[str]:
-    """Up to ``PRUNE_CONFIRMS_PER_SWEEP`` record keys missing from the listing, to read this
-    sweep (#2663). A key that names no PR costs no read and is skipped. The rest are taken in
-    PR-number order starting after the last one the previous prune read (``PRUNE_CURSOR``) and
-    wrapping round, so entries whose reads keep failing cannot starve the ones after them: every
-    candidate is read within ``ceil(candidates / PRUNE_CONFIRMS_PER_SWEEP)`` sweeps. The cursor
-    is best effort: a missing or unreadable one starts from the lowest number."""
-    numbered = sorted((n, k) for k in current if k not in keep
-                      for n in [_pr_key(k)] if n is not None)
-    cursor = st.kv_get(st.dir / PRUNE_CURSOR, {})
-    after = cursor.get("after") if isinstance(cursor, dict) else None
-    if not isinstance(after, int) or isinstance(after, bool):
-        after = None
-    if after is not None:
-        numbered = [nk for nk in numbered if nk[0] > after] + \
-                   [nk for nk in numbered if nk[0] <= after]
-    taken = numbered[:PRUNE_CONFIRMS_PER_SWEEP]
-    if taken:
-        st.kv_set(st.dir / PRUNE_CURSOR, {"after": taken[-1][0]})
-    return [k for _, k in taken]
-
-
-def _confirmed_closed(loop: dict, number: str) -> bool:
-    """Whether a fresh read of PR ``number`` says it is closed (merged or not; #1946, Vex F1 on
-    #2654). A failed or malformed read, or another PR's answer, confirms nothing: unknown keeps
-    the entry. A key that names no PR (``_pr_key``) is never read."""
-    from . import gh
-    wanted = _pr_key(number)
-    if wanted is None:
-        return False
-    live = gh.pr(loop, wanted)
-    return (isinstance(live, dict) and live.get("number") == wanted
-            and live.get("state") == "closed")
-
-
 def prune(loop: dict, st, open_numbers) -> list[str]:
-    """Drop the handoff record of every PR no longer open (#1946), as ``conflict_person.prune``
-    does with the open PR numbers the watchdog's sweep already listed; returns those dropped.
-
-    The listing is older than the prune, so a PR opened or reopened since is missing from it
-    (Vex F1 on #2654), whether or not a handoff was written for it in between. A PR missing from
-    the listing is only a candidate: its entry goes once a fresh read of that PR
-    (``_confirmed_closed``) says it is closed, and only if the entry is unchanged since the
-    candidates were taken (a handoff written meanwhile keeps it for a later sweep). Each
-    confirmed entry is dropped right after its own read, before the next candidate is read
-    (#2664): a PR reopened while later candidates are read has its entry dropped only if it was
-    closed when its read answered, never after a batch of further reads. At most
-    ``PRUNE_CONFIRMS_PER_SWEEP`` PRs are read per call; the rest wait for a later sweep, which
-    starts after the last one this call read (``_prune_candidates``, #2663)."""
-    from . import state as state_mod
-    keep = {str(n) for n in open_numbers}
-    current = state_mod.read_record(st, HANDOFFS)
-    dropped = []
-    for key in _prune_candidates(st, current, keep):
-        if _confirmed_closed(loop, key) and _drop_unchanged(st, key, current[key]):
-            dropped.append(key)
-    return dropped
-
-
-def _drop_unchanged(st, key: str, seen) -> bool:
-    """Drop the handoff entry ``key`` under the state lock if it still holds ``seen`` (#2664):
-    a handoff written since the candidates were taken keeps it. Whether it was dropped."""
-    path = st.dir / HANDOFFS
-    with st.locked():
-        record = st.kv_get(path, {})
-        if not isinstance(record, dict) or key not in record or record[key] != seen:
-            return False
-        st.kv_set(path, {k: v for k, v in record.items() if k != key})
-    return True
+    """Set aside the handoff record of every PR no longer open (#1946): ``handoff_prune.prune``,
+    where the confirmation reads, their bound and the set-aside entries live (#2664)."""
+    from . import handoff_prune
+    return handoff_prune.prune(loop, st, open_numbers)
 
 
 def app_handoff_delivered(loop: dict, number: int, head: str) -> bool:
@@ -211,6 +135,11 @@ def app_handoff_delivered(loop: dict, number: int, head: str) -> bool:
         record = json.loads(_handoffs_path(loop).read_text())
     except (OSError, ValueError):
         return False
+    if isinstance(record, dict) and str(number) not in record:
+        # An entry the prune set aside as closed (#2664) still answers for a PR asked about
+        # before the next sweep restores it: one reopened after its read is open again.
+        from . import handoff_prune
+        record = handoff_prune.set_aside(loop)
     return isinstance(record, dict) and head in _acknowledged_heads(record.get(str(number)))
 
 
