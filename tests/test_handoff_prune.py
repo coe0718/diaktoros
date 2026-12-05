@@ -98,15 +98,27 @@ class BothEntries(fg.Base):
         self.assertEqual(review_kick._acknowledged_heads(self.record()["2"]), [B])
         self.assertTrue(self.delivered(A))
 
-    def test_a_restore_between_the_two_reads_still_counts_the_handoff(self):
-        """F6: the sweep restores #1 after explain read the record and before it reads the
-        set-aside file; the handoff is still found."""
+    def test_no_move_lands_between_explains_two_reads(self):
+        """F6: explain reads both files under the state lock. A sweep that restores #1 and a
+        later one that sets it aside again, both started between explain's two reads, wait for
+        it: they never run between the reads, and the handoff is found."""
+        import threading
         self.assertEqual(self.prune("closed"), ["1"])
-        set_aside = handoff_prune.set_aside
+        set_aside, sweeps = handoff_prune.set_aside, []
 
-        def restored_first(loop):
-            handoff_prune._restore(self.st, "1")
+        def sweep_twice():
+            for state, listed in (("open", [1]), ("closed", [])):
+                with mock.patch.object(gh, "pr", return_value={"number": 1, "state": state}):
+                    sweeps.append(handoff_prune.prune(self.loop, self.st, listed))
+
+        def between_the_reads(loop):
+            worker.start()
+            worker.join(0.5)
+            self.assertTrue(worker.is_alive(), "a sweep ran between explain's reads")
             return set_aside(loop)
-        with mock.patch.object(handoff_prune, "set_aside", side_effect=restored_first):
+        worker = threading.Thread(target=sweep_twice)
+        with mock.patch.object(handoff_prune, "set_aside", side_effect=between_the_reads):
             self.assertTrue(self.delivered(A))
-        self.assertEqual(set(self.record()), {"1"})
+        worker.join(5)
+        self.assertEqual(sweeps, [[], ["1"]])
+        self.assertTrue(self.delivered(A))
