@@ -527,37 +527,65 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
     def _dispatch(self, raw: bytes) -> object:
         self.requests += 1
         request = json.loads(raw)
-        if (self._no_write and isinstance(request, dict)
-                and request.get("operation") == "file_issue"):
+        routed = self._routed(raw, request)
+        if routed is not None:
+            return routed()
+        operation, verdict, body, dispute, decline, answers_only, answers = (
+            self._checked_request(request, raw))
+        if operation == "review":
+            held = self._review_checks(verdict, body)
+            if held is not None:
+                return held
+        # Consume BEFORE an external write: a lost response cannot lead to a replay.
+        self._used = True
+        after_push = operation == "request_review" and bool(self._pushed_head)
+        head = self._pushed_head if after_push else self.scope.head
+        self._pushed_head = None
+        if self._no_write:
+            return self._record_only(verdict, body)
+        if operation == 'review' and self.scope.run_id is not None:
+            return self._submit_review(verdict, body)
+        if operation == 'review' and self.require_receipt:
+            raise ProtocolError('host review claim required')
+        if answers_only:
+            return self._answers_only(head, body, dispute, decline)
+        return self._request_write(operation, head, verdict, body, after_push, answers)
+
+    def _routed(self, raw: bytes, request):
+        """The handler of any request but a review or a fixer's review request, else None."""
+        op = request.get("operation") if isinstance(request, dict) else None
+        if self._no_write and op == "file_issue":
             # #914: a shadow's issue is recorded, never posted by the seat; the host files it
             # later, if the real review did not, as the reader. Nothing here reaches GitHub.
-            return self._record_shadow_issue(raw, request)
-        if self._no_write and not (isinstance(request, dict)
-                                   and request.get("operation") == "review"):
+            return lambda: self._record_shadow_issue(raw, request)
+        if self._no_write and op != "review":
             # A no-write broker serves one reviewer verdict and nothing else, before any branch
             # that could reach a push, a ruling, or a GitHub write.
             raise ProtocolError("operation out of scope")
         # The adjudicator has exactly one write, and only the adjudicator has it. Decide that
         # before any other branch so neither side can reach the other's write paths.
-        if self.scope.role == "adjudicator" or (isinstance(request, dict)
-                                                and request.get("operation") == "ruling"):
-            return self._ruling(raw, request)
+        if self.scope.role == "adjudicator" or op == "ruling":
+            return lambda: self._ruling(raw, request)
         # Triage (#213) likewise: one operation, only for the triage role, decided first.
-        if self.scope.role == "triage" or (isinstance(request, dict)
-                                           and request.get("operation") == "triage"):
-            return self._triage(raw, request)
+        if self.scope.role == "triage" or op == "triage":
+            return lambda: self._triage(raw, request)
         # A reviewer's issue-tier findings as issues (#247): only for that role, never the
         # review's own capability — the one review write is still spent only by the review.
-        if isinstance(request, dict) and request.get("operation") == "file_issue":
-            return self._file_issue(raw, request)
+        if op == "file_issue":
+            return lambda: self._file_issue(raw, request)
         # An issue fix (#214): open_pr or issue_comment, only for that role, decided first.
-        if self.scope.role == "issue_fixer" or (isinstance(request, dict) and request.get(
-                "operation") in ("open_pr", "issue_comment")):
-            return self._issue_fix(raw, request)
-        if isinstance(request, dict) and request.get("operation") == "push":
-            return self._push(request)
-        if isinstance(request, dict) and request.get("operation") == "note":
-            return self._record_note(request)    # #2789: host-only, spends nothing
+        if self.scope.role == "issue_fixer" or op in ("open_pr", "issue_comment"):
+            return lambda: self._issue_fix(raw, request)
+        if op == "push":
+            return lambda: self._push(request)
+        if op == "note":
+            return lambda: self._record_note(request)    # #2789: host-only, spends nothing
+        return None
+
+    def _checked_request(self, request, raw: bytes):
+        """``(operation, verdict, body, dispute, decline, answers_only, answers)`` of this role's
+        one operation, checked before anything is consumed; a dispute's or decline's verdict is
+        blanked."""
         statuses = self._review_fields(request, raw)
         operation, verdict, body = (request[key] for key in ("operation", "verdict", "body"))
         expected = {"reviewer": "review", "fixer": "request_review"}.get(self.scope.role)
@@ -602,12 +630,16 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
         if answers_only and not answers:
             raise ProtocolError("the host could not show you the whole change, so there is no "
                                 "push to review: publish your answers with --answers-file")
-        if operation == "review" and (verdict not in broker.REVIEW_VERDICTS or not body.strip()):
+        return operation, verdict, body, dispute, decline, answers_only, answers
+
+    def _review_checks(self, verdict: str, body: str) -> dict | None:
+        """A review's refusals, in order, before the capability is consumed; or its hold (#478)."""
+        if verdict not in broker.REVIEW_VERDICTS or not body.strip():
             # Refused before the capability is consumed, so the reviewer can resubmit a real
             # verdict in the same turn. A COMMENT would neither wake the fixer nor cue a merge.
             raise ProtocolError("review verdict must be APPROVE or REQUEST_CHANGES with a non-empty "
                                 "body (COMMENT is not a verdict); nothing was written, resubmit")
-        if operation == "review" and verdict == "APPROVE":
+        if verdict == "APPROVE":
             # Refusals no review body can cure come before every format check on the body
             # (Not verified, findings, Requirements): the seat is never sent to fix the format
             # of an approval that could not go through (#520).
@@ -624,48 +656,9 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
                                                     config.required_checks(self._loop)))
             if refusal:
                 raise ProtocolError(refusal)
-        if operation == "review":
-            self._check_required_lines(body)
-        if operation == "review":
-            # Numbered findings (#475): every open one accounted for, new ones on changed code.
-            # Before the capability is consumed, so the reviewer can resubmit in the same turn.
-            from .. import findings, state as state_mod
-            entry = self._findings_entry(state_mod.state_for(self._loop))
-            reason = findings.check(self._loop, entry, self.scope.number, self.scope.head, body,
-                                    verdict)
-            if reason:
-                raise ProtocolError(reason)
-            # A block must point at what this PR changed (#476).
-            # A seat that was not shown the whole change must still be able to block and say so.
-            # Red CI (#348 refuses the APPROVE and asks for REQUEST_CHANGES naming the checks) is
-            # citable by the check's name; unreadable CI, like a partial view, is not held to it.
-            reason = ""
-            if verdict == "REQUEST_CHANGES" and not self._partial_view():
-                from .. import ci
-                gating = ci.gating(ci.read(self._loop, self.scope.head),
-                                   config.required_checks(self._loop))
-                if gating is not None:
-                    reason = findings.check_citations(
-                        self._loop, self.scope.number, verdict, body,
-                        failing=[*gating.failed, *gating.missing], head=self.scope.head)
-            if reason:
-                raise ProtocolError(reason)
-            # #687: a block whose only ground is a test this sandbox could not run, when a
-            # required check ran it at this head (or skipped it too).
-            if verdict == "REQUEST_CHANGES":
-                from .. import ci, ci_tests
-                head_ci = ci.read(self._loop, self.scope.head)
-                reason = ci_tests.refusal(
-                    ci_tests.read(self._loop, head_ci, config.required_checks(self._loop),
-                                  self.scope.head), verdict, body)
-                if reason:
-                    raise ProtocolError(reason)
-            # Requirements of the issue(s) the PR closes (#511); a PR closing none is unaffected.
-            from .. import issue_facts
-            reason = issue_facts.check(self._loop, self.scope.number, verdict, body)
-            if reason:
-                raise ProtocolError(reason)
-        if operation == "review" and verdict == "APPROVE":
+        self._check_required_lines(body)
+        self._check_findings(verdict, body)
+        if verdict == "APPROVE":
             # Paths only a human may approve (#478): also before the capability is consumed, so
             # the seat's REQUEST_CHANGES in the same turn still goes through.
             refusal, held = self._human_paths_check()
@@ -676,49 +669,88 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
                 # done, with no GitHub write. Refusing instead would leave a reviewer with nothing
                 # to request changes for and no way to finish, so the turn would fail and retry.
                 return self._hold_for_person(held, body)
-        # Consume BEFORE an external write: a lost response cannot lead to a replay.
-        self._used = True
-        after_push = operation == "request_review" and bool(self._pushed_head)
-        head = self._pushed_head if after_push else self.scope.head
-        self._pushed_head = None
-        if self._no_write:
-            return self._record_only(verdict, body)
-        if operation == 'review' and self.scope.run_id is not None:
-            from ..review_receipt import ReceiptLedger, submit
-            ledger = ReceiptLedger(self.scope.ledger_db, self.scope.run_id,
-                                   self.scope.generation)
-            from ..review_receipt import ReviewedPrIneligible
+        return None
+
+    def _check_findings(self, verdict: str, body: str) -> None:
+        """Numbered findings (#475): every open one accounted for, new ones on changed code.
+        Before the capability is consumed, so the reviewer can resubmit in the same turn."""
+        from .. import findings, state as state_mod
+        entry = self._findings_entry(state_mod.state_for(self._loop))
+        reason = findings.check(self._loop, entry, self.scope.number, self.scope.head, body,
+                                verdict)
+        if reason:
+            raise ProtocolError(reason)
+        # A block must point at what this PR changed (#476).
+        # A seat that was not shown the whole change must still be able to block and say so.
+        # Red CI (#348 refuses the APPROVE and asks for REQUEST_CHANGES naming the checks) is
+        # citable by the check's name; unreadable CI, like a partial view, is not held to it.
+        reason = ""
+        if verdict == "REQUEST_CHANGES" and not self._partial_view():
+            from .. import ci
+            gating = ci.gating(ci.read(self._loop, self.scope.head),
+                               config.required_checks(self._loop))
+            if gating is not None:
+                reason = findings.check_citations(
+                    self._loop, self.scope.number, verdict, body,
+                    failing=[*gating.failed, *gating.missing], head=self.scope.head)
+        if reason:
+            raise ProtocolError(reason)
+        # #687: a block whose only ground is a test this sandbox could not run, when a
+        # required check ran it at this head (or skipped it too).
+        if verdict == "REQUEST_CHANGES":
+            from .. import ci, ci_tests
+            head_ci = ci.read(self._loop, self.scope.head)
+            reason = ci_tests.refusal(
+                ci_tests.read(self._loop, head_ci, config.required_checks(self._loop),
+                              self.scope.head), verdict, body)
+            if reason:
+                raise ProtocolError(reason)
+        # Requirements of the issue(s) the PR closes (#511); a PR closing none is unaffected.
+        from .. import issue_facts
+        reason = issue_facts.check(self._loop, self.scope.number, verdict, body)
+        if reason:
+            raise ProtocolError(reason)
+
+    def _submit_review(self, verdict: str, body: str) -> object:
+        """A review's write under the host's claim (``review_receipt.submit``)."""
+        from ..review_receipt import ReceiptLedger, submit
+        ledger = ReceiptLedger(self.scope.ledger_db, self.scope.run_id,
+                               self.scope.generation)
+        from ..review_receipt import ReviewedPrIneligible
+        try:
+            result = submit(self._loop, self.scope, ledger, verdict, body)
+        except broker.BrokerConflict as exc:
+            return self._end_on_conflict(str(exc), body)     # #1243: nothing claimed or sent
+        except ReviewedPrIneligible as exc:
+            # The review exists on GitHub: name it on the run before answering the sandbox.
             try:
-                result = submit(self._loop, self.scope, ledger, verdict, body)
-            except broker.BrokerConflict as exc:
-                return self._end_on_conflict(str(exc), body)     # #1243: nothing claimed or sent
-            except ReviewedPrIneligible as exc:
-                # The review exists on GitHub: name it on the run before answering the sandbox.
-                try:
-                    from ..run_supervisor import Supervisor
-                    Supervisor(self.scope.ledger_db, create=False).record_review_ineligible(
-                        self.scope.run_id, exc.reason)
-                except Exception as persistence_error:
-                    raise ProtocolError(REVIEW_POSTED_UNRECORDED) from persistence_error
-                raise
-        else:
-            if operation == 'review' and self.require_receipt:
-                raise ProtocolError('host review claim required')
-            if answers_only:
-                return self._answers_only(head, body, dispute, decline)
-            if answers:
-                # Before the request: the request is what wakes the reviewer, whose record is
-                # read from GitHub, so the answers must already be there. Whatever the comment's
-                # outcome, the loop still continues with the request.
-                self.answers_outcome = self._publish_answers(head, body)
-                body = ''
-            pending = self._pending_request(operation, after_push)
-            try:
-                result = self._perform(operation, head, verdict, body, after_push)
-            except broker.BrokerConflict as exc:
-                return self._end_on_conflict(str(exc), body)     # #1243: nothing was sent
-            if pending is not None:
-                self._kick_review(pending, head)
+                from ..run_supervisor import Supervisor
+                Supervisor(self.scope.ledger_db, create=False).record_review_ineligible(
+                    self.scope.run_id, exc.reason)
+            except Exception as persistence_error:
+                raise ProtocolError(REVIEW_POSTED_UNRECORDED) from persistence_error
+            raise
+        return self._write_done('review', body, result)
+
+    def _request_write(self, operation, head, verdict, body, after_push, answers) -> object:
+        """The write without a host claim (``_perform``), any answers published first."""
+        if answers:
+            # Before the request: the request is what wakes the reviewer, whose record is
+            # read from GitHub, so the answers must already be there. Whatever the comment's
+            # outcome, the loop still continues with the request.
+            self.answers_outcome = self._publish_answers(head, body)
+            body = ''
+        pending = self._pending_request(operation, after_push)
+        try:
+            result = self._perform(operation, head, verdict, body, after_push)
+        except broker.BrokerConflict as exc:
+            return self._end_on_conflict(str(exc), body)     # #1243: nothing was sent
+        if pending is not None:
+            self._kick_review(pending, head)
+        return self._write_done(operation, body, result)
+
+    def _write_done(self, operation, body, result):
+        """Complete the turn on its written ``result``."""
         if operation == 'review':
             self._record_findings(body, result)
             from .. import merge_check
