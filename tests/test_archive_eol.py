@@ -6,8 +6,10 @@ repository for it. So the archives here are made by real ``git archive``, not by
 tested is what git does, and each case is checked against ``git cat-file`` of the same commit.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import base64
 import hashlib
 import io
+import json
 import pathlib
 import subprocess
 import sys
@@ -31,7 +33,8 @@ CONVERTED = {"lf.ps1": b"a\nb\n", "only-newlines.ps1": b"\n\n\n", "lone-cr.ps1":
 UNCHANGED = {"plain.txt": b"a\nb\n", "crlf-committed.ps1": b"a\r\nb\r\n", "empty.ps1": b"",
              "no-newline.ps1": b"no newline", "binary.bin": b"\x00\r\n\x00\n",
              ".gitattributes": ATTRIBUTES}
-# Blobs whose archive member cannot be turned back into them, and why.
+# Blobs whose archive member cannot be turned back into them, and why. Read by id when the
+# export has GitHub to ask, refused when it has not.
 REFUSED = {"mixed.ps1": b"a\r\nb\nc\r\n",        # CRLF and LF both: which CRs were added?
            "keyword.id": b"x\n$Id$\n",           # ident expands $Id$
            "stamp.sub": b"$Format:%H$\n",        # export-subst writes the commit id
@@ -119,6 +122,48 @@ class Export(unittest.TestCase):
                 self.setUp()
                 self.extract({".gitattributes": ATTRIBUTES, "plain.txt": b"ok\n", name: content})
 
+    def test_what_cannot_be_undone_is_read_by_id_and_only_that(self):
+        files = {**CONVERTED, **UNCHANGED, **REFUSED, "docs/a/left.md": b"deep\n"}
+        files[".gitattributes"] = ATTRIBUTES + b"docs export-ignore\n"
+        repo = Repo(self, files)
+        asked = []
+
+        def blob(oid, length):
+            asked.append((oid, length))
+            return repo.git("cat-file", "blob", oid)
+        entries = [(name, oid, size, name in ("left-out.txt", "stamp.sub"))
+                   for name, oid, size, _ in repo.entries()]
+        trusted_fetch._extract(repo.archive(), self.out, entries, blob=blob)
+        exported = {p.relative_to(self.out).as_posix(): p.read_bytes()
+                    for p in self.out.rglob("*") if p.is_file()}
+        self.assertEqual(exported, files)
+        want = {name: (oid, size) for name, oid, size, _ in entries}
+        self.assertEqual(sorted(asked), sorted(want[n] for n in [*REFUSED, "docs/a/left.md"]))
+        modes = {n: (self.out / n).stat().st_mode & 0o777 for n in files}
+        self.assertEqual({n for n, m in modes.items() if m == 0o755}, {"left-out.txt", "stamp.sub"})
+        self.assertEqual(set(modes.values()), {0o644, 0o755})
+
+    def test_an_answer_that_is_not_the_blob_is_refused_for_a_changed_file_and_a_missing_one(self):
+        for name in ("stamp.sub", "left-out.txt"):
+            for answer in (b"other\n", REFUSED[name] + b"x", b"", None, REFUSED[name].decode()):
+                with self.subTest(name=name, answer=answer), \
+                        self.assertRaisesRegex(FetchDenied, "blob differs from its id"):
+                    self.setUp()
+                    repo = Repo(self, {".gitattributes": ATTRIBUTES, name: REFUSED[name]})
+                    trusted_fetch._extract(repo.archive(), self.out, repo.entries(),
+                                           blob=lambda _oid, _length: answer)
+
+    def test_a_file_the_archive_leaves_out_counts_against_the_byte_bound(self):
+        repo = Repo(self, {".gitattributes": ATTRIBUTES, "left-out.txt": b"gone\n"})
+        blob = lambda oid, _length: repo.git("cat-file", "blob", oid)   # noqa: E731
+        size = sum(length for _, _, length, _ in repo.entries())
+        with mock.patch.object(trusted_fetch, "_MAX_BYTES", size):
+            trusted_fetch._extract(repo.archive(), self.out, repo.entries(), blob=blob)
+        self.setUp()
+        with mock.patch.object(trusted_fetch, "_MAX_BYTES", size - 1), \
+                self.assertRaisesRegex(FetchDenied, "tree exceeds export bounds"):
+            trusted_fetch._extract(repo.archive(), self.out, repo.entries(), blob=blob)
+
     def test_the_executable_bit_and_private_mode_survive_the_rewrite(self):
         repo = Repo(self, {".gitattributes": ATTRIBUTES, "run.ps1": b"a\n", "data.ps1": b"b\n"})
         entries = [(name, oid, size, name == "run.ps1") for name, oid, size, _ in repo.entries()]
@@ -188,6 +233,60 @@ class WriteBlob(unittest.TestCase):
         self.refused(blob, blob, "tree exceeds export bounds", room=99)
 
 
+class BlobReader(unittest.TestCase):
+    """``_blob_reader``: one bounded, authenticated read per blob, and what it will not accept."""
+
+    BLOB = b"$Format:%H$\n"
+    OID = hashlib.sha1(b"blob %d\0" % len(BLOB) + BLOB).hexdigest()
+
+    def read(self, answer, oid=OID, length=len(BLOB), reader=None):
+        self.calls = []
+
+        def request(loop, path, login, limit, accept):
+            self.calls.append((loop, path, login, limit, accept))
+            return answer if isinstance(answer, bytes) else json.dumps(answer).encode()
+        with mock.patch.object(trusted_fetch, "_request", side_effect=request):
+            return (reader or trusted_fetch._blob_reader("LOOP", "acme/widgets", "reader"))(oid, length)
+
+    def github(self, **changes):
+        encoded = base64.encodebytes(self.BLOB).decode()            # newlines in it, as GitHub's
+        return {"sha": self.OID, "size": len(self.BLOB), "encoding": "base64",
+                "content": encoded, **changes}
+
+    def test_it_asks_github_for_that_blob_as_the_reader_within_a_bound_on_the_answer(self):
+        self.assertEqual(self.read(self.github()), self.BLOB)
+        self.assertEqual(self.calls, [("LOOP", f"/repos/acme/widgets/git/blobs/{self.OID}", "reader",
+                                       2 * len(self.BLOB) + 4096, "application/vnd.github+json")])
+
+    def test_an_answer_that_is_not_that_blob_in_base64_is_refused(self):
+        for answer in (self.github(sha="0" * 40), self.github(encoding="utf-8"),
+                       self.github(content=None), self.github(content="a"), [self.github()],
+                       b"not json"):
+            with self.subTest(answer=answer), \
+                    self.assertRaisesRegex(FetchDenied, "invalid (blob|GitHub) response"):
+                self.read(answer)
+
+    def test_past_either_bound_it_refuses_naming_the_attributes_and_asks_nothing(self):
+        reader = trusted_fetch._blob_reader("LOOP", "acme/widgets", "reader")
+        for _ in range(trusted_fetch._MAX_BLOB_READS):
+            self.assertEqual(self.read(self.github(), reader=reader), self.BLOB)
+        with self.assertRaisesRegex(FetchDenied, "export-subst, ident, export-ignore") as caught:
+            self.read(self.github(), reader=reader)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(str(caught.exception), trusted_fetch._TOO_DIFFERENT)
+        self.assertEqual(self.read(self.github(), length=len(self.BLOB)), self.BLOB)   # a new one
+        for length, allowed in ((trusted_fetch._MAX_BLOB_READ, True),
+                                (trusted_fetch._MAX_BLOB_READ + 1, False)):
+            reader = trusted_fetch._blob_reader("LOOP", "acme/widgets", "reader")
+            if allowed:
+                self.read(self.github(), length=length, reader=reader)
+                self.assertEqual(self.calls[0][3], 2 * length + 4096)
+            else:
+                with self.assertRaisesRegex(FetchDenied, "one by one"):
+                    self.read(self.github(), length=length, reader=reader)
+                self.assertEqual(self.calls, [])
+
+
 class StagedThroughTheWholePath(unittest.TestCase):
     """Not only ``_extract``: the loop's ``stage`` with a real converted archive on the wire."""
 
@@ -206,6 +305,46 @@ class StagedThroughTheWholePath(unittest.TestCase):
         checkout = fx.stage()
         self.assertEqual((checkout / "install.ps1").read_bytes(), files["install.ps1"])
         self.assertEqual((checkout / ".gitattributes").read_bytes(), ATTRIBUTES)
+        self.assertFalse([path for path, *_ in fx.calls if "/git/blobs/" in path],
+                         "line endings alone cost no extra call")
+
+    def staged(self, files, serve):
+        fx = test_trusted_fetch.TrustedFetchTests(
+            "test_exact_export_no_credentials_and_three_head_checks")
+        fx.setUp()
+        self.addCleanup(fx.doCleanups)
+        repo = Repo(self, files)
+        fx.tree = {**fx.tree, "tree": [
+            {"path": name, "mode": "100644", "type": "blob", "sha": oid, "size": size}
+            for name, oid, size, _ in repo.entries()]}
+        fx.tarball = repo.archive()
+        asked = []
+
+        def blobs(loop, path, login, limit, accept):
+            if "/git/blobs/" not in path:
+                return None
+            asked.append((path.rsplit("/", 1)[1], login))
+            data = serve(repo.git("cat-file", "blob", path.rsplit("/", 1)[1]))
+            return json.dumps({"sha": path.rsplit("/", 1)[1], "encoding": "base64",
+                               "content": base64.encodebytes(data).decode()}).encode()
+        return fx, repo, asked, blobs
+
+    def test_keywords_ignored_files_and_mixed_endings_are_staged_by_reading_those_blobs(self):
+        files = {".gitattributes": ATTRIBUTES, "install.ps1": b"a\nb\n", **REFUSED}
+        fx, repo, asked, blobs = self.staged(files, lambda data: data)
+        checkout = fx.stage(blobs)
+        self.assertEqual({p.relative_to(checkout).as_posix(): p.read_bytes()
+                          for p in checkout.rglob("*") if p.is_file()}, files)
+        ids = {name: oid for name, oid, _, _ in repo.entries()}
+        self.assertEqual(sorted(asked), sorted((ids[name], "reader") for name in REFUSED))
+
+    def test_a_blob_read_that_is_not_the_blob_stages_nothing(self):
+        files = {".gitattributes": ATTRIBUTES, "stamp.sub": REFUSED["stamp.sub"]}
+        fx, _repo, _asked, blobs = self.staged(files, lambda data: data + b"tampered")
+        with self.assertRaisesRegex(FetchDenied, "blob differs from its id"):
+            fx.stage(blobs)
+        self.assertFalse((fx.root / "sandbox").exists())
+        self.assertFalse(any(fx.root.glob(".review-trusted-*")))
 
 
 if __name__ == "__main__":
