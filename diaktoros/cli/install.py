@@ -407,15 +407,8 @@ def _form_credentials(d: dict, explicit: set, reviewer_seat: str, fixer_seat: st
 _READER_MAPS = "--token LOGIN=/path/to/pat or --app LOGIN=APP_ID:/abs/key.pem"
 
 
-def cmd_init(args) -> int:
-    """Install a loop: write its config, its routes, and (on request) its hooks and cron job.
-
-    The settings form supplies *who serves each seat* the same way it supplies the numeric knobs —
-    as a default a new loop starts from — while explicit flags still win, because an operator
-    installing a loop from the CLI on this machine should not have to depend on what a per-profile
-    form happens to hold. Everything is validated (profiles, allowlists, credentials, route
-    ownership) before the first file is written.
-    """
+def _init_refuse_args(args) -> int | None:
+    """2 for ``--arm`` without ``--hooks``, or an id that cannot name a loop config file."""
     if getattr(args, "arm", False) and not args.hooks:
         print("--arm arms the repo hooks init creates; it needs --hooks")
         return 2
@@ -427,7 +420,11 @@ def cmd_init(args) -> int:
         print(f"--id {loop_id!r} cannot name a loop config file: use letters, digits, '-', '_' "
               "or '.' (not leading, not a path)")
         return 2
-    d = settings_form.settings_defaults(cli_common._SETTINGS)
+    return None
+
+
+def _init_cli_credentials(args) -> tuple[dict, dict] | int:
+    """``(tokens, apps)`` from ``--token`` and ``--app``, or 2 once one is refused."""
     tokens = {}
     for pair in args.token or []:
         split = cli_common._split_token_pair(pair)
@@ -446,7 +443,11 @@ def cmd_init(args) -> int:
         if split is None:
             return 2
         apps[split[0]] = split[1]
+    return tokens, apps
 
+
+def _init_people(args, d: dict) -> dict | int:
+    """Who serves the loop (profiles, allowlists, seat logins), flags over the form; or 2."""
     reviewer_profile = args.reviewer_profile or d["reviewer_profile"]
     fixer_profile = args.fixer_profile or d["fixer_profile"]
     fixers = [login for login in (args.fixer or []) if login] or (
@@ -483,13 +484,22 @@ def cmd_init(args) -> int:
         print("--adjudicator-login needs --adjudicator-route: the comment identity only ever posts "
               "a ruling, and without a breach route nothing rules")
         return 2
+    return {"reviewer_profile": reviewer_profile, "fixer_profile": fixer_profile,
+            "fixers": fixers, "reviewers": reviewers, "reviewer_seat": reviewer_seat,
+            "fixer_seat": fixer_seat, "adjudicator_profile": adjudicator_profile,
+            "adjudicator_login": adjudicator_login}
+
+
+def _init_credentials(args, d: dict, tokens: dict, apps: dict, people: dict) -> tuple[dict, dict] | int:
+    """The effective, verified ``(tokens, apps)``: the command line's, then the form's; or 2."""
     # CLI credentials win; select and validate only effective form paths, as apply does.
     credential_form = _form_credentials(d, {util.login_key(login) for login in (*tokens, *apps)},
-                                        reviewer_seat, fixer_seat, adjudicator_login)
+                                        people["reviewer_seat"], people["fixer_seat"],
+                                        people["adjudicator_login"])
     credential_loop = {"tokens": tokens, "apps": apps,
-                       "seats": {"reviewer": {"login": reviewer_seat},
-                                 "fixer": {"login": fixer_seat},
-                                 "adjudicator": {"login": adjudicator_login}},
+                       "seats": {"reviewer": {"login": people["reviewer_seat"]},
+                                 "fixer": {"login": people["fixer_seat"]},
+                                 "adjudicator": {"login": people["adjudicator_login"]}},
                        "adjudicator": {"route": args.adjudicator_route}}
     try:
         credentials.verify_token_settings(credential_form, loop=credential_loop)
@@ -498,6 +508,11 @@ def cmd_init(args) -> int:
     except config.ConfigError as exc:
         print(f"config refused: {exc}")
         return 2
+    return tokens, apps
+
+
+def _init_weekly_report(args, d: dict) -> int | None:
+    """Sets ``args.observer_weekly_report`` from the form when the flag is unset; 2 if refused."""
     # The weekly report (#658): the flag wins over the form; the form's 'off' or blank is none.
     weekly_form = str(d["observer_weekly_report"]).strip()
     if (not getattr(args, "observer_weekly_report", "") and weekly_form.lower() not in ("", "off")
@@ -509,7 +524,11 @@ def cmd_init(args) -> int:
         except ValueError as exc:
             print(f"refused: --observer-weekly-report: {exc}")
             return 2
+    return None
 
+
+def _init_raw(args, d: dict, people: dict, tokens: dict, apps: dict) -> dict | int:
+    """The loop dict before its limits and seat knobs; or 2."""
     # Shadow reviews (#218, #1004): the flags win, else the plugin settings. Built before the
     # loop dict so a bad value is a refusal, not a traceback.
     try:
@@ -517,21 +536,22 @@ def cmd_init(args) -> int:
     except config.ConfigError as exc:
         print(f"refused: {exc}")
         return 2
-    raw = {
+    adjudicator_login = people["adjudicator_login"]
+    return {
         "id": args.id or args.repo.split("/")[-1],
         "repo": args.repo, "base": args.base, "cap": args.cap,
         "concurrency": _init_loop_concurrency(args, d),
-        "fixers": fixers, "reviewers": reviewers,
-        "reviewer_seat": reviewer_seat,
+        "fixers": people["fixers"], "reviewers": people["reviewers"],
+        "reviewer_seat": people["reviewer_seat"],
         "seats": {
-            "reviewer": {"profile": reviewer_profile, "route": "",
-                         "login": reviewer_seat,
+            "reviewer": {"profile": people["reviewer_profile"], "route": "",
+                         "login": people["reviewer_seat"],
                          "agent": args.reviewer_agent},
-            "fixer": {"profile": fixer_profile, "route": "",
-                      "login": fixer_seat, "agent": args.fixer_agent},
+            "fixer": {"profile": people["fixer_profile"], "route": "",
+                      "login": people["fixer_seat"], "agent": args.fixer_agent},
             **({"adjudicator": {"login": adjudicator_login}} if adjudicator_login else {}),
         },
-        "adjudicator": ({"route": args.adjudicator_route, "profile": adjudicator_profile}
+        "adjudicator": ({"route": args.adjudicator_route, "profile": people["adjudicator_profile"]}
                         if args.adjudicator_route else {}),
         # Shadow reviews (#218): the flags win, else the plugin settings (built above).
         "shadow": shadow,
@@ -548,6 +568,10 @@ def cmd_init(args) -> int:
         # The loop's settings: each flag wins, else the plugin settings form's value.
         **_init_settings(args, d),
     }
+
+
+def _init_raw_knobs(args, d: dict, raw: dict) -> int | None:
+    """Adds the limits and seat knobs to ``raw``; 2 once one is refused."""
     if raw["review_only_update"] and not getattr(args, "acknowledge_branch_push", False):
         print(BRANCH_PUSH_REFUSAL)
         return 2
@@ -581,6 +605,11 @@ def cmd_init(args) -> int:
     except config.ConfigError as exc:
         print(f"refused: {exc}")
         return 2
+    return None
+
+
+def _init_verify(args, raw: dict) -> tuple[dict, list[str]] | int:
+    """``(loop, shim_lines)``: ``raw`` routed, normalized and checked; or 2."""
     names = cli_common.routes_for(raw)
     raw["seats"]["reviewer"]["route"] = names["reviewer"]
     raw["seats"]["fixer"]["route"] = names["fixer"]
@@ -626,28 +655,34 @@ def cmd_init(args) -> int:
     except config.ConfigError as exc:
         print(f"config refused: {exc}")
         return 2
+    return loop, shim_lines
 
-    if args.dry_run:
-        print("dry run — nothing written: no loop config, no routes, no hooks, no cron job")
-        print(f"  would write: {config.config_dir() / (loop['id'] + '.json')}")
-        for line in _seat_lines(loop, "effective seat mapping"):
-            print(f"  {line}")
-        for line in cli_common._parallel_lines(loop):
-            print(f"  {line}")
-        print("  credentials: " + " · ".join(cli_common._credential_lines(loop)))
-        for name in cli_common._routes_of(loop).values():
-            print(f"  would write route: {name}")
-        if args.hooks:
-            for line in _init_hooks_preview(loop, args):
-                print(f"  {line}")
-        if args.schedule:
-            print(f"  would install the watchdog cron job ({args.schedule})")
-        if loop.get("observer", {}).get("route"):
-            print(f"  would write route: {loop['observer']['route']}")
-        for line in shim_lines:
-            print(f"  {line}")
-        return 0
 
+def _init_dry_run(args, loop: dict, shim_lines: list[str]) -> int:
+    """``init --dry-run``: what would be written, and nothing written."""
+    print("dry run — nothing written: no loop config, no routes, no hooks, no cron job")
+    print(f"  would write: {config.config_dir() / (loop['id'] + '.json')}")
+    for line in _seat_lines(loop, "effective seat mapping"):
+        print(f"  {line}")
+    for line in cli_common._parallel_lines(loop):
+        print(f"  {line}")
+    print("  credentials: " + " · ".join(cli_common._credential_lines(loop)))
+    for name in cli_common._routes_of(loop).values():
+        print(f"  would write route: {name}")
+    if args.hooks:
+        for line in _init_hooks_preview(loop, args):
+            print(f"  {line}")
+    if args.schedule:
+        print(f"  would install the watchdog cron job ({args.schedule})")
+    if loop.get("observer", {}).get("route"):
+        print(f"  would write route: {loop['observer']['route']}")
+    for line in shim_lines:
+        print(f"  {line}")
+    return 0
+
+
+def _init_preflight(args, loop: dict) -> int | None:
+    """2 when the loop, its observer route or a previous install's hooks already exist."""
     path = config.config_dir() / f"{loop['id']}.json"
     if path.exists():
         print(f"refused: loop {loop['id']!r} already exists; use `hermes dk set` "
@@ -666,8 +701,19 @@ def cmd_init(args) -> int:
         if refusal:
             print(refusal)
             return 2
-    previous_config = None
-    previous_routes = {name: routes.route(name) for name in cli_common._routes_of(loop).values()}
+    return None
+
+
+def _init_take_back_config(path, previous_config) -> None:
+    """Rollback: remove the config ``init`` wrote, or restore the previous one."""
+    if previous_config is None:
+        path.unlink(missing_ok=True)
+    else:
+        cli_common._restore_config(path, previous_config)
+
+
+def _init_write(loop: dict, previous_config, previous_routes: dict) -> tuple | int:
+    """``(path, written_routes)``, or 2 with both taken back."""
     try:
         path = cli_common._write_config(loop)
     except Exception as exc:
@@ -690,10 +736,7 @@ def cmd_init(args) -> int:
     except Exception as exc:
         try:
             routes.restore_entries(previous_routes)
-            if previous_config is None:
-                path.unlink(missing_ok=True)
-            else:
-                cli_common._restore_config(path, previous_config)
+            _init_take_back_config(path, previous_config)
         except Exception as rollback_exc:
             print(f"ROLLBACK FAILED: {rollback_exc} — inspect config and routes manually")
             return 2
@@ -702,10 +745,15 @@ def cmd_init(args) -> int:
         return 2
     for name in written_routes:
         print(f"route written: {name}")
-    shims_ok = cli_common._install_shims(loop)
+    return path, written_routes
+
+
+def _init_install_hooks(args, loop: dict, path, previous_config, previous_routes: dict,
+                        written_routes: list) -> list[str] | int:
+    """The hooks' lines (none without ``--hooks``), or 2 with everything taken back."""
     try:
-        hook_lines = (cli_common._install_hooks(loop, args.admin_token, active=bool(getattr(args, "arm", False)))
-                      if args.hooks else [])
+        return (cli_common._install_hooks(loop, args.admin_token, active=bool(getattr(args, "arm", False)))
+                if args.hooks else [])
     except Exception as exc:
         failed = []
         try:
@@ -717,10 +765,7 @@ def cmd_init(args) -> int:
         except Exception as rollback_exc:
             failed.append(f"route intent: {rollback_exc}")
         try:
-            if previous_config is None:
-                path.unlink(missing_ok=True)
-            else:
-                cli_common._restore_config(path, previous_config)
+            _init_take_back_config(path, previous_config)
         except Exception as rollback_exc:
             failed.append(f"config: {rollback_exc}")
         print(f"hook install FAILED: {exc}")
@@ -729,8 +774,10 @@ def cmd_init(args) -> int:
         else:
             print("  prior config and routes restored")
         return 2
-    for line in hook_lines:
-        print(f"  {line}")
+
+
+def _init_ingress_and_schedule(args, loop: dict) -> int | None:
+    """Ingress lines, the arming ping and the watchdog job; 1 when the ping or the job failed."""
     if args.hooks and not config.app_ingress(loop):
         print(f"  {_hook_editor_line(loop, args.admin_token, getattr(args, 'arm', False), False)}")
     if config.app_ingress(loop):
@@ -756,6 +803,11 @@ def cmd_init(args) -> int:
         print(f"\ninit INCOMPLETE: a hook's ping was rejected — see the ❌ line above, then "
               f"`hermes dk doctor --loop {loop['id']}`")
         return 1
+    return None
+
+
+def _init_next_steps(args, loop: dict) -> None:
+    """The numbered steps left after a complete install."""
     # The seats never hold a GitHub token: every write goes through the host broker with the token
     # files mapped above, so a GH_TOKEN in a seat profile's .env is only an extra copy to leak.
     lid = loop["id"]
@@ -783,6 +835,55 @@ def cmd_init(args) -> int:
         print(f"  {n}. {step}")
     print("  Seat tokens live only in the token files mapped above; a seat profile needs no "
           "GH_TOKEN.")
+
+
+def cmd_init(args) -> int:
+    """Install a loop: write its config, its routes, and (on request) its hooks and cron job.
+
+    The settings form supplies *who serves each seat* the same way it supplies the numeric knobs —
+    as a default a new loop starts from — while explicit flags still win, because an operator
+    installing a loop from the CLI on this machine should not have to depend on what a per-profile
+    form happens to hold. Everything is validated (profiles, allowlists, credentials, route
+    ownership) before the first file is written. Each step is an ``_init_*`` helper: one that
+    refuses returns the exit code, which ``init`` returns.
+    """
+    if (code := _init_refuse_args(args)) is not None:
+        return code
+    d = settings_form.settings_defaults(cli_common._SETTINGS)
+    if isinstance(cli := _init_cli_credentials(args), int):
+        return cli
+    if isinstance(people := _init_people(args, d), int):
+        return people
+    if isinstance(effective := _init_credentials(args, d, *cli, people), int):
+        return effective
+    if (code := _init_weekly_report(args, d)) is not None:
+        return code
+    if isinstance(raw := _init_raw(args, d, people, *effective), int):
+        return raw
+    if (code := _init_raw_knobs(args, d, raw)) is not None:
+        return code
+    if isinstance(verified := _init_verify(args, raw), int):
+        return verified
+    loop, shim_lines = verified
+    if args.dry_run:
+        return _init_dry_run(args, loop, shim_lines)
+    if (code := _init_preflight(args, loop)) is not None:
+        return code
+    previous_config = None
+    previous_routes = {name: routes.route(name) for name in cli_common._routes_of(loop).values()}
+    if isinstance(written := _init_write(loop, previous_config, previous_routes), int):
+        return written
+    path, written_routes = written
+    shims_ok = cli_common._install_shims(loop)
+    hook_lines = _init_install_hooks(args, loop, path, previous_config, previous_routes,
+                                     written_routes)
+    if isinstance(hook_lines, int):
+        return hook_lines
+    for line in hook_lines:
+        print(f"  {line}")
+    if (code := _init_ingress_and_schedule(args, loop)) is not None:
+        return code
+    _init_next_steps(args, loop)
     return 0 if shims_ok else 1
 
 
