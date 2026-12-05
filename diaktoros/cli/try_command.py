@@ -64,8 +64,12 @@ def _token(args, scratch: pathlib.Path) -> tuple[pathlib.Path | None, str]:
     """``(token file, "")`` or ``(None, what to do)``."""
     if args.token_file:
         path = pathlib.Path(args.token_file).expanduser()
-        if not path.is_file():
-            return None, f"no token file at {path}"
+        try:
+            empty = not path.read_text().strip()
+        except (OSError, UnicodeError):
+            return None, f"no readable token file at {path}"
+        if empty:                                # before anything is checked or resolved (#2900)
+            return None, f"the token file at {path} is empty"
         return path, ""
     value = (os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or "").strip()
     if not value:
@@ -157,14 +161,16 @@ def cmd_try(args) -> int:
         print("cannot try: --repo is owner/name and --pr a pull request number")
         return 2
     redact = selftest.Redactor()
+    for name in ("GH_TOKEN", "GITHUB_TOKEN"):     # known before anything is printed, used or not
+        redact.add(os.environ.get(name, "").strip())
     with tempfile.TemporaryDirectory(prefix="dk-try-cmd-") as tmp:
         scratch = pathlib.Path(tmp)
         token_file, problem = _token(args, scratch)
         if token_file is None:
-            print(f"cannot try: {problem}")
+            print(f"cannot try: {_shown(redact, problem)}")       # it names a path the user gave
             return 2
         redact.add_file(token_file)
-        print(f"hermes dk try: one reviewer turn on {args.repo}#{args.pr}. "
+        print(f"hermes dk try: one reviewer turn on {_shown(redact, args.repo)}#{args.pr}. "
               "Nothing is posted; nothing is installed.")
         ready = _preflight(args, scratch, redact)
         if ready is None:

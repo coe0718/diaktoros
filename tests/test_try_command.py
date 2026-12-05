@@ -207,10 +207,19 @@ class Command(unittest.TestCase):
         self.assertFalse(held[0][0].exists())
 
     def test_without_a_token_or_with_a_bad_target_it_exits_2_before_checking_anything(self):
+        self.empty, self.blank = self.turn.root / "empty-token", self.turn.root / "blank-token"
+        self.empty.write_text("")
+        self.blank.write_text(" \n")
         for argv, env, why in (
                 (("--repo", "acme/widgets", "--pr", "7"), {}, "no GitHub token: pass --token-file"),
                 (("--repo", "acme/widgets", "--pr", "7", "--token-file", "/nope/token"), {},
-                 "no token file at /nope/token"),
+                 "no readable token file at /nope/token"),
+                (("--repo", "acme/widgets", "--pr", "7", "--token-file", str(self.turn.root)), {},
+                 f"no readable token file at {self.turn.root}"),
+                (("--repo", "acme/widgets", "--pr", "7", "--token-file", str(self.empty)), {},
+                 f"the token file at {self.empty} is empty"),
+                (("--repo", "acme/widgets", "--pr", "7", "--token-file", str(self.blank)), {},
+                 f"the token file at {self.blank} is empty"),
                 (("--repo", "acme", "--pr", "7"), None, "--repo is owner/name"),
                 (("--repo", "acme/widgets/x", "--pr", "7"), None, "--repo is owner/name"),
                 (("--repo", "acme/widgets", "--pr", "0"), None, "--repo is owner/name")):
@@ -313,6 +322,25 @@ class Command(unittest.TestCase):
         code, out = self.dk("--repo", "acme/widgets", "--pr", "7")
         self.assertEqual(code, 2)
         self.assertIn("  ✗ runtime:venv: [REDACTED] is not a venv\n      fix: move [REDACTED]\n", out)
+        self.assertNotIn(TOKEN, out)
+
+    def test_what_the_user_typed_is_not_printed_raw_either(self):
+        # A repository named after the token, and a token path with an escape sequence in it.
+        self.turn.s.pr["base"]["repo"] = {"full_name": f"acme/{TOKEN}"}
+        self.turn.s.pr["head"]["repo"] = {"full_name": f"acme/{TOKEN}"}
+        code, out = self.dk("--repo", f"acme/{TOKEN}", "--pr", "7")
+        self.assertEqual(code, 0, out)
+        self.assertIn("one reviewer turn on acme/[REDACTED]#7.", out)
+        self.assertNotIn(TOKEN, out)
+        self.assertIn(f"/repos/acme/{TOKEN}/pulls/7", [path for path, _login in self.turn.s.calls],
+                      "the fetch still gets the real name")
+
+        code, out = self.dk("--repo", "acme/widgets", "--pr", "7", "--token-file",
+                            f"/nope/\x1b[2J{TOKEN[:9]}\x07{TOKEN[9:]}",
+                            env={"GITHUB_TOKEN": TOKEN})
+        self.assertEqual(code, 2)
+        self.assertIn("cannot try: no readable token file at /nope/[2J[REDACTED]\n", out)
+        self.assertFalse(set(out) & {"\x1b", "\x07"})
         self.assertNotIn(TOKEN, out)
 
     def test_a_branch_named_after_a_secret_is_redacted_like_everything_else(self):
