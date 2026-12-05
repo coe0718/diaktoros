@@ -549,6 +549,25 @@ class Ruling(Base):
         self.assertEqual(kwargs["outcome"], "REJECT · 3/3 verdicts · PR comment POST outcome unknown")
         self.assertEqual(self.recorded()[0]["observer"], "sent")
 
+    def test_a_lost_feed_notice_survives_a_failed_read_and_a_failing_operator_transport(self):
+        # #2755 review round 5: a transient config read marked it unsent for good, and an operator
+        # delivery that raised first kept the recovery from running at all.
+        self.sup.record_ruling(self.run_id, REPO, 7, HEAD, "REJECT", "src/x.rs:1 panics.")
+        with ledger.connect(self.db) as con:
+            con.execute("UPDATE runs SET state='uncertain'")
+
+        def down(message):
+            raise OSError("operator route down")
+        with mock.patch.object(config, "by_repo", side_effect=OSError("config busy")):
+            with self.assertRaises(OSError):
+                Supervisor(self.db).notify(down)
+        observer.notify.assert_not_called()
+        self.assertEqual(self.recorded()[0]["observer"], "pending")
+        with self.assertRaises(OSError):
+            Supervisor(self.db).notify(down)
+        observer.notify.assert_called_once()
+        self.assertEqual(self.recorded()[0]["observer"], "sent")
+
     def test_the_observer_notice_says_how_the_comment_went_and_links_it(self):
         # #2755 review F2: the feed went out before the POST, so it never linked the comment.
         self.loop["review_only"] = ["maint"]

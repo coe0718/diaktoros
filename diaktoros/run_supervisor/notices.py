@@ -62,13 +62,21 @@ class OperatorNotices:
 
     def _recover_ruling_feeds(self) -> None:
         """The feed notice of a ruling whose run ended or was lost first (a crash mid-delivery),
-        sent once by the outbox drain, saying how far the comment got (#2755)."""
+        sent once by the outbox drain, saying how far the comment got (#2755).
+
+        It runs first in :meth:`notify` and never raises, so a failing operator transport cannot
+        starve it; a ruling stays pending, and is tried again on the next drain, until it is
+        handed to the observer (which dedupes it by its turn) or its loop is gone."""
         from .. import config
-        with self._connect() as con:
-            rows = con.execute(
-                "SELECT x.run_id,x.repo FROM rulings x LEFT JOIN runs r ON r.id=x.run_id "
-                "WHERE x.observer='pending' AND COALESCE(r.state,'') NOT IN "
-                "('claimed','launching','running') ORDER BY x.created,x.run_id LIMIT 20").fetchall()
+        try:
+            with self._connect() as con:
+                rows = con.execute(
+                    "SELECT x.run_id,x.repo FROM rulings x LEFT JOIN runs r ON r.id=x.run_id "
+                    "WHERE x.observer='pending' AND COALESCE(r.state,'') NOT IN "
+                    "('claimed','launching','running') ORDER BY x.created,x.run_id LIMIT 20"
+                ).fetchall()
+        except Exception:
+            return
         for row in rows:
             try:
                 loop = config.by_repo(row['repo'])
@@ -77,10 +85,7 @@ class OperatorNotices:
                 else:
                     self.ruling_status(row['run_id'], observer='skipped')
             except Exception:
-                try:
-                    self.ruling_status(row['run_id'], observer='unsent')
-                except Exception:
-                    pass
+                pass     # a transient read: still pending, so the next drain tries again
 
     def _dispute_message(self, row) -> str:
         comment = row['comment']
@@ -209,6 +214,7 @@ class OperatorNotices:
         A crash between acknowledgement and the SQLite commit can duplicate a
         notice; the stable run ID lets the receiving operator deduplicate it.
         """
+        self._recover_ruling_feeds()
         with self._connect() as con:
             con.execute('BEGIN IMMEDIATE')
             con.execute("INSERT OR IGNORE INTO operator_notices(run_id,state,created) "
@@ -280,6 +286,12 @@ class OperatorNotices:
                             "AND state='sending'", (time.time(), row['id']))
             count += 1
         count += self._notify_rulings(deliver)
+        count += self._notify_disputes(deliver)
+        return count
+
+    def _notify_disputes(self, deliver) -> int:
+        """The disputes part of :meth:`notify`, moved out whole (#2755, size ratchet)."""
+        count = 0
         # A fixer's dispute reaches the operator exactly once (#401): claim, send, never replay.
         with self._connect() as con:
             # Not while the comment POST is unanswered and its run is still live: the notice
@@ -315,7 +327,6 @@ class OperatorNotices:
 
     def _notify_rulings(self, deliver) -> int:
         """The rulings part of :meth:`notify` (moved out whole for #2755's hold)."""
-        self._recover_ruling_feeds()
         count = 0
         # Every ruling reaches the operator here, whatever the observer feed's configuration,
         # mute or event filter: the feed is best effort, this outbox is the guaranteed path.
