@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_conflict_turn as tc  # noqa: E402
 import test_review_after_ci as rac  # noqa: E402
 import test_seat_models as sm  # noqa: E402
-from diaktoros import (ci, ci_fix, config, gh, gh_text, observer,  # noqa: E402
+from diaktoros import (ci, ci_decline, ci_fix, config, gh, gh_text, observer,  # noqa: E402
                          safe_push, trusted_turn)
 from diaktoros.state import ledger
 from diaktoros.broker import ipc as broker_ipc  # noqa: E402
@@ -185,10 +185,20 @@ class Worker(sm.Worker):
         self.assertIn("## Always-run check (set by the loop's operator)", text)
         self.assertIn("**publish anyway**", text)
         exception = ("The one exception, in this CI-fix turn: when all that fails is a file over "
-                     "a size limit the repository enforces, don't publish: decline it (step 2 "
+                     "a size limit the repository enforces, or a function over one that you can't "
+                     "split without changing what it does, don't publish: decline it (step 2 "
                      "above).")
         self.assertIn(exception, text)
         self.assertLess(text.index("**publish anyway**"), text.index(exception))
+        # #1737 review: the size rule sends a function that can't be split the file's way, so
+        # every path a CI fix reads must agree: the decline it ends with, the always-run check's
+        # exception above, and the maintainer's next move in the notice it posts.
+        self.assertIn("handled as a file is, naming the function", text)
+        self.assertIn("or which function you can't split and why", text)
+        self.assertIn("(only a file over its size limit, or a function over one that you can't "
+                      "split without changing what it does, fails)", text)
+        self.assertIn("Next, for a maintainer: split the file or function over its limit",
+                      ci_decline.comment("size-limit", "tests/file_sizes.py: f() is over 80."))
 
     def test_the_always_run_check_reports_in_the_summary_not_answers(self):
         # #1448: a CI-fix turn writes no answers and no PR description; its summary is where it
