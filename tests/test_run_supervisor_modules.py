@@ -137,6 +137,53 @@ def _prose_names_of_moved(text: str) -> list[tuple[int, str]]:
     return found
 
 
+def _unresolved_submodule_references(source: str, inside: bool = False) -> list[tuple[int, str]]:
+    """(line, reference) for each reference in the source to a submodule's name that does not
+    resolve (#2875 review F1): ``<sub>.X`` and ``run_supervisor.<sub>.X`` reads,
+    ``patch.object(<sub>, "X")`` (unless ``create=True``) and ``"diaktoros.run_supervisor.<sub>.X"``
+    strings, where ``<sub>`` is a name the source binds to a submodule. A split retargets every
+    reference to the moved code's one home, so none may name the home it left, run or not.
+    ``inside``: the source is a package module, where ``from . import <sub>`` is a submodule."""
+    tree, subs, package = ast.parse(source), {}, set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            here = node.module is None and node.level == 1 and inside
+            if here or (node.module or "").split(".")[-1] == "run_supervisor":
+                subs.update((a.asname or a.name, a.name) for a in node.names
+                            if a.name in ALL_SUBMODULES)
+            if node.module in ("diaktoros", None) and node.level in (0, 2 if inside else 1):
+                package.update(a.asname or a.name for a in node.names if a.name == "run_supervisor")
+
+    def sub_of(node):
+        if isinstance(node, ast.Name) and node.id in subs:
+            return subs[node.id]
+        if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                and node.value.id in package and node.attr in ALL_SUBMODULES):
+            return node.attr
+        return None
+
+    def resolves(sub, name):
+        return hasattr(importlib.import_module(f"diaktoros.run_supervisor.{sub}"), name)
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+            sub = sub_of(node.value)
+            if sub and not resolves(sub, node.attr):
+                found.append((node.lineno, f"{sub}.{node.attr}"))
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and node.func.attr == "object" and len(node.args) >= 2
+              and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str)
+              and not any(k.arg == "create" for k in node.keywords)):
+            sub = sub_of(node.args[0])
+            if sub and not resolves(sub, node.args[1].value):
+                found.append((node.lineno, f"{sub}.{node.args[1].value}"))
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            for sub, name in re.findall(r"\bdiaktoros\.run_supervisor\.(\w+)\.(\w+)", node.value):
+                if sub in ALL_SUBMODULES and not resolves(sub, name):
+                    found.append((node.lineno, f"{sub}.{name}"))
+    return sorted(found)
+
+
 
 class Split(unittest.TestCase):
     def test_a_moved_name_has_one_home(self):
@@ -316,6 +363,37 @@ class Split(unittest.TestCase):
         for path in files:
             for lineno, names in _package_imports_of_moved_names(path.read_text()):
                 self.fail(f"{path.relative_to(ROOT)}:{lineno} imports {names} from the package")
+
+    def test_every_reference_to_a_submodules_name_resolves(self):
+        # #2875 review F1: when code moves, its references move with it (one binding, #676), so
+        # a reference left naming the old home fails here even in code no test runs.
+        found = [f"{path.relative_to(ROOT)}:{lineno} names {ref}, which does not resolve"
+                 for path in [*(ROOT / "diaktoros").rglob("*.py"), *(ROOT / "scripts").glob("*.py"),
+                              *(ROOT / "tools").glob("*.py"), *(ROOT / "tests").rglob("*.py")]
+                 for lineno, ref in _unresolved_submodule_references(path.read_text(),
+                                                                     path.parent == PACKAGE)]
+        self.assertEqual(found, [])
+
+    def test_the_reference_check_flags_every_form_naming_a_home_the_code_left(self):
+        # The claim's helpers and turns' merge_hold import moved to claim_reads (#2870).
+        source = ("from diaktoros import run_supervisor\n"
+                  "from diaktoros.run_supervisor import turns as t, claim_reads\n"
+                  "t._limit_note\n"
+                  "mock.patch.object(t.merge_hold, 'spanned')\n"
+                  "run_supervisor.turns._claim_read_reason\n"
+                  "mock.patch.object(t, '_limit_wait_began')\n"
+                  "mock.patch('diaktoros.run_supervisor." + "turns._limit_note')\n"
+                  "claim_reads._limit_note, t._ClaimRead, t.ci_wait_expired\n"
+                  "mock.patch.object(t, '_new', create=True)\n"
+                  "mock.patch('diaktoros.run_supervisor.claim_reads.merge_hold.spanned')\n")
+        self.assertEqual(_unresolved_submodule_references(source), [
+            (3, "turns._limit_note"), (4, "turns.merge_hold"), (5, "turns._claim_read_reason"),
+            (6, "turns._limit_wait_began"), (7, "turns._limit_note")])
+        # Inside the package, ``from . import turns`` is the submodule; outside, it is not.
+        inner = "from . import turns as _turns\n_turns._limit_note\n"
+        self.assertEqual(_unresolved_submodule_references(inner, inside=True),
+                         [(2, "turns._limit_note")])
+        self.assertEqual(_unresolved_submodule_references(inner), [])
 
     def test_no_function_shadows_a_submodule_it_calls(self):
         for path in PACKAGE.glob("*.py"):
