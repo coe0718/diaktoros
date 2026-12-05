@@ -16,7 +16,8 @@ the reviewer, not of the loop: no CI gate, findings history, human-path hold or 
 is applied to the verdict, and it is the reviewer's first look (it is shown no earlier review).
 
 Everything the turn creates on the host lives under one private temporary directory, removed
-when ``review`` returns or raises.
+when ``review`` returns or raises. While it runs, ``selftest.github_read_only`` also refuses any
+GitHub call from this process that is not a read, whatever code makes it.
 """
 from __future__ import annotations
 
@@ -125,10 +126,15 @@ def review(token_file, *, repo: str, number: int, settings: dict, reviewer,
 
     Raises ``FetchDenied`` when the pull request cannot be staged, ``TryFailed`` when the turn
     ends without a review, and whatever ``run_turn`` raises for a sandbox it could not run."""
+    from . import selftest
     from .run_supervisor.pr_facts import pr_change
     from .run_supervisor.turn_prompts import isolated_prompt
     token_file = pathlib.Path(token_file)
-    with tempfile.TemporaryDirectory(prefix="dk-try-") as tmp:
+    # Belt and braces around a turn that has no way to write anyway: any GitHub call from this
+    # process that is not a read is refused while it runs, and its sockets get the short temp
+    # directory the worker's do.
+    with selftest.github_read_only(), selftest.worker_tempdir(), \
+            tempfile.TemporaryDirectory(prefix="dk-try-") as tmp:
         root = pathlib.Path(tmp)
         loop = _loop(repo, token_file, root / "state")
         pr = try_stage._pull(loop, repo, number)

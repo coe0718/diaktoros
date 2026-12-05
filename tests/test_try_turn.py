@@ -223,6 +223,36 @@ class Turn(unittest.TestCase):
             self.assertTrue(method == "GET" or path == "/graphql", (name, path, method))
         self.assertEqual({login for _path, login in self.s.calls}, {try_stage.READER})
 
+    def test_while_the_turn_runs_this_process_cannot_write_to_github_by_any_path(self):
+        from diaktoros import selftest
+        blocked = []
+
+        def agent(sock):
+            for method, body in (("POST", {"body": "x"}), ("PUT", None), ("DELETE", None),
+                                 ("GET", {"body": "x"})):
+                try:
+                    gh.fetch({}, f"/repos/{REPO}/issues/{NUMBER}/comments", method, body, "x")
+                except selftest.WriteBlocked:
+                    blocked.append(method)
+            return broker_ipc.request("review", verdict="APPROVE", body="ok", socket_path=sock)
+        self.agent = agent
+        self.assertEqual(self.review().verdict, "APPROVE")
+        self.assertEqual(blocked, ["POST", "PUT", "DELETE", "GET"])
+        self.assertFalse([call for call in self.github if "/comments" in call[1]
+                          and call[2] != "GET"])
+        self.assertNotIn("guarded", getattr(gh.fetch, "__name__", ""), "and the guard is gone")
+
+    def test_its_sockets_get_the_short_temp_directory_whatever_the_shell_has_set(self):
+        deep = self.root / ("d" * 60)
+        deep.mkdir()
+        where = []
+        self.agent = lambda sock: (where.append(tempfile.gettempdir()), broker_ipc.request(
+            "review", verdict="APPROVE", body="ok", socket_path=sock))[1]
+        with mock.patch.object(tempfile, "tempdir", str(deep)):
+            self.assertEqual(self.review().verdict, "APPROVE")
+            self.assertEqual(tempfile.gettempdir(), str(deep), "put back afterwards")
+        self.assertIn(where[0], ("/tmp", "/var/tmp", "/usr/tmp"))
+
     def test_a_fork_draft_pull_request_on_another_base_is_reviewed_all_the_same(self):
         self.s.pr["head"]["repo"] = {"full_name": "mallory/widgets"}
         self.s.pr["draft"] = True
