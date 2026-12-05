@@ -486,16 +486,17 @@ class Ruling(Base):
                                                  "seat!='adjudicator'").fetchone()[0], 0)
 
     def test_the_ruling_notice_waits_for_the_comment_while_the_run_can_deliver_it(self):
-        # #2755 review F1: a drain during the observer notice (the watchdog's, concurrently) sent
-        # the notice before the POST, as "not attempted", and never sent the link.
+        # #2755 review F1: a drain during delivery (the watchdog's, concurrently) sent the notice
+        # before the POST, as "not attempted", and never sent the link.
         self.configure_identity()
         messages = []
+        post = broker_ipc.ruling_comment.post_ruling_comment
 
-        def feed(*args, **kwargs):
+        def posting(*args, **kwargs):
             self.assertEqual(Supervisor(self.db).notify(messages.append), 0)
-            return True
-        observer.notify.side_effect = feed
-        self.assertTrue(self.send(self.start(), self.ruling("REJECT"))["ok"])
+            return post(*args, **kwargs)
+        with mock.patch.object(broker_ipc.ruling_comment, "post_ruling_comment", posting):
+            self.assertTrue(self.send(self.start(), self.ruling("REJECT"))["ok"])
         self.assertEqual(messages, [])
         self.assertEqual(Supervisor(self.db).notify(messages.append), 1)
         self.assertIn("pull/7#issuecomment-991", messages[0])
@@ -518,14 +519,42 @@ class Ruling(Base):
     def test_a_ruling_whose_delivery_failed_is_noticed_without_waiting_for_the_run(self):
         # #2755 review F1: an undelivered 'pending' comment would hold the notice to the run's end.
         self.configure_identity()
-        observer.notify.side_effect = RuntimeError("feed down")
-        self.assertTrue(self.send(self.start(), self.ruling())["ok"])
+        with mock.patch.object(config, "adjudicator_login", side_effect=RuntimeError("bad")):
+            self.assertTrue(self.send(self.start(), self.ruling())["ok"])
         [row] = self.recorded()
         self.assertEqual((row["comment"], row["comment_error"]),
                          ("denied", "delivery failed: RuntimeError"))
         messages = []
         self.assertEqual(Supervisor(self.db).notify(messages.append), 1)
         self.assertIn("not posted (delivery failed: RuntimeError)", messages[0])
+
+    def test_the_observer_notice_says_how_the_comment_went_and_links_it(self):
+        # #2755 review F2: the feed went out before the POST, so it never linked the comment.
+        self.loop["review_only"] = ["maint"]
+        link = f" · comment https://github.com/{REPO}/pull/7#issuecomment-991"
+        original = gh.api.side_effect
+
+        def lost(loop, path, method="GET", body=None, login=None):
+            if method == "POST":
+                return None
+            return original(loop, path, method, body, login)
+        for name, author, identity, api, clause in (
+                ("posted", "maint", True, original, link),
+                ("denied", "stranger", True, original, " · PR comment not posted"),
+                ("unknown", "fix", True, lost, " · PR comment POST outcome unknown"),
+                ("no identity", "fix", False, original, "")):
+            with self.subTest(name):
+                with ledger.connect(self.db) as con:
+                    con.execute("DELETE FROM rulings")
+                self.loop["seats"].pop("adjudicator", None)
+                if identity:
+                    self.configure_identity()
+                self.pr = pull(author=author)
+                gh.api.side_effect = api
+                observer.notify.reset_mock()
+                self.assertTrue(self.send(self.start(), self.ruling("REJECT"))["ok"])
+                self.assertEqual(observer.notify.call_args.kwargs["outcome"],
+                                 f"REJECT · 3/3 verdicts{clause}")
 
     def test_a_shadow_rulings_comment_posts_on_the_head_the_reviewer_approved(self):
         # #2755: a shadow escalation rules on a head the reviewer approved, so the "approved
