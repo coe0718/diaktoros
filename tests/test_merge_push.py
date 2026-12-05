@@ -90,23 +90,65 @@ class Merge(unittest.TestCase):
         git("-C", str(src), "push", "-q", self.remote, "main")
         return git("-C", str(src), "rev-parse", "HEAD")
 
-    def test_a_merged_tree_under_gitattributes_is_exported_as_committed_or_refused_saying_why(self):
-        # #2873. The merged tree's archive is a `git archive` too. Line endings are undone from
-        # it; this path has no blob reader (#2876), so the rest is refused, and the refusal
-        # names the attributes for a changed member and for one left out.
-        base = self.base_with("*.ps1 text eol=crlf\n", {"run.ps1": b"a\nb\n"})
-        merged = self.merged(base=base)
-        self.assertIn(b"a\r\nb\r\n", merged["archive"])
+    ATTRIBUTES = ("*.ps1 text eol=crlf\n*.cmd eol=crlf\n*.auto text=auto eol=crlf\n"
+                  "*.id ident\n*.sub export-subst\nleft.txt export-ignore\ndocs export-ignore\n"
+                  "vendor/ export-ignore\n/a/b/exact.txt export-ignore\n"
+                  "*.u16 text working-tree-encoding=UTF-16LE\n")
+    UNDER = {"run.ps1": b"a\nb\n", "go.cmd": b"a\nb\n",
+             "t.auto": b"a\nb\n", "k.id": b"x\n$Id$\n", "stamp.sub": b"$Format:%H$\n",
+             "left.txt": b"gone\n", "docs/a/d.md": b"d\n", "vendor/v.c": b"v\n",
+             "a/b/exact.txt": b"e\n", "wide.u16": "hi\n".encode("utf-16le")}
+
+    def members(self, archive: bytes) -> dict[str, str]:
+        import hashlib
+        import io
+        import tarfile
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            return {m.name.split("/", 1)[1]: hashlib.sha1(
+                b"blob %d\0" % m.size + tar.extractfile(m).read()).hexdigest()
+                for m in tar if m.isfile()}
+
+    def test_a_merged_tree_is_archived_as_committed_whatever_its_gitattributes_say(self):
+        # #2876. `git archive` would rewrite or drop every file below; the merged tree's archive
+        # holds each one as its blob, so the export needs nobody to ask and nothing to undo.
+        for path in self.UNDER:
+            (self.root / "src" / path).parent.mkdir(parents=True, exist_ok=True)
+        merged = self.merged(base=self.base_with(self.ATTRIBUTES, self.UNDER))
+        want = {name: oid for name, oid, _size, _exe in merged["entries"]}
+        self.assertTrue(set(self.UNDER) < set(want))
+        self.assertEqual(self.members(merged["archive"]), want)
         export, _ = self.export(merged)
         self.assertEqual((export / "run.ps1").read_bytes(), b"a\nb\n")
-        for attribute, attributes, name, content in (
-                ("export-ignore", "left.txt export-ignore\n", "left.txt", b"gone\n"),
-                ("working-tree-encoding", "*.u16 text working-tree-encoding=UTF-16LE\n",
-                 "wide.u16", "hi\n".encode("utf-16le"))):
-            with self.subTest(name), self.assertRaises(trusted_fetch.FetchDenied) as caught:
-                self.export(self.merged(base=self.base_with(attributes, {name: content})))
-            self.assertEqual(str(caught.exception), trusted_fetch._DIFFERS)
-            self.assertIn(attribute, str(caught.exception))
+        self.assertEqual((export / "left.txt").read_bytes(), b"gone\n")
+        self.assertEqual((export / "stamp.sub").read_bytes(), b"$Format:%H$\n")
+
+    def test_without_the_override_git_does_change_that_archive(self):
+        # The premise of the test above: were git to honour none of these for a tree anyway,
+        # it would prove nothing. export-subst is the one git leaves alone for a bare tree.
+        for path in self.UNDER:
+            (self.root / "src" / path).parent.mkdir(parents=True, exist_ok=True)
+        base = self.base_with(self.ATTRIBUTES, self.UNDER)
+        with mock.patch.object(safe_push.plain_archive, "OVERRIDE", ""):
+            merged = self.merged(base=base)
+        want = {name: oid for name, oid, _size, _exe in merged["entries"]}
+        got = self.members(merged["archive"])
+        changed = {name for name in want if got.get(name) != want[name]}
+        self.assertEqual(changed, set(self.UNDER) - {"stamp.sub"})
+        with self.assertRaises(trusted_fetch.FetchDenied) as caught:
+            self.export(merged)
+        self.assertEqual(str(caught.exception), trusted_fetch._DIFFERS)
+
+    def test_the_override_is_gone_before_anything_else_runs_in_that_repository(self):
+        seen = []
+        real = safe_push.plain_archive.tar
+
+        def tar(git, tree, prefix):
+            result = real(git, tree, prefix)
+            seen.append((git.bare / "info" / "attributes").exists())
+            return result
+        with mock.patch.object(safe_push.plain_archive, "tar", tar):
+            self.merged()
+        self.assertEqual(seen, [False])
 
     def resolve(self, merged, edits, *, scope=None):
         export, work = self.export(merged)
