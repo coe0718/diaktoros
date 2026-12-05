@@ -264,7 +264,8 @@ class RunIntake:
                settle: float = 0.0) -> None:
         """Make a pre-write run pending again, inside the caller's transaction. Admission,
         generation terms and history stay; claim attempts restart; its notice is resolved
-        so a later failure is reported afresh. ``budget`` (the loop's current seat budget,
+        so a later failure is reported afresh. ``reset`` also restarts its retries and #144's
+        re-run (``reran``, #2789 review F6). ``budget`` (the loop's current seat budget,
         #49) replaces the row's, so a turn killed at its budget reruns on the raised one.
         ``settle`` seconds (a reply's redelivery, #2248 review F3): it waits on ``SETTLE_HOLD``
         as a new row would, not pending at once."""
@@ -274,10 +275,11 @@ class RunIntake:
         con.execute("UPDATE runs SET state=?, owner=NULL, lease=NULL, pid=NULL, "
                     "launch_intent=NULL, outcome=NULL, attempts=0, retry_at=?, "
                     "cancel_requested=NULL, error=CASE WHEN ? THEN ? ELSE error END, "
-                    "retries=CASE WHEN ? THEN 0 ELSE retries END, updated=? WHERE id=?",
+                    "retries=CASE WHEN ? THEN 0 ELSE retries END, reran=CASE WHEN ? THEN NULL ELSE reran END, "
+                    "updated=? WHERE id=?",
                     ("waiting" if held else "pending", now + settle if held else None,
-                     1 if held else 0, run_supervisor.SETTLE_HOLD, 1 if reset else 0, now,
-                     run_id))
+                     1 if held else 0, run_supervisor.SETTLE_HOLD, 1 if reset else 0,
+                     1 if reset else 0, now, run_id))
         con.execute("DELETE FROM operator_notices WHERE run_id=?", (run_id,))
 
     def retry(self, run_id: str, budget: float | None = None) -> str:
@@ -291,7 +293,7 @@ class RunIntake:
 
         Refuses anything that may have written — uncertain, quarantined, reconciled, or with
         any write-ahead record (``write_records``) — with the reconcile instructions.
-        Resets the automatic retry budget. Returns the new state; raises ValueError on refusal.
+        Resets the automatic retry budget and #144's re-run. Returns the new state; raises ValueError on refusal.
 
         A fixer run is re-admitted under the push policy in force *now*: a fresh admission
         snapshot taken under the push-policy lock, the same lock ``submit`` and the broker's push

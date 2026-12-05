@@ -259,6 +259,20 @@ MIGRATIONS = (
     # base's tip before staging: the run's enqueue identity, which ``submit`` compares a
     # redelivery with. NULL: ``head`` was never moved, and is that identity.
     ("queued_head", "ALTER TABLE runs ADD COLUMN queued_head TEXT", ()),
+    # How many of the turn's model requests carried the step-cap nudge (#554), as the proxy
+    # counted them: a fix turn that reached it and wrote nothing is owed one retry (#2789,
+    # ``fix_retry``). NULL: not recorded (rows from before, or a turn that never reached the proxy).
+    ("nudged", "ALTER TABLE runs ADD COLUMN nudged INTEGER", ()),
+    # The GitHub review id of the change request a fix turn answered (#2789), written at its
+    # launch from the same read its prompt is built from: only that verdict's turn is retried,
+    # and a retry pinned to it launches only while it is still the latest. NULL: not a verdict's
+    # fix turn, or one from before.
+    ("verdict_id", "ALTER TABLE runs ADD COLUMN verdict_id INTEGER", ()),
+    # 1 once a run was granted #144's re-run (``complete_uncertain`` set it waiting after an
+    # exit that never called the broker), kept whatever a later attempt's error says: that
+    # re-run is a fix turn's one re-run, so the sweep owes it no retry after (#2789). NULL: none
+    # granted since the run's last operator retry (``_rearm(reset=True)``), or a row from before.
+    ("reran", "ALTER TABLE runs ADD COLUMN reran INTEGER", ()),
 )
 
 

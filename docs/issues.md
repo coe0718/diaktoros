@@ -513,7 +513,9 @@ when every fix turn since the verdict ended that way and the head moved on throu
 alone. A verdict whose webhook queued no fix turn at all is queued the same way. A fix turn that
 ran and failed for its own reasons, or ended without pushing, is not run again: that stays a
 "fixer never pushed" stall, and `hermes dk retry` or [`unstick`](commands.md#unstick) is yours.
-Other dropped wakes show as stall alerts.
+The one exception is a fix turn that ran out of steps (#2789): it is retried once at its head,
+as [A fix turn's note](concepts.md#a-fix-turns-note) describes. Other dropped wakes show as
+stall alerts.
 
 ## Current limits
 

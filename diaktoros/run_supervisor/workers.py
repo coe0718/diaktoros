@@ -26,7 +26,7 @@ import time
 
 from .. import envnames, run_supervisor, util
 from ..hostdirs import WORKER_ENV, in_worker
-from . import claims, pidpin, poller, waits
+from . import claims, pidpin, poller, retry_terms, waits
 
 
 def process_state(pid: int | None, launched: float | None) -> str:
@@ -581,12 +581,8 @@ class WorkerLifecycle:
             if state == 'cancelled' and run_supervisor.intake.shadow_owed_stop(
                     current['error'] if current is not None else None):
                 error = current['error']
-            changed = con.execute(
-                "UPDATE runs SET state=?, outcome=?, error=?, detail=?, "
-                "retries=?, retry_at=?, lease=NULL, updated=?, finished=? WHERE id=? AND owner=? "
-                "AND state IN ('launching','running','uncertain')",
-                (state, rc, error, detail, retries, retry_at, time.time(), time.time(), run_id,
-                 owner)).rowcount
+            changed = retry_terms.end(con, run_id, owner, state, rc, error, detail, retries,
+                                      retry_at)
             con.execute("COMMIT")
         return state if changed else None
 

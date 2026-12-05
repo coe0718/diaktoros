@@ -168,7 +168,7 @@ class ProxyRecordsTokens(unittest.TestCase):
                                       {"items": 1, "kept": None, "of": None, "in": 120,
                                        "cached": None},
                                       {"items": 1, "kept": 1, "of": 1, "in": 200,
-                                       "cached": None}]})
+                                       "cached": None}], "nudged": 0, "answered": 2})
         finally:
             upstream.shutdown()
             upstream.server_close()

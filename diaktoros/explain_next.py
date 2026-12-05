@@ -283,11 +283,14 @@ def shown_turn(c) -> str:
 
 def turn_name(key: str) -> str:
     """A fixer turn named by its turn key: the gate's verdict turn (no key), or a shadow-fix,
-    CI-fix, conflict or bounce (#2795) turn sharing its head (#1615)."""
-    from . import bounce, ci_fix
+    CI-fix, conflict or bounce (#2795) turn sharing its head (#1615), or the verdict turn's retry
+    after it ran out of steps (#2789)."""
+    from . import bounce, ci_fix, fix_retry
     from .run_supervisor import CONFLICT_KEY, SHADOW_FIX_KEY
     if not key:
         return "the verdict turn"
+    if fix_retry.is_retry(key):
+        return "the verdict turn's retry (its first turn ran out of steps)"
     kind = ("shadow-fix" if key.startswith(SHADOW_FIX_KEY) else "CI-fix" if ci_fix.is_ci_fix(key)
             else "conflict" if key.startswith(CONFLICT_KEY)
             else "bounce (sent back before review)" if bounce.is_bounce(key) else f"`{key}`")

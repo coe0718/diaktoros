@@ -589,8 +589,11 @@ def _conflicts_at_head(pr: object, head: str) -> bool:
 
 
 def unpublished_before(row) -> bool:
-    """Whether this run's last attempt exited without calling the broker (#144)."""
-    return UNPUBLISHED in (row['error'] or '')
+    """Whether this run was granted #144's re-run: its last attempt exited without calling the
+    broker, or an earlier one did (``reran``, written when the re-run was granted, so a
+    pre-launch failure of the re-run that overwrites ``error`` does not lose it, #2789; an
+    operator's retry clears it)."""
+    return UNPUBLISHED in (row['error'] or '') or bool(dict(row).get('reran'))
 
 
 def write_records(con, run_id: str) -> str | None:
@@ -845,22 +848,24 @@ class Supervisor(records.LedgerRecords, turns.ClaimAndLaunch, shadow_turns.Shado
 
     def record_usage(self, run_id: str, owner: str, observed: dict, loop_id: str = "",
                      seat: str = "") -> None:
-        """The tokens and cost the turn's proxy counted (#480), into the run's ledger columns,
-        and the tokens into today's per-seat spend that ``daily_tokens`` is checked against.
-        A turn that never reached the proxy records nothing (NULL), not zero."""
+        """The tokens and cost the turn's proxy counted (#480), and the requests it nudged
+        (#2789), into the run's ledger columns, and the tokens into today's per-seat spend that
+        ``daily_tokens`` is checked against. A turn that never reached the proxy records
+        nothing (NULL), not zero."""
         t_in, t_out = observed.get('tokens_in'), observed.get('tokens_out')
         if not isinstance(t_in, int) or not isinstance(t_out, int):
             return
         cost = observed.get('cost')
-        trace = observed.get('requests')
+        trace, nudged = observed.get('requests'), observed.get('nudged')
         with self._connect() as con:
             cached = observed.get('cache_read')
             con.execute("UPDATE runs SET tokens_in=?, tokens_out=?, cost=?, cache_read=?, "
-                        "requests=? WHERE id=? AND owner=?",
+                        "requests=?, nudged=? WHERE id=? AND owner=?",
                         (t_in, t_out, cost if isinstance(cost, (int, float)) else None,
                          cached if isinstance(cached, int) and not isinstance(cached, bool)
                          else None, json.dumps(trace) if isinstance(trace, list) and trace
-                         else None, run_id, owner))
+                         else None, nudged if isinstance(nudged, int)
+                         and not isinstance(nudged, bool) else None, run_id, owner))
         if loop_id and seat and t_in + t_out > 0:
             from .. import pacing
             pacing.count_tokens(loop_id, seat, t_in + t_out)
@@ -992,6 +997,18 @@ class Supervisor(records.LedgerRecords, turns.ClaimAndLaunch, shadow_turns.Shado
                                   (json.dumps(ids), time.time(), run_id, owner)).rowcount
         if changed != 1:
             raise ValueError("run ownership lost before the ruling's view was recorded")
+
+    def record_verdict(self, run_id: str, owner: str, review_id) -> None:
+        """The owning worker's record of the change request a fix turn answers (#2789), before
+        the seat starts: the review id its prompt was built from (NULL when it has none). A
+        write that lands nowhere raises, so no fix turn launches without it."""
+        value = review_id if type(review_id) is int else None
+        with self._connect() as con:
+            changed = con.execute("UPDATE runs SET verdict_id=?, updated=? WHERE id=? AND owner=? "
+                                  "AND state IN ('launching','running')",
+                                  (value, time.time(), run_id, owner)).rowcount
+        if changed != 1:
+            raise ValueError("run ownership lost before the fix turn's verdict was recorded")
 
     def quarantine_push(self, run_id: str, repo: str, pr: int, head: str,
                         outcome: str, seat: str = 'fixer') -> None:

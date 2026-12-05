@@ -1,12 +1,14 @@
 """What ``Supervisor.retry`` reads before it re-arms a run (moved out of ``intake``, #2628): the
 state lock it holds from its reads to the re-arm, the push-policy or snapshot refusal and the
 fixer's fresh admission, every other refusal, and the shadow row a re-armed reviewer turn owes.
+Also how an attempt's end is written (``end``), which keeps a granted #144 re-run (#2789).
 
 Reads the package's names through the package (``run_supervisor.X``), so a test patching
 ``run_supervisor.X`` still reaches this code, as in ``intake``.
 """
 from __future__ import annotations
 
+import time
 from contextlib import nullcontext
 
 from .. import run_supervisor
@@ -162,3 +164,17 @@ def policy(first, st) -> tuple[int | None, str]:
         return 1, (f"refused: unattended fixer pushes are off for {first['repo']}, so a fixer "
                    f"turn could not publish; run `{command}` first, then retry")
     return 1, ''
+
+
+def end(con, run_id: str, owner: str, state: str, rc, error, detail, retries: int,
+        retry_at) -> int:
+    """Write how the owner's attempt of a run ended (``complete_uncertain``): the rows changed.
+    A wait after an exit that never called the broker is #144's re-run, granted: kept as
+    ``reran`` from here on, whatever a later attempt's error says (#2789)."""
+    granted = state == 'waiting' and run_supervisor.UNPUBLISHED in (error or '')
+    return con.execute(
+        "UPDATE runs SET state=?, outcome=?, error=?, detail=?, retries=?, retry_at=?, "
+        "lease=NULL, updated=?, finished=?, reran=CASE WHEN ? THEN 1 ELSE reran END "
+        "WHERE id=? AND owner=? AND state IN ('launching','running','uncertain')",
+        (state, rc, error, detail, retries, retry_at, time.time(), time.time(), granted,
+         run_id, owner)).rowcount

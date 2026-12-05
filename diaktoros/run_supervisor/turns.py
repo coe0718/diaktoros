@@ -170,12 +170,12 @@ def _ci_hold_text(head: str, checks, fixing: bool, red: bool, review_only: bool,
 
 def _nudged(row, prompt: str) -> str:
     """The turn's prompt, with the publish nudge when an earlier turn at this row ended without
-    publishing: placed before "This round", not first, so a retry's prompt keeps the same stable
-    prefix (#1649)."""
-    from .. import prompts
-    if not run_supervisor.unpublished_before(row):
-        return prompt
-    return prompts.before_this_round(prompt, run_supervisor.PUBLISH_NUDGE)
+    publishing, and a fix turn's retry's (#2789): before "This round", so a retry's prompt keeps
+    the same stable prefix (#1649)."""
+    from .. import fix_retry, prompts
+    nudge = (run_supervisor.PUBLISH_NUDGE if run_supervisor.unpublished_before(row) else ''
+             ) + fix_retry.prompt_nudge(row)
+    return prompts.before_this_round(prompt, nudge) if nudge else prompt
 
 
 def _turn_role(row) -> str:
@@ -493,7 +493,7 @@ class ClaimAndLaunch(TurnHolds):
     def _claim_read_fixer(self, row, read: _ClaimRead) -> None:
         """A fixer row's claim-time read: its push admission, the PR's state and head, and
         whether the latest effective verdict at this head still asks for changes."""
-        from .. import bounce, ci_fix, config, gh, gate
+        from .. import bounce, ci_fix, config, fix_retry, gh, gate
         try:
             loop = config.by_repo(row['repo'])
             if loop is None:
@@ -553,7 +553,7 @@ class ClaimAndLaunch(TurnHolds):
                         # Read fine, and no effective verdict yet (a receipt still
                         # landing after a retarget): a wait, like a draft.
                         read.retry_read = True
-                    elif gh.review_state(latest) != 'CHANGES_REQUESTED':
+                    elif not fix_retry.current(row, latest):
                         read.superseded = run_supervisor.FIX_VERDICT_SUPERSEDED
         except Exception as exc:
             read.read_error = f'{type(exc).__name__}: {exc}'[:200]
@@ -743,7 +743,8 @@ class ClaimAndLaunch(TurnHolds):
             if isinstance(exc, trusted_turn.TurnUnpublished):
                 # The agent never called the broker (#144): nothing was refused or written, so
                 # one retry, nudged, is safe. A second such exit is a person's to look at.
-                turn.retry = not run_supervisor.unpublished_before(turn.row)
+                from .. import fix_retry
+                turn.retry = fix_retry.rerun_unpublished(turn.row)
             if isinstance(exc, trusted_turn.TurnDenied) and 'did not shut down' in str(exc):
                 turn.stopped = False  # a live broker thread may still write: quarantine
             if _native_unverified(exc):
@@ -1132,7 +1133,7 @@ class ClaimAndLaunch(TurnHolds):
     def _prepare_verdict_launch(self, turn: _Turn, head: dict) -> _Launch | None:
         """A review, a fix answering changes requested, or a ruling: the seat sees the PR's
         record (and, reviewer and fixer, the change itself)."""
-        from .. import gh
+        from .. import fix_retry, gh
         row, loop = turn.row, turn.loop
         reviews, marker = None, None
         if row['seat'] == 'fixer':
@@ -1141,10 +1142,11 @@ class ClaimAndLaunch(TurnHolds):
             if not isinstance(reviews, list):
                 raise run_supervisor.RetryableError('reviews or receipts unreadable before launch')
             latest = gate.latest_effective_review_at_head(reviews, loop, row['head'])
-            if latest is None or gh.review_state(latest) != 'CHANGES_REQUESTED':
+            if latest is None or not fix_retry.current(row, latest):
                 raise ValueError('fixer verdict no longer current')
             if self._policy_hold(turn):
                 return None
+            self.record_verdict(turn.run_id, turn.owner, latest.get('id'))
         elif row['seat'] == 'adjudicator':
             # Again before launch: the claim's reads may be minutes old; a moved or approved head's ruling is noise.
             status, facts = pr_facts.adjudication_state(loop, row, self.db)
@@ -1325,6 +1327,8 @@ class ClaimAndLaunch(TurnHolds):
             if recorded:
                 turn.error = (f"verdict recorded, then the turn exited with status {turn.rc} "
                               "(its output is in the run's detail)")
+        from .. import fix_retry
+        fix_retry.settle(turn)      # #2789
         state = self.complete_uncertain(
             run_id, owner, turn.rc, turn.error, stopped=turn.stopped, retry=turn.retry,
             detail=run_supervisor.output_detail(observed.get('stdout'), observed.get('stderr'),

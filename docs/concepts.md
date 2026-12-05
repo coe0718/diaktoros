@@ -102,6 +102,41 @@ so a turn that leaves only a note still ends unpublished. Near its step cap, a f
 to push only finished, tested work and to leave a note otherwise. `hermes dk history --pr N` shows
 each note.
 
+A fix turn that reached that nudge and ended without a write (no push, no answers, no dispute)
+is retried once, unless its turn budget killed it. A fix turn records which change request it
+answered when it launches. The watchdog's sweep queues one more fix turn at the same head, keyed
+`nudged:<review id>`, when all of these hold:
+
+- the change request the turn answered is still the latest effective verdict at the head;
+- no fixer turn is queued or running there;
+- the fixer's daily turn cap has room.
+
+The retry's claim and launch check that the change request it was queued for is still the latest
+one there. The retry is told that the turn before it ran out of steps, and it sees that turn's
+note. Like the fixer's nudge, it is told to push only finished, tested fixes.
+
+A fix turn gets one re-run, whichever comes first:
+
+- A turn that exits without calling the broker gets #144's re-run of the same row. The re-run
+  is recorded when it is granted, so a re-run that fails before it launches (a read error, a
+  policy hold) is still the re-run. The sweep then queues no retry after it, however it ends.
+  An operator's retry (`hermes dk retry` or `unstick`) clears that record: the row gets the
+  worker's usual retries again, and #144's re-run unless its last attempt also exited without
+  calling the broker.
+- Otherwise there is one retry per head.
+
+Once that re-run's or that retry's model has answered, the attempt is its last: a non-zero exit
+is not retried, and it does not wait out a held account (the hold still stands for other turns).
+"Answered" means the proxy relayed a reply from the provider that was not an error, whether or
+not the reply reported its token usage. A retry that ends without calling the broker is not run
+again either. An attempt that never reached the model (staging, prefetch, a provider that never
+answered) keeps the worker's usual retries.
+
+A fix turn that ends without a write sends a `failed` notice (urgent) that says what comes next,
+however it ended: the retry, or `hermes dk unstick --loop <loop> --pr N`, which re-arms the fix
+turn. `unstick` covers a retry that ended the same way, a turn that was never nudged, was killed
+by its budget or already had #144's re-run, and a retry that could not run.
+
 ### A head sent back before its review
 
 With `bounce_before_review` on (the default; it needs unattended fixer pushes), the reviewer gate

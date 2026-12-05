@@ -10,6 +10,7 @@ a test's ``patch.object(Supervisor, ...)`` work as before, with one binding. It 
 """
 from __future__ import annotations
 
+import sqlite3
 import time
 
 from .. import run_supervisor
@@ -299,8 +300,9 @@ class OperatorNotices:
         its terminal state). A hold — the seat's daily cap reached, or its provider's usage
         window closed — is not a failure, but a silent one looked exactly like a turn still
         running (live, 2026-10-04): it gets its own ``held`` notice, once per hold, with when it
-        resumes and how to run it sooner. Facts only: the host-written error, never the turn's
-        own output. Best effort.
+        resumes and how to run it sooner. A fix turn that ended without a write says what moves
+        its change request on (#2789, ``fix_retry.failed_tail``). Facts only: the host-written
+        error, never the turn's own output. Best effort.
         """
         if state not in ("waiting", "failed", "uncertain"):
             return
@@ -348,12 +350,19 @@ class OperatorNotices:
             else:
                 outcome = f"{row['seat']} {state}: {row['error']}"
                 kind = state
-            from .. import config, observer, state as state_mod
+            from .. import config, fix_retry, observer, state as state_mod
             loop = config.by_repo(row["repo"])
             if loop is None:
                 return
+            tail = ""
+            if state == "failed":
+                try:
+                    with self._connect() as con:
+                        tail = fix_retry.failed_tail(con, run_id, loop["id"])
+                except sqlite3.Error:
+                    pass                 # the failure is still said, without what comes next
             observer.notify(loop, state_mod.state_for(loop), event, row["pr"], row["head"],
-                            identity=f"{run_id}:{kind}", outcome=outcome[:400],
+                            identity=f"{run_id}:{kind}", outcome=outcome[:400] + tail,
                             issue=row["seat"] in ("triage", "issue_fixer"))
         except Exception:
             pass                         # a notice never changes the run

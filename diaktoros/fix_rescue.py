@@ -13,7 +13,8 @@ at all is in the same place.
 ``owed`` says when the sweep may queue that turn at the current head itself; ``queue`` queues it
 under the gate's own ledger key, so a late webhook and a later sweep are the same turn. A turn
 that ran and failed for its own reasons, or ended without pushing, is never re-run here: that
-stays the operator's (``retry``, ``unstick``).
+stays the operator's (``retry``, ``unstick``), but for one that ran out of steps, which
+``fix_retry`` retries once (#2789).
 """
 from __future__ import annotations
 
