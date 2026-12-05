@@ -193,11 +193,15 @@ loop depends on for safety:
   once the reviewer's gateway acknowledged it: `review_kick.kick` records the head in the
   loop's `review-handoffs.json` after a 2xx (every acknowledged head of the PR, the 16 most
   recently *requested*, so late acknowledgements for older heads never erase the current one's,
-  #1946; the watchdog's sweep drops a PR's entry once the PR is missing from its open-PR
-  listing *and* a fresh read of that PR says it is closed, and the entry did not change in
-  between, so a PR reopened after the listing keeps its entry; a failed read keeps it too, and
-  at most 20 such reads are made per sweep, each sweep starting after the last PR the one before
-  it read, so entries whose reads keep failing cannot starve later ones, #2663), whether the
+  #1946; the watchdog's sweep sets a PR's entry aside, in `review-handoffs-closed.json`, once
+  the PR is missing from its open-PR listing *and* a fresh read of that PR says it is closed,
+  and the entry did not change in between, so a PR reopened after the listing keeps its entry;
+  a failed read keeps it too, and at most 20 such reads are made per sweep, each sweep starting
+  after the last PR the one before it read, so entries whose reads keep failing cannot starve
+  later ones, #2663; a set-aside entry still counts for `explain`, beside any handoff recorded
+  for the PR since, comes back when a later sweep lists or reads the PR open, and goes for good
+  on a second closed read; an entry is moved only once its new file was written, #2664), whether
+  the
   fixer's `request_review`, the sweep or
   `hermes dk continue` delivered it, and the request stays pending until a verdict lands at that
   head. A request the broker audited but could not deliver is not counted, so `explain` keeps

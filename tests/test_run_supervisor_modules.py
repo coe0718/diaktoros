@@ -35,7 +35,7 @@ from submodule_shadows import shadowed_submodules as _shadowed_submodules  # noq
 SUBMODULES = ("pr_facts", "turn_prompts", "records", "views", "notices", "intake", "workers", "claims",
               "issue_inputs", "ledger_schema", "waits", "merge_hold", "shadow_turns",
               "shadow_records", "shadow_filings", "retry_terms", "shadow_owing", "recovery",
-              "poller", "turn_holds", "holder_recovery", "pidpin", "bounce_turns")
+              "poller", "turn_holds", "holder_recovery", "pidpin", "bounce_turns", "claim_reads")
 # ALL_SUBMODULES is every real submodule, for the shadow rules. ``turns`` is not in SUBMODULES:
 # the package deliberately re-exports its state classes (_ClaimRead, _Turn, _Launch), so the
 # one-home rules check it through ONE_HOME_SUBMODULES with those three exempt (#1332), and a
@@ -135,6 +135,53 @@ def _prose_names_of_moved(text: str) -> list[tuple[int, str]]:
             if name not in SUBMODULES and name in moved:
                 found.append((number, name))
     return found
+
+
+def _unresolved_submodule_references(source: str, inside: bool = False) -> list[tuple[int, str]]:
+    """(line, reference) for each reference in the source to a submodule's name that does not
+    resolve (#2875 review F1): ``<sub>.X`` and ``run_supervisor.<sub>.X`` reads,
+    ``patch.object(<sub>, "X")`` (unless ``create=True``) and ``"diaktoros.run_supervisor.<sub>.X"``
+    strings, where ``<sub>`` is a name the source binds to a submodule. A split retargets every
+    reference to the moved code's one home, so none may name the home it left, run or not.
+    ``inside``: the source is a package module, where ``from . import <sub>`` is a submodule."""
+    tree, subs, package = ast.parse(source), {}, set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            here = node.module is None and node.level == 1 and inside
+            if here or (node.module or "").split(".")[-1] == "run_supervisor":
+                subs.update((a.asname or a.name, a.name) for a in node.names
+                            if a.name in ALL_SUBMODULES)
+            if node.module in ("diaktoros", None) and node.level in (0, 2 if inside else 1):
+                package.update(a.asname or a.name for a in node.names if a.name == "run_supervisor")
+
+    def sub_of(node):
+        if isinstance(node, ast.Name) and node.id in subs:
+            return subs[node.id]
+        if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                and node.value.id in package and node.attr in ALL_SUBMODULES):
+            return node.attr
+        return None
+
+    def resolves(sub, name):
+        return hasattr(importlib.import_module(f"diaktoros.run_supervisor.{sub}"), name)
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+            sub = sub_of(node.value)
+            if sub and not resolves(sub, node.attr):
+                found.append((node.lineno, f"{sub}.{node.attr}"))
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and node.func.attr == "object" and len(node.args) >= 2
+              and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str)
+              and not any(k.arg == "create" for k in node.keywords)):
+            sub = sub_of(node.args[0])
+            if sub and not resolves(sub, node.args[1].value):
+                found.append((node.lineno, f"{sub}.{node.args[1].value}"))
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            for sub, name in re.findall(r"\bdiaktoros\.run_supervisor\.(\w+)\.(\w+)", node.value):
+                if sub in ALL_SUBMODULES and not resolves(sub, name):
+                    found.append((node.lineno, f"{sub}.{name}"))
+    return sorted(found)
 
 
 
@@ -249,16 +296,25 @@ class Split(unittest.TestCase):
         from diaktoros.run_supervisor import Supervisor, records, turns
         self.assertIn(turns.ClaimAndLaunch, Supervisor.__mro__)
         mixin = {name for name in vars(turns.ClaimAndLaunch) if not name.startswith("__")}
-        for step in ("_claim", "_claim_commit", "_run_production", "_production_turn",
-                     "_prepare_launch", "_budget_kill_error", "_production_finish"):
+        for step in ("_run_production", "_production_turn", "_prepare_launch",
+                     "_budget_kill_error", "_production_finish"):
             self.assertIn(step, mixin)
         # The launch holds are turn_holds.TurnHolds, which ClaimAndLaunch inherits.
-        from diaktoros.run_supervisor import turn_holds
+        from diaktoros.run_supervisor import claim_reads, turn_holds
         self.assertIn(turn_holds.TurnHolds, turns.ClaimAndLaunch.__mro__)
         holds = {name for name in vars(turn_holds.TurnHolds) if not name.startswith("__")}
         for step in ("_pacing_hold", "_ci_hold", "_ci_hold_reason", "_ci_poll", "_ci_poll_defers"):
             self.assertIn(step, holds)
         self.assertFalse(holds & mixin, "defined on both ClaimAndLaunch and TurnHolds")
+        # The claim is claim_reads.ClaimReads (#2870), which ClaimAndLaunch inherits too.
+        self.assertIn(claim_reads.ClaimReads, turns.ClaimAndLaunch.__mro__)
+        claim = {name for name in vars(claim_reads.ClaimReads) if not name.startswith("__")}
+        for step in ("_claim", "_claim_commit", "_claim_read_fixer", "_move_to_merge_only",
+                     "_limit_wait"):
+            self.assertIn(step, claim)
+            self.assertIs(getattr(Supervisor, step), getattr(claim_reads.ClaimReads, step))
+        self.assertFalse(claim & mixin, "defined on both ClaimAndLaunch and ClaimReads")
+        self.assertFalse(claim & holds, "defined on both ClaimReads and TurnHolds")
         self.assertFalse(mixin & set(vars(Supervisor)), "defined on both Supervisor and the mixin")
         self.assertFalse(mixin & set(vars(records.LedgerRecords)), "defined on both mixins")
         # The state classes live in turns; the package re-exports the same objects.
@@ -271,8 +327,9 @@ class Split(unittest.TestCase):
         # The notice, intake and worker mixins (#1349) too: each method has one home, and neither
         # Supervisor nor another mixin defines it again.
         from diaktoros.run_supervisor import Supervisor, intake, notices, records, shadow_turns
-        from diaktoros.run_supervisor import turn_holds, turns, workers
-        mixins = (records.LedgerRecords, turns.ClaimAndLaunch, turn_holds.TurnHolds,
+        from diaktoros.run_supervisor import claim_reads, turn_holds, turns, workers
+        mixins = (records.LedgerRecords, turns.ClaimAndLaunch, claim_reads.ClaimReads,
+                  turn_holds.TurnHolds,
                   shadow_turns.ShadowTurns, notices.OperatorNotices, intake.RunIntake,
                   workers.WorkerLifecycle)
         own = {cls: {n for n in vars(cls) if not n.startswith("__")} for cls in mixins}
@@ -306,6 +363,37 @@ class Split(unittest.TestCase):
         for path in files:
             for lineno, names in _package_imports_of_moved_names(path.read_text()):
                 self.fail(f"{path.relative_to(ROOT)}:{lineno} imports {names} from the package")
+
+    def test_every_reference_to_a_submodules_name_resolves(self):
+        # #2875 review F1: when code moves, its references move with it (one binding, #676), so
+        # a reference left naming the old home fails here even in code no test runs.
+        found = [f"{path.relative_to(ROOT)}:{lineno} names {ref}, which does not resolve"
+                 for path in [*(ROOT / "diaktoros").rglob("*.py"), *(ROOT / "scripts").glob("*.py"),
+                              *(ROOT / "tools").glob("*.py"), *(ROOT / "tests").rglob("*.py")]
+                 for lineno, ref in _unresolved_submodule_references(path.read_text(),
+                                                                     path.parent == PACKAGE)]
+        self.assertEqual(found, [])
+
+    def test_the_reference_check_flags_every_form_naming_a_home_the_code_left(self):
+        # The claim's helpers and turns' merge_hold import moved to claim_reads (#2870).
+        source = ("from diaktoros import run_supervisor\n"
+                  "from diaktoros.run_supervisor import turns as t, claim_reads\n"
+                  "t._limit_note\n"
+                  "mock.patch.object(t.merge_hold, 'spanned')\n"
+                  "run_supervisor.turns._claim_read_reason\n"
+                  "mock.patch.object(t, '_limit_wait_began')\n"
+                  "mock.patch('diaktoros.run_supervisor." + "turns._limit_note')\n"
+                  "claim_reads._limit_note, t._ClaimRead, t.ci_wait_expired\n"
+                  "mock.patch.object(t, '_new', create=True)\n"
+                  "mock.patch('diaktoros.run_supervisor.claim_reads.merge_hold.spanned')\n")
+        self.assertEqual(_unresolved_submodule_references(source), [
+            (3, "turns._limit_note"), (4, "turns.merge_hold"), (5, "turns._claim_read_reason"),
+            (6, "turns._limit_wait_began"), (7, "turns._limit_note")])
+        # Inside the package, ``from . import turns`` is the submodule; outside, it is not.
+        inner = "from . import turns as _turns\n_turns._limit_note\n"
+        self.assertEqual(_unresolved_submodule_references(inner, inside=True),
+                         [(2, "turns._limit_note")])
+        self.assertEqual(_unresolved_submodule_references(inner), [])
 
     def test_no_function_shadows_a_submodule_it_calls(self):
         for path in PACKAGE.glob("*.py"):

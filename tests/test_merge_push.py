@@ -79,6 +79,35 @@ class Merge(unittest.TestCase):
         subprocess.check_call(["cp", "-a", f"{export}/.", str(work)])
         return export, work
 
+    def base_with(self, attributes: str, files: dict[str, bytes]) -> str:
+        """Move the base on by one commit holding ``files`` under these ``.gitattributes``."""
+        src = self.root / "src"
+        (src / ".gitattributes").write_text(attributes)
+        for name, content in files.items():
+            (src / name).write_bytes(content)
+        git("-C", str(src), "-c", "core.autocrlf=false", "add", "-A")
+        git("-C", str(src), "commit", "-qm", "attributes")
+        git("-C", str(src), "push", "-q", self.remote, "main")
+        return git("-C", str(src), "rev-parse", "HEAD")
+
+    def test_a_merged_tree_under_gitattributes_is_exported_as_committed_or_refused_saying_why(self):
+        # #2873. The merged tree's archive is a `git archive` too. Line endings are undone from
+        # it; this path has no blob reader (#2876), so the rest is refused, and the refusal
+        # names the attributes for a changed member and for one left out.
+        base = self.base_with("*.ps1 text eol=crlf\n", {"run.ps1": b"a\nb\n"})
+        merged = self.merged(base=base)
+        self.assertIn(b"a\r\nb\r\n", merged["archive"])
+        export, _ = self.export(merged)
+        self.assertEqual((export / "run.ps1").read_bytes(), b"a\nb\n")
+        for attribute, attributes, name, content in (
+                ("export-ignore", "left.txt export-ignore\n", "left.txt", b"gone\n"),
+                ("working-tree-encoding", "*.u16 text working-tree-encoding=UTF-16LE\n",
+                 "wide.u16", "hi\n".encode("utf-16le"))):
+            with self.subTest(name), self.assertRaises(trusted_fetch.FetchDenied) as caught:
+                self.export(self.merged(base=self.base_with(attributes, {name: content})))
+            self.assertEqual(str(caught.exception), trusted_fetch._DIFFERS)
+            self.assertIn(attribute, str(caught.exception))
+
     def resolve(self, merged, edits, *, scope=None):
         export, work = self.export(merged)
         for path, text in edits.items():

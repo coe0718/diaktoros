@@ -23,7 +23,7 @@ from pathlib import Path
 from .. import envnames
 
 # A logged reason's bound, and how much of its end a longer one keeps (#2227): a claim-time read
-# failure ends with the claimant bracket (``turns._claim_read_reason``), up to about 220
+# failure ends with the claimant bracket (``claim_reads._claim_read_reason``), up to about 220
 # characters naming the plugin commit, and the log is the only record of it once the row moves on.
 REASON_MAX = 600
 REASON_TAIL = 240

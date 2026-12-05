@@ -20,7 +20,7 @@ import test_ci_poll as cp  # noqa: E402
 import test_seat_models as sm  # noqa: E402
 import test_turn_in_merge_check as tim  # noqa: E402
 from diaktoros import config, merge_check, pacing  # noqa: E402
-from diaktoros.run_supervisor import CI_HOLD, Supervisor, turns, views  # noqa: E402
+from diaktoros.run_supervisor import CI_HOLD, Supervisor, merge_hold, turns, views  # noqa: E402
 from diaktoros.state import ledger  # noqa: E402
 
 UNTIL = 1794000000.0
@@ -127,7 +127,7 @@ class ClaimTimeEnds(tim.Ledger, unittest.TestCase):
 
     def test_a_merge_hold_wait_refreshes_the_check(self):
         # #2562: the wait writes merge_hold.WAITING as the row's new reason; the check shows it.
-        with mock.patch.object(turns.merge_hold, "spanned", return_value=True):
+        with mock.patch.object(merge_hold, "spanned", return_value=True):
             state, refresh = self.committed("reviewer", generation="g1")
         self.assertEqual(state, "waiting")
         refresh.assert_called_once_with(self.loop, 7)
