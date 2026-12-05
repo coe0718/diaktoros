@@ -301,9 +301,9 @@ class Ruling(Base):
                 self.addCleanup(patch.stop)
         _pr_files.listed(self)          # #538: the reviewer's review reads the file list
 
-    def start(self, role="adjudicator", run_id=None):
+    def start(self, role="adjudicator", run_id=None, shadow_run=None):
         scope = broker_ipc.RunScope(REPO, 7, HEAD, role, "fix-7", run_id or self.run_id,
-                                    str(self.db), None)
+                                    str(self.db), None, shadow_run=shadow_run)
         server = broker_ipc.RunBroker(self.loop, scope, self.root)
         server.__enter__()
         thread = broker_ipc.serve_in_thread(server)
@@ -451,6 +451,68 @@ class Ruling(Base):
                 self.assertEqual(self.posts(), [])
                 [row] = self.recorded()
                 self.assertEqual(row["comment"], "denied")
+
+    def test_a_review_only_authors_pr_gets_the_ruling_comment(self):
+        # #2755: the comment was refused ("PR author is not an authorized fixer"), so a ruling on
+        # a review-only PR never reached it. It posts now, linked from the notice, and starts no
+        # fixer turn; an author who is neither is still refused.
+        self.loop["review_only"] = ["Maint"]
+        for author, posted in (("maint", True), ("stranger", False)):
+            with self.subTest(author):
+                with ledger.connect(self.db) as con:
+                    con.execute("DELETE FROM rulings")
+                    con.execute("DELETE FROM operator_notices")
+                self.configure_identity()
+                self.pr = pull(author=author)
+                self.calls.clear()
+                server = self.start()
+                self.assertTrue(self.send(server, self.ruling("REJECT", "src/x.rs:1 panics."))["ok"])
+                [row] = self.recorded()
+                messages = []
+                Supervisor(self.db).notify(messages.append)
+                if posted:
+                    [post] = self.posts()
+                    self.assertEqual((post[0], post[3]), (f"/repos/{REPO}/issues/7/comments", "adj"))
+                    self.assertEqual((row["comment"], row["comment_id"]), ("posted", 991))
+                    self.assertIn(f"posted on the PR: https://github.com/{REPO}/pull/7"
+                                  "#issuecomment-991", messages[0])
+                else:
+                    self.assertEqual(self.posts(), [])
+                    self.assertEqual(row["comment"], "denied")
+                    self.assertIn("not an authorized fixer or a review-only author",
+                                  row["comment_error"])
+                with ledger.connect(self.db) as con:
+                    self.assertEqual(con.execute("SELECT count(*) FROM runs WHERE "
+                                                 "seat!='adjudicator'").fetchone()[0], 0)
+
+    def test_a_shadow_rulings_comment_posts_on_the_head_the_reviewer_approved(self):
+        # #2755: a shadow escalation rules on a head the reviewer approved, so the "approved
+        # since" refusal turned every such comment away. A cap ruling still is refused there.
+        self.loop["review_only"] = ["maint"]
+        approved = [verdict(1), verdict(2, "APPROVED", minute=5)]
+        for name, author, shadow_run, posted in (("fixer's PR", "fix", "s1", True),
+                                                 ("review-only PR", "maint", "s1", True),
+                                                 ("cap ruling", "fix", "", False)):
+            with self.subTest(name):
+                with ledger.connect(self.db) as con:
+                    con.execute("DELETE FROM rulings")
+                self.configure_identity()
+                self.pr = pull(author=author)
+                gh.reviews.configure_mock(return_value=approved)
+                self.calls.clear()
+                server = self.start(shadow_run=shadow_run)
+                self.assertTrue(self.send(server, self.ruling("REJECT"))["ok"])
+                [row] = self.recorded()
+                self.assertEqual(row["comment"], "posted" if posted else "denied")
+                self.assertEqual(len(self.posts()), 1 if posted else 0)
+
+    def test_the_approval_on_an_accept_stays_a_fixers_prs(self):
+        # #2755 opens only the comment: approving a review-only PR stays out (#2639).
+        self.loop["review_only"] = ["maint"]
+        self.configure_identity()
+        self.pr = pull(author="maint")
+        with self.assertRaisesRegex(broker.BrokerDenied, r"^PR author is not an authorized fixer$"):
+            broker.authorize_adjudicator(self.loop, repo=REPO, number=7, head=HEAD, branch="fix-7")
 
     def test_failed_post_is_uncertain_and_never_retried(self):
         self.configure_identity()

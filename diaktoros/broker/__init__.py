@@ -414,31 +414,11 @@ def post_fixer_answers(loop: dict, *, repo: str, number: int, head: str, branch:
     return result["id"]
 
 
-def authorize_ruling_comment(loop: dict, *, repo: str, number: int, head: str,
-                             branch: str) -> str:
-    """Return the adjudicator's comment login, or deny; never touches the seats' write paths.
-
-    A sibling of :func:`authorize`, not a relaxation of it: the reviewer/fixer role and
-    operation table there is unchanged. Only an *optional* ``seats.adjudicator.login`` can
-    comment, and only if it is a fourth identity — distinct login, distinct credential file and a
-    distinct principal (``/user`` for a PAT; ``/app`` and ``/users/<slug>[bot]`` for a GitHub
-    App) from the reader and both seats — at a live PR that is still the
-    open, non-draft, same-repository, unapproved head the ruling was made on.
-    """
-    from .. import gate
-    login = authorize_adjudicator(loop, repo=repo, number=number, head=head, branch=branch)
-    reviews = gh.reviews(loop, number)
-    if not isinstance(reviews, list):
-        raise BrokerDenied("cannot verify the head is still unapproved")
-    latest = gate.latest_effective_review_at_head(reviews, loop, head)
-    if latest is not None and gh.review_state(latest) == "APPROVED":
-        raise BrokerDenied("head was approved after the breach")
-    return login
-
-
-def authorize_adjudicator(loop: dict, *, repo: str, number: int, head: str, branch: str) -> str:
+def authorize_adjudicator(loop: dict, *, repo: str, number: int, head: str, branch: str,
+                          review_only: bool = False) -> str:
     """The adjudicator login, cleared to write at this live head, or deny: a fourth identity at
-    the open, non-draft, same-repository head of an authorized fixer's PR. The ruling comment
+    the open, non-draft, same-repository head of an authorized fixer's PR (or, with
+    ``review_only``, a review-only author's: the ruling comment's, #2755). The ruling comment
     and the approval on an ACCEPT (#905) both need it; each adds its own checks. A GitHub read it
     depends on that failed (a principal, the live PR) raises ``BrokerUnchecked`` (#1704), so the
     ACCEPT's sweep waits for its next pass instead of recording a refusal."""
@@ -457,9 +437,12 @@ def authorize_adjudicator(loop: dict, *, repo: str, number: int, head: str, bran
     current = _live_pr(loop, repo, number, head, branch)
     user = current.get("user")
     author = user.get("login") if isinstance(user, dict) else None
-    if not isinstance(author, str) or author.casefold() not in {
-            f.casefold() for f in loop.get("fixers") or () if isinstance(f, str)}:
-        raise BrokerDenied("PR author is not an authorized fixer")
+    authors = {f.casefold() for f in loop.get("fixers") or () if isinstance(f, str)}
+    if review_only:
+        authors |= {a.casefold() for a in config.review_only(loop)}
+    if not isinstance(author, str) or author.casefold() not in authors:
+        raise BrokerDenied("PR author is not an authorized fixer"
+                           + (" or a review-only author" if review_only else ""))
     return login
 
 
@@ -672,15 +655,6 @@ def post_issue_comment(loop: dict, *, repo: str, number: int, login: str, body: 
     return result["id"]
 
 
-def ruling_comment_body(verdict: str, body: str, *, head: str, turn_key: str, run_id: str,
-                        cap: object) -> str:
-    rounds = turn_key.split(":", 1)[1] if turn_key.startswith("breach:") else "?"
-    return (f"**Adjudicator ruling: {verdict}**\n\n"
-            f"Head `{head}` · verdicts counted: {rounds} of {cap} · run `{run_id}`\n\n"
-            f"{body.strip()}\n\n"
-            "_The adjudicator does not merge, push or review. The operator decides._")
-
-
 def approve_on_ruling(loop: dict, *, repo: str, number: int, head: str, branch: str,
                       login: str, text: str) -> int:
     """POST one APPROVE review at ``head`` as the adjudicator identity, on its ACCEPT ruling
@@ -706,12 +680,3 @@ def dismiss_on_ruling(loop: dict, *, repo: str, number: int, head: str, branch: 
     _audit(loop, repo, number, head, branch, "adjudicator", "ruled_dismissal", login)
 
 
-def post_ruling_comment(loop: dict, *, repo: str, number: int, head: str, branch: str,
-                        login: str, text: str) -> int:
-    """POST one issue comment as the adjudicator identity; return its id or raise."""
-    result, why = _write(loop, f"/repos/{repo}/issues/{number}/comments", method="POST",
-                    body={"body": _signed(loop, text, "adjudicator", head)}, login=login)
-    if not isinstance(result, dict) or type(result.get("id")) is not int:
-        raise _denied("GitHub comment write did not return a successful response", why)
-    _audit(loop, repo, number, head, branch, "adjudicator", "ruling_comment", login)
-    return result["id"]

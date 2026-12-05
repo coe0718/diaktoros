@@ -90,11 +90,11 @@ class DocstringsQualifyUserChecks(unittest.TestCase):
     ``/user``, so no docstring says every identity resolves via ``/user``."""
 
     def test_principal_docstrings_name_the_app_path(self):
-        from diaktoros import broker, selftest
-        from diaktoros.broker import ipc as broker_ipc
+        from diaktoros import selftest
+        from diaktoros.broker import ipc as broker_ipc, ruling_comment
         from diaktoros.config import credentials
         from diaktoros.doctor import identity_checks
-        for owner in (selftest, broker.authorize_ruling_comment,
+        for owner in (selftest, ruling_comment.authorize_ruling_comment,
                       credentials.verify_adjudicator_token, credentials.reader_problem,
                       identity_checks.check_adjudicator_identity,
                       broker_ipc.RunBroker._record_only):

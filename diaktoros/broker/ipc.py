@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from .. import broker, ci_decline, config, contained, finding_status, fixer_answers
 from . import issues as broker_issues   # RunBroker's issue writes: broker_issues.IssueWrites, inherited
 from . import fixer_writes   # the fixer's push and note (#2789): fixer_writes.FixerWrites, inherited
+from . import ruling_comment   # the adjudicator's PR comment (#2755)
 
 MAX_REQUEST = 16 * 1024
 MAX_BODY = 12 * 1024
@@ -1260,8 +1261,9 @@ def _deliver_ruling(launch_loop: dict, scope: RunScope, supervisor, turn_key: st
         supervisor.ruling_status(scope.run_id, comment="none")
         return
     try:
-        login = broker.authorize_ruling_comment(loop, repo=scope.repo, number=scope.number,
-                                                head=scope.head, branch=scope.branch)
+        login = ruling_comment.authorize_ruling_comment(
+            loop, repo=scope.repo, number=scope.number, head=scope.head, branch=scope.branch,
+            shadow=bool(scope.shadow_run))
     except broker.BrokerDenied as exc:
         supervisor.ruling_status(scope.run_id, comment="denied", comment_error=str(exc)[:200])
         return
@@ -1272,11 +1274,11 @@ def _deliver_ruling(launch_loop: dict, scope: RunScope, supervisor, turn_key: st
     # Durable intent before the POST: a crash after it is reported as uncertain, never replayed.
     supervisor.ruling_status(scope.run_id, comment="posting")
     try:
-        comment_id = broker.post_ruling_comment(
+        comment_id = ruling_comment.post_ruling_comment(
             loop, repo=scope.repo, number=scope.number, head=scope.head, branch=scope.branch,
-            login=login, text=broker.ruling_comment_body(verdict, body, head=scope.head,
-                                                          turn_key=turn_key, run_id=scope.run_id,
-                                                          cap=loop["cap"]))
+            login=login, text=ruling_comment.ruling_comment_body(
+                verdict, body, head=scope.head, turn_key=turn_key, run_id=scope.run_id,
+                cap=loop["cap"]))
     except Exception as exc:
         supervisor.ruling_status(scope.run_id, comment="uncertain",
                                  comment_error=f"POST outcome unknown: {_why(exc)}")

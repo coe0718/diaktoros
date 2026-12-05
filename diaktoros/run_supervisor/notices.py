@@ -62,7 +62,8 @@ class OperatorNotices:
                    'none': 'not posted (no adjudicator GitHub identity configured)',
                    'denied': f"not posted ({row['comment_error'] or 'authorization denied'})",
                    'posting': 'POST outcome unknown — inspect the PR before any repost',
-                   'posted': f"posted on the PR (comment {row['comment_id']})",
+                   'posted': (f"posted on the PR: https://github.com/{row['repo']}/pull/"
+                              f"{row['pr']}#issuecomment-{row['comment_id']}"),     # #2755
                    'uncertain': 'POST outcome unknown — inspect the PR before any repost'
                    }.get(row['comment'], row['comment'])
         return (f"⚖️ Diaktoros adjudicator ruling {row['verdict']}: "
