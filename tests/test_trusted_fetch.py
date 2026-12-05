@@ -1,5 +1,6 @@
 """Offline GitHub transport fixtures for the trusted fetch boundary."""
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import base64
 import hashlib
 import io
 import json
@@ -160,6 +161,7 @@ class TrustedFetchTests(unittest.TestCase):
         self.pr_count = 0
         self.pr_head = self.head
         self.tarball = self._tarball({"hello.txt": self.blob})
+        self.blob_served = self.blob        # what GitHub answers for a blob read by id
         self.kw = {"repo": "acme/widgets", "number": 7, "head": self.head,
                    "ref": "work", "role": "reviewer", "sandbox_root": self.root / "sandbox"}
         from _tarball_redirect_fixture import CodeloadServer
@@ -205,6 +207,9 @@ class TrustedFetchTests(unittest.TestCase):
             return json.dumps(self.tree).encode()
         if "/tarball/" in path:
             return self.tarball
+        if "/git/blobs/" in path:       # asked only for a file the archive does not hold as committed
+            return json.dumps({"sha": path.rsplit("/", 1)[1], "encoding": "base64",
+                               "content": base64.encodebytes(self.blob_served).decode()}).encode()
         raise AssertionError(path)
 
     def token(self, loop, login=None):
@@ -412,11 +417,20 @@ class TrustedFetchTests(unittest.TestCase):
         self.assertFalse(any(self.root.glob(".review-trusted-*")))
 
     def test_corrupt_blob_and_wrong_commit_rejected(self):
-        # A tarball whose blob bytes do not match the tree's SHA for that path is refused.
+        # A tarball member that is not the tree's blob never reaches the sandbox. The blob is
+        # read by id in its place (#2873), and that answer is held to the same id.
         self.tarball = self._tarball({"hello.txt": b"tampered\n"})
-        with self.assertRaisesRegex(trusted_fetch.FetchDenied, "hash mismatch"):
+        self.blob_served = b"tampered\n"
+        with self.assertRaisesRegex(trusted_fetch.FetchDenied, "blob differs from its id"):
             self.stage()
         self.assertFalse((self.root / "sandbox").exists())
+        self.assertFalse(any(self.root.glob(".review-trusted-*")))
+        self.blob_served = self.blob
+        self.assertEqual((self.stage() / "hello.txt").read_bytes(), self.blob)
+        self.assertIn((f"/repos/acme/widgets/git/blobs/{self.oid}", "reader", 2 * len(self.blob) + 4096),
+                      self.calls)
+        import shutil
+        shutil.rmtree(self.root / "sandbox")
         with self.assertRaisesRegex(trusted_fetch.FetchDenied, "commit SHA mismatch"):
             self.stage(callback=lambda loop, path, login, limit, accept:
                 b'{"sha":"bad"}' if "/git/commits/" in path else self.response(loop, path, login, limit, accept))
@@ -506,12 +520,16 @@ class TrustedFetchTests(unittest.TestCase):
             self.stage()
         self.assertFalse((self.root / "sandbox").exists())
 
-    def test_a_tarball_missing_a_tree_file_is_refused(self):
-        # The tree lists hello.txt; an archive that omits it is refused (nothing matches).
+    def test_a_tarball_missing_a_tree_file_gets_only_the_blob_itself(self):
+        # The tree lists hello.txt; an archive that omits it gets nothing in its place but the
+        # blob itself, read by id (#2873: export-ignore), and checked against that id.
         self.tarball = self._tarball({})
-        with self.assertRaisesRegex(trusted_fetch.FetchDenied, "hash mismatch"):
+        self.blob_served = b"anything else"
+        with self.assertRaisesRegex(trusted_fetch.FetchDenied, "blob differs from its id"):
             self.stage()
         self.assertFalse((self.root / "sandbox").exists())
+        self.blob_served = self.blob
+        self.assertEqual((self.stage() / "hello.txt").read_bytes(), self.blob)
 
     def test_a_tarball_with_directory_entries_is_accepted(self):
         # Real GitHub tarballs list directory members; they must not be mistaken for a

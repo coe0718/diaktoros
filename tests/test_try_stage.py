@@ -224,7 +224,8 @@ class TryStage(unittest.TestCase):
         self.fx.tarball = self.fx._tarball({"hello.txt": self.fx.blob}, symlink="evil")
         self.refused("unsafe tree entry")                   # a symlink the tree did not declare
         self.fx.tarball = self.fx._tarball({"hello.txt": b"other"})
-        self.refused("blob size or hash mismatch")          # a blob that is not the tree's
+        self.fx.blob_served = b"other"
+        self.refused("blob differs from its id")            # a blob that is not the tree's
 
     def test_a_credential_shaped_file_the_pull_request_commits_is_exported_as_the_loop_does(self):
         # #2871 review, F1. This module's docstring said credential-shaped paths were left out.
