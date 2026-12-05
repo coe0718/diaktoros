@@ -12,8 +12,12 @@ through ``trusted_turn.run_turn``) with two parts swapped for ones that need no 
   other operation before looking at it. It cannot write to GitHub: it has nothing to write with.
 
 So what comes back is what this reviewer would say about this pull request. It is a sample of
-the reviewer, not of the loop: no CI gate, findings history, human-path hold or second opinion
-is applied to the verdict, and it is the reviewer's first look (it is shown no earlier review).
+the reviewer, not of the loop, and its first look (it is shown no earlier review). Of the
+loop's checks on a verdict, ``TryBroker`` keeps the two that need no loop: an approval of a
+change the reviewer could not be shown whole is refused, and so is a review with no
+``Not verified:`` line. The rest are not applied: the live CI gate, the findings ledger and
+citation checks, the ``Interactions:`` rule, human-path holds and the second opinion. The
+reviewer's prompt still describes them, so it may write as if they held.
 
 Everything the turn creates on the host lives under one private temporary directory, removed
 when ``review`` returns or raises. While it runs, ``selftest.github_read_only`` also refuses any
@@ -55,6 +59,7 @@ class Review(NamedTuple):
     fork: bool
     draft: bool
     not_exported: list       # paths the export left out: symlinks, submodules, .gitmodules
+    partial: str             # why the reviewer could not be shown the whole change, or ""
     tokens_in: int
     tokens_out: int
 
@@ -85,6 +90,14 @@ class TryBroker(broker_ipc.RunBroker):
             raise broker_ipc.ProtocolError("run capability already used")
         if verdict not in VERDICTS or not body.strip():
             raise broker.BrokerDenied("invalid review verdict or empty body")
+        # The two refusals of the loop's broker that need no loop, in its order, so the reviewer
+        # meets here what its prompt says it will. Neither spends the one review.
+        if verdict == "APPROVE" and self.scope.partial_view:
+            # It was not shown the whole change, so it cannot approve it (#93, #110).
+            raise broker_ipc.ProtocolError(broker_ipc.PARTIAL_VIEW_REFUSAL.format(
+                reason=self.scope.partial_view[:300]))
+        if not broker.has_not_verified(body):
+            raise broker_ipc.ProtocolError(broker.NOT_VERIFIED_REFUSAL)
         self._used = self.completed = True
         self.recorded.append({"verdict": verdict, "body": body})
         return {"recorded": True}
@@ -124,8 +137,9 @@ def review(token_file, *, repo: str, number: int, settings: dict, reviewer,
     ``settings`` is the runtime file's content (``runtime_detect``) and ``reviewer`` a
     ``seat_model.SeatInference``: the sandbox and the model, both the caller's to choose.
 
-    Raises ``FetchDenied`` when the pull request cannot be staged, ``TryFailed`` when the turn
-    ends without a review, and whatever ``run_turn`` raises for a sandbox it could not run."""
+    Raises ``FetchDenied`` when the pull request cannot be staged, ``TryFailed`` when it cannot be
+    read for the prompt or the turn ends without a review, and whatever ``run_turn`` raises for a
+    sandbox it could not run."""
     from . import selftest
     from .run_supervisor.pr_facts import pr_change
     from .run_supervisor.turn_prompts import isolated_prompt
@@ -140,10 +154,16 @@ def review(token_file, *, repo: str, number: int, settings: dict, reviewer,
         pr = try_stage._pull(loop, repo, number)
         head = pr["head"]["sha"]
         row = {"seat": "reviewer", "repo": repo, "pr": number, "head": head}
-        change = pr_change(loop, row)
-        # A first look: no earlier verdict or answer is shown (as ``corpus.live_review``).
-        prompt = isolated_prompt(loop, row, [], change=change)
-        scope = broker_ipc.RunScope(repo, number, head, "reviewer", pr["head"]["ref"])
+        try:
+            change = pr_change(loop, row)
+            # A first look: no earlier verdict or answer is shown (as ``corpus.live_review``).
+            prompt = isolated_prompt(loop, row, [], change=change)
+        except ValueError as exc:     # unreadable just now, or the head moved under the read
+            raise TryFailed(f"could not read the pull request: {exc}") from exc
+        # Host-built, like every field of a scope: a reviewer that could not be shown the whole
+        # change is told so in its prompt, and ``TryBroker`` refuses its approval.
+        scope = broker_ipc.RunScope(repo, number, head, "reviewer", pr["head"]["ref"],
+                                    partial_view=change.partial)
         sample, observed = _Sample(token_file), {}
         try:
             code = trusted_turn.run_turn(
@@ -163,6 +183,7 @@ def review(token_file, *, repo: str, number: int, settings: dict, reviewer,
         last, staged = submissions[-1], sample.staged
         return Review(last["verdict"], last["body"], staged.head, staged.ref, staged.base,
                       staged.author, staged.fork, staged.draft, list(staged.not_exported),
+                      change.partial,
                       int(observed.get("tokens_in") or 0), int(observed.get("tokens_out") or 0))
 
 

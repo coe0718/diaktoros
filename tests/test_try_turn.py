@@ -23,7 +23,8 @@ from diaktoros.broker import ipc as broker_ipc  # noqa: E402
 from diaktoros.trusted_fetch import FetchDenied  # noqa: E402
 
 REPO, NUMBER, HEAD = "acme/widgets", 7, "a" * 40
-BODY = "F1: P1 the parser drops the last line\n\nVerified by reading."
+BODY = "F1: P1 the parser drops the last line\n\nNot verified: the Windows path."
+FINE = "Looks right.\n\nNot verified: nothing"
 # Every operation the loop's broker knows, and some it does not.
 OTHER = ("push", "request_review", "ruling", "triage", "open_pr", "issue_comment", "note",
          "merge", "", None, 7)
@@ -90,8 +91,16 @@ class Broker(unittest.TestCase):
             self.assertEqual(self.ask(bad), {"ok": False, "error": why}, bad)
         self.assertEqual(self.broker.recorded, [])
         self.assertIs(self.broker.completed, False)
-        self.assertEqual(self.ask(review("APPROVE", "LGTM, verified")),
+        self.assertEqual(self.ask(review("APPROVE", FINE)),
                          {"ok": True, "result": {"accepted": True}})
+
+    def test_a_review_with_no_not_verified_line_is_refused_as_the_loop_refuses_it(self):
+        from diaktoros import broker
+        for verdict in try_turn.VERDICTS:
+            self.assertEqual(self.ask(review(verdict, "F1: P1 a defect, checked by reading")),
+                             {"ok": False, "error": broker.NOT_VERIFIED_REFUSAL})
+        self.assertEqual(self.broker.recorded, [])
+        self.assertEqual(self.ask(review()), {"ok": True, "result": {"accepted": True}})
 
     def test_every_other_operation_is_refused_before_it_is_looked_at(self):
         for operation in OTHER:
@@ -113,6 +122,46 @@ class Broker(unittest.TestCase):
         self.assertIn("put the finding in your review body", answer["error"])
         self.assertEqual(self.broker.recorded, [])
         self.assertEqual(self.ask(review()), {"ok": True, "result": {"accepted": True}})
+
+
+class PartialView(unittest.TestCase):
+    """A reviewer that was not shown the whole change cannot approve it (#93, #110), here too."""
+
+    def broker(self, partial: str):
+        temp = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(temp.cleanup)
+        scope = broker_ipc.RunScope(REPO, NUMBER, HEAD, "reviewer", "work", partial_view=partial)
+        made = try_turn.TryBroker(scope, temp.name)
+        made.__enter__()
+        self.addCleanup(made.close)
+        thread = broker_ipc.serve_in_thread(made)
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(made.close)
+        return made
+
+    def test_its_approval_is_refused_with_the_reason_and_its_block_goes_through(self):
+        why = "the PR's file list could not be read (404 not found)"
+        made = self.broker(why)
+        answer = send(made.socket_path, review("APPROVE", FINE))
+        self.assertEqual(answer, {"ok": False, "error":
+                                  broker_ipc.PARTIAL_VIEW_REFUSAL.format(reason=why)})
+        self.assertIn("an approval is refused", answer["error"])
+        self.assertEqual(made.recorded, [])
+        self.assertIs(made.completed, False)
+        self.assertEqual(send(made.socket_path, review()),
+                         {"ok": True, "result": {"accepted": True}})
+        self.assertEqual(made.recorded[0]["verdict"], "REQUEST_CHANGES")
+
+    def test_a_long_reason_is_cut_as_the_loops_broker_cuts_it(self):
+        made = self.broker("x" * 1000)
+        error = send(made.socket_path, review("APPROVE", FINE))["error"]
+        self.assertEqual(error, broker_ipc.PARTIAL_VIEW_REFUSAL.format(reason="x" * 300))
+
+    def test_a_reviewer_shown_the_whole_change_may_approve(self):
+        made = self.broker("")
+        self.assertEqual(send(made.socket_path, review("APPROVE", FINE)),
+                         {"ok": True, "result": {"accepted": True}})
+        self.assertEqual(made.recorded, [{"verdict": "APPROVE", "body": FINE}])
 
 
 class Inference:
@@ -144,6 +193,7 @@ class Turn(unittest.TestCase):
                                   reasoning_effort="")
         self.reviewer.credential_provider.return_value = None
         self.github, self.seen, self.scratch = [], {}, []
+        self.files = ([], "")                        # what GitHub answers for the PR's file list
         self.agent = lambda sock: broker_ipc.request("review", verdict="REQUEST_CHANGES",
                                                      body=BODY, socket_path=sock)
 
@@ -185,7 +235,7 @@ class Turn(unittest.TestCase):
                 mock.patch.object(trusted_fetch, "_request", side_effect=self.s.answer), \
                 mock.patch.object(gh, "api", side_effect=self.gh_read("api")), \
                 mock.patch.object(gh, "fetch", side_effect=self.gh_read("fetch")), \
-                mock.patch.object(gh, "pr_files_read", return_value=([], "")), \
+                mock.patch.object(gh, "pr_files_read", side_effect=lambda *a, **k: self.files), \
                 mock.patch.object(gh, "issue_comments_read", return_value=([], "")), \
                 mock.patch.object(ci, "read", return_value=ci.CIState(passed=["unit"])), \
                 mock.patch.object(broker_ipc.broker, "authorize",
@@ -234,7 +284,7 @@ class Turn(unittest.TestCase):
                     gh.fetch({}, f"/repos/{REPO}/issues/{NUMBER}/comments", method, body, "x")
                 except selftest.WriteBlocked:
                     blocked.append(method)
-            return broker_ipc.request("review", verdict="APPROVE", body="ok", socket_path=sock)
+            return broker_ipc.request("review", verdict="APPROVE", body=FINE, socket_path=sock)
         self.agent = agent
         self.assertEqual(self.review().verdict, "APPROVE")
         self.assertEqual(blocked, ["POST", "PUT", "DELETE", "GET"])
@@ -247,11 +297,44 @@ class Turn(unittest.TestCase):
         deep.mkdir()
         where = []
         self.agent = lambda sock: (where.append(tempfile.gettempdir()), broker_ipc.request(
-            "review", verdict="APPROVE", body="ok", socket_path=sock))[1]
+            "review", verdict="APPROVE", body=FINE, socket_path=sock))[1]
         with mock.patch.object(tempfile, "tempdir", str(deep)):
             self.assertEqual(self.review().verdict, "APPROVE")
             self.assertEqual(tempfile.gettempdir(), str(deep), "put back afterwards")
         self.assertIn(where[0], ("/tmp", "/var/tmp", "/usr/tmp"))
+
+    def test_a_change_the_host_could_not_show_whole_cannot_be_approved_through_the_turn(self):
+        # The real pr_change decides it is partial, the real prompt says so, and the approval the
+        # agent then tries is refused; its block is what comes back, with the reason.
+        self.files = (None, "HTTP 404: Not Found")       # an answer, not an outage
+        answers = []
+
+        def agent(sock):
+            answers.append(broker_ipc.request("review", verdict="APPROVE", body=FINE,
+                                              socket_path=sock))
+            return broker_ipc.request("review", verdict="REQUEST_CHANGES", body=BODY,
+                                      socket_path=sock)
+        self.agent = agent
+        got = self.review()
+        self.assertEqual(got.partial, "the PR's file list could not be read (HTTP 404: Not Found)")
+        self.assertEqual(answers, [{"ok": False, "error":
+                                    broker_ipc.PARTIAL_VIEW_REFUSAL.format(reason=got.partial)}])
+        self.assertEqual((got.verdict, got.body), ("REQUEST_CHANGES", BODY))
+        self.assertIn("could not read the PR's file list", self.seen["query"])
+
+    def test_a_pull_request_that_cannot_be_read_just_now_fails_before_any_turn(self):
+        self.files = (None, "HTTP 502: Bad Gateway")     # an outage: no partial view is invented
+        with self.assertRaisesRegex(try_turn.TryFailed,
+                                    "could not read the pull request: PR files unreadable"):
+            self.review()
+        self.assertNotIn("answer", self.seen)
+        self.assertFalse([p for p in self.scratch if p.exists()])
+
+    def test_a_change_shown_whole_can_be_approved_through_the_turn(self):
+        self.agent = lambda sock: broker_ipc.request("review", verdict="APPROVE", body=FINE,
+                                                     socket_path=sock)
+        got = self.review()
+        self.assertEqual((got.verdict, got.partial), ("APPROVE", ""))
 
     def test_a_fork_draft_pull_request_on_another_base_is_reviewed_all_the_same(self):
         self.s.pr["head"]["repo"] = {"full_name": "mallory/widgets"}
