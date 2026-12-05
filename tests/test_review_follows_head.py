@@ -134,7 +134,7 @@ class MovedReview(unittest.TestCase):
         # The claim's read and the worker's sweep of waiting rows write the reason the check
         # reads: one constant, so the wording cannot drift from what ``moved_review`` matches.
         root = Path(__file__).resolve().parents[1] / "diaktoros" / "run_supervisor"
-        for name in ("turns.py", "workers.py"):
+        for name in ("claim_reads.py", "workers.py"):
             text = (root / name).read_text()
             self.assertIn("run_supervisor.REVIEW_HEAD_MOVED", text, name)
             self.assertNotIn("'PR head moved before the review started'", text, name)
