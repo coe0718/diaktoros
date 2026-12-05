@@ -6,7 +6,8 @@ tests it touched, and CI went red on tests elsewhere that depended on what it ch
 
 * the changed test files themselves;
 * every ``tests/test_*.py`` that imports a changed ``diaktoros`` module, directly or through
-  another ``diaktoros`` module that imports it (direct importers first);
+  another ``diaktoros`` module that imports it (direct importers first), and every test that
+  loads a gate script (``scripts/*.py``) importing one of those modules (#1662);
 * the tests that load a changed gate script or ``tools/`` module (#1973), or a changed test
   helper;
 * always ``test_home_guard``, and the harness (``run_tests.py``) for any code, script or docs
@@ -33,6 +34,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
 PACKAGE = ROOT / "diaktoros"
+SCRIPTS = ROOT / "scripts"
 ALWAYS = ("test_home_guard",)
 HARNESS = "run_tests"
 DOC_TESTS = ("test_commands_doc",)
@@ -75,10 +77,12 @@ def _test_mentions(path: Path) -> set[str]:
 
 def _test_mentions_text(text: str) -> set[str]:
     found = set(re.findall(r"\breview_loop\.(\w+)", text))
-    for match in re.finditer(r"^\s*from diaktoros import \(?([^)\n]*(?:\n[^)\n]*)*?)\)?\s*(?:#|$)",
-                             text, re.M):
-        found.update(name.strip().split(" as ")[0] for name in match.group(1).split(",")
-                     if name.strip())
+    # Parenthesized names run to the closing parenthesis, over lines; others to the line's end.
+    # A comment after a name (the E402 ``noqa`` marker every import after a ``sys.path`` insert
+    # carries) is not part of it (#1662).
+    for match in re.finditer(r"^\s*from diaktoros import (?:\(([^)]*)\)|([^\n]*))", text, re.M):
+        names = re.sub(r"#[^\n]*", "", match.group(1) or match.group(2) or "")
+        found.update(name.strip().split(" as ")[0] for name in names.split(",") if name.strip())
     # A package's submodule (``from diaktoros.config import settings_form``) uses the package.
     found.update(re.findall(r"^\s*(?:from|import) diaktoros\.(\w+)", text, re.M))
     return found
@@ -146,8 +150,16 @@ def select(changed: list[str]) -> list[str]:
             docs = True
     add(ALWAYS)
     layers = dependents(modules) if modules else []
+    # A gate script that imports a module in a layer belongs to it (#1662): code moved out of
+    # ``scripts/watchdog.py`` into ``diaktoros/`` keeps the tests that load the script.
+    importers = {path.name: _module_imports(path) for path in SCRIPTS.glob("*.py")}
+
+    def layer_tests(layer: set[str]):
+        loaders = [script for script, imports in importers.items() if imports & layer]
+        return [name for name in tests if mentions[name] & layer
+                or any(_loads_script(texts[name], script) for script in loaders)]
     if layers:
-        add(name for name in tests if mentions[name] & layers[0])
+        add(layer_tests(layers[0]))
     add(name for name in tests if any(_loads_script(texts[name], script) for script in scripts))
     add(name for name in tests if any(re.search(rf"^\s*import {re.escape(helper)}\b", texts[name],
                                                 re.M) for helper in helpers))
@@ -158,7 +170,7 @@ def select(changed: list[str]) -> list[str]:
     if harness or modules or scripts or docs:
         add([HARNESS])
     for layer in layers[1:]:
-        add(name for name in tests if mentions[name] & layer)
+        add(layer_tests(layer))
     return order
 
 

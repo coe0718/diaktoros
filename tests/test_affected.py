@@ -88,6 +88,30 @@ class Select(unittest.TestCase):
         self.assertIn("cli", affected.dependents({"config"})[1])        # importers of the package
         self.assertIn("config", affected._test_mentions_text("from diaktoros.config import x\n"))
 
+    def test_a_comment_after_an_imported_name_is_not_part_of_it_1662(self):
+        # Every test import after a sys.path insert carries `# noqa: E402`; a name kept with its
+        # comment matched no module, so no test depended on what it imported.
+        mentions = affected._test_mentions_text
+        self.assertEqual(mentions("from diaktoros import watch_stacked  # noqa: E402\n"),
+                         {"watch_stacked"})
+        self.assertEqual(mentions("from diaktoros import (a,  # why\n    b as c)  # noqa\n"),
+                         {"a", "b"})
+        self.assertEqual(mentions("from diaktoros import (\n    a,  # why\n    b,\n)\n"),
+                         {"a", "b"})
+
+    def test_a_module_a_gate_script_imports_runs_the_tests_that_load_the_script_1662(self):
+        # watch_stacked and watch_conflicts moved out of scripts/watchdog.py (#1517). A change to
+        # either still runs, before the harness, a test that imports it with `# noqa: E402`
+        # (test_turn_budget) and the tests that load watchdog.py, which imports it.
+        for change, broken in (("diaktoros/watch_stacked.py", "test_turn_budget"),
+                               ("diaktoros/watch_stacked.py", "test_stacked_reconciliation"),
+                               ("diaktoros/watch_conflicts.py", "test_conflict_turn"),
+                               ("diaktoros/watch_conflicts.py", "test_stall_head_moved")):
+            with self.subTest(change=change, broken=broken):
+                order = affected.select([change])
+                self.assertIn(broken, order)
+                self.assertLess(order.index(broken), order.index("run_tests"))
+
     def test_relative_imports_count(self):
         with tempfile.TemporaryDirectory() as tmp:
             module = pathlib.Path(tmp) / "m.py"
