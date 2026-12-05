@@ -80,7 +80,9 @@ def _test_mentions_text(text: str) -> set[str]:
     # Parenthesized names run to the closing parenthesis, over lines; others to the line's end.
     # A comment after a name (the E402 ``noqa`` marker every import after a ``sys.path`` insert
     # carries) is not part of it (#1662).
-    for match in re.finditer(r"^\s*from diaktoros import (?:\(([^)]*)\)|([^\n]*))", text, re.M):
+    # A comment inside the parentheses may hold one of its own (``# (legacy)``, #2882).
+    for match in re.finditer(r"^\s*from diaktoros import (?:\(((?:[^)#]|#[^\n]*)*)\)|([^\n]*))",
+                             text, re.M):
         names = re.sub(r"#[^\n]*", "", match.group(1) or match.group(2) or "")
         found.update(name.strip().split(" as ")[0] for name in names.split(",") if name.strip())
     # A package's submodule (``from diaktoros.config import settings_form``) uses the package.
@@ -97,6 +99,23 @@ def _loads_script(text: str, script: str) -> bool:
     return bool(re.search(rf"\b{stem}\.py\b|\bscripts\.{stem}\b"
                           rf"|^\s*from scripts import [^\n]*\b{stem}\b"
                           rf"|^\s*(?:from|import) {stem}\b", text, re.M))
+
+
+def _about(layer: set[str]):
+    """Whether a test that loads a gate script is about a module of ``layer`` (#1662): its name
+    shares a word with the module's (``test_stacked_reconciliation``, ``watch_stacked``), or it
+    names one of the module's public functions or classes."""
+    words = {w.rstrip("s") for m in layer for w in m.split("_") if len(w) > 3 and w != "watch"}
+    defined = set()
+    for module in layer:
+        path = PACKAGE / f"{module}.py"
+        if path.is_file():
+            defined.update(node.name for node in ast.parse(path.read_text()).body
+                           if isinstance(node, (ast.FunctionDef, ast.ClassDef))
+                           and not node.name.startswith("_"))
+    named = re.compile(r"\b(?:" + "|".join(sorted(defined)) + r")\b") if defined else None
+    return lambda test, text: (bool(words & {w.rstrip("s") for w in test.split("_")[1:]})
+                               or bool(named and named.search(text)))
 
 
 def dependents(changed_modules: set[str]) -> list[set[str]]:
@@ -154,12 +173,18 @@ def select(changed: list[str]) -> list[str]:
     # ``scripts/watchdog.py`` into ``diaktoros/`` keeps the tests that load the script.
     importers = {path.name: _module_imports(path) for path in SCRIPTS.glob("*.py")}
 
-    def layer_tests(layer: set[str]):
+    def layer_tests(layer: set[str]) -> tuple[list[str], list[str]]:
+        """A layer's tests: those that import a module of it or load a script that does and are
+        about it, then the rest that load such a script (every sweep test loads the watchdog)."""
         loaders = [script for script, imports in importers.items() if imports & layer]
-        return [name for name in tests if mentions[name] & layer
-                or any(_loads_script(texts[name], script) for script in loaders)]
-    if layers:
-        add(layer_tests(layers[0]))
+        loading = [name for name in tests if not mentions[name] & layer
+                   and any(_loads_script(texts[name], script) for script in loaders)]
+        about = _about(layer)
+        near = {name for name in loading if about(name, texts[name])}
+        return ([name for name in tests if mentions[name] & layer or name in near],
+                [name for name in loading if name not in near])
+    first, wide = layer_tests(layers[0]) if layers else ([], [])
+    add(first)
     add(name for name in tests if any(_loads_script(texts[name], script) for script in scripts))
     add(name for name in tests if any(re.search(rf"^\s*import {re.escape(helper)}\b", texts[name],
                                                 re.M) for helper in helpers))
@@ -169,8 +194,9 @@ def select(changed: list[str]) -> list[str]:
     # dependents, before the wide transitive layers a budget may cut.
     if harness or modules or scripts or docs:
         add([HARNESS])
+    add(wide)
     for layer in layers[1:]:
-        add(layer_tests(layer))
+        add(sum(layer_tests(layer), []))
     return order
 
 

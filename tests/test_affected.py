@@ -89,7 +89,7 @@ class Select(unittest.TestCase):
         self.assertIn("config", affected._test_mentions_text("from diaktoros.config import x\n"))
 
     def test_a_comment_after_an_imported_name_is_not_part_of_it_1662(self):
-        # Every test import after a sys.path insert carries `# noqa: E402`; a name kept with its
+        # Every test import after a sys.path insert carries the E402 ``noqa`` marker; a name kept with its
         # comment matched no module, so no test depended on what it imported.
         mentions = affected._test_mentions_text
         self.assertEqual(mentions("from diaktoros import watch_stacked  # noqa: E402\n"),
@@ -98,19 +98,43 @@ class Select(unittest.TestCase):
                          {"a", "b"})
         self.assertEqual(mentions("from diaktoros import (\n    a,  # why\n    b,\n)\n"),
                          {"a", "b"})
+        # #2882: a parenthesis in that comment does not close the import.
+        self.assertEqual(mentions("from diaktoros import (\n    a,  # (legacy)\n    b,\n)\n"),
+                         {"a", "b"})
 
     def test_a_module_a_gate_script_imports_runs_the_tests_that_load_the_script_1662(self):
         # watch_stacked and watch_conflicts moved out of scripts/watchdog.py (#1517). A change to
-        # either still runs, before the harness, a test that imports it with `# noqa: E402`
-        # (test_turn_budget) and the tests that load watchdog.py, which imports it.
+        # either still runs, before the harness, a test that imports it with the E402 ``noqa`` marker
+        # (test_turn_budget) and the tests that load watchdog.py and are about it; the other
+        # tests that load watchdog.py (every sweep test does) follow the harness.
         for change, broken in (("diaktoros/watch_stacked.py", "test_turn_budget"),
                                ("diaktoros/watch_stacked.py", "test_stacked_reconciliation"),
                                ("diaktoros/watch_conflicts.py", "test_conflict_turn"),
-                               ("diaktoros/watch_conflicts.py", "test_stall_head_moved")):
+                               ("diaktoros/watch_conflicts.py", "test_conflict_speed")):
             with self.subTest(change=change, broken=broken):
                 order = affected.select([change])
-                self.assertIn(broken, order)
                 self.assertLess(order.index(broken), order.index("run_tests"))
+        order = affected.select(["diaktoros/watch_conflicts.py"])
+        self.assertGreater(order.index("test_stall_head_moved"), order.index("run_tests"))
+
+    def test_the_default_budget_reaches_them_and_the_harness_1662(self):
+        # #1662 review: the tests that only load watchdog.py came first, alphabetically mixed
+        # with the direct ones, and a 360 s budget ran out before test_turn_budget,
+        # test_stacked_reconciliation or the harness (that run averaged under 8 s a module). At
+        # 20 s a module they now all run.
+        for change, wanted in (("diaktoros/watch_stacked.py",
+                                ("test_turn_budget", "test_stacked_reconciliation")),
+                               ("diaktoros/watch_conflicts.py", ("test_conflict_turn",))):
+            order = affected.select([change])
+            clock = iter(range(0, 20 * (len(order) + 2), 20))
+            done = [subprocess.CompletedProcess([], 0, "", "")] * len(order)
+            with self.subTest(change=change), redirect_stdout(io.StringIO()), \
+                    mock.patch.object(affected.subprocess, "run", side_effect=done) as run:
+                affected.run(order, 360, clock=lambda: next(clock))
+                ran = [c.args[0][-1] for c in run.call_args_list]
+                for name in wanted:
+                    self.assertIn(f"{name}.py", ran)
+                self.assertTrue(any(arg.endswith("run_tests.py") for arg in ran))
 
     def test_relative_imports_count(self):
         with tempfile.TemporaryDirectory() as tmp:
