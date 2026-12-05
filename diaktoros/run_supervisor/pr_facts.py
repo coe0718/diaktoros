@@ -7,6 +7,7 @@ import re
 from typing import NamedTuple
 
 from .. import run_supervisor
+from . import verdict_clip
 
 
 def head_moved(row) -> ValueError:
@@ -114,7 +115,7 @@ def adjudication_state(loop: dict | None, row, ledger=None) -> tuple[str, dict]:
 RECORD_ITEMS = 20
 
 
-RECORD_ITEM_BYTES = 4000
+RECORD_ITEM_BYTES = 12 * 1024    # a whole verdict, or the fixer's 8 KiB of answers (#2734)
 
 
 RECORD_BYTES = 48 * 1024
@@ -166,7 +167,7 @@ def pr_record(loop: dict, row, reviews, comments=None, seen: list | None = None)
         return '(no reviewer verdicts or fixer answers could be read for this PR)'
     parts, total = [], 0
     for _, review_id, title, body in reversed(items):  # newest first survive the overall cap
-        part = f"### {title}\n{_clip(body, RECORD_ITEM_BYTES) or '(empty)'}"
+        part = f"### {title}\n{verdict_clip.clip(body, RECORD_ITEM_BYTES) or '(empty)'}"
         total += len(part.encode())
         if total > RECORD_BYTES:
             break
