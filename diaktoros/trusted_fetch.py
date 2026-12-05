@@ -372,11 +372,6 @@ def _asked(blob, oid: str, length: int) -> bytes:
     return data
 
 
-def _put(target: pathlib.Path, data: bytes, flags: int) -> None:
-    with os.fdopen(os.open(target, os.O_WRONLY | os.O_NOFOLLOW | flags, 0o600), "wb") as output:
-        output.write(data)
-
-
 def _write_blob(source, target: pathlib.Path, oid: str, length: int, room: int,
                 blob=None) -> int:
     """Write one archive member to ``target`` as the blob the tree names; return the bytes read.
@@ -418,7 +413,8 @@ def _write_blob(source, target: pathlib.Path, oid: str, length: int, room: int,
         if blob is None:
             raise FetchDenied(_DIFFERS)
         committed = _asked(blob, oid, length)
-    _put(target, committed, os.O_TRUNC)
+    with os.fdopen(os.open(target, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW), "wb") as output:
+        output.write(committed)
     return size
 
 
@@ -479,7 +475,9 @@ def _extract(archive: bytes, directory: pathlib.Path,
             raise FetchDenied(_DIFFERS if blob is None else "tree exceeds export bounds")
         target = directory.joinpath(*name.split("/"))
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        _put(target, _asked(blob, oid, length), os.O_CREAT | os.O_EXCL)
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as output:
+            output.write(_asked(blob, oid, length))
         target.chmod(0o755 if executable else 0o644)
 
 
