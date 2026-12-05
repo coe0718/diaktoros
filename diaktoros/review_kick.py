@@ -165,25 +165,32 @@ def prune(loop: dict, st, open_numbers) -> list[str]:
     (Vex F1 on #2654), whether or not a handoff was written for it in between. A PR missing from
     the listing is only a candidate: its entry goes once a fresh read of that PR
     (``_confirmed_closed``) says it is closed, and only if the entry is unchanged since the
-    candidates were taken (a handoff written meanwhile keeps it for a later sweep). At most
+    candidates were taken (a handoff written meanwhile keeps it for a later sweep). Each
+    confirmed entry is dropped right after its own read, before the next candidate is read
+    (#2664): a PR reopened while later candidates are read has its entry dropped only if it was
+    closed when its read answered, never after a batch of further reads. At most
     ``PRUNE_CONFIRMS_PER_SWEEP`` PRs are read per call; the rest wait for a later sweep, which
     starts after the last one this call read (``_prune_candidates``, #2663)."""
     from . import state as state_mod
     keep = {str(n) for n in open_numbers}
     current = state_mod.read_record(st, HANDOFFS)
-    candidates = _prune_candidates(st, current, keep)
-    closed = {k: current[k] for k in candidates if _confirmed_closed(loop, k)}
-    if not closed:
-        return []
+    dropped = []
+    for key in _prune_candidates(st, current, keep):
+        if _confirmed_closed(loop, key) and _drop_unchanged(st, key, current[key]):
+            dropped.append(key)
+    return dropped
+
+
+def _drop_unchanged(st, key: str, seen) -> bool:
+    """Drop the handoff entry ``key`` under the state lock if it still holds ``seen`` (#2664):
+    a handoff written since the candidates were taken keeps it. Whether it was dropped."""
     path = st.dir / HANDOFFS
     with st.locked():
         record = st.kv_get(path, {})
-        if not isinstance(record, dict):
-            return []
-        dropped = [k for k, v in closed.items() if k in record and record[k] == v]
-        if dropped:
-            st.kv_set(path, {k: v for k, v in record.items() if k not in dropped})
-    return dropped
+        if not isinstance(record, dict) or key not in record or record[key] != seen:
+            return False
+        st.kv_set(path, {k: v for k, v in record.items() if k != key})
+    return True
 
 
 def app_handoff_delivered(loop: dict, number: int, head: str) -> bool:

@@ -601,6 +601,24 @@ class WatchdogBackstop(__import__("test_fixer_gating").Base):
         self.assertEqual(set(record), {"8", "9"})
         self.assertEqual(review_kick._acknowledged_heads(record["9"]), ["c" * 40, "f" * 40])
 
+    def test_a_confirmed_entry_is_dropped_before_the_next_candidate_is_read_2664(self):
+        """#2664: #1 reads closed, then reopens while #2 is read. Its entry was dropped as of its
+        own read, before #2's read began, not after a batch of later reads while it was open
+        again; #2, still open on its read, keeps its entry."""
+        from diaktoros import gh
+        self.write_handoffs([1, 2])
+        seen_during = {}
+
+        def read_pr(loop, number):
+            if number == 2:
+                seen_during[2] = set(state_mod.read_record(self.st, review_kick.HANDOFFS))
+                return {"number": 2, "state": "open"}
+            return {"number": number, "state": "closed"}
+        with mock.patch.object(gh, "pr", side_effect=read_pr):
+            self.assertEqual(review_kick.prune(self.loop, self.st, []), ["1"])
+        self.assertEqual(seen_during[2], {"2"}, "#1 dropped before #2 was read")
+        self.assertEqual(set(state_mod.read_record(self.st, review_kick.HANDOFFS)), {"2"})
+
     def write_handoffs(self, numbers, extra=(), lead=()):
         """A handoff record with one entry per key in ``lead``, then per PR number in
         ``numbers``, then per key in ``extra``, in that insertion order."""

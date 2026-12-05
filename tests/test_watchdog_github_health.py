@@ -279,6 +279,15 @@ class CoveredRead(Health):
         self.ledger(state="failed")
         self.assertEqual(len(self.lines()), 1, "no live turn")
 
+    def test_a_failed_write_alerts_even_with_a_live_reviewer_turn_at_the_head_2681(self):
+        # #2681: the GET-only filter (watch_health.covered_read). With a live reviewer turn at
+        # the head, which would cover a failed read, a failed POST is still alerted: a write the
+        # gate could not make is lost work, not a read the turn makes again.
+        self.ledger()
+        self.assertEqual(self.lines(), [], "the GET control: covered")
+        self.assertEqual(len(self.lines(method="POST")), 1)
+        self.assertNotIn("harmless", self.explain())
+
     def test_an_absent_ledger_alerts(self):
         self.assertEqual(len(self.lines()), 1)
 
