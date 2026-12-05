@@ -29,6 +29,7 @@ from diaktoros import (broker, config, gh, github_app, safe_push,  # noqa: E402
 from diaktoros.run_supervisor import issue_inputs  # noqa: E402
 from diaktoros.config import blocks  # noqa: E402
 from diaktoros.config import credentials  # noqa: E402
+from diaktoros.broker import ruling_comment  # noqa: E402
 
 OPENSSL = shutil.which("openssl", path="/usr/bin:/bin:/usr/local/bin")
 REPO = "acme/widgets"
@@ -477,7 +478,7 @@ class EveryCredentialCheck(Broker):
             return real(loop, path, method=method, body=body, login=login)
         with mock.patch.object(gh, "api", side_effect=api), \
                 mock.patch.object(gh, "reviews", return_value=[]):
-            got = self.assertPastMapping(lambda: broker.authorize_ruling_comment(
+            got = self.assertPastMapping(lambda: ruling_comment.authorize_ruling_comment(
                 self.loop, repo=REPO, number=7, head=HEAD, branch="fix-7"))
         self.assertNotIn("principal", str(got))
 

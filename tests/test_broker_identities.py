@@ -18,6 +18,7 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from diaktoros import broker, config, gh  # noqa: E402
+from diaktoros.broker import ruling_comment  # noqa: E402
 from diaktoros.run_supervisor import issue_inputs  # noqa: E402
 
 REPO = "acme/widgets"
@@ -61,8 +62,8 @@ class Identities(unittest.TestCase):
         "seat": (lambda loop: broker.authorize(loop, repo=REPO, number=7, head=HEAD,
                                                role="reviewer", branch="fix-7", operation="review"),
                  ("read", "review", "fix")),
-        "ruling": (lambda loop: broker.authorize_ruling_comment(loop, repo=REPO, number=7,
-                                                                head=HEAD, branch="fix-7"),
+        "ruling": (lambda loop: ruling_comment.authorize_ruling_comment(
+            loop, repo=REPO, number=7, head=HEAD, branch="fix-7"),
                    ("read", "review", "fix", "adj")),
         "triage": (lambda loop: broker.authorize_triage(loop, repo=REPO, number=7),
                    ("read", "triager")),

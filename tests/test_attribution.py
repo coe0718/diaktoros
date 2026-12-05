@@ -22,6 +22,7 @@ import run_tests as t  # noqa: E402
 from diaktoros.run_supervisor import pr_facts  # noqa: E402
 from diaktoros.config import settings_form  # noqa: E402
 from diaktoros import attribution, broker, config, fixer_answers, gh, review_receipt, routes  # noqa: E402
+from diaktoros.broker import ruling_comment  # noqa: E402
 
 HEAD = "a" * 40
 BASE = "b" * 40
@@ -179,10 +180,10 @@ class WritePaths(unittest.TestCase):
         self.assertEqual((parsed["run"], parsed["head"], parsed["base"]), ("r1", HEAD, BASE))
 
     def test_ruling_comment(self):
-        text = broker.ruling_comment_body("merge", "It's fine.", head=HEAD, turn_key="breach:3",
-                                          run_id="r2", cap=3)
-        broker.post_ruling_comment(loop(), repo=REPO, number=7, head=HEAD, branch="fix-7",
-                                   login="adj", text=text)
+        text = ruling_comment.ruling_comment_body("merge", "It's fine.", head=HEAD,
+                                                  turn_key="breach:3", run_id="r2", cap=3)
+        ruling_comment.post_ruling_comment(loop(), repo=REPO, number=7, head=HEAD, branch="fix-7",
+                                           login="adj", text=text)
         body = self.body()
         self.assertIn("· adjudicator · head `aaaaaaa`", body)
         self.assertEqual(body.count(LINK), 1)
@@ -194,15 +195,16 @@ class WritePaths(unittest.TestCase):
                            branch="fix-7", operation="review", verdict="APPROVE", body="LGTM")
         broker.post_fixer_answers(off, repo=REPO, number=7, head=HEAD, branch="fix-7",
                                   login="fix", text="answers")
-        broker.post_ruling_comment(off, repo=REPO, number=7, head=HEAD, branch="fix-7",
-                                   login="adj", text="ruling")
+        ruling_comment.post_ruling_comment(off, repo=REPO, number=7, head=HEAD, branch="fix-7",
+                                           login="adj", text="ruling")
         self.assertEqual([body["body"] for _, body in self.posted], ["LGTM", "answers", "ruling"])
 
     def test_an_unsignable_body_is_refused_before_anything_is_sent(self):
         with mock.patch.object(attribution, "GITHUB_BODY_MAX", 20), \
                 self.assertRaises(broker.BrokerDenied):
-            broker.post_ruling_comment(loop(), repo=REPO, number=7, head=HEAD, branch="fix-7",
-                                       login="adj", text="a ruling that is long")
+            ruling_comment.post_ruling_comment(loop(), repo=REPO, number=7, head=HEAD,
+                                               branch="fix-7", login="adj",
+                                               text="a ruling that is long")
         self.assertEqual(self.posted, [])
 
 

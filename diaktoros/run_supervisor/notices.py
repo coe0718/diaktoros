@@ -62,7 +62,8 @@ class OperatorNotices:
                    'none': 'not posted (no adjudicator GitHub identity configured)',
                    'denied': f"not posted ({row['comment_error'] or 'authorization denied'})",
                    'posting': 'POST outcome unknown — inspect the PR before any repost',
-                   'posted': f"posted on the PR (comment {row['comment_id']})",
+                   'posted': (f"posted on the PR: https://github.com/{row['repo']}/pull/"
+                              f"{row['pr']}#issuecomment-{row['comment_id']}"),     # #2755
                    'uncertain': 'POST outcome unknown — inspect the PR before any repost'
                    }.get(row['comment'], row['comment'])
         return (f"⚖️ Diaktoros adjudicator ruling {row['verdict']}: "
@@ -229,35 +230,7 @@ class OperatorNotices:
                 con.execute("UPDATE ledger_events SET state='delivered',delivered=? WHERE id=? "
                             "AND state='sending'", (time.time(), row['id']))
             count += 1
-        # Every ruling reaches the operator here, whatever the observer feed's configuration,
-        # mute or event filter: the feed is best effort, this outbox is the guaranteed path.
-        # Same claim-before-send rule as above: a crash mid-send is left 'sending', never replayed.
-        with self._connect() as con:
-            rulings = con.execute("SELECT run_id FROM rulings WHERE notice='pending' "
-                                  "ORDER BY created,run_id LIMIT 20").fetchall()
-        for ruling in rulings:
-            with self._connect() as con:
-                con.execute('BEGIN IMMEDIATE')
-                row = con.execute("SELECT * FROM rulings WHERE run_id=? AND notice='pending'",
-                                  (ruling['run_id'],)).fetchone()
-                if row is not None:
-                    con.execute("UPDATE rulings SET notice='sending',updated=? WHERE run_id=?",
-                                (time.time(), row['run_id']))
-                con.execute('COMMIT')
-            if row is None:
-                continue
-            try:
-                deliver(self._ruling_message(row))
-            except Exception:
-                with self._connect() as con:
-                    con.execute("UPDATE rulings SET notice='pending' WHERE run_id=? "
-                                "AND notice='sending'", (row['run_id'],))
-                raise
-            with self._connect() as con:
-                con.execute("UPDATE rulings SET notice='delivered',notice_delivered=?,updated=? "
-                            "WHERE run_id=? AND notice='sending'",
-                            (time.time(), time.time(), row['run_id']))
-            count += 1
+        count += self._notify_rulings(deliver)
         # A fixer's dispute reaches the operator exactly once (#401): claim, send, never replay.
         with self._connect() as con:
             # Not while the comment POST is unanswered and its run is still live: the notice
@@ -288,6 +261,46 @@ class OperatorNotices:
             with self._connect() as con:
                 con.execute("UPDATE disputes SET notice='delivered',notice_delivered=? "
                             "WHERE run_id=? AND notice='sending'", (time.time(), row['run_id']))
+            count += 1
+        return count
+
+    def _notify_rulings(self, deliver) -> int:
+        """The rulings part of :meth:`notify` (moved out whole for #2755's hold)."""
+        count = 0
+        # Every ruling reaches the operator here, whatever the observer feed's configuration,
+        # mute or event filter: the feed is best effort, this outbox is the guaranteed path.
+        # Same claim-before-send rule as above: a crash mid-send is left 'sending', never replayed.
+        with self._connect() as con:
+            # Not while the PR comment is undecided and its run can still deliver it: the notice
+            # must carry the comment's outcome, its link included (#2755). A run that ended, or
+            # was lost ('uncertain'), releases it, which reads interrupted or POST unknown.
+            rulings = con.execute(
+                "SELECT x.run_id FROM rulings x LEFT JOIN runs r ON r.id=x.run_id "
+                "WHERE x.notice='pending' AND NOT (x.comment IN ('pending','posting') AND "
+                "COALESCE(r.state,'') IN ('claimed','launching','running')) "
+                "ORDER BY x.created,x.run_id LIMIT 20").fetchall()
+        for ruling in rulings:
+            with self._connect() as con:
+                con.execute('BEGIN IMMEDIATE')
+                row = con.execute("SELECT * FROM rulings WHERE run_id=? AND notice='pending'",
+                                  (ruling['run_id'],)).fetchone()
+                if row is not None:
+                    con.execute("UPDATE rulings SET notice='sending',updated=? WHERE run_id=?",
+                                (time.time(), row['run_id']))
+                con.execute('COMMIT')
+            if row is None:
+                continue
+            try:
+                deliver(self._ruling_message(row))
+            except Exception:
+                with self._connect() as con:
+                    con.execute("UPDATE rulings SET notice='pending' WHERE run_id=? "
+                                "AND notice='sending'", (row['run_id'],))
+                raise
+            with self._connect() as con:
+                con.execute("UPDATE rulings SET notice='delivered',notice_delivered=?,updated=? "
+                            "WHERE run_id=? AND notice='sending'",
+                            (time.time(), time.time(), row['run_id']))
             count += 1
         return count
 
