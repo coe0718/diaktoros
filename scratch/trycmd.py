@@ -7,6 +7,8 @@ It spends one reviewer turn of model tokens. Afterwards it lists every path that
 your Hermes home during the run (other loops working at the same time can add some; none should
 be try's) and checks no dk-try* directory is left in the temp directories. Removes what it made.
 The token is never printed. Argument 1, optional: a profile name to use in place of the loop's.
+Argument 2, optional: a pull request number. One that does not exist (999999) stops the command
+after its checks and before any model call: a free way to see what the checks alone leave behind.
 """
 import argparse, glob, os, pathlib, shutil, subprocess, sys, tempfile, time
 
@@ -48,7 +50,8 @@ def main():
             if not loops:
                 sys.exit("no loop found; pass a profile name")
             profile = config.seat_profile(loops[0], "reviewer")
-        argv = ["try", "--repo", REPO, "--pr", NUMBER, "--reviewer-profile", profile]
+        number = sys.argv[2] if len(sys.argv) > 2 else NUMBER
+        argv = ["try", "--repo", REPO, "--pr", number, "--reviewer-profile", profile]
         print("running: hermes dk", " ".join(argv))
         home = str(config.home())
         before, before_tmp = paths(home), scratch_dirs()
@@ -75,7 +78,8 @@ def main():
         left = {p for p in left if not p.startswith(str(tmp))}
         print("of those, with dk-try in the path: %d" % len(mine))
         print("dk-try* directories left in temp: %d" % len(left))
-        print("OVERALL:", "OK" if status == 0 and not mine and not left else "NOT OK",
+        expected = 0 if number == NUMBER else 1
+        print("OVERALL:", "OK" if status == expected and not mine and not left else "NOT OK",
               "(the list above is for a person to read: other Hermes processes write here too)")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
