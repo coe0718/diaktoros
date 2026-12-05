@@ -354,7 +354,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument('--decline', choices=DECLINE_KINDS,
                         help='request_review, on a CI-fix turn, with --answers-file and no push: '
                              'no push of this PR fixes the failure (size-limit: only a file over '
-                             'its size limit fails; not-this-pr: a flaky job, an outage, a '
+                             'its size limit, or a function over one you cannot split without '
+                             'changing what it does, fails; not-this-pr: a flaky job, an outage, a '
                              'workflow problem); on a conflict turn, needs-a-person: a file '
                              'you cannot resolve honestly. Posted once; the turn ends, never '
                              'retried')
