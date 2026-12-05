@@ -402,19 +402,26 @@ def _base_head(loop: dict, repo: str, head: str, reader: str) -> None:
 def _stage(loop: dict, *, repo: str, number: int, head: str, ref: str,
            role: str, sandbox_root: pathlib.Path,
            not_exported: list | None = None, commit: str | None = None,
-           reader: str | None = None) -> pathlib.Path:
+           reader: str | None = None, live=None, logins: tuple | None = None) -> pathlib.Path:
     """``commit``: export that commit's tree in place of the head's (the PR's merge base, #1782),
     with every check on the PR head kept: a commit's tree is fixed by its SHA, so only the PR's
-    being at ``head`` can go stale. ``reader``: ``_identity``'s answer when the caller has it."""
+    being at ``head`` can go stale. ``reader``: ``_identity``'s answer when the caller has it.
+
+    ``live`` and ``logins`` are ``try_stage``'s (#2857), which reads with one token and no loop:
+    its own "is the PR still at this head" check, and the identities whose credential files the
+    sandbox root must not overlap. Left out, both are the loop's, exactly as before."""
     reader = reader or _identity(loop, repo, number, head, ref, role)
-    if role == "issue_fixer":
+    if live is not None:
+        pass
+    elif role == "issue_fixer":
         def live(*_args) -> None:
             _base_head(loop, repo, head, reader)
     else:
         live = _live_head
     root = pathlib.Path(sandbox_root).absolute()
-    token_paths = [path.resolve() for login in
-                   (reader, loop["seats"]["reviewer"]["login"], loop["seats"]["fixer"]["login"])
+    if logins is None:
+        logins = (reader, loop["seats"]["reviewer"]["login"], loop["seats"]["fixer"]["login"])
+    token_paths = [path.resolve() for login in logins
                    if (path := gh.credential_path(loop, login)) is not None]
     if (root.exists() or root.is_symlink() or root.parent.resolve() != root.parent
             or any(root == token or root in token.parents for token in token_paths)):
