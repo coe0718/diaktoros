@@ -80,3 +80,33 @@ class BothEntries(fg.Base):
         self.assertTrue(self.delivered(A))
         self.prune("open", [1])
         self.assertEqual(review_kick._acknowledged_heads(self.record()["1"]), [A])
+
+    def test_an_unreadable_set_aside_file_is_never_written_over(self):
+        """F5: #1 set aside, #2 confirmed closed while the set-aside file cannot be read: #2
+        stays in the record rather than replacing #1's only copy."""
+        self.assertEqual(self.prune("closed"), ["1"])
+        review_kick._record_handoff(self.loop, 2, B, 2.0)
+        read_text = Path.read_text
+
+        def unreadable(path, *args, **kwargs):
+            if path.name == handoff_prune.CLOSED:
+                raise OSError("simulated read failure")
+            return read_text(path, *args, **kwargs)
+        with mock.patch.object(Path, "read_text", autospec=True, side_effect=unreadable), \
+                mock.patch.object(gh, "pr", return_value={"number": 2, "state": "closed"}):
+            self.assertEqual(review_kick.prune(self.loop, self.st, [1]), [])
+        self.assertEqual(review_kick._acknowledged_heads(self.record()["2"]), [B])
+        self.assertTrue(self.delivered(A))
+
+    def test_a_restore_between_the_two_reads_still_counts_the_handoff(self):
+        """F6: the sweep restores #1 after explain read the record and before it reads the
+        set-aside file; the handoff is still found."""
+        self.assertEqual(self.prune("closed"), ["1"])
+        set_aside = handoff_prune.set_aside
+
+        def restored_first(loop):
+            handoff_prune._restore(self.st, "1")
+            return set_aside(loop)
+        with mock.patch.object(handoff_prune, "set_aside", side_effect=restored_first):
+            self.assertTrue(self.delivered(A))
+        self.assertEqual(set(self.record()), {"1"})

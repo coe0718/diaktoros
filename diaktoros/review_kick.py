@@ -131,17 +131,28 @@ def app_handoff_delivered(loop: dict, number: int, head: str) -> bool:
     watchdog's queue drain do not go through ``kick``, so their deliveries are not seen."""
     if not config.reviewer_is_app(loop) or not head:
         return False
+    # An entry the prune set aside as closed (#2664) still answers for a PR asked about before
+    # the next sweep restores it, beside any handoff recorded since (Vex F2 on #2881). The record
+    # is read before and after the set-aside file: a move writes the set-aside copy before it
+    # drops the entry, a restore writes the entry before it drops the copy, so one of the three
+    # reads sees an entry that is moved meanwhile (Vex F6).
+    from . import handoff_prune
+    before = _read_handoffs(loop)
+    aside = handoff_prune.set_aside(loop).get(str(number))
+    after = _read_handoffs(loop)
+    if before is None and after is None:
+        return False
+    return head in handoff_prune.merged(*[r.get(str(number)) for r in (before, after) if r],
+                                        aside)
+
+
+def _read_handoffs(loop: dict) -> dict | None:
+    """The handoff record, or None when it is missing, unreadable or not an object."""
     try:
         record = json.loads(_handoffs_path(loop).read_text())
     except (OSError, ValueError):
-        return False
-    if not isinstance(record, dict):
-        return False
-    # An entry the prune set aside as closed (#2664) still answers for a PR asked about before
-    # the next sweep restores it, beside any handoff recorded since (Vex F2 on #2881).
-    from . import handoff_prune
-    aside = handoff_prune.set_aside(loop).get(str(number))
-    return head in handoff_prune.merged(record.get(str(number)), aside)
+        return None
+    return record if isinstance(record, dict) else None
 
 
 def kick(loop: dict, pr: dict, head: str, sender: str, tag: str, recovered: bool = False) -> bool:

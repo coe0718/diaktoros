@@ -16,7 +16,8 @@ or malformed read confirms nothing either way.
 
 A PR can hold both a set-aside entry and a newer handoff until the next sweep: ``merged`` reads
 the two as one, the move of a newer entry joins the set-aside one, and a move removes its source
-only once its destination was written (Vex F2-F4 on #2881).
+only once its destination was written, and none is made while either file is unreadable (Vex
+F2-F5 on #2881).
 """
 from __future__ import annotations
 
@@ -59,6 +60,22 @@ def _published(st, path, data) -> bool:
         log(f"review handoff not moved: state write failed ({path.name}): {exc}")
         return False
     return True
+
+
+def _records(st) -> tuple[dict, dict] | None:
+    """The handoff record and the set-aside one, for a locked move; ``{}`` for a file that is
+    absent. None when either exists but cannot be read as an object: writing it back from an
+    empty one would lose every other PR's entry (Vex F5 on #2881)."""
+    read = []
+    for path in (st.dir / review_kick.HANDOFFS, st.dir / CLOSED):
+        try:
+            data = json.loads(path.read_text()) if path.exists() else {}
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        read.append(data)
+    return read[0], read[1]
 
 
 def _pr_key(key: object) -> int | None:
@@ -136,9 +153,10 @@ def _move_unchanged(st, key: str, seen, forget: bool = False) -> bool:
     goes for good. Whether it moved."""
     path, aside_path = st.dir / review_kick.HANDOFFS, st.dir / CLOSED
     with st.locked():
-        record, aside = st.kv_get(path, {}), st.kv_get(aside_path, {})
-        record = record if isinstance(record, dict) else {}
-        aside = aside if isinstance(aside, dict) else {}
+        records = _records(st)
+        if records is None:
+            return False
+        record, aside = records
         source = aside if forget else record
         if key not in source or source[key] != seen or (forget and key in record):
             return False
@@ -154,11 +172,12 @@ def _move_unchanged(st, key: str, seen, forget: bool = False) -> bool:
 def _restore(st, key: str) -> None:
     """Under the state lock, put a set-aside entry back in the record (#2664), merged with any
     handoff written for the PR since, newest ``HANDOFF_HEADS_KEPT`` heads kept. It stays set
-    aside when the record cannot be written."""
+    aside when either file cannot be read or the record cannot be written."""
     path, aside_path = st.dir / review_kick.HANDOFFS, st.dir / CLOSED
     with st.locked():
-        record, aside = st.kv_get(path, {}), st.kv_get(aside_path, {})
-        if not isinstance(record, dict) or not isinstance(aside, dict) or key not in aside:
+        records = _records(st)
+        if records is None or key not in records[1]:
             return
+        record, aside = records
         if _published(st, path, {**record, key: merged(aside[key], record.get(key))}):
             st.kv_set(aside_path, {k: v for k, v in aside.items() if k != key})
