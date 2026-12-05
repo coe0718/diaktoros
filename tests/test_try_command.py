@@ -23,7 +23,7 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import commands_doc  # noqa: E402  the real `hermes dk` parser
 import test_try_turn  # noqa: E402
-from diaktoros import config, seat_model, selftest, try_turn  # noqa: E402
+from diaktoros import config, gh_cache, seat_model, selftest, try_turn  # noqa: E402
 from diaktoros.broker import ipc as broker_ipc  # noqa: E402
 from diaktoros.cli import try_command  # noqa: E402
 
@@ -42,6 +42,12 @@ class Command(unittest.TestCase):
         self.turn.setUp()
         self.addCleanup(self.turn.doCleanups)
         self.home = config.home()
+        # A `hermes dk try` process is not a writer process: nothing in it runs a gate, so it
+        # keeps no GitHub call count and no GET cache (gh_calls, gh_cache). Other tests in this
+        # process may have made it one; start as the command starts.
+        writer = mock.patch.object(gh_cache, "_WRITES", False)
+        writer.start()
+        self.addCleanup(writer.stop)
         (self.home / "profiles" / "vex").mkdir(parents=True, exist_ok=True)
         (self.home / "profiles" / "vex" / "config.yaml").write_text("model: m\n")
         self.addCleanup(lambda: __import__("shutil").rmtree(self.home / "profiles", True))
@@ -141,6 +147,12 @@ class Command(unittest.TestCase):
                 self.assertFalse([p for p in [*self.scratch, *self.turn.scratch] if p.exists()])
             self.scratch.clear()
             self.turn.scratch.clear()
+
+    def test_it_never_becomes_a_process_that_keeps_github_counts_or_a_cache(self):
+        # Those live in the Hermes home's state directory. Only a process that runs a gate
+        # keeps them; this pins that try's path does not turn that on.
+        self.assertEqual(self.dk("--repo", "acme/widgets", "--pr", "7")[0], 0)
+        self.assertIs(gh_cache.writes_enabled(), False)
 
     def test_a_turn_with_no_review_exits_1_and_shows_what_the_sandbox_last_printed(self):
         self.turn.agent = lambda sock: None
@@ -364,8 +376,11 @@ class RealResolution(unittest.TestCase):
         self.c = Command("test_it_prints_the_review_what_it_looked_at_and_what_it_is_not")
         self.c.setUp()
         self.addCleanup(self.c.doCleanups)
-        self.assertFalse((self.c.home / "state").exists())
-        self.addCleanup(lambda: __import__("shutil").rmtree(self.c.home / "state", True))
+        # A profile of this test's own: its lock is named after the profile's path, and the
+        # Hermes home is shared with every other test in the process.
+        self.profile = "trylock" + os.urandom(4).hex()
+        (self.c.home / "profiles" / self.profile).mkdir(parents=True)
+        (self.c.home / "profiles" / self.profile / "config.yaml").write_text("model: m\n")
 
     def hermes(self, argv, **kw):
         self.children.append({"home": kw["env"]["HERMES_HOME"], "mode": argv[-2],
@@ -389,27 +404,29 @@ class RealResolution(unittest.TestCase):
         before = tree(self.c.home)
         with mock.patch.object(seat_model.subprocess, "run", side_effect=self.hermes):
             code, out = self.c.dk("--repo", "acme/widgets", "--pr", "7", "--reviewer-profile",
-                                "vex", resolve=False)
+                                self.profile, resolve=False)
         self.assertEqual(code, 0, out)
-        self.assertIn("reviewer: profile vex: openrouter / m via openrouter.ai", out)
+        self.assertIn(f"reviewer: profile {self.profile}: openrouter / m via openrouter.ai", out)
         after = tree(self.c.home)
         new = {path: value for path, value in after.items() if path not in before}
         locks = [p for p in new if p.startswith("state/diaktoros-seat-locks/")]
         self.assertEqual(len(locks), 1, new)
-        self.assertEqual(set(new) - set(locks), {"state", "state/diaktoros-seat-locks"})
+        self.addCleanup((self.c.home / locks[0]).unlink)
+        # The two directories too, on a host that had neither (another test may have made them).
+        self.assertLessEqual(set(new) - set(locks), {"state", "state/diaktoros-seat-locks"})
         self.assertEqual(new[locks[0]], (False, b""), "an empty file")
         self.assertEqual({path: after[path] for path in before}, before, "nothing else changed")
         # The lock did its job: Hermes ran as that profile, with the lock held, and it is free now.
-        self.assertEqual(self.children, [{"home": str(self.c.home / "profiles" / "vex"),
+        self.assertEqual(self.children, [{"home": str(self.c.home / "profiles" / self.profile),
                                           "mode": "resolve", "lock_held": True}])
         self.assertFalse(self.lock_is_held())
-        self.assertFalse(list((self.c.home / "profiles" / "vex").glob("*.lock")),
+        self.assertFalse(list((self.c.home / "profiles" / self.profile).glob("*.lock")),
                          "the lock is in Diaktoros's state, never in the profile")
 
         # A second run finds the lock there and adds nothing.
         with mock.patch.object(seat_model.subprocess, "run", side_effect=self.hermes):
             self.assertEqual(self.c.dk("--repo", "acme/widgets", "--pr", "7", "--reviewer-profile",
-                                     "vex", resolve=False)[0], 0)
+                                       self.profile, resolve=False)[0], 0)
         self.assertEqual(tree(self.c.home), after)
 
 
