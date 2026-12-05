@@ -817,19 +817,23 @@ def check_review_only_update(loop: dict, offline: bool = False) -> Check | None:
                      f"give {login} write access to {loop['repo']}, or `hermes dk set --loop {lid} "
                      "--review-only-update off`")
     strict, unread = base_requires_up_to_date(loop)
-    if strict is not True:
-        # Not a failure: the notice still goes out. Only the push can never fire (#504).
-        why = (f"{loop['base']} does not require branches to be up to date"
-               if strict is False else
-               f"could not read whether {loop['base']} requires branches to be up to date "
-               f"({unread})")
+    require = (f"require branches to be up to date before merging on {loop['base']} (branch "
+               "protection or a ruleset: 'strict required status checks')")
+    if strict is None:
+        # #1167: classic protection needs admin to read, so a 403 is normal where the base does
+        # require it. Unknown: the push may fire, and nothing says it never can.
         return Check("review-only-update", UNKNOWN,
-                     f"on — {login} can push to {loop['repo']}, but {why}: GitHub then never "
-                     "reports a PR as `behind`, a conflicting PR cannot be pushed, so the host "
-                     "pushes nothing and only the conflict notice applies",
-                     f"to let it push, require branches to be up to date before merging on "
-                     f"{loop['base']} (branch protection or a ruleset: 'strict required status "
-                     "checks')")
+                     f"on — {login} can push to {loop['repo']}, but whether it ever will can't "
+                     f"be confirmed: could not read whether {loop['base']} requires branches to "
+                     f"be up to date ({unread}); it pushes only when GitHub reports a PR `behind`",
+                     f"if {loop['base']} doesn't already, {require}")
+    if strict is False:
+        # Not a failure: the notice still goes out. Only the push can never fire (#504).
+        return Check("review-only-update", UNKNOWN,
+                     f"on — {login} can push to {loop['repo']}, but {loop['base']} does not "
+                     "require branches to be up to date: GitHub then never reports a PR as "
+                     "`behind`, a conflicting PR cannot be pushed, so the host pushes nothing and "
+                     "only the conflict notice applies", f"to let it push, {require}")
     return Check("review-only-update", VERIFIED,
                  f"on — {login} can push to {loop['repo']}; clean merges of {loop['base']} are "
                  "pushed to same-repository review-only branches under a lease when GitHub "

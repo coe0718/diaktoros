@@ -276,6 +276,11 @@ class Doctor(unittest.TestCase):
         self.assertEqual(got.status, doctor.UNKNOWN)
         self.assertIn("could not read", got.detail)
         self.assertNotIn("does not require", got.detail)
+        # #1167: reading classic protection needs admin, so a 403 is normal where the base does
+        # require up-to-date branches. The push may fire: nothing says it never can.
+        self.assertIn("can't be confirmed", got.detail)
+        for never in ("never reports", "pushes nothing", "only the conflict notice applies"):
+            self.assertNotIn(never, got.detail)
 
 
 class Preflight(test_doctor_environment.Environment):

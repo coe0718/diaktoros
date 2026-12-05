@@ -39,18 +39,23 @@ def size_limit_rule(first: str, indent: str, then: str) -> str:
     """What a fixer does when a check fails on a size limit the repository enforces (#1349): never
     squeeze code under it. A function over its limit is split by the fixer, a helper taking part
     of it; a file over its limit is a maintainer's call, since splitting one moves code between
-    modules. One text for every fixer prompt; ``then`` is what this turn does about a file
-    (publish and say so, or don't push)."""
+    modules. A rename or move of a baselined function is the one baseline edit it may make, and
+    a function that can't be split without changing what it does goes the file's way (#1737).
+    One text for every fixer prompt; ``then`` is what this turn does about a file (publish and
+    say so, or don't push)."""
     import textwrap
     text = ("**Don't squeeze code under a size limit.** If a check fails because a file or "
             "function is over a size limit the repository enforces, don't compress code to fit it "
             "(no joined lines, deleted comments or docstrings, or shortened names), and never "
-            "raise or add a baseline. Split a **function** that is over its limit: move one "
-            "cohesive part of it (a step, a branch, a block of bookkeeping) into a helper with "
-            "its own docstring, keep the behaviour and output exactly the same, and run the size "
-            "check again; if it then asks for a baseline to be lowered, do that. A **file** over "
-            "its limit is different: splitting it moves code between modules, which is a "
-            "maintainer's call. " + then)
+            "raise or add a baseline to get under a limit. The one baseline edit the check asks "
+            "for by hand is a move: when you rename or move a baselined function, move its entry "
+            "to the new name, at the same value. Split a **function** that is over its "
+            "limit: move one cohesive part of it (a step, a branch, a block of bookkeeping) into a "
+            "helper with its own docstring, keep the behaviour and output exactly the same, and "
+            "run the size check again; if it then asks for a baseline to be lowered, do that. A "
+            "**file** over its limit is different: splitting it moves code between modules, which "
+            "is a maintainer's call. A function you can't split without changing what it does is "
+            "handled as a file is, naming the function. " + then)
     return textwrap.fill(text, width=99, initial_indent=first, subsequent_indent=indent) + "\n"
 
 
