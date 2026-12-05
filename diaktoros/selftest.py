@@ -46,6 +46,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 from urllib.parse import urlsplit
 
 from . import config, doctor, envnames, gh, onboarding_record, runtime_detect, util
@@ -164,43 +165,73 @@ def _graphql_read(path: object, method: object, body: object) -> bool:
             and re.match(r"\s*query\b", query) is not None and not _GRAPHQL_WRITE.search(query))
 
 
+# The two guards below change the process, not the caller: ``gh.fetch`` and ``tempfile.tempdir``
+# are one per process. So each is held for as long as *any* caller is inside it. Saving and
+# restoring per call broke when two overlapped (#2895): the first to leave took the guard off
+# under the second, and the second then "restored" the first's guard for good.
+_SHARED = threading.Lock()
+_HELD: dict[str, list] = {}          # name -> [callers inside, what to put back]
+
+
 @contextmanager
-def github_read_only():
-    """Refuse any GitHub write for the duration, whatever code path makes it: every call but a
-    GET with no body, or a GraphQL read (``_graphql_read``)."""
-    original = gh.fetch
-
-    def guarded(loop, path, method="GET", body=None, login=None):
-        if _graphql_read(path, method, body):
-            return original(loop, path, method, body, login)
-        if str(method).upper() != "GET" or body is not None:
-            raise WriteBlocked(f"selftest refused a GitHub {method} to {path}")
-        return original(loop, path, method, body, login)
-
-    gh.fetch = guarded
+def _process_wide(name: str, install, restore):
+    """Hold a process-wide change while any caller is inside: ``install()`` runs for the first
+    one in and returns what to put back; ``restore(that)`` runs when the last one leaves,
+    however it leaves."""
+    with _SHARED:
+        entry = _HELD.setdefault(name, [0, None])
+        if not entry[0]:
+            entry[1] = install()
+        entry[0] += 1
     try:
         yield
     finally:
+        with _SHARED:
+            entry[0] -= 1
+            if not entry[0]:
+                restore(entry[1])
+
+
+def github_read_only():
+    """Refuse any GitHub write for the duration, whatever code path makes it: every call but a
+    GET with no body, or a GraphQL read (``_graphql_read``). Process-wide, and safe to overlap:
+    the guard stays until the last caller inside has left."""
+    def install():
+        original = gh.fetch
+
+        def guarded(loop, path, method="GET", body=None, login=None):
+            if _graphql_read(path, method, body):
+                return original(loop, path, method, body, login)
+            if str(method).upper() != "GET" or body is not None:
+                raise WriteBlocked(f"selftest refused a GitHub {method} to {path}")
+            return original(loop, path, method, body, login)
+        gh.fetch = guarded
+        return original
+
+    def restore(original):
         gh.fetch = original
+    return _process_wide("github", install, restore)
 
 
-@contextmanager
 def worker_tempdir():
     """Use the temp directory the production worker gets.
 
     ``run_supervisor.Supervisor._spawn`` starts the worker without ``TMPDIR``, so its per-turn
     socket directories land in ``/tmp``. A long ``TMPDIR`` in the operator's shell would otherwise make
     the selftest fail (AF_UNIX path limit) where the worker would not, or pass where it would not.
+    Process-wide and safe to overlap, as ``github_read_only`` is.
     """
-    saved = tempfile.tempdir
-    for candidate in ("/tmp", "/var/tmp", "/usr/tmp"):
-        if os.path.isdir(candidate) and os.access(candidate, os.W_OK | os.X_OK):
-            tempfile.tempdir = candidate
-            break
-    try:
-        yield
-    finally:
+    def install():
+        saved = tempfile.tempdir
+        for candidate in ("/tmp", "/var/tmp", "/usr/tmp"):
+            if os.path.isdir(candidate) and os.access(candidate, os.W_OK | os.X_OK):
+                tempfile.tempdir = candidate
+                break
+        return saved
+
+    def restore(saved):
         tempfile.tempdir = saved
+    return _process_wide("tempdir", install, restore)
 
 
 # -- step 1: runtime ---------------------------------------------------------------------------

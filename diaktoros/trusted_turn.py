@@ -820,6 +820,9 @@ def _private_work_root(loop: dict, work_root) -> Path:
     under: ``work_root`` or the loop's state dir, guarded against the operator's real home."""
     from .config import state_dir
     from .config.host_guards import guard_real_home
+    # The host (gate enqueue) creates the work root; a worker never recreates host state (#108).
+    if hostdirs.in_worker():  # checks only: nothing is created here
+        hostdirs.ensure(Path(work_root or loop['state_dir']).expanduser())
     parent = guard_real_home(Path(work_root) if work_root else state_dir(loop)).resolve()
     parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if parent.is_symlink() or parent.stat().st_mode & 0o077:
@@ -848,10 +851,11 @@ def _stage_review(root: Path, review_diff: str | None) -> Path | None:
 
 
 def _stage_checkout(loop: dict, scope, root: Path, *, merged, progress, prefetch_timeout,
-                    rust, seat=None) -> tuple[Path, list, list]:
+                    rust, seat=None, sample=None) -> tuple[Path, list, list]:
     """``(checkout, prefetched, not_exported)``: the tree the sandbox mounts at /work (empty
     for triage, the host's merge for a conflict turn, else the PR's staged head) and its
-    prefetched dependencies."""
+    prefetched dependencies. A ``sample`` turn (``try_turn``) stages the head its own way: it
+    has one read token, not the loop's identities."""
     if scope.role == 'triage':
         # An issue has no tree (#213): /work is an empty, read-only directory, and there is
         # nothing to fetch or build.
@@ -872,7 +876,8 @@ def _stage_checkout(loop: dict, scope, root: Path, *, merged, progress, prefetch
                                frozenset(merged["skipped"]))
         not_exported.extend(merged["skipped"])
     else:
-        checkout = _stage_pr(loop, scope, root / 'export', not_exported)
+        checkout = (sample.checkout if sample is not None else _stage_pr)(
+            loop, scope, root / 'export', not_exported)
     cache = dependency_cache(loop)
     _report(progress, time.strftime('fetching — started %H:%M:%SZ', time.gmtime())
             + f', bounded at {int(prefetch_timeout)}s, before the turn budget starts')
@@ -908,10 +913,14 @@ def _write_query(query: Path, loop: dict, scope, *, prompt, checkout, root, pref
 
 
 def _start_capabilities(stack: ExitStack, loop: dict, scope, *, native: bool, steps: int,
-                        upstream, key, model, api_mode, credential, no_write, sandbox: dict):
+                        upstream, key, model, api_mode, credential, no_write, sandbox: dict,
+                        sample=None):
     """``(inference, broker)``: the turn's inference proxy and scoped broker, on sockets in a
     short private scratch directory, all closed by ``stack``. ``sandbox`` holds the issue
-    fixer's ``sandbox_prover`` arguments."""
+    fixer's ``sandbox_prover`` arguments. A ``sample`` turn brings its own broker, one that
+    holds no credential, and only ever with ``no_write``."""
+    if sample is not None and no_write is not True:
+        raise TurnDenied('a sample turn writes nothing')
     sockets = Path(stack.enter_context(tempfile.TemporaryDirectory(
         prefix='rl-', dir='/tmp' if native else tempfile.gettempdir()))).resolve()
     # AF_UNIX has a ~108-byte pathname limit, independent of work_root.
@@ -928,10 +937,11 @@ def _start_capabilities(stack: ExitStack, loop: dict, scope, *, native: bool, st
         nudge_text=inference_proxy.nudge_text(scope.role)))
     broker_root = sockets / 'b'
     broker_root.mkdir(mode=0o700)
-    broker = stack.enter_context(broker_ipc.RunBroker(
-        loop, scope, broker_root, require_push=scope.role == 'fixer',
-        require_receipt=scope.role == 'reviewer', no_write=no_write,
-        prover=(sandbox_prover(**sandbox) if scope.role == 'issue_fixer' else None)))
+    broker = stack.enter_context(
+        sample.broker(scope, broker_root) if sample is not None else broker_ipc.RunBroker(
+            loop, scope, broker_root, require_push=scope.role == 'fixer',
+            require_receipt=scope.role == 'reviewer', no_write=no_write,
+            prover=(sandbox_prover(**sandbox) if scope.role == 'issue_fixer' else None)))
     return inference, broker
 
 
@@ -1029,7 +1039,7 @@ def run_turn(loop: dict, scope: broker_ipc.RunScope, *, source: Path, venv: Path
              prefetch_timeout: int = deps.FETCH_TIMEOUT, progress=None,
              merged: dict | None = None, steps: int | None = None,
              reasoning_effort: str = '', stop=None, on_launch=None,
-             node: Path | None = None, go: Path | None = None) -> int:
+             node: Path | None = None, go: Path | None = None, sample=None) -> int:
     """Stage a live PR head, start host capabilities, execute Hermes within bwrap.
 
     ``api_mode`` picks the proxy contract and the sandbox's provider config; ``credential`` (a
@@ -1058,12 +1068,10 @@ def run_turn(loop: dict, scope: broker_ipc.RunScope, *, source: Path, venv: Path
     ``on_launch``, when given, is called with no arguments once, right before the sandbox starts:
     after the checkout is staged, the dependencies prefetched and the stop check passed. A turn
     that fails or is refused earlier never calls it (#1378: the daily turn cap counts from it).
+
+    ``sample`` (``try_turn``, #2857): a look with no loop, whose checkout and broker it supplies.
     """
     _check_turn(loop, scope, no_write)
-    # The host (gate enqueue) creates the work root; a worker never recreates host state (#108).
-    if hostdirs.in_worker():  # checks only: nothing is created here
-        hostdirs.ensure(Path(work_root or loop['state_dir']).expanduser())
-
     if not model or not prompt or timeout < 1 or not key:
         raise TurnDenied('missing model, prompt or credential')
     parent = _private_work_root(loop, work_root)
@@ -1076,7 +1084,8 @@ def run_turn(loop: dict, scope: broker_ipc.RunScope, *, source: Path, venv: Path
         review = _stage_review(root, review_diff)
         checkout, prefetched, not_exported = _stage_checkout(
             loop, scope, root, merged=merged, progress=progress,
-            prefetch_timeout=prefetch_timeout, rust=rust, seat=(venv, runtime, node, go))
+            prefetch_timeout=prefetch_timeout, rust=rust, seat=(venv, runtime, node, go),
+            sample=sample)
         workspace = layout = None
         try:
             query = root / 'query.txt'
@@ -1104,7 +1113,7 @@ def run_turn(loop: dict, scope: broker_ipc.RunScope, *, source: Path, venv: Path
             inference, broker = _start_capabilities(
                 stack, loop, scope, native=native, steps=steps, upstream=upstream,
                 key=None if credential is not None else key, model=proxy_model or model,
-                api_mode=api_mode, credential=credential, no_write=no_write,
+                api_mode=api_mode, credential=credential, no_write=no_write, sample=sample,
                 sandbox=dict(checkout=checkout, code=code, venv=venv, runtime=runtime,
                              home=home, rust=rust, query=query,
                              ledger_db=getattr(scope, 'ledger_db', None), stop=stop))
