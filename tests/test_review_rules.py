@@ -77,6 +77,14 @@ class FixerRules(unittest.TestCase):
         self.assertIn(prompts.code_rules("fix", "your answers"), prompts.ISOLATED_FIXER)
         self.assertIn(prompts.code_rules("issue", "the PR description"), prompts.ISOLATED_ISSUE_FIX)
 
+    def test_the_decline_help_names_a_function_that_cannot_be_split_2883(self):
+        # #2883: a CI fix declines `size-limit` for a function it can't split keeping what it
+        # does (#1737), as for a file; the client's --help said a file only.
+        from diaktoros import broker_client
+        text = flat(broker_client._parser().format_help())
+        self.assertIn("size-limit: only a file over its size limit, or a function over one you "
+                      "cannot split without changing what it does, fails", text)
+
 
 class ReviewerRule(unittest.TestCase):
     def test_reviewer_makes_the_three_checks_tests_rarely_make(self):
