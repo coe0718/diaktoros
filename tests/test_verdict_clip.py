@@ -8,7 +8,7 @@ import re
 import unittest
 from unittest import mock
 
-from diaktoros import ci, filing_match, findings, gh, issue_facts
+from diaktoros import ci, filing_match, findings, fixer_answers, gh, issue_facts
 from diaktoros.run_supervisor import pr_facts, turn_prompts, verdict_clip
 
 REPO, HEAD = "acme/widgets", "a" * 40
@@ -25,17 +25,32 @@ def verdict(findings: int, size: int, tail: str = "\n\nCHANGES_REQUESTED") -> st
         for n in range(1, findings + 1)) + tail
 
 
-def review(body: str) -> dict:
-    return {"id": 9, "user": {"login": "review"}, "state": "CHANGES_REQUESTED",
-            "commit_id": HEAD, "submitted_at": "2026-11-25T00:00:00Z", "body": body}
+def review(body: str, rid: int = 9, head: str = HEAD, at: str = "2026-11-25T00:00:00Z") -> dict:
+    return {"id": rid, "user": {"login": "review"}, "state": "CHANGES_REQUESTED",
+            "commit_id": head, "submitted_at": at, "body": body}
 
 
-def prompt(seat: str, body: str) -> str:
+def rounds(n: int) -> tuple[list, list]:
+    """``n`` rounds of 8.5 KB verdicts (four findings, each with evidence after a blank line) and
+    the fixer's 8 KB answers to each, as the review on #2890 (F4) probed them."""
+    reviews, comments = [], []
+    for r in range(1, n + 1):
+        body = "\n\n".join(f"F{k} [correctness]: x.py:{k}: P1. " + "w" * 900 + "\n\nEvidence: "
+                           + "e" * 1150 + f" R{r}-END{k}" for k in range(1, 5))
+        reviews.append(review(body, r, f"{r}" * 40, f"2026-11-25T0{r}:00:00Z"))
+        text = fixer_answers.answers_comment_body("a" * 8000, head=f"{r + 1}" * 40, base=f"{r}" * 40,
+                                                  run_id="run")
+        comments.append({"user": {"login": "fix"}, "body": text,
+                         "created_at": f"2026-11-25T0{r}:30:00Z"})
+    return reviews, comments
+
+
+def prompt(seat: str, body: str, reviews: list | None = None, comments: list = ()) -> str:
     row = {"seat": seat, "repo": REPO, "pr": 7, "head": HEAD}
     change = pr_facts.PRChange("## The change under review", "",
                                description=pr_facts.description_section("the PR body"))
     marker = {"pr": 7, "head": HEAD, "rounds": 3, "status": "awaiting-adjudication"}
-    with mock.patch.object(gh, "issue_comments_read", return_value=([], "")), \
+    with mock.patch.object(gh, "issue_comments_read", return_value=(list(comments), "")), \
             mock.patch.object(ci, "read", return_value=ci.CIState()), \
             mock.patch.object(issue_facts, "section", return_value=""), \
             mock.patch.object(filing_match, "already_filed_section", return_value=""), \
@@ -44,7 +59,7 @@ def prompt(seat: str, body: str) -> str:
             mock.patch("diaktoros.ci_tests.section", return_value=""), \
             mock.patch("diaktoros.ci_fix.fix_history", return_value=""), \
             mock.patch("diaktoros.ci_fix.still_red", return_value=""):
-        return str(turn_prompts.isolated_prompt(LOOP, row, [review(body)], marker, change))
+        return str(turn_prompts.isolated_prompt(LOOP, row, reviews or [review(body)], marker, change))
 
 
 class Clip(unittest.TestCase):
@@ -126,7 +141,56 @@ class Clip(unittest.TestCase):
         self.assertEqual(seen, [9])
 
 
+    def test_a_long_id_left_out_does_not_hide_the_short_ones_after_it(self):
+        # Review on #2890, F5: an id past LONG_ID is counted, and the ones after it still named.
+        body = ("F1 [c]: " + "a" * 3000 + "\n\nF" + "9" * 65 + " [c]: b\n\nF7 [c]: c\n\nF8 [c]: d")
+        out = verdict_clip.clip(body, 2000)
+        self.assertLessEqual(len(out.encode()), 2000)
+        self.assertTrue(out.endswith("F1 is cut short here; F7, F8 and 1 more finding and the rest "
+                                     "of this text are left out]"))
+
+
+class Record(unittest.TestCase):
+    def test_every_round_stays_in_a_three_round_record(self):
+        # Review on #2890, F4: long recent items must not push the first verdict out unseen.
+        reviews, comments = rounds(3)
+        seen = []
+        record = pr_facts.pr_record(LOOP, {"repo": REPO, "pr": 7}, reviews, comments, seen)
+        self.assertEqual(seen, [3, 2, 1])
+        self.assertLessEqual(len(record.encode()), pr_facts.RECORD_BYTES)
+        for r in (2, 3):
+            self.assertIn(f"R{r}-END4", record)
+        self.assertIn("R1-END1", record)                  # the first verdict, clipped and named
+        self.assertRegex(record, r"\[…truncated by the host: (F\d+ may go on past here; )?F4 and")
+
+    def test_items_past_the_item_count_are_said_to_be_left_out(self):
+        reviews = [review(f"F1 [c]: round {r}", r, HEAD, f"2026-11-{r + 1:02d}T00:00:00Z")
+                   for r in range(1, 23)]
+        record = pr_facts.pr_record(LOOP, {"repo": REPO, "pr": 7}, reviews, [])
+        self.assertTrue(record.startswith(
+            "[…truncated by the host: 2 earlier verdict(s) or answer(s) are left out]"))
+        self.assertNotIn("round 2\n", record)
+        self.assertIn("round 22", record)
+
+    def test_shares_keep_room_for_every_older_item(self):
+        self.assertEqual(verdict_clip.shares([8000, 9000, 9000], 20000, 12288, 2048),
+                         [8000, 9000, 3000])
+        self.assertEqual(verdict_clip.shares([20000, 100, 9000], 12000, 12288, 2048),
+                         [9852, 100, 2048])
+
+
 class ReachesTheSeats(unittest.TestCase):
+    def test_a_three_round_record_reaches_both_seats_with_its_first_verdict(self):
+        reviews, comments = rounds(3)
+        for seat in ("fixer", "adjudicator"):
+            with self.subTest(seat):
+                text = prompt(seat, "", reviews, comments)
+                self.assertIn("R1-END1", text)
+                self.assertIn("R3-END4", text)
+                if "R1-END4" not in text:                    # whole, or its last finding named
+                    self.assertRegex(text, r"\[…truncated by the host: (F\d+ may go on past "
+                                           r"here; )?F4 and")
+
     def test_the_last_finding_of_a_whole_verdict_reaches_the_fixer_and_the_adjudicator(self):
         body = verdict(8, 850)
         for seat in ("fixer", "adjudicator"):

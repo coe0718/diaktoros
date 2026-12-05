@@ -47,7 +47,7 @@ def _named(ids: list[str], first: int, budget: int) -> str:
     named, used, more = [], 0, 0
     for fid in ids[first:]:
         size = len(fid.encode()) + 2
-        if more or len(fid.encode()) > LONG_ID or used + size > budget:
+        if len(fid.encode()) > LONG_ID or used + size > budget:   # counted, and the next is tried
             more += 1
             continue
         named.append(fid)
@@ -94,3 +94,18 @@ def clip(text: object, limit: int) -> str:
         return head + _note(ids, 0, budget)
     k = inside[-1]
     return head + _note(ids, k + 1, budget, ids[k], 'is cut short here')
+
+
+def shares(sizes: list[int], total: int, cap: int, floor: int) -> list[int]:
+    """Bytes for each item of a record, newest first, out of ``total``: each gets its whole size
+    up to ``cap``, while every older item keeps ``floor`` for itself (or its whole size, if less).
+    So long recent verdicts and answers clip an older verdict, whose note names what it leaves out,
+    and never push it out of the record unseen (review on #2890, F4)."""
+    keep = [min(size, floor) for size in sizes]
+    out, left, kept = [], total, sum(keep)
+    for size, own in zip(sizes, keep):
+        kept -= own                                   # what the older items still keep
+        give = max(min(size, cap, left - kept), 0)
+        out.append(give)
+        left -= give
+    return out
