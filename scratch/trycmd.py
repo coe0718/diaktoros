@@ -1,6 +1,6 @@
 """Throwaway check for the `hermes dk try` command (#2857): the real command, once.
 
-Clones the dk-try-cmd branch into a temp dir, builds the real `hermes dk` parser from it and runs
+Clones the dk-try-cmd branch into a temp dir, registers its `try` parser and runs
     try --repo pytest-dev/pluggy --pr 856 --reviewer-profile <your first loop's reviewer profile>
 in a real sandbox with a GitHub token from $GH_TOKEN / $GITHUB_TOKEN / `gh auth token`.
 It spends one reviewer turn of model tokens. Afterwards it lists every path that appeared under
@@ -8,7 +8,7 @@ your Hermes home during the run (other loops working at the same time can add so
 be try's) and checks no dk-try* directory is left in the temp directories. Removes what it made.
 The token is never printed. Argument 1, optional: a profile name to use in place of the loop's.
 """
-import glob, os, pathlib, shutil, subprocess, sys, tempfile, time
+import argparse, glob, os, pathlib, shutil, subprocess, sys, tempfile, time
 
 REPO, NUMBER, BRANCH = "pytest-dev/pluggy", "856", "dk-try-cmd"
 
@@ -37,11 +37,10 @@ def main():
                         "https://github.com/coe0718/diaktoros", str(code)], check=True)
         rev = subprocess.run(["git", "-C", str(code), "rev-parse", "HEAD"],
                              capture_output=True, text=True).stdout.strip()
-        sys.path[:0] = [str(code), str(code / "tests")]
+        sys.path.insert(0, str(code))
         from diaktoros import config
         from diaktoros.cli import try_command
         assert pathlib.Path(try_command.__file__).is_relative_to(code)
-        import commands_doc
         print("code: coe0718/diaktoros", BRANCH, rev)
         profile = sys.argv[1] if len(sys.argv) > 1 else None
         if profile is None:
@@ -54,7 +53,9 @@ def main():
         home = str(config.home())
         before, before_tmp = paths(home), scratch_dirs()
         clock = time.time()
-        args = commands_doc.parser().parse_args(argv)
+        root = argparse.ArgumentParser(prog="hermes dk")
+        try_command.add_try(root.add_subparsers())
+        args = root.parse_args(argv)
         print("-" * 72)
         status = args.func(args)
         print("-" * 72)
