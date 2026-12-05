@@ -4,10 +4,17 @@ The command is the thin part. It collects four answers (repository, pull request
 that can read it, a Hermes profile for the model), checks what the turn needs before spending
 anything, calls ``try_turn.review``, and prints what came back and what it is not.
 
-It installs nothing and writes nothing outside a private temporary directory, which is gone when
-it returns: no loop config, hook, job, ledger row or onboarding record. A token given in the
-environment is held in that directory for the length of the run; one given as a file is read
-where it is.
+It installs nothing: no loop config, hook, job, ledger row or onboarding record. Its own files
+are in one private temporary directory, gone when it returns. A token given in the environment
+is held there for the length of the run; one given as a file is read where it is.
+
+Two things outside that directory can change, neither written by this command's code. Asking for
+the profile's model takes that profile's lock (``seat_model.profile_lock``), the same empty file
+under the Hermes home's ``state/diaktoros-seat-locks`` a loop's seats take: it is what keeps two
+processes from refreshing one OAuth token at once, so it is created if it is not there and
+stays. And Hermes, asked for the model, does what Hermes does: it may refresh that profile's
+OAuth token, and it stages a copy of a home-level provider plugin under
+``runtime/provider-plugins`` (#2899 is why that copy outlives the call).
 """
 from __future__ import annotations
 
@@ -45,8 +52,12 @@ def add_try(sub) -> None:  # noqa: ANN001
     cmd.set_defaults(func=cmd_try)
 
 
-def _plain(text: object) -> str:
-    return _CONTROL.sub("", str(text))
+def _shown(redact, text: object) -> str:
+    """``text`` as it may be printed: control characters out first, then secrets.
+
+    In that order. Redacting first would miss a secret with an escape character inside it, and
+    taking the character out afterwards would print the secret whole."""
+    return redact(_CONTROL.sub("", str(text)))
 
 
 def _token(args, scratch: pathlib.Path) -> tuple[pathlib.Path | None, str]:
@@ -116,20 +127,21 @@ def _preflight(args, scratch: pathlib.Path, redact):
                                                     if others else "")
                            + ", or create one with `hermes profile create NAME`"))
     for name, detail, fix in failed:
-        print(f"  ✗ {name}: {_plain(redact(detail))}")
+        print(f"  ✗ {_shown(redact, name)}: {_shown(redact, detail)}")
         if fix:
-            print(f"      fix: {_plain(redact(fix))}")
+            print(f"      fix: {_shown(redact, fix)}")
     return None if failed or reviewer is None else (settings, reviewer)
 
 
 def _print_review(got, redact) -> None:
     print(f"\n== the review it would post: {got.verdict} ==")
-    print(_plain(redact(got.body)).rstrip())
+    print(_shown(redact, got.body).rstrip())
     print("== end ==\n")
     origin = (", from a fork" if got.fork else "") + (", a draft" if got.draft else "")
-    print(f"  head {got.head[:12]} ({_plain(got.ref)} into {_plain(got.base)}){origin}")
+    print(f"  head {_shown(redact, got.head[:12])} ({_shown(redact, got.ref)} into "
+          f"{_shown(redact, got.base)}){origin}")
     if got.partial:
-        print(f"  the reviewer was not shown the whole change: {_plain(redact(got.partial))}")
+        print(f"  the reviewer was not shown the whole change: {_shown(redact, got.partial)}")
     if got.not_exported:
         print(f"  left out of the sandbox's copy: {len(got.not_exported)} path(s) "
               "(symlinks, submodules)")
@@ -161,15 +173,15 @@ def cmd_try(args) -> int:
         settings, reviewer = ready
         redact.add(reviewer.key)
         timeout = args.timeout or config.turn_budget({}, "reviewer")
-        print(f"  reviewer: {_plain(redact(reviewer.describe()))}")
+        print(f"  reviewer: {_shown(redact, reviewer.describe())}")
         print(f"  running in the sandbox (up to {timeout}s)...", flush=True)
         try:
             got = try_turn.review(token_file, repo=args.repo, number=args.pr, settings=settings,
                                   reviewer=reviewer, timeout=timeout)
         except (FetchDenied, try_turn.TryFailed) as exc:
-            print(f"no review: {_plain(redact(exc))}")
-            for line in getattr(exc, "output", "").splitlines():
-                print(f"    {_plain(redact(line))}")
+            print(f"no review: {_shown(redact, exc)}")
+            for line in _shown(redact, getattr(exc, "output", "")).splitlines():
+                print(f"    {line}")
             print("Nothing was posted to GitHub and nothing was installed.")
             return 1
         _print_review(got, redact)

@@ -154,9 +154,18 @@ What it does and does not do:
   memory; while the turn runs, any GitHub write from the process is refused as well. The token is
   only read with, is never printed, and never enters the sandbox. A read-only token is enough.
 - **Nothing is installed.** No loop config, hook, job, ledger row or onboarding record. What the
-  run creates is in one temporary directory, removed when the command ends, however it ends. The
-  runtime file is read if there is one; without one the host paths are detected and used for
-  this run only.
+  command itself creates is in one temporary directory, removed when the command ends, however
+  it ends. The runtime file is read if there is one; without one the host paths are detected
+  and used for this run only.
+- **What can change in the Hermes home**, none of it written by this command's own code:
+  - Asking for the profile's model takes that profile's lock, an empty file under
+    `state/diaktoros-seat-locks/`. It is the same file a loop's seats take, and it is what stops
+    two processes refreshing one OAuth token at once, so it is created if it is not there and
+    it stays.
+  - Hermes, asked for the model, may refresh the profile's OAuth token, as it would for any
+    use of that profile.
+  - Hermes stages a copy of a home-level provider plugin under `runtime/provider-plugins/`.
+    The copy outlives the call (#2899) and the next Hermes process removes it.
 - **The sandbox is not optional.** It is the same one a loop's reviewer runs in, and there is no
   flag to go without it. The project's dependencies are fetched on the host first, as a loop
   does, into that temporary directory.

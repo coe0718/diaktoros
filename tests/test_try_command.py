@@ -2,8 +2,11 @@
 
 The turn is the real one (``test_try_turn``'s stand-ins for the sandbox process, the model proxy
 and GitHub); the command is driven through the real ``hermes dk`` parser. What is checked here is
-the command's own promises: what it prints, what it refuses to start, and that the Hermes home
-holds exactly what it held before, however the run ends.
+the command's own promises: what it prints, what it refuses to start, and what it leaves.
+
+Asking Hermes for the profile's model is a stand-in in most tests (``resolve``). ``RealResolution``
+runs the real ``seat_model.resolve_profile`` and its lock, with only Hermes's own process stubbed,
+because that call is the one part of the command that touches the Hermes home.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import contextlib
@@ -11,6 +14,7 @@ import io
 import json
 import os
 import pathlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -78,8 +82,11 @@ class Command(unittest.TestCase):
             raise seat_model.SeatModelError(self.profile_error)
         return self.reviewer
 
-    def dk(self, *argv, env=None, token=TOKEN):
-        """``(exit status, what it printed)`` for ``hermes dk try ARGV``."""
+    def dk(self, *argv, env=None, token=TOKEN, resolve=None):
+        """``(exit status, what it printed)`` for ``hermes dk try ARGV``.
+
+        ``resolve``: what stands in for ``seat_model.resolve_profile`` (default: ``self.resolve``);
+        ``False`` leaves the real one in place."""
         args = commands_doc.parser().parse_args(["try", *argv])
         out = io.StringIO()
         real_temp = tempfile.TemporaryDirectory
@@ -94,7 +101,8 @@ class Command(unittest.TestCase):
                 mock.patch.object(selftest, "check_runtime", side_effect=self.check_runtime), \
                 mock.patch("diaktoros.runtime_detect.detect", side_effect=self.detect), \
                 mock.patch.object(selftest, "_sandbox_prerequisites", side_effect=self.prerequisites), \
-                mock.patch.object(seat_model, "resolve_profile", side_effect=self.resolve), \
+                (contextlib.nullcontext() if resolve is False else mock.patch.object(
+                    seat_model, "resolve_profile", side_effect=resolve or self.resolve)), \
                 mock.patch.object(try_command.tempfile, "TemporaryDirectory", side_effect=temp), \
                 contextlib.redirect_stdout(out):
             code = self.turn.review(call=lambda: args.func(args))
@@ -112,7 +120,8 @@ class Command(unittest.TestCase):
         self.assertIn("Nothing was posted to GitHub and nothing was installed.", out)
         self.assertIn(("profile", "vex", "reviewer"), self.asked)
 
-    def test_the_hermes_home_holds_what_it_held_before_however_the_run_ends(self):
+    def test_its_own_code_leaves_the_hermes_home_as_it_was_however_the_run_ends(self):
+        # With the profile's model handed to it (see RealResolution for what asking Hermes adds).
         endings = {
             "a review": (lambda sock: broker_ipc.request(
                 "review", verdict="APPROVE", body=test_try_turn.FINE, socket_path=sock), 0),
@@ -268,6 +277,41 @@ class Command(unittest.TestCase):
         self.assertIn(("runtime", runtime_file, '{"mine": true}'), self.asked)
         self.assertEqual(runtime_file.read_text(), '{"mine": true}')
 
+    def test_a_secret_with_an_escape_character_inside_it_is_not_put_back_together(self):
+        # Redact-then-strip printed it whole: the redactor did not match the split secret, and
+        # stripping the escape rejoined it. Every printed field that is not this command's own.
+        split = TOKEN[:9] + "\x1b" + TOKEN[9:]
+        key = "MODEL" + "\x07" + "-KEY"
+        self.turn.agent = lambda sock: broker_ipc.request(
+            "review", verdict="REQUEST_CHANGES", socket_path=sock,
+            body=f"token {split} key {key}\n\nNot verified: nothing")
+        code, out = self.dk("--repo", "acme/widgets", "--pr", "7")
+        self.assertEqual(code, 0)
+        self.assertIn("token [REDACTED] key [REDACTED]\n", out)
+        self.assertNotIn(TOKEN, out)
+        self.assertNotIn("MODEL-KEY", out)
+
+        self.turn.agent, self.turn.last_words = (lambda sock: None), f"died holding {split}"
+        code, out = self.dk("--repo", "acme/widgets", "--pr", "7")
+        self.assertEqual(code, 1)
+        self.assertIn("    died holding [REDACTED]\n", out)
+        self.assertNotIn(TOKEN, out)
+
+        self.runtime_problems = [("runtime:venv", f"{split} is not a venv", f"move {split}")]
+        code, out = self.dk("--repo", "acme/widgets", "--pr", "7")
+        self.assertEqual(code, 2)
+        self.assertIn("  ✗ runtime:venv: [REDACTED] is not a venv\n      fix: move [REDACTED]\n", out)
+        self.assertNotIn(TOKEN, out)
+
+    def test_a_branch_named_after_a_secret_is_redacted_like_everything_else(self):
+        self.turn.s.pr["head"]["ref"] = TOKEN
+        self.turn.s.pr["base"]["ref"] = "MODEL-KEY"
+        code, out = self.dk("--repo", "acme/widgets", "--pr", "7")
+        self.assertEqual(code, 0, out)
+        self.assertIn("([REDACTED] into [REDACTED])\n", out)
+        self.assertNotIn(TOKEN, out)
+        self.assertNotIn("MODEL-KEY", out)
+
     def test_nothing_a_model_or_github_wrote_can_drive_the_terminal(self):
         self.turn.s.pr["head"]["repo"] = {"full_name": "mallory/widgets"}
         self.turn.s.pr["draft"] = True
@@ -302,6 +346,71 @@ class Command(unittest.TestCase):
             self.dk("--repo", "acme/widgets", "--pr", "7")
             self.dk("--repo", "acme/widgets", "--pr", "7", "--timeout", "45")
         self.assertEqual(seen, [config.DEFAULT_TURN_BUDGET_S, 45])
+
+
+class RealResolution(unittest.TestCase):
+    """The one call that touches the Hermes home: asking Hermes for the profile's model.
+
+    ``seat_model.resolve_profile``, ``run_resolver`` and ``profile_lock`` are the real ones. Only
+    the Hermes process itself is a stand-in, so what Hermes writes in its own home (a refreshed
+    OAuth token, its provider-plugin copy) is outside what this can show; ``docs/commands.md``
+    says so."""
+
+    ANSWER = {"key": "MODEL-KEY", "model": "m", "provider": "openrouter", "requested": "openrouter",
+              "api_mode": "chat_completions", "base_url": "https://openrouter.ai/api/v1",
+              "auth": "api_key"}
+
+    def setUp(self):
+        self.c = Command("test_it_prints_the_review_what_it_looked_at_and_what_it_is_not")
+        self.c.setUp()
+        self.addCleanup(self.c.doCleanups)
+        self.assertFalse((self.c.home / "state").exists())
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.c.home / "state", True))
+
+    def hermes(self, argv, **kw):
+        self.children.append({"home": kw["env"]["HERMES_HOME"], "mode": argv[-2],
+                              "lock_held": self.lock_is_held()})
+        return subprocess.CompletedProcess(argv, 0, json.dumps(self.ANSWER).encode(), b"")
+
+    def lock_is_held(self) -> bool:
+        import fcntl
+        for path in (self.c.home / "state" / "diaktoros-seat-locks").glob("*.lock"):
+            with open(path, "a") as handle:
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    return True
+        return False
+
+    def test_asking_for_the_model_leaves_the_profiles_empty_lock_and_nothing_else(self):
+        self.children = []
+        self.c.detected = {"source": str(self.c.turn.root / "source"),
+                         "venv": str(self.c.turn.root / "venv"), "runtime": "/r"}
+        before = tree(self.c.home)
+        with mock.patch.object(seat_model.subprocess, "run", side_effect=self.hermes):
+            code, out = self.c.dk("--repo", "acme/widgets", "--pr", "7", "--reviewer-profile",
+                                "vex", resolve=False)
+        self.assertEqual(code, 0, out)
+        self.assertIn("reviewer: profile vex: openrouter / m via openrouter.ai", out)
+        after = tree(self.c.home)
+        new = {path: value for path, value in after.items() if path not in before}
+        locks = [p for p in new if p.startswith("state/diaktoros-seat-locks/")]
+        self.assertEqual(len(locks), 1, new)
+        self.assertEqual(set(new) - set(locks), {"state", "state/diaktoros-seat-locks"})
+        self.assertEqual(new[locks[0]], (False, b""), "an empty file")
+        self.assertEqual({path: after[path] for path in before}, before, "nothing else changed")
+        # The lock did its job: Hermes ran as that profile, with the lock held, and it is free now.
+        self.assertEqual(self.children, [{"home": str(self.c.home / "profiles" / "vex"),
+                                          "mode": "resolve", "lock_held": True}])
+        self.assertFalse(self.lock_is_held())
+        self.assertFalse(list((self.c.home / "profiles" / "vex").glob("*.lock")),
+                         "the lock is in Diaktoros's state, never in the profile")
+
+        # A second run finds the lock there and adds nothing.
+        with mock.patch.object(seat_model.subprocess, "run", side_effect=self.hermes):
+            self.assertEqual(self.c.dk("--repo", "acme/widgets", "--pr", "7", "--reviewer-profile",
+                                     "vex", resolve=False)[0], 0)
+        self.assertEqual(tree(self.c.home), after)
 
 
 if __name__ == "__main__":
