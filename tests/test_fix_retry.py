@@ -430,6 +430,29 @@ class Worker(tsm.Base):
         self.assertEqual(row[0], "failed")
         self.assertEqual(self.owed(), run_id)
 
+    def test_an_operators_retry_starts_the_row_afresh(self):
+        # Review of #2867 round 5, F6: ``hermes dk retry`` and ``unstick`` reset the row's retries,
+        # and the record of #144's re-run with them, however the re-run ended. The automatic
+        # re-arms (a pre-launch failure, above) keep it.
+        for end in (lambda: 1, self.unpublished):
+            with self.subTest(re_run_ended=end):
+                self.setUp()
+                _, run_id = self.run_fix(self.unpublished)
+                row, _ = self.run_fix(end, again=run_id)
+                self.assertEqual(row[0], "failed", "the re-run was the row's one")
+                with mock.patch.object(config, "by_repo", return_value=self.loop):
+                    self.assertEqual(self.sup.retry(run_id), "pending")
+                row, _ = self.run_fix(lambda: 1, again=run_id)
+                self.assertEqual(row[:2], ("waiting", "turn exited with status 1"))
+        # A redelivered event re-arms the row automatically: it keeps the record.
+        self.setUp()
+        _, run_id = self.run_fix(self.unpublished)
+        self.run_fix(lambda: 1, again=run_id)
+        self.assertEqual(self.sup.submit("d-plain", "acme/widgets", 7, tsm.HEAD, "fixer"),
+                         "rearmed")
+        row, _ = self.run_fix(lambda: 1, again=run_id)
+        self.assertEqual(row[:2], ("failed", "turn exited with status 1"))
+
     def test_a_reply_with_no_usage_is_still_an_answer(self):
         # Review of #2867 round 3, F5: the provider reported no usage, so no output tokens.
         row, _ = self.run_fix(lambda: 1, key=RETRY, observed={"tokens_out": 0, "answered": 1})

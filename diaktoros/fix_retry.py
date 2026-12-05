@@ -85,7 +85,7 @@ def retryable(run: sqlite3.Row) -> bool:
 
 def settle(turn) -> None:
     """The attempt of a verdict's fix turn that has had its one re-run (a retry, or the gate's
-    row from #144's re-run on: ``unpublished_before``, which keeps ``reran``) ends there once its model
+    row from #144's re-run on: ``reran``, until an operator's retry) ends there once its model
     answered (the proxy relayed a reply, ``answered``, usage reported or not): no backed-off
     retry after a non-zero exit, no wait for a held account (the hold stands for other turns),
     so its ``failed`` notice names ``unstick`` at once. One that never reached the model
@@ -94,7 +94,7 @@ def settle(turn) -> None:
     if row is None or row['seat'] != 'fixer':
         return
     key = row['turn_key']
-    reran = not key and run_supervisor.unpublished_before(row)
+    reran = not key and bool(dict(row).get('reran'))
     if (is_retry(key) or reran) and int(turn.observed.get('answered') or 0) > 0:
         turn.retry, turn.paced_until = False, None
 

@@ -591,7 +591,8 @@ def _conflicts_at_head(pr: object, head: str) -> bool:
 def unpublished_before(row) -> bool:
     """Whether this run was granted #144's re-run: its last attempt exited without calling the
     broker, or an earlier one did (``reran``, written when the re-run was granted, so a
-    pre-launch failure of the re-run that overwrites ``error`` does not lose it, #2789)."""
+    pre-launch failure of the re-run that overwrites ``error`` does not lose it, #2789; an
+    operator's retry clears it)."""
     return UNPUBLISHED in (row['error'] or '') or bool(dict(row).get('reran'))
 
 
