@@ -104,15 +104,17 @@ def _loads_script(text: str, script: str) -> bool:
 def _about(layer: set[str]):
     """Whether a test that loads a gate script is about a module of ``layer`` (#1662): its name
     shares a word with the module's (``test_stacked_reconciliation``, ``watch_stacked``), or it
-    names one of the module's public functions or classes."""
+    names one of the module's public functions or classes. A module that can't be read or parsed
+    (the code being fixed may not compile) names none, as in ``_module_imports``."""
     words = {w.rstrip("s") for m in layer for w in m.split("_") if len(w) > 3 and w != "watch"}
     defined = set()
     for module in layer:
-        path = PACKAGE / f"{module}.py"
-        if path.is_file():
-            defined.update(node.name for node in ast.parse(path.read_text()).body
-                           if isinstance(node, (ast.FunctionDef, ast.ClassDef))
-                           and not node.name.startswith("_"))
+        try:
+            body = ast.parse((PACKAGE / f"{module}.py").read_text()).body
+        except (OSError, SyntaxError, ValueError):
+            continue
+        defined.update(node.name for node in body if isinstance(node, (ast.FunctionDef, ast.ClassDef))
+                       and not node.name.startswith("_"))
     named = re.compile(r"\b(?:" + "|".join(sorted(defined)) + r")\b") if defined else None
     return lambda test, text: (bool(words & {w.rstrip("s") for w in test.split("_")[1:]})
                                or bool(named and named.search(text)))

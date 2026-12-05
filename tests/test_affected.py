@@ -117,6 +117,24 @@ class Select(unittest.TestCase):
         order = affected.select(["diaktoros/watch_conflicts.py"])
         self.assertGreater(order.index("test_stall_head_moved"), order.index("run_tests"))
 
+    def test_a_module_that_does_not_parse_still_selects_its_tests_1662(self):
+        # #1662 review: ranking the tests that load a gate script parses the changed module. A
+        # syntax error there (the code being fixed) must not crash the selection, so the tests
+        # that import it still run and report it.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for part in ("diaktoros", "tests", "scripts"):
+                (root / part).mkdir()
+            (root / "diaktoros" / "example.py").write_text("def broken(:\n")
+            (root / "tests" / "test_example.py").write_text("from diaktoros import example\n")
+            (root / "scripts" / "gate.py").write_text("from diaktoros import example\n")
+            (root / "tests" / "test_sweep.py").write_text("import gate\n")
+            with mock.patch.multiple(affected, PACKAGE=root / "diaktoros", TESTS=root / "tests",
+                                     SCRIPTS=root / "scripts"):
+                order = affected.select(["diaktoros/example.py"])
+        self.assertEqual(order[:2], ["test_home_guard", "test_example"])
+        self.assertIn("test_sweep", order)
+
     def test_the_default_budget_reaches_them_and_the_harness_1662(self):
         # #1662 review: the tests that only load watchdog.py came first, alphabetically mixed
         # with the direct ones, and a 360 s budget ran out before test_turn_budget,
