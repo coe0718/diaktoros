@@ -460,15 +460,20 @@ def check_update_behind(loop: dict, offline: bool = False) -> doctor.Check | Non
                             "be read), so a base merge would be refused",
                             f"give {login} write access to {loop['repo']}, or {off}")
     strict, unread = doctor.base_requires_up_to_date(loop)
-    if strict is not True:
-        why = (f"{loop['base']} does not require branches to be up to date" if strict is False
-               else f"could not read whether {loop['base']} requires up-to-date branches ({unread})")
-        fixes = "; an issue fix still merges a moved base if clean and workflow-free" if config.issue_fixes_enabled(loop) else ""
+    require = (f"require branches to be up to date before merging on {loop['base']} (branch "
+               "protection or a ruleset: 'strict required status checks')")
+    fixes = "; an issue fix still merges a moved base if clean and workflow-free" if config.issue_fixes_enabled(loop) else ""
+    if strict is None:                          # #1167: a 403 on classic protection is normal
         return doctor.Check("update-behind", doctor.UNKNOWN,
-                            f"on — {login} can push, but {why}: GitHub then never reports a PR "
-                            f"`behind`, so the host merges nothing into an open loop PR{fixes}",
-                            f"require branches to be up to date before merging on {loop['base']} "
-                            "(branch protection or a ruleset: 'strict required status checks')")
+                            f"on — {login} can push, but whether it ever merges can't be "
+                            f"confirmed: could not read whether {loop['base']} requires "
+                            f"up-to-date branches ({unread}); it merges only into a PR GitHub "
+                            f"reports `behind`{fixes}", f"if {loop['base']} doesn't already, {require}")
+    if strict is False:
+        return doctor.Check("update-behind", doctor.UNKNOWN,
+                            f"on — {login} can push, but {loop['base']} does not require branches "
+                            "to be up to date: GitHub then never reports a PR `behind`, so the "
+                            f"host merges nothing into an open loop PR{fixes}", require)
     return doctor.Check("update-behind", doctor.VERIFIED,
                         f"on — {login} merges {loop['base']} into a behind loop PR when the merge "
                         "is clean; an approved head's approval carries over only when the base's "

@@ -881,6 +881,18 @@ class Doctor(Base):
         self.assertEqual(self.check(strict=(False, "")).status, doctor.UNKNOWN)
         self.assertEqual(self.check(offline=True).status, doctor.UNKNOWN)
 
+    def test_an_unreadable_rule_says_it_cannot_confirm_not_that_nothing_merges_1167(self):
+        # Reading classic protection needs admin: a 403 is normal on a base that does require
+        # up-to-date branches, so the host may well merge. Only "can't confirm" is true.
+        from diaktoros import doctor
+        got = self.check(strict=(None, "classic branch protection: HTTP 403"))
+        self.assertEqual(got.status, doctor.UNKNOWN)
+        self.assertIn("can't be confirmed", got.detail)
+        self.assertIn("HTTP 403", got.detail)
+        for never in ("never reports", "merges nothing"):
+            self.assertNotIn(never, got.detail)
+        self.assertIn("merges nothing", self.check(strict=(False, "")).detail)
+
 
 if __name__ == "__main__":
     unittest.main()

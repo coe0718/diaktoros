@@ -1,8 +1,9 @@
 """A CI-fix turn that declines to push (#1526): a failure no push of this PR's should fix.
 
 The CI-fix prompt tells the fixer not to push in two cases: the failure is not in the PR's code (a
-flaky job, an outage, a workflow problem), or all that fails is a file over a size limit, which is
-a maintainer's call (``prompts.size_limit_rule``). Before this, the turn's reason went to its
+flaky job, an outage, a workflow problem), or all that fails is a file over a size limit, or a
+function over one that it can't split keeping what it does, which is a maintainer's call
+(``prompts.size_limit_rule``, #1737). Before this, the turn's reason went to its
 summary, which nothing publishes, and the turn ended unpublished: recorded as failed and retried, a
 decision that cannot change re-run up to four times.
 
@@ -33,7 +34,7 @@ from .util import log
 
 PREFIX = "DECLINE:"           # the request's verdict field: ``DECLINE:<kind>``
 # Each kind, and the maintainer's move it leaves.
-KINDS = {"size-limit": "split the file over its limit, or raise its baseline",
+KINDS = {"size-limit": "split the file or function over its limit, or raise its baseline",
          "not-this-pr": "re-run the failed job, or fix what broke outside this PR",
          "needs-a-person": "merge the base by hand, resolving the files named above"}
 # The kinds a conflict-resolution turn declines with (#2034); every other kind is a CI fix's.

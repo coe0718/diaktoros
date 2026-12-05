@@ -53,7 +53,14 @@ class FixerRules(unittest.TestCase):
             with self.subTest(prompt=name):
                 text = flat(getattr(prompts, name))
                 self.assertIn(rule, text)
-                self.assertIn("never raise or add a baseline", text)
+                self.assertIn("never raise or add a baseline to get under a limit", text)
+                # #1737: a rename or move makes a function new under its new name, and the size
+                # check asks for its entry to move; the rule says that edit is the one allowed.
+                self.assertIn("when you rename or move a baselined function, move its entry to "
+                              "the new name, at the same value", text)
+                # #1737: a function that cannot be split keeping its behaviour has a way out.
+                self.assertIn("A function you can't split without changing what it does is "
+                              "handled as a file is, naming the function.", text)
                 self.assertIn("Split a **function** that is over its limit: move one cohesive part "
                               "of it", text)
                 self.assertIn("keep the behaviour and output exactly the same", text)

@@ -39,19 +39,25 @@ def size_limit_rule(first: str, indent: str, then: str) -> str:
     """What a fixer does when a check fails on a size limit the repository enforces (#1349): never
     squeeze code under it. A function over its limit is split by the fixer, a helper taking part
     of it; a file over its limit is a maintainer's call, since splitting one moves code between
-    modules. One text for every fixer prompt; ``then`` is what this turn does about a file
-    (publish and say so, or don't push)."""
+    modules. A rename or move of a baselined function is the one baseline edit it may make, and
+    a function that can't be split without changing what it does goes the file's way (#1737).
+    One text for every fixer prompt; ``then`` is what this turn does about a file (publish and
+    say so, or don't push)."""
     import textwrap
     text = ("**Don't squeeze code under a size limit.** If a check fails because a file or "
             "function is over a size limit the repository enforces, don't compress code to fit it "
             "(no joined lines, deleted comments or docstrings, or shortened names), and never "
-            "raise or add a baseline. Split a **function** that is over its limit: move one "
-            "cohesive part of it (a step, a branch, a block of bookkeeping) into a helper with "
-            "its own docstring, keep the behaviour and output exactly the same, and run the size "
-            "check again; if it then asks for a baseline to be lowered, do that. A **file** over "
-            "its limit is different: splitting it moves code between modules, which is a "
-            "maintainer's call. " + then)
-    return textwrap.fill(text, width=99, initial_indent=first, subsequent_indent=indent) + "\n"
+            "raise or add a baseline to get under a limit. The one baseline edit the check asks "
+            "for by hand is a move: when you rename or move a baselined function, move its entry "
+            "to the new name, at the same value. Split a **function** that is over its "
+            "limit: move one cohesive part of it (a step, a branch, a block of bookkeeping) into a "
+            "helper with its own docstring, keep the behaviour and output exactly the same, and "
+            "run the size check again; if it then asks for a baseline to be lowered, do that. A "
+            "**file** over its limit is different: splitting it moves code between modules, which "
+            "is a maintainer's call. A function you can't split without changing what it does is "
+            "handled as a file is, naming the function. " + then)
+    return textwrap.fill(text, width=99, initial_indent=first, subsequent_indent=indent,
+                         break_on_hyphens=False) + "\n"
 
 
 DECLINE = ("`python -P -m diaktoros.broker_client request_review --answers-file /tmp/why.md "
@@ -65,13 +71,16 @@ def decline_rule(indent: str) -> str:
     text = ("**Declining.** When no push fixes the failure, don't push and don't just say so in "
             "your summary: nothing publishes it, and the turn would be retried as a failure. Write "
             "a few sentences to `/tmp/why.md` (which check failed, why no push of this PR fixes "
-            "it, with evidence: for a size limit, which file is over which limit) and end with "
+            "it, with evidence: for a size limit, which file is over which limit, or which "
+            "function you can't split and why) and end with "
             + DECLINE.format(kind="not-this-pr") + " (a flaky job, an outage, a workflow problem) "
-            "or " + DECLINE.format(kind="size-limit") + " (only a file over its size limit "
-            "fails). The host posts it once on the PR as your answers and tells a maintainer, and "
+            "or " + DECLINE.format(kind="size-limit") + " (only a file over its size limit, or a "
+            "function over one that you can't split without changing what it does, fails). The "
+            "host posts it once on the PR as your answers and tells a maintainer, and "
             "the turn ends: it is never retried. Only this turn may decline, and only with "
             "nothing pushed.")
-    return textwrap.fill(text, width=99, initial_indent=indent, subsequent_indent=indent) + "\n"
+    return textwrap.fill(text, width=99, initial_indent=indent, subsequent_indent=indent,
+                         break_on_hyphens=False) + "\n"
 
 
 def code_rules(what: str, where: str) -> str:
@@ -829,7 +838,8 @@ def fixer_check_section(loop: dict, ci_fix: bool = False, summary: bool = False)
             "lost, and a PR that states its gaps is still reviewed. Never end the turn "
             "unpublished because the check did not pass (#542). "
             + ("The one exception, in this CI-fix turn: when all that fails is a file over a "
-               "size limit the repository enforces, don't publish: decline it (step 2 above). "
+               "size limit the repository enforces, or a function over one that you can't split "
+               "without changing what it does, don't publish: decline it (step 2 above). "
                if ci_fix else "")
             + "If it cannot run in this sandbox, say so in " + where + ". If it "
             "passes but its output reports modules it did not run (for example `not run (past "
