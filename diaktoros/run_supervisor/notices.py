@@ -1,7 +1,7 @@
 """The operator notices (#1349, moved out of the core): the alert for a run that ends failed or
 uncertain (``notify``, claim-before-send, one per run) with its wording (``_notice_message``,
-``_dispute_message``, ``_ruling_message``), and the observer's ``failed`` notice
-(``failure_notice``).
+``_dispute_message``, ``_ruling_message``), the observer's ``failed`` notice
+(``failure_notice``), and its ``ruling`` notice (``ruling_feed``, recovered by the drain, #2755).
 
 ``OperatorNotices`` is a mixin: ``Supervisor`` inherits it, so ``Supervisor(db).notify(...)`` and
 a test's ``patch.object(Supervisor, ...)`` work as before, with one binding. It uses the
@@ -21,6 +21,18 @@ FEED_YOU = "you — the adjudicator never merges"
 FEED_FIXER = "fixer — it answers the upheld shadow review; the adjudicator never merges"
 
 
+def feed_clause(row) -> str:
+    """The feed's ``ruling`` clause for the ruling's PR comment (#2755): a posted one's link, or
+    how far it got; nothing when no adjudicator identity is configured."""
+    if row['comment'] == 'posted':
+        return (f" · comment https://github.com/{row['repo']}/pull/{row['pr']}"
+                f"#issuecomment-{row['comment_id']}")
+    return {'denied': ' · PR comment not posted',
+            'pending': ' · PR comment not attempted (delivery interrupted)',
+            'posting': ' · PR comment POST outcome unknown',
+            'uncertain': ' · PR comment POST outcome unknown'}.get(row['comment'], '')
+
+
 class OperatorNotices:
     """The operator-notice methods of :class:`~diaktoros.run_supervisor.Supervisor`."""
 
@@ -32,6 +44,43 @@ class OperatorNotices:
         except Exception:
             rows = []
         return FEED_FIXER if rows and self._fixer_answers(rows[0]) else FEED_YOU
+
+    def ruling_feed(self, loop: dict, run_id: str) -> None:
+        """The observer feed's ``ruling`` notice, sent after the PR comment so it can say how that
+        went (#2755). It carries the fact (verdict, counts, the comment), never the model's reason
+        text, and its key is the ruling's turn, so a second call never sends it twice."""
+        from .. import observer, state as state_mod
+        [row] = self.rulings(run_id=run_id)
+        turn_key = row['turn_key']
+        rounds = turn_key.split(':', 1)[1] if turn_key.startswith('breach:') else '?'
+        sent = observer.notify(loop, state_mod.state_for(loop), 'ruling', int(row['pr']),
+                               row['head'], identity=turn_key,
+                               outcome=(f"{row['verdict']} · {rounds}/{loop['cap']} verdicts"
+                                        + feed_clause(row)),
+                               next_turn=self.ruling_next_turn(run_id))   # #2495
+        self.ruling_status(run_id, observer='sent' if sent else 'unsent')
+
+    def _recover_ruling_feeds(self) -> None:
+        """The feed notice of a ruling whose run ended or was lost first (a crash mid-delivery),
+        sent once by the outbox drain, saying how far the comment got (#2755)."""
+        from .. import config
+        with self._connect() as con:
+            rows = con.execute(
+                "SELECT x.run_id,x.repo FROM rulings x LEFT JOIN runs r ON r.id=x.run_id "
+                "WHERE x.observer='pending' AND COALESCE(r.state,'') NOT IN "
+                "('claimed','launching','running') ORDER BY x.created,x.run_id LIMIT 20").fetchall()
+        for row in rows:
+            try:
+                loop = config.by_repo(row['repo'])
+                if loop:
+                    self.ruling_feed(loop, row['run_id'])
+                else:
+                    self.ruling_status(row['run_id'], observer='skipped')
+            except Exception:
+                try:
+                    self.ruling_status(row['run_id'], observer='unsent')
+                except Exception:
+                    pass
 
     def _dispute_message(self, row) -> str:
         comment = row['comment']
@@ -266,6 +315,7 @@ class OperatorNotices:
 
     def _notify_rulings(self, deliver) -> int:
         """The rulings part of :meth:`notify` (moved out whole for #2755's hold)."""
+        self._recover_ruling_feeds()
         count = 0
         # Every ruling reaches the operator here, whatever the observer feed's configuration,
         # mute or event filter: the feed is best effort, this outbox is the guaranteed path.

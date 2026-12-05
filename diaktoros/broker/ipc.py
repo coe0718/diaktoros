@@ -1054,15 +1054,9 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
         self.completed = True
         try:
             _deliver_ruling(self._loop, self.scope, supervisor, recorded["turn_key"], verdict, body)
-        except Exception as exc:
-            # Already durable, and the operator outbox reports it regardless. A comment never
-            # attempted is settled, so that notice is not held for it (#2755); a 'posting' one
-            # stays, and the run's end releases its notice as POST unknown.
-            try:
-                supervisor.ruling_status(self.scope.run_id, comment="denied",
-                                         comment_error=f"delivery failed: {type(exc).__name__}")
-            except Exception:
-                pass
+        except Exception:
+            # Already durable, and the operator outbox reports it regardless.
+            pass
         from .. import merge_check
         merge_check.refresh_quietly(self._loop, self.scope.number)       # #1163: a ruling
         if verdict == "REJECT" and self.scope.shadow_run:
@@ -1276,7 +1270,6 @@ def _deliver_ruling(launch_loop: dict, scope: RunScope, supervisor, turn_key: st
                     verdict: str, body: str) -> None:
     """The PR comment, only for a configured identity, then the observer notice (best effort),
     which says how the comment went and links a posted one (#2755)."""
-    from .. import observer, state as state_mod
     # Delivery follows the host's current configuration, not the launch snapshot: an identity
     # the operator removed since launch must not comment. A vanished or re-pointed loop gets
     # neither delivery; the outbox (run ledger) still carries the ruling.
@@ -1289,34 +1282,36 @@ def _deliver_ruling(launch_loop: dict, scope: RunScope, supervisor, turn_key: st
         supervisor.ruling_status(scope.run_id, observer="skipped", comment="denied",
                                  comment_error="loop configuration changed")
         return
-    comment = _post_ruling(loop, scope, supervisor, turn_key, verdict, body)
-    rounds = turn_key.split(":", 1)[1] if turn_key.startswith("breach:") else "?"
-    # The feed carries the fact (verdict, counts, the comment's outcome), never the model's reason
-    # text — that goes to the operator outbox and, when configured, the PR. See observer.notify.
-    sent = observer.notify(loop, state_mod.state_for(loop), "ruling", scope.number, scope.head,
-                           identity=turn_key,
-                           outcome=f"{verdict} · {rounds}/{loop['cap']} verdicts{comment}",
-                           next_turn=supervisor.ruling_next_turn(scope.run_id))   # #2495
-    supervisor.ruling_status(scope.run_id, observer="sent" if sent else "unsent")
+    try:
+        _post_ruling(loop, scope, supervisor, turn_key, verdict, body)
+    except Exception as exc:
+        # Settled, so the feed and the operator notice say so now rather than wait for the run's
+        # end (#2755); a 'posting' comment stays, as its POST may have been sent.
+        try:
+            supervisor.ruling_status(scope.run_id, comment="denied",
+                                     comment_error=f"delivery failed: {type(exc).__name__}")
+        except Exception:
+            pass
+    supervisor.ruling_feed(loop, scope.run_id)
 
 
 def _post_ruling(loop: dict, scope: RunScope, supervisor, turn_key: str, verdict: str,
-                 body: str) -> str:
-    """Post the ruling's PR comment and record how it went; the feed's clause for it."""
+                 body: str) -> None:
+    """Post the ruling's PR comment and record how it went."""
     if not config.adjudicator_login(loop):
         supervisor.ruling_status(scope.run_id, comment="none")
-        return ""
+        return
     try:
         login = ruling_comment.authorize_ruling_comment(
             loop, repo=scope.repo, number=scope.number, head=scope.head, branch=scope.branch,
             shadow=bool(scope.shadow_run))
     except broker.BrokerDenied as exc:
         supervisor.ruling_status(scope.run_id, comment="denied", comment_error=str(exc)[:200])
-        return " · PR comment not posted"
+        return
     except Exception as exc:
         supervisor.ruling_status(scope.run_id, comment="denied",
                                  comment_error=f"authorization failed: {type(exc).__name__}")
-        return " · PR comment not posted"
+        return
     # Durable intent before the POST: a crash after it is reported as uncertain, never replayed.
     supervisor.ruling_status(scope.run_id, comment="posting")
     try:
@@ -1328,10 +1323,8 @@ def _post_ruling(loop: dict, scope: RunScope, supervisor, turn_key: str, verdict
     except Exception as exc:
         supervisor.ruling_status(scope.run_id, comment="uncertain",
                                  comment_error=f"POST outcome unknown: {_why(exc)}")
-        return " · PR comment POST outcome unknown"
+        return
     supervisor.ruling_status(scope.run_id, comment="posted", comment_id=comment_id)
-    return (f" · comment https://github.com/{scope.repo}/pull/{scope.number}"
-            f"#issuecomment-{comment_id}")
 
 
 def serve_in_thread(server: RunBroker) -> threading.Thread:

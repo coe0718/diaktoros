@@ -527,6 +527,27 @@ class Ruling(Base):
         messages = []
         self.assertEqual(Supervisor(self.db).notify(messages.append), 1)
         self.assertIn("not posted (delivery failed: RuntimeError)", messages[0])
+        # Review round 3: the feed notice still goes out, saying so.
+        self.assertEqual(observer.notify.call_args.kwargs["outcome"],
+                         "ACCEPT · 3/3 verdicts · PR comment not posted")
+        self.assertEqual(self.recorded()[0]["observer"], "sent")
+
+    def test_a_feed_notice_lost_with_its_run_is_sent_once_by_the_outbox_drain(self):
+        # #2755 review round 3: a process that died mid-POST left the ruling with no feed notice.
+        self.configure_identity()
+        self.sup.record_ruling(self.run_id, REPO, 7, HEAD, "REJECT", "src/x.rs:1 panics.")
+        self.sup.ruling_status(self.run_id, comment="posting")
+        Supervisor(self.db).notify(lambda message: None)
+        observer.notify.assert_not_called()      # the run may still deliver it
+        with ledger.connect(self.db) as con:
+            con.execute("UPDATE runs SET state='uncertain'")
+        for _ in range(2):
+            Supervisor(self.db).notify(lambda message: None)
+        observer.notify.assert_called_once()
+        args, kwargs = observer.notify.call_args
+        self.assertEqual((args[2:5], kwargs["identity"]), (("ruling", 7, HEAD), "breach:3"))
+        self.assertEqual(kwargs["outcome"], "REJECT · 3/3 verdicts · PR comment POST outcome unknown")
+        self.assertEqual(self.recorded()[0]["observer"], "sent")
 
     def test_the_observer_notice_says_how_the_comment_went_and_links_it(self):
         # #2755 review F2: the feed went out before the POST, so it never linked the comment.

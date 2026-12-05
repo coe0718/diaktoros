@@ -350,7 +350,7 @@ The `observer` block is an optional **delivery-only feed**, not a model seat. It
 | `verdict` | Changes requested: fixer queued or held for the operator under push-off policy. |
 | `approved` | Reviewer approved. |
 | `escalation` | Durable breach marker written (the spent cap, or an escalation for a ruling before it); next is adjudication or the operator. |
-| `ruling` | Isolated adjudicator recorded a ruling; the reason also reaches the operator outbox. Sent after the PR comment (`seats.adjudicator.login`), it links a posted comment or says it was not posted or its POST outcome is unknown (#2755). |
+| `ruling` | Isolated adjudicator recorded a ruling; the reason also reaches the operator outbox. Sent after the PR comment (`seats.adjudicator.login`), it links a posted comment or says it was not posted or its POST outcome is unknown (#2755). A ruling whose run ended or was lost before it was sent gets it once from the operator outbox drain, saying how far the comment got. |
 | `stall` | Watchdog reports a quiet/stuck head. |
 | `closed` | PR merged or abandoned and cleanup attempted; sent only for PRs this loop worked on (reviewed author, or breach, transition, queue or observer-ledger state). |
 | `triaged` | Issue triage ended (labels, none fit, skipped, denied, uncertain). Links the issue. |
