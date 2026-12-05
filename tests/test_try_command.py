@@ -8,6 +8,7 @@ holds exactly what it held before, however the run ends.
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import contextlib
 import io
+import json
 import os
 import pathlib
 import sys
@@ -48,13 +49,22 @@ class Command(unittest.TestCase):
         self.profile_error = ""
         self.asked = []
         self.scratch = []
+        # What this host's paths are detected as, asked only when there is no runtime file.
+        self.detected = {"source": "/s", "venv": "/v", "runtime": "/r"}
+        self.detections = 0
 
     def check_runtime(self, report, path):
         self.asked.append(("runtime", pathlib.Path(path), pathlib.Path(path).read_text()
                            if pathlib.Path(path).is_file() else None))
+        self.private = selftest._private_file(pathlib.Path(path))[0]   # the real check's first rule
         for name, detail, fix in self.runtime_problems:
-            report.add("runtime", name, selftest.FAIL, detail, fix)
+            report.add("runtime", name, selftest.FAIL, detail.format(path=path),
+                       fix.format(path=path))
         return None if self.runtime_problems else self.runtime
+
+    def detect(self):
+        self.detections += 1
+        return self.detected
 
     def prerequisites(self, report, native):
         if self.sandbox_problem:
@@ -82,6 +92,7 @@ class Command(unittest.TestCase):
         environ.update({"GH_TOKEN": token} if env is None else env)
         with mock.patch.dict(os.environ, environ, clear=True), \
                 mock.patch.object(selftest, "check_runtime", side_effect=self.check_runtime), \
+                mock.patch("diaktoros.runtime_detect.detect", side_effect=self.detect), \
                 mock.patch.object(selftest, "_sandbox_prerequisites", side_effect=self.prerequisites), \
                 mock.patch.object(seat_model, "resolve_profile", side_effect=self.resolve), \
                 mock.patch.object(try_command.tempfile, "TemporaryDirectory", side_effect=temp), \
@@ -213,23 +224,47 @@ class Command(unittest.TestCase):
     def test_with_no_runtime_file_the_detected_paths_are_checked_from_a_copy_and_none_is_written(self):
         runtime_file = selftest.runtime_path()
         self.assertFalse(runtime_file.exists())
-        with mock.patch("diaktoros.runtime_detect.detect", return_value={"source": "/s"}):
-            code, _out = self.dk("--repo", "acme/widgets", "--pr", "7")
+        found = self.detected = {"source": "/s", "venv": "/v", "runtime": "/r", "go": "/g"}
+        code, _out = self.dk("--repo", "acme/widgets", "--pr", "7")
         self.assertEqual(code, 0)
         _kind, path, content = next(a for a in self.asked if a[0] == "runtime")
-        self.assertEqual(content, '{"source": "/s"}')
+        self.assertEqual(json.loads(content), found)
+        self.assertTrue(self.private, "the real check refuses a runtime file that is not private")
         self.assertNotEqual(path, runtime_file)
         self.assertTrue(any(path.is_relative_to(s) for s in self.scratch))
         self.assertFalse(runtime_file.exists())
         self.assertFalse(path.exists())
+
+    def test_a_problem_with_a_detected_path_never_points_at_the_copy_that_is_about_to_go(self):
+        runtime_file = selftest.runtime_path()
+        self.runtime_problems = [("runtime:venv", "{path} names a venv without bin/hermes",
+                                  "edit {path}: point venv at Hermes")]
+        code, out = self.dk("--repo", "acme/widgets", "--pr", "7")
+        self.assertEqual(code, 2)
+        self.assertIn(f"  ✗ runtime:venv: {runtime_file} (not written: these are the paths "
+                      "detected on this host) names a venv without bin/hermes\n"
+                      f"      fix: edit {runtime_file}: point venv at Hermes\n", out)
+        self.assertNotIn("dk-try-cmd-", out)
+
+    def test_with_no_runtime_file_and_no_hermes_to_detect_it_says_what_was_not_found(self):
+        runtime_file = selftest.runtime_path()
+        self.detected = {"source": "/s"}
+        code, out = self.dk("--repo", "acme/widgets", "--pr", "7")
+        self.assertEqual(code, 2)
+        self.assertIn(f"  ✗ runtime:detect: no runtime file at {runtime_file}, and this host's "
+                      "venv, runtime could not be found\n", out)
+        self.assertIn(f"or write {runtime_file} naming them", out)
+        self.assertNotIn("dk-try-cmd-", out)
+        self.assertFalse([a for a in self.asked if a[0] == "runtime"])
+        self.assertFalse(runtime_file.exists())
 
     def test_a_runtime_file_that_exists_is_the_one_checked_and_is_left_as_it_was(self):
         runtime_file = selftest.runtime_path()
         runtime_file.parent.mkdir(parents=True, exist_ok=True)
         runtime_file.write_text('{"mine": true}')
         self.addCleanup(runtime_file.unlink)
-        with mock.patch("diaktoros.runtime_detect.detect", side_effect=AssertionError("not asked")):
-            self.assertEqual(self.dk("--repo", "acme/widgets", "--pr", "7")[0], 0)
+        self.assertEqual(self.dk("--repo", "acme/widgets", "--pr", "7")[0], 0)
+        self.assertEqual(self.detections, 0, "a host with a runtime file is not searched")
         self.assertIn(("runtime", runtime_file, '{"mine": true}'), self.asked)
         self.assertEqual(runtime_file.read_text(), '{"mine": true}')
 

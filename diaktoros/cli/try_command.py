@@ -73,11 +73,27 @@ def _runtime(report, scratch: pathlib.Path):
     are detected and checked the same way from a copy in ``scratch``: nothing is installed."""
     from .. import runtime_detect, selftest
     path = selftest.runtime_path()
-    if not path.exists():
-        path = scratch / "runtime.json"
-        path.touch(mode=0o600)
-        path.write_text(json.dumps(runtime_detect.detect()))
-    return selftest.check_runtime(report, path)
+    if path.exists():
+        return selftest.check_runtime(report, path)
+    found = runtime_detect.detect()
+    missing = [key for key in selftest.RUNTIME_KEYS if key not in found]
+    if missing:
+        report.add("runtime", "runtime:detect", selftest.FAIL,
+                   f"no runtime file at {path}, and this host's {', '.join(missing)} could not "
+                   "be found", "install Hermes as a Git checkout with its own venv (see Getting "
+                   f"started), or write {path} naming them")
+        return None
+    copy = scratch / "runtime.json"
+    copy.touch(mode=0o600)
+    copy.write_text(json.dumps(found))
+    settings = selftest.check_runtime(report, copy)
+    # A problem with a detected path is reported against the file that would hold it: the copy
+    # is gone when this command ends.
+    report.results[:] = [(step, name, status, detail.replace(str(copy), f"{path} (not written: "
+                          "these are the paths detected on this host)"),
+                          fix.replace(str(copy), str(path)))
+                         for step, name, status, detail, fix in report.results]
+    return settings
 
 
 def _preflight(args, scratch: pathlib.Path, redact):
