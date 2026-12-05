@@ -93,8 +93,8 @@ class Clip(unittest.TestCase):
         self.assertLessEqual(len(out.encode()), 2000)
         self.assertIn("F1 is cut short here; F2 and F3 and the rest of this text are left out", out)
 
-    def test_text_with_no_findings_is_cut_as_before(self):
-        self.assertEqual(verdict_clip.clip("x" * 50, 10), "x" * 10 + " […truncated]")
+    def test_text_with_no_findings_is_cut_as_before_within_its_limit(self):
+        self.assertEqual(verdict_clip.clip("x" * 50, 30), "x" * 15 + " […truncated]")   # #2894
         self.assertEqual(verdict_clip.clip(None, 10), "")
 
 

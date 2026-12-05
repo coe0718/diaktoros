@@ -70,31 +70,49 @@ def _note(ids: list[str], first: int, budget: int, partial: str | None = None,
     return f"\n\n[…truncated by the host: {lead}{rest}]"
 
 
+def _by_bytes(data: bytes, limit: int, tail: str = ' […truncated]') -> str:
+    """``data`` cut to ``limit`` bytes with ``tail`` on it, or bare when even the tail can't fit."""
+    room = limit - len(tail.encode())
+    return data[:limit].decode(errors='ignore') if room < 0 else data[:room].decode(errors='ignore') + tail
+
+
+def _cut_short(data: bytes, starts: list[tuple[int, str]], ids: list[str], limit: int,
+               budget: int) -> str:
+    """The first ``limit`` bytes that leave room for the note they need, naming the finding they
+    cut short and the ones they leave out. Shortened until the real note fits (#2894); when even a
+    note can't fit, a bare cut by bytes."""
+    room = limit
+    while room > 0:
+        head = data[:room].decode(errors='ignore')
+        inside = [k for k, (at, _) in enumerate(starts) if at < len(head)]
+        note = (_note(ids, inside[-1] + 1, budget, ids[inside[-1]], 'is cut short here') if inside
+                else _note(ids, 0, budget))
+        over = len(head.encode()) + len(note.encode()) - limit
+        if over <= 0:
+            return head + note
+        room = len(head.encode()) - over
+    return _by_bytes(data, limit)
+
+
 def clip(text: object, limit: int) -> str:
     """``text`` whole if it fits in ``limit`` bytes; otherwise its longest part that ends at a
     finding or paragraph and fits, with a note naming the findings left out and any it may cut
     short. A text with no findings, or whose first paragraph alone is past the limit, is cut by
-    bytes. The note names at most ``NOTE_BUDGET`` bytes of ids, so it never outgrows the limit."""
+    bytes. Whatever the branch, the result is never longer than ``limit`` bytes (#2894)."""
     text = text if isinstance(text, str) else ''
     data = text.encode()
     if len(data) <= limit:
         return text
     starts = _starts(text)
     if not starts:
-        return data[:limit].decode(errors='ignore') + ' […truncated]'
+        return _by_bytes(data, limit)
     ids, budget = [fid for _, fid in starts], min(NOTE_BUDGET, limit // 4)
     for at, k, partial in _cuts(text, starts, limit):
         note = _note(ids, k + 1 if partial else k, budget, ids[k] if partial else None)
         clipped = text[:at].rstrip() + note
         if len(clipped.encode()) <= limit:
             return clipped
-    head = data[:max(limit - budget - LONG_ID - 200, 0)].decode(errors='ignore')   # the longest note
-    inside = [k for k, (at, _) in enumerate(starts) if at < len(head)]
-    if not inside:
-        return head + _note(ids, 0, budget)
-    k = inside[-1]
-    return head + _note(ids, k + 1, budget, ids[k], 'is cut short here')
-
+    return _cut_short(data, starts, ids, limit, budget)
 
 def shares(sizes: list[int], total: int, cap: int, floor: int) -> list[int]:
     """Bytes for each item of a record, newest first, out of ``total``: each gets its whole size
