@@ -56,7 +56,8 @@ def size_limit_rule(first: str, indent: str, then: str) -> str:
             "**file** over its limit is different: splitting it moves code between modules, which "
             "is a maintainer's call. A function you can't split without changing what it does is "
             "handled as a file is, naming the function. " + then)
-    return textwrap.fill(text, width=99, initial_indent=first, subsequent_indent=indent) + "\n"
+    return textwrap.fill(text, width=99, initial_indent=first, subsequent_indent=indent,
+                         break_on_hyphens=False) + "\n"
 
 
 DECLINE = ("`python -P -m diaktoros.broker_client request_review --answers-file /tmp/why.md "
@@ -78,7 +79,8 @@ def decline_rule(indent: str) -> str:
             "host posts it once on the PR as your answers and tells a maintainer, and "
             "the turn ends: it is never retried. Only this turn may decline, and only with "
             "nothing pushed.")
-    return textwrap.fill(text, width=99, initial_indent=indent, subsequent_indent=indent) + "\n"
+    return textwrap.fill(text, width=99, initial_indent=indent, subsequent_indent=indent,
+                         break_on_hyphens=False) + "\n"
 
 
 def code_rules(what: str, where: str) -> str:
