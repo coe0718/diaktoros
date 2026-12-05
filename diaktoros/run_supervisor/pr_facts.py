@@ -7,6 +7,7 @@ import re
 from typing import NamedTuple
 
 from .. import run_supervisor
+from . import verdict_clip
 
 
 def head_moved(row) -> ValueError:
@@ -114,10 +115,11 @@ def adjudication_state(loop: dict | None, row, ledger=None) -> tuple[str, dict]:
 RECORD_ITEMS = 20
 
 
-RECORD_ITEM_BYTES = 4000
+RECORD_ITEM_BYTES = 12 * 1024    # a whole verdict, or the fixer's 8 KiB of answers (#2734)
 
 
 RECORD_BYTES = 48 * 1024
+RECORD_ITEM_FLOOR = 2 * 1024   # what an older item keeps when newer ones are long (#2890, F4)
 
 
 def _clip(text: object, limit: int) -> str:
@@ -161,18 +163,27 @@ def pr_record(loop: dict, row, reviews, comments=None, seen: list | None = None)
                           "model's own words, published through the broker)",
                           attribution.unsign(found['body'])))
     items.sort(key=lambda item: item[0])
-    items = items[-RECORD_ITEMS:]
+    dropped, items = max(len(items) - RECORD_ITEMS, 0), items[-RECORD_ITEMS:]
     if not items:
         return '(no reviewer verdicts or fixer answers could be read for this PR)'
+    newest = [(review_id, f"### {title}\n", body) for _, review_id, title, body in reversed(items)]
+    left_out = "[…truncated by the host: {} earlier verdict(s) or answer(s) are left out]"
+    cap = RECORD_BYTES - len(left_out.format(RECORD_BYTES).encode())   # room for that note
+    room = cap - sum(len(head.encode()) + 16 for _, head, _ in newest)   # 16: a clip's own tail
+    budgets = verdict_clip.shares([len(str(body or '').encode()) for *_, body in newest], room,
+                                  RECORD_ITEM_BYTES, RECORD_ITEM_FLOOR)
     parts, total = [], 0
-    for _, review_id, title, body in reversed(items):  # newest first survive the overall cap
-        part = f"### {title}\n{_clip(body, RECORD_ITEM_BYTES) or '(empty)'}"
+    for (review_id, head, body), budget in zip(newest, budgets):   # newest first survive the cap
+        part = head + (verdict_clip.clip(body, budget) or '(empty)')
         total += len(part.encode())
-        if total > RECORD_BYTES:
+        if total > cap:
+            dropped += len(newest) - len(parts)
             break
         parts.append(part)
         if seen is not None and type(review_id) is int:
             seen.append(review_id)
+    if dropped:
+        parts.append(left_out.format(dropped))
     return '\n\n'.join(reversed(parts))
 
 

@@ -27,11 +27,9 @@
   },
   "functions": {
     "diaktoros/arm_action.py::set_hooks": 157,
-    "diaktoros/broker/ipc.py::RunBroker._dispatch": 230,
     "diaktoros/broker/issues.py::IssueWrites._issue_fix_write": 113,
     "diaktoros/cli/apply_command.py::_apply": 113,
     "diaktoros/cli/identity_command.py::cmd_identity": 120,
-    "diaktoros/cli/install.py::cmd_init": 388,
     "diaktoros/cli/lifecycle.py::_rename_loop": 124,
     "diaktoros/cli/operations.py::cmd_explain": 99,
     "diaktoros/cli/operations.py::cmd_status": 115,
@@ -68,7 +66,7 @@
     "diaktoros/stats.py::fix_outcomes": 89,
     "diaktoros/stats.py::report_text": 126,
     "diaktoros/trusted_turn.py::_export_committed_source": 105,
-    "diaktoros/trusted_turn.py::run_turn": 141,
+    "diaktoros/trusted_turn.py::run_turn": 140,
     "diaktoros/watch_stacked.py::reconcile_stacked": 102
   }
 }
