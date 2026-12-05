@@ -8,8 +8,7 @@ tests it touched, and CI went red on tests elsewhere that depended on what it ch
 * every ``tests/test_*.py`` that imports a changed ``diaktoros`` module, directly or through
   another ``diaktoros`` module that imports it (direct importers first), and every test that
   loads a gate script (``scripts/*.py``) importing one of those modules (#1662);
-* the tests that load a changed gate script or ``tools/`` module (#1973), or a changed test
-  helper;
+* the tests that load a changed gate script, ``tools/`` module (#1973) or test helper;
 * always ``test_home_guard``, and the harness (``run_tests.py``) for any code, script or docs
   change: both are suite-wide. The harness runs right after the direct dependents.
 
@@ -103,19 +102,21 @@ def _loads_script(text: str, script: str) -> bool:
 
 def _about(layer: set[str]):
     """Whether a test that loads a gate script is about a module of ``layer`` (#1662): its name
-    shares a word with the module's (``test_stacked_reconciliation``, ``watch_stacked``), or it
-    names one of the module's public functions or classes. A module that can't be read or parsed
-    (the code being fixed may not compile) names none, as in ``_module_imports``."""
+    shares a word with the module's (``test_stacked_reconciliation``), or it uses a public name
+    of the module qualified by it (``conflict_scan.run``; a bare ``run`` is in every sweep test,
+    Tuck on #2879). A module that can't be parsed names none, as in ``_module_imports``."""
     words = {w.rstrip("s") for m in layer for w in m.split("_") if len(w) > 3 and w != "watch"}
-    defined = set()
-    for module in layer:
+    uses = []
+    for module in sorted(layer):
         try:
             body = ast.parse((PACKAGE / f"{module}.py").read_text()).body
         except (OSError, SyntaxError, ValueError):
             continue
-        defined.update(node.name for node in body if isinstance(node, (ast.FunctionDef, ast.ClassDef))
-                       and not node.name.startswith("_"))
-    named = re.compile(r"\b(?:" + "|".join(sorted(defined)) + r")\b") if defined else None
+        names = sorted(node.name for node in body if isinstance(node, (ast.FunctionDef,
+                       ast.ClassDef)) and not node.name.startswith("_"))
+        if names:
+            uses.append(rf"\b{re.escape(module)}\.(?:{'|'.join(names)})\b")
+    named = re.compile("|".join(uses)) if uses else None
     return lambda test, text: (bool(words & {w.rstrip("s") for w in test.split("_")[1:]})
                                or bool(named and named.search(text)))
 
@@ -176,14 +177,15 @@ def select(changed: list[str]) -> list[str]:
     importers = {path.name: _module_imports(path) for path in SCRIPTS.glob("*.py")}
 
     def layer_tests(layer: set[str]) -> tuple[list[str], list[str]]:
-        """A layer's tests: those that import a module of it or load a script that does and are
-        about it, then the rest that load such a script (every sweep test loads the watchdog)."""
+        """A layer's tests: those that import a module of it, then those that load a script that
+        does and are about it, then the rest that load such a script (every sweep test loads the
+        watchdog)."""
         loaders = [script for script, imports in importers.items() if imports & layer]
         loading = [name for name in tests if not mentions[name] & layer
                    and any(_loads_script(texts[name], script) for script in loaders)]
         about = _about(layer)
-        near = {name for name in loading if about(name, texts[name])}
-        return ([name for name in tests if mentions[name] & layer or name in near],
+        near = [name for name in loading if about(name, texts[name])]
+        return ([name for name in tests if mentions[name] & layer] + near,
                 [name for name in loading if name not in near])
     first, wide = layer_tests(layers[0]) if layers else ([], [])
     add(first)

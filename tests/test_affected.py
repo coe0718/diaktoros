@@ -139,10 +139,15 @@ class Select(unittest.TestCase):
         # #1662 review: the tests that only load watchdog.py came first, alphabetically mixed
         # with the direct ones, and a 360 s budget ran out before test_turn_budget,
         # test_stacked_reconciliation or the harness (that run averaged under 8 s a module). At
-        # 20 s a module they now all run.
+        # 20 s a module they now all run. Tuck's ruling on #2879: a module whose public names are
+        # common words (conflict_scan's ``run``, ``path``) put ~60 sweep tests ahead of its own
+        # importers and the harness; a bare name no longer counts.
         for change, wanted in (("diaktoros/watch_stacked.py",
                                 ("test_turn_budget", "test_stacked_reconciliation")),
-                               ("diaktoros/watch_conflicts.py", ("test_conflict_turn",))):
+                               ("diaktoros/watch_conflicts.py", ("test_conflict_turn",)),
+                               ("diaktoros/conflict_scan.py", ("test_conflict_speed",)),
+                               ("diaktoros/ci_event.py", ("test_ci_event",)),
+                               ("diaktoros/envnames.py", ("test_wire_names",))):
             order = affected.select([change])
             clock = iter(range(0, 20 * (len(order) + 2), 20))
             done = [subprocess.CompletedProcess([], 0, "", "")] * len(order)
