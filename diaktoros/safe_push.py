@@ -20,7 +20,7 @@ import tempfile
 import time
 from urllib.parse import quote
 
-from . import attribution, broker, config, conflict_person, gh, scope_lock, util
+from . import attribution, broker, config, conflict_person, gh, plain_archive, scope_lock, util
 from .config import host_guards
 
 MAX_FILES = 24
@@ -491,8 +491,7 @@ def merged_tree(loop: dict, *, branch: str, head: str, base_ref: str, base_sha: 
             # Bounded before anything is archived: entries and bytes alike.
             if len(entries) > MERGE_ENTRIES_MAX or total > MERGE_BYTES_MAX:
                 raise broker.BrokerDenied("merged tree too large")
-        archive = git.run_rc("--git-dir", bare, "archive", "--format=tar", "--prefix=merge/",
-                             tree)
+        archive = plain_archive.tar(git, tree, "merge/")     # as committed: no .gitattributes
         if archive[0]:
             raise broker.BrokerDenied("merged tree could not be archived")
         # The base brings workflow changes into the branch: GitHub refuses that push from a token

@@ -392,8 +392,9 @@ def _write_blob(source, target: pathlib.Path, oid: str, length: int, room: int,
 
     Any other difference cannot be undone from the member. With ``blob`` (``_blob_reader``'s
     answer, when the export has GitHub to ask) the blob is read by id in its place; without,
-    the export is refused, naming the attributes that can cause it (the merged-tree export
-    has no reader yet: #2876).
+    the export is refused, naming the attributes that can cause it. The merged-tree export
+    passes none and should need none: its archive is made with those attributes turned off
+    (``plain_archive``, #2876), so this refusal is its backstop, not its normal path.
 
     ``room`` is what is left of the export's byte bound; the member is counted at its size in
     the archive, the larger of the two.

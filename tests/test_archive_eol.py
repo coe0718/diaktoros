@@ -117,8 +117,9 @@ class Export(unittest.TestCase):
             self.assertEqual(exported[name], repo.git("cat-file", "blob", f"HEAD:{name}"), name)
 
     def test_with_nobody_to_ask_each_such_difference_is_refused_naming_what_can_cause_it(self):
-        # The merged-tree export's case (trusted_turn, generated): no reader. A changed member
-        # and a missing one get the same refusal, and it names every attribute tested here.
+        # No reader: the merged-tree export's backstop (trusted_turn, generated), should its
+        # archive ever differ despite plain_archive. A changed member and a missing one get the
+        # same refusal, and it names every attribute tested here.
         self.assertEqual(trusted_fetch._DIFFERS, "archive differs from the tree "
                          "(.gitattributes can cause it: export-subst, ident, export-ignore, "
                          "working-tree-encoding, or eol=crlf on a file that holds both line endings)")
