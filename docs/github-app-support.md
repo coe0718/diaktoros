@@ -198,8 +198,10 @@ loop depends on for safety:
   and the entry did not change in between, so a PR reopened after the listing keeps its entry;
   a failed read keeps it too, and at most 20 such reads are made per sweep, each sweep starting
   after the last PR the one before it read, so entries whose reads keep failing cannot starve
-  later ones, #2663; a set-aside entry still counts for `explain`, comes back when a later sweep
-  lists or reads the PR open, and goes for good on a second closed read, #2664), whether the
+  later ones, #2663; a set-aside entry still counts for `explain`, beside any handoff recorded
+  for the PR since, comes back when a later sweep lists or reads the PR open, and goes for good
+  on a second closed read; an entry is moved only once its new file was written, #2664), whether
+  the
   fixer's `request_review`, the sweep or
   `hermes dk continue` delivered it, and the request stays pending until a verdict lands at that
   head. A request the broker audited but could not deliver is not counted, so `explain` keeps

@@ -135,12 +135,13 @@ def app_handoff_delivered(loop: dict, number: int, head: str) -> bool:
         record = json.loads(_handoffs_path(loop).read_text())
     except (OSError, ValueError):
         return False
-    if isinstance(record, dict) and str(number) not in record:
-        # An entry the prune set aside as closed (#2664) still answers for a PR asked about
-        # before the next sweep restores it: one reopened after its read is open again.
-        from . import handoff_prune
-        record = handoff_prune.set_aside(loop)
-    return isinstance(record, dict) and head in _acknowledged_heads(record.get(str(number)))
+    if not isinstance(record, dict):
+        return False
+    # An entry the prune set aside as closed (#2664) still answers for a PR asked about before
+    # the next sweep restores it, beside any handoff recorded since (Vex F2 on #2881).
+    from . import handoff_prune
+    aside = handoff_prune.set_aside(loop).get(str(number))
+    return head in handoff_prune.merged(record.get(str(number)), aside)
 
 
 def kick(loop: dict, pr: dict, head: str, sender: str, tag: str, recovered: bool = False) -> bool:

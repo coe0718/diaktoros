@@ -13,6 +13,10 @@ after its read is open again, so its entry comes back: ``app_handoff_delivered``
 from the set-aside copy, and the next sweep restores it once the PR is listed open or a read says
 it is open. A set-aside entry a later read confirms closed a second time is forgotten. A failed
 or malformed read confirms nothing either way.
+
+A PR can hold both a set-aside entry and a newer handoff until the next sweep: ``merged`` reads
+the two as one, the move of a newer entry joins the set-aside one, and a move removes its source
+only once its destination was written (Vex F2-F4 on #2881).
 """
 from __future__ import annotations
 
@@ -32,6 +36,29 @@ def set_aside(loop: dict) -> dict:
     except (OSError, ValueError):
         return {}
     return record if isinstance(record, dict) else {}
+
+
+def merged(*entries) -> dict[str, float]:
+    """One PR's heads across ``entries`` (its record entry, its set-aside one), as
+    ``review_kick._requested_at`` reads each: the newest ``HANDOFF_HEADS_KEPT``, oldest first."""
+    heads: dict[str, float] = {}
+    for entry in entries:
+        for head, at in review_kick._requested_at(entry).items():
+            heads[head] = max(at, heads.get(head, at))
+    kept = sorted(heads.items(), key=lambda item: item[1])[-review_kick.HANDOFF_HEADS_KEPT:]
+    return dict(kept)
+
+
+def _published(st, path, data) -> bool:
+    """Write ``data`` to ``path``, or log and say no: a move keeps its source when its
+    destination was not written (Vex F4 on #2881; ``kv_set`` swallows a failed write)."""
+    try:
+        st.kv_set_strict(path, data)
+    except Exception as exc:
+        from .util import log
+        log(f"review handoff not moved: state write failed ({path.name}): {exc}")
+        return False
+    return True
 
 
 def _pr_key(key: object) -> int | None:
@@ -104,8 +131,9 @@ def prune(loop: dict, st, open_numbers) -> list[str]:
 
 def _move_unchanged(st, key: str, seen, forget: bool = False) -> bool:
     """Under the state lock, move entry ``key`` from the record to ``CLOSED`` if it still holds
-    ``seen`` (#2664): a handoff written since the candidates were taken keeps it. With
-    ``forget``, a set-aside entry still holding ``seen`` goes for good. Whether it moved."""
+    ``seen`` (#2664): a handoff written since the candidates were taken keeps it. It joins a
+    set-aside entry the PR already has. With ``forget``, a set-aside entry still holding ``seen``
+    goes for good. Whether it moved."""
     path, aside_path = st.dir / review_kick.HANDOFFS, st.dir / CLOSED
     with st.locked():
         record, aside = st.kv_get(path, {}), st.kv_get(aside_path, {})
@@ -115,7 +143,8 @@ def _move_unchanged(st, key: str, seen, forget: bool = False) -> bool:
         if key not in source or source[key] != seen or (forget and key in record):
             return False
         if not forget:
-            st.kv_set(aside_path, {**aside, key: seen})
+            if not _published(st, aside_path, {**aside, key: merged(aside.get(key), seen)}):
+                return False
             st.kv_set(path, {k: v for k, v in record.items() if k != key})
         else:
             st.kv_set(aside_path, {k: v for k, v in aside.items() if k != key})
@@ -124,14 +153,12 @@ def _move_unchanged(st, key: str, seen, forget: bool = False) -> bool:
 
 def _restore(st, key: str) -> None:
     """Under the state lock, put a set-aside entry back in the record (#2664), merged with any
-    handoff written for the PR since, newest ``HANDOFF_HEADS_KEPT`` heads kept."""
+    handoff written for the PR since, newest ``HANDOFF_HEADS_KEPT`` heads kept. It stays set
+    aside when the record cannot be written."""
     path, aside_path = st.dir / review_kick.HANDOFFS, st.dir / CLOSED
     with st.locked():
         record, aside = st.kv_get(path, {}), st.kv_get(aside_path, {})
         if not isinstance(record, dict) or not isinstance(aside, dict) or key not in aside:
             return
-        heads = {**review_kick._requested_at(aside[key]),
-                 **review_kick._requested_at(record.get(key))}
-        kept = sorted(heads.items(), key=lambda item: item[1])[-review_kick.HANDOFF_HEADS_KEPT:]
-        st.kv_set(path, {**record, key: dict(kept)})
-        st.kv_set(aside_path, {k: v for k, v in aside.items() if k != key})
+        if _published(st, path, {**record, key: merged(aside[key], record.get(key))}):
+            st.kv_set(aside_path, {k: v for k, v in aside.items() if k != key})
