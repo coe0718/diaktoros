@@ -116,11 +116,17 @@ class Export(unittest.TestCase):
         for name in files:                      # and against git itself, not this file's table
             self.assertEqual(exported[name], repo.git("cat-file", "blob", f"HEAD:{name}"), name)
 
-    def test_each_difference_that_cannot_be_undone_is_refused_and_says_so(self):
+    def test_with_nobody_to_ask_each_such_difference_is_refused_naming_what_can_cause_it(self):
+        # The merged-tree export's case (trusted_turn, generated): no reader. A changed member
+        # and a missing one get the same refusal, and it names every attribute tested here.
+        self.assertEqual(trusted_fetch._DIFFERS, "archive differs from the tree "
+                         "(.gitattributes can cause it: export-subst, ident, export-ignore, "
+                         "working-tree-encoding, or eol=crlf on a file that holds both line endings)")
         for name, content in REFUSED.items():
-            with self.subTest(name), self.assertRaisesRegex(FetchDenied, DIFFERS):
+            with self.subTest(name), self.assertRaises(FetchDenied) as caught:
                 self.setUp()
                 self.extract({".gitattributes": ATTRIBUTES, "plain.txt": b"ok\n", name: content})
+            self.assertEqual(str(caught.exception), trusted_fetch._DIFFERS, name)
 
     def test_what_cannot_be_undone_is_read_by_id_and_only_that(self):
         files = {**CONVERTED, **UNCHANGED, **REFUSED, "docs/a/left.md": b"deep\n"}
@@ -270,10 +276,13 @@ class BlobReader(unittest.TestCase):
         reader = trusted_fetch._blob_reader("LOOP", "acme/widgets", "reader")
         for _ in range(trusted_fetch._MAX_BLOB_READS):
             self.assertEqual(self.read(self.github(), reader=reader), self.BLOB)
-        with self.assertRaisesRegex(FetchDenied, "export-subst, ident, export-ignore") as caught:
+        with self.assertRaises(FetchDenied) as caught:
             self.read(self.github(), reader=reader)
         self.assertEqual(self.calls, [])
-        self.assertEqual(str(caught.exception), trusted_fetch._TOO_DIFFERENT)
+        self.assertEqual(str(caught.exception), "archive differs from the tree in more files, or "
+                         "larger ones, than are read one by one (.gitattributes can cause it: "
+                         "export-subst, ident, export-ignore, working-tree-encoding, or eol=crlf "
+                         "on a file that holds both line endings)")
         self.assertEqual(self.read(self.github(), length=len(self.BLOB)), self.BLOB)   # a new one
         for length, allowed in ((trusted_fetch._MAX_BLOB_READ, True),
                                 (trusted_fetch._MAX_BLOB_READ + 1, False)):

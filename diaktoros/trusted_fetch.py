@@ -319,12 +319,15 @@ def _read_bounded(response, limit: int) -> bytes:
     return b"".join(chunks)
 
 
-_DIFFERS = "archive differs from the tree"
+# Every refusal for an archive that is not its tree says what can make it so: the reader of the
+# message has a repository to look at, not this code.
+_CAUSES = ("(.gitattributes can cause it: export-subst, ident, export-ignore, "
+           "working-tree-encoding, or eol=crlf on a file that holds both line endings)")
+_DIFFERS = "archive differs from the tree " + _CAUSES
 _MAX_BLOB_READS = 64
 _MAX_BLOB_READ = 4 * 1024 * 1024
-_TOO_DIFFERENT = ("archive differs from the tree in more files, or larger ones, than are read one by "
-                  "one (.gitattributes: export-subst, ident, export-ignore, working-tree-encoding, "
-                  "or eol=crlf on files that hold both line endings)")
+_TOO_DIFFERENT = ("archive differs from the tree in more files, or larger ones, than are read "
+                  "one by one " + _CAUSES)
 
 
 def _is_blob(data: bytes, oid: str, length: int) -> bool:
@@ -389,7 +392,8 @@ def _write_blob(source, target: pathlib.Path, oid: str, length: int, room: int,
 
     Any other difference cannot be undone from the member. With ``blob`` (``_blob_reader``'s
     answer, when the export has GitHub to ask) the blob is read by id in its place; without,
-    the export is refused.
+    the export is refused, naming the attributes that can cause it (the merged-tree export
+    has no reader yet: #2876).
 
     ``room`` is what is left of the export's byte bound; the member is counted at its size in
     the archive, the larger of the two.
