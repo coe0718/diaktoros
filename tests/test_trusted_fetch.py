@@ -414,7 +414,7 @@ class TrustedFetchTests(unittest.TestCase):
     def test_corrupt_blob_and_wrong_commit_rejected(self):
         # A tarball whose blob bytes do not match the tree's SHA for that path is refused.
         self.tarball = self._tarball({"hello.txt": b"tampered\n"})
-        with self.assertRaisesRegex(trusted_fetch.FetchDenied, "hash mismatch"):
+        with self.assertRaisesRegex(trusted_fetch.FetchDenied, "archive differs from the tree"):
             self.stage()
         self.assertFalse((self.root / "sandbox").exists())
         with self.assertRaisesRegex(trusted_fetch.FetchDenied, "commit SHA mismatch"):
@@ -509,7 +509,7 @@ class TrustedFetchTests(unittest.TestCase):
     def test_a_tarball_missing_a_tree_file_is_refused(self):
         # The tree lists hello.txt; an archive that omits it is refused (nothing matches).
         self.tarball = self._tarball({})
-        with self.assertRaisesRegex(trusted_fetch.FetchDenied, "hash mismatch"):
+        with self.assertRaisesRegex(trusted_fetch.FetchDenied, "archive differs from the tree"):
             self.stage()
         self.assertFalse((self.root / "sandbox").exists())
 

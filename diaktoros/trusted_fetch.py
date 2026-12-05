@@ -318,17 +318,66 @@ def _read_bounded(response, limit: int) -> bytes:
     return b"".join(chunks)
 
 
+_DIFFERS = "archive differs from the tree"
+
+
+def _write_blob(source, target: pathlib.Path, oid: str, length: int, room: int) -> int:
+    """Write one archive member to ``target`` as the blob the tree names; return the bytes read.
+
+    The rule is one line: the file is left holding bytes whose git blob id
+    (``sha1("blob <len>\\0" + content)``) is ``oid``, or the export is refused. Nothing is
+    published until every entry has passed, so a refusal here leaves nothing behind.
+
+    Usually the member *is* the blob. It is not when the repository's ``.gitattributes`` gives
+    the path ``eol=crlf`` (#2873): GitHub's tarball is a ``git archive``, which writes such a
+    file with CRLF where the blob has LF. So a member longer than its blob (and no more than
+    twice as long, the most that conversion can add) is read back with CRLF turned into LF
+    and checked again, against the same id. What reaches the directory is then the file as
+    committed, which is what the tree and the diff describe. Any other difference (keyword
+    expansion, a re-encoding, a blob with line endings of both kinds, tampering) fails that
+    second check too and is refused.
+
+    ``room`` is what is left of the export's byte bound; the member is counted at its size in
+    the archive, the larger of the two.
+    """
+    def digest():
+        return hashlib.sha1(b"blob " + str(length).encode() + b"\0")
+    raw, size = digest(), 0
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as output, source:
+        while chunk := source.read(_CHUNK):
+            size += len(chunk)
+            if size > room:
+                raise FetchDenied("tree exceeds export bounds")
+            raw.update(chunk)
+            output.write(chunk)
+    if size == length and raw.hexdigest() == oid:
+        return size
+    # CRLF for LF adds at most one byte per byte of the blob, and always at least one.
+    if not length < size <= 2 * length:
+        raise FetchDenied(_DIFFERS)
+    committed = target.read_bytes().replace(b"\r\n", b"\n")
+    blob = digest()
+    blob.update(committed)
+    if len(committed) != length or blob.hexdigest() != oid:
+        raise FetchDenied(_DIFFERS)
+    fd = os.open(target, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW)
+    with os.fdopen(fd, "wb") as output:
+        output.write(committed)
+    return size
+
+
 def _extract(archive: bytes, directory: pathlib.Path,
              entries: list[tuple[str, str, int, bool]], skipped=()) -> None:
     """Write the tarball's regular files into ``directory`` — nothing else.
 
     GitHub prefixes every member with ``{owner}-{repo}-{sha}/``; that one component is
     stripped, and the remainder must be a path in the verified tree (no ``..``, no absolute
-    path, no symlink/device/hardlink, no duplicate, nothing extra). Each file's length must
-    match the tree's declared size and its bytes must hash to the tree's own object id
-    (``sha1("blob <len>\\0" + content)``), so a blob whose content does not match its tree
-    SHA, a missing entry or an extra entry refuses the turn. Executable bits come from the
-    tree, not the archive's metadata. Bytes written are bounded by ``_MAX_BYTES``.
+    path, no symlink/device/hardlink, no duplicate, nothing extra). Each file is written by
+    ``_write_blob``: only bytes that hash to the tree's own object id reach the directory, so
+    a member that is not its tree's blob, a missing entry or an extra entry refuses the turn.
+    Executable bits come from the tree, not the archive's metadata. Bytes read from the
+    archive are bounded by ``_MAX_BYTES``.
     """
     import io
     import tarfile
@@ -364,25 +413,10 @@ def _extract(archive: bytes, directory: pathlib.Path,
             oid, length, executable = expected[name]
             target = directory.joinpath(*parts)
             target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            # Stream: hash is incremental (length is known from the tree), so no file is
-            # buffered whole. A size mismatch or hash mismatch refuses before anything is
-            # published — the whole export stays unpublished until every entry verifies.
-            digest = hashlib.sha1(b"blob " + str(length).encode() + b"\0")
-            size = 0
-            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            with os.fdopen(fd, "wb") as output, source:
-                while chunk := source.read(_CHUNK):
-                    size += len(chunk)
-                    total += len(chunk)
-                    if total > _MAX_BYTES:
-                        raise FetchDenied("tree exceeds export bounds")
-                    digest.update(chunk)
-                    output.write(chunk)
-            if size != length or digest.hexdigest() != oid:
-                raise FetchDenied("blob size or hash mismatch")
+            total += _write_blob(source, target, oid, length, _MAX_BYTES - total)
             target.chmod(0o755 if executable else 0o644)
         if seen != set(expected):
-            raise FetchDenied("blob size or hash mismatch")
+            raise FetchDenied(_DIFFERS)
 
 
 def _base_head(loop: dict, repo: str, head: str, reader: str) -> None:
