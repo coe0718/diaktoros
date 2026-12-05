@@ -856,13 +856,23 @@ class RulingRecordsWhatItSaw(tra.Base):
         seen: list = []
         pr_facts.pr_record(self.loop, None, many, [], seen=seen)
         self.assertEqual(sorted(seen), [r["id"] for r in many[-pr_facts.RECORD_ITEMS:]])
-        # An oversized newest item crowds out older ones under RECORD_BYTES: they are not seen.
+        # An oversized newest item is clipped to leave older ones room under RECORD_BYTES, so
+        # they stay in the record and are seen (review on #2890, F4).
         bodied = [{**r, "body": "y" * 400} for r in many]
         big = {**many[-1], "body": "x" * pr_facts.RECORD_ITEM_BYTES}
         seen = []
         with mock.patch.object(pr_facts, "RECORD_BYTES", pr_facts.RECORD_ITEM_BYTES + 300):
-            pr_facts.pr_record(self.loop, None, [*bodied[:-1], big], [], seen=seen)
-        self.assertEqual(seen, [big["id"]])
+            record = pr_facts.pr_record(self.loop, None, [*bodied[:-1], big], [], seen=seen)
+        self.assertEqual(sorted(seen), [r["id"] for r in many[-pr_facts.RECORD_ITEMS:]])
+        self.assertIn("x […truncated]", record)
+        # What RECORD_BYTES still cannot hold is left out, oldest first: unseen, and said so.
+        seen = []
+        with mock.patch.object(pr_facts, "RECORD_BYTES", 1500):
+            record = pr_facts.pr_record(self.loop, None, bodied, [], seen=seen)
+        self.assertTrue(0 < len(seen) < pr_facts.RECORD_ITEMS)
+        self.assertEqual(seen, [r["id"] for r in reversed(many)][:len(seen)])
+        self.assertIn(f"{len(many) - len(seen)} earlier verdict(s) or answer(s) are left out",
+                      record)
 
 
 class LaterRuling(Base):
