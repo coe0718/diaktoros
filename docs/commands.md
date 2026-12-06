@@ -231,14 +231,15 @@ What it does and does not do:
   a verdict are not applied: the CI gate, the findings history, human-path holds, the second
   opinion.
 - **The head's CI is said first.** Before the sandbox starts, one line gives it: how many checks
-  passed, and how many failed, were cancelled, are still running or were never reported, with
-  the first three of each kind by name, each cut to 60 characters, and a count of the rest. When
-  a check was cancelled, CI could not be read or a required check never reported, the reviewer
-  is told an approval is refused, and the line says to expect none; a check still running gets
-  no warning. The reviewer is told a failed check is a blocking finding whether or not the
-  repository requires it, so on someone else's repository a failing optional check can be the
-  whole review; the line says so when a check has failed. It is the same reading of the CI the
-  reviewer's prompt was written from, costs no model tokens, and the turn still runs.
+  passed, by count only, and how many failed, were cancelled, are still running or were never
+  reported, naming the first three of each of those kinds, each cut to 60 characters, with a
+  count of the rest. When a check was cancelled, CI could not be read or a required check never
+  reported, the reviewer is told an approval is refused, and the line says to expect none; a
+  check still running gets no warning. The reviewer is told a failed check is a blocking finding
+  whether or not the repository requires it, so on someone else's repository a failing optional
+  check can be the whole review; the line says so when a check has failed. It is the same
+  reading of the CI the reviewer's prompt was written from, costs no model tokens, and the turn
+  still runs.
 - It spends one reviewer turn of the profile's model. The token counts are printed.
 - **The review is printed behind a bar.** Each line of the review body, and of the sandbox's
   last output when a turn gives no review, starts with `  | `. Nothing else the command prints
