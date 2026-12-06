@@ -58,6 +58,7 @@ class Start(unittest.TestCase):
         try:
             raise urllib.error.HTTPError(path, self.status, "no", {}, None)
         except urllib.error.HTTPError as exc:
+            exc.close()        # as the transport does: it holds a response open
             raise FetchDenied("GitHub response unavailable") from exc
 
     def start(self, *argv, typed=(), env=None):
