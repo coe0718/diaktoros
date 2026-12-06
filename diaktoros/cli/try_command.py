@@ -26,9 +26,9 @@ import re
 import sys
 import tempfile
 
-from .. import config
+from .. import config, wizard_steps
 
-REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+")
+REPO = wizard_steps.REPO
 # Printed text comes from a model and from GitHub: no escape sequence reaches the terminal.
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 WHAT_IT_IS = ("This is one first-look turn of the reviewer, not the loop: no fixer, no adjudicator, "
@@ -146,18 +146,22 @@ def host_ready(scratch: pathlib.Path, redact):
     return None if failed else settings
 
 
-def reviewer_for(profile: str, settings: dict, redact):
-    """The model ``profile`` gives a reviewer, or ``None`` after printing why not and the fix."""
+def reviewer_for(profile: str, settings: dict, redact, asking: bool = False):
+    """The model ``profile`` gives a reviewer, or ``None`` after printing why not and the fix.
+
+    ``asking``: the caller is about to ask for a profile, so the fix is the names to choose
+    from, not a flag to pass."""
     from .. import seat_model
     try:
         return seat_model.resolve_profile(profile, "reviewer", settings)
     except seat_model.SeatModelError as exc:
         others = sorted(p.name for p in config.profiles_root().glob("*")
                         if config.profile_exists(p.name))
-        _say([("profile", str(exc),
-               "pass --reviewer-profile NAME" + (f" (profiles here: {', '.join(others)})"
-                                                 if others else "")
-               + ", or create one with `hermes profile create NAME`")], redact)
+        here = f"profiles here: {', '.join(others)}" if others else "no other profile here"
+        fix = (here if asking and others else
+               "pass --reviewer-profile NAME" + (f" ({here})" if others else "")
+               + ", or create one with `hermes profile create NAME`")
+        _say([("profile", str(exc), fix)], redact)
         return None
 
 

@@ -19,6 +19,9 @@ from .. import wizard_steps
 from . import try_command
 
 
+_STEP = wizard_steps.step("try")
+
+
 def add_start(sub) -> None:  # noqa: ANN001
     """The ``start`` subcommand's parser: one flag per answer in ``wizard_steps``."""
     cmd = sub.add_parser("start", help="First run: check this host, see one review of a pull "
@@ -32,10 +35,11 @@ def add_start(sub) -> None:  # noqa: ANN001
     cmd.set_defaults(func=cmd_start)
 
 
-def _typed(ask, interactive: bool) -> str:
-    """One answer from the keyboard; "" without a terminal or at end of input."""
-    if not interactive:
-        return ""
+TRIES = 3            # a typo at the keyboard is asked again; a wrong flag is not
+
+
+def _typed(ask) -> str:
+    """One line from the keyboard; "" at end of input."""
     try:
         if ask.secret:
             return getpass.getpass(f"   {ask.question} (not shown): ").strip()
@@ -44,17 +48,30 @@ def _typed(ask, interactive: bool) -> str:
         return ""
 
 
-def _answer(ask, given: str, interactive: bool) -> str | None:
-    """A checked answer to ``ask``: the flag's, else typed. ``None`` after saying what is wrong."""
-    text = str(given or "").strip() or _typed(ask, interactive)
-    wrong = wizard_steps.problem(ask, text)
-    if not wrong:
-        return text
-    if text:
-        print(f"   {ask.flag}: {wrong}")
-    else:
-        print(f"   {ask.question}: not given. {ask.why[:1].upper()}{ask.why[1:]} ({ask.flag})")
-    return None
+def _answer(ask, answers: dict, given: str, interactive: bool) -> bool:
+    """Put a checked answer to ``ask`` into ``answers``: the flag's, else typed, asked again on
+    a typo (``TRIES`` times in all). False after saying what is wrong."""
+    text = str(given or "").strip()
+    for attempt in range(TRIES if interactive and not text else 1):
+        text = text or (_typed(ask) if interactive else "")
+        found = ask.read(text) if ask.read and text else {ask.key: text}
+        if ask.key not in found:          # not an answer to this question, whatever else it is
+            wrong = wizard_steps.problem(ask, text)
+        else:                             # an address is checked in every answer it gives
+            wrong = next((wizard_steps.problem(a, found[a.key]) for a in _STEP.asks
+                          if a.key in found and wizard_steps.problem(a, found[a.key])), "")
+        if not wrong:
+            for key, value in found.items():     # an address can change an earlier answer
+                if answers.get(key) not in (None, value):
+                    print(f"   taking {key} {value} from that")
+            answers.update(found)
+            return True
+        if not text:
+            print(f"   {ask.question}: not given. {ask.why[:1].upper()}{ask.why[1:]} ({ask.flag})")
+            return False
+        print(f"   {wrong}" if interactive and not given else f"   {ask.flag}: {wrong}")
+        text = ""
+    return False
 
 
 def _ladder() -> None:
@@ -64,23 +81,38 @@ def _ladder() -> None:
         print(f"  {number}. {step.title}: {step.result}.")
 
 
-def _reviewer(args, settings: dict, redact, interactive: bool):
+def _reviewer(args, answers: dict, settings: dict, redact, interactive: bool):
     """The reviewer's model: from the flag's profile, else the launch profile, else (asked only
-    then) one the person names."""
-    ask = next(a for a in wizard_steps.step("try").asks if a.key == "reviewer_profile")
-    reviewer = try_command.reviewer_for(args.reviewer_profile or "default", settings, redact)
-    if reviewer or args.reviewer_profile or not interactive:
+    then) one the person names. A profile that was named is left in ``answers``."""
+    ask = next(a for a in _STEP.asks if a.key == "reviewer_profile")
+    asking = interactive and not args.reviewer_profile
+    reviewer = try_command.reviewer_for(args.reviewer_profile or "default", settings, redact,
+                                        asking=asking)
+    if args.reviewer_profile:
+        answers[ask.key] = args.reviewer_profile
+    if reviewer or not asking:
         return reviewer
-    named = _answer(ask, "", interactive)
-    return named and try_command.reviewer_for(named, settings, redact)
+    for _attempt in range(TRIES):
+        if not _answer(ask, answers, "", interactive):
+            return None
+        reviewer = try_command.reviewer_for(answers[ask.key], settings, redact, asking=True)
+        if reviewer:
+            return reviewer
+    return None
 
 
-def _offer_next(done: str, repo: str, redact, interactive: bool) -> int:
-    """After a step worked: what the next needs, and whether to go on. Stopping is exit 0."""
+def _offer_next(done: str, answers: dict, redact, interactive: bool) -> int:
+    """After a step worked: what the next needs, and whether to go on. Stopping is exit 0.
+
+    What was answered and still applies goes with it: the repository, and a reviewer profile
+    the person named (the launch profile is left to the next step's own default)."""
     step = wizard_steps.after(done)
     if step is None:
         return 0
-    resume = f"hermes dk {step.verb} --repo {try_command._line(redact, repo)}"
+    carried = ["--repo", answers["repo"]]
+    if answers.get("reviewer_profile"):
+        carried += ["--reviewer-profile", answers["reviewer_profile"]]
+    resume = try_command._line(redact, " ".join(["hermes dk", step.verb, *carried]))
     print(f"\nThat worked. The next step is \"{step.title}\": {step.result}.")
     print(f"It needs {step.needs}.")
     if interactive:
@@ -90,17 +122,25 @@ def _offer_next(done: str, repo: str, redact, interactive: bool) -> int:
             go = False
         if go:
             from . import setup_command
-            return setup_command._verb(step.verb, "--repo", repo)
+            return setup_command._verb(step.verb, *carried)
     print(f"Stopping here is fine: nothing is installed. When you want it: `{resume}`")
     return 0
 
 
 def cmd_start(args) -> int:
     """0 when the review was printed (whether or not a loop was then installed), 1 when the turn
-    gave none, 2 when a step could not start."""
-    interactive = not args.yes and sys.stdin.isatty()
+    gave none, 2 when a step could not start, 130 when it was interrupted."""
+    try:
+        return _start(args, not args.yes and sys.stdin.isatty())
+    except KeyboardInterrupt:
+        print("\nStopped. Nothing was posted to GitHub, and nothing was installed by this command.")
+        return 130
+
+
+def _start(args, interactive: bool) -> int:
     _ladder()
     redact = try_command.redactor()
+    answers: dict = {}
     with tempfile.TemporaryDirectory(prefix="dk-try-cmd-") as tmp:
         scratch = pathlib.Path(tmp)
         print(f"\nStep 0. {wizard_steps.step('preflight').title}")
@@ -110,25 +150,20 @@ def cmd_start(args) -> int:
             return 2
         print("  this host can run a sandboxed turn")
 
-        step = wizard_steps.step("try")
-        print(f"\nStep 1. {step.title}. It needs {step.needs}.")
-        answers = {}
-        for ask in step.asks:
-            if ask.secret or ask.optional:
-                continue
-            answers[ask.key] = _answer(ask, getattr(args, ask.key), interactive)
-            if answers[ask.key] is None:
+        print(f"\nStep 1. {_STEP.title}. It needs {_STEP.needs}.")
+        for ask in _STEP.asks:
+            if ask.secret or ask.optional or ask.key in answers and not getattr(args, ask.key):
+                continue                 # a pull request's address has already answered both
+            if not _answer(ask, answers, getattr(args, ask.key), interactive):
                 return 2
-        reviewer = _reviewer(args, settings, redact, interactive)
+        reviewer = _reviewer(args, answers, settings, redact, interactive)
         if not reviewer:
             return 2
-        secret = next(ask for ask in step.asks if ask.secret)
-        typed = ""
+        secret = next(ask for ask in _STEP.asks if ask.secret)
         if not args.token and not try_command.token_file(scratch)[0]:   # no file, no environment
-            typed = _answer(secret, "", interactive) or ""
-            if not typed:
+            if not _answer(secret, answers, "", interactive):
                 return 2
-        token, wrong = try_command.token_file(scratch, args.token, typed)
+        token, wrong = try_command.token_file(scratch, args.token, answers.pop("token", ""))
         if token is None:
             print(f"   {try_command._line(redact, wrong)}")
             return 2
@@ -140,4 +175,4 @@ def cmd_start(args) -> int:
     if code != 0:
         print("The next step is offered once this one has worked.")
         return code
-    return _offer_next("try", answers["repo"], redact, interactive)
+    return _offer_next("try", answers, redact, interactive)

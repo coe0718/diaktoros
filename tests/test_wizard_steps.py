@@ -47,10 +47,10 @@ class Steps(unittest.TestCase):
 
     def test_what_counts_as_an_answer(self):
         repo, pull, token, profile = wizard_steps.step("try").asks
-        for text in ("acme/widgets", "a/b", "A-1.x/_y.z", " acme/widgets "):
+        for text in ("acme/widgets", "a/b", "A-1_x/_y.z", " acme/widgets "):
             self.assertEqual(wizard_steps.problem(repo, text), "", text)
         for text in ("", "acme", "acme/", "/widgets", "acme/widgets/x", "acme widgets/x",
-                     "https://github.com/acme/widgets", "-x/y", None):
+                     "github.com/acme", "a.b/c", "-x/y", None):
             self.assertIn("owner/name", wizard_steps.problem(repo, text), text)
         for text in ("1", "123", " 7 "):
             self.assertEqual(wizard_steps.problem(pull, text), "", text)
@@ -61,6 +61,38 @@ class Steps(unittest.TestCase):
         self.assertEqual(wizard_steps.problem(profile, "vex"), "")
         # the wizard and the verb agree on what a repository is
         self.assertEqual(wizard_steps.REPO.pattern, try_command.REPO.pattern)
+
+    def test_a_pull_requests_address_answers_two_questions(self):
+        both = {"repo": "acme/widgets", "pr": "7"}
+        for text in ("https://github.com/acme/widgets/pull/7", "github.com/acme/widgets/pull/7",
+                     "http://www.GitHub.com/acme/widgets/pull/7/files#diff-1",
+                     "https://github.com/acme/widgets/pull/7?w=1", " acme/widgets#7 "):
+            self.assertEqual(wizard_steps.read_target(text), both, text)
+        for text, found in (("acme/widgets", {"repo": "acme/widgets"}),
+                            ("https://github.com/acme/widgets", {"repo": "acme/widgets"}),
+                            ("https://github.com/acme/widgets.git", {"repo": "acme/widgets"}),
+                            ("https://github.com/acme/widgets/issues/3", {"repo": "acme/widgets"}),
+                            ("7", {"pr": "7"}), ("#7", {"pr": "7"}),
+                            ("https://gitlab.com/acme/widgets/pull/7",
+                             {"repo": "https://gitlab.com/acme/widgets/pull/7"}),
+                            ("#seven", {"repo": "#seven"})):
+            self.assertEqual(wizard_steps.read_target(text), found, text)
+        repo, pull = wizard_steps.step("try").asks[:2]
+        self.assertIs(repo.read, wizard_steps.read_target)
+        self.assertIs(pull.read, wizard_steps.read_target)
+        # what an address gives is still checked: another host's is not a repository
+        self.assertTrue(wizard_steps.problem(repo, "https://gitlab.com/acme/widgets/pull/7"))
+
+    def test_what_the_loop_step_says_it_needs_names_flags_setup_really_has(self):
+        loop = wizard_steps.step("loop")
+        known = {flag for action in commands_doc.verbs(commands_doc.parser())["setup"]._actions
+                 for flag in action.option_strings}
+        self.assertTrue(loop.covers)
+        self.assertEqual([flag for flag in loop.covers if flag not in known], [])
+        self.assertEqual(loop.covers, tuple(f for _p, flags in wizard_steps.LOOP_NEEDS for f in flags))
+        for phrase, flags in wizard_steps.LOOP_NEEDS:
+            self.assertIn(phrase, loop.needs)
+            self.assertTrue(flags, phrase)
 
     def test_the_list_can_be_sent_to_a_page_as_it_is(self):
         sent = json.loads(json.dumps(wizard_steps.describe()))

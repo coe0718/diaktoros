@@ -17,6 +17,7 @@ from diaktoros import seat_model, wizard_steps  # noqa: E402
 from diaktoros.cli import setup_command, start_command  # noqa: E402
 
 TOKEN = test_try_command.TOKEN
+REPO_Q = "GitHub repository (owner/name), or a pull request's address:"
 
 
 class Start(unittest.TestCase):
@@ -38,7 +39,10 @@ class Start(unittest.TestCase):
                 self.prompts.append((kind, prompt.strip()))
                 if not keys:
                     raise EOFError
-                return keys.pop(0)
+                key = keys.pop(0)
+                if key is KeyboardInterrupt:
+                    raise KeyboardInterrupt
+                return key
             return read
 
         def verb(*args):
@@ -56,7 +60,7 @@ class Start(unittest.TestCase):
         code, out = self.start(typed=["acme/widgets", "7", TOKEN, "n"])
         self.assertEqual(code, 0, out)
         self.assertEqual(self.prompts, [
-            ("shown", "GitHub repository (owner/name):"), ("shown", "Pull request number:"),
+            ("shown", REPO_Q), ("shown", "Pull request number:"),
             ("hidden", "GitHub token that can read it (not shown):"),
             ("shown", "Continue? [y/N]:")])
         self.assertIn("== the review it would post: REQUEST_CHANGES ==", out)
@@ -97,17 +101,76 @@ class Start(unittest.TestCase):
         self.assertNotIn("Step 1.", out)
         self.assertEqual(self.c.asked, [a for a in self.c.asked if a[0] == "runtime"])
 
-    def test_a_wrong_answer_stops_there_with_what_an_answer_is(self):
-        for typed, why, asked in (
-                (["widgets"], "--repo: a repository is owner/name", 1),
-                (["acme/widgets", "#7"], "--pr: a pull request is its number", 2),
-                (["acme/widgets", "7", ""], "GitHub token that can read it: not given.", 3),
-                ([], "GitHub repository (owner/name): not given.", 1)):
+    def test_a_typo_at_the_keyboard_is_asked_again_and_three_end_it(self):
+        code, out = self.start(typed=["widgets", "acme/widgets", "seven", "0", "7", TOKEN, "n"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual([p for _k, p in self.prompts][:5],
+                         [REPO_Q, REPO_Q, "Pull request number:", "Pull request number:",
+                          "Pull request number:"])
+        self.assertIn("   a repository is owner/name, as in its GitHub address\n", out)
+        self.assertEqual(out.count("a pull request is its number"), 2)
+        self.assertNotIn("--repo:", out, "at the keyboard the fix is to type it again, not a flag")
+
+        self.prompts.clear()
+        self.turn.seen = {}
+        code, out = self.start(typed=["one", "two", "three", "acme/widgets"])
+        self.assertEqual(code, 2)
+        self.assertEqual([p for _k, p in self.prompts], [REPO_Q] * 3)
+        self.assertEqual(self.left, ["acme/widgets"])
+        self.assertFalse("answer" in self.turn.seen)
+
+    def test_an_empty_answer_or_a_wrong_flag_is_not_asked_again(self):
+        for argv, typed, why, asked in (
+                ((), [""], f"{REPO_Q[:-1]}: not given.", 1),
+                ((), [], f"{REPO_Q[:-1]}: not given.", 1),
+                ((), ["acme/widgets", "7", ""], "GitHub token that can read it: not given.", 3),
+                (("--repo", "widgets"), ["acme/widgets"], "--repo: a repository is owner/name", 0),
+                (("--repo", "acme/widgets", "--pr", "x"), ["7"], "--pr: a pull request is its", 0)):
+            self.prompts.clear()
+            code, out = self.start(*argv, typed=typed)
+            self.assertEqual((code, why in out), (2, True), out)
+            self.assertEqual(len(self.prompts), asked, argv)
+            self.assertFalse("answer" in self.turn.seen)
+
+    def test_a_pasted_pull_request_address_answers_both_and_the_number_is_not_asked(self):
+        for typed in (["https://github.com/acme/widgets/pull/7", TOKEN, "n"],
+                      ["acme/widgets#7", TOKEN, "n"]):
             self.prompts.clear()
             code, out = self.start(typed=typed)
-            self.assertEqual((code, why in out), (2, True), out)
-            self.assertEqual(len(self.prompts), asked)
-            self.assertNotIn("answer", self.turn.seen)
+            self.assertEqual(code, 0, out)
+            self.assertEqual([p for _k, p in self.prompts],
+                             [REPO_Q, "GitHub token that can read it (not shown):",
+                              "Continue? [y/N]:"])
+            self.assertIn("one reviewer turn on acme/widgets#7.", out)
+        self.prompts.clear()
+        code, out = self.start(typed=["acme/widgets", "#7", TOKEN, "n"])
+        self.assertEqual(code, 0, out)
+        code, out = self.start("--repo", "https://github.com/acme/widgets/pull/7",
+                               typed=[TOKEN, "n"])
+        self.assertEqual(code, 0, out)
+
+    def test_an_address_given_for_the_number_may_change_the_repository_and_says_so(self):
+        self.turn.s.pr["base"]["repo"] = {"full_name": "acme/gadgets"}
+        self.turn.s.pr["head"]["repo"] = {"full_name": "acme/gadgets"}
+        code, out = self.start(typed=["acme/widgets", "github.com/acme/gadgets/pull/7", TOKEN, "n"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("   taking repo acme/gadgets from that\n", out)
+        self.assertIn("one reviewer turn on acme/gadgets#7.", out)
+        self.assertIn("`hermes dk setup --repo acme/gadgets`", out)
+
+    def test_ctrl_c_at_a_prompt_or_in_the_turn_ends_it_in_one_line(self):
+        for typed, agent in ((["acme/widgets", KeyboardInterrupt], None),
+                             (["acme/widgets", "7", KeyboardInterrupt], None),
+                             (["acme/widgets", "7", TOKEN], mock.Mock(side_effect=KeyboardInterrupt))):
+            if agent:
+                self.turn.agent = agent
+            code, out = self.start(typed=typed)
+            self.assertEqual(code, 130)
+            self.assertTrue(out.endswith("\nStopped. Nothing was posted to GitHub, and nothing was "
+                                         "installed by this command.\n"), out)
+            self.assertNotIn("Traceback", out)
+            self.assertFalse([p for p in self.c.scratch if p.exists()])
+            self.assertEqual(self.setups, [])
 
     def test_with_yes_or_no_terminal_it_asks_nothing_and_names_the_missing_flag(self):
         for argv, terminal in ((("--yes",), True), ((), False)):
@@ -115,7 +178,7 @@ class Start(unittest.TestCase):
             code, out = self.start(*argv, typed=["acme/widgets"])
             self.assertEqual(code, 2)
             self.assertEqual(self.prompts, [])
-            self.assertIn("GitHub repository (owner/name): not given.", out)
+            self.assertIn(f"{REPO_Q[:-1]}: not given.", out)
             self.assertIn("(--repo)", out)
         self.terminal = True
         code, out = self.start("--yes", "--repo", "acme/widgets", "--pr", "7",
@@ -154,20 +217,40 @@ class Start(unittest.TestCase):
             code, out = self.start(typed=["acme/widgets", "7", "vex", TOKEN, "n"])
         self.assertEqual(code, 0, out)
         self.assertEqual([p for _k, p in self.prompts][:4], [
-            "GitHub repository (owner/name):", "Pull request number:",
+            REPO_Q, "Pull request number:",
             "Hermes profile whose model reviews:", "GitHub token that can read it (not shown):"])
-        self.assertIn("  ✗ profile: profile default has no model configured\n", out)
-        self.assertIn("(profiles here: vex)", out)
+        # About to be asked, the person is told what to choose from, not which flag to pass.
+        self.assertIn("  ✗ profile: profile default has no model configured\n"
+                      "      fix: profiles here: vex\n", out)
+        self.assertNotIn("--reviewer-profile", out.split("Continue?")[0].split("When you")[0]
+                         .split("That worked")[0])
         self.assertEqual([a for a in self.c.asked if a[0] == "profile"],
                          [("profile", "default", "reviewer"), ("profile", "vex", "reviewer")])
 
     def test_no_usable_profile_stops_before_the_token_is_asked_for(self):
         self.c.profile_error = "profile default has no model configured"
-        code, out = self.start(typed=["acme/widgets", "7", "nope", TOKEN])
+        code, out = self.start(typed=["acme/widgets", "7", "nope", "nah", "no", TOKEN])
         self.assertEqual(code, 2)
-        self.assertEqual([kind for kind, _ in self.prompts], ["shown", "shown", "shown"])
-        self.assertIn("create one with `hermes profile create NAME`", out)
+        self.assertEqual([p for _k, p in self.prompts],
+                         [REPO_Q, "Pull request number:"] + ["Hermes profile whose model reviews:"] * 3)
         self.assertEqual(self.left, [TOKEN], "the token was never read")
+
+    def test_a_profile_given_as_a_flag_that_has_no_model_gets_the_flags_fix_and_no_question(self):
+        self.c.profile_error = "profile nope has no model configured"
+        code, out = self.start("--reviewer-profile", "nope", typed=["acme/widgets", "7", "vex"])
+        self.assertEqual(code, 2)
+        self.assertEqual([p for _k, p in self.prompts], [REPO_Q, "Pull request number:"])
+        self.assertIn("fix: pass --reviewer-profile NAME (profiles here: vex), or create one "
+                      "with `hermes profile create NAME`", out)
+
+    def test_a_profile_that_was_named_goes_on_to_setup_and_the_launch_profile_does_not(self):
+        code, _out = self.start("--reviewer-profile", "vex", typed=["acme/widgets", "7", TOKEN, "y"])
+        self.assertEqual(self.setups, [("setup", "--repo", "acme/widgets", "--reviewer-profile", "vex")])
+        self.setups.clear()
+        code, out = self.start("--reviewer-profile", "vex", typed=["acme/widgets", "7", TOKEN, "n"])
+        self.assertIn("`hermes dk setup --repo acme/widgets --reviewer-profile vex`", out)
+        self.start(typed=["acme/widgets", "7", TOKEN, "y"])
+        self.assertEqual(self.setups, [("setup", "--repo", "acme/widgets")])
 
     def test_yes_to_the_next_step_runs_setup_for_that_repository_and_no_does_not(self):
         code, out = self.start(typed=["acme/widgets", "7", TOKEN, "y"])

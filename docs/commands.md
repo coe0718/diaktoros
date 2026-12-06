@@ -158,8 +158,15 @@ hermes dk start
 | `--yes` |  |  | ask nothing: take the flags as the answers, and stop after the review |
 <!-- /flags -->
 
+- **A pull request's address answers two questions.** At the repository question, paste the
+  address (`https://github.com/owner/name/pull/7`) or write `owner/name#7`, and the number is
+  not asked for. The number may be written `7` or `#7`.
+- **A typo is asked again.** At a terminal a wrong answer is explained and the question asked
+  again, three times in all. An empty answer, and a wrong flag, end it: there is nobody to ask.
 - Every answer is also a flag, so it needs no terminal. With `--yes`, or with no terminal, it
   asks nothing: a missing answer is named with its flag, and it stops after the review.
+- **What you answered goes on to `setup`:** the repository, and a reviewer profile if you named
+  one. Ctrl-C at any point ends it with one line and exit status 130.
 - The token typed at the prompt is not echoed and is never an argument. It is held in a
   private temporary file for the run, as `try` holds one from the environment. As a flag the
   token is a file (`--token-file`), or it comes from `$GH_TOKEN` / `$GITHUB_TOKEN`.
@@ -171,7 +178,8 @@ hermes dk start
   are not built and are not offered.
 
 Exit status: 0 when a review was printed (whether or not a loop was then installed, unless
-`setup` itself failed), 1 when the turn gave no review, 2 when a step could not start.
+`setup` itself failed), 1 when the turn gave no review, 2 when a step could not start, 130
+when it was interrupted.
 
 ### try
 

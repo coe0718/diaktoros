@@ -16,7 +16,8 @@ from __future__ import annotations
 import re
 from typing import Callable, NamedTuple
 
-REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+")
+# An owner has no dot, so a pasted "github.com/name" is not mistaken for owner/name.
+REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9._-]+")
 
 
 class Ask(NamedTuple):
@@ -26,6 +27,7 @@ class Ask(NamedTuple):
     question: str           # what a face asks, with no trailing punctuation
     why: str                # one line a face may show under the question, and the flag's help
     check: Callable[[str], str]   # "" when the text is an answer, else what is wrong with it
+    read: Callable[[str], dict] | None = None   # what was typed -> the answers it gives (below)
     secret: bool = False    # a face must not echo it, store it, or put it on a command line
     optional: bool = False  # asked only when the step cannot go on without it
 
@@ -37,6 +39,26 @@ class Step(NamedTuple):
     needs: str             # said before the step is offered: what it will ask for
     result: str            # what it ends in when it works
     verb: str              # the ``hermes dk`` verb that does it, "" for a check with none
+    covers: tuple = ()     # flags of ``verb`` that ``needs`` speaks for; a test checks they exist
+
+
+# A pull request's address answers two questions at once, and is what people have to hand.
+_ADDRESS = re.compile(r"(?:https?://)?(?:www\.)?github\.com/([^/\s]+/[^/\s#?]+?)(?:\.git)?"
+                      r"(?:/pull/(\d+))?(?:[/#?].*)?", re.IGNORECASE)
+
+
+def read_target(text: str) -> dict:
+    """What ``text`` says about the target: ``repo`` and ``pr`` from a GitHub address, a bare
+    ``owner/name``, ``owner/name#7``, or a number written ``7`` or ``#7``. Keys it does not speak to are absent;
+    what it gives is still checked like any other answer."""
+    text = text.strip()
+    address = _ADDRESS.fullmatch(text)
+    if address:
+        return {key: value for key, value in zip(("repo", "pr"), address.groups()) if value}
+    short = re.fullmatch(r"([^/\s#]+/[^/\s#]+)?#(\d+)", text)        # "#7" or "owner/name#7"
+    if short:
+        return {key: value for key, value in zip(("repo", "pr"), short.groups()) if value}
+    return {"pr": text} if text.isascii() and text.isdigit() else {"repo": text}
 
 
 def _repo(text: str) -> str:
@@ -53,15 +75,27 @@ def _any(text: str) -> str:
 
 
 TRY_ASKS = (
-    Ask("repo", "--repo", "GitHub repository (owner/name)",
-        "any repository the token can read, yours or not", _repo),
+    Ask("repo", "--repo", "GitHub repository (owner/name), or a pull request's address",
+        "any repository the token can read, yours or not", _repo, read_target),
     Ask("pr", "--pr", "Pull request number",
-        "an open pull request there; a fork's, a draft and your own all work", _pull),
+        "an open pull request there; a fork's, a draft and your own all work", _pull,
+        read_target),
     Ask("token", "--token-file", "GitHub token that can read it",
         "read-only is enough: nothing is written. As a flag it is a file holding the token, "
         "never the token itself", _any, secret=True),
     Ask("reviewer_profile", "--reviewer-profile", "Hermes profile whose model reviews",
         "asked only when the launch profile has no model to give", _any, optional=True),
+)
+
+# What installing a loop asks for, each phrase beside the ``setup`` flags it stands for. The
+# sentence a face shows is built from this, so a flag ``setup`` drops fails a test. A new
+# requirement of ``setup`` is not caught: this says what it needs, it does not derive it.
+LOOP_NEEDS = (
+    ("a reviewer and a fixer GitHub identity", ("--reviewer", "--fixer")),
+    ("a token file for each", ("--reviewer-token", "--fixer-token")),
+    ("a reader token", ("--read-token-file",)),
+    ("two Hermes profiles", ("--reviewer-profile", "--fixer-profile")),
+    ("and the public address GitHub's webhooks can reach", ("--ingress",)),
 )
 
 STEPS = (
@@ -70,10 +104,9 @@ STEPS = (
     Step("try", "See one review", TRY_ASKS,
          "a repository, a pull request number and a GitHub token that can read them",
          "a review printed; nothing posted to GitHub and nothing installed", "try"),
-    Step("loop", "Install a loop", (),
-         "a reviewer and a fixer GitHub identity with a token file each, a reader token, two "
-         "Hermes profiles, and the public address GitHub's webhooks can reach",
-         "reviews and fixes on every pull request, as `hermes dk setup` installs today", "setup"),
+    Step("loop", "Install a loop", (), ", ".join(phrase for phrase, _flags in LOOP_NEEDS),
+         "reviews and fixes on every pull request, as `hermes dk setup` installs today", "setup",
+         tuple(flag for _phrase, flags in LOOP_NEEDS for flag in flags)),
 )
 
 
