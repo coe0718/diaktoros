@@ -190,8 +190,8 @@ def review(token_file, *, repo: str, number: int, settings: dict, reviewer,
     the sandbox starts: the last moment nothing has been spent.
 
     Raises ``FetchDenied`` when the pull request cannot be staged, ``TryFailed`` when it cannot be
-    read for the prompt or the turn ends without a review, and whatever ``run_turn`` raises for a
-    sandbox it could not run."""
+    read for the prompt, the turn ends without a review or runs past ``timeout``, and whatever
+    ``run_turn`` raises for a sandbox it could not run."""
     from . import selftest
     token_file = pathlib.Path(token_file)
     # Belt and braces around a turn that has no way to write anyway: any GitHub call from this
@@ -224,6 +224,9 @@ def review(token_file, *, repo: str, number: int, settings: dict, reviewer,
                 sample=sample)
         except trusted_turn.TurnDenied as exc:
             raise TryFailed(str(exc), _tail(observed)) from exc
+        except trusted_turn.TurnBudgetExceeded as exc:     # the sandbox was killed (#2901)
+            raise TryFailed(f"the reviewer ran past its {exc.budget}s budget and was stopped",
+                            _tail(observed)) from exc
         submissions = observed.get("submissions") or []
         if code != 0 or not submissions:
             raise TryFailed(f"the reviewer ended without a review (exit status {code})",
