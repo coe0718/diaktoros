@@ -136,10 +136,10 @@ it needs, and offers the next step only when that one worked:
 
 0. **Check this host.** Asks nothing. Says what is missing to run a sandboxed turn (bubblewrap,
    a Hermes checkout and venv), each with its fix, and stops there if anything is.
-1. **See one review.** Asks for a repository, a pull request number and a GitHub token that can
-   read them, then runs [`try`](#try): one reviewer turn, the review printed, nothing posted and
-   nothing installed. A Hermes profile is asked for only when the launch profile has no model
-   to give.
+1. **See one review.** Asks for a repository and a GitHub token that can read it, shows the
+   repository's open pull requests and asks which one, then runs [`try`](#try): one reviewer
+   turn, the review printed, nothing posted and nothing installed. A Hermes profile is asked
+   for only when the launch profile has no model to give.
 2. **Install a loop.** Offered after a review was printed: it says what [`setup`](#setup) will
    need and asks whether to continue. Yes runs `setup` for that repository. No is a normal
    ending: nothing is installed, and the command to come back with is printed.
@@ -152,8 +152,8 @@ hermes dk start
 | flag | value | default | what it does |
 | --- | --- | --- | --- |
 | `--repo` | `REPO` |  | any repository the token can read, yours or not |
-| `--pr` | `PR` |  | an open pull request there; a fork's, a draft and your own all work |
 | `--token-file` | `TOKEN` |  | read-only is enough: nothing is written. As a flag it is a file holding the token, never the token itself |
+| `--pr` | `PR` |  | an open pull request there; a fork's, a draft and your own all work |
 | `--reviewer-profile` | `REVIEWER_PROFILE` |  | asked only when the launch profile has no model to give |
 | `--yes` |  |  | ask nothing: take the flags as the answers, and stop after the review |
 <!-- /flags -->
@@ -161,6 +161,15 @@ hermes dk start
 - **A pull request's address answers two questions.** At the repository question, paste the
   address (`https://github.com/owner/name/pull/7`) or write `owner/name#7`, and the number is
   not asked for. The number may be written `7` or `#7`.
+- **The token is asked for before the number,** so the open pull requests can be listed: up
+  to ten, most recently updated first, each with its number, title, author and whether it is
+  a draft. Any open pull request's number works, listed or not. Nothing is listed when the
+  number was already given (a flag, or an address).
+- **The pull request is read once with the token before anything else is spent.** If GitHub
+  will not show it, that is said in a line (`can't read owner/name#7 with this token`, and
+  whether the token was not accepted, was refused, or sees nothing there) before a profile is
+  resolved or a sandbox started. At the keyboard the number is then asked again; a flag ends
+  it. Both reads are GETs with the token you gave, through the bounded transport `try` reads the pull request with.
 - **A typo is asked again.** At a terminal a wrong answer is explained and the question asked
   again, three times in all. An empty answer, and a wrong flag, end it: there is nobody to ask.
 - Every answer is also a flag, so it needs no terminal. With `--yes`, or with no terminal, it

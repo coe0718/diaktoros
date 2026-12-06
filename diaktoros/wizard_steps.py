@@ -30,6 +30,7 @@ class Ask(NamedTuple):
     read: Callable[[str], dict] | None = None   # what was typed -> the answers it gives (below)
     secret: bool = False    # a face must not echo it, store it, or put it on a command line
     optional: bool = False  # asked only when the step cannot go on without it
+    listed: bool = False    # the earlier answers let a face show what there is to choose from
 
 
 class Step(NamedTuple):
@@ -77,12 +78,12 @@ def _any(text: str) -> str:
 TRY_ASKS = (
     Ask("repo", "--repo", "GitHub repository (owner/name), or a pull request's address",
         "any repository the token can read, yours or not", _repo, read_target),
-    Ask("pr", "--pr", "Pull request number",
-        "an open pull request there; a fork's, a draft and your own all work", _pull,
-        read_target),
     Ask("token", "--token-file", "GitHub token that can read it",
         "read-only is enough: nothing is written. As a flag it is a file holding the token, "
         "never the token itself", _any, secret=True),
+    Ask("pr", "--pr", "Pull request number",
+        "an open pull request there; a fork's, a draft and your own all work", _pull,
+        read_target, listed=True),
     Ask("reviewer_profile", "--reviewer-profile", "Hermes profile whose model reviews",
         "asked only when the launch profile has no model to give", _any, optional=True),
 )
@@ -102,7 +103,7 @@ STEPS = (
     Step("preflight", "Check this host", (), "nothing",
          "what is missing to run a sandboxed turn, each with its fix", ""),
     Step("try", "See one review", TRY_ASKS,
-         "a repository, a pull request number and a GitHub token that can read them",
+         "a repository, a GitHub token that can read it and a pull request number",
          "a review printed; nothing posted to GitHub and nothing installed", "try"),
     Step("loop", "Install a loop", (), ", ".join(phrase for phrase, _flags in LOOP_NEEDS),
          "reviews and fixes on every pull request, as `hermes dk setup` installs today", "setup",
@@ -131,6 +132,7 @@ def describe() -> list[dict]:
     return [{"key": found.key, "title": found.title, "needs": found.needs,
              "result": found.result, "verb": found.verb,
              "asks": [{"key": ask.key, "flag": ask.flag, "question": ask.question,
-                       "why": ask.why, "secret": ask.secret, "optional": ask.optional}
+                       "why": ask.why, "secret": ask.secret, "optional": ask.optional,
+                       "listed": ask.listed}
                       for ask in found.asks]}
             for found in STEPS]
