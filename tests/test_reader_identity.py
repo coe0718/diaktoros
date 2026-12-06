@@ -333,7 +333,9 @@ class ReaderIdentityTests(_Loop):
                  "identity": ["--seat", "reviewer", "--app", "x-app[bot]=1:/nonexistent.pem"],
                  "regression": ["--issue", "1", "--pr", "1"],
                  "restore": ["/nonexistent-backup.tar.gz", "--dry-run"],
-                 "observer": ["--list"], "create-apps": ["--owner", "x"], "init": ["--repo", "acme/other", "--dry-run"], "setup": ["--yes"]}
+                 "observer": ["--list"], "create-apps": ["--owner", "x"], "init": ["--repo", "acme/other", "--dry-run"], "setup": ["--yes"],
+                 # reads no loop file at all; stopped at its first check, before any turn
+                 "try": ["--repo", "acme/other", "--pr", "1", "--token-file", "/nonexistent-token"]}
         self.assertIn("uninstall", verbs)
         self.assertIn("cleanup", verbs)
         for verb, sub in verbs.items():

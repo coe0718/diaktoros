@@ -14,6 +14,7 @@ The prose also follows the handlers, configuration validation and delegated scri
 ## Contents
 
 - [Conventions and shared option rules](#conventions-and-shared-option-rules)
+- [Trying it before installing anything](#trying-it-before-installing-anything)
 - [Seeing what you have](#seeing-what-you-have)
 - [Installing and changing a loop](#installing-and-changing-a-loop)
 - [Checking an install](#checking-an-install)
@@ -84,6 +85,7 @@ shared rules. Tables inside `flags:` markers are generated; implementation cavea
 
 | I want to… | command |
 | --- | --- |
+| see what the reviewer would say about a PR, before installing anything | [`try`](#try) |
 | see my loops | [`list`](#list), [`status`](#status) |
 | see what a loop did this week, and how long turns took | [`stats`](#stats) |
 | see which GitHub calls spend the rate limit | [`calls`](#calls) |
@@ -123,6 +125,62 @@ shared rules. Tables inside `flags:` markers are generated; implementation cavea
 | remove a loop | [`uninstall`](#uninstall) |
 
 ---
+
+## Trying it before installing anything
+
+### try
+
+One sandboxed reviewer turn on one pull request, with the review printed and nothing posted
+(#2857). It needs no loop: a repository, a pull request number, a GitHub token that can read
+them, and a Hermes profile for the model.
+
+```
+GH_TOKEN=... hermes dk try --repo owner/name --pr 123
+```
+
+<!-- flags:try -->
+| flag | value | default | what it does |
+| --- | --- | --- | --- |
+| `--repo` | `REPO` | **required** | owner/name of the repository |
+| `--pr` | `PR` | **required** | pull request number |
+| `--reviewer-profile` | `REVIEWER_PROFILE` | `default` | Hermes profile whose model reviews (default: the launch profile) |
+| `--token-file` | `TOKEN_FILE` |  | file holding a GitHub token that can read the repository (default: $GH_TOKEN or $GITHUB_TOKEN). It is only read with; never an argument |
+| `--timeout` | `TIMEOUT` |  | seconds the turn may run (default: a reviewer turn's budget) |
+<!-- /flags -->
+
+What it does and does not do:
+
+- **Nothing is posted.** The turn's broker holds no GitHub credential and records the review in
+  memory; while the turn runs, any GitHub write from the process is refused as well. The token is
+  only read with, is never printed, and never enters the sandbox. A read-only token is enough.
+- **Nothing is installed.** No loop config, hook, job, ledger row or onboarding record. What the
+  command itself creates is in one temporary directory, removed when the command ends, however
+  it ends. The runtime file is read if there is one; without one the host paths are detected
+  and used for this run only.
+- **What can change in the Hermes home**, none of it written by this command's own code:
+  - Asking for the profile's model takes that profile's lock, an empty file under
+    `state/diaktoros-seat-locks/`. It is the same file a loop's seats take, and it is what stops
+    two processes refreshing one OAuth token at once, so it is created if it is not there and
+    it stays.
+  - Hermes, asked for the model, may refresh the profile's OAuth token, as it would for any
+    use of that profile.
+  - Hermes stages a copy of a home-level provider plugin under `runtime/provider-plugins/`.
+    The copy outlives the call (#2899) and the next Hermes process removes it.
+- **The sandbox is not optional.** It is the same one a loop's reviewer runs in, and there is no
+  flag to go without it. The project's dependencies are fetched on the host first, as a loop
+  does, into that temporary directory.
+- **Any pull request the token can read**, including one from a fork, a draft, and one of your
+  own. It must be open.
+- **It is a sample of the reviewer, not of the loop.** One first-look turn: no fixer, no
+  adjudicator, no earlier rounds. An approval of a change the host could not show whole is
+  refused, and a review needs its `Not verified:` line, as in a loop. The loop's other checks on
+  a verdict are not applied: the CI gate, the findings history, human-path holds, the second
+  opinion. The reviewer is still told the head's CI state and may block on a red check.
+- It spends one reviewer turn of the profile's model. The token counts are printed.
+
+Before spending anything it checks the runtime, the sandbox and the profile, and prints each
+thing missing with its fix. Exit status: 0 with a review printed, 1 when the turn ran but gave
+no review (the end of the sandbox's output is shown), 2 when it could not start.
 
 ## Seeing what you have
 
