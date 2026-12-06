@@ -29,12 +29,14 @@ def failing_once(real):
 
 
 class NotRecorded(Fixture):
-    def notify(self, strict, event="ruling", **kw):
+    def notify(self, strict=None, event="ruling", **kw):
+        """``strict`` None: left out, as every caller but the ruling feed leaves it."""
         return observer.notify(self.loop, self.state, event, 7, HEAD, identity="breach:3",
-                               outcome="REJECT · 3/3 verdicts", strict=strict, **kw)
+                               outcome="REJECT · 3/3 verdicts",
+                               **({} if strict is None else {"strict": strict}), **kw)
 
     def test_a_failure_before_the_record_raises_only_when_asked(self):
-        for strict in (True, False):
+        for strict in (True, None, False):
             with self.subTest(strict=strict), \
                     patch.object(observer, "_lock", failing_once(observer._lock)):
                 if strict:

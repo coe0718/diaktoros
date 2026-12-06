@@ -603,17 +603,59 @@ class Ruling(Base):
         fire.assert_called_once()
         self.assertEqual(self.recorded()[0]["observer"], "sent")
 
-    def test_a_deliberate_no_send_of_the_feed_notice_is_settled_once(self):
+    def test_a_retried_feed_notice_meeting_a_deliberate_no_send_is_settled_once(self):
+        # #2922 review F3: after a failure before the record, the drain's retry may meet a
+        # deliberate no-send; it settles the ruling 'unsent' then, and nothing tries it again.
         fire = mock.Mock(return_value=True)
         self.feed_to(fire)
-        self.loop["observer"]["mute"] = True
-        self.assertTrue(self.send(self.start(), self.ruling("REJECT"))["ok"])
-        self.assertEqual(self.recorded()[0]["observer"], "unsent")
+        self.sup.record_ruling(self.run_id, REPO, 7, HEAD, "REJECT", "src/x.rs:1 panics.")
         with ledger.connect(self.db) as con:
             con.execute("UPDATE runs SET state='succeeded'")
-        Supervisor(self.db).notify(lambda message: None)
-        fire.assert_not_called()
-        self.assertEqual(self.recorded()[0]["observer"], "unsent")
+        st, configured = state_mod.state_for(self.loop), dict(self.loop["observer"])
+
+        def recorded_already():
+            REAL_NOTIFY(self.loop, st, "ruling", 7, HEAD, identity="breach:3", outcome="x")
+            fire.reset_mock()
+        for name, change in (("muted", lambda: self.loop["observer"].update(mute=True)),
+                             ("no destination", lambda: self.loop.pop("observer")),
+                             ("filtered", lambda: self.loop["observer"].update(events=["opened"])),
+                             ("already recorded", recorded_already)):
+            with self.subTest(name):
+                self.loop["observer"] = dict(configured)
+                st.observations.unlink(missing_ok=True)
+                with ledger.connect(self.db) as con:
+                    con.execute("UPDATE rulings SET observer='pending'")
+                with mock.patch.object(observer, "_lock", failing_once(observer._lock)):
+                    self.assertFalse(self.sup.ruling_feed(self.loop, self.run_id))
+                self.assertEqual(self.recorded()[0]["observer"], "pending")
+                change()
+                observer.notify.reset_mock()
+                for _ in range(2):
+                    Supervisor(self.db).notify(lambda message: None)
+                self.assertEqual(observer.notify.call_count, 1)
+                fire.assert_not_called()
+                self.assertEqual(self.recorded()[0]["observer"], "unsent")
+
+    def test_rulings_that_keep_failing_never_starve_a_later_one(self):
+        # #2922 review F1: the drain took the same oldest 20 every time, so 20 rulings of a loop
+        # whose observer ledger is broken held a later ruling back for good.
+        with ledger.connect(self.db) as con:
+            for n in range(21):
+                con.execute("INSERT INTO rulings(run_id,repo,pr,head,turn_key,verdict,body,"
+                            "created,updated,notice) VALUES(?,?,?,?,?,?,?,?,?,'delivered')",
+                            (f"r{n}", REPO, 100 + n, HEAD, "breach:3", "REJECT", "b", n, n))
+
+        def notify(loop, st, event, number, *args, **kwargs):
+            if number < 120:
+                raise observer.NotRecorded("observer ledger lock busy")
+            return True
+        observer.notify.side_effect = notify
+        for _ in range(2):
+            Supervisor(self.db).notify(lambda message: None)
+        [late] = self.sup.rulings(run_id="r20")
+        self.assertEqual(late["observer"], "sent")
+        self.assertEqual({r["observer"] for r in self.sup.rulings() if r["run_id"] != "r20"},
+                         {"pending"})
 
     def test_the_observer_notice_says_how_the_comment_went_and_links_it(self):
         # #2755 review F2: the feed went out before the POST, so it never linked the comment.
