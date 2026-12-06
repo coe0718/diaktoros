@@ -956,6 +956,10 @@ def open_branch(loop: dict, *, repo: str, number: int, base: str, branch: str,
 NEW_COMMITS_MAX = 200
 
 
+# Why a merge that brings workflow changes is not pushed; ``behind_declined`` reads it (#2621).
+WORKFLOWS = "changed workflow files, which a push without the `workflow` scope cannot carry"
+
+
 class NotClean(broker.BrokerDenied):
     """The base does not merge into the head cleanly, or brings what the loop never pushes."""
 
@@ -1103,8 +1107,7 @@ def update_branch(loop: dict, *, repo: str, number: int, head: str, branch: str,
             raise NotClean(f"{len(merged['conflicted'])} file(s) conflict: "
                            + ", ".join(merged["conflicted"][:5]))
         if merged["workflows"]:
-            raise NotClean(f"{loop['base']} changed workflow files, which a push without the "
-                           "`workflow` scope cannot carry")
+            raise NotClean(f"{loop['base']} {WORKFLOWS}")
         message = attribution.sign_commit(loop, f"Merge {loop['base']} into {branch}")
         new_head = _sha(git.run("--git-dir", bare, "commit-tree", merged["tree"], "-p", head,
                                 "-p", tip, input=message.encode("utf-8") + b"\n").decode())

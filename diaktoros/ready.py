@@ -23,7 +23,8 @@ gates, as everywhere else. Branch protection is not read; ``mergeable_state`` ``
 """
 from __future__ import annotations
 
-from . import ci, config, explain, gate, gh, ruled_unchecked, stale_approval, transition
+from . import (behind_declined, ci, config, explain, gate, gh, ruled_unchecked, stale_approval,
+               transition)
 from .gate import failures as gate_failures
 
 # GitHub mergeable_state values that leave a PR mergeable (``unstable`` is only a non-required
@@ -57,7 +58,8 @@ def _changed_since_listing(pr: dict, detail: dict) -> list[str]:
 # (``merge_check.decide``, #1227). OUTSIDE: not a loop PR.
 PENDING, FAILURE, GITHUB, OUTSIDE = "pending", "failure", "github", "outside"
 # GitHub's word for a PR's mergeable state, in a reason; ``BEHIND`` is the one ``base_merge``
-# tells apart from every other (#2292: one string, so the two never drift).
+# tells apart from every other (#2292: one string, so the two never drift). A behind head the
+# host will not update says why after it (#2621), so it is told apart by its start.
 GITHUB_REPORTS = "not mergeable: GitHub reports "
 BEHIND = GITHUB_REPORTS + "behind"
 
@@ -145,25 +147,7 @@ def assess_kinds(loop: dict, st, pr: dict, reviews, ci_state,
     why[i:i] = acting(loop, number, head, raw, latest)
     why.extend(_ci_reasons(loop, st, number, head, ci_state, author))
 
-    if not isinstance(detail, dict):
-        add(PENDING, "mergeability unreadable")
-    elif changed := _changed_since_listing(pr, detail):
-        add(PENDING, "not ready (changed since listing): " + ", ".join(changed))
-    else:
-        mstate = detail.get("mergeable_state")
-        if detail.get("mergeable") is False or mstate == "dirty":
-            add(FAILURE, "not mergeable: conflicts with its base")
-        elif mstate not in MERGEABLE_STATES:
-            # Only ``blocked`` is GitHub reflecting the rules (the merge check among them) back:
-            # ``behind`` needs an update, and an unknown or uncomputed state is not decided yet.
-            said = GITHUB_REPORTS + (mstate or "no merge state yet")
-            if mstate == "blocked" and config.reviewer_is_app(loop):
-                # #1163 M2c: GitHub never counts an App's approval, so a base that still requires
-                # approvals blocks every PR until a person approves; doctor reads the base.
-                said += (" (the reviewer is a GitHub App, whose approvals GitHub never counts: "
-                        "a base that requires approvals needs a person's; `hermes dk doctor` "
-                        "reads it)")
-            add(GITHUB if mstate == "blocked" else FAILURE if mstate == "behind" else PENDING, said)
+    why.extend(_mergeability(loop, st, pr, detail))
 
     try:
         for entry in gate_failures.open_for(loop, number):
@@ -177,6 +161,35 @@ def assess_kinds(loop: dict, st, pr: dict, reviews, ci_state,
     if not approved and transition.hold(st, number, head):
         add(PENDING, "same-head base retarget hold")
     return why
+
+
+def _mergeability(loop: dict, st, pr: dict, detail) -> list[tuple[str, str]]:
+    """``assess_kinds``'s reasons from the single-PR read: conflicts and GitHub's merge state."""
+    found: list[tuple[str, str]] = []
+    number, head = pr.get("number"), (pr.get("head") or {}).get("sha") or ""
+    if not isinstance(detail, dict):
+        found.append((PENDING, "mergeability unreadable"))
+    elif changed := _changed_since_listing(pr, detail):
+        found.append((PENDING, "not ready (changed since listing): " + ", ".join(changed)))
+    else:
+        mstate = detail.get("mergeable_state")
+        if detail.get("mergeable") is False or mstate == "dirty":
+            found.append((FAILURE, "not mergeable: conflicts with its base"))
+        elif mstate not in MERGEABLE_STATES:
+            # Only ``blocked`` is GitHub reflecting the rules (the merge check among them) back:
+            # ``behind`` needs an update, and an unknown or uncomputed state is not decided yet.
+            said = GITHUB_REPORTS + (mstate or "no merge state yet")
+            if mstate == "blocked" and config.reviewer_is_app(loop):
+                # #1163 M2c: GitHub never counts an App's approval, so a base that still requires
+                # approvals blocks every PR until a person approves; doctor reads the base.
+                said += (" (the reviewer is a GitHub App, whose approvals GitHub never counts: "
+                        "a base that requires approvals needs a person's; `hermes dk doctor` "
+                        "reads it)")
+            elif mstate == "behind" and (declined := behind_declined.line(loop, st, number, head)):
+                said += f"; {declined}"           # #2621: the host will not update it; a person can
+            kind = GITHUB if mstate == "blocked" else FAILURE if mstate == "behind" else PENDING
+            found.append((kind, said))
+    return found
 
 
 def _ci_reasons(loop: dict, st, number: int, head: str, ci_state,

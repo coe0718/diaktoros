@@ -35,7 +35,8 @@ from __future__ import annotations
 import contextvars
 import time
 
-from . import broker, ci, config, gate, gh, merge_only, observer, safe_push, transition
+from . import (behind_declined, broker, ci, config, gate, gh, merge_only, observer, safe_push,
+               transition)
 from . import state as state_mod
 from .util import log
 
@@ -283,7 +284,7 @@ def source(loop: dict, st, head: str, live: dict, raw, reviews):
         return None, f"{head[:7]} was not approved by the reviewer or on an ACCEPT ruling"
     from . import ready
     left = [text for _kind, text in ready.assess_kinds(loop, st, live, raw, ci.read(loop, head), live)
-            if text != ready.BEHIND]
+            if not text.startswith(ready.BEHIND)]
     if left:
         return None, f"{head[:7]} was not ready to merge but for being behind: {left[0]}"
     return latest, ""
@@ -332,6 +333,7 @@ def update(loop: dict, st, number: int, head: str, live: dict) -> str:
                                        behind=True, before_push=record)
     except safe_push.NotClean as exc:
         _remember(st, tried, key, str(exc))
+        behind_declined.remember(loop, st, number, head, tip, str(exc))      # #2621
         log(f"#{number} @ {head[:7]} behind {loop['base']}, not merged in: {exc}")
         return ""
     except broker.BrokerDenied as exc:       # a PushFailure too: the next sweep tries again
