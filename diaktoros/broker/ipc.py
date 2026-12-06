@@ -1313,7 +1313,7 @@ def _post_ruling(loop: dict, scope: RunScope, supervisor, turn_key: str, verdict
                                  comment_error=f"authorization failed: {type(exc).__name__}")
         return
     # Durable intent before the POST: a crash after it is reported as uncertain, never replayed.
-    supervisor.ruling_status(scope.run_id, comment="posting")
+    supervisor.ruling_status(scope.run_id, comment="posting", comment_login=login)
     try:
         comment_id = ruling_comment.post_ruling_comment(
             loop, repo=scope.repo, number=scope.number, head=scope.head, branch=scope.branch,
