@@ -76,14 +76,14 @@ class ReviewOnlyPush(Base):
     FACTS = {"fork": False, "branch": "feat", "clean": True, "merged": [], "conflicted": [],
              "workflows": False, "error": "", "tip": "a" * 40}
 
-    def sweep(self, refused_at, sweeps=2):
+    def sweep(self, refused_at, sweeps=2, assess=None):
         refuse = mock.Mock(side_effect=safe_push.NotClean(DECLINED_AT_MAIN, tip=refused_at))
         with mock.patch.object(config, "review_only_update", return_value=True), \
                 mock.patch.object(config, "unattended_fixer_push_enabled", return_value=True), \
                 mock.patch.object(base_merge, "in_flight", return_value=""), \
                 mock.patch.object(base_merge, "TurnHold"), \
                 mock.patch.object(review_only_conflict, "assess",
-                                  side_effect=lambda *a, **kw: dict(self.FACTS)), \
+                                  side_effect=assess or (lambda *a, **kw: dict(self.FACTS))), \
                 mock.patch.object(safe_push, "update_branch", refuse), \
                 mock.patch.object(observer, "notify"):
             for _ in range(sweeps):
@@ -96,6 +96,15 @@ class ReviewOnlyPush(Base):
         facts, tried, retry = self.st.review_only_conflict(7, self.head, self.A, True)
         self.assertTrue(retry)
         self.assertEqual(behind_declined.reason(self.loop, self.st, 7, self.head, self.A), "")
+
+    def test_a_retryable_entry_from_before_the_tip_was_kept_is_tried_again_too(self):
+        # F6 (round 5): an entry cached before assess reported its tip has none in its facts.
+        legacy = {k: v for k, v in self.FACTS.items() if k != "tip"}
+        self.st.review_only_conflict_set(7, self.head, self.A, True, legacy,
+                                         "the broker refused", retry=True)
+        never = mock.Mock(side_effect=AssertionError("assessed again"))
+        self.assertEqual(self.sweep(self.B, assess=never), 2)
+        self.assertTrue(self.st.review_only_conflict(7, self.head, self.A, True)[2])
 
     def test_a_refusal_at_the_dry_merged_tip_stays_settled(self):
         self.assertEqual(self.sweep(self.A), 1)

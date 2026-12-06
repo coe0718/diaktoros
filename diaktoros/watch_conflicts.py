@@ -124,6 +124,7 @@ def _review_only_next(loop: dict, st: state_mod.LoopState, number: int, head: st
         cached = st.review_only_conflict(*key) if key[2] else None
         if cached:
             facts, tried, attempt = cached
+            facts = {"tip": key[2], **facts}         # a pre-#2621 entry: its own pair's tip
         else:
             facts, attempt = review_only_conflict.assess(
                 loop, number, head, conflict_live.get(number) or {}), True
