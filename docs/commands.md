@@ -175,7 +175,12 @@ What it does and does not do:
   adjudicator, no earlier rounds. An approval of a change the host could not show whole is
   refused, and a review needs its `Not verified:` line, as in a loop. The loop's other checks on
   a verdict are not applied: the CI gate, the findings history, human-path holds, the second
-  opinion. The reviewer is still told the head's CI state and may block on a red check.
+  opinion.
+- **A red head is said first.** Before the sandbox starts, one line gives the head's CI: how
+  many checks passed, and each one failed, cancelled, pending or missing by name. The reviewer is
+  told the same and must not approve a red head, whether or not the repository requires that
+  check, so on someone else's repository a failing optional check can be the whole review. The
+  line costs one read and no model tokens; the turn still runs.
 - It spends one reviewer turn of the profile's model. The token counts are printed.
 
 Before spending anything it checks the runtime, the sandbox and the profile, and prints each

@@ -343,6 +343,27 @@ class Command(unittest.TestCase):
         self.assertFalse(set(out) & {"\x1b", "\x07"})
         self.assertNotIn(TOKEN, out)
 
+    def test_a_red_head_is_said_before_the_sandbox_starts_and_its_names_are_not_trusted(self):
+        from diaktoros import ci
+        self.turn.ci_state = ci.CIState(passed=["unit"], failed=[f"Time\x1b[2Jline {TOKEN}"])
+        code, out = self.dk("--repo", "acme/widgets", "--pr", "7")
+        self.assertEqual(code, 0)
+        note = ("  CI at head: 1 passed, 1 failed (Time[2Jline [REDACTED]). " + try_turn.RED_HEAD
+                + "\n  running in the sandbox (up to ")
+        self.assertIn(note, out)
+        self.assertLess(out.index(note), out.index("== the review it would post"))
+        self.assertFalse(set(out) & {"\x1b"})
+        self.assertNotIn(TOKEN, out)
+
+    def test_a_green_head_gets_one_plain_line_and_a_failed_start_none(self):
+        code, out = self.dk("--repo", "acme/widgets", "--pr", "7")
+        self.assertIn("  CI at head: 1 passed.\n  running in the sandbox", out)
+        self.sandbox_problem = "bwrap is not in /usr/bin:/bin"
+        code, out = self.dk("--repo", "acme/widgets", "--pr", "7")
+        self.assertEqual(code, 2)
+        self.assertNotIn("CI at head", out)
+        self.assertNotIn("running in the sandbox", out)
+
     def test_a_branch_named_after_a_secret_is_redacted_like_everything_else(self):
         self.turn.s.pr["head"]["ref"] = TOKEN
         self.turn.s.pr["base"]["ref"] = "MODEL-KEY"

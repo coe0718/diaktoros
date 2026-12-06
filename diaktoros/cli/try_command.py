@@ -180,10 +180,13 @@ def cmd_try(args) -> int:
         redact.add(reviewer.key)
         timeout = args.timeout or config.turn_budget({}, "reviewer")
         print(f"  reviewer: {_shown(redact, reviewer.describe())}")
-        print(f"  running in the sandbox (up to {timeout}s)...", flush=True)
+
+        def before_turn(note: str) -> None:       # check names are GitHub's text, not ours
+            print(f"  {_shown(redact, note)}")
+            print(f"  running in the sandbox (up to {timeout}s)...", flush=True)
         try:
             got = try_turn.review(token_file, repo=args.repo, number=args.pr, settings=settings,
-                                  reviewer=reviewer, timeout=timeout)
+                                  reviewer=reviewer, timeout=timeout, before_turn=before_turn)
         except (FetchDenied, try_turn.TryFailed) as exc:
             print(f"no review: {_shown(redact, exc)}")
             for line in _shown(redact, getattr(exc, "output", "")).splitlines():

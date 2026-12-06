@@ -129,13 +129,41 @@ def _loop(repo: str, token_file: pathlib.Path, state: pathlib.Path) -> dict:
             "cap": ROUND_CAP, "seats": {}}
 
 
+RED_HEAD = ("The reviewer is told this and must not approve a red head, whether or not this "
+            "repository requires that check; expect a block that is about CI, not the diff.")
+
+
+def ci_note(state) -> str:
+    """One line on the head's CI (``ci.read``'s answer) for someone about to spend a turn on it.
+
+    The reviewer's prompt carries the same facts and tells it not to approve a red head. On a
+    repository whose policy is not the loop's, that turns a failing optional check into the
+    review's first finding; saying so first costs one read and no model tokens."""
+    if state is None:
+        return "CI at head: could not be read."
+    kinds = [("passed", state.passed), ("failed", state.failed), ("cancelled", state.cancelled),
+             ("pending", state.pending), ("required but missing", state.missing)]
+    if not any(names for _kind, names in kinds):
+        return "CI at head: no checks reported."
+    parts = []
+    for kind, names in kinds:
+        if names:
+            shown = ", ".join(str(name)[:60] for name in names[:3])
+            more = f", and {len(names) - 3} more" if len(names) > 3 else ""
+            parts.append(f"{len(names)} {kind}" + ("" if kind == "passed" else f" ({shown}{more})"))
+    return f"CI at head: {', '.join(parts)}." + ("" if state.green else " " + RED_HEAD)
+
+
 def review(token_file, *, repo: str, number: int, settings: dict, reviewer,
-           timeout: int) -> Review:
+           timeout: int, before_turn=None) -> Review:
     """Run one reviewer turn on pull request ``number`` of ``repo`` and return its review.
 
     ``token_file`` holds a GitHub token that can read the repository; nothing needs it to write.
     ``settings`` is the runtime file's content (``runtime_detect``) and ``reviewer`` a
     ``seat_model.SeatInference``: the sandbox and the model, both the caller's to choose.
+
+    ``before_turn``, when given, is called once with ``ci_note``'s line after the pull request
+    has been read and before the sandbox starts: the last moment nothing has been spent.
 
     Raises ``FetchDenied`` when the pull request cannot be staged, ``TryFailed`` when it cannot be
     read for the prompt or the turn ends without a review, and whatever ``run_turn`` raises for a
@@ -164,6 +192,9 @@ def review(token_file, *, repo: str, number: int, settings: dict, reviewer,
         # change is told so in its prompt, and ``TryBroker`` refuses its approval.
         scope = broker_ipc.RunScope(repo, number, head, "reviewer", pr["head"]["ref"],
                                     partial_view=change.partial)
+        if before_turn is not None:
+            from . import ci
+            before_turn(ci_note(ci.read(loop, head)))
         sample, observed = _Sample(token_file), {}
         try:
             code = trusted_turn.run_turn(
