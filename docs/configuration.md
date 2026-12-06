@@ -277,7 +277,7 @@ Enabling is **host-operator consent**, not proof that a PR owner or repository m
 | `adjudicator` | `{}` | Disabled unless it has a route. A profile-only block normalizes to disabled; a nontrivial route-less block is refused. |
 | `adjudicator.route` | None | Enables an isolated ruling when the cap is spent, or when the operator escalates a PR sooner with `escalate --pr N`. The legacy gateway route remains silent: it does not run a credential-owning adjudicator agent. |
 | `adjudicator.profile` | `default` when enabled | Profile used to resolve the ruling model; installation requires independence from both working seats. |
-| `seats.adjudicator.login` | Unset | Optional fourth GitHub identity used **only** to also post the ruling as a PR comment. Needs its own token mapping and private file. |
+| `seats.adjudicator.login` | Unset | Optional fourth GitHub identity used **only** to also post the ruling as a PR comment. Needs its own token mapping and private file. The comment goes on a fixer's PR and on a review-only author's (#2755: there it is the only record of the decision on GitHub, and it starts no fixer turn), at the live head the ruling was made on. A cap ruling's comment is refused once that head has been approved; a shadow escalation's is not, since the reviewer's approval is what the shadow review disputed. The observer feed's `ruling` notice and the operator notice link a posted comment; the operator notice waits for the comment while the ruling's run can still deliver it, and a run that ends or is lost first releases it as interrupted or POST unknown. |
 | `seats.adjudicator.concurrency` | `1` | Independent capacity, not inherited from loop concurrency. |
 | `seats.adjudicator.turn_budget_s` | Loop budget | Ruling-turn budget override. |
 | `seats.adjudicator.daily_turns` | No cap | Optional local-day cap, 1–1000. |
@@ -350,7 +350,7 @@ The `observer` block is an optional **delivery-only feed**, not a model seat. It
 | `verdict` | Changes requested: fixer queued or held for the operator under push-off policy. |
 | `approved` | Reviewer approved. |
 | `escalation` | Durable breach marker written (the spent cap, or an escalation for a ruling before it); next is adjudication or the operator. |
-| `ruling` | Isolated adjudicator recorded a ruling; the reason also reaches the operator outbox. |
+| `ruling` | Isolated adjudicator recorded a ruling; the reason also reaches the operator outbox. Sent after the PR comment (`seats.adjudicator.login`), it links a posted comment or says it was not posted or its POST outcome is unknown (#2755). A ruling whose run ended or was lost before it was sent gets it once from the operator outbox drain, saying how far the comment got. |
 | `stall` | Watchdog reports a quiet/stuck head. |
 | `closed` | PR merged or abandoned and cleanup attempted; sent only for PRs this loop worked on (reviewed author, or breach, transition, queue or observer-ledger state). |
 | `triaged` | Issue triage ended (labels, none fit, skipped, denied, uncertain). Links the issue. |

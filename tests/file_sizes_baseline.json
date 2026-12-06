@@ -49,7 +49,6 @@
     "diaktoros/gate/failures.py::gateway_webhook_setting": 117,
     "diaktoros/gate/failures.py::run": 136,
     "diaktoros/run_supervisor/__init__.py::Supervisor.__init__": 112,
-    "diaktoros/run_supervisor/notices.py::OperatorNotices.notify": 126,
     "diaktoros/run_supervisor/pr_facts.py::pr_change": 193,
     "diaktoros/run_supervisor/turns.py::ClaimAndLaunch._production_turn": 127,
     "diaktoros/run_supervisor/workers.py::WorkerLifecycle.complete_uncertain": 94,
