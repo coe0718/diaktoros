@@ -106,12 +106,12 @@ class Reconcile(unittest.TestCase):
         self.assertEqual([self.row(r)[:2] for r in ("r1", "r2")], [("posted", 70), ("posted", 71)])
         self.assertEqual(self.sweep(), 0)
 
-    def test_with_no_login_to_match_nothing_is_read(self):
-        self.ruling("r1", at=NOW - 10 * ruling_reconcile.SETTLE_S, login=None)
+    def test_the_login_it_posted_as_is_matched_even_once_the_seat_has_none(self):
+        self.ruling("r1")
         self.loop["seats"] = {}
-        self.assertEqual(self.sweep(), 0)
-        self.assertEqual(self.reads, [])
-        self.assertEqual(self.row("r1")[0], "uncertain")
+        self.listing[7] = [comment(54, "adj", "r1")]
+        self.assertEqual(self.sweep(), 1)
+        self.assertEqual(self.row("r1")[:2], ("posted", 54))
 
     def test_unreadable_prs_never_starve_a_later_ruling(self):
         # #2925 review F1: twenty older rulings on an unreadable PR held the bounded query.
@@ -151,14 +151,19 @@ class Reconcile(unittest.TestCase):
         self.assertEqual(state, "denied")
         self.assertIn("no comment by old-adj with run r2", why)
 
-    def test_a_ruling_without_its_posting_login_is_never_recorded_not_posted(self):
-        # From before comment_login: today's login may not be the one it went out as.
+    def test_a_ruling_without_its_posting_login_is_left_unknown(self):
+        # From before comment_login (#2925 review F3, F5): the login it went out as is unknown,
+        # so today's login's comment naming its run is no evidence (the identity may have
+        # changed), and no comment is none either.
+        self.loop["seats"]["adjudicator"]["login"] = "new-adj"
         self.ruling("r1", login=None, at=NOW - 10 * ruling_reconcile.SETTLE_S)
         self.ruling("r2", login=None)
-        self.listing[7] = [comment(95, "adj", "r2")]
-        self.assertEqual(self.sweep(), 1)
-        self.assertEqual(self.row("r1")[0], "uncertain")
-        self.assertEqual(self.row("r2"), ("posted", 95, ""))
+        self.ruling("r3", login="")
+        self.listing[7] = [comment(95, "new-adj", "r2"), comment(96, "new-adj", "r3")]
+        self.assertEqual(self.sweep(now=NOW + 10 * ruling_reconcile.SETTLE_S), 0)
+        self.assertEqual(self.reads, [])
+        self.assertEqual([self.row(r)[:2] for r in ("r1", "r2", "r3")],
+                         [("uncertain", None)] * 3)
 
     def test_a_lost_runs_posting_comment_waits_for_the_worker(self):
         # #2925 review F4: 'uncertain' quarantines a lost lease without proving the worker gone,
@@ -170,7 +175,7 @@ class Reconcile(unittest.TestCase):
         Supervisor(self.db).ruling_status("leased", comment="posted", comment_id=99)
         self.assertEqual(self.row("leased")[:2], ("posted", 99))
 
-    def test_an_older_ledger_gains_the_columns_and_its_rulings_are_matched(self):
+    def test_an_older_ledger_gains_the_columns_and_only_new_rulings_are_matched(self):
         with closing(sqlite3.connect(self.db)) as con, con:
             for column in ("comment_login", "comment_checked"):
                 con.execute(f"ALTER TABLE rulings DROP COLUMN {column}")
@@ -178,9 +183,11 @@ class Reconcile(unittest.TestCase):
                         "updated,comment) VALUES('r1',?,7,?,'breach:3','REJECT','b',?,?,"
                         "'uncertain')", (REPO, HEAD, NOW, NOW))
         Supervisor(self.db)                                        # the migration under test
-        self.listing[7] = [comment(96, "adj", "r1")]
+        self.ruling("r2")
+        self.listing[7] = [comment(96, "adj", "r1"), comment(97, "adj", "r2")]
         self.assertEqual(self.sweep(), 1)
-        self.assertEqual(self.row("r1")[:2], ("posted", 96))
+        self.assertEqual(self.row("r1")[:2], ("uncertain", None))  # its login is unknown
+        self.assertEqual(self.row("r2")[:2], ("posted", 97))
 
     def test_the_watchdog_settles_it_before_the_merge_check_reads_it(self):
         from types import SimpleNamespace
