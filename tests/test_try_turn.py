@@ -345,11 +345,10 @@ class Turn(unittest.TestCase):
         self.ci_state = ci.CIState(passed=["unit"], failed=["Timeline protection"])
         said = []
 
-        def before_turn(note):
-            said.append((note, "answer" in self.seen, [p for p in self.scratch if p.exists()] != []))
+        def before_turn(state):
+            said.append((state, "answer" in self.seen, [p for p in self.scratch if p.exists()] != []))
         self.review(before_turn=before_turn)
-        self.assertEqual(said, [("CI at head: 1 passed, 1 failed (Timeline protection). "
-                                 + try_turn.RED_HEAD, False, True)])
+        self.assertEqual(said, [(self.ci_state, False, True)])
         self.assertIn("answer", self.seen, "and the turn then ran")
 
     def test_nothing_is_said_about_ci_for_a_pull_request_that_cannot_be_read(self):
@@ -441,7 +440,7 @@ class Turn(unittest.TestCase):
 
 
 class CINote(unittest.TestCase):
-    """The line said before a turn is spent: the facts, and what a red head will do to the review."""
+    """The line said before a turn is spent: the facts, and what a failed check does to the review."""
 
     def test_it_counts_each_kind_and_names_every_one_that_is_not_a_pass(self):
         for state, line in (
@@ -449,15 +448,32 @@ class CINote(unittest.TestCase):
                 (ci.CIState(), "CI at head: no checks reported."),
                 (ci.CIState(passed=["a", "b"]), "CI at head: 2 passed."),
                 (ci.CIState(passed=["a"] * 19, failed=["Timeline protection"]),
-                 "CI at head: 19 passed, 1 failed (Timeline protection). " + try_turn.RED_HEAD),
+                 "CI at head: 19 passed, 1 failed (Timeline protection). " + try_turn.FAILED_HEAD),
                 (ci.CIState(failed=["a", "b", "c", "d", "e"], pending=["p"], cancelled=["x"],
                             missing=["m"]),
-                 "CI at head: 5 failed (a, b, c, and 2 more), 1 cancelled (x), 1 pending (p), "
-                 "1 required but missing (m). " + try_turn.RED_HEAD),
+                 "CI at head: 5 failed (a, b, c, and 2 more), 1 cancelled (x), 1 still running (p), "
+                 "1 required but not reported (m). " + try_turn.FAILED_HEAD),
                 (ci.CIState(passed=["a"], pending=["n" * 200]),
-                 "CI at head: 1 passed, 1 pending (" + "n" * 60 + "). " + try_turn.RED_HEAD)):
+                 "CI at head: 1 passed, 1 still running (" + "n" * 60 + ").")):
             self.assertEqual(try_turn.ci_note(state), line)
-        self.assertIn("must not approve a red head", try_turn.RED_HEAD)
+
+    def test_only_a_failed_check_is_said_to_block_the_review(self):
+        # #2907: the prompt makes a failed check a blocking finding. A cancelled one is a re-run,
+        # and one still running or not yet reported is only not a pass.
+        for quiet in (ci.CIState(pending=["p"]), ci.CIState(cancelled=["c"]),
+                      ci.CIState(missing=["m"]), ci.CIState(passed=["a"], pending=["p"],
+                                                            cancelled=["c"], missing=["m"])):
+            self.assertFalse(quiet.green)
+            self.assertNotIn("block", try_turn.ci_note(quiet))
+        self.assertTrue(try_turn.ci_note(ci.CIState(failed=["f"])).endswith(try_turn.FAILED_HEAD))
+        self.assertIn("a failed check is a blocking finding", try_turn.FAILED_HEAD)
+
+    def test_a_name_is_cleaned_whole_before_it_is_cut(self):
+        secret = "k" * 61
+        clean = lambda name: name.replace(secret, "[REDACTED]")      # noqa: E731
+        note = try_turn.ci_note(ci.CIState(failed=[secret, "x" * 10 + secret]), clean=clean)
+        self.assertIn("2 failed ([REDACTED], xxxxxxxxxx[REDACTED])", note)
+        self.assertNotIn("kkkk", note)
 
 
 class SampleOnlyWithoutWrites(unittest.TestCase):

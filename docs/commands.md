@@ -176,11 +176,12 @@ What it does and does not do:
   refused, and a review needs its `Not verified:` line, as in a loop. The loop's other checks on
   a verdict are not applied: the CI gate, the findings history, human-path holds, the second
   opinion.
-- **A red head is said first.** Before the sandbox starts, one line gives the head's CI: how
-  many checks passed, and each one failed, cancelled, pending or missing by name. The reviewer is
-  told the same and must not approve a red head, whether or not the repository requires that
-  check, so on someone else's repository a failing optional check can be the whole review. The
-  line costs one read and no model tokens; the turn still runs.
+- **The head's CI is said first.** Before the sandbox starts, one line gives it: how many checks
+  passed, and each one failed, cancelled, still running or not reported, by name. The reviewer is
+  told the same, and a failed check is a blocking finding for it whether or not the repository
+  requires that check, so on someone else's repository a failing optional check can be the
+  whole review; the line says so when a check has failed. It costs one read and no model
+  tokens, and the turn still runs.
 - It spends one reviewer turn of the profile's model. The token counts are printed.
 
 Before spending anything it checks the runtime, the sandbox and the profile, and prints each

@@ -348,12 +348,26 @@ class Command(unittest.TestCase):
         self.turn.ci_state = ci.CIState(passed=["unit"], failed=[f"Time\x1b[2Jline {TOKEN}"])
         code, out = self.dk("--repo", "acme/widgets", "--pr", "7")
         self.assertEqual(code, 0)
-        note = ("  CI at head: 1 passed, 1 failed (Time[2Jline [REDACTED]). " + try_turn.RED_HEAD
+        note = ("  CI at head: 1 passed, 1 failed (Time[2Jline [REDACTED]). " + try_turn.FAILED_HEAD
                 + "\n  running in the sandbox (up to ")
         self.assertIn(note, out)
         self.assertLess(out.index(note), out.index("== the review it would post"))
         self.assertFalse(set(out) & {"\x1b"})
         self.assertNotIn(TOKEN, out)
+
+    def test_a_secret_longer_than_a_shown_check_name_is_not_printed_in_part(self):
+        # The name is cut to 60 characters for display. Cut first, a 61-character secret loses
+        # its last character, no longer matches, and 60 characters of it are printed.
+        from diaktoros import ci
+        key = "K3y-" + "z" * 57                                   # 61 characters, not token-shaped
+        self.reviewer.key = key
+        for name in (key, "build / " + key, key[:30] + "\x1b" + key[30:]):
+            self.turn.ci_state = ci.CIState(failed=[name], pending=[TOKEN + " " + "p" * 80])
+            code, out = self.dk("--repo", "acme/widgets", "--pr", "7")
+            self.assertEqual(code, 0, out)
+            self.assertIn("[REDACTED]", out.split("running in the sandbox")[0])
+            self.assertNotIn("zzzz", out, name)
+            self.assertNotIn(TOKEN[:12], out, name)
 
     def test_a_green_head_gets_one_plain_line_and_a_failed_start_none(self):
         code, out = self.dk("--repo", "acme/widgets", "--pr", "7")

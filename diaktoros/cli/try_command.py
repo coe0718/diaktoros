@@ -181,8 +181,9 @@ def cmd_try(args) -> int:
         timeout = args.timeout or config.turn_budget({}, "reviewer")
         print(f"  reviewer: {_shown(redact, reviewer.describe())}")
 
-        def before_turn(note: str) -> None:       # check names are GitHub's text, not ours
-            print(f"  {_shown(redact, note)}")
+        def before_turn(state) -> None:
+            # Check names are GitHub's text: each is cleaned whole, before ci_note shortens it.
+            print("  " + try_turn.ci_note(state, clean=lambda name: _shown(redact, name)))
             print(f"  running in the sandbox (up to {timeout}s)...", flush=True)
         try:
             got = try_turn.review(token_file, repo=args.repo, number=args.pr, settings=settings,

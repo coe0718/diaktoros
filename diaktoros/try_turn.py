@@ -129,29 +129,36 @@ def _loop(repo: str, token_file: pathlib.Path, state: pathlib.Path) -> dict:
             "cap": ROUND_CAP, "seats": {}}
 
 
-RED_HEAD = ("The reviewer is told this and must not approve a red head, whether or not this "
-            "repository requires that check; expect a block that is about CI, not the diff.")
+FAILED_HEAD = ("The reviewer is told this, and a failed check is a blocking finding for it "
+               "whether or not this repository requires that check; expect a block that is about "
+               "CI, not the diff.")
 
 
-def ci_note(state) -> str:
+def ci_note(state, clean=str) -> str:
     """One line on the head's CI (``ci.read``'s answer) for someone about to spend a turn on it.
 
-    The reviewer's prompt carries the same facts and tells it not to approve a red head. On a
-    repository whose policy is not the loop's, that turns a failing optional check into the
-    review's first finding; saying so first costs one read and no model tokens."""
+    The reviewer's prompt carries the same facts, and tells it a *failed* check is a blocking
+    finding. On a repository whose policy is not the loop's, that turns a failing optional check
+    into the review's first finding; saying so first costs one read and no model tokens. Only a
+    failed check gets that warning: a cancelled one is a re-run, and one still running or not
+    yet reported is merely not a pass.
+
+    ``clean`` is applied to each check name *before* it is cut to length. Names are GitHub's
+    text; a caller that redacts must do it on the whole name, because a secret cut in half no
+    longer matches anything (#2903)."""
     if state is None:
         return "CI at head: could not be read."
     kinds = [("passed", state.passed), ("failed", state.failed), ("cancelled", state.cancelled),
-             ("pending", state.pending), ("required but missing", state.missing)]
+             ("still running", state.pending), ("required but not reported", state.missing)]
     if not any(names for _kind, names in kinds):
         return "CI at head: no checks reported."
     parts = []
     for kind, names in kinds:
         if names:
-            shown = ", ".join(str(name)[:60] for name in names[:3])
+            shown = ", ".join(str(clean(name))[:60] for name in names[:3])
             more = f", and {len(names) - 3} more" if len(names) > 3 else ""
             parts.append(f"{len(names)} {kind}" + ("" if kind == "passed" else f" ({shown}{more})"))
-    return f"CI at head: {', '.join(parts)}." + ("" if state.green else " " + RED_HEAD)
+    return f"CI at head: {', '.join(parts)}." + (" " + FAILED_HEAD if state.failed else "")
 
 
 def review(token_file, *, repo: str, number: int, settings: dict, reviewer,
@@ -162,8 +169,9 @@ def review(token_file, *, repo: str, number: int, settings: dict, reviewer,
     ``settings`` is the runtime file's content (``runtime_detect``) and ``reviewer`` a
     ``seat_model.SeatInference``: the sandbox and the model, both the caller's to choose.
 
-    ``before_turn``, when given, is called once with ``ci_note``'s line after the pull request
-    has been read and before the sandbox starts: the last moment nothing has been spent.
+    ``before_turn``, when given, is called once with the head's CI state (``ci.read``'s answer,
+    for ``ci_note``) after the pull request has been read and before the sandbox starts: the
+    last moment nothing has been spent.
 
     Raises ``FetchDenied`` when the pull request cannot be staged, ``TryFailed`` when it cannot be
     read for the prompt or the turn ends without a review, and whatever ``run_turn`` raises for a
@@ -194,7 +202,7 @@ def review(token_file, *, repo: str, number: int, settings: dict, reviewer,
                                     partial_view=change.partial)
         if before_turn is not None:
             from . import ci
-            before_turn(ci_note(ci.read(loop, head)))
+            before_turn(ci.read(loop, head))
         sample, observed = _Sample(token_file), {}
         try:
             code = trusted_turn.run_turn(
