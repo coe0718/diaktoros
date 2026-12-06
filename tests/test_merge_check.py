@@ -8,7 +8,9 @@ loop's CI reader skips the check so it is never one of the head's own checks.
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+from contextlib import closing
 import pathlib
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -16,6 +18,7 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from diaktoros import ci, explain, gate, gh, merge_check, protection, ready, state as state_mod  # noqa: E402
+from diaktoros.run_supervisor import Supervisor, views  # noqa: E402
 
 HEAD = "a" * 40
 CLEAN = {"mergeable": True, "mergeable_state": "clean", "number": 7, "state": "open",
@@ -179,6 +182,24 @@ class Kinds(KindsBase):
             self.assertEqual(self.kind_of("the adjudicator ruled REJECT at head aaaaaaa",
                                           reviews=at_cap), ready.FAILURE)
             self.assertFalse(any("awaiting" in text for _, text in self.kinds(reviews=at_cap)))
+
+    def test_a_ruled_reason_links_the_ruling_comment_only_when_it_was_posted(self):
+        # #2889: the red check said "a person decides" with no way to the ruling's comment.
+        self.st.breach.parent.mkdir(parents=True, exist_ok=True)
+        state_mod._atomic_write(self.st.breach, {"acme/widgets#7": {
+            "pr": 7, "head": HEAD, "rounds": 3, "cap": 3, "reason": "r", "at": "now",
+            "status": "adjudicating"}})
+        at_cap = spent_cap() + [review("APPROVED")]
+        for comment, ends in ((991, "a new head); the ruling: "
+                                    "https://github.com/acme/widgets/pull/7#issuecomment-991"),
+                              (None, "a new head)")):
+            with self.subTest(comment), \
+                    mock.patch.object(explain, "_ruled", return_value="REJECT"), \
+                    mock.patch.object(explain, "_ruling", return_value=("REJECT", 12.5)), \
+                    mock.patch.object(views, "ruling_comment_id", return_value=comment) as read:
+                [text] = [t for _, t in self.kinds(reviews=at_cap) if "adjudicator ruled" in t]
+                self.assertTrue(text.endswith(ends), text)
+                read.assert_called_once_with(mock.ANY, "acme/widgets", 7, HEAD, 12.5)
 
     def test_a_cap_marker_the_live_count_no_longer_reaches_does_not_hold(self):
         # #1468: a dismissed verdict or a raised cap ends a parked cap marker (gate.breach_holds),
@@ -353,6 +374,31 @@ class ShadowKinds(__import__("test_shadow_escalate_ruling").Base):
                         "created,updated) VALUES('later','dl',?,7,?,'shadow','running',0,'tl',?,?)",
                         (fg.REPO, fg.HEAD, time.time() + 100, time.time() + 100))
         self.assertEqual(self.state()[0], "pending")
+
+
+class RulingComment(unittest.TestCase):
+    """``views.ruling_comment_id`` on a real run ledger (#2889)."""
+
+    def test_only_a_posted_comment_of_that_ruling_is_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(pathlib.Path(tmp) / "runs.sqlite")
+            self.assertIsNone(views.ruling_comment_id(db, "acme/widgets", 7, HEAD))   # no ledger
+            Supervisor(db)
+            with closing(sqlite3.connect(db)) as con, con:
+                for run, created, comment, cid in (("r1", 10.0, "posted", 991),
+                                                   ("r2", 20.0, "denied", None),
+                                                   ("r3", 5.0, "posted", 993),
+                                                   ("r4", 30.0, "uncertain", 994)):
+                    con.execute("INSERT INTO rulings(run_id,repo,pr,head,turn_key,verdict,body,"
+                                "created,updated,comment,comment_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                                (run, "acme/widgets", 7, HEAD, "breach:3", "REJECT", "b", created,
+                                 created, comment, cid))
+            read = views.ruling_comment_id
+            self.assertIsNone(read(db, "acme/widgets", 7, HEAD))        # the newest: not posted
+            self.assertIsNone(read(db, "acme/widgets", 7, HEAD, 20.0))  # refused
+            self.assertEqual(read(db, "acme/widgets", 7, HEAD, 10.0), 991)
+            self.assertIsNone(read(db, "acme/widgets", 8, HEAD, 10.0))
+            self.assertIsNone(read(db, "acme/widgets", 7, "b" * 40, 10.0))
 
 
 class Decide(unittest.TestCase):
@@ -611,6 +657,27 @@ class Posting(unittest.TestCase):
             "Not mergeable: changes requested at this head xxx"), body["description"])
         self.assertLessEqual(len(body["description"]), merge_check.STATUS_DESCRIPTION_MAX)
         self.assertNotIn("run_id", self.memory()["7"])
+
+    def test_a_ruled_red_check_links_the_ruling_comment_in_both_modes(self):
+        # #2889: a commit status takes the link as its target_url (its one line keeps the words);
+        # a check run shows it in the summary. A ruling with no posted comment links nothing.
+        link = "https://github.com/acme/widgets/pull/7#issuecomment-991"
+        ruled = ("escalated: the adjudicator ruled REJECT at head aaaaaaa; a person decides "
+                 "(merge, close, or push a new head)")
+        self.kinds = {7: [(ready.FAILURE, ruled + ready.RULING_LINK + link)]}
+        self.assertEqual(self.refresh(), 1)
+        self.assertIn(link, self.calls[0][2]["output"]["summary"])
+        self.loop.update(reviewer_seat="rev", apps={}, tokens={"rev": "/t"}, merge_check="on",
+                         seats={"reviewer": {"login": "rev"}})
+        for reason, target in ((ruled + ready.RULING_LINK + link, link), (ruled, None)):
+            with self.subTest(target):
+                self.calls.clear()
+                self.st.kv_set(self.st.dir / merge_check.FILE, {})
+                self.kinds = {7: [(ready.FAILURE, reason)]}
+                self.assertEqual(self.refresh(), 1)
+                [(_path, _method, body, _login)] = self.calls
+                self.assertEqual(body.get("target_url"), target)
+                self.assertEqual(body["description"], "Not mergeable: " + ruled)
 
     def test_off_reads_and_writes_nothing(self):
         for loop in ({**self.loop, "merge_check": "off"},

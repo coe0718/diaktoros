@@ -504,6 +504,17 @@ def ruling_at(db: str | Path, repo: str, pr: int, head: str,
         return None
 
 
+def ruling_comment_id(db: str | Path, repo: str, pr: int, head: str,
+                      created: float | None = None) -> int | None:
+    """The id of the PR comment posted for a ruling at this head (#2889): the ruling recorded at
+    ``created``, or the newest there. None when that ruling's comment was not posted, or the
+    ledger is absent or unreadable."""
+    row = _one(db, "SELECT comment, comment_id FROM rulings WHERE repo=? AND pr=? AND head=? "
+               + ("AND created=? " if created is not None else "") + "ORDER BY created DESC LIMIT 1",
+               (repo, pr, head, *(() if created is None else (created,))))
+    return row[1] if row and row[0] == 'posted' and type(row[1]) is int else None
+
+
 def ruling_row(db: str | Path, repo: str, pr: int) -> dict | None:
     """The newest ruling on this PR, at whatever head, read-only, as ``{verdict, created,
     comment, comment_id, head, run_id}``, or None. #905 acts on it only when its head is the PR's
