@@ -40,8 +40,12 @@ class RefusedHead(unittest.TestCase):
 class ListingLimits(unittest.TestCase):
     def test_the_docs_state_the_limits_the_line_applies(self):
         text = " ".join(DOCS.read_text().split())
-        self.assertIn(f"the first {('one', 'two', 'three')[try_turn.LISTED - 1]} of each kind by "
-                      f"name, each cut to {try_turn.NAME_MAX} characters", text)
+        self.assertIn(f"naming the first {('one', 'two', 'three')[try_turn.LISTED - 1]} of each "
+                      f"of those kinds, each cut to {try_turn.NAME_MAX} characters", text)
+        # #2918: passed checks are counted, never named.
+        self.assertIn("how many checks passed, by count only,", text)
+        self.assertEqual(try_turn.ci_note(ci.CIState(passed=["alpha", "beta", "gamma", "delta"])),
+                         "CI at head: 4 passed.")
         note = try_turn.ci_note(ci.CIState(failed=["a", "b", "c", "d" * 99]))
         self.assertIn("4 failed (a, b, c, and 1 more)", note)
         self.assertEqual(try_turn.ci_note(ci.CIState(pending=["n" * 99])),
