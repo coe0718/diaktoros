@@ -33,6 +33,7 @@ from submodule_shadows import ALL_SUBMODULES  # noqa: E402
 from submodule_shadows import local_submodule_shadows as _local_submodule_shadows  # noqa: E402
 from submodule_shadows import shadowed_submodules as _shadowed_submodules  # noqa: E402
 from submodule_references import unresolved_submodule_references as _unresolved_submodule_references  # noqa: E402,E501
+from submodule_references import unchecked_nodes as _unchecked_nodes  # noqa: E402
 
 SUBMODULES = ("pr_facts", "turn_prompts", "records", "views", "notices", "intake", "workers", "claims",
               "issue_inputs", "ledger_schema", "waits", "merge_hold", "shadow_turns",
@@ -455,6 +456,32 @@ class Split(unittest.TestCase):
                         line = source.splitlines().index("        t._limit_note") + 1
                         self.assertEqual(_unresolved_submodule_references(source),
                                          [(line, late)])
+
+    def test_the_reference_check_reads_annotations_in_the_scope_that_evaluates_them(self):
+        # #2917 review F6: a nested function's parameter and return annotations are evaluated
+        # in the scope around it, which scope_nodes does not walk them in.
+        late = "turns._limit_note"
+        binding = "from diaktoros.run_supervisor import turns as t\n"
+        for signature, line in (("def f(x: t._limit_note):", 2), ("def f() -> t._limit_note:", 2),
+                                ("def f(*a: t._limit_note, **k: t._limit_note):", 2),
+                                ("async def f(x, /, *, y: t._limit_note):", 2),
+                                ("class C:\n    def m(self, x: t._limit_note):", 3)):
+            with self.subTest(signature):
+                source = f"{binding}{signature}\n        pass\n"
+                found = _unresolved_submodule_references(source)
+                self.assertEqual({ref for _, ref in found}, {late})
+                self.assertEqual({n for n, _ in found}, {line})
+        # The enclosing scope's binding is the one read, not the function's own.
+        own = "import os as t\ndef f(x: t.path):\n    " + binding.strip() + "\n"
+        self.assertEqual(_unresolved_submodule_references(own), [])
+
+    def test_the_reference_check_checks_every_read_call_and_string_in_the_source(self):
+        # Whatever ast.walk reaches, the scan checks: a node it skips is a reference unseen.
+        roots = [ROOT / "diaktoros", ROOT / "tests", ROOT / "tools", ROOT / "scripts"]
+        for path in sorted(p for root in roots for p in root.rglob("*.py")):
+            missed = _unchecked_nodes(path.read_text())
+            self.assertEqual([(type(n).__name__, n.lineno) for n in missed], [],
+                             path.relative_to(ROOT))
 
     def test_no_function_shadows_a_submodule_it_calls(self):
         for path in PACKAGE.glob("*.py"):

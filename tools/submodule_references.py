@@ -158,29 +158,54 @@ def _creates(call: ast.Call) -> bool:
     return isinstance(value, ast.Constant) and bool(value.value)
 
 
-def _scan(scope: ast.AST, chain: list, tables: dict, resolves, found: list) -> None:
+def _annotations(function: ast.AST) -> list:
+    """A function's parameter and return annotations: evaluated, if at all, in the scope around
+    it, which ``scope_nodes`` does not walk them in (#2917 review F6)."""
+    if isinstance(function, ast.Lambda) or not isinstance(function, _FUNCTIONS):
+        return []
+    args = function.args
+    return [a.annotation for a in (*args.posonlyargs, *args.args, *args.kwonlyargs,
+                                   *(x for x in (args.vararg, args.kwarg) if x))
+            if a.annotation is not None] + ([function.returns] if function.returns else [])
+
+
+def _scan(scope: ast.AST, chain: list, tables: dict, resolves, found: list,
+          seen: set | None = None) -> None:
     """Check the nodes of one scope, then each scope nested in it. A class body's names are not
-    seen from the functions and classes inside it, so their chain leaves it out."""
+    seen from the functions and classes inside it, so their chain leaves it out. ``seen`` gathers
+    the id of each node checked, for the test that every node of the source is."""
     chain = [*chain, tables[id(scope)]]
     outer = chain if not isinstance(scope, ast.ClassDef) else chain[:-1]
     for node in scope_nodes(scope):
-        if node is not scope and isinstance(node, (*_FUNCTIONS, ast.ClassDef)):
-            _scan(node, outer, tables, resolves, found)
-        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
-            for sub in sorted(_submodules(node.value, chain)):
-                if not resolves(sub, node.attr):
-                    found.append((node.lineno, f"{sub}.{node.attr}"))
-        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-              and node.func.attr == "object" and len(node.args) >= 2
-              and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str)
-              and not _creates(node)):
-            for sub in sorted(_submodules(node.args[0], chain)):
-                if not resolves(sub, node.args[1].value):
-                    found.append((node.lineno, f"{sub}.{node.args[1].value}"))
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            for sub, name in _STRING.findall(node.value):
-                if sub in ALL_SUBMODULES and not resolves(sub, name):
-                    found.append((node.lineno, f"{sub}.{name}"))
+        nested = node is not scope and isinstance(node, (*_FUNCTIONS, ast.ClassDef))
+        for part in (_annotations(node) if nested else ()):
+            for inner in ast.walk(part):
+                _check(inner, chain, resolves, found, seen)
+        if nested:
+            _scan(node, outer, tables, resolves, found, seen)
+        else:
+            _check(node, chain, resolves, found, seen)
+
+
+def _check(node: ast.AST, chain: list, resolves, found: list, seen: set | None) -> None:
+    """Record ``node`` in ``found`` if it is a reference that does not resolve."""
+    if seen is not None:
+        seen.add(id(node))
+    if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+        for sub in sorted(_submodules(node.value, chain)):
+            if not resolves(sub, node.attr):
+                found.append((node.lineno, f"{sub}.{node.attr}"))
+    elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+          and node.func.attr == "object" and len(node.args) >= 2
+          and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str)
+          and not _creates(node)):
+        for sub in sorted(_submodules(node.args[0], chain)):
+            if not resolves(sub, node.args[1].value):
+                found.append((node.lineno, f"{sub}.{node.args[1].value}"))
+    elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+        for sub, name in _STRING.findall(node.value):
+            if sub in ALL_SUBMODULES and not resolves(sub, name):
+                found.append((node.lineno, f"{sub}.{name}"))
 
 
 def unresolved_submodule_references(source: str, inside: bool = False,
@@ -192,3 +217,14 @@ def unresolved_submodule_references(source: str, inside: bool = False,
     tree = ast.parse(source)
     _scan(tree, [], _tables(tree, inside), resolves, found)
     return sorted(found)
+
+
+def unchecked_nodes(source: str) -> list[ast.AST]:
+    """The reads, calls and strings of ``source`` the scan never checks: none, or a reference
+    in them could go unseen (#2917 review F6, which found annotations missed)."""
+    tree, seen = ast.parse(source), set()
+    _scan(tree, [], _tables(tree, False), lambda _sub, _name: True, [], seen)
+    return [node for node in ast.walk(tree) if id(node) not in seen and (
+        isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load)
+        or isinstance(node, ast.Call)
+        or isinstance(node, ast.Constant) and isinstance(node.value, str))]
