@@ -8,7 +8,9 @@ loop's CI reader skips the check so it is never one of the head's own checks.
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+from contextlib import closing
 import pathlib
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -16,6 +18,7 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from diaktoros import ci, explain, gate, gh, merge_check, protection, ready, state as state_mod  # noqa: E402
+from diaktoros.run_supervisor import Supervisor, views  # noqa: E402
 
 HEAD = "a" * 40
 CLEAN = {"mergeable": True, "mergeable_state": "clean", "number": 7, "state": "open",
@@ -353,6 +356,108 @@ class ShadowKinds(__import__("test_shadow_escalate_ruling").Base):
                         "created,updated) VALUES('later','dl',?,7,?,'shadow','running',0,'tl',?,?)",
                         (fg.REPO, fg.HEAD, time.time() + 100, time.time() + 100))
         self.assertEqual(self.state()[0], "pending")
+
+
+class RulingLinked(__import__("test_shadow_escalate_ruling").Base):
+    """#2889 on a real run ledger: ``ready``'s reason for a ruled escalation, as ``refresh`` posts
+    it in a check run and in a commit status, links the ruling's PR comment only when it was
+    posted; on a shadow escalation, only that of the ruling answering the newest shadow review."""
+
+    def setUp(self):
+        super().setUp()
+        for patch in (mock.patch.object(ready.gate_failures, "open_for", return_value=[]),
+                      mock.patch.object(gate.shadows, "shadow_state", return_value=("", "", ""))):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def ruling(self, comment, cid=None, shadow_run=None):
+        """A REJECT ruling at the head, newer than every row before it."""
+        import time
+        self.n += 1
+        now = time.time() + self.n
+        with closing(sqlite3.connect(self.db)) as con, con:
+            con.execute("INSERT INTO rulings(run_id,repo,pr,head,turn_key,verdict,body,created,"
+                        "updated,shadow_run,comment,comment_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (f"r{self.n}", "owner/one", 7, HEAD, "breach:1", "REJECT", "because", now,
+                         now, shadow_run, comment, cid))
+
+    def posted(self):
+        """``(check run summary, commit status body)`` that ``refresh`` writes for PR 7."""
+        import test_fixer_gating as fg
+        import test_shadow_escalate_ruling as ser
+        pr = {**fg.LIVE, "mergeable": True, "mergeable_state": "clean"}
+        kinds = ready.assess_kinds(self.loop, self.st, pr, ser.APPROVED,
+                                   ci.CIState(passed=["tests"]), pr)
+        app = {"reviewer_seat": "r[bot]", "apps": {"r[bot]": {"app_id": 1, "key_file": "/k"}},
+               "seats": {"reviewer": {"login": "r[bot]"}}}
+        pat = {"reviewer_seat": "rev", "apps": {}, "tokens": {"rev": "/t"}, "merge_check": "on",
+               "seats": {"reviewer": {"login": "rev"}}}
+        bodies = []
+        for mode in (app, pat):
+            self.st.kv_set(self.st.dir / merge_check.FILE, {})
+            with mock.patch.object(gh, "api", side_effect=lambda *a, body=None, **k: bodies.append(
+                    body) or {"id": 55, "context": "diaktoros/review"}), \
+                    mock.patch.object(protection, "read",
+                                      return_value=protection.Protection(sources=[1])), \
+                    mock.patch.object(ready, "collect_kinds", return_value=([pr], {7: kinds}, "")):
+                self.assertEqual(merge_check.refresh({**self.loop, **mode}, self.st), 1)
+        [run, status] = bodies
+        self.assertEqual(status["description"], "Not mergeable: escalated: the adjudicator ruled "
+                         "REJECT at head aaaaaaa; a person decides (merge, close, or push a new "
+                         "head)")       # the words, not cut for the link
+        return run["output"]["summary"], status
+
+    def test_a_ruled_head_links_the_rulings_comment_only_when_it_was_posted(self):
+        self.mark_escalated(by="operator")
+        self.ruling("posted", 991)
+        summary, status = self.posted()
+        link = "https://github.com/owner/one/pull/7#issuecomment-991"
+        self.assertIn(f"a person decides (merge, close, or push a new head); the ruling: {link}",
+                      summary)
+        self.assertEqual(status.get("target_url"), link)
+        for comment, cid in (("denied", None), ("uncertain", 994), ("none", None)):
+            with self.subTest(comment):
+                self.ruling(comment, cid)                       # the newest ruling: not posted
+                summary, status = self.posted()
+                self.assertNotIn("issuecomment", summary)
+                self.assertNotIn("target_url", status)
+
+    def test_a_shadow_escalation_links_the_ruling_that_answers_its_newest_review(self):
+        # The newest ruling at the head answers an earlier shadow review; ``ready`` names the one
+        # answering the newest (#1144), so the link must be that ruling's comment too.
+        self.mark_escalated()
+        self.shadow("REQUEST_CHANGES")
+        self.ruling("posted", 991, shadow_run=f"s{self.n}")
+        self.ruling("posted", 992, shadow_run="s-earlier")
+        summary, status = self.posted()
+        link = "https://github.com/owner/one/pull/7#issuecomment-991"
+        self.assertIn(f"; the ruling: {link}", summary)
+        self.assertEqual(status.get("target_url"), link)
+
+
+class RulingComment(unittest.TestCase):
+    """``views.ruling_comment_id`` on a real run ledger (#2889)."""
+
+    def test_only_a_posted_comment_of_that_ruling_is_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(pathlib.Path(tmp) / "runs.sqlite")
+            self.assertIsNone(views.ruling_comment_id(db, "acme/widgets", 7, HEAD))   # no ledger
+            Supervisor(db)
+            with closing(sqlite3.connect(db)) as con, con:
+                for run, created, comment, cid in (("r1", 10.0, "posted", 991),
+                                                   ("r2", 20.0, "denied", None),
+                                                   ("r3", 5.0, "posted", 993),
+                                                   ("r4", 30.0, "uncertain", 994)):
+                    con.execute("INSERT INTO rulings(run_id,repo,pr,head,turn_key,verdict,body,"
+                                "created,updated,comment,comment_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                                (run, "acme/widgets", 7, HEAD, "breach:3", "REJECT", "b", created,
+                                 created, comment, cid))
+            read = views.ruling_comment_id
+            self.assertIsNone(read(db, "acme/widgets", 7, HEAD))        # the newest: not posted
+            self.assertIsNone(read(db, "acme/widgets", 7, HEAD, 20.0))  # refused
+            self.assertEqual(read(db, "acme/widgets", 7, HEAD, 10.0), 991)
+            self.assertIsNone(read(db, "acme/widgets", 8, HEAD, 10.0))
+            self.assertIsNone(read(db, "acme/widgets", 7, "b" * 40, 10.0))
 
 
 class Decide(unittest.TestCase):

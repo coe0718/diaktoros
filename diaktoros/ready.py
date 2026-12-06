@@ -62,6 +62,9 @@ PENDING, FAILURE, GITHUB, OUTSIDE = "pending", "failure", "github", "outside"
 # host will not update says why after it (#2621), so it is told apart by its start.
 GITHUB_REPORTS = "not mergeable: GitHub reports "
 BEHIND = GITHUB_REPORTS + "behind"
+# How a ruled reason ends when the ruling's PR comment was posted (#2889): the merge check's commit
+# status takes the link as its target_url (``merge_check.ruling_target``); a check run shows it.
+RULING_LINK = "; the ruling: "
 
 
 # A required check that has not reported yet is pending this long after its head is first seen:
@@ -334,8 +337,10 @@ def _escalation(loop: dict, number: int, head: str, marker,
             f"escalated: {gate.shadows.upheld_fix_line(head[:7], '', '')} (with "
             "`shadow.escalate` off, this ruling's line is the hold)"))]
     if ruled:
+        link = explain.ruling_link(loop, number, head, marker)
         return [(FAILURE, f"escalated: the adjudicator ruled {ruled} at head {head[:7]}; a person "
-                          "decides (merge, close, or push a new head)")]
+                          "decides (merge, close, or push a new head)"
+                          + (f"{RULING_LINK}{link}" if link else ""))]
     if not (loop.get("adjudicator") or {}).get("route"):
         return [(FAILURE, "escalated, and this loop has no adjudicator route: a person decides")]
     return [(PENDING, _with_turn(loop, number, head, "adjudicator",
