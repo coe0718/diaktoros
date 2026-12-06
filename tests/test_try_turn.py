@@ -195,9 +195,15 @@ class Turn(unittest.TestCase):
         self.github, self.seen, self.scratch = [], {}, []
         self.last_words = "last words"               # the end of what the sandbox prints
         self.ci_state = ci.CIState(passed=["unit"])  # what GitHub says of the head's checks
+        self.ci_states, self.ci_reads = [], 0
         self.files = ([], "")                        # what GitHub answers for the PR's file list
         self.agent = lambda sock: broker_ipc.request("review", verdict="REQUEST_CHANGES",
                                                      body=BODY, socket_path=sock)
+
+    def ci_read(self, loop, head):
+        """GitHub's answer for the head's checks; ``ci_states``, when set, is one per read."""
+        self.ci_reads += 1
+        return self.ci_states.pop(0) if self.ci_states else self.ci_state
 
     def gh_read(self, name):
         def read(loop, path="", method="GET", body=None, login=None, **kw):
@@ -240,7 +246,7 @@ class Turn(unittest.TestCase):
                 mock.patch.object(gh, "fetch", side_effect=self.gh_read("fetch")), \
                 mock.patch.object(gh, "pr_files_read", side_effect=lambda *a, **k: self.files), \
                 mock.patch.object(gh, "issue_comments_read", return_value=([], "")), \
-                mock.patch.object(ci, "read", side_effect=lambda *a, **k: self.ci_state), \
+                mock.patch.object(ci, "read", side_effect=self.ci_read), \
                 mock.patch.object(broker_ipc.broker, "authorize",
                                   side_effect=AssertionError("try never authorizes a write")), \
                 mock.patch.object(broker_ipc, "RunBroker", wraps=broker_ipc.RunBroker) as loop_broker, \
@@ -350,6 +356,18 @@ class Turn(unittest.TestCase):
         self.review(before_turn=before_turn)
         self.assertEqual(said, [(self.ci_state, False, True)])
         self.assertIn("answer", self.seen, "and the turn then ran")
+
+    def test_what_is_said_is_the_state_the_prompt_was_written_from_whatever_ci_does_next(self):
+        # #2906: a check finishing between two reads told the person "1 passed" while the
+        # reviewer's prompt said "failed". There is one read now, and both come from it.
+        failed, passed = ci.CIState(failed=["build"]), ci.CIState(passed=["build"])
+        self.ci_states = [failed, passed, passed]
+        said = []
+        self.review(before_turn=said.append)
+        self.assertEqual(said, [failed])
+        self.assertIn('- **failed:** "build"', self.seen["query"])
+        self.assertEqual(self.ci_reads, 1, "the head's CI is read once for the whole turn")
+        self.assertEqual(self.ci_states, [passed, passed])
 
     def test_nothing_is_said_about_ci_for_a_pull_request_that_cannot_be_read(self):
         said = []

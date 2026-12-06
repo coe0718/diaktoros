@@ -60,6 +60,12 @@ def _shown(redact, text: object) -> str:
     return redact(_CONTROL.sub("", str(text)))
 
 
+def _line(redact, text: object) -> str:
+    """``_shown`` for text that belongs on one line: a newline in a check name, a branch or an
+    error would otherwise start a line of its own, dressed as this command's output (#2908)."""
+    return " ".join(_shown(redact, text).split())
+
+
 def _token(args, scratch: pathlib.Path) -> tuple[pathlib.Path | None, str]:
     """``(token file, "")`` or ``(None, what to do)``."""
     if args.token_file:
@@ -131,9 +137,9 @@ def _preflight(args, scratch: pathlib.Path, redact):
                                                     if others else "")
                            + ", or create one with `hermes profile create NAME`"))
     for name, detail, fix in failed:
-        print(f"  ✗ {_shown(redact, name)}: {_shown(redact, detail)}")
+        print(f"  ✗ {_line(redact, name)}: {_line(redact, detail)}")
         if fix:
-            print(f"      fix: {_shown(redact, fix)}")
+            print(f"      fix: {_line(redact, fix)}")
     return None if failed or reviewer is None else (settings, reviewer)
 
 
@@ -142,10 +148,10 @@ def _print_review(got, redact) -> None:
     print(_shown(redact, got.body).rstrip())
     print("== end ==\n")
     origin = (", from a fork" if got.fork else "") + (", a draft" if got.draft else "")
-    print(f"  head {_shown(redact, got.head[:12])} ({_shown(redact, got.ref)} into "
-          f"{_shown(redact, got.base)}){origin}")
+    print(f"  head {_line(redact, got.head[:12])} ({_line(redact, got.ref)} into "
+          f"{_line(redact, got.base)}){origin}")
     if got.partial:
-        print(f"  the reviewer was not shown the whole change: {_shown(redact, got.partial)}")
+        print(f"  the reviewer was not shown the whole change: {_line(redact, got.partial)}")
     if got.not_exported:
         print(f"  left out of the sandbox's copy: {len(got.not_exported)} path(s) "
               "(symlinks, submodules)")
@@ -167,10 +173,10 @@ def cmd_try(args) -> int:
         scratch = pathlib.Path(tmp)
         token_file, problem = _token(args, scratch)
         if token_file is None:
-            print(f"cannot try: {_shown(redact, problem)}")       # it names a path the user gave
+            print(f"cannot try: {_line(redact, problem)}")       # it names a path the user gave
             return 2
         redact.add_file(token_file)
-        print(f"hermes dk try: one reviewer turn on {_shown(redact, args.repo)}#{args.pr}. "
+        print(f"hermes dk try: one reviewer turn on {_line(redact, args.repo)}#{args.pr}. "
               "Nothing is posted; nothing is installed.")
         ready = _preflight(args, scratch, redact)
         if ready is None:
@@ -179,17 +185,17 @@ def cmd_try(args) -> int:
         settings, reviewer = ready
         redact.add(reviewer.key)
         timeout = args.timeout or config.turn_budget({}, "reviewer")
-        print(f"  reviewer: {_shown(redact, reviewer.describe())}")
+        print(f"  reviewer: {_line(redact, reviewer.describe())}")
 
         def before_turn(state) -> None:
             # Check names are GitHub's text: each is cleaned whole, before ci_note shortens it.
-            print("  " + try_turn.ci_note(state, clean=lambda name: _shown(redact, name)))
+            print("  " + try_turn.ci_note(state, clean=lambda name: _line(redact, name)))
             print(f"  running in the sandbox (up to {timeout}s)...", flush=True)
         try:
             got = try_turn.review(token_file, repo=args.repo, number=args.pr, settings=settings,
                                   reviewer=reviewer, timeout=timeout, before_turn=before_turn)
         except (FetchDenied, try_turn.TryFailed) as exc:
-            print(f"no review: {_shown(redact, exc)}")
+            print(f"no review: {_line(redact, exc)}")
             for line in _shown(redact, getattr(exc, "output", "")).splitlines():
                 print(f"    {line}")
             print("Nothing was posted to GitHub and nothing was installed.")

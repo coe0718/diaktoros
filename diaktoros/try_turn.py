@@ -139,7 +139,7 @@ def ci_note(state, clean=str) -> str:
 
     The reviewer's prompt carries the same facts, and tells it a *failed* check is a blocking
     finding. On a repository whose policy is not the loop's, that turns a failing optional check
-    into the review's first finding; saying so first costs one read and no model tokens. Only a
+    into the review's first finding; saying so first costs no model tokens. Only a
     failed check gets that warning: a cancelled one is a re-run, and one still running or not
     yet reported is merely not a pass.
 
@@ -161,6 +161,22 @@ def ci_note(state, clean=str) -> str:
     return f"CI at head: {', '.join(parts)}." + (" " + FAILED_HEAD if state.failed else "")
 
 
+def _prompt(loop: dict, repo: str, number: int, head: str):
+    """``(change, prompt, CI state)`` for a first look at ``head``: the loop's own reviewer
+    prompt, and the head's CI exactly as that prompt was written from it."""
+    from .run_supervisor.pr_facts import pr_change
+    from .run_supervisor.turn_prompts import isolated_prompt
+    row = {"seat": "reviewer", "repo": repo, "pr": number, "head": head}
+    ci_seen: list = []
+    try:
+        change = pr_change(loop, row)
+        # A first look: no earlier verdict or answer is shown (as ``corpus.live_review``).
+        prompt = isolated_prompt(loop, row, [], change=change, ci_seen=ci_seen)
+    except ValueError as exc:     # unreadable just now, or the head moved under the read
+        raise TryFailed(f"could not read the pull request: {exc}") from exc
+    return change, prompt, ci_seen[-1]
+
+
 def review(token_file, *, repo: str, number: int, settings: dict, reviewer,
            timeout: int, before_turn=None) -> Review:
     """Run one reviewer turn on pull request ``number`` of ``repo`` and return its review.
@@ -169,16 +185,14 @@ def review(token_file, *, repo: str, number: int, settings: dict, reviewer,
     ``settings`` is the runtime file's content (``runtime_detect``) and ``reviewer`` a
     ``seat_model.SeatInference``: the sandbox and the model, both the caller's to choose.
 
-    ``before_turn``, when given, is called once with the head's CI state (``ci.read``'s answer,
-    for ``ci_note``) after the pull request has been read and before the sandbox starts: the
-    last moment nothing has been spent.
+    ``before_turn``, when given, is called once with the head's CI state as the reviewer's
+    prompt has it (``ci.read``'s answer, for ``ci_note``), after the prompt is built and before
+    the sandbox starts: the last moment nothing has been spent.
 
     Raises ``FetchDenied`` when the pull request cannot be staged, ``TryFailed`` when it cannot be
     read for the prompt or the turn ends without a review, and whatever ``run_turn`` raises for a
     sandbox it could not run."""
     from . import selftest
-    from .run_supervisor.pr_facts import pr_change
-    from .run_supervisor.turn_prompts import isolated_prompt
     token_file = pathlib.Path(token_file)
     # Belt and braces around a turn that has no way to write anyway: any GitHub call from this
     # process that is not a read is refused while it runs, and its sockets get the short temp
@@ -189,20 +203,15 @@ def review(token_file, *, repo: str, number: int, settings: dict, reviewer,
         loop = _loop(repo, token_file, root / "state")
         pr = try_stage._pull(loop, repo, number)
         head = pr["head"]["sha"]
-        row = {"seat": "reviewer", "repo": repo, "pr": number, "head": head}
-        try:
-            change = pr_change(loop, row)
-            # A first look: no earlier verdict or answer is shown (as ``corpus.live_review``).
-            prompt = isolated_prompt(loop, row, [], change=change)
-        except ValueError as exc:     # unreadable just now, or the head moved under the read
-            raise TryFailed(f"could not read the pull request: {exc}") from exc
+        change, prompt, ci_state = _prompt(loop, repo, number, head)
         # Host-built, like every field of a scope: a reviewer that could not be shown the whole
         # change is told so in its prompt, and ``TryBroker`` refuses its approval.
         scope = broker_ipc.RunScope(repo, number, head, "reviewer", pr["head"]["ref"],
                                     partial_view=change.partial)
         if before_turn is not None:
-            from . import ci
-            before_turn(ci.read(loop, head))
+            # The very state the prompt was written from, not a second read: a check can finish
+            # between two reads, and the person would be told the opposite of the reviewer (#2906).
+            before_turn(ci_state)
         sample, observed = _Sample(token_file), {}
         try:
             code = trusted_turn.run_turn(

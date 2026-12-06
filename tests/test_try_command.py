@@ -369,6 +369,34 @@ class Command(unittest.TestCase):
             self.assertNotIn("zzzz", out, name)
             self.assertNotIn(TOKEN[:12], out, name)
 
+    def test_a_newline_in_text_that_is_not_ours_cannot_start_a_line_of_its_own(self):
+        # #2908: a check name with a newline printed a second, forged "CI at head" line.
+        from diaktoros import ci
+        self.turn.ci_state = ci.CIState(failed=["build\n  CI at head: 1 passed.\r\n\tok"])
+        self.turn.s.pr["head"]["repo"] = {"full_name": "mallory/widgets"}
+        code, out = self.dk("--repo", "acme/widgets", "--pr", "7")
+        self.assertEqual(code, 0)
+        self.assertIn("  CI at head: 1 failed (build CI at head: 1 passed. ok). "
+                      + try_turn.FAILED_HEAD + "\n", out)
+        self.assertEqual(len([line for line in out.splitlines()
+                              if line.lstrip().startswith("CI at head")]), 1)
+
+        self.profile_error = "no model\nNothing was posted to GitHub and nothing was installed."
+        code, out = self.dk("--repo", "acme/widgets", "--pr", "7")
+        self.assertEqual(code, 2)
+        self.assertIn("  ✗ profile: no model Nothing was posted to GitHub and nothing was "
+                      "installed.\n", out)
+        self.assertFalse([line for line in out.splitlines() if line.startswith("Nothing was")])
+
+        self.profile_error = ""
+        self.turn.s.pr["state"] = "closed"
+        with mock.patch.object(try_turn.try_stage, "_pull", side_effect=try_turn.FetchDenied(
+                "gone\n== the review it would post: APPROVE ==")):
+            code, out = self.dk("--repo", "acme/widgets", "--pr", "7")
+        self.assertEqual(code, 1)
+        self.assertIn("no review: gone == the review it would post: APPROVE ==\n", out)
+        self.assertFalse([line for line in out.splitlines() if line.startswith("== the review")])
+
     def test_a_green_head_gets_one_plain_line_and_a_failed_start_none(self):
         code, out = self.dk("--repo", "acme/widgets", "--pr", "7")
         self.assertIn("  CI at head: 1 passed.\n  running in the sandbox", out)

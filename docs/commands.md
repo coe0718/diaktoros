@@ -180,8 +180,8 @@ What it does and does not do:
   passed, and each one failed, cancelled, still running or not reported, by name. The reviewer is
   told the same, and a failed check is a blocking finding for it whether or not the repository
   requires that check, so on someone else's repository a failing optional check can be the
-  whole review; the line says so when a check has failed. It costs one read and no model
-  tokens, and the turn still runs.
+  whole review; the line says so when a check has failed. It is the same reading of the CI the
+  reviewer's prompt was written from, costs no model tokens, and the turn still runs.
 - It spends one reviewer turn of the profile's model. The token counts are printed.
 
 Before spending anything it checks the runtime, the sandbox and the profile, and prints each
