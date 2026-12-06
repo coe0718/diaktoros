@@ -1,6 +1,7 @@
 """The line ``hermes dk try`` prints on the head's CI before a turn warns of every head the
 reviewer is told it cannot approve (#2912), and docs/commands.md states how many names it shows
 and how long each may be (#2910)."""
+import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import pathlib
 import sys
 import unittest
