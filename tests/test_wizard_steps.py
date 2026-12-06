@@ -1,0 +1,77 @@
+"""``wizard_steps``: the first-run wizard's steps as data (#2857).
+
+The list is what both faces render, so what is pinned here is what a face may rely on: the order,
+that every answer has a flag of its own, what counts as an answer, and that the whole list is
+plain data a page can be sent.
+"""
+import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import json
+import pathlib
+import sys
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import commands_doc  # noqa: E402
+from diaktoros import wizard_steps  # noqa: E402
+from diaktoros.cli import try_command  # noqa: E402
+
+
+class Steps(unittest.TestCase):
+    def test_the_ladder_is_the_host_check_then_one_review_then_the_loop(self):
+        self.assertEqual([s.key for s in wizard_steps.STEPS], ["preflight", "try", "loop"])
+        self.assertEqual([s.verb for s in wizard_steps.STEPS], ["", "try", "setup"])
+        self.assertEqual(wizard_steps.after("preflight").key, "try")
+        self.assertEqual(wizard_steps.after("try").key, "loop")
+        self.assertIsNone(wizard_steps.after("loop"))
+
+    def test_the_host_check_asks_nothing_and_a_review_asks_three_things(self):
+        self.assertEqual(wizard_steps.step("preflight").asks, ())
+        asks = wizard_steps.step("try").asks
+        self.assertEqual([a.key for a in asks if not a.optional], ["repo", "pr", "token"])
+        self.assertEqual([a.key for a in asks if a.optional], ["reviewer_profile"])
+        self.assertEqual([a.key for a in asks if a.secret], ["token"])
+
+    def test_every_answer_is_a_flag_of_its_own_that_the_verb_also_takes(self):
+        verbs = commands_doc.verbs(commands_doc.parser())
+        for found in wizard_steps.STEPS:
+            flags = [ask.flag for ask in found.asks]
+            self.assertEqual(len(set(flags)), len(flags))
+            for ask in found.asks:
+                for verb in ("start", found.verb):
+                    known = {flag for action in verbs[verb]._actions
+                             for flag in action.option_strings}
+                    self.assertIn(ask.flag, known, (verb, ask.key))
+        self.assertFalse([a.flag for a in wizard_steps.step("try").asks
+                          if a.secret and "file" not in a.flag],
+                         "a secret's flag names a file, never the secret")
+
+    def test_what_counts_as_an_answer(self):
+        repo, pull, token, profile = wizard_steps.step("try").asks
+        for text in ("acme/widgets", "a/b", "A-1.x/_y.z", " acme/widgets "):
+            self.assertEqual(wizard_steps.problem(repo, text), "", text)
+        for text in ("", "acme", "acme/", "/widgets", "acme/widgets/x", "acme widgets/x",
+                     "https://github.com/acme/widgets", "-x/y", None):
+            self.assertIn("owner/name", wizard_steps.problem(repo, text), text)
+        for text in ("1", "123", " 7 "):
+            self.assertEqual(wizard_steps.problem(pull, text), "", text)
+        for text in ("", "0", "-1", "1.5", "#7", "seven", "٧", None):
+            self.assertIn("its number", wizard_steps.problem(pull, text), text)
+        self.assertEqual(wizard_steps.problem(token, "anything"), "")
+        self.assertEqual(wizard_steps.problem(token, "  "), "nothing was given")
+        self.assertEqual(wizard_steps.problem(profile, "vex"), "")
+        # the wizard and the verb agree on what a repository is
+        self.assertEqual(wizard_steps.REPO.pattern, try_command.REPO.pattern)
+
+    def test_the_list_can_be_sent_to_a_page_as_it_is(self):
+        sent = json.loads(json.dumps(wizard_steps.describe()))
+        self.assertEqual([s["key"] for s in sent], [s.key for s in wizard_steps.STEPS])
+        self.assertEqual(sent[1]["asks"][2], {
+            "key": "token", "flag": "--token-file", "question": "GitHub token that can read it",
+            "why": wizard_steps.step("try").asks[2].why, "secret": True, "optional": False})
+        for found in sent:
+            self.assertEqual(set(found), {"key", "title", "needs", "result", "verb", "asks"})
+            self.assertTrue(found["title"] and found["needs"] and found["result"])
+
+
+if __name__ == "__main__":
+    unittest.main()

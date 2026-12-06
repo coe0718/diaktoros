@@ -20,6 +20,7 @@ from . import set_parser
 from . import settings as cli_settings
 from . import setup_parser
 from . import triage_command
+from . import start_command
 from . import try_command
 from . import update as cli_update
 # Every command lives in its own module with its parser (#676): register_cli below lists them in
@@ -93,6 +94,7 @@ from .settings import (  # noqa: F401
 from .set_command import cmd_set  # noqa: F401
 from .triage_command import cmd_triage  # noqa: F401
 from .try_command import cmd_try  # noqa: F401
+from .start_command import cmd_start  # noqa: F401
 
 # -- verbs ----------------------------------------------------------------------
 
@@ -100,7 +102,7 @@ from .try_command import cmd_try  # noqa: F401
 # Every ``hermes dk`` command after ``list`` and ``init`` (those two need the settings), in the
 # order help lists them: a new command adds its registrar here, and ``register_cli`` stays as is.
 _COMMANDS = (
-    try_command.add_try, setup_parser.add_setup, cli_operations.add_status, cli_reports.add_stats, cli_reports.add_calls,
+    start_command.add_start, try_command.add_try, setup_parser.add_setup, cli_operations.add_status, cli_reports.add_stats, cli_reports.add_calls,
     cli_reports.add_report,
     cli_operations.add_review, cli_operations.add_escalate, cli_operations.add_depends,
     cli_operations.add_regression, cli_operations.add_explain, cli_reports.add_history,
