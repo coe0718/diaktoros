@@ -141,27 +141,45 @@ def _prose_names_of_moved(text: str) -> list[tuple[int, str]]:
 def _unresolved_submodule_references(source: str, inside: bool = False) -> list[tuple[int, str]]:
     """(line, reference) for each reference in the source to a submodule's name that does not
     resolve (#2875 review F1): ``<sub>.X`` and ``run_supervisor.<sub>.X`` reads,
-    ``patch.object(<sub>, "X")`` (unless ``create=True``) and ``"diaktoros.run_supervisor.<sub>.X"``
-    strings, where ``<sub>`` is a name the source binds to a submodule. A split retargets every
-    reference to the moved code's one home, so none may name the home it left, run or not.
-    ``inside``: the source is a package module, where ``from . import <sub>`` is a submodule."""
-    tree, subs, package = ast.parse(source), {}, set()
+    ``patch.object(<sub>, "X")`` (unless ``create`` is a literal true) and
+    ``"diaktoros.run_supervisor.<sub>.X"`` strings, where ``<sub>`` reaches a submodule through
+    a name the source binds, by ``from … import`` or ``import … [as …]`` (#2877). A split
+    retargets every reference to the moved code's one home, so none may name the home it left,
+    run or not. ``inside``: the source is a package module, where ``from . import <sub>`` is a
+    submodule."""
+    tree, bound = ast.parse(source), {}       # a bound name -> the module path it stands for
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             here = node.module is None and node.level == 1 and inside
             if here or (node.module or "").split(".")[-1] == "run_supervisor":
-                subs.update((a.asname or a.name, a.name) for a in node.names
-                            if a.name in ALL_SUBMODULES)
+                bound.update((a.asname or a.name, f"run_supervisor.{a.name}") for a in node.names
+                             if a.name in ALL_SUBMODULES)
             if node.module in ("diaktoros", None) and node.level in (0, 2 if inside else 1):
-                package.update(a.asname or a.name for a in node.names if a.name == "run_supervisor")
+                bound.update((a.asname or a.name, "run_supervisor") for a in node.names
+                             if a.name == "run_supervisor")
+        elif isinstance(node, ast.Import):
+            for a in node.names:   # `import a.b.c` binds `a`; `import a.b.c as x` binds x to a.b.c
+                bound[a.asname or a.name.split(".")[0]] = a.name if a.asname else a.name.split(".")[0]
 
     def sub_of(node):
-        if isinstance(node, ast.Name) and node.id in subs:
-            return subs[node.id]
-        if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
-                and node.value.id in package and node.attr in ALL_SUBMODULES):
-            return node.attr
-        return None
+        parts = []
+        while isinstance(node, ast.Attribute):
+            parts.insert(0, node.attr)
+            node = node.value
+        if not isinstance(node, ast.Name) or node.id not in bound:
+            return None
+        path = [*bound[node.id].split("."), *parts]
+        if path[:1] == ["diaktoros"]:
+            path = path[1:]
+        return path[1] if (len(path) == 2 and path[0] == "run_supervisor"
+                           and path[1] in ALL_SUBMODULES) else None
+
+    def creates(call):
+        """``patch.object``'s ``create`` (keyword, or the fifth argument) is a literal true:
+        only then may the attribute be missing."""
+        value = next((k.value for k in call.keywords if k.arg == "create"),
+                     call.args[4] if len(call.args) > 4 else None)
+        return isinstance(value, ast.Constant) and bool(value.value)
 
     def resolves(sub, name):
         return hasattr(importlib.import_module(f"diaktoros.run_supervisor.{sub}"), name)
@@ -174,7 +192,7 @@ def _unresolved_submodule_references(source: str, inside: bool = False) -> list[
         elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
               and node.func.attr == "object" and len(node.args) >= 2
               and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str)
-              and not any(k.arg == "create" for k in node.keywords)):
+              and not creates(node)):
             sub = sub_of(node.args[0])
             if sub and not resolves(sub, node.args[1].value):
                 found.append((node.lineno, f"{sub}.{node.args[1].value}"))
@@ -395,6 +413,25 @@ class Split(unittest.TestCase):
         self.assertEqual(_unresolved_submodule_references(inner, inside=True),
                          [(2, "turns._limit_note")])
         self.assertEqual(_unresolved_submodule_references(inner), [])
+
+    def test_the_reference_check_follows_plain_imports_and_only_a_literal_create(self):
+        # #2877: a submodule reached by `import … [as …]` is as much its home as one reached by
+        # `from … import`; and only a literal true `create` lets patch.object name a missing
+        # attribute (`create=False`, or one not known until run time, raises when entered).
+        source = ("import diaktoros.run_supervisor.turns as tt\n"
+                  "import diaktoros.run_supervisor.turns\n"
+                  "import diaktoros.run_supervisor as rs\n"
+                  "import os\n"
+                  "tt._limit_note, tt._ClaimRead\n"
+                  "diaktoros.run_supervisor." + "turns._limit_note\n"
+                  "rs.turns._limit_note, rs.claim_reads._limit_note, os.turns._limit_note\n"
+                  "mock.patch.object(tt, '_limit_note', create=False)\n"
+                  "mock.patch.object(tt, '_limit_note', create=flag)\n"
+                  "mock.patch.object(tt, '_limit_note', create=True)\n"
+                  "mock.patch.object(tt, '_limit_note', DEFAULT, None, True)\n")
+        self.assertEqual(_unresolved_submodule_references(source), [
+            (5, "turns._limit_note"), (6, "turns._limit_note"), (7, "turns._limit_note"),
+            (8, "turns._limit_note"), (9, "turns._limit_note")])
 
     def test_no_function_shadows_a_submodule_it_calls(self):
         for path in PACKAGE.glob("*.py"):
