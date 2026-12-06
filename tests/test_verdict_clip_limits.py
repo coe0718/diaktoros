@@ -19,9 +19,9 @@ BODIES = {"one finding": ONE,
 class Limits(unittest.TestCase):
     def test_no_branch_outgrows_its_limit(self):
         for name, body in BODIES.items():
-            for limit in [*range(0, 400, 7), 1000, 2048]:
-                with self.subTest(name, limit=limit):
-                    self.assertLessEqual(len(verdict_clip.clip(body, limit).encode()), limit)
+            for limit in [-100, -5, -1, *range(0, 400, 7), 1000, 2048]:
+                with self.subTest(name, limit=limit):                   # below 0 counts as 0 (#2898)
+                    self.assertLessEqual(len(verdict_clip.clip(body, limit).encode()), max(limit, 0))
 
     def test_a_cut_by_bytes_keeps_text_ahead_of_its_note(self):
         out = verdict_clip.clip(ONE, 300)
