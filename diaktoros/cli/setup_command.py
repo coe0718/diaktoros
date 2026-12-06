@@ -17,6 +17,7 @@ from . import checks as cli_checks
 from . import common as cli_common
 from . import install as cli_install
 from . import seat_flags
+from .prompts import _agree, _ask
 from ..config import lists
 from ..config import prices
 from ..config import settings_form
@@ -29,28 +30,6 @@ def _verb(*argv: str) -> int:
     except SystemExit:
         return 2
     return parsed.func(parsed)
-
-
-def _ask(question: str, default: str, interactive: bool) -> str:
-    """One answer: typed, or the default (always the default without a terminal)."""
-    if not interactive:
-        return default
-    try:
-        answer = input(f"   {question}{f' [{default}]' if default else ''}: ").strip()
-    except EOFError:
-        answer = ""
-    return answer or default
-
-
-def _agree(question: str, default: bool, interactive: bool, unattended: bool) -> bool:
-    """A yes/no; without a terminal (``--yes``) the answer is ``unattended``."""
-    if not interactive:
-        return unattended
-    try:
-        answer = input(f"   {question} [{'Y/n' if default else 'y/N'}]: ").strip().lower()
-    except EOFError:
-        answer = ""
-    return default if not answer else answer in ("y", "yes")
 
 
 def _chosen_node(args, current: dict | None, detected: dict) -> tuple[str | None, str]:
@@ -345,6 +324,15 @@ def _setup_check_argv(args, d: dict, interactive: bool) -> list[str]:
 
 
 def cmd_setup(args) -> int:
+    """``_setup``, ended in one line and exit status 130 when interrupted (Ctrl-C)."""
+    try:
+        return _setup(args)
+    except KeyboardInterrupt:
+        print("\nStopped. Setup is safe to run again: what is already in place is kept.")
+        return 130
+
+
+def _setup(args) -> int:
     """A first install in one command, safe to re-run (#215).
 
     1. the runtime file: working paths kept, the rest detected (``runtime_detect``), written 0600;
