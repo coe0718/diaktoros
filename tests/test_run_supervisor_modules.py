@@ -418,6 +418,16 @@ class Split(unittest.TestCase):
                 closure = (f"def outer():\n    t = None\n    def f():\n        nonlocal t\n"
                            f"        {binding}\n    f()\n    t._limit_note\n")
                 self.assertEqual(_unresolved_submodule_references(closure), [(7, late)])
+                # #2917 review F5: past a function between that does not bind it.
+                through = ("def outer():\n    t = None\n    def middle():\n"
+                           "        def inner():\n            nonlocal t\n"
+                           f"            {binding}\n        inner()\n    middle()\n"
+                           "    return t._limit_note\n")
+                self.assertEqual(_unresolved_submodule_references(through), [(9, late)])
+                # A parameter binds it as much as an assignment does.
+                param = ("def outer(t):\n    def inner():\n        nonlocal t\n"
+                         f"        {binding}\n    inner()\n    t._limit_note\n")
+                self.assertEqual(_unresolved_submodule_references(param), [(6, late)])
 
     def test_no_function_shadows_a_submodule_it_calls(self):
         for path in PACKAGE.glob("*.py"):

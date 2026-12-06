@@ -57,10 +57,39 @@ def _bindings(scope: ast.AST, inside: bool) -> dict[str, set[str]]:
 _GLOBAL = object()     # a table's mark for a name its scope declares ``global``
 
 
+def _declared(scope: ast.AST) -> set[str]:
+    """The names a function scope declares ``global`` or ``nonlocal``."""
+    return {name for node in scope_nodes(scope) if isinstance(node, (ast.Global, ast.Nonlocal))
+            for name in node.names}
+
+
+def _local(scope: ast.AST, name: str) -> bool:
+    """Whether a function scope binds ``name`` itself: a parameter, an assignment or deletion
+    target, an import, or a nested def or class, and not declared global or nonlocal there."""
+    if name in _declared(scope):
+        return False
+    args = scope.args
+    if name in {a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs,
+                                *(x for x in (args.vararg, args.kwarg) if x))}:
+        return True
+    for node in scope_nodes(scope):
+        if node is scope:
+            continue
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)) or (
+                isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))):
+            if getattr(node, "id", getattr(node, "name", None)) == name:
+                return True
+        elif isinstance(node, (ast.Import, ast.ImportFrom)) and any(
+                (a.asname or a.name.split(".")[0]) == name for a in node.names):
+            return True
+    return False
+
+
 def _tables(tree: ast.Module, inside: bool) -> dict[int, dict]:
     """Each scope's binding table (``_bindings``), by ``id(scope)``. A name a function declares
     ``global`` is bound in the module's table by its imports there, and marked ``_GLOBAL`` in its
-    own; one it declares ``nonlocal`` is bound in the nearest enclosing function's (#2917 F4)."""
+    own (#2917 F4); one it declares ``nonlocal`` is bound in the table of the nearest enclosing
+    function that binds it itself, past any between that do not (#2917 F5)."""
     tables: dict[int, dict] = {}
 
     def visit(scope: ast.AST, functions: list) -> None:
@@ -68,9 +97,9 @@ def _tables(tree: ast.Module, inside: bool) -> dict[int, dict]:
         tables[id(scope)] = table
         for node in scope_nodes(scope):
             if isinstance(node, (ast.Global, ast.Nonlocal)) and scope is not tree:
-                home = tables[id(tree)] if isinstance(node, ast.Global) else (
-                    tables[id(functions[-1])] if functions else None)
                 for name in node.names:
+                    home = tables[id(tree)] if isinstance(node, ast.Global) else next(
+                        (tables[id(f)] for f in reversed(functions) if _local(f, name)), None)
                     paths = table.pop(name, set())
                     if home is not None:
                         got = home.setdefault(name, set())
