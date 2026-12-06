@@ -30,6 +30,9 @@ CREATE TABLE IF NOT EXISTS operator_notices (
 -- shadow_run: the shadow review (shadow_reviews.run_id) the adjudicator was shown (#1112); ''
 -- when it was shown none, NULL on a ruling from before this column (time rule). Kept out of
 -- the statement: a comment inside it is stored in sqlite_master and breaks DROP COLUMN.
+-- comment_login: the login the comment's POST went out as, written with 'posting' (#2925);
+-- NULL before it. comment_checked: when ruling_reconcile last read the PR for an unknown
+-- comment outcome, so a sweep takes the least recently checked first (#2909).
 CREATE TABLE IF NOT EXISTS rulings (
  run_id TEXT PRIMARY KEY REFERENCES runs(id), repo TEXT NOT NULL,
  pr INTEGER NOT NULL, head TEXT NOT NULL, turn_key TEXT NOT NULL,
@@ -37,7 +40,7 @@ CREATE TABLE IF NOT EXISTS rulings (
  observer TEXT NOT NULL DEFAULT 'pending', notice TEXT NOT NULL DEFAULT 'pending',
  notice_delivered REAL, comment TEXT NOT NULL DEFAULT 'pending',
  comment_id INTEGER, comment_error TEXT, updated REAL NOT NULL,
- shadow_run TEXT
+ shadow_run TEXT, comment_login TEXT, comment_checked REAL
 );
 -- The fixer's one answers comment per run (#52): 'posting' is committed before the POST, so a
 -- lost response is 'uncertain' and never replayed. head is the pushed head it was posted at.
@@ -288,6 +291,10 @@ def migrate(con: sqlite3.Connection) -> None:
         con.execute('ALTER TABLE disputes ADD COLUMN comment_error TEXT')
     if 'shadow_run' not in {r[1] for r in con.execute('PRAGMA table_info(rulings)')}:
         con.execute('ALTER TABLE rulings ADD COLUMN shadow_run TEXT')   # #1112
+    have = {r[1] for r in con.execute('PRAGMA table_info(rulings)')}
+    for column in ('comment_login TEXT', 'comment_checked REAL'):        # #2909
+        if column.split()[0] not in have:
+            con.execute(f'ALTER TABLE rulings ADD COLUMN {column}')
     if 'attempts' not in {r[1] for r in con.execute('PRAGMA table_info(shadow_issues)')}:
         con.execute('ALTER TABLE shadow_issues ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0')  # #1732
     if 'statuses' not in {r[1] for r in con.execute('PRAGMA table_info(fixer_answers)')}:

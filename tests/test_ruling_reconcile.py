@@ -42,12 +42,14 @@ class Reconcile(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def ruling(self, run_id, comment_state="uncertain", pr=7, at=NOW - 60, run_state=None):
+    def ruling(self, run_id, comment_state="uncertain", pr=7, at=NOW - 60, run_state=None,
+               login="Adj"):
         with closing(sqlite3.connect(self.db)) as con, con:
             con.execute("INSERT INTO rulings(run_id,repo,pr,head,turn_key,verdict,body,created,"
-                        "updated,comment,comment_error) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                        "updated,comment,comment_error,comment_login) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                         (run_id, REPO, pr, HEAD, "breach:3", "REJECT", "b", at, at,
-                         comment_state, "POST outcome unknown: timeout"))
+                         comment_state, "POST outcome unknown: timeout", login))
             if run_state:
                 con.execute("INSERT INTO runs(id,delivery,repo,pr,head,seat,state,attempts,"
                             "turn_key,created,updated) VALUES(?,?,?,?,?,'adjudicator',?,0,?,?,?)",
@@ -104,12 +106,81 @@ class Reconcile(unittest.TestCase):
         self.assertEqual([self.row(r)[:2] for r in ("r1", "r2")], [("posted", 70), ("posted", 71)])
         self.assertEqual(self.sweep(), 0)
 
-    def test_with_no_adjudicator_login_nothing_is_read(self):
-        self.ruling("r1", at=NOW - 10 * ruling_reconcile.SETTLE_S)
+    def test_with_no_login_to_match_nothing_is_read(self):
+        self.ruling("r1", at=NOW - 10 * ruling_reconcile.SETTLE_S, login=None)
         self.loop["seats"] = {}
         self.assertEqual(self.sweep(), 0)
         self.assertEqual(self.reads, [])
         self.assertEqual(self.row("r1")[0], "uncertain")
+
+    def test_unreadable_prs_never_starve_a_later_ruling(self):
+        # #2925 review F1: twenty older rulings on an unreadable PR held the bounded query.
+        for n in range(ruling_reconcile.LIMIT):
+            self.ruling(f"old{n:02}", at=NOW - 3600 + n)
+        self.listing[7] = None
+        self.ruling("late", pr=8)
+        self.listing[8] = [comment(80, "adj", "late")]
+        self.sweep()
+        self.sweep(now=NOW + 1)
+        self.assertEqual(self.row("late"), ("posted", 80, ""))
+        self.assertEqual({self.row(f"old{n:02}")[0] for n in range(ruling_reconcile.LIMIT)},
+                         {"uncertain"})
+
+    def test_a_dead_runs_posting_comment_gets_the_whole_window_from_then(self):
+        # #2925 review F2: a long POST's 'posting' row is old; its window starts when the sweep
+        # finds the run ended, so a listing that lags is not read as "never posted".
+        self.ruling("dead", comment_state="posting", run_state="failed",
+                    at=NOW - 10 * ruling_reconcile.SETTLE_S)
+        self.assertEqual(self.sweep(), 0)
+        self.assertEqual(self.row("dead")[0], "uncertain")
+        self.assertEqual(self.sweep(now=NOW + ruling_reconcile.SETTLE_S - 1), 0)
+        self.listing[7] = [comment(90, "adj", "dead")]            # the listing caught up
+        self.assertEqual(self.sweep(now=NOW + ruling_reconcile.SETTLE_S - 1), 1)
+        self.assertEqual(self.row("dead"), ("posted", 90, ""))
+
+    def test_the_login_the_post_went_out_as_is_the_one_matched(self):
+        # #2925 review F3: the adjudicator's login changed after the POST.
+        self.loop["seats"]["adjudicator"]["login"] = "new-adj"
+        self.ruling("r1", login="old-adj")
+        self.ruling("r2", login="old-adj", at=NOW - ruling_reconcile.SETTLE_S)
+        self.listing[7] = [comment(91, "new-adj", "r1"), comment(92, "old-adj", "r1"),
+                           comment(93, "new-adj", "r2")]
+        self.assertEqual(self.sweep(), 2)
+        self.assertEqual(self.row("r1"), ("posted", 92, ""))
+        state, _, why = self.row("r2")
+        self.assertEqual(state, "denied")
+        self.assertIn("no comment by old-adj with run r2", why)
+
+    def test_a_ruling_without_its_posting_login_is_never_recorded_not_posted(self):
+        # From before comment_login: today's login may not be the one it went out as.
+        self.ruling("r1", login=None, at=NOW - 10 * ruling_reconcile.SETTLE_S)
+        self.ruling("r2", login=None)
+        self.listing[7] = [comment(95, "adj", "r2")]
+        self.assertEqual(self.sweep(), 1)
+        self.assertEqual(self.row("r1")[0], "uncertain")
+        self.assertEqual(self.row("r2"), ("posted", 95, ""))
+
+    def test_a_lost_runs_posting_comment_waits_for_the_worker(self):
+        # #2925 review F4: 'uncertain' quarantines a lost lease without proving the worker gone,
+        # so its broker may still record the POST's outcome; the sweep leaves it alone.
+        self.ruling("leased", comment_state="posting", run_state="uncertain",
+                    at=NOW - 10 * ruling_reconcile.SETTLE_S)
+        self.assertEqual(self.sweep(now=NOW + 10 * ruling_reconcile.SETTLE_S), 0)
+        self.assertEqual(self.reads, [])
+        Supervisor(self.db).ruling_status("leased", comment="posted", comment_id=99)
+        self.assertEqual(self.row("leased")[:2], ("posted", 99))
+
+    def test_an_older_ledger_gains_the_columns_and_its_rulings_are_matched(self):
+        with closing(sqlite3.connect(self.db)) as con, con:
+            for column in ("comment_login", "comment_checked"):
+                con.execute(f"ALTER TABLE rulings DROP COLUMN {column}")
+            con.execute("INSERT INTO rulings(run_id,repo,pr,head,turn_key,verdict,body,created,"
+                        "updated,comment) VALUES('r1',?,7,?,'breach:3','REJECT','b',?,?,"
+                        "'uncertain')", (REPO, HEAD, NOW, NOW))
+        Supervisor(self.db)                                        # the migration under test
+        self.listing[7] = [comment(96, "adj", "r1")]
+        self.assertEqual(self.sweep(), 1)
+        self.assertEqual(self.row("r1")[:2], ("posted", 96))
 
     def test_the_watchdog_settles_it_before_the_merge_check_reads_it(self):
         from types import SimpleNamespace

@@ -639,6 +639,7 @@ class Ruling(Base):
         self.assertTrue(self.send(server, self.ruling())["ok"])
         [row] = self.recorded()
         self.assertEqual(row["comment"], "uncertain")
+        self.assertEqual(row["comment_login"], "adj")    # #2925 review F3: who the POST went as
         with self.assertRaises(ValueError):
             self.sup.ruling_status(self.run_id, comment="posting")
         messages = []

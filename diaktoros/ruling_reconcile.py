@@ -7,14 +7,21 @@ it. But the comment can be found. ``ruling_comment_body`` writes the run id into
 that PR carrying that run id is the ruling's and nothing else's.
 
 The watchdog's sweep reads each such PR's issue comments once and never posts:
-- **found:** the ruling is recorded ``posted`` with that comment's id, so ``explain``, the merge
-  check and the notices link it;
-- **not found** once ``SETTLE_S`` has passed since the outcome was recorded (GitHub's listing can
-  lag a POST): recorded ``denied``, as not posted, so nothing reads it as on the PR;
-- **unreadable**, or no adjudicator login to match: left as it is for the next sweep.
+- **found:** a comment by the login the POST went out as (``comment_login``) that names the run:
+  the ruling is recorded ``posted`` with that comment's id, so ``explain``, the merge check and
+  the notices link it;
+- **not found** once ``SETTLE_S`` has passed since the outcome became unknown (GitHub's listing
+  can lag a POST): recorded ``denied``, as not posted, so nothing reads it as on the PR;
+- **unreadable**: left as it is for the next sweep.
 
-A ``posting`` row is read only once its run has ended (a live run may still record the outcome),
-and becomes ``uncertain`` first: ``posting`` only ever leaves for an outcome.
+A ruling from before ``comment_login`` was recorded is matched by today's adjudicator login, but
+never recorded not posted: the identity may have changed since (#2925 review F3).
+
+A ``posting`` row is read only once its run has provably ended (``ENDED``; a lost run's
+``uncertain`` does not prove its broker gone, and it may still record the outcome, #2925 review
+F4). It becomes ``uncertain`` first, since ``posting`` only ever leaves for an outcome, and its
+window starts then (F2). Each sweep takes the ``LIMIT`` least recently checked, and a check that
+settles nothing moves the ruling to the back, so unreadable PRs never starve the rest (F1).
 """
 from __future__ import annotations
 
@@ -24,6 +31,7 @@ from . import config, gh
 
 SETTLE_S = 10 * 60
 LIMIT = 20            # rulings per sweep; the rest wait for the next one
+ENDED = ("succeeded", "failed", "cancelled")   # written only once the run's worker is gone
 NOT_FOUND = "POST not applied: no comment by {login} with run {run_id} on the PR"
 
 
@@ -33,17 +41,18 @@ def marker(run_id: str) -> str:
 
 
 def _unsettled(db, repo: str) -> list[dict]:
-    """The loop's rulings whose comment outcome is unknown and whose run is no longer live."""
+    """The loop's rulings whose comment outcome is unknown, least recently checked first."""
     from .run_supervisor import views
     con = views.read_only_connect(db)
     if con is None:
         return []
     try:
         rows = con.execute(
-            "SELECT x.run_id,x.pr,x.comment,x.updated FROM rulings x LEFT JOIN runs r "
-            "ON r.id=x.run_id WHERE x.repo=? AND x.comment IN ('uncertain','posting') AND "
-            "COALESCE(r.state,'') NOT IN ('claimed','launching','running') "
-            "ORDER BY x.updated,x.run_id LIMIT ?", (repo, LIMIT)).fetchall()
+            "SELECT x.run_id,x.pr,x.comment,x.updated,x.comment_login FROM rulings x "
+            "LEFT JOIN runs r ON r.id=x.run_id WHERE x.repo=? AND (x.comment='uncertain' OR "
+            f"(x.comment='posting' AND r.state IN ({','.join('?' * len(ENDED))}))) "
+            "ORDER BY COALESCE(x.comment_checked,0),x.updated,x.run_id LIMIT ?",
+            (repo, *ENDED, LIMIT)).fetchall()
     finally:
         con.close()
     return [dict(row) for row in rows]
@@ -60,33 +69,41 @@ def _found(comments: list, login: str, run_id: str) -> int | None:
     return None
 
 
+def _settle(supervisor, row: dict, comments: list | None, current: str, now: float, log) -> bool:
+    """Record the ruling's comment outcome if the PR's comments establish it; whether it did."""
+    run_id, number, login = row["run_id"], int(row["pr"]), row["comment_login"] or current
+    if comments is None or not login:
+        return False                      # unreadable, or no identity to match: next sweep
+    found = _found(comments, login, run_id)
+    if found is not None:
+        supervisor.ruling_status(run_id, comment="posted", comment_id=found, comment_error="")
+        log(f"#{number}: ruling {run_id[:7]}'s comment found on the PR ({found})")
+        return True
+    if row["comment_login"] and now - float(row["updated"]) >= SETTLE_S:
+        supervisor.ruling_status(run_id, comment="denied",
+                                 comment_error=NOT_FOUND.format(login=login, run_id=run_id))
+        log(f"#{number}: ruling {run_id[:7]}'s comment is not on the PR; recorded not posted")
+        return True
+    return False
+
+
 def sweep(loop: dict, log=lambda _line: None, now: float | None = None, db=None) -> int:
     """Settle what can be settled of this loop's unknown ruling comments; how many were."""
     from .run_supervisor import Supervisor
-    login = config.adjudicator_login(loop)
-    if not login:
-        return 0
     db = db or config.host_path("ledger")
     now = time.time() if now is None else now
-    supervisor, comments, settled = Supervisor(db), {}, 0
+    current, supervisor, comments, settled = config.adjudicator_login(loop), None, {}, 0
     for row in _unsettled(db, loop["repo"]):
+        supervisor = supervisor or Supervisor(db)
         run_id, number = row["run_id"], int(row["pr"])
         if row["comment"] == "posting":       # its run ended mid-POST: the outcome is unknown
             supervisor.ruling_status(run_id, comment="uncertain",
                                      comment_error="POST outcome unknown: its run ended mid-POST")
-        if number not in comments:
+            row["updated"] = now              # the settle window starts now (#2925 review F2)
+        if (row["comment_login"] or current) and number not in comments:
             comments[number] = gh.issue_comments_read(loop, number)[0]
-        if comments[number] is None:
-            continue                          # unreadable: the next sweep tries again
-        found = _found(comments[number], login, run_id)
-        if found is not None:
-            supervisor.ruling_status(run_id, comment="posted", comment_id=found, comment_error="")
-            log(f"#{number}: ruling {run_id[:7]}'s comment found on the PR ({found})")
-        elif now - float(row["updated"]) >= SETTLE_S:
-            supervisor.ruling_status(run_id, comment="denied",
-                                     comment_error=NOT_FOUND.format(login=login, run_id=run_id))
-            log(f"#{number}: ruling {run_id[:7]}'s comment is not on the PR; recorded not posted")
+        if _settle(supervisor, row, comments.get(number), current, now, log):
+            settled += 1
         else:
-            continue
-        settled += 1
+            supervisor.ruling_status(run_id, checked=now)     # to the back of the queue
     return settled
