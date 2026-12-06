@@ -8,6 +8,7 @@ import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_ho
 import pathlib
 import sys
 import unittest
+import warnings
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
@@ -206,6 +207,35 @@ class Start(unittest.TestCase):
         self.assertFalse([p for p in self.c.scratch if p.exists()])
         self.assertNotIn(TOKEN, self.turn.seen["query"])
         self.assertFalse([p for kind, p in self.prompts if TOKEN in p])
+
+    def test_a_terminal_that_cannot_hide_typing_is_not_given_the_token_to_show(self):
+        # getpass's own fallback, the real one: when it cannot turn echo off it warns and then
+        # reads with echo on. The prompt says "(not shown)", so that read must not happen.
+        import getpass
+        import io
+        waiting = io.StringIO(TOKEN + "\n")
+        shown = io.StringIO()
+
+        def cannot_hide(prompt):
+            self.prompts.append(("hidden", prompt.strip()))
+            with mock.patch.object(sys, "stdin", waiting):
+                return getpass.fallback_getpass(prompt, shown)
+        keys = ["acme/widgets", "7"]
+        with mock.patch("builtins.input", side_effect=lambda prompt="": keys.pop(0)), \
+                mock.patch.object(start_command.getpass, "getpass", side_effect=cannot_hide), \
+                mock.patch.object(start_command.sys.stdin, "isatty", return_value=True), \
+                warnings.catch_warnings(record=True) as leaked:
+            warnings.simplefilter("always")
+            code, out = self.c.dk(env={}, verb="start")
+        self.assertEqual(code, 2)
+        self.assertEqual(waiting.tell(), 0, "the token was not read")
+        self.assertNotIn(TOKEN, out + shown.getvalue())
+        self.assertIn("This terminal cannot hide what is typed, so the token is not read here. "
+                      "Give it as a file (--token-file) or in $GH_TOKEN.\n", out)
+        self.assertEqual(len([p for kind, p in self.prompts if kind == "hidden"]), 1,
+                         "and it is not asked again")
+        self.assertEqual([w for w in leaked if issubclass(w.category, getpass.GetPassWarning)], [])
+        self.assertFalse("answer" in self.turn.seen)
 
     def test_a_profile_is_asked_for_only_when_the_launch_profile_has_no_model(self):
         def resolve(profile, seat, settings):

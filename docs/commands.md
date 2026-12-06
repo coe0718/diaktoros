@@ -167,7 +167,8 @@ hermes dk start
   asks nothing: a missing answer is named with its flag, and it stops after the review.
 - **What you answered goes on to `setup`:** the repository, and a reviewer profile if you named
   one. Ctrl-C at any point ends it with one line and exit status 130.
-- The token typed at the prompt is not echoed and is never an argument. It is held in a
+- The token typed at the prompt is not echoed and is never an argument. If the terminal cannot
+  be told to hide typing, the token is not read at all: give it as a file or in the environment. It is held in a
   private temporary file for the run, as `try` holds one from the environment. As a flag the
   token is a file (`--token-file`), or it comes from `$GH_TOKEN` / `$GITHUB_TOKEN`.
 - Steps 0 and 1 leave what `try` leaves, which is described under [`try`](#try). There is no

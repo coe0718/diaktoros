@@ -14,6 +14,7 @@ import getpass
 import pathlib
 import sys
 import tempfile
+import warnings
 
 from .. import wizard_steps
 from . import try_command
@@ -39,11 +40,21 @@ TRIES = 3            # a typo at the keyboard is asked again; a wrong flag is no
 
 
 def _typed(ask) -> str:
-    """One line from the keyboard; "" at end of input."""
+    """One line from the keyboard; "" at end of input.
+
+    A secret is read only if the terminal can be told not to show it. ``getpass`` falls back
+    to an echoing read with a warning when it cannot; that warning is made an error here, which
+    is raised before anything is read, and the person is told to give the secret another way."""
     try:
-        if ask.secret:
+        if not ask.secret:
+            return input(f"   {ask.question}: ").strip()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
             return getpass.getpass(f"   {ask.question} (not shown): ").strip()
-        return input(f"   {ask.question}: ").strip()
+    except getpass.GetPassWarning:
+        print(f"\n   This terminal cannot hide what is typed, so the token is not read here. "
+              f"Give it as a file ({ask.flag}) or in $GH_TOKEN.")
+        return ""
     except EOFError:
         return ""
 
