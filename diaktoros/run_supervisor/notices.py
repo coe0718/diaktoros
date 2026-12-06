@@ -48,16 +48,25 @@ class OperatorNotices:
     def ruling_feed(self, loop: dict, run_id: str) -> None:
         """The observer feed's ``ruling`` notice, sent after the PR comment so it can say how that
         went (#2755). It carries the fact (verdict, counts, the comment), never the model's reason
-        text, and its key is the ruling's turn, so a second call never sends it twice."""
+        text, and its key is the ruling's turn, so a second call never sends it twice.
+
+        A failure before the observer recorded the notice leaves the ruling ``pending`` for the
+        outbox drain to send again (``_recover_ruling_feeds``, #2902): nothing else would retry
+        it. Any other unsent notice is settled: a deliberate no-send, or one the observer's own
+        sweep retries."""
         from .. import observer, state as state_mod
         [row] = self.rulings(run_id=run_id)
         turn_key = row['turn_key']
         rounds = turn_key.split(':', 1)[1] if turn_key.startswith('breach:') else '?'
-        sent = observer.notify(loop, state_mod.state_for(loop), 'ruling', int(row['pr']),
-                               row['head'], identity=turn_key,
-                               outcome=(f"{row['verdict']} · {rounds}/{loop['cap']} verdicts"
-                                        + feed_clause(row)),
-                               next_turn=self.ruling_next_turn(run_id))   # #2495
+        try:
+            sent = observer.notify(loop, state_mod.state_for(loop), 'ruling', int(row['pr']),
+                                   row['head'], identity=turn_key,
+                                   outcome=(f"{row['verdict']} · {rounds}/{loop['cap']} verdicts"
+                                            + feed_clause(row)),
+                                   next_turn=self.ruling_next_turn(run_id),   # #2495
+                                   strict=True)
+        except observer.NotRecorded:
+            return
         self.ruling_status(run_id, observer='sent' if sent else 'unsent')
 
     def _recover_ruling_feeds(self) -> None:

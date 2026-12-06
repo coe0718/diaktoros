@@ -26,9 +26,12 @@ from diaktoros.state import ledger  # noqa: E402
 from diaktoros.run_supervisor import turn_prompts  # noqa: E402
 from diaktoros.run_supervisor import pr_facts  # noqa: E402
 from diaktoros import (broker, config, contained, gate, gh, observer,  # noqa: E402
-                         prompts, state as state_mod, trusted_turn)
+                         prompts, routes, state as state_mod, trusted_turn)
 from diaktoros.broker import ipc as broker_ipc  # noqa: E402
 from diaktoros.run_supervisor import Supervisor  # noqa: E402
+from test_observer_not_recorded import failing_once  # noqa: E402
+
+REAL_NOTIFY = observer.notify        # the Ruling tests stand it in; #2902's run the real one
 
 REPO = "acme/widgets"
 HEAD = "a" * 40
@@ -567,6 +570,50 @@ class Ruling(Base):
             Supervisor(self.db).notify(down)
         observer.notify.assert_called_once()
         self.assertEqual(self.recorded()[0]["observer"], "sent")
+
+    def feed_to(self, fire):
+        """The real observer path for the feed notice, its POST answered by ``fire``."""
+        subs = self.root / "subscriptions.json"
+        env = mock.patch.dict(os.environ, {"DIAKTOROS_SUBS": str(subs)})
+        env.start()
+        self.addCleanup(env.stop)
+        self.loop.update(host="https://owner.example", observer={
+            "route": "widgets-observe", "profile": "default", "deliver": "telegram"})
+        subs.write_text(json.dumps({"widgets-observe": {
+            "host": "https://registry.example", "secret": "secret",
+            **observer.route_contract(self.loop)}}))
+        observer.notify.side_effect = REAL_NOTIFY
+        patch = mock.patch.object(routes, "fire", fire)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_a_feed_notice_that_failed_before_the_observer_recorded_it_is_sent_by_the_drain(self):
+        # #2902: notify said False for a failure before its ledger entry too, so the ruling read
+        # 'unsent' with nothing recorded for the observer's sweep, and was never sent.
+        fire = mock.Mock(return_value=True)
+        self.feed_to(fire)
+        with mock.patch.object(observer, "_lock", failing_once(observer._lock)):
+            self.assertTrue(self.send(self.start(), self.ruling("REJECT"))["ok"])
+        fire.assert_not_called()
+        self.assertEqual(self.recorded()[0]["observer"], "pending")
+        with ledger.connect(self.db) as con:
+            con.execute("UPDATE runs SET state='succeeded'")
+        for _ in range(2):
+            Supervisor(self.db).notify(lambda message: None)
+        fire.assert_called_once()
+        self.assertEqual(self.recorded()[0]["observer"], "sent")
+
+    def test_a_deliberate_no_send_of_the_feed_notice_is_settled_once(self):
+        fire = mock.Mock(return_value=True)
+        self.feed_to(fire)
+        self.loop["observer"]["mute"] = True
+        self.assertTrue(self.send(self.start(), self.ruling("REJECT"))["ok"])
+        self.assertEqual(self.recorded()[0]["observer"], "unsent")
+        with ledger.connect(self.db) as con:
+            con.execute("UPDATE runs SET state='succeeded'")
+        Supervisor(self.db).notify(lambda message: None)
+        fire.assert_not_called()
+        self.assertEqual(self.recorded()[0]["observer"], "unsent")
 
     def test_the_observer_notice_says_how_the_comment_went_and_links_it(self):
         # #2755 review F2: the feed went out before the POST, so it never linked the comment.
