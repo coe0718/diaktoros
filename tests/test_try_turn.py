@@ -194,9 +194,16 @@ class Turn(unittest.TestCase):
         self.reviewer.credential_provider.return_value = None
         self.github, self.seen, self.scratch = [], {}, []
         self.last_words = "last words"               # the end of what the sandbox prints
+        self.ci_state = ci.CIState(passed=["unit"])  # what GitHub says of the head's checks
+        self.ci_states, self.ci_reads = [], 0
         self.files = ([], "")                        # what GitHub answers for the PR's file list
         self.agent = lambda sock: broker_ipc.request("review", verdict="REQUEST_CHANGES",
                                                      body=BODY, socket_path=sock)
+
+    def ci_read(self, loop, head):
+        """GitHub's answer for the head's checks; ``ci_states``, when set, is one per read."""
+        self.ci_reads += 1
+        return self.ci_states.pop(0) if self.ci_states else self.ci_state
 
     def gh_read(self, name):
         def read(loop, path="", method="GET", body=None, login=None, **kw):
@@ -239,7 +246,7 @@ class Turn(unittest.TestCase):
                 mock.patch.object(gh, "fetch", side_effect=self.gh_read("fetch")), \
                 mock.patch.object(gh, "pr_files_read", side_effect=lambda *a, **k: self.files), \
                 mock.patch.object(gh, "issue_comments_read", return_value=([], "")), \
-                mock.patch.object(ci, "read", return_value=ci.CIState(passed=["unit"])), \
+                mock.patch.object(ci, "read", side_effect=self.ci_read), \
                 mock.patch.object(broker_ipc.broker, "authorize",
                                   side_effect=AssertionError("try never authorizes a write")), \
                 mock.patch.object(broker_ipc, "RunBroker", wraps=broker_ipc.RunBroker) as loop_broker, \
@@ -340,6 +347,38 @@ class Turn(unittest.TestCase):
         got = self.review()
         self.assertEqual((got.verdict, got.partial), ("APPROVE", ""))
 
+    def test_the_heads_ci_is_said_once_after_the_read_and_before_anything_is_spent(self):
+        self.ci_state = ci.CIState(passed=["unit"], failed=["Timeline protection"])
+        said = []
+
+        def before_turn(state):
+            said.append((state, "answer" in self.seen, [p for p in self.scratch if p.exists()] != []))
+        self.review(before_turn=before_turn)
+        self.assertEqual(said, [(self.ci_state, False, True)])
+        self.assertIn("answer", self.seen, "and the turn then ran")
+
+    def test_what_is_said_is_the_state_the_prompt_was_written_from_whatever_ci_does_next(self):
+        # #2906: a check finishing between two reads told the person "1 passed" while the
+        # reviewer's prompt said "failed". There is one read now, and both come from it.
+        failed, passed = ci.CIState(failed=["build"]), ci.CIState(passed=["build"])
+        self.ci_states = [failed, passed, passed]
+        said = []
+        self.review(before_turn=said.append)
+        self.assertEqual(said, [failed])
+        self.assertIn('- **failed:** "build"', self.seen["query"])
+        self.assertEqual(self.ci_reads, 1, "the head's CI is read once for the whole turn")
+        self.assertEqual(self.ci_states, [passed, passed])
+
+    def test_nothing_is_said_about_ci_for_a_pull_request_that_cannot_be_read(self):
+        said = []
+        self.files = (None, "HTTP 502: Bad Gateway")
+        with self.assertRaises(try_turn.TryFailed):
+            self.review(before_turn=said.append)
+        self.s.pr["state"] = "closed"
+        with self.assertRaises(FetchDenied):
+            self.review(before_turn=said.append)
+        self.assertEqual(said, [])
+
     def test_a_fork_draft_pull_request_on_another_base_is_reviewed_all_the_same(self):
         self.s.pr["head"]["repo"] = {"full_name": "mallory/widgets"}
         self.s.pr["draft"] = True
@@ -416,6 +455,43 @@ class Turn(unittest.TestCase):
         got = self.review()
         self.assertEqual(got.not_exported, ["link"])
         self.assertIn('"link"', self.seen["query"])
+
+
+class CINote(unittest.TestCase):
+    """The line said before a turn is spent: the facts, and what a failed check does to the review."""
+
+    def test_it_counts_each_kind_and_names_every_one_that_is_not_a_pass(self):
+        for state, line in (
+                (None, "CI at head: could not be read."),
+                (ci.CIState(), "CI at head: no checks reported."),
+                (ci.CIState(passed=["a", "b"]), "CI at head: 2 passed."),
+                (ci.CIState(passed=["a"] * 19, failed=["Timeline protection"]),
+                 "CI at head: 19 passed, 1 failed (Timeline protection). " + try_turn.FAILED_HEAD),
+                (ci.CIState(failed=["a", "b", "c", "d", "e"], pending=["p"], cancelled=["x"],
+                            missing=["m"]),
+                 "CI at head: 5 failed (a, b, c, and 2 more), 1 cancelled (x), 1 still running (p), "
+                 "1 required but not reported (m). " + try_turn.FAILED_HEAD),
+                (ci.CIState(passed=["a"], pending=["n" * 200]),
+                 "CI at head: 1 passed, 1 still running (" + "n" * 60 + ").")):
+            self.assertEqual(try_turn.ci_note(state), line)
+
+    def test_only_a_failed_check_is_said_to_block_the_review(self):
+        # #2907: the prompt makes a failed check a blocking finding. A cancelled one is a re-run,
+        # and one still running or not yet reported is only not a pass.
+        for quiet in (ci.CIState(pending=["p"]), ci.CIState(cancelled=["c"]),
+                      ci.CIState(missing=["m"]), ci.CIState(passed=["a"], pending=["p"],
+                                                            cancelled=["c"], missing=["m"])):
+            self.assertFalse(quiet.green)
+            self.assertNotIn("block", try_turn.ci_note(quiet))
+        self.assertTrue(try_turn.ci_note(ci.CIState(failed=["f"])).endswith(try_turn.FAILED_HEAD))
+        self.assertIn("a failed check is a blocking finding", try_turn.FAILED_HEAD)
+
+    def test_a_name_is_cleaned_whole_before_it_is_cut(self):
+        secret = "k" * 61
+        clean = lambda name: name.replace(secret, "[REDACTED]")      # noqa: E731
+        note = try_turn.ci_note(ci.CIState(failed=[secret, "x" * 10 + secret]), clean=clean)
+        self.assertIn("2 failed ([REDACTED], xxxxxxxxxx[REDACTED])", note)
+        self.assertNotIn("kkkk", note)
 
 
 class SampleOnlyWithoutWrites(unittest.TestCase):
