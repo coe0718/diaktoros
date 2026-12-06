@@ -24,13 +24,15 @@ from diaktoros import run_supervisor  # noqa: E402
 
 PACKAGE = pathlib.Path(run_supervisor.__file__).resolve().parent
 ROOT = PACKAGE.parents[1]
-# The shadow rules live in tools/submodule_shadows.py, outside tests/, so the host's base-failure
-# proof runs the tests below against the base's rules, not this PR's (#1973, #2509).
+# The shadow rules (tools/submodule_shadows.py) and the reference scan
+# (tools/submodule_references.py) live outside tests/, so the host's base-failure proof runs the
+# tests below against the base's rules, not this PR's (#1973, #2509, #2917 review F1).
 sys.path.insert(0, str(ROOT / "tools"))
 import submodule_shadows  # noqa: E402
 from submodule_shadows import ALL_SUBMODULES  # noqa: E402
 from submodule_shadows import local_submodule_shadows as _local_submodule_shadows  # noqa: E402
 from submodule_shadows import shadowed_submodules as _shadowed_submodules  # noqa: E402
+from submodule_references import unresolved_submodule_references as _unresolved_submodule_references  # noqa: E402,E501
 
 SUBMODULES = ("pr_facts", "turn_prompts", "records", "views", "notices", "intake", "workers", "claims",
               "issue_inputs", "ledger_schema", "waits", "merge_hold", "shadow_turns",
@@ -136,71 +138,6 @@ def _prose_names_of_moved(text: str) -> list[tuple[int, str]]:
             if name not in SUBMODULES and name in moved:
                 found.append((number, name))
     return found
-
-
-def _unresolved_submodule_references(source: str, inside: bool = False) -> list[tuple[int, str]]:
-    """(line, reference) for each reference in the source to a submodule's name that does not
-    resolve (#2875 review F1): ``<sub>.X`` and ``run_supervisor.<sub>.X`` reads,
-    ``patch.object(<sub>, "X")`` (unless ``create`` is a literal true) and
-    ``"diaktoros.run_supervisor.<sub>.X"`` strings, where ``<sub>`` reaches a submodule through
-    a name the source binds, by ``from … import`` or ``import … [as …]`` (#2877). A split
-    retargets every reference to the moved code's one home, so none may name the home it left,
-    run or not. ``inside``: the source is a package module, where ``from . import <sub>`` is a
-    submodule."""
-    tree, bound = ast.parse(source), {}       # a bound name -> the module path it stands for
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom):
-            here = node.module is None and node.level == 1 and inside
-            if here or (node.module or "").split(".")[-1] == "run_supervisor":
-                bound.update((a.asname or a.name, f"run_supervisor.{a.name}") for a in node.names
-                             if a.name in ALL_SUBMODULES)
-            if node.module in ("diaktoros", None) and node.level in (0, 2 if inside else 1):
-                bound.update((a.asname or a.name, "run_supervisor") for a in node.names
-                             if a.name == "run_supervisor")
-        elif isinstance(node, ast.Import):
-            for a in node.names:   # `import a.b.c` binds `a`; `import a.b.c as x` binds x to a.b.c
-                bound[a.asname or a.name.split(".")[0]] = a.name if a.asname else a.name.split(".")[0]
-
-    def sub_of(node):
-        parts = []
-        while isinstance(node, ast.Attribute):
-            parts.insert(0, node.attr)
-            node = node.value
-        if not isinstance(node, ast.Name) or node.id not in bound:
-            return None
-        path = [*bound[node.id].split("."), *parts]
-        if path[:1] == ["diaktoros"]:
-            path = path[1:]
-        return path[1] if (len(path) == 2 and path[0] == "run_supervisor"
-                           and path[1] in ALL_SUBMODULES) else None
-
-    def creates(call):
-        """``patch.object``'s ``create`` (keyword, or the fifth argument) is a literal true:
-        only then may the attribute be missing."""
-        value = next((k.value for k in call.keywords if k.arg == "create"),
-                     call.args[4] if len(call.args) > 4 else None)
-        return isinstance(value, ast.Constant) and bool(value.value)
-
-    def resolves(sub, name):
-        return hasattr(importlib.import_module(f"diaktoros.run_supervisor.{sub}"), name)
-    found = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
-            sub = sub_of(node.value)
-            if sub and not resolves(sub, node.attr):
-                found.append((node.lineno, f"{sub}.{node.attr}"))
-        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-              and node.func.attr == "object" and len(node.args) >= 2
-              and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str)
-              and not creates(node)):
-            sub = sub_of(node.args[0])
-            if sub and not resolves(sub, node.args[1].value):
-                found.append((node.lineno, f"{sub}.{node.args[1].value}"))
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            for sub, name in re.findall(r"\bdiaktoros\.run_supervisor\.(\w+)\.(\w+)", node.value):
-                if sub in ALL_SUBMODULES and not resolves(sub, name):
-                    found.append((node.lineno, f"{sub}.{name}"))
-    return sorted(found)
 
 
 
@@ -432,6 +369,25 @@ class Split(unittest.TestCase):
         self.assertEqual(_unresolved_submodule_references(source), [
             (5, "turns._limit_note"), (6, "turns._limit_note"), (7, "turns._limit_note"),
             (8, "turns._limit_note"), (9, "turns._limit_note")])
+
+    def test_the_reference_check_looks_a_name_up_in_its_own_scope(self):
+        # #2917 review F2: one file-wide binding table let an unrelated import in another
+        # function replace the module's submodule binding, so the module's reference went unseen.
+        late = "turns._limit_note"
+        for binding in ("from diaktoros.run_supervisor import turns as t",
+                        "import diaktoros.run_supervisor.turns as t"):
+            with self.subTest(binding):
+                source = (f"{binding}\nt._limit_note\n"
+                          "def unrelated():\n    import os as t\n    t.path\n")
+                self.assertEqual(_unresolved_submodule_references(source), [(2, late)])
+                # The other way round: the function's own import is the submodule.
+                inner = (f"import os as t\ndef f():\n    {binding}\n    t._limit_note\n"
+                         "t.path\n")
+                self.assertEqual(_unresolved_submodule_references(inner), [(4, late)])
+                # A class body's import is seen in that body, not in its methods.
+                klass = (f"class C:\n    {binding}\n    t._limit_note\n"
+                         "    def m(self):\n        t._limit_note\n")
+                self.assertEqual(_unresolved_submodule_references(klass), [(3, late)])
 
     def test_no_function_shadows_a_submodule_it_calls(self):
         for path in PACKAGE.glob("*.py"):
