@@ -182,7 +182,9 @@ class LedgerRecords(ShadowIssueRecords):
         """Record how each delivery of an already durable ruling ended.
 
         A comment never leaves 'posting' except to its outcome: once the POST may have been
-        sent, the row can only become posted or uncertain, never pending again.
+        sent, the row can only become posted or uncertain, never pending again. An 'uncertain'
+        one leaves only when the PR has been read: posted when its comment is there, denied when
+        it is not (``ruling_reconcile``, #2909).
         """
         if comment is not None and comment not in run_supervisor.COMMENT_STATES:
             raise ValueError('invalid comment state')
@@ -193,7 +195,8 @@ class LedgerRecords(ShadowIssueRecords):
                 raise ValueError('ruling not recorded')
             if comment is not None:
                 allowed = {'pending': {'none', 'denied', 'posting'},
-                           'posting': {'posted', 'uncertain'}}.get(row['comment'], set())
+                           'posting': {'posted', 'uncertain'},
+                           'uncertain': {'posted', 'denied'}}.get(row['comment'], set())
                 if comment not in allowed:
                     raise ValueError('comment state transition refused')
             con.execute('UPDATE rulings SET observer=COALESCE(?,observer),'

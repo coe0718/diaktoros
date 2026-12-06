@@ -51,6 +51,7 @@ from diaktoros import merge_only  # noqa: E402
 from diaktoros import push_settle  # noqa: E402
 from diaktoros import review_asks  # noqa: E402
 from diaktoros import ruling_issues  # noqa: E402
+from diaktoros import ruling_reconcile  # noqa: E402
 from diaktoros import shadow_issues  # noqa: E402
 from diaktoros import shadow_notice  # noqa: E402
 from diaktoros import review_kick  # noqa: E402
@@ -995,6 +996,10 @@ def _best_effort_sweeps(c: _Sweep) -> None:
         ready.sweep(loop, st, log)            # #654: one notice when the ready-to-merge set changes
     except Exception as exc:
         log(f"ready sweep failed: {type(exc).__name__}: {exc}")
+    try:                                          # #2909: before the check, which links it
+        ruling_reconcile.sweep(loop, log)     # a ruling comment whose POST outcome is unknown
+    except Exception as exc:
+        log(f"ruling comment reconcile failed: {type(exc).__name__}: {exc}")
     try:
         merge_check.refresh(loop, st, log=log)    # #1163: the diaktoros/review check, every head
     except Exception as exc:
