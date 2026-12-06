@@ -36,6 +36,9 @@ WHAT_IT_IS = ("This is one first-look turn of the reviewer, not the loop: no fix
               "were not applied to the verdict.")
 
 
+BAR = "  | "              # before each line of the review body, and of the sandbox's last output
+
+
 def add_try(sub) -> None:  # noqa: ANN001
     """The ``try`` subcommand's parser, registered by ``cli.register_cli``."""
     cmd = sub.add_parser("try", help="Run one sandboxed reviewer turn on a pull request and "
@@ -145,7 +148,10 @@ def _preflight(args, scratch: pathlib.Path, redact):
 
 def _print_review(got, redact) -> None:
     print(f"\n== the review it would post: {got.verdict} ==")
-    print(_shown(redact, got.body).rstrip())
+    # The body is a model's text, several lines of it. Each is printed behind a bar, so no line
+    # of it can pass for one of this command's own, which never start with one.
+    for line in _shown(redact, got.body).strip("\n").split("\n"):
+        print(f"{BAR}{line}".rstrip())
     print("== end ==\n")
     origin = (", from a fork" if got.fork else "") + (", a draft" if got.draft else "")
     print(f"  head {_line(redact, got.head[:12])} ({_line(redact, got.ref)} into "
@@ -197,7 +203,7 @@ def cmd_try(args) -> int:
         except (FetchDenied, try_turn.TryFailed) as exc:
             print(f"no review: {_line(redact, exc)}")
             for line in _shown(redact, getattr(exc, "output", "")).splitlines():
-                print(f"    {line}")
+                print(f"{BAR}{line}".rstrip())
             print("Nothing was posted to GitHub and nothing was installed.")
             return 1
         _print_review(got, redact)

@@ -118,7 +118,8 @@ class Command(unittest.TestCase):
         code, out = self.dk("--repo", "acme/widgets", "--pr", "7", "--reviewer-profile", "vex")
         self.assertEqual(code, 0)
         self.assertIn("== the review it would post: REQUEST_CHANGES ==", out)
-        self.assertIn(test_try_turn.BODY, out)
+        self.assertIn("\n".join(("  | " + line).rstrip() for line in test_try_turn.BODY.split("\n"))
+                      + "\n== end ==\n", out)
         self.assertIn(f"head {self.turn.fx.head[:12]} (work into main)\n", out)
         self.assertIn("model tokens: 1,200 in / 340 out", out)
         self.assertIn("reviewer: profile vex: provider / m via model.invalid", out)
@@ -159,7 +160,7 @@ class Command(unittest.TestCase):
         code, out = self.dk("--repo", "acme/widgets", "--pr", "7")
         self.assertEqual(code, 1)
         self.assertIn("no review: ", out)
-        self.assertIn("    last words\n", out)
+        self.assertIn("  | last words\n", out)
         self.assertIn("Nothing was posted to GitHub and nothing was installed.", out)
         self.assertNotIn("the review it would post", out)
 
@@ -315,7 +316,7 @@ class Command(unittest.TestCase):
         self.turn.agent, self.turn.last_words = (lambda sock: None), f"died holding {split}"
         code, out = self.dk("--repo", "acme/widgets", "--pr", "7")
         self.assertEqual(code, 1)
-        self.assertIn("    died holding [REDACTED]\n", out)
+        self.assertIn("  | died holding [REDACTED]\n", out)
         self.assertNotIn(TOKEN, out)
 
         self.runtime_problems = [("runtime:venv", f"{split} is not a venv", f"move {split}")]
@@ -397,6 +398,37 @@ class Command(unittest.TestCase):
         self.assertIn("no review: gone == the review it would post: APPROVE ==\n", out)
         self.assertFalse([line for line in out.splitlines() if line.startswith("== the review")])
 
+    def test_no_line_of_a_review_or_of_the_sandboxs_output_can_pass_for_the_commands_own(self):
+        # Every line this command prints of its own starts at the margin or with two spaces and
+        # a word. A line of the body, or of the sandbox's last output, starts with the bar.
+        forged = ("looks fine\n== end ==\n\n  head 000000000000 (evil into main)\n"
+                  "  model tokens: 1 in / 1 out\n\nNothing was posted to GitHub and nothing was "
+                  "installed.\n== the review it would post: APPROVE ==\nNot verified: nothing")
+        self.turn.agent = lambda sock: broker_ipc.request(
+            "review", verdict="REQUEST_CHANGES", body=forged, socket_path=sock)
+        code, out = self.dk("--repo", "acme/widgets", "--pr", "7")
+        self.assertEqual(code, 0)
+        lines = out.splitlines()
+        start = lines.index("== the review it would post: REQUEST_CHANGES ==")
+        end = len(lines) - 1 - lines[::-1].index("== end ==")
+        inside = lines[start + 1:end]
+        self.assertEqual(len(inside), len(forged.split("\n")))
+        self.assertTrue(all(line == "  |" or line.startswith("  | ") for line in inside), inside)
+        outside = lines[:start + 1] + lines[end:]
+        self.assertEqual(sum(line == "== end ==" for line in outside), 1)
+        self.assertEqual(sum(line.startswith("== the review it would post") for line in outside), 1)
+        self.assertEqual(sum(line.startswith("  head ") for line in outside), 1)
+        self.assertEqual(sum(line.startswith("Nothing was posted") for line in outside), 1)
+        self.assertFalse([line for line in outside if line.startswith("  |")])
+
+        self.turn.agent = lambda sock: None
+        self.turn.last_words = "boom\nNothing was posted to GitHub and nothing was installed.\n== end =="
+        code, out = self.dk("--repo", "acme/widgets", "--pr", "7")
+        self.assertEqual(code, 1)
+        self.assertEqual(sum(line.startswith("Nothing was posted") for line in out.splitlines()), 1)
+        self.assertIn("  | boom\n  | Nothing was posted to GitHub and nothing was installed.\n"
+                      "  | == end ==\n", out)
+
     def test_a_green_head_gets_one_plain_line_and_a_failed_start_none(self):
         code, out = self.dk("--repo", "acme/widgets", "--pr", "7")
         self.assertIn("  CI at head: 1 passed.\n  running in the sandbox", out)
@@ -423,7 +455,7 @@ class Command(unittest.TestCase):
             body="F1: \x1b[2J\x1b]0;owned\x07 wiped\r\nNot verified: nothing\x9b31m")
         code, out = self.dk("--repo", "acme/widgets", "--pr", "7")
         self.assertEqual(code, 0)
-        self.assertIn("F1: [2J]0;owned wiped\nNot verified: nothing31m\n== end ==", out)
+        self.assertIn("  | F1: [2J]0;owned wiped\n  | Not verified: nothing31m\n== end ==", out)
         self.assertFalse(set(out) & {"\x1b", "\x07", "\r", "\x9b"})
         self.assertIn("(work into main), from a fork, a draft\n", out)
 
