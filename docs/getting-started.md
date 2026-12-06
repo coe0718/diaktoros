@@ -59,6 +59,12 @@ The install scanner rates the plugin **caution**, which a catalog install accept
 With the plugin installed, one command runs the reviewer once on a pull request and prints what it would have posted. It needs no loop, no second account, no webhook and no gateway: only the sandbox prerequisites above (bubblewrap, the Hermes checkout and venv), one Hermes profile with a model, and a GitHub token that can read the repository.
 
 ```bash
+hermes dk start
+```
+
+`start` checks the host, asks for the repository, the pull request number and the token, prints the review, and then asks whether to go on to installing a loop. Saying no is a normal ending. The same turn without the questions is `try`:
+
+```bash
 GH_TOKEN=... hermes dk try --repo "<owner>/<repository>" --pr <number>
 ```
 
