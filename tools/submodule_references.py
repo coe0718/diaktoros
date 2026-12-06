@@ -6,7 +6,10 @@ reference left naming the home the code left fails the scan, run or not. A refer
 ``create`` is a literal true) or a ``"diaktoros.run_supervisor.<sub>.X"`` string, where ``<sub>``
 reaches a submodule through a name the source binds by ``from … import`` or ``import … [as …]``.
 A name is looked up as Python looks it up: in the innermost function scope that imports it, else
-the module's, so an unrelated import in another function never hides one (#2917 review F2).
+the module's, so an unrelated import in another function never hides one (#2917 review F2). An
+import under ``global`` (or ``nonlocal``) binds the module's (or the enclosing function's) name,
+and is looked up there (#2917 review F4). A name one scope binds to more than one submodule is
+checked against each, since any of them may be the one it holds at run time (#2917 review F3).
 
 It sits here, outside ``tests/``, with the other source scans, so the host's base-failure proof
 (``change_proof``, which copies a PR's test paths onto the base) runs a PR's tests against the
@@ -51,23 +54,58 @@ def _bindings(scope: ast.AST, inside: bool) -> dict[str, set[str]]:
     return bound
 
 
-def _submodule(node: ast.AST, chain: list) -> str | None:
-    """The submodule ``node`` (a name or a dotted read) stands for, through the innermost scope
-    in ``chain`` that binds its first name; None when it is not one."""
+_GLOBAL = object()     # a table's mark for a name its scope declares ``global``
+
+
+def _tables(tree: ast.Module, inside: bool) -> dict[int, dict]:
+    """Each scope's binding table (``_bindings``), by ``id(scope)``. A name a function declares
+    ``global`` is bound in the module's table by its imports there, and marked ``_GLOBAL`` in its
+    own; one it declares ``nonlocal`` is bound in the nearest enclosing function's (#2917 F4)."""
+    tables: dict[int, dict] = {}
+
+    def visit(scope: ast.AST, functions: list) -> None:
+        table = _bindings(scope, inside) if not isinstance(scope, ast.Lambda) else {}
+        tables[id(scope)] = table
+        for node in scope_nodes(scope):
+            if isinstance(node, (ast.Global, ast.Nonlocal)) and scope is not tree:
+                home = tables[id(tree)] if isinstance(node, ast.Global) else (
+                    tables[id(functions[-1])] if functions else None)
+                for name in node.names:
+                    paths = table.pop(name, set())
+                    if home is not None:
+                        got = home.setdefault(name, set())
+                        if got is not _GLOBAL:
+                            got.update(paths)
+                    if isinstance(node, ast.Global):
+                        table[name] = _GLOBAL
+        inner = [*functions, scope] if isinstance(scope, _FUNCTIONS) else functions
+        for node in scope_nodes(scope):
+            if node is not scope and isinstance(node, (*_FUNCTIONS, ast.ClassDef)):
+                visit(node, inner)
+    visit(tree, [])
+    return tables
+
+
+def _submodules(node: ast.AST, chain: list) -> set[str]:
+    """Every submodule ``node`` (a name or a dotted read) may stand for, through the innermost
+    scope in ``chain`` that binds its first name (the module's, for a ``global``)."""
     parts = []
     while isinstance(node, ast.Attribute):
         parts.insert(0, node.attr)
         node = node.value
     if not isinstance(node, ast.Name):
-        return None
+        return set()
     paths = next((bound[node.id] for bound in reversed(chain) if node.id in bound), set())
-    for bound in sorted(paths):
+    if paths is _GLOBAL:
+        paths = chain[0].get(node.id, set())
+    subs = set()
+    for bound in paths:
         path = [*bound.split("."), *parts]
         if path[:1] == ["diaktoros"]:
             path = path[1:]
         if len(path) == 2 and path[0] == "run_supervisor" and path[1] in ALL_SUBMODULES:
-            return path[1]
-    return None
+            subs.add(path[1])
+    return subs
 
 
 def _creates(call: ast.Call) -> bool:
@@ -78,25 +116,25 @@ def _creates(call: ast.Call) -> bool:
     return isinstance(value, ast.Constant) and bool(value.value)
 
 
-def _scan(scope: ast.AST, chain: list, inside: bool, resolves, found: list) -> None:
+def _scan(scope: ast.AST, chain: list, tables: dict, resolves, found: list) -> None:
     """Check the nodes of one scope, then each scope nested in it. A class body's names are not
     seen from the functions and classes inside it, so their chain leaves it out."""
-    chain = [*chain, _bindings(scope, inside)] if not isinstance(scope, ast.Lambda) else chain
+    chain = [*chain, tables[id(scope)]]
     outer = chain if not isinstance(scope, ast.ClassDef) else chain[:-1]
     for node in scope_nodes(scope):
         if node is not scope and isinstance(node, (*_FUNCTIONS, ast.ClassDef)):
-            _scan(node, outer, inside, resolves, found)
+            _scan(node, outer, tables, resolves, found)
         elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
-            sub = _submodule(node.value, chain)
-            if sub and not resolves(sub, node.attr):
-                found.append((node.lineno, f"{sub}.{node.attr}"))
+            for sub in sorted(_submodules(node.value, chain)):
+                if not resolves(sub, node.attr):
+                    found.append((node.lineno, f"{sub}.{node.attr}"))
         elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
               and node.func.attr == "object" and len(node.args) >= 2
               and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str)
               and not _creates(node)):
-            sub = _submodule(node.args[0], chain)
-            if sub and not resolves(sub, node.args[1].value):
-                found.append((node.lineno, f"{sub}.{node.args[1].value}"))
+            for sub in sorted(_submodules(node.args[0], chain)):
+                if not resolves(sub, node.args[1].value):
+                    found.append((node.lineno, f"{sub}.{node.args[1].value}"))
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             for sub, name in _STRING.findall(node.value):
                 if sub in ALL_SUBMODULES and not resolves(sub, name):
@@ -109,5 +147,6 @@ def unresolved_submodule_references(source: str, inside: bool = False,
     resolve (see the module docstring). ``resolves(sub, name)`` says whether a submodule binds a
     name; by default the submodule is imported and asked."""
     found: list[tuple[int, str]] = []
-    _scan(ast.parse(source), [], inside, resolves, found)
+    tree = ast.parse(source)
+    _scan(tree, [], _tables(tree, inside), resolves, found)
     return sorted(found)

@@ -389,6 +389,36 @@ class Split(unittest.TestCase):
                          "    def m(self):\n        t._limit_note\n")
                 self.assertEqual(_unresolved_submodule_references(klass), [(3, late)])
 
+    def test_the_reference_check_checks_every_submodule_a_name_may_hold(self):
+        # #2917 review F3: a name bound to two submodules was checked against one of them only.
+        late = "turns._limit_note"
+        for first, second in (("claim_reads", "turns"), ("turns", "claim_reads")):
+            with self.subTest(first=first):
+                source = (f"from diaktoros.run_supervisor import {first} as t\n"
+                          f"from diaktoros.run_supervisor import {second} as t\n"
+                          "t._limit_note\n")
+                self.assertEqual(_unresolved_submodule_references(source), [(3, late)])
+
+    def test_the_reference_check_looks_a_global_import_up_in_the_module(self):
+        # #2917 review F4: an import under `global` binds the module's name; it is not the
+        # function's own, so the module's reference after the call is checked, and the
+        # function's `nonlocal` import binds the enclosing function's.
+        late = "turns._limit_note"
+        for binding in ("from diaktoros.run_supervisor import turns as t",
+                        "import diaktoros.run_supervisor.turns as t"):
+            with self.subTest(binding):
+                source = (f"def setup():\n    global t\n    {binding}\n"
+                          "setup()\nt._limit_note\n")
+                self.assertEqual(_unresolved_submodule_references(source), [(5, late)])
+                # Declared global, the module's binding is the one read, not an enclosing one.
+                skip = ("import os as t\nt.path\n"
+                        f"def outer():\n    {binding}\n    def f():\n        global t\n"
+                        "        t.path\n")
+                self.assertEqual(_unresolved_submodule_references(skip), [])
+                closure = (f"def outer():\n    t = None\n    def f():\n        nonlocal t\n"
+                           f"        {binding}\n    f()\n    t._limit_note\n")
+                self.assertEqual(_unresolved_submodule_references(closure), [(7, late)])
+
     def test_no_function_shadows_a_submodule_it_calls(self):
         for path in PACKAGE.glob("*.py"):
             for function, sub in _local_submodule_shadows(path.read_text(), str(path)):
