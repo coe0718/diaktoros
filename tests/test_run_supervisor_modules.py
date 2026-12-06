@@ -428,6 +428,33 @@ class Split(unittest.TestCase):
                 param = ("def outer(t):\n    def inner():\n        nonlocal t\n"
                          f"        {binding}\n    inner()\n    t._limit_note\n")
                 self.assertEqual(_unresolved_submodule_references(param), [(6, late)])
+                # A comprehension's target is its own, not the function's; `:=` in one is not.
+                comp = ("def outer():\n    t = None\n    def middle():\n"
+                        "        [t for t in ()]\n        def inner():\n"
+                        f"            nonlocal t\n            {binding}\n        inner()\n"
+                        "    middle()\n    return t._limit_note\n")
+                self.assertEqual(_unresolved_submodule_references(comp), [(10, late)])
+                walrus = comp.replace("[t for t in ()]", "[(t := x) for x in (1,)]")
+                walrus += "    t.path\n"
+                self.assertEqual(_unresolved_submodule_references(walrus), [])
+                walrus = walrus.replace("        inner()\n", "        inner()\n"
+                                        "        t._limit_note\n")
+                self.assertEqual(_unresolved_submodule_references(walrus), [(9, late)])
+                # Names bound without a Name node: `except … as`, and `match` captures.
+                for binds in ("try:\n            pass\n        except OSError as t:\n"
+                              "            pass",
+                              "match 1:\n            case int() as t:\n                pass",
+                              "match []:\n            case [*t]:\n                pass",
+                              "match {}:\n            case {**t}:\n                pass"):
+                    with self.subTest(binds=binds.split(":")[0]):
+                        source = ("def outer():\n    t = None\n    def middle():\n"
+                                  f"        {binds}\n        def inner():\n"
+                                  f"            nonlocal t\n            {binding}\n"
+                                  "        inner()\n        t._limit_note\n"
+                                  "    middle()\n    t.path\n")
+                        line = source.splitlines().index("        t._limit_note") + 1
+                        self.assertEqual(_unresolved_submodule_references(source),
+                                         [(line, late)])
 
     def test_no_function_shadows_a_submodule_it_calls(self):
         for path in PACKAGE.glob("*.py"):

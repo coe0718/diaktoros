@@ -63,17 +63,25 @@ def _declared(scope: ast.AST) -> set[str]:
             for name in node.names}
 
 
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+
 def _local(scope: ast.AST, name: str) -> bool:
     """Whether a function scope binds ``name`` itself: a parameter, an assignment or deletion
-    target, an import, or a nested def or class, and not declared global or nonlocal there."""
+    target, an import, a nested def or class, an ``except … as`` name or a ``match`` capture,
+    and not declared global or nonlocal there. A
+    comprehension's own target binds only the comprehension (#2917 review); an ``:=`` inside one
+    binds the function."""
     if name in _declared(scope):
         return False
+    own = {id(n) for node in scope_nodes(scope) if isinstance(node, _COMPREHENSIONS)
+           for g in node.generators for n in ast.walk(g.target)}
     args = scope.args
     if name in {a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs,
                                 *(x for x in (args.vararg, args.kwarg) if x))}:
         return True
     for node in scope_nodes(scope):
-        if node is scope:
+        if node is scope or id(node) in own:
             continue
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)) or (
                 isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))):
@@ -82,6 +90,11 @@ def _local(scope: ast.AST, name: str) -> bool:
         elif isinstance(node, (ast.Import, ast.ImportFrom)) and any(
                 (a.asname or a.name.split(".")[0]) == name for a in node.names):
             return True
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and (
+                node.name == name):
+            return True             # `except … as t`, `case … as t`, `case [*t]`: a bare str
+        elif isinstance(node, ast.MatchMapping) and node.rest == name:
+            return True             # `case {**t}`
     return False
 
 
