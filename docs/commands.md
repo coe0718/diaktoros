@@ -187,7 +187,8 @@ What it does and does not do:
   last output when a turn gives no review, starts with `  | `. Nothing else the command prints
   does, so text a model wrote cannot pass for the command's own lines (the verdict, the head it
   looked at, "Nothing was posted"). To copy the review without the bars:
-  `hermes dk try ... | sed -n 's/^  | \{0,1\}//p'`.
+  `hermes dk try ... | sed -n 's/^  | //p'`. Each line comes back exactly as written,
+  trailing spaces included.
 
 Before spending anything it checks the runtime, the sandbox and the profile, and prints each
 thing missing with its fix. Exit status: 0 with a review printed, 1 when the turn ran but gave

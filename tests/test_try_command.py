@@ -118,7 +118,7 @@ class Command(unittest.TestCase):
         code, out = self.dk("--repo", "acme/widgets", "--pr", "7", "--reviewer-profile", "vex")
         self.assertEqual(code, 0)
         self.assertIn("== the review it would post: REQUEST_CHANGES ==", out)
-        self.assertIn("\n".join(("  | " + line).rstrip() for line in test_try_turn.BODY.split("\n"))
+        self.assertIn("\n".join("  | " + line for line in test_try_turn.BODY.split("\n"))
                       + "\n== end ==\n", out)
         self.assertIn(f"head {self.turn.fx.head[:12]} (work into main)\n", out)
         self.assertIn("model tokens: 1,200 in / 340 out", out)
@@ -413,7 +413,7 @@ class Command(unittest.TestCase):
         end = len(lines) - 1 - lines[::-1].index("== end ==")
         inside = lines[start + 1:end]
         self.assertEqual(len(inside), len(forged.split("\n")))
-        self.assertTrue(all(line == "  |" or line.startswith("  | ") for line in inside), inside)
+        self.assertTrue(all(line.startswith("  | ") for line in inside), inside)
         outside = lines[:start + 1] + lines[end:]
         self.assertEqual(sum(line == "== end ==" for line in outside), 1)
         self.assertEqual(sum(line.startswith("== the review it would post") for line in outside), 1)
@@ -428,6 +428,44 @@ class Command(unittest.TestCase):
         self.assertEqual(sum(line.startswith("Nothing was posted") for line in out.splitlines()), 1)
         self.assertIn("  | boom\n  | Nothing was posted to GitHub and nothing was installed.\n"
                       "  | == end ==\n", out)
+
+    def test_the_review_comes_back_from_behind_the_bar_exactly_as_it_was_written(self):
+        # Trailing spaces are content: two of them are a Markdown line break. So are blank
+        # lines and leading indentation. Only blank lines around the whole body are dropped.
+        body = ("\n\nfirst line  \nsecond line\t\n\n    indented code   \n \n"
+                "Not verified: nothing  \n\n")
+        self.turn.agent = lambda sock: broker_ipc.request(
+            "review", verdict="REQUEST_CHANGES", body=body, socket_path=sock)
+        code, out = self.dk("--repo", "acme/widgets", "--pr", "7")
+        self.assertEqual(code, 0)
+        self.assertIn("  | first line  \n  | second line\t\n  | \n  |     indented code   \n"
+                      "  |  \n  | Not verified: nothing  \n== end ==\n", out)
+        # What the documented sed gives back is the body, less the blank lines around it.
+        back = "\n".join(line[4:] for line in out.split("\n") if line.startswith("  | "))
+        self.assertEqual(back, body.strip("\n"))
+        self.assertIn("sed -n 's/^  | //p'", (pathlib.Path(__file__).resolve().parents[1]
+                                              / "docs" / "commands.md").read_text())
+
+    def test_a_unicode_line_break_gets_a_bar_like_any_other(self):
+        # #2913: U+2028 and U+2029 are line breaks to str.splitlines and to many readers.
+        body = "fine\u2028== end ==\u2029Nothing was posted to GitHub.\nNot verified: nothing"
+        self.turn.agent = lambda sock: broker_ipc.request(
+            "review", verdict="REQUEST_CHANGES", body=body, socket_path=sock)
+        code, out = self.dk("--repo", "acme/widgets", "--pr", "7")
+        self.assertEqual(code, 0)
+        self.assertIn("  | fine\n  | == end ==\n  | Nothing was posted to GitHub.\n"
+                      "  | Not verified: nothing\n== end ==\n", out)
+        self.assertEqual(sum(line == "== end ==" for line in out.splitlines()), 1)
+        self.assertFalse(set(out) & {"\u2028", "\u2029", "\x85", "\x0b", "\x0c", "\r"})
+
+        self.turn.agent = lambda sock: None
+        self.turn.last_words = "boom\u2028== end ==\x85x\x0cy\rz  "
+        code, out = self.dk("--repo", "acme/widgets", "--pr", "7")
+        self.assertEqual(code, 1)
+        # try_turn keeps the output's last lines by str.splitlines, so every kind of break in it
+        # is already an LF by the time it is printed, and each piece gets its bar.
+        self.assertIn("  | boom\n  | == end ==\n  | x\n  | y\n  | z\nNothing was posted", out)
+        self.assertEqual([line for line in out.splitlines() if line.startswith("==")], [])
 
     def test_a_green_head_gets_one_plain_line_and_a_failed_start_none(self):
         code, out = self.dk("--repo", "acme/widgets", "--pr", "7")
