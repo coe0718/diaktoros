@@ -21,6 +21,8 @@ from __future__ import annotations
 from .safe_push import WORKFLOWS
 from .util import log
 
+OUTCOME_MAX = 400       # the notice's outcome is kept to this many characters
+
 
 def next_step(loop: dict, number) -> str:
     """What a person does about it: GitHub's update, as a maintainer."""
@@ -92,6 +94,15 @@ def short(loop: dict, st, number, head: str, tip: str) -> str:
             "on GitHub") if reason(loop, st, number, head, tip) else ""
 
 
+def outcome(loop: dict) -> str:
+    """The notice's outcome, within ``OUTCOME_MAX``: a long base name is cut, never the cause
+    (review F7 on #2905)."""
+    cause = f" {WORKFLOWS}, so the host did not bring the PR up to date"
+    base = loop["base"]
+    room = OUTCOME_MAX - len(cause)
+    return (base if len(base) <= room else base[:room - 1] + "…") + cause
+
+
 def notify(loop: dict, st, number: int, head: str, tip: str, why: str) -> None:
     """Say a declined update once per head and base tip, when only a person can act on it. The
     observer keeps the once (its identity), so every sweep that meets the pair may call this."""
@@ -101,8 +112,7 @@ def notify(loop: dict, st, number: int, head: str, tip: str, why: str) -> None:
     from . import observer
     try:
         observer.notify(loop, st, "held", number, head, identity=f"behind:{head}:{tip}",
-                        outcome=(f"not brought up to date with {loop['base']}: {whole}")[:400],
-                        next_turn=f"you: {next_step(loop, number)}")
+                        outcome=outcome(loop), next_turn=f"you: {next_step(loop, number)}")
     except Exception as exc:                      # a notice is best effort, never the gate
         log(f"#{number} @ {head[:7]} declined-update notice not sent: {exc}")
 

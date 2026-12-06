@@ -4,9 +4,10 @@ Review F5 on #2905: ``base_merge`` keeps a reason cut to ``WHY_MAX`` characters,
 name's workflow decline is kept cut; it is still read, said and named whole, and a reason that is
 not a decline (a conflict, cut or not) is never taken for one.
 
-Review F6 (round 3): the sweep reads the base tip, then the merge fetches the base again; when the
-base moved between the two reads, the decline is kept and said for the tip actually merged, not
-the one the sweep read first."""
+Review F6 (rounds 3 and 4): the sweep reads the base tip, then the merge fetches the base again;
+when the base moved between the two reads, the decline is kept and said for the tip actually
+merged, not the one the sweep read first, and a review-only push refused at a tip its dry merge
+did not see is assessed again, not settled. F7: the notice keeps the cause at a long base name."""
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
@@ -14,7 +15,12 @@ import unittest
 
 from test_base_merge import Base
 import test_behind_declined as declined   # its classes by module: not collected twice
-from diaktoros import base_merge, behind_declined, ready, safe_push  # noqa: E402
+from unittest import mock
+
+from diaktoros import base_merge, behind_declined, config, observer, ready  # noqa: E402
+from diaktoros import review_only_conflict, safe_push, watch_conflicts  # noqa: E402
+
+DECLINED_AT_MAIN = f"main {safe_push.WORKFLOWS}"
 
 
 class LongBase(Base):
@@ -61,6 +67,50 @@ class MovedBetweenReads(declined.WorkflowsBase):
         self.assertEqual(case.next(facts), [f"behind:{self.head}:{moved}"])
         self.assertEqual(behind_declined.reason(self.loop, self.st, 7, self.head, moved), declined.DECLINED)
         self.assertEqual(behind_declined.reason(self.loop, self.st, 7, self.head, declined.ReviewOnly.TIP), "")
+
+
+class ReviewOnlyPush(Base):
+    """F6 (round 4): the review-only push fetches the base again, after the dry merge."""
+
+    A, B = "a" * 40, "b" * 40
+    FACTS = {"fork": False, "branch": "feat", "clean": True, "merged": [], "conflicted": [],
+             "workflows": False, "error": "", "tip": "a" * 40}
+
+    def sweep(self, refused_at, sweeps=2):
+        refuse = mock.Mock(side_effect=safe_push.NotClean(DECLINED_AT_MAIN, tip=refused_at))
+        with mock.patch.object(config, "review_only_update", return_value=True), \
+                mock.patch.object(config, "unattended_fixer_push_enabled", return_value=True), \
+                mock.patch.object(base_merge, "in_flight", return_value=""), \
+                mock.patch.object(base_merge, "TurnHold"), \
+                mock.patch.object(review_only_conflict, "assess",
+                                  side_effect=lambda *a, **kw: dict(self.FACTS)), \
+                mock.patch.object(safe_push, "update_branch", refuse), \
+                mock.patch.object(observer, "notify"):
+            for _ in range(sweeps):
+                watch_conflicts._review_only_next(self.loop, self.st, 7, self.head, "owner",
+                                                  self.A, {7: {"mergeable_state": "behind"}})
+        return refuse.call_count
+
+    def test_a_refusal_at_a_tip_the_dry_merge_did_not_see_is_tried_again(self):
+        self.assertEqual(self.sweep(self.B), 2)           # not settled for the clean tip
+        facts, tried, retry = self.st.review_only_conflict(7, self.head, self.A, True)
+        self.assertTrue(retry)
+        self.assertEqual(behind_declined.reason(self.loop, self.st, 7, self.head, self.A), "")
+
+    def test_a_refusal_at_the_dry_merged_tip_stays_settled(self):
+        self.assertEqual(self.sweep(self.A), 1)
+        self.assertFalse(self.st.review_only_conflict(7, self.head, self.A, True)[2])
+
+
+class Outcome(unittest.TestCase):
+    """F7: the notice keeps the cause within its bound, whatever the base name's length."""
+
+    def test_a_long_base_name_is_cut_not_the_cause(self):
+        for base in ("main", "release/" + "x" * 240):
+            text = behind_declined.outcome({"base": base})
+            self.assertLessEqual(len(text), behind_declined.OUTCOME_MAX)
+            self.assertIn(safe_push.WORKFLOWS, text)
+            self.assertTrue(text.startswith(base[:100]))
 
 
 if __name__ == "__main__":
