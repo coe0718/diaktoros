@@ -45,20 +45,30 @@ class OperatorNotices:
             rows = []
         return FEED_FIXER if rows and self._fixer_answers(rows[0]) else FEED_YOU
 
-    def ruling_feed(self, loop: dict, run_id: str) -> None:
+    def ruling_feed(self, loop: dict, run_id: str) -> bool:
         """The observer feed's ``ruling`` notice, sent after the PR comment so it can say how that
         went (#2755). It carries the fact (verdict, counts, the comment), never the model's reason
-        text, and its key is the ruling's turn, so a second call never sends it twice."""
+        text, and its key is the ruling's turn, so a second call never sends it twice.
+
+        A failure before the observer recorded the notice leaves the ruling ``pending`` for the
+        outbox drain to send again (``_recover_ruling_feeds``, #2902): nothing else would retry
+        it. Any other unsent notice is settled: a deliberate no-send, or one the observer's own
+        sweep retries. True when the ruling's notice is settled, False when it is left pending."""
         from .. import observer, state as state_mod
         [row] = self.rulings(run_id=run_id)
         turn_key = row['turn_key']
         rounds = turn_key.split(':', 1)[1] if turn_key.startswith('breach:') else '?'
-        sent = observer.notify(loop, state_mod.state_for(loop), 'ruling', int(row['pr']),
-                               row['head'], identity=turn_key,
-                               outcome=(f"{row['verdict']} · {rounds}/{loop['cap']} verdicts"
-                                        + feed_clause(row)),
-                               next_turn=self.ruling_next_turn(run_id))   # #2495
+        try:
+            sent = observer.notify(loop, state_mod.state_for(loop), 'ruling', int(row['pr']),
+                                   row['head'], identity=turn_key,
+                                   outcome=(f"{row['verdict']} · {rounds}/{loop['cap']} verdicts"
+                                            + feed_clause(row)),
+                                   next_turn=self.ruling_next_turn(run_id),   # #2495
+                                   strict=True)
+        except observer.NotRecorded:
+            return False
         self.ruling_status(run_id, observer='sent' if sent else 'unsent')
+        return True
 
     def _recover_ruling_feeds(self) -> None:
         """The feed notice of a ruling whose run ended or was lost first (a crash mid-delivery),
@@ -66,26 +76,37 @@ class OperatorNotices:
 
         It runs first in :meth:`notify` and never raises, so a failing operator transport cannot
         starve it; a ruling stays pending, and is tried again on the next drain, until it is
-        handed to the observer (which dedupes it by its turn) or its loop is gone."""
+        handed to the observer (which dedupes it by its turn) or its loop is gone.
+
+        A drain takes the 20 least recently tried, and a try that leaves one pending moves it to
+        the back (its ``updated``), so rulings that keep failing (a loop whose observer ledger is
+        broken) never starve a later one (#2922 review F1)."""
         from .. import config
         try:
             with self._connect() as con:
                 rows = con.execute(
                     "SELECT x.run_id,x.repo FROM rulings x LEFT JOIN runs r ON r.id=x.run_id "
                     "WHERE x.observer='pending' AND COALESCE(r.state,'') NOT IN "
-                    "('claimed','launching','running') ORDER BY x.created,x.run_id LIMIT 20"
+                    "('claimed','launching','running') ORDER BY x.updated,x.run_id LIMIT 20"
                 ).fetchall()
         except Exception:
             return
         for row in rows:
+            settled = False
             try:
                 loop = config.by_repo(row['repo'])
                 if loop:
-                    self.ruling_feed(loop, row['run_id'])
+                    settled = self.ruling_feed(loop, row['run_id'])
                 else:
                     self.ruling_status(row['run_id'], observer='skipped')
+                    settled = True
             except Exception:
                 pass     # a transient read: still pending, so the next drain tries again
+            if not settled:
+                try:
+                    self.ruling_status(row['run_id'])     # changes nothing but its `updated`
+                except Exception:
+                    pass
 
     def _dispute_message(self, row) -> str:
         comment = row['comment']

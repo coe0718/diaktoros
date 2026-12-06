@@ -462,7 +462,7 @@ class CINote(unittest.TestCase):
 
     def test_it_counts_each_kind_and_names_every_one_that_is_not_a_pass(self):
         for state, line in (
-                (None, "CI at head: could not be read."),
+                (None, "CI at head: could not be read. " + try_turn.REFUSED_HEAD),
                 (ci.CIState(), "CI at head: no checks reported."),
                 (ci.CIState(passed=["a", "b"]), "CI at head: 2 passed."),
                 (ci.CIState(passed=["a"] * 19, failed=["Timeline protection"]),
@@ -476,13 +476,11 @@ class CINote(unittest.TestCase):
             self.assertEqual(try_turn.ci_note(state), line)
 
     def test_only_a_failed_check_is_said_to_block_the_review(self):
-        # #2907: the prompt makes a failed check a blocking finding. A cancelled one is a re-run,
-        # and one still running or not yet reported is only not a pass.
-        for quiet in (ci.CIState(pending=["p"]), ci.CIState(cancelled=["c"]),
-                      ci.CIState(missing=["m"]), ci.CIState(passed=["a"], pending=["p"],
-                                                            cancelled=["c"], missing=["m"])):
-            self.assertFalse(quiet.green)
-            self.assertNotIn("block", try_turn.ci_note(quiet))
+        # #2907: the prompt makes a failed check a blocking finding; one still running is only
+        # not a pass. Cancelled, unreadable and missing heads: test_try_ci_note (#2912).
+        quiet = ci.CIState(passed=["a"], pending=["p"])
+        self.assertFalse(quiet.green)
+        self.assertEqual(try_turn.ci_note(quiet), "CI at head: 1 passed, 1 still running (p).")
         self.assertTrue(try_turn.ci_note(ci.CIState(failed=["f"])).endswith(try_turn.FAILED_HEAD))
         self.assertIn("a failed check is a blocking finding", try_turn.FAILED_HEAD)
 

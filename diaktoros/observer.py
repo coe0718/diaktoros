@@ -372,6 +372,11 @@ class SettleError(ValueError):
     """The entry cannot be settled; the message names why."""
 
 
+class NotRecorded(Exception):
+    """``notify(strict=True)`` failed before its ledger entry was written (#2902): nothing exists
+    for the observer's sweep to retry, so the caller must keep the event and send it again."""
+
+
 def settle(st, key: str, delivered: bool, now: float | None = None) -> str:
     """Settle one ``uncertain`` entry after a person checked the chat by hand (#724).
 
@@ -778,7 +783,8 @@ def _receipt(st, key: str, claim: str, delivered: bool, error: str = "",
 
 def notify(loop: dict, st, event: str, number, head: str = "", *, identity: object = "",
            outcome: str = "", next_turn: str = "", round_no=None, actor: str = "",
-           base_sha: str = "", issue: bool | None = None, outcome_kind: str = "") -> bool:
+           base_sha: str = "", issue: bool | None = None, outcome_kind: str = "",
+           strict: bool = False) -> bool:
     """Send one notice about one transition. Best effort, never fatal, never a gate.
 
     ``outcome`` is the text the notice shows; ``outcome_kind`` is the word the idempotency key
@@ -788,7 +794,13 @@ def notify(loop: dict, st, event: str, number, head: str = "", *, identity: obje
     Returns ``True`` only when *this* call got a receipt. Every other outcome — no destination,
     muted, filtered out, already recorded, batched for a digest, or a POST that failed — logs
     and returns ``False``, because a caller in the middle of a handoff must not have to care.
+
+    ``strict``: a failure before the notice's ledger entry is written raises
+    :class:`NotRecorded` instead (#2902). Every ``False`` above is then settled: a deliberate
+    no-send, or an entry the sweep retries. Only a caller that keeps its event to send again
+    asks for it.
     """
+    recorded = False
     try:
         reason = configured(loop)
         if reason:
@@ -815,33 +827,15 @@ def notify(loop: dict, st, event: str, number, head: str = "", *, identity: obje
         # the same logical delivery and must present the same id (see routes.fire). A digest member
         # is not itself a delivery — its digest is — so it carries no id of its own.
         delivery = "" if queued else routes.delivery_id(tag)
-        path = st.observations
-        now = time.time()
-        with _lock(path):
-            data = _read(path)
-            _prune(data, now)
-            prior = data["entries"].get(key)
-            if isinstance(prior, dict):
-                log(f"observer: {event} #{number} at {(head or '')[:7]} is already recorded "
-                    f"({prior.get('status')}) — not sending it twice")
-                _save(path, data)
-                return False
-            data["entries"][key] = {"status": "queued" if queued else "pending",
-                                    "event": event, "number": number, "head": head,
-                                    "identity": str(identity or ""), "summary": summary,
-                                    "base_sha": base_sha, "issue": bool(issue),
-                                    "outcome": str(outcome or "")[:200], "urgent": urgent,
-                                    "outcome_kind": str(outcome_kind or ""),
-                                    "message": text, "url": url,
-                                    "attempts": 0, "error": "", "at": now}
-            if queued:
-                data["entries"][key]["queued_at"] = now
-            else:
-                data["entries"][key] = _claim(data["entries"][key])
-                data["entries"][key]["delivery"] = delivery
-                claim = data["entries"][key]["claim"]
-            _save(path, data)
-
+        claim = _record(st.observations, key, {
+            "event": event, "number": number, "head": head, "identity": str(identity or ""),
+            "summary": summary, "base_sha": base_sha, "issue": bool(issue),
+            "outcome": str(outcome or "")[:200], "urgent": urgent,
+            "outcome_kind": str(outcome_kind or ""), "message": text, "url": url,
+            "attempts": 0, "error": ""}, queued, delivery)
+        if claim is None:
+            return False
+        recorded = True
         if queued:
             log(f"observer: queued {event} #{number} for the next digest")
             return False
@@ -849,7 +843,32 @@ def notify(loop: dict, st, event: str, number, head: str = "", *, identity: obje
                         urgent)
     except Exception as exc:
         log(f"observer: {event} notice for #{number} failed: {type(exc).__name__}: {exc}")
+        if strict and not recorded:
+            raise NotRecorded(f"{type(exc).__name__}: {exc}") from exc
         return False
+
+
+def _record(path, key: str, entry: dict, queued: bool, delivery: str) -> str | None:
+    """Write ``notify``'s new ledger entry: queued for a digest, or claimed for ``delivery``. Its
+    claim id ("" when queued), or None after logging that ``key`` is already recorded."""
+    now = time.time()
+    with _lock(path):
+        data = _read(path)
+        _prune(data, now)
+        prior = data["entries"].get(key)
+        if isinstance(prior, dict):
+            log(f"observer: {entry['event']} #{entry['number']} at {(entry['head'] or '')[:7]} "
+                f"is already recorded ({prior.get('status')}) — not sending it twice")
+            _save(path, data)
+            return None
+        entry = {"status": "queued" if queued else "pending", **entry, "at": now}
+        if queued:
+            entry["queued_at"] = now
+        else:
+            entry = {**_claim(entry), "delivery": delivery}
+        data["entries"][key] = entry
+        _save(path, data)
+        return "" if queued else entry["claim"]
 
 
 def _deliver(loop: dict, st, claimed: tuple, text: str, tag: str, event: str, number, head: str,
