@@ -114,6 +114,7 @@ def _review_only_next(loop: dict, st: state_mod.LoopState, number: int, head: st
     # before it started) or strands it: wait for it, as update_behind does (base_merge._waits).
     busy = base_merge.in_flight(loop, number) if config.review_only_update(loop) else ""
     if busy and (conflict_live.get(number) or {}).get("mergeable_state") == "behind":
+        behind_declined.waiting(loop, st, number, head, lambda: tip or base_tip(loop))  # #2621
         log(f"#{number} @ {head[:7]} behind {loop['base']}, not merged in: {busy}")
         return None
     try:

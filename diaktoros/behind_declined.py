@@ -11,7 +11,10 @@ existed is read too, and nothing is fetched or written for it. ``explain`` and `
 the merge check) name the reason and the step, and each sweep that meets a declined pair sends
 the ``held`` notice, which the observer sends once per head and base tip (its identity).
 
-A new head (a maintainer's update, or any push) has no record, so the reason clears with it.
+A decline is a fact about one (head, base tip) pair, so a reader names it only at the pair it
+read itself, the PR's head and base sha: a new head (a maintainer's update, or any push) or a new
+base tip (a workflow change reverted, say) is not declined until the host tries it, and a reader
+with no base sha claims nothing (review F6 on #2905).
 """
 from __future__ import annotations
 
@@ -25,60 +28,93 @@ def next_step(loop: dict, number) -> str:
             f"(`gh api -X PUT repos/{loop['repo']}/pulls/{number}/update-branch`)")
 
 
-def _review_only(loop: dict, st, number, head: str) -> str:
-    """The review-only cache's decline at ``head``: a dry merge that brought workflow changes,
-    with the host's update on (``watch_conflicts._review_only_next``)."""
+def said(loop: dict, why) -> str:
+    """The decline, whole, when ``why`` is one as an update path kept it; else ''.
+    ``base_merge`` keeps a reason cut (``WHY_MAX``), so a long base name's decline is kept cut
+    and recognized cut (review F5 on #2905)."""
+    from .base_merge import WHY_MAX
+    whole = f"{loop['base']} {WORKFLOWS}"
+    return whole if isinstance(why, str) and why in (whole, whole[:WHY_MAX]) else ""
+
+
+def _entry(st, number) -> dict:
+    """The review-only cache's entry for this PR, or {}."""
     try:
         data = st.kv_get(st.review_only_conflicts, {})
     except Exception:
-        return ""
+        return {}
     entry = data.get(str(number)) if isinstance(data, dict) else None
-    facts = entry.get("facts") if isinstance(entry, dict) else None
+    return entry if isinstance(entry, dict) else {}
+
+
+def _review_only(loop: dict, entry: dict, head: str, tip: str) -> str:
+    """The review-only cache's decline at exactly (``head``, ``tip``): a dry merge that brought
+    workflow changes, with the host's update on (``watch_conflicts._review_only_next``)."""
+    facts = entry.get("facts")
     if (isinstance(facts, dict) and facts.get("workflows") and entry.get("head") == head
-            and entry.get("update") is True):
+            and entry.get("base") == tip and entry.get("update") is True):
         return f"{loop['base']} {WORKFLOWS}"
     return ""
 
 
-def reason(loop: dict, st, number, head: str) -> str:
-    """Why the host will not bring this head up to date, when only a person can; else ''."""
+def reason(loop: dict, st, number, head: str, tip: str) -> str:
+    """Why the host will not bring ``head`` up to date with base tip ``tip``, when only a person
+    can; else ''."""
     from .base_merge import TRIED
-    if not head:
+    if not head or not tip:
         return ""
     try:
         tried = st.kv_get(st.dir / TRIED, {})
     except Exception:
         tried = {}
-    prefix = f"{number}:{head}:"
-    for key, why in reversed(list(tried.items()) if isinstance(tried, dict) else []):
-        if str(key).startswith(prefix) and isinstance(why, str) and WORKFLOWS in why:
-            return why
-    return _review_only(loop, st, number, head)
+    why = tried.get(f"{number}:{head}:{tip}") if isinstance(tried, dict) else None
+    return said(loop, why) or _review_only(loop, _entry(st, number), head, tip)
 
 
-def line(loop: dict, st, number, head: str) -> str:
+def tip_of(pr) -> str:
+    """The base sha a PR read carries, or ''."""
+    base = pr.get("base") if isinstance(pr, dict) else None
+    sha = base.get("sha") if isinstance(base, dict) else ""
+    return sha if isinstance(sha, str) else ""
+
+
+def line(loop: dict, st, number, head: str, tip: str) -> str:
     """``explain``'s words for it, with the step, or ''."""
-    why = reason(loop, st, number, head)
+    why = reason(loop, st, number, head, tip)
     return (f"behind {loop['base']}, and the host cannot bring it up to date: {why}; next: "
             f"{next_step(loop, number)}") if why else ""
 
 
-def short(loop: dict, st, number, head: str) -> str:
+def short(loop: dict, st, number, head: str, tip: str) -> str:
     """``ready``'s words for it, or '': short enough that a commit status (140 characters, its
     middle cut, ``merge_check.description``) still shows the cause and who acts."""
     return (f"{loop['base']} changed workflow files the host can't push: a maintainer updates it "
-            "on GitHub") if reason(loop, st, number, head) else ""
+            "on GitHub") if reason(loop, st, number, head, tip) else ""
 
 
 def notify(loop: dict, st, number: int, head: str, tip: str, why: str) -> None:
     """Say a declined update once per head and base tip, when only a person can act on it. The
     observer keeps the once (its identity), so every sweep that meets the pair may call this."""
-    if WORKFLOWS not in str(why or "") or not tip:
+    whole = said(loop, why)
+    if not whole or not tip:
         return
     from . import observer
     try:
         observer.notify(loop, st, "held", number, head, identity=f"behind:{head}:{tip}",
-                        outcome=(f"not brought up to date with {loop['base']}: {why}")[:400],
+                        outcome=(f"not brought up to date with {loop['base']}: {whole}")[:400],
                         next_turn=f"you: {next_step(loop, number)}")
     except Exception as exc:                      # a notice is best effort, never the gate
         log(f"#{number} @ {head[:7]} declined-update notice not sent: {exc}")
+
+
+def waiting(loop: dict, st, number: int, head: str, read_tip) -> None:
+    """While a turn holds the push (``base_merge.in_flight``), say a decline the review-only cache
+    already holds at this head: the cause is known, and nothing is pushed. ``read_tip`` reads the
+    base tip, only when the cache holds a decline at this head (review F1 on #2905)."""
+    entry = _entry(st, number)
+    if entry.get("head") != head or not isinstance(entry.get("base"), str):
+        return
+    tip = read_tip()
+    whole = tip and _review_only(loop, entry, head, tip)
+    if whole:
+        notify(loop, st, number, head, tip, whole)

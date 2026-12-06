@@ -43,6 +43,7 @@ from .util import log
 FILE = "carried-approvals.json"
 TRIED = "behind-updates.json"
 KEEP = 200
+WHY_MAX = 200        # a kept reason is cut here; behind_declined.said reads one cut (#2621)
 # A head carried from a head that was itself carried: followed this deep at most.
 CHAIN_MAX = 8
 IN_FLIGHT = ("pending", "waiting", "claimed", "launching", "running", "uncertain")
@@ -402,5 +403,5 @@ def _record(st, new_head: str, entry: dict) -> None:
 
 def _remember(st, tried: dict, key: str, why: str) -> None:
     """A merge that is not clean, kept for its (head, base tip) pair: not tried again."""
-    tried[key] = why[:200]
+    tried[key] = why[:WHY_MAX]
     st.kv_set(st.dir / TRIED, dict(list(tried.items())[-KEEP:]))

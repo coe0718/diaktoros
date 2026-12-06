@@ -185,7 +185,8 @@ def _mergeability(loop: dict, st, pr: dict, detail) -> list[tuple[str, str]]:
                 said += (" (the reviewer is a GitHub App, whose approvals GitHub never counts: "
                         "a base that requires approvals needs a person's; `hermes dk doctor` "
                         "reads it)")
-            elif mstate == "behind" and (declined := behind_declined.short(loop, st, number, head)):
+            elif mstate == "behind" and (declined := behind_declined.short(
+                    loop, st, number, head, behind_declined.tip_of(detail))):
                 said += f"; {declined}"           # #2621: the host will not update it; a person can
             kind = GITHUB if mstate == "blocked" else FAILURE if mstate == "behind" else PENDING
             found.append((kind, said))

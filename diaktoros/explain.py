@@ -718,7 +718,8 @@ def _blockers(c) -> None:
                 c.blockers.append(declined)
             from . import behind_declined   # behind, and the host will not update it (#2621)
             c.behind_declined = c.head and c.pr.get("mergeable_state") == "behind" \
-                and behind_declined.line(c.loop, c.st, c.number, c.head)
+                and behind_declined.line(c.loop, c.st, c.number, c.head,
+                                         behind_declined.tip_of(c.pr))
             if c.behind_declined:
                 c.blockers.append(c.behind_declined)
 

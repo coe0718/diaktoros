@@ -2,7 +2,8 @@
 says so in ``ready`` (and so the merge check), in ``explain`` and in one notice per head and tip.
 
 The reason is read from the records the two update paths already keep, so a decline recorded
-before the reader existed is said too (review F1 on #2905)."""
+before the reader existed is said too (review F1 on #2905), and only at the pair the reader read
+(F6); a long base name's cut record is read too (F5) in ``test_behind_declined_kept``."""
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
@@ -25,10 +26,14 @@ class WorkflowsBase(Base):
         super().setUp()
         self.add_to_main(".github/workflows/ci.yml", "on: push\n")
 
-    def add_to_main(self, path, text):
+    def add_to_main(self, path, text=None):
+        """Write ``path`` on main, or remove it with no ``text``; push, and keep the new tip."""
         target = self.src / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text)
+        if text is None:
+            target.unlink()
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text)
         git("-C", str(self.src), "add", "-A")
         git("-C", str(self.src), "commit", "-qm", f"change {path}")
         self.tip = git("-C", str(self.src), "rev-parse", "HEAD")
@@ -37,12 +42,17 @@ class WorkflowsBase(Base):
     def held(self):
         return [kw["identity"] for args, kw in self.notices if args[2] == "held"]
 
+    def read(self, tip=""):
+        """The single-PR read, its base sha at ``tip`` (the current one by default)."""
+        return {**self.live, "base": {**self.live["base"], "sha": self.tip if tip == "" else tip}}
+
 
 class Workflows(WorkflowsBase):
     def test_each_sweep_at_a_declined_pair_says_it_and_a_new_tip_says_it_again(self):
         self.assertEqual(self.update(), "")
         self.assertEqual(self.remote_head(), self.head)
-        self.assertIn(safe_push.WORKFLOWS, behind_declined.reason(self.loop, self.st, 7, self.head))
+        self.assertIn(safe_push.WORKFLOWS,
+                      behind_declined.reason(self.loop, self.st, 7, self.head, self.tip))
         first = f"behind:{self.head}:{self.tip}"
         self.assertEqual(self.held(), [first])
         self.update()           # the same pair: not tried again; the observer keeps the once
@@ -59,11 +69,11 @@ class Workflows(WorkflowsBase):
             self.assertEqual(self.update(), "")
         push.assert_not_called()
         self.assertEqual(self.held(), [f"behind:{self.head}:{self.tip}"])
-        self.assertEqual(behind_declined.reason(self.loop, self.st, 7, self.head), DECLINED)
+        self.assertEqual(behind_declined.reason(self.loop, self.st, 7, self.head, self.tip), DECLINED)
 
     def test_ready_and_the_posted_status_name_it_and_a_new_head_clears_it(self):
         self.update()
-        live = dict(self.live)
+        live = self.read()
         [(kind, said)] = ready._mergeability(self.loop, self.st, live, live)
         self.assertEqual(kind, ready.FAILURE)
         self.assertTrue(said.startswith(ready.BEHIND + "; main changed workflow files"))
@@ -83,6 +93,21 @@ class Workflows(WorkflowsBase):
         self.assertEqual(ready._mergeability(self.loop, self.st, moved, moved),
                          [(ready.FAILURE, ready.BEHIND)])
 
+    def test_a_reverted_workflow_change_is_not_said_and_the_next_sweep_updates_it(self):
+        # F6: the decline holds at its pair only; a base tip the host has not tried says nothing.
+        self.update()
+        declined_at = self.tip
+        self.add_to_main(".github/workflows/ci.yml")           # reverted: no workflow change now
+        plain = [(ready.FAILURE, ready.BEHIND)]
+        for live in (self.read(), self.read(tip=None)):        # the new tip, and no base sha read
+            self.assertEqual(ready._mergeability(self.loop, self.st, live, live), plain)
+            self.assertEqual(behind_declined.line(self.loop, self.st, 7, self.head,
+                                                  behind_declined.tip_of(live)), "")
+        old = self.read(tip=declined_at)                       # the pair it declined still is
+        self.assertNotEqual(ready._mergeability(self.loop, self.st, old, old), plain)
+        self.assertTrue(self.update())
+        self.assertNotEqual(self.remote_head(), self.head)
+
 
 class Explain(WorkflowsBase):
     """F2: ``explain`` names it as a blocker, and its next step is the update, not a merge."""
@@ -97,7 +122,7 @@ class Explain(WorkflowsBase):
                 "cooldown_h": 1, "ttl_min": 30, "inflight_ttl_min": 30,
                 "seats": {"reviewer": {"login": "rev", "route": "w-review"},
                           "fixer": {"login": "fix", "route": "w-fix"}}}
-        pr = {**self.live, "mergeable_state": state, "title": "Fix widget",
+        pr = {**self.read(), "mergeable_state": state, "title": "Fix widget",
               "created_at": "2020-01-01T00:00:00Z"}
         facts = {"pr": pr, "reviews": list(self.reviews), "armed": True, "read_at": time.time()}
         with mock.patch.object(explain, "_explain_state", return_value=self.LOCAL), \
@@ -122,7 +147,7 @@ class Explain(WorkflowsBase):
 class Ordinary(Base):
     def test_a_behind_pr_the_host_updates_says_nothing_new(self):
         self.assertTrue(self.update())
-        self.assertEqual(behind_declined.reason(self.loop, self.st, 7, self.head), "")
+        self.assertEqual(behind_declined.reason(self.loop, self.st, 7, self.head, self.tip), "")
         self.assertEqual(ready._mergeability(self.loop, self.st, self.live, self.live),
                          [(ready.FAILURE, ready.BEHIND)])
         self.assertNotIn("held", [args[2] for args, _kw in self.notices])
@@ -141,32 +166,58 @@ class ReviewOnly(Base):
 
     FACTS = {"fork": False, "clean": True, "merged": [], "conflicted": [], "workflows": True,
              "error": ""}
+    TIP = "t" * 40
 
-    def next(self, facts, live_state="behind", assess=None):
-        notices = []
+    def next(self, facts, live_state="behind", assess=None, busy="", tip=TIP, read_tip=None):
+        notices, update = [], mock.Mock(return_value=("", "the base changed workflow files"))
         with mock.patch.object(config, "review_only_update", return_value=True), \
-                mock.patch.object(base_merge, "in_flight", return_value=""), \
+                mock.patch.object(base_merge, "in_flight", return_value=busy), \
+                mock.patch.object(watch_conflicts, "base_tip",
+                                  side_effect=read_tip or (lambda loop: self.TIP)), \
                 mock.patch.object(review_only_conflict, "assess",
                                   side_effect=assess or (lambda *a, **kw: dict(facts))), \
-                mock.patch.object(review_only_conflict, "update",
-                                  return_value=("", "the base changed workflow files")), \
+                mock.patch.object(review_only_conflict, "update", update), \
                 mock.patch.object(observer, "notify",
                                   side_effect=lambda *a, **kw: notices.append((a, kw))):
-            watch_conflicts._review_only_next(self.loop, self.st, 7, self.head, "owner", "t" * 40,
+            watch_conflicts._review_only_next(self.loop, self.st, 7, self.head, "owner", tip,
                                               {7: {"mergeable_state": live_state}})
+        self.pushed = update.called
         return [kw["identity"] for args, kw in notices if args[2] == "held"]
 
+    def cache(self):
+        """The cache a pre-#2621 sweep wrote at (head, TIP)."""
+        self.st.review_only_conflict_set(7, self.head, self.TIP, True, dict(self.FACTS),
+                                         "the base changed workflow files")
+
     def test_a_behind_review_only_pr_is_said_and_read_from_the_cache(self):
-        self.assertEqual(self.next(self.FACTS), [f"behind:{self.head}:{'t' * 40}"])
-        self.assertEqual(behind_declined.reason(self.loop, self.st, 7, self.head), DECLINED)
+        self.assertEqual(self.next(self.FACTS), [f"behind:{self.head}:{self.TIP}"])
+        self.assertEqual(behind_declined.reason(self.loop, self.st, 7, self.head, self.TIP),
+                         DECLINED)
+        self.assertEqual(behind_declined.reason(self.loop, self.st, 7, self.head, "u" * 40), "")
 
     def test_a_pair_cached_before_the_reader_existed_is_said_without_assessing(self):
         # F1: the cache a pre-#2621 sweep wrote; a cached pair is not assessed again.
-        self.st.review_only_conflict_set(7, self.head, "t" * 40, True, dict(self.FACTS),
-                                         "the base changed workflow files")
+        self.cache()
         never = mock.Mock(side_effect=AssertionError("assessed again"))
-        self.assertEqual(self.next(self.FACTS, assess=never), [f"behind:{self.head}:{'t' * 40}"])
-        self.assertEqual(behind_declined.reason(self.loop, self.st, 7, self.head), DECLINED)
+        self.assertEqual(self.next(self.FACTS, assess=never), [f"behind:{self.head}:{self.TIP}"])
+
+    def test_a_cached_decline_is_said_while_a_turn_waits_and_nothing_is_pushed(self):
+        # F1 (round 2): the push waits for the turn; the known cause does not.
+        self.cache()
+        never = mock.Mock(side_effect=AssertionError("assessed while busy"))
+        for tip in (self.TIP, None):                 # a tip handed in, or read for the cache
+            self.assertEqual(self.next(self.FACTS, assess=never, tip=tip,
+                                       busy="a reviewer turn is waiting"),
+                             [f"behind:{self.head}:{self.TIP}"])
+            self.assertFalse(self.pushed)
+
+    def test_a_waiting_turn_with_nothing_cached_reads_no_tip_and_says_nothing(self):
+        unread = mock.Mock(side_effect=AssertionError("base tip read"))
+        self.assertEqual(self.next(self.FACTS, busy="a reviewer turn is waiting", tip=None,
+                                   read_tip=unread), [])
+        self.cache()                                 # cached at TIP; the base has since moved
+        self.assertEqual(self.next(self.FACTS, busy="a reviewer turn is waiting", tip=None,
+                                   read_tip=lambda loop: "u" * 40), [])
 
     def test_a_conflicted_one_goes_to_the_conflict_notice_instead(self):
         self.assertEqual(self.next(self.FACTS, live_state="dirty"), [])
