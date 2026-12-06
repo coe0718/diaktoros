@@ -270,6 +270,35 @@ class Setup(unittest.TestCase):
             self.assertTrue(all(routes.route(name) for name in names), out)
             t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
 
+    def test_init_interrupted_while_creating_hooks_names_the_admin_uninstall_needs(self):
+        """With a hook admin, init was creating hooks: the command setup prints must carry that
+        login, since uninstall removes the hooks with it. The command is run as printed."""
+        import shlex
+        from diaktoros import gh
+        world = lambda: json.loads(t.WORLD_FILE.read_text())  # noqa: E731
+        t.WORLD_FILE.write_text(json.dumps({**world(), "hooks": []}))
+        real, posts = gh.api, []
+
+        def api(loop, path, *args, **kwargs):
+            if kwargs.get("method") == "POST" and path.endswith("/hooks"):
+                posts.append(kwargs.get("login"))
+                if len(posts) == 2:
+                    raise KeyboardInterrupt
+            return real(loop, path, *args, **kwargs)
+        admin = ("--admin-token", t.FIXER)
+        with patch.object(gh, "api", api):
+            rc, out = self.setup_cli(*self.flags(*admin))
+        self.assertEqual((rc, posts), (130, [t.FIXER, t.FIXER]), out)
+        self.assertEqual(len(world()["hooks"]), 1, "one hook was created before the interrupt")
+        self.assertTrue(LOOP_FILE.exists())
+        printed = next(line.strip() for line in out.splitlines() if "dk uninstall" in line)
+        self.assertEqual(printed, f"hermes dk uninstall --loop {LOOP_ID} --admin-token {t.FIXER}")
+        rc, gone = t.run_cli(t.parser_for(None).parse_args(shlex.split(printed)[2:]))
+        self.assertEqual((rc, LOOP_FILE.exists(), world()["hooks"]), (0, False, []), gone)
+        rc, out = self.setup_cli(*self.flags(*admin))
+        self.assertEqual((rc, len(world()["hooks"])), (0, 2), out)
+        t.run_cli(t.parser_for(None).parse_args(shlex.split(printed)[2:]))
+
     def test_init_interrupted_before_it_writes_anything_is_safe_to_run_again(self):
         from diaktoros.cli import common as cli_common
         with patch.object(cli_common, "_write_config", side_effect=KeyboardInterrupt):
