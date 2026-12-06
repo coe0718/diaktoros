@@ -140,12 +140,13 @@ def _reviewer_facts(loop: dict, row, change, counted, facts: dict) -> tuple:
 
 
 def isolated_prompt(loop: dict, row, reviews, marker=None, change=None, shadow=_READ,
-                    steps: int | None = None, seen: list | None = None) -> str:
+                    steps: int | None = None, seen: list | None = None,
+                    ci_seen: list | None = None) -> str:
     """Render the role's isolated prompt from host facts plus the bounded PR record. ``shadow``
     is the shadow review already read for an adjudicator's shadow escalation
     (``newest_shadow_review``); left out, it is read here. ``steps`` is the step budget of a
     shadow prompted as the reviewer; left out, a review gets the reviewer seat's. ``seen``: as
-    ``pr_facts.pr_record``'s."""
+    ``pr_facts.pr_record``'s. ``ci_seen``: as ``ci_sections``'s ``seen``."""
     from .. import filing_match, fixer_notes, gate, gh, prompts
     seat = row['seat']
     seats = loop.get('seats') or {}
@@ -187,7 +188,7 @@ def isolated_prompt(loop: dict, row, reviews, marker=None, change=None, shadow=_
             # #577: the registries this fix round's diff touches.
             text += prompts.registry_section(change.diff if change is not None else None)
             text += fixer_notes.section(row)     # #2789: a previous fix turn's note at this head
-        text += ci_sections(loop, row, seat)
+        text += ci_sections(loop, row, seat, ci_seen)
         if seat == 'reviewer':
             text += reviewer_sections(loop, row)
         text += filing_match.already_filed_section(loop, row)   # #2809: a seat that may file
@@ -200,13 +201,16 @@ def isolated_prompt(loop: dict, row, reviews, marker=None, change=None, shadow=_
         + pr_facts.pr_record(loop, row, reviews, comments, seen=seen) + note, round_at)
 
 
-def ci_sections(loop: dict, row, seat: str) -> str:
+def ci_sections(loop: dict, row, seat: str, seen: list | None = None) -> str:
     """The head's CI, read now (the broker re-reads it before an APPROVE): the reviewer must
     not approve a red head, and the fixer learns which checks to make pass. Then what each seat
-    needs from it."""
+    needs from it. ``seen``, when a list, gets the state that was read appended: a caller that
+    tells a person what the seat was told (``try_turn``) must use this read, not another."""
     from .. import ci, ci_fix, config as config_mod
     from ..config import lists
     state = ci.read(loop, row['head'])
+    if seen is not None:
+        seen.append(state)
     required = config_mod.required_checks(loop)
     text = ci.section(state, required)
     if seat == 'reviewer':
