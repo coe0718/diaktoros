@@ -46,10 +46,10 @@ class Reconcile(unittest.TestCase):
                login="Adj"):
         with closing(sqlite3.connect(self.db)) as con, con:
             con.execute("INSERT INTO rulings(run_id,repo,pr,head,turn_key,verdict,body,created,"
-                        "updated,comment,comment_error,comment_login) "
-                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "updated,comment,comment_error,comment_login,comment_since) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (run_id, REPO, pr, HEAD, "breach:3", "REJECT", "b", at, at,
-                         comment_state, "POST outcome unknown: timeout", login))
+                         comment_state, "POST outcome unknown: timeout", login, at))
             if run_state:
                 con.execute("INSERT INTO runs(id,delivery,repo,pr,head,seat,state,attempts,"
                             "turn_key,created,updated) VALUES(?,?,?,?,?,'adjudicator',?,0,?,?,?)",
@@ -165,6 +165,25 @@ class Reconcile(unittest.TestCase):
         self.assertEqual([self.row(r)[:2] for r in ("r1", "r2", "r3")],
                          [("uncertain", None)] * 3)
 
+    def test_notice_writes_never_restart_the_settle_window(self):
+        # #2925 review F6: a failing operator transport moves the ruling's `updated` on every
+        # delivery attempt; the window runs from when the comment's outcome became unknown.
+        self.ruling("r1", at=NOW - 5000)
+        with closing(sqlite3.connect(self.db)) as con, con:
+            con.execute("INSERT INTO runs(id,delivery,repo,pr,head,seat,state,attempts,turn_key,"
+                        "created,updated) VALUES('r1','d-r1',?,7,?,'adjudicator','succeeded',0,"
+                        "'breach:3',?,?)", (REPO, HEAD, NOW - 5000, NOW - 5000))
+
+        def failing(_message):
+            raise OSError("operator transport down")
+        for _ in range(3):
+            with self.assertRaises(OSError):
+                Supervisor(self.db).notify(failing)
+        [row] = Supervisor(self.db).rulings(run_id="r1")
+        self.assertGreater(row["updated"], NOW)                    # moved by each attempt
+        self.assertEqual(self.sweep(), 1)
+        self.assertEqual(self.row("r1")[0], "denied")
+
     def test_a_lost_runs_posting_comment_waits_for_the_worker(self):
         # #2925 review F4: 'uncertain' quarantines a lost lease without proving the worker gone,
         # so its broker may still record the POST's outcome; the sweep leaves it alone.
@@ -177,7 +196,7 @@ class Reconcile(unittest.TestCase):
 
     def test_an_older_ledger_gains_the_columns_and_only_new_rulings_are_matched(self):
         with closing(sqlite3.connect(self.db)) as con, con:
-            for column in ("comment_login", "comment_checked"):
+            for column in ("comment_login", "comment_checked", "comment_since"):
                 con.execute(f"ALTER TABLE rulings DROP COLUMN {column}")
             con.execute("INSERT INTO rulings(run_id,repo,pr,head,turn_key,verdict,body,created,"
                         "updated,comment) VALUES('r1',?,7,?,'breach:3','REJECT','b',?,?,"

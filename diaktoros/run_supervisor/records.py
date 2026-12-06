@@ -179,7 +179,7 @@ class LedgerRecords(ShadowIssueRecords):
     def ruling_status(self, run_id: str, *, observer: str | None = None,
                       comment: str | None = None, comment_id: int | None = None,
                       comment_error: str | None = None, comment_login: str | None = None,
-                      checked: float | None = None) -> None:
+                      checked: float | None = None, since: float | None = None) -> None:
         """Record how each delivery of an already durable ruling ended.
 
         A comment never leaves 'posting' except to its outcome: once the POST may have been
@@ -187,6 +187,7 @@ class LedgerRecords(ShadowIssueRecords):
         one leaves only when the PR has been read: posted when its comment is there, denied when
         it is not (``ruling_reconcile``, #2909). ``comment_login`` is the login the POST goes out
         as, recorded with 'posting'; ``checked`` is when the reconcile last read the PR for it.
+        A change of ``comment`` records when it changed (``comment_since``; ``since``, or now).
         """
         if comment is not None and comment not in run_supervisor.COMMENT_STATES:
             raise ValueError('invalid comment state')
@@ -206,8 +207,10 @@ class LedgerRecords(ShadowIssueRecords):
                         'comment_error=COALESCE(?,comment_error),'
                         'comment_login=COALESCE(?,comment_login),'
                         'comment_checked=COALESCE(?,comment_checked),'
+                        'comment_since=CASE WHEN ? IS NULL THEN comment_since ELSE ? END,'
                         'updated=CASE WHEN ? THEN updated ELSE ? END WHERE run_id=?',
                         (observer, comment, comment_id, comment_error, comment_login, checked,
+                         comment, since if since is not None else time.time(),
                          checked is not None and comment is None, time.time(), run_id))
             con.execute('COMMIT')
 

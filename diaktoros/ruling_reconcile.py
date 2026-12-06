@@ -49,7 +49,8 @@ def _unsettled(db, repo: str) -> list[dict]:
         return []
     try:
         rows = con.execute(
-            "SELECT x.run_id,x.pr,x.comment,x.updated,x.comment_login FROM rulings x "
+            "SELECT x.run_id,x.pr,x.comment,x.updated,x.comment_login,x.comment_since "
+            "FROM rulings x "
             "LEFT JOIN runs r ON r.id=x.run_id WHERE x.repo=? AND x.comment_login IS NOT NULL "
             "AND x.comment_login<>'' AND (x.comment='uncertain' OR "
             f"(x.comment='posting' AND r.state IN ({','.join('?' * len(ENDED))}))) "
@@ -81,7 +82,8 @@ def _settle(supervisor, row: dict, comments: list | None, now: float, log) -> bo
         supervisor.ruling_status(run_id, comment="posted", comment_id=found, comment_error="")
         log(f"#{number}: ruling {run_id[:7]}'s comment found on the PR ({found})")
         return True
-    if now - float(row["updated"]) >= SETTLE_S:
+    since = row["comment_since"] if row["comment_since"] is not None else row["updated"]
+    if now - float(since) >= SETTLE_S:      # comment_since: notices also move `updated` (F6)
         supervisor.ruling_status(run_id, comment="denied",
                                  comment_error=NOT_FOUND.format(login=login, run_id=run_id))
         log(f"#{number}: ruling {run_id[:7]}'s comment is not on the PR; recorded not posted")
@@ -99,9 +101,9 @@ def sweep(loop: dict, log=lambda _line: None, now: float | None = None, db=None)
         supervisor = supervisor or Supervisor(db)
         run_id, number = row["run_id"], int(row["pr"])
         if row["comment"] == "posting":       # its run ended mid-POST: the outcome is unknown
-            supervisor.ruling_status(run_id, comment="uncertain",
+            supervisor.ruling_status(run_id, comment="uncertain", since=now,
                                      comment_error="POST outcome unknown: its run ended mid-POST")
-            row["updated"] = now              # the settle window starts now (#2925 review F2)
+            row["comment_since"] = now        # the settle window starts now (#2925 review F2)
         if number not in comments:
             comments[number] = gh.issue_comments_read(loop, number)[0]
         if _settle(supervisor, row, comments.get(number), now, log):
