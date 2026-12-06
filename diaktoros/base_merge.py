@@ -35,13 +35,15 @@ from __future__ import annotations
 import contextvars
 import time
 
-from . import broker, ci, config, gate, gh, merge_only, observer, safe_push, transition
+from . import (behind_declined, broker, ci, config, gate, gh, merge_only, observer, safe_push,
+               transition)
 from . import state as state_mod
 from .util import log
 
 FILE = "carried-approvals.json"
 TRIED = "behind-updates.json"
 KEEP = 200
+WHY_MAX = 200        # a kept reason is cut here; behind_declined.said reads one cut (#2621)
 # A head carried from a head that was itself carried: followed this deep at most.
 CHAIN_MAX = 8
 IN_FLIGHT = ("pending", "waiting", "claimed", "launching", "running", "uncertain")
@@ -283,7 +285,7 @@ def source(loop: dict, st, head: str, live: dict, raw, reviews):
         return None, f"{head[:7]} was not approved by the reviewer or on an ACCEPT ruling"
     from . import ready
     left = [text for _kind, text in ready.assess_kinds(loop, st, live, raw, ci.read(loop, head), live)
-            if text != ready.BEHIND]
+            if not text.startswith(ready.BEHIND)]
     if left:
         return None, f"{head[:7]} was not ready to merge but for being behind: {left[0]}"
     return latest, ""
@@ -303,6 +305,8 @@ def update(loop: dict, st, number: int, head: str, live: dict) -> str:
            f"already tried at {tip[:7]}: {tried[key]}" if key in tried else
            _waits(loop, st, number, head, live, reviews))
     if why:
+        if key in tried:                # a declined pair is said once, by the observer (#2621)
+            behind_declined.notify(loop, st, number, head, tip, tried[key])
         log(f"#{number} @ {head[:7]} behind {loop['base']}, not merged in: {why}")
         return ""
     approval, no_carry = source(loop, st, head, live, raw, reviews)
@@ -331,7 +335,11 @@ def update(loop: dict, st, number: int, head: str, live: dict) -> str:
                                        branch=str((live.get("head") or {}).get("ref") or ""),
                                        behind=True, before_push=record)
     except safe_push.NotClean as exc:
-        _remember(st, tried, key, str(exc))
+        # The merge refused was of the tip the push read, which may have moved since ``tip``:
+        # the record and the notice are of that pair (review F6 on #2905).
+        at = exc.tip or tip
+        _remember(st, tried, f"{number}:{head}:{at}", str(exc))
+        behind_declined.notify(loop, st, number, head, at, str(exc))         # #2621
         log(f"#{number} @ {head[:7]} behind {loop['base']}, not merged in: {exc}")
         return ""
     except broker.BrokerDenied as exc:       # a PushFailure too: the next sweep tries again
@@ -398,5 +406,5 @@ def _record(st, new_head: str, entry: dict) -> None:
 
 def _remember(st, tried: dict, key: str, why: str) -> None:
     """A merge that is not clean, kept for its (head, base tip) pair: not tried again."""
-    tried[key] = why[:200]
+    tried[key] = why[:WHY_MAX]
     st.kv_set(st.dir / TRIED, dict(list(tried.items())[-KEEP:]))
