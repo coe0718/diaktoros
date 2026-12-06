@@ -127,6 +127,8 @@ def _review_only_next(loop: dict, st: state_mod.LoopState, number: int, head: st
         else:
             facts, attempt = review_only_conflict.assess(
                 loop, number, head, conflict_live.get(number) or {}), True
+            if key[2] and facts.get("tip"):          # kept for the tip it merged (#2621 F6)
+                key = (number, head, facts["tip"], key[3])
         if (conflict_live.get(number) or {}).get("mergeable_state") == "behind" \
                 and facts["error"]:
             return None               # behind, no dry merge ran: nothing to say

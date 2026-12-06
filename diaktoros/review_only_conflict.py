@@ -27,7 +27,8 @@ def merged_prs(commits) -> list[int]:
 
 def assess(loop: dict, number: int, head: str, live: dict, remote: str | None = None) -> dict:
     """The facts of one conflicted review-only PR: ``fork``, ``branch``, and (when the host could
-    run its dry merge) ``merged``, ``conflicted``, ``workflows``. ``error`` says why it could not."""
+    run its dry merge) ``merged``, ``conflicted``, ``workflows`` and the base ``tip`` it merged.
+    ``error`` says why it could not."""
     pr_head = live.get("head") or {}
     branch = str(pr_head.get("ref") or "")
     fork = (pr_head.get("repo") or {}).get("full_name") != loop["repo"]
@@ -43,7 +44,7 @@ def assess(loop: dict, number: int, head: str, live: dict, remote: str | None = 
         facts["error"] = f"dry merge unavailable: {exc}"
         return facts
     facts.update(merged=merged_prs(dry["commits"]), conflicted=dry["conflicted"],
-                 workflows=dry["workflows"], clean=dry["clean"])
+                 workflows=dry["workflows"], clean=dry["clean"], tip=dry.get("base") or "")
     return facts
 
 

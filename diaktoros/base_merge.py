@@ -335,8 +335,11 @@ def update(loop: dict, st, number: int, head: str, live: dict) -> str:
                                        branch=str((live.get("head") or {}).get("ref") or ""),
                                        behind=True, before_push=record)
     except safe_push.NotClean as exc:
-        _remember(st, tried, key, str(exc))
-        behind_declined.notify(loop, st, number, head, tip, str(exc))        # #2621
+        # The merge refused was of the tip the push read, which may have moved since ``tip``:
+        # the record and the notice are of that pair (review F6 on #2905).
+        at = exc.tip or tip
+        _remember(st, tried, f"{number}:{head}:{at}", str(exc))
+        behind_declined.notify(loop, st, number, head, at, str(exc))         # #2621
         log(f"#{number} @ {head[:7]} behind {loop['base']}, not merged in: {exc}")
         return ""
     except broker.BrokerDenied as exc:       # a PushFailure too: the next sweep tries again

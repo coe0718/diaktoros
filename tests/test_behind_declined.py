@@ -24,6 +24,7 @@ class WorkflowsBase(Base):
 
     def setUp(self):
         super().setUp()
+        self.clean_tip = self.tip                      # main before the workflow change
         self.add_to_main(".github/workflows/ci.yml", "on: push\n")
 
     def add_to_main(self, path, text=None):
