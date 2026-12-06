@@ -7,7 +7,8 @@ It reads only ``c``, so it decides nothing ``explain`` did not already read.
 """
 from __future__ import annotations
 
-from . import config, explain, explain_red_ci, gate, pr_hold, review_asks, transition
+from . import (behind_declined, config, explain, explain_red_ci, gate, pr_hold, review_asks,
+               transition)
 
 
 def next_step(c) -> tuple[str, str]:
@@ -114,6 +115,11 @@ def _next_approval(c) -> tuple[str, str] | None:
         action = (f"{c.unlifted[0]} — once nothing holds it (a dismissal by the review's author, "
                   "a maintainer, or the sweep under `adjudicator_approves` for the reviewer's), a "
                   f"human merges head {c.short}")
+    elif c.approved and getattr(c, "behind_declined", ""):     # #2621: not "a human merges it"
+        kind = "operator"
+        action = (f"{behind_declined.next_step(c.loop, c.number)} — head {c.short} is approved but "
+                  f"behind {c.loop['base']}, and the host cannot bring it up to date; CI runs again "
+                  "at the merged head")
     elif c.approved and not c.ruled:      # a ruling holds it (#2269): ``_next_ruling`` says how
         kind = "none"
         action = f"nothing — head {c.short} is approved; a human merges it"

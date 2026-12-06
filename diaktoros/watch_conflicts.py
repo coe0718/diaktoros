@@ -10,7 +10,7 @@ import re
 import time
 
 from diaktoros import base_merge, config, conflict_person, gate, gh, merge_only, observer, pr_hold
-from diaktoros import review_only_conflict, watch_mode
+from diaktoros import behind_declined, review_only_conflict, safe_push, watch_mode
 from diaktoros import state as state_mod
 from diaktoros.util import log
 
@@ -114,6 +114,7 @@ def _review_only_next(loop: dict, st: state_mod.LoopState, number: int, head: st
     # before it started) or strands it: wait for it, as update_behind does (base_merge._waits).
     busy = base_merge.in_flight(loop, number) if config.review_only_update(loop) else ""
     if busy and (conflict_live.get(number) or {}).get("mergeable_state") == "behind":
+        behind_declined.waiting(loop, st, number, head, lambda: tip or base_tip(loop))  # #2621
         log(f"#{number} @ {head[:7]} behind {loop['base']}, not merged in: {busy}")
         return None
     try:
@@ -123,9 +124,12 @@ def _review_only_next(loop: dict, st: state_mod.LoopState, number: int, head: st
         cached = st.review_only_conflict(*key) if key[2] else None
         if cached:
             facts, tried, attempt = cached
+            facts = {"tip": key[2], **facts}         # a pre-#2621 entry: its own pair's tip
         else:
             facts, attempt = review_only_conflict.assess(
                 loop, number, head, conflict_live.get(number) or {}), True
+            if key[2] and facts.get("tip"):          # kept for the tip it merged (#2621 F6)
+                key = (number, head, facts["tip"], key[3])
         if (conflict_live.get(number) or {}).get("mergeable_state") == "behind" \
                 and facts["error"]:
             return None               # behind, no dry merge ran: nothing to say
@@ -138,6 +142,10 @@ def _review_only_next(loop: dict, st: state_mod.LoopState, number: int, head: st
                 st.review_only_conflict_set(
                     *key, facts, tried,
                     retry=isinstance(tried, review_only_conflict.Retry))
+        if not pushed and behind_declined.workflow_only(facts) and key[2] and key[3] \
+                and (conflict_live.get(number) or {}).get("mergeable_state") == "behind":
+            behind_declined.notify(loop, st, number, head, key[2],         # #2621, cached too
+                                   f"{loop['base']} {safe_push.WORKFLOWS}")
         if pushed:
             base_merge.carry_grant(loop, st, number, head, pushed)
             log(f"#{number} @ {head[:7]} merged {loop['base']} in: {pushed[:7]}")

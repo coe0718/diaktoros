@@ -27,7 +27,8 @@ def merged_prs(commits) -> list[int]:
 
 def assess(loop: dict, number: int, head: str, live: dict, remote: str | None = None) -> dict:
     """The facts of one conflicted review-only PR: ``fork``, ``branch``, and (when the host could
-    run its dry merge) ``merged``, ``conflicted``, ``workflows``. ``error`` says why it could not."""
+    run its dry merge) ``merged``, ``conflicted``, ``workflows`` and the base ``tip`` it merged.
+    ``error`` says why it could not."""
     pr_head = live.get("head") or {}
     branch = str(pr_head.get("ref") or "")
     fork = (pr_head.get("repo") or {}).get("full_name") != loop["repo"]
@@ -43,7 +44,7 @@ def assess(loop: dict, number: int, head: str, live: dict, remote: str | None = 
         facts["error"] = f"dry merge unavailable: {exc}"
         return facts
     facts.update(merged=merged_prs(dry["commits"]), conflicted=dry["conflicted"],
-                 workflows=dry["workflows"], clean=dry["clean"])
+                 workflows=dry["workflows"], clean=dry["clean"], tip=dry.get("base") or "")
     return facts
 
 
@@ -89,7 +90,8 @@ def message(loop: dict, author: str, facts: dict, tried: str = "") -> str:
 
 class Retry(str):
     """Why an update stopped, when that is not a fact about the (head, base tip) pair: pushes
-    are off, or the broker refused or the push failed. The watchdog keeps the dry merge for the
+    are off, the broker refused or the push failed, or the push's own fetch met a base that had
+    moved since the dry merge (#2621). The watchdog keeps the dry merge for the
     pair but tries the update again on its next sweep; a workflow change, a real conflict or a
     merge that is not clean stays settled for the pair. A fork or a missing branch has no dry
     merge, so nothing is cached for it (#504, shadow on #1151)."""
@@ -115,7 +117,10 @@ def update(loop: dict, number: int, head: str, facts: dict, remote: str | None =
                                        branch=facts["branch"], remote=remote,
                                        before_push=hold.take)
     except safe_push.NotClean as exc:
-        return "", str(exc)
+        # The push fetched the base again: a refusal of a tip the dry merge did not see is no fact
+        # about the cached pair, so the next sweep assesses again (#2621, review F6 on #2905).
+        moved = exc.tip and facts.get("tip") and exc.tip != facts["tip"]
+        return "", Retry(str(exc)) if moved else str(exc)
     except broker.BrokerDenied as exc:          # a PushFailure too
         return "", Retry(str(exc))
     finally:

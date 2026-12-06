@@ -218,14 +218,28 @@ def post(loop: dict, number: int, head: str, state: str, summary: str,
         if isinstance(done, dict) and type(done.get("id")) is int:
             return done["id"], ""
         return run_id, gh.last_error() or "check run not written"
-    reasons = [line[2:] for line in summary.splitlines() if line.startswith("- ")]
+    reasons, link = ruling_target([line[2:] for line in summary.splitlines()
+                                   if line.startswith("- ")])
     first = reasons[0] if reasons else summary.splitlines()[0] if summary else ""
     body = {"state": state, "context": NAME,             # a status shows one line: the first reason
-            "description": description(state, first)}
+            "description": description(state, first), **({"target_url": link} if link else {})}
     done = gh.api(loop, f"/repos/{repo}/statuses/{head}", method="POST", body=body, login=login)
     if isinstance(done, dict) and done.get("context") == NAME:
         return None, ""
     return None, gh.last_error() or "commit status not written"
+
+
+def ruling_target(reasons: list[str]) -> tuple[list[str], str]:
+    """``(reasons, link)``: a ruled reason's link to the ruling's PR comment (``ready.RULING_LINK``,
+    #2889) moved out of the reasons, for a commit status's ``target_url``; its one line keeps the
+    words, which a 140-character description would otherwise cut for the link."""
+    link, kept = "", []
+    for reason in reasons:
+        text, sep, url = reason.partition(ready.RULING_LINK)
+        if sep and not link:
+            link = url
+        kept.append(text)
+    return kept, link
 
 
 def description(state: str, first: str) -> str:

@@ -956,8 +956,26 @@ def open_branch(loop: dict, *, repo: str, number: int, base: str, branch: str,
 NEW_COMMITS_MAX = 200
 
 
+# Why a merge that brings workflow changes is not pushed; ``behind_declined`` reads it (#2621).
+WORKFLOWS = "changed workflow files, which a push without the `workflow` scope cannot carry"
+
+
 class NotClean(broker.BrokerDenied):
-    """The base does not merge into the head cleanly, or brings what the loop never pushes."""
+    """The base does not merge into the head cleanly, or brings what the loop never pushes.
+    ``tip``: the base tip the refused merge was of, which a record of it is kept for (#2621)."""
+
+    def __init__(self, why: str, tip: str = ""):
+        super().__init__(why)
+        self.tip = tip
+
+
+def _refuse(loop: dict, merged: dict, tip: str) -> None:
+    """``NotClean`` for a merge of ``tip`` the loop never pushes: a conflict, or workflow changes."""
+    if not merged["clean"]:
+        raise NotClean(f"{len(merged['conflicted'])} file(s) conflict: "
+                       + ", ".join(merged["conflicted"][:5]), tip=tip)
+    if merged["workflows"]:
+        raise NotClean(f"{loop['base']} {WORKFLOWS}", tip=tip)
 
 
 def _fetch_pair(git: "_Isolated", url: str, branch: str, head: str, base_ref: str) -> str:
@@ -1099,12 +1117,7 @@ def update_branch(loop: dict, *, repo: str, number: int, head: str, branch: str,
         bare = str(git.bare)
         tip = _fetch_pair(git, url, branch, head, loop["base"])
         merged = _dry(git, head, tip)
-        if not merged["clean"]:
-            raise NotClean(f"{len(merged['conflicted'])} file(s) conflict: "
-                           + ", ".join(merged["conflicted"][:5]))
-        if merged["workflows"]:
-            raise NotClean(f"{loop['base']} changed workflow files, which a push without the "
-                           "`workflow` scope cannot carry")
+        _refuse(loop, merged, tip)
         message = attribution.sign_commit(loop, f"Merge {loop['base']} into {branch}")
         new_head = _sha(git.run("--git-dir", bare, "commit-tree", merged["tree"], "-p", head,
                                 "-p", tip, input=message.encode("utf-8") + b"\n").decode())

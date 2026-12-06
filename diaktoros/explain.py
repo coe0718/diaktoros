@@ -98,7 +98,14 @@ def _adjudication_next(loop: dict, head: str, escalated_by: str = "") -> str:
     return f"human adjudication: the adjudicator rules at head {short} and reports; {held}"
 
 def _ruled(loop: dict, number: int, head: str, marker=None) -> str | None:
-    """The adjudicator's verdict at this head, if it has ruled (the watchdog reads the same).
+    """The adjudicator's verdict at this head, if it has ruled (the watchdog reads the same)."""
+    found = _ruling(loop, number, head, marker)
+    return found[0] if found else None
+
+
+def _ruling(loop: dict, number: int, head: str, marker=None) -> tuple[str, float | None] | None:
+    """``(verdict, created)`` of the ruling ``_ruled`` reads, ``created`` None for the newest at
+    the head; None when it has not ruled.
 
     On a shadow escalation at this head (``marker``) whose newest shadow review requested
     changes, only the ruling that answers that review counts (``gate.shadows.shadow_dissent_ruling``,
@@ -112,8 +119,18 @@ def _ruled(loop: dict, number: int, head: str, marker=None) -> str | None:
         dissent, ruling = gate.shadows.shadow_dissent_ruling(loop, number, head,
                                                              db=config.host_path("ledger"))
         if dissent:
-            return str(ruling[0]) if ruling is not None else None
-    return views.ruling_at(config.host_path("ledger"), loop["repo"], number, head)
+            return (str(ruling[0]), ruling[1]) if ruling is not None else None
+    verdict = views.ruling_at(config.host_path("ledger"), loop["repo"], number, head)
+    return (verdict, None) if verdict else None
+
+
+def ruling_link(loop: dict, number: int, head: str, marker=None) -> str:
+    """The link to the PR comment of the ruling ``_ruled`` reads, when it was posted, or "" (#2889)."""
+    from .run_supervisor import views
+    found = _ruling(loop, number, head, marker)
+    comment = found and views.ruling_comment_id(config.host_path("ledger"), loop["repo"], number,
+                                                head, found[1])
+    return f"https://github.com/{loop['repo']}/pull/{number}#issuecomment-{comment}" if comment else ""
 
 
 def _explain_state(loop: dict, st: state_mod.LoopState, key: str, number: int, head: str,
@@ -716,6 +733,12 @@ def _blockers(c) -> None:
                                                   c.head, c.short)
             if declined:
                 c.blockers.append(declined)
+            from . import behind_declined   # behind, and the host will not update it (#2621)
+            c.behind_declined = c.head and c.pr.get("mergeable_state") == "behind" \
+                and behind_declined.line(c.loop, c.st, c.number, c.head,
+                                         behind_declined.tip_of(c.pr))
+            if c.behind_declined:
+                c.blockers.append(c.behind_declined)
 
 
 def _read_blockers(c) -> None:
