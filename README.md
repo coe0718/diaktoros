@@ -71,7 +71,7 @@ Every capability below is on `main` and driven by the command named beside it. R
 
 | Capability | What happens | Command |
 | --- | --- | --- |
-| **Try it first** | One sandboxed reviewer turn on any open PR you can read, printed and not posted; no loop is installed | `hermes dk try` |
+| **Try it first** | One sandboxed reviewer turn on any open PR you can read, printed and not posted; no loop is installed. `start` asks for what it needs and then offers setup | `hermes dk start`, `hermes dk try` |
 | **Review** | An isolated reviewer posts a real GitHub review at the exact head | hooks, or `hermes dk review` |
 | **Fix** | The fixer answers the findings on the PR branch | hooks, or manual |
 | **Issue triage** | New issues are classified; small ones are fixed | `hermes dk triage` |

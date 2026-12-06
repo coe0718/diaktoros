@@ -85,6 +85,7 @@ shared rules. Tables inside `flags:` markers are generated; implementation cavea
 
 | I want to… | command |
 | --- | --- |
+| start from nothing: check this host, see one review, then decide | [`start`](#start) |
 | see what the reviewer would say about a PR, before installing anything | [`try`](#try) |
 | see my loops | [`list`](#list), [`status`](#status) |
 | see what a loop did this week, and how long turns took | [`stats`](#stats) |
@@ -127,6 +128,59 @@ shared rules. Tables inside `flags:` markers are generated; implementation cavea
 ---
 
 ## Trying it before installing anything
+
+### start
+
+The first-run wizard (#2857). It goes one step at a time, asks only what the step in front of
+it needs, and offers the next step only when that one worked:
+
+0. **Check this host.** Asks nothing. Says what is missing to run a sandboxed turn (bubblewrap,
+   a Hermes checkout and venv), each with its fix, and stops there if anything is.
+1. **See one review.** Asks for a repository, a pull request number and a GitHub token that can
+   read them, then runs [`try`](#try): one reviewer turn, the review printed, nothing posted and
+   nothing installed. A Hermes profile is asked for only when the launch profile has no model
+   to give.
+2. **Install a loop.** Offered after a review was printed: it says what [`setup`](#setup) will
+   need and asks whether to continue. Yes runs `setup` for that repository. No is a normal
+   ending: nothing is installed, and the command to come back with is printed.
+
+```
+hermes dk start
+```
+
+<!-- flags:start -->
+| flag | value | default | what it does |
+| --- | --- | --- | --- |
+| `--repo` | `REPO` |  | any repository the token can read, yours or not |
+| `--pr` | `PR` |  | an open pull request there; a fork's, a draft and your own all work |
+| `--token-file` | `TOKEN` |  | read-only is enough: nothing is written. As a flag it is a file holding the token, never the token itself |
+| `--reviewer-profile` | `REVIEWER_PROFILE` |  | asked only when the launch profile has no model to give |
+| `--yes` |  |  | ask nothing: take the flags as the answers, and stop after the review |
+<!-- /flags -->
+
+- **A pull request's address answers two questions.** At the repository question, paste the
+  address (`https://github.com/owner/name/pull/7`) or write `owner/name#7`, and the number is
+  not asked for. The number may be written `7` or `#7`.
+- **A typo is asked again.** At a terminal a wrong answer is explained and the question asked
+  again, three times in all. An empty answer, and a wrong flag, end it: there is nobody to ask.
+- Every answer is also a flag, so it needs no terminal. With `--yes`, or with no terminal, it
+  asks nothing: a missing answer is named with its flag, and it stops after the review.
+- **What you answered goes on to `setup`:** the repository, and a reviewer profile if you named
+  one. Ctrl-C at any point ends it with one line and exit status 130.
+- The token typed at the prompt is not echoed and is never an argument. If the terminal cannot
+  be told to hide typing, the token is not read at all: give it as a file or in the environment. It is held in a
+  private temporary file for the run, as `try` holds one from the environment. As a flag the
+  token is a file (`--token-file`), or it comes from `$GH_TOKEN` / `$GITHUB_TOKEN`.
+- Steps 0 and 1 leave what `try` leaves, which is described under [`try`](#try). There is no
+  record of having stopped after the review: before a loop exists there is nothing to record
+  it against, and `start` can simply be run again.
+- The steps and their questions are one list (`wizard_steps`), which the desktop page will
+  render as a form. Two steps of the planned ladder, a review-only loop and then the fixer,
+  are not built and are not offered.
+
+Exit status: 0 when a review was printed (whether or not a loop was then installed, unless
+`setup` itself failed), 1 when the turn gave no review, 2 when a step could not start, 130
+when it was interrupted.
 
 ### try
 
@@ -177,9 +231,12 @@ What it does and does not do:
   a verdict are not applied: the CI gate, the findings history, human-path holds, the second
   opinion.
 - **The head's CI is said first.** Before the sandbox starts, one line gives it: how many checks
-  passed, and each one failed, cancelled, still running or not reported, by name. The reviewer is
-  told the same, and a failed check is a blocking finding for it whether or not the repository
-  requires that check, so on someone else's repository a failing optional check can be the
+  passed, and how many failed, were cancelled, are still running or were never reported, with
+  the first three of each kind by name, each cut to 60 characters, and a count of the rest. When
+  a check was cancelled, CI could not be read or a required check never reported, the reviewer
+  is told an approval is refused, and the line says to expect none; a check still running gets
+  no warning. The reviewer is told a failed check is a blocking finding whether or not the
+  repository requires it, so on someone else's repository a failing optional check can be the
   whole review; the line says so when a check has failed. It is the same reading of the CI the
   reviewer's prompt was written from, costs no model tokens, and the turn still runs.
 - It spends one reviewer turn of the profile's model. The token counts are printed.

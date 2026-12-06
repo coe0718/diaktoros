@@ -335,7 +335,8 @@ class ReaderIdentityTests(_Loop):
                  "restore": ["/nonexistent-backup.tar.gz", "--dry-run"],
                  "observer": ["--list"], "create-apps": ["--owner", "x"], "init": ["--repo", "acme/other", "--dry-run"], "setup": ["--yes"],
                  # reads no loop file at all; stopped at its first check, before any turn
-                 "try": ["--repo", "acme/other", "--pr", "1", "--token-file", "/nonexistent-token"]}
+                 "try": ["--repo", "acme/other", "--pr", "1", "--token-file", "/nonexistent-token"],
+                 "start": ["--yes"]}        # asks nothing, and stops at its host check
         self.assertIn("uninstall", verbs)
         self.assertIn("cleanup", verbs)
         for verb, sub in verbs.items():
