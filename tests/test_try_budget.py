@@ -30,7 +30,7 @@ class Budget(unittest.TestCase):
         code, out = self.cmd.dk("--repo", "acme/widgets", "--pr", "7", "--timeout", "30")
         self.assertEqual(code, 1)
         self.assertIn("no review: the reviewer ran past its 30s budget and was stopped\n", out)
-        self.assertIn("    last words before the kill\n", out)
+        self.assertIn("  | last words before the kill\n", out)
         self.assertIn("Nothing was posted to GitHub and nothing was installed.", out)
 
 
