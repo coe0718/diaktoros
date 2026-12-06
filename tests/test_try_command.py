@@ -88,12 +88,12 @@ class Command(unittest.TestCase):
             raise seat_model.SeatModelError(self.profile_error)
         return self.reviewer
 
-    def dk(self, *argv, env=None, token=TOKEN, resolve=None):
-        """``(exit status, what it printed)`` for ``hermes dk try ARGV``.
+    def dk(self, *argv, env=None, token=TOKEN, resolve=None, verb="try"):
+        """``(exit status, what it printed)`` for ``hermes dk try ARGV`` (or another ``verb``).
 
         ``resolve``: what stands in for ``seat_model.resolve_profile`` (default: ``self.resolve``);
         ``False`` leaves the real one in place."""
-        args = commands_doc.parser().parse_args(["try", *argv])
+        args = commands_doc.parser().parse_args([verb, *argv])
         out = io.StringIO()
         real_temp = tempfile.TemporaryDirectory
 

@@ -1,0 +1,136 @@
+"""The first-run wizard's steps, as data (#2857).
+
+One list, two faces. The terminal (``cli/start_command.py``) renders it as prompts and flags; the
+desktop page will render the same list as a form. Neither holds the questions, their order, or
+what counts as an answer: those are here. What a step *does* stays with the verb that already
+does it (``try``, ``setup``), so the wizard adds no second way to run anything.
+
+Each step asks only what its own result needs, and ends in something that worked. The next is
+offered only after that. Stopping after any step is a normal outcome.
+
+The ladder in #2857 has two steps that are not built yet (a review-only loop found by polling,
+then the fixer). They are not listed: a step appears here when it can be run.
+"""
+from __future__ import annotations
+
+import re
+from typing import Callable, NamedTuple
+
+# An owner has no dot, so a pasted "github.com/name" is not mistaken for owner/name.
+REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9._-]+")
+
+
+class Ask(NamedTuple):
+    """One answer a step needs. ``key`` is its name in the answers and the flag's destination."""
+    key: str
+    flag: str               # every answer is also a flag, so an unattended run needs no prompt
+    question: str           # what a face asks, with no trailing punctuation
+    why: str                # one line a face may show under the question, and the flag's help
+    check: Callable[[str], str]   # "" when the text is an answer, else what is wrong with it
+    read: Callable[[str], dict] | None = None   # what was typed -> the answers it gives (below)
+    secret: bool = False    # a face must not echo it, store it, or put it on a command line
+    optional: bool = False  # asked only when the step cannot go on without it
+
+
+class Step(NamedTuple):
+    key: str
+    title: str
+    asks: tuple            # of Ask
+    needs: str             # said before the step is offered: what it will ask for
+    result: str            # what it ends in when it works
+    verb: str              # the ``hermes dk`` verb that does it, "" for a check with none
+    covers: tuple = ()     # flags of ``verb`` that ``needs`` speaks for; a test checks they exist
+
+
+# A pull request's address answers two questions at once, and is what people have to hand.
+_ADDRESS = re.compile(r"(?:https?://)?(?:www\.)?github\.com/([^/\s]+/[^/\s#?]+?)(?:\.git)?"
+                      r"(?:/pull/(\d+))?(?:[/#?].*)?", re.IGNORECASE)
+
+
+def read_target(text: str) -> dict:
+    """What ``text`` says about the target: ``repo`` and ``pr`` from a GitHub address, a bare
+    ``owner/name``, ``owner/name#7``, or a number written ``7`` or ``#7``. Keys it does not speak to are absent;
+    what it gives is still checked like any other answer."""
+    text = text.strip()
+    address = _ADDRESS.fullmatch(text)
+    if address:
+        return {key: value for key, value in zip(("repo", "pr"), address.groups()) if value}
+    short = re.fullmatch(r"([^/\s#]+/[^/\s#]+)?#(\d+)", text)        # "#7" or "owner/name#7"
+    if short:
+        return {key: value for key, value in zip(("repo", "pr"), short.groups()) if value}
+    return {"pr": text} if text.isascii() and text.isdigit() else {"repo": text}
+
+
+def _repo(text: str) -> str:
+    return "" if REPO.fullmatch(text) else "a repository is owner/name, as in its GitHub address"
+
+
+def _pull(text: str) -> str:
+    return "" if text.isascii() and text.isdigit() and int(text) > 0 else \
+        "a pull request is its number, as in its GitHub address"
+
+
+def _any(text: str) -> str:
+    return "" if text.strip() else "nothing was given"
+
+
+TRY_ASKS = (
+    Ask("repo", "--repo", "GitHub repository (owner/name), or a pull request's address",
+        "any repository the token can read, yours or not", _repo, read_target),
+    Ask("pr", "--pr", "Pull request number",
+        "an open pull request there; a fork's, a draft and your own all work", _pull,
+        read_target),
+    Ask("token", "--token-file", "GitHub token that can read it",
+        "read-only is enough: nothing is written. As a flag it is a file holding the token, "
+        "never the token itself", _any, secret=True),
+    Ask("reviewer_profile", "--reviewer-profile", "Hermes profile whose model reviews",
+        "asked only when the launch profile has no model to give", _any, optional=True),
+)
+
+# What installing a loop asks for, each phrase beside the ``setup`` flags it stands for. The
+# sentence a face shows is built from this, so a flag ``setup`` drops fails a test. A new
+# requirement of ``setup`` is not caught: this says what it needs, it does not derive it.
+LOOP_NEEDS = (
+    ("a reviewer and a fixer GitHub identity", ("--reviewer", "--fixer")),
+    ("a token file for each", ("--reviewer-token", "--fixer-token")),
+    ("a reader token", ("--read-token-file",)),
+    ("two Hermes profiles", ("--reviewer-profile", "--fixer-profile")),
+    ("and the public address GitHub's webhooks can reach", ("--ingress",)),
+)
+
+STEPS = (
+    Step("preflight", "Check this host", (), "nothing",
+         "what is missing to run a sandboxed turn, each with its fix", ""),
+    Step("try", "See one review", TRY_ASKS,
+         "a repository, a pull request number and a GitHub token that can read them",
+         "a review printed; nothing posted to GitHub and nothing installed", "try"),
+    Step("loop", "Install a loop", (), ", ".join(phrase for phrase, _flags in LOOP_NEEDS),
+         "reviews and fixes on every pull request, as `hermes dk setup` installs today", "setup",
+         tuple(flag for _phrase, flags in LOOP_NEEDS for flag in flags)),
+)
+
+
+def step(key: str) -> Step:
+    return next(found for found in STEPS if found.key == key)
+
+
+def after(key: str) -> Step | None:
+    """The step offered once ``key`` has worked, or ``None`` after the last."""
+    keys = [found.key for found in STEPS]
+    index = keys.index(key) + 1
+    return STEPS[index] if index < len(STEPS) else None
+
+
+def problem(ask: Ask, text: str) -> str:
+    """Why ``text`` is not an answer to ``ask``, or ""."""
+    return ask.check(str(text or "").strip())
+
+
+def describe() -> list[dict]:
+    """The list as plain data, for a face that cannot import this module (the desktop page)."""
+    return [{"key": found.key, "title": found.title, "needs": found.needs,
+             "result": found.result, "verb": found.verb,
+             "asks": [{"key": ask.key, "flag": ask.flag, "question": ask.question,
+                       "why": ask.why, "secret": ask.secret, "optional": ask.optional}
+                      for ask in found.asks]}
+            for found in STEPS]

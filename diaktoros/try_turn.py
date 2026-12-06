@@ -132,6 +132,9 @@ def _loop(repo: str, token_file: pathlib.Path, state: pathlib.Path) -> dict:
 FAILED_HEAD = ("The reviewer is told this, and a failed check is a blocking finding for it "
                "whether or not this repository requires that check; expect a block that is about "
                "CI, not the diff.")
+REFUSED_HEAD = ("The reviewer is told an approval is refused while CI is cancelled, unread or "
+                "missing a required check; expect no approval, for CI, not the diff.")
+LISTED, NAME_MAX = 3, 60        # names shown per kind, and each name's length (docs/commands.md)
 
 
 def ci_note(state, clean=str) -> str:
@@ -139,15 +142,18 @@ def ci_note(state, clean=str) -> str:
 
     The reviewer's prompt carries the same facts, and tells it a *failed* check is a blocking
     finding. On a repository whose policy is not the loop's, that turns a failing optional check
-    into the review's first finding; saying so first costs no model tokens. Only a
-    failed check gets that warning: a cancelled one is a re-run, and one still running or not
-    yet reported is merely not a pass.
+    into the review's first finding; saying so first costs no model tokens. A failed check gets
+    that warning. Every other head ``ci.approval_refusal`` refuses (cancelled, unreadable, a
+    required check not reported) gets ``REFUSED_HEAD``, since the prompt says an approval is
+    refused there too (#2912). A head that is only still running gets neither: it is not a pass,
+    and nothing refuses it.
 
     ``clean`` is applied to each check name *before* it is cut to length. Names are GitHub's
     text; a caller that redacts must do it on the whole name, because a secret cut in half no
     longer matches anything (#2903)."""
+    from .ci import approval_refusal
     if state is None:
-        return "CI at head: could not be read."
+        return "CI at head: could not be read. " + REFUSED_HEAD
     kinds = [("passed", state.passed), ("failed", state.failed), ("cancelled", state.cancelled),
              ("still running", state.pending), ("required but not reported", state.missing)]
     if not any(names for _kind, names in kinds):
@@ -155,10 +161,11 @@ def ci_note(state, clean=str) -> str:
     parts = []
     for kind, names in kinds:
         if names:
-            shown = ", ".join(str(clean(name))[:60] for name in names[:3])
-            more = f", and {len(names) - 3} more" if len(names) > 3 else ""
+            shown = ", ".join(str(clean(name))[:NAME_MAX] for name in names[:LISTED])
+            more = f", and {len(names) - LISTED} more" if len(names) > LISTED else ""
             parts.append(f"{len(names)} {kind}" + ("" if kind == "passed" else f" ({shown}{more})"))
-    return f"CI at head: {', '.join(parts)}." + (" " + FAILED_HEAD if state.failed else "")
+    warn = FAILED_HEAD if state.failed else REFUSED_HEAD if approval_refusal(state) else ""
+    return f"CI at head: {', '.join(parts)}." + (" " + warn if warn else "")
 
 
 def _prompt(loop: dict, repo: str, number: int, head: str):
