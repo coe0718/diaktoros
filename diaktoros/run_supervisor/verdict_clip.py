@@ -98,8 +98,9 @@ def clip(text: object, limit: int) -> str:
     """``text`` whole if it fits in ``limit`` bytes; otherwise its longest part that ends at a
     finding or paragraph and fits, with a note naming the findings left out and any it may cut
     short. A text with no findings, or whose first paragraph alone is past the limit, is cut by
-    bytes. Whatever the branch, the result is never longer than ``limit`` bytes (#2894)."""
-    text = text if isinstance(text, str) else ''
+    bytes. Whatever the branch, the result is never longer than ``limit`` bytes (#2894); a limit
+    below 0 counts as 0, so it gives an empty text rather than a slice from the end (#2898)."""
+    text, limit = (text if isinstance(text, str) else ''), max(limit, 0)
     data = text.encode()
     if len(data) <= limit:
         return text
