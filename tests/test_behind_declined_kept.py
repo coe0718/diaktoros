@@ -17,7 +17,7 @@ from test_base_merge import Base
 import test_behind_declined as declined   # its classes by module: not collected twice
 from unittest import mock
 
-from diaktoros import base_merge, behind_declined, config, observer, ready  # noqa: E402
+from diaktoros import base_merge, behind_declined, config, gh, merge_check, observer, ready  # noqa: E402
 from diaktoros import review_only_conflict, safe_push, watch_conflicts  # noqa: E402
 
 DECLINED_AT_MAIN = f"main {safe_push.WORKFLOWS}"
@@ -39,6 +39,21 @@ class LongBase(Base):
         [(args, kw)] = [(a, kw) for a, kw in self.notices if a[2] == "held"]
         self.assertEqual(kw["identity"], f"behind:{self.head}:{self.tip}")
         self.assertIn("scope cannot carry", kw["outcome"])
+
+    def test_the_posted_status_keeps_the_whole_cause_at_a_long_base(self):
+        # F3 (round 6): the status's middle cut takes no part of the cause at a long base name.
+        base_merge._remember(self.st, {}, f"7:{self.head}:{self.tip}", self.whole)
+        live = {**self.live, "base": {**self.live["base"], "sha": self.tip}}
+        state, summary = merge_check.decide(ready._mergeability(self.loop, self.st, live, live))
+        posted = []
+        with mock.patch.object(config, "reviewer_is_app", return_value=False), \
+                mock.patch.object(gh, "api", side_effect=lambda *a, **kw: posted.append(kw["body"])
+                                  or {"context": merge_check.NAME}):
+            merge_check.post(self.loop, 7, self.head, state, summary)
+        text = posted[0]["description"]
+        self.assertLessEqual(len(text), merge_check.STATUS_DESCRIPTION_MAX)
+        self.assertIn("the base changed workflow files the host can't push: a maintainer updates "
+                      "it on GitHub", text)
 
     def test_another_reason_is_not_a_decline(self):
         for why in ("3 file(s) conflict: a.py", self.whole[:150], self.whole + "!", None):

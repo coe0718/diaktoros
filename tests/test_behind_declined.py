@@ -77,7 +77,7 @@ class Workflows(WorkflowsBase):
         live = self.read()
         [(kind, said)] = ready._mergeability(self.loop, self.st, live, live)
         self.assertEqual(kind, ready.FAILURE)
-        self.assertTrue(said.startswith(ready.BEHIND + "; main changed workflow files"))
+        self.assertTrue(said.startswith(ready.BEHIND + "; the base changed workflow files"))
         # F3: the PAT reviewer's commit status, 140 characters with its middle cut.
         state, summary = merge_check.decide([(kind, said)])
         posted = []
@@ -154,7 +154,7 @@ class Ordinary(Base):
         self.assertNotIn("held", [args[2] for args, _kw in self.notices])
 
     def test_the_carry_still_reads_a_declined_head_as_only_behind(self):
-        said = ready.BEHIND + "; main changed workflow files the host can't push: ..."
+        said = ready.BEHIND + "; the base changed workflow files the host can't push: ..."
         with mock.patch.object(ready, "assess_kinds", return_value=[(ready.FAILURE, said)]), \
                 mock.patch("diaktoros.ci.read"):
             review, why = base_merge.source(self.loop, self.st, self.head, self.live,
@@ -222,6 +222,12 @@ class ReviewOnly(Base):
 
     def test_a_conflicted_one_goes_to_the_conflict_notice_instead(self):
         self.assertEqual(self.next(self.FACTS, live_state="dirty"), [])
+
+    def test_a_dry_merge_that_conflicts_is_no_workflow_decline_though_github_said_behind(self):
+        # F8 (round 6): GitHub's behind read, then a fetched tip that conflicts and adds workflows.
+        both = {**self.FACTS, "clean": False, "conflicted": ["a.py"]}
+        self.assertEqual(self.next(both), [])
+        self.assertEqual(behind_declined.reason(self.loop, self.st, 7, self.head, self.TIP), "")
 
 
 if __name__ == "__main__":

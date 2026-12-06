@@ -49,11 +49,18 @@ def _entry(st, number) -> dict:
     return entry if isinstance(entry, dict) else {}
 
 
+def workflow_only(facts) -> bool:
+    """A dry merge that was clean but brought workflow changes: a conflict, with or without
+    workflow changes, is the conflict notice's (review F8 on #2905)."""
+    return (isinstance(facts, dict) and bool(facts.get("workflows")) and facts.get("clean") is True
+            and not facts.get("conflicted"))
+
+
 def _review_only(loop: dict, entry: dict, head: str, tip: str) -> str:
-    """The review-only cache's decline at exactly (``head``, ``tip``): a dry merge that brought
-    workflow changes, with the host's update on (``watch_conflicts._review_only_next``)."""
+    """The review-only cache's decline at exactly (``head``, ``tip``): a clean dry merge that
+    brought workflow changes, with the host's update on (``watch_conflicts._review_only_next``)."""
     facts = entry.get("facts")
-    if (isinstance(facts, dict) and facts.get("workflows") and entry.get("head") == head
+    if (workflow_only(facts) and entry.get("head") == head
             and entry.get("base") == tip and entry.get("update") is True):
         return f"{loop['base']} {WORKFLOWS}"
     return ""
@@ -89,9 +96,10 @@ def line(loop: dict, st, number, head: str, tip: str) -> str:
 
 def short(loop: dict, st, number, head: str, tip: str) -> str:
     """``ready``'s words for it, or '': short enough that a commit status (140 characters, its
-    middle cut, ``merge_check.description``) still shows the cause and who acts."""
-    return (f"{loop['base']} changed workflow files the host can't push: a maintainer updates it "
-            "on GitHub") if reason(loop, st, number, head, tip) else ""
+    middle cut, ``merge_check.description``) still shows the cause and who acts, however long the
+    base's name: so it names none."""
+    return ("the base changed workflow files the host can't push: a maintainer updates it on "
+            "GitHub") if reason(loop, st, number, head, tip) else ""   # no base name: F3, round 6
 
 
 def outcome(loop: dict) -> str:
