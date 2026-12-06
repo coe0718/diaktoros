@@ -5,21 +5,18 @@
 into a PR that fell behind. A merge that brings workflow changes cannot be pushed: a push without
 the ``workflow`` scope may not carry them (``safe_push.WORKFLOWS``). The host declined such a merge
 correctly but said so only in its log, so ``explain`` read "nothing holds it" and no notice went
-out. Each path now records the decline here, per head, and sends one ``held`` notice per head and
-base tip; ``explain`` and ``ready`` (and so the merge check) read the record and name the reason
-and the step. Nothing is fetched to read it.
+out. Both paths already keep the decline, per (head, base tip): ``base_merge.TRIED`` and the
+review-only conflict cache. This module reads those records, so a decline recorded before it
+existed is read too, and nothing is fetched or written for it. ``explain`` and ``ready`` (and so
+the merge check) name the reason and the step, and each sweep that meets a declined pair sends
+the ``held`` notice, which the observer sends once per head and base tip (its identity).
 
-A new head (a maintainer's update, or any push) has no record, so the reason clears with it. A
-later tip of the base still carries the same workflow change, so a record made at an older tip
-still holds for its head.
+A new head (a maintainer's update, or any push) has no record, so the reason clears with it.
 """
 from __future__ import annotations
 
 from .safe_push import WORKFLOWS
 from .util import log
-
-FILE = "behind-declined.json"
-KEEP = 200
 
 
 def next_step(loop: dict, number) -> str:
@@ -28,36 +25,56 @@ def next_step(loop: dict, number) -> str:
             f"(`gh api -X PUT repos/{loop['repo']}/pulls/{number}/update-branch`)")
 
 
-def reason(st, number, head: str) -> str:
-    """Why the host will not bring this head up to date, when only a person can; else ''."""
+def _review_only(loop: dict, st, number, head: str) -> str:
+    """The review-only cache's decline at ``head``: a dry merge that brought workflow changes,
+    with the host's update on (``watch_conflicts._review_only_next``)."""
     try:
-        data = st.kv_get(st.dir / FILE, {})
+        data = st.kv_get(st.review_only_conflicts, {})
     except Exception:
         return ""
-    entry = data.get(f"{number}:{head}") if isinstance(data, dict) and head else None
-    why = entry.get("why") if isinstance(entry, dict) else None
-    return why if isinstance(why, str) and WORKFLOWS in why else ""
+    entry = data.get(str(number)) if isinstance(data, dict) else None
+    facts = entry.get("facts") if isinstance(entry, dict) else None
+    if (isinstance(facts, dict) and facts.get("workflows") and entry.get("head") == head
+            and entry.get("update") is True):
+        return f"{loop['base']} {WORKFLOWS}"
+    return ""
+
+
+def reason(loop: dict, st, number, head: str) -> str:
+    """Why the host will not bring this head up to date, when only a person can; else ''."""
+    from .base_merge import TRIED
+    if not head:
+        return ""
+    try:
+        tried = st.kv_get(st.dir / TRIED, {})
+    except Exception:
+        tried = {}
+    prefix = f"{number}:{head}:"
+    for key, why in reversed(list(tried.items()) if isinstance(tried, dict) else []):
+        if str(key).startswith(prefix) and isinstance(why, str) and WORKFLOWS in why:
+            return why
+    return _review_only(loop, st, number, head)
 
 
 def line(loop: dict, st, number, head: str) -> str:
-    """``explain``'s and ``ready``'s words for it, or ''."""
-    why = reason(st, number, head)
+    """``explain``'s words for it, with the step, or ''."""
+    why = reason(loop, st, number, head)
     return (f"behind {loop['base']}, and the host cannot bring it up to date: {why}; next: "
             f"{next_step(loop, number)}") if why else ""
 
 
-def remember(loop: dict, st, number: int, head: str, tip: str, why: str) -> None:
-    """Record a declined update and say so once, when only a person can act on it. Best
-    effort: a lost record or notice leaves the PR as it was before #2621."""
-    if WORKFLOWS not in str(why or ""):
+def short(loop: dict, st, number, head: str) -> str:
+    """``ready``'s words for it, or '': short enough that a commit status (140 characters, its
+    middle cut, ``merge_check.description``) still shows the cause and who acts."""
+    return (f"{loop['base']} changed workflow files the host can't push: a maintainer updates it "
+            "on GitHub") if reason(loop, st, number, head) else ""
+
+
+def notify(loop: dict, st, number: int, head: str, tip: str, why: str) -> None:
+    """Say a declined update once per head and base tip, when only a person can act on it. The
+    observer keeps the once (its identity), so every sweep that meets the pair may call this."""
+    if WORKFLOWS not in str(why or "") or not tip:
         return
-    try:
-        data = st.kv_get(st.dir / FILE, {})
-        data = data if isinstance(data, dict) else {}
-        data[f"{number}:{head}"] = {"why": str(why)[:200], "tip": tip}
-        st.kv_set(st.dir / FILE, dict(list(data.items())[-KEEP:]))
-    except Exception as exc:
-        log(f"#{number} @ {head[:7]} declined update not recorded: {type(exc).__name__}: {exc}")
     from . import observer
     try:
         observer.notify(loop, st, "held", number, head, identity=f"behind:{head}:{tip}",

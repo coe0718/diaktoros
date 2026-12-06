@@ -304,6 +304,8 @@ def update(loop: dict, st, number: int, head: str, live: dict) -> str:
            f"already tried at {tip[:7]}: {tried[key]}" if key in tried else
            _waits(loop, st, number, head, live, reviews))
     if why:
+        if key in tried:                # a declined pair is said once, by the observer (#2621)
+            behind_declined.notify(loop, st, number, head, tip, tried[key])
         log(f"#{number} @ {head[:7]} behind {loop['base']}, not merged in: {why}")
         return ""
     approval, no_carry = source(loop, st, head, live, raw, reviews)
@@ -333,7 +335,7 @@ def update(loop: dict, st, number: int, head: str, live: dict) -> str:
                                        behind=True, before_push=record)
     except safe_push.NotClean as exc:
         _remember(st, tried, key, str(exc))
-        behind_declined.remember(loop, st, number, head, tip, str(exc))      # #2621
+        behind_declined.notify(loop, st, number, head, tip, str(exc))        # #2621
         log(f"#{number} @ {head[:7]} behind {loop['base']}, not merged in: {exc}")
         return ""
     except broker.BrokerDenied as exc:       # a PushFailure too: the next sweep tries again

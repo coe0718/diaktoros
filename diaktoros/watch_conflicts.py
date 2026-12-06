@@ -138,10 +138,10 @@ def _review_only_next(loop: dict, st: state_mod.LoopState, number: int, head: st
                 st.review_only_conflict_set(
                     *key, facts, tried,
                     retry=isinstance(tried, review_only_conflict.Retry))
-        if attempt and not pushed and facts.get("workflows") and key[2] and key[3] \
+        if not pushed and facts.get("workflows") and key[2] and key[3] \
                 and (conflict_live.get(number) or {}).get("mergeable_state") == "behind":
-            behind_declined.remember(loop, st, number, head, key[2],       # #2621
-                                     f"{loop['base']} {safe_push.WORKFLOWS}")
+            behind_declined.notify(loop, st, number, head, key[2],         # #2621, cached too
+                                   f"{loop['base']} {safe_push.WORKFLOWS}")
         if pushed:
             base_merge.carry_grant(loop, st, number, head, pushed)
             log(f"#{number} @ {head[:7]} merged {loop['base']} in: {pushed[:7]}")

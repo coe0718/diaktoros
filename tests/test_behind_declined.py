@@ -1,83 +1,134 @@
 """#2621: a behind PR the host will not bring up to date, because the base changed workflow files,
-says so in ``ready`` (and so the merge check), in ``explain`` and in one notice per head and tip."""
+says so in ``ready`` (and so the merge check), in ``explain`` and in one notice per head and tip.
+
+The reason is read from the records the two update paths already keep, so a decline recorded
+before the reader existed is said too (review F1 on #2905)."""
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
-from types import SimpleNamespace
+import time
 import unittest
 from unittest import mock
 
 from test_base_merge import Base, git
-from diaktoros import base_merge, behind_declined, config, explain, observer, ready  # noqa: E402
-from diaktoros import review_only_conflict, safe_push, watch_conflicts  # noqa: E402
+from diaktoros import base_merge, behind_declined, config, explain, merge_check  # noqa: E402
+from diaktoros import observer, ready, review_only_conflict, safe_push, watch_conflicts  # noqa: E402
+from diaktoros import gh  # noqa: E402
+
+DECLINED = f"main {safe_push.WORKFLOWS}"
 
 
-class Workflows(Base):
+class WorkflowsBase(Base):
     """``update_behind`` meets a base that changed ``.github/workflows``."""
 
     def setUp(self):
         super().setUp()
-        flows = self.src / ".github" / "workflows"
-        flows.mkdir(parents=True)
-        (flows / "ci.yml").write_text("on: push\n")
+        self.add_to_main(".github/workflows/ci.yml", "on: push\n")
+
+    def add_to_main(self, path, text):
+        target = self.src / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
         git("-C", str(self.src), "add", "-A")
-        git("-C", str(self.src), "commit", "-qm", "CI (#2570)")
+        git("-C", str(self.src), "commit", "-qm", f"change {path}")
         self.tip = git("-C", str(self.src), "rev-parse", "HEAD")
         git("-C", str(self.src), "push", "-q", self.remote, "main")
 
     def held(self):
-        return [kw for args, kw in self.notices if args[2] == "held"]
+        return [kw["identity"] for args, kw in self.notices if args[2] == "held"]
 
-    def test_the_decline_is_recorded_and_said_once_per_head_and_tip(self):
+
+class Workflows(WorkflowsBase):
+    def test_each_sweep_at_a_declined_pair_says_it_and_a_new_tip_says_it_again(self):
         self.assertEqual(self.update(), "")
         self.assertEqual(self.remote_head(), self.head)
-        why = behind_declined.reason(self.st, 7, self.head)
-        self.assertIn(safe_push.WORKFLOWS, why)
-        [notice] = self.held()
-        self.assertEqual(notice["identity"], f"behind:{self.head}:{self.tip}")
-        self.assertIn("update-branch", notice["next_turn"])
-        self.update()                         # the same pair is not tried, nor said, again
-        self.assertEqual(len(self.held()), 1)
+        self.assertIn(safe_push.WORKFLOWS, behind_declined.reason(self.loop, self.st, 7, self.head))
+        first = f"behind:{self.head}:{self.tip}"
+        self.assertEqual(self.held(), [first])
+        self.update()           # the same pair: not tried again; the observer keeps the once
+        self.assertEqual(self.held(), [first, first])
+        self.add_to_main("d.py", "d\n")
+        self.update()
+        self.assertEqual(self.held(), [first, first, f"behind:{self.head}:{self.tip}"])
+        self.assertEqual(self.remote_head(), self.head)
 
-    def test_ready_names_it_and_a_new_head_clears_it(self):
+    def test_a_decline_recorded_before_the_reader_existed_is_read_and_said(self):
+        # F1: an install that declined this pair before #2621 holds only base_merge's record.
+        self.st.kv_set(self.st.dir / base_merge.TRIED, {f"7:{self.head}:{self.tip}": DECLINED})
+        with mock.patch.object(safe_push, "update_branch") as push:
+            self.assertEqual(self.update(), "")
+        push.assert_not_called()
+        self.assertEqual(self.held(), [f"behind:{self.head}:{self.tip}"])
+        self.assertEqual(behind_declined.reason(self.loop, self.st, 7, self.head), DECLINED)
+
+    def test_ready_and_the_posted_status_name_it_and_a_new_head_clears_it(self):
         self.update()
         live = dict(self.live)
         [(kind, said)] = ready._mergeability(self.loop, self.st, live, live)
         self.assertEqual(kind, ready.FAILURE)
-        self.assertTrue(said.startswith(ready.BEHIND + "; behind main, and the host cannot"))
-        self.assertIn(safe_push.WORKFLOWS, said)
-        self.assertIn("pulls/7/update-branch", said)
+        self.assertTrue(said.startswith(ready.BEHIND + "; main changed workflow files"))
+        # F3: the PAT reviewer's commit status, 140 characters with its middle cut.
+        state, summary = merge_check.decide([(kind, said)])
+        posted = []
+        with mock.patch.object(config, "reviewer_is_app", return_value=False), \
+                mock.patch.object(gh, "api", side_effect=lambda *a, **kw: posted.append(kw["body"])
+                                  or {"context": merge_check.NAME}):
+            merge_check.post(self.loop, 7, self.head, state, summary)
+        text = posted[0]["description"]
+        self.assertLessEqual(len(text), merge_check.STATUS_DESCRIPTION_MAX)
+        for words in ("behind", "changed workflow files the host can't push",
+                      "a maintainer updates it on GitHub"):
+            self.assertIn(words, text)
         moved = {**live, "head": {**live["head"], "sha": "f" * 40}}
         self.assertEqual(ready._mergeability(self.loop, self.st, moved, moved),
                          [(ready.FAILURE, ready.BEHIND)])
 
-    def test_explain_names_it_as_a_blocker(self):
-        self.update()
-        c = SimpleNamespace(loop=self.loop, st=self.st, number=7, head=self.head,
-                            short=self.head[:7], repo=self.loop["repo"], pr=self.live,
-                            pr_error="", state="open", blockers=[])
-        with mock.patch.object(explain, "_read_blockers"), \
-                mock.patch.object(explain, "_gate_blockers"), \
-                mock.patch.object(explain, "_run_blockers"), \
+
+class Explain(WorkflowsBase):
+    """F2: ``explain`` names it as a blocker, and its next step is the update, not a merge."""
+
+    LOCAL = {"held": {}, "queued_seat": "", "queued_reason": "", "inflight_review": False,
+             "inflight_fix": False, "marker": {}, "parked": False, "delivery_status": "",
+             "capacity": {"reviewer": (0, 1), "fixer": (0, 1)}, "stale_queues": [],
+             "seat": "", "queue": "", "inflight": "", "escalation": "", "sweep": ""}
+
+    def explain(self, state="behind"):
+        loop = {**self.loop, "reviewer_seat": "reviewer", "grace_min": 1, "marker_grace_min": 1,
+                "cooldown_h": 1, "ttl_min": 30, "inflight_ttl_min": 30,
+                "seats": {"reviewer": {"login": "rev", "route": "w-review"},
+                          "fixer": {"login": "fix", "route": "w-fix"}}}
+        pr = {**self.live, "mergeable_state": state, "title": "Fix widget",
+              "created_at": "2020-01-01T00:00:00Z"}
+        facts = {"pr": pr, "reviews": list(self.reviews), "armed": True, "read_at": time.time()}
+        with mock.patch.object(explain, "_explain_state", return_value=self.LOCAL), \
                 mock.patch("diaktoros.ci_decline.line", return_value=""):
-            explain._blockers(c)
-            self.assertEqual(len(c.blockers), 1)
-            self.assertIn("the host cannot bring it up to date", c.blockers[0])
-            c.blockers, c.pr = [], {**self.live, "mergeable_state": "clean"}
-            explain._blockers(c)
-            self.assertEqual(c.blockers, [])
+            return explain.explain(loop, self.st, 7, facts)
+
+    def test_an_approved_declined_head_is_updated_by_a_maintainer_not_merged(self):
+        self.update()
+        result = self.explain()
+        self.assertTrue(any("the host cannot bring it up to date" in b for b in result["blockers"]))
+        self.assertEqual(result["next"]["kind"], "operator")
+        self.assertIn("pulls/7/update-branch", result["next"]["action"])
+        self.assertNotIn("human merges", result["next"]["action"])
+
+    def test_a_pr_no_longer_behind_reads_as_before(self):
+        self.update()
+        result = self.explain(state="clean")
+        self.assertFalse(any("cannot bring it up to date" in b for b in result["blockers"]))
+        self.assertNotIn("update-branch", result["next"]["action"])
 
 
 class Ordinary(Base):
     def test_a_behind_pr_the_host_updates_says_nothing_new(self):
         self.assertTrue(self.update())
-        self.assertEqual(behind_declined.reason(self.st, 7, self.head), "")
+        self.assertEqual(behind_declined.reason(self.loop, self.st, 7, self.head), "")
         self.assertEqual(ready._mergeability(self.loop, self.st, self.live, self.live),
                          [(ready.FAILURE, ready.BEHIND)])
         self.assertNotIn("held", [args[2] for args, _kw in self.notices])
 
     def test_the_carry_still_reads_a_declined_head_as_only_behind(self):
-        said = ready.BEHIND + "; behind main, and the host cannot bring it up to date: ..."
+        said = ready.BEHIND + "; main changed workflow files the host can't push: ..."
         with mock.patch.object(ready, "assess_kinds", return_value=[(ready.FAILURE, said)]), \
                 mock.patch("diaktoros.ci.read"):
             review, why = base_merge.source(self.loop, self.st, self.head, self.live,
@@ -88,30 +139,37 @@ class Ordinary(Base):
 class ReviewOnly(Base):
     """``review_only_update`` meets the same base."""
 
-    def next(self, facts, live_state="behind"):
+    FACTS = {"fork": False, "clean": True, "merged": [], "conflicted": [], "workflows": True,
+             "error": ""}
+
+    def next(self, facts, live_state="behind", assess=None):
         notices = []
         with mock.patch.object(config, "review_only_update", return_value=True), \
                 mock.patch.object(base_merge, "in_flight", return_value=""), \
-                mock.patch.object(review_only_conflict, "assess", return_value=facts), \
+                mock.patch.object(review_only_conflict, "assess",
+                                  side_effect=assess or (lambda *a, **kw: dict(facts))), \
                 mock.patch.object(review_only_conflict, "update",
                                   return_value=("", "the base changed workflow files")), \
                 mock.patch.object(observer, "notify",
                                   side_effect=lambda *a, **kw: notices.append((a, kw))):
             watch_conflicts._review_only_next(self.loop, self.st, 7, self.head, "owner", "t" * 40,
                                               {7: {"mergeable_state": live_state}})
-        return [kw for args, kw in notices if args[2] == "held"]
+        return [kw["identity"] for args, kw in notices if args[2] == "held"]
 
-    FACTS = {"fork": False, "clean": True, "merged": [], "conflicted": [], "workflows": True,
-             "error": ""}
+    def test_a_behind_review_only_pr_is_said_and_read_from_the_cache(self):
+        self.assertEqual(self.next(self.FACTS), [f"behind:{self.head}:{'t' * 40}"])
+        self.assertEqual(behind_declined.reason(self.loop, self.st, 7, self.head), DECLINED)
 
-    def test_a_behind_review_only_pr_records_it_and_says_so(self):
-        [notice] = self.next(dict(self.FACTS))
-        self.assertEqual(notice["identity"], f"behind:{self.head}:{'t' * 40}")
-        self.assertIn(safe_push.WORKFLOWS, behind_declined.reason(self.st, 7, self.head))
+    def test_a_pair_cached_before_the_reader_existed_is_said_without_assessing(self):
+        # F1: the cache a pre-#2621 sweep wrote; a cached pair is not assessed again.
+        self.st.review_only_conflict_set(7, self.head, "t" * 40, True, dict(self.FACTS),
+                                         "the base changed workflow files")
+        never = mock.Mock(side_effect=AssertionError("assessed again"))
+        self.assertEqual(self.next(self.FACTS, assess=never), [f"behind:{self.head}:{'t' * 40}"])
+        self.assertEqual(behind_declined.reason(self.loop, self.st, 7, self.head), DECLINED)
 
     def test_a_conflicted_one_goes_to_the_conflict_notice_instead(self):
-        self.assertEqual(self.next(dict(self.FACTS), live_state="dirty"), [])
-        self.assertEqual(behind_declined.reason(self.st, 7, self.head), "")
+        self.assertEqual(self.next(self.FACTS, live_state="dirty"), [])
 
 
 if __name__ == "__main__":
