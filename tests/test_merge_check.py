@@ -183,24 +183,6 @@ class Kinds(KindsBase):
                                           reviews=at_cap), ready.FAILURE)
             self.assertFalse(any("awaiting" in text for _, text in self.kinds(reviews=at_cap)))
 
-    def test_a_ruled_reason_links_the_ruling_comment_only_when_it_was_posted(self):
-        # #2889: the red check said "a person decides" with no way to the ruling's comment.
-        self.st.breach.parent.mkdir(parents=True, exist_ok=True)
-        state_mod._atomic_write(self.st.breach, {"acme/widgets#7": {
-            "pr": 7, "head": HEAD, "rounds": 3, "cap": 3, "reason": "r", "at": "now",
-            "status": "adjudicating"}})
-        at_cap = spent_cap() + [review("APPROVED")]
-        for comment, ends in ((991, "a new head); the ruling: "
-                                    "https://github.com/acme/widgets/pull/7#issuecomment-991"),
-                              (None, "a new head)")):
-            with self.subTest(comment), \
-                    mock.patch.object(explain, "_ruled", return_value="REJECT"), \
-                    mock.patch.object(explain, "_ruling", return_value=("REJECT", 12.5)), \
-                    mock.patch.object(views, "ruling_comment_id", return_value=comment) as read:
-                [text] = [t for _, t in self.kinds(reviews=at_cap) if "adjudicator ruled" in t]
-                self.assertTrue(text.endswith(ends), text)
-                read.assert_called_once_with(mock.ANY, "acme/widgets", 7, HEAD, 12.5)
-
     def test_a_cap_marker_the_live_count_no_longer_reaches_does_not_hold(self):
         # #1468: a dismissed verdict or a raised cap ends a parked cap marker (gate.breach_holds),
         # as in the watchdog and explain. A cap still spent, unreadable reviews and an operator's
@@ -374,6 +356,83 @@ class ShadowKinds(__import__("test_shadow_escalate_ruling").Base):
                         "created,updated) VALUES('later','dl',?,7,?,'shadow','running',0,'tl',?,?)",
                         (fg.REPO, fg.HEAD, time.time() + 100, time.time() + 100))
         self.assertEqual(self.state()[0], "pending")
+
+
+class RulingLinked(__import__("test_shadow_escalate_ruling").Base):
+    """#2889 on a real run ledger: ``ready``'s reason for a ruled escalation, as ``refresh`` posts
+    it in a check run and in a commit status, links the ruling's PR comment only when it was
+    posted; on a shadow escalation, only that of the ruling answering the newest shadow review."""
+
+    def setUp(self):
+        super().setUp()
+        for patch in (mock.patch.object(ready.gate_failures, "open_for", return_value=[]),
+                      mock.patch.object(gate.shadows, "shadow_state", return_value=("", "", ""))):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def ruling(self, comment, cid=None, shadow_run=None):
+        """A REJECT ruling at the head, newer than every row before it."""
+        import time
+        self.n += 1
+        now = time.time() + self.n
+        with closing(sqlite3.connect(self.db)) as con, con:
+            con.execute("INSERT INTO rulings(run_id,repo,pr,head,turn_key,verdict,body,created,"
+                        "updated,shadow_run,comment,comment_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (f"r{self.n}", "owner/one", 7, HEAD, "breach:1", "REJECT", "because", now,
+                         now, shadow_run, comment, cid))
+
+    def posted(self):
+        """``(check run summary, commit status body)`` that ``refresh`` writes for PR 7."""
+        import test_fixer_gating as fg
+        import test_shadow_escalate_ruling as ser
+        pr = {**fg.LIVE, "mergeable": True, "mergeable_state": "clean"}
+        kinds = ready.assess_kinds(self.loop, self.st, pr, ser.APPROVED,
+                                   ci.CIState(passed=["tests"]), pr)
+        app = {"reviewer_seat": "r[bot]", "apps": {"r[bot]": {"app_id": 1, "key_file": "/k"}},
+               "seats": {"reviewer": {"login": "r[bot]"}}}
+        pat = {"reviewer_seat": "rev", "apps": {}, "tokens": {"rev": "/t"}, "merge_check": "on",
+               "seats": {"reviewer": {"login": "rev"}}}
+        bodies = []
+        for mode in (app, pat):
+            self.st.kv_set(self.st.dir / merge_check.FILE, {})
+            with mock.patch.object(gh, "api", side_effect=lambda *a, body=None, **k: bodies.append(
+                    body) or {"id": 55, "context": "diaktoros/review"}), \
+                    mock.patch.object(protection, "read",
+                                      return_value=protection.Protection(sources=[1])), \
+                    mock.patch.object(ready, "collect_kinds", return_value=([pr], {7: kinds}, "")):
+                self.assertEqual(merge_check.refresh({**self.loop, **mode}, self.st), 1)
+        [run, status] = bodies
+        self.assertEqual(status["description"], "Not mergeable: escalated: the adjudicator ruled "
+                         "REJECT at head aaaaaaa; a person decides (merge, close, or push a new "
+                         "head)")       # the words, not cut for the link
+        return run["output"]["summary"], status
+
+    def test_a_ruled_head_links_the_rulings_comment_only_when_it_was_posted(self):
+        self.mark_escalated(by="operator")
+        self.ruling("posted", 991)
+        summary, status = self.posted()
+        link = "https://github.com/owner/one/pull/7#issuecomment-991"
+        self.assertIn(f"a person decides (merge, close, or push a new head); the ruling: {link}",
+                      summary)
+        self.assertEqual(status.get("target_url"), link)
+        for comment, cid in (("denied", None), ("uncertain", 994), ("none", None)):
+            with self.subTest(comment):
+                self.ruling(comment, cid)                       # the newest ruling: not posted
+                summary, status = self.posted()
+                self.assertNotIn("issuecomment", summary)
+                self.assertNotIn("target_url", status)
+
+    def test_a_shadow_escalation_links_the_ruling_that_answers_its_newest_review(self):
+        # The newest ruling at the head answers an earlier shadow review; ``ready`` names the one
+        # answering the newest (#1144), so the link must be that ruling's comment too.
+        self.mark_escalated()
+        self.shadow("REQUEST_CHANGES")
+        self.ruling("posted", 991, shadow_run=f"s{self.n}")
+        self.ruling("posted", 992, shadow_run="s-earlier")
+        summary, status = self.posted()
+        link = "https://github.com/owner/one/pull/7#issuecomment-991"
+        self.assertIn(f"; the ruling: {link}", summary)
+        self.assertEqual(status.get("target_url"), link)
 
 
 class RulingComment(unittest.TestCase):
@@ -657,27 +716,6 @@ class Posting(unittest.TestCase):
             "Not mergeable: changes requested at this head xxx"), body["description"])
         self.assertLessEqual(len(body["description"]), merge_check.STATUS_DESCRIPTION_MAX)
         self.assertNotIn("run_id", self.memory()["7"])
-
-    def test_a_ruled_red_check_links_the_ruling_comment_in_both_modes(self):
-        # #2889: a commit status takes the link as its target_url (its one line keeps the words);
-        # a check run shows it in the summary. A ruling with no posted comment links nothing.
-        link = "https://github.com/acme/widgets/pull/7#issuecomment-991"
-        ruled = ("escalated: the adjudicator ruled REJECT at head aaaaaaa; a person decides "
-                 "(merge, close, or push a new head)")
-        self.kinds = {7: [(ready.FAILURE, ruled + ready.RULING_LINK + link)]}
-        self.assertEqual(self.refresh(), 1)
-        self.assertIn(link, self.calls[0][2]["output"]["summary"])
-        self.loop.update(reviewer_seat="rev", apps={}, tokens={"rev": "/t"}, merge_check="on",
-                         seats={"reviewer": {"login": "rev"}})
-        for reason, target in ((ruled + ready.RULING_LINK + link, link), (ruled, None)):
-            with self.subTest(target):
-                self.calls.clear()
-                self.st.kv_set(self.st.dir / merge_check.FILE, {})
-                self.kinds = {7: [(ready.FAILURE, reason)]}
-                self.assertEqual(self.refresh(), 1)
-                [(_path, _method, body, _login)] = self.calls
-                self.assertEqual(body.get("target_url"), target)
-                self.assertEqual(body["description"], "Not mergeable: " + ruled)
 
     def test_off_reads_and_writes_nothing(self):
         for loop in ({**self.loop, "merge_check": "off"},
