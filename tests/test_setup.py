@@ -242,6 +242,44 @@ class Setup(unittest.TestCase):
                 "--read-token", t.READ_LOGIN, "--read-token-file", str(t.READ_PAT),
                 *[f"--{key}={value}" for key, value in self.paths.items()], *extra]
 
+    def test_init_interrupted_after_its_config_is_written_names_what_finishes_it(self):
+        """A re-run keeps a loop that has a config, so Ctrl-C partway through init must not be
+        answered with "run it again": the half-installed loop would be kept, never finished."""
+        from diaktoros import routes
+        from diaktoros.cli import common as cli_common
+        steps = {"_install_routes": False, "_install_shims": True}   # step: routes written by then
+        for step, routed in steps.items():
+            with self.subTest(step), patch.object(cli_common, step, side_effect=KeyboardInterrupt):
+                rc, out = self.setup_cli(*self.flags())
+            self.assertEqual(rc, 130, out)
+            self.assertTrue(LOOP_FILE.exists(), "the config init wrote is still there")
+            names = cli_common._routes_of(config.load_id(LOOP_ID)).values()
+            self.assertEqual([bool(routes.route(name)) for name in names], [routed] * len(names))
+            self.assertIn(f"hermes dk uninstall --loop {LOOP_ID}\nthen run setup again.", out)
+            self.assertNotIn("Run it again to go on", out)
+            self.assertNotIn("Traceback", out)
+            # What a re-run does without that: keeps the loop, which is why it is not the advice.
+            rc, again = self.setup_cli(*self.flags())
+            self.assertIn(f"loop {LOOP_ID!r} is configured — kept as it is", again)
+            # And the advice works: uninstall clears it, then setup installs the whole loop.
+            rc, gone = t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
+            self.assertEqual((rc, LOOP_FILE.exists()), (0, False), gone)
+            self.assertEqual([bool(routes.route(name)) for name in names], [False] * len(names))
+            rc, out = self.setup_cli(*self.flags())
+            self.assertEqual(rc, 0, out)
+            self.assertTrue(all(routes.route(name) for name in names), out)
+            t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
+
+    def test_init_interrupted_before_it_writes_anything_is_safe_to_run_again(self):
+        from diaktoros.cli import common as cli_common
+        with patch.object(cli_common, "_write_config", side_effect=KeyboardInterrupt):
+            rc, out = self.setup_cli(*self.flags())
+        self.assertEqual((rc, LOOP_FILE.exists()), (130, False), out)
+        self.assertIn("Run it again to go on", out)
+        self.assertNotIn("uninstall", out)
+        rc, out = self.setup_cli(*self.flags())
+        self.assertEqual(rc, 0, out)
+
     def shim_jobs(self):
         return [job for job in self.hermes.jobs if job.get("name") == cli.SHARED_JOB_NAME]
 

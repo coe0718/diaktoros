@@ -17,7 +17,7 @@ from . import checks as cli_checks
 from . import common as cli_common
 from . import install as cli_install
 from . import seat_flags
-from .prompts import _agree, _ask
+from .prompts import HALF_INSTALLED, STOPPED, _agree, _ask
 from ..config import lists
 from ..config import prices
 from ..config import settings_form
@@ -328,7 +328,7 @@ def cmd_setup(args) -> int:
     try:
         return _setup(args)
     except KeyboardInterrupt:
-        print("\nStopped. Setup is safe to run again: what is already in place is kept.")
+        print(STOPPED)
         return 130
 
 
@@ -409,7 +409,14 @@ def _setup_loop(args, repo: str, loop_id: str,
         if not _agree("Install this loop?", True, interactive, True):
             print("setup stopped: nothing installed")
             return 1, admin
-        if _verb(*argv) == 2:
+        try:
+            installed = _verb(*argv)
+        except KeyboardInterrupt:
+            if not (config.config_dir() / f"{loop_id}.json").exists():
+                raise           # stopped before init wrote anything
+            print(HALF_INSTALLED.format(loop=loop_id, admin=f" --admin-token {admin}" * bool(admin)))
+            return 130, admin
+        if installed == 2:
             print("\nsetup stopped: init failed — see above; re-running setup is safe")
             return 2, admin
     return None, admin

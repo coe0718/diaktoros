@@ -1,9 +1,18 @@
-"""The two questions a terminal command asks: an answer, and a yes or no.
+"""What ``setup`` asks at a terminal (an answer; a yes or no) and says when interrupted.
 
 Split from ``cli/setup_command.py``, which imports them under the same names (patch them there,
 where ``setup`` reads them).
 """
 from __future__ import annotations
+
+STOPPED = ("\nStopped: setup did not finish. Run it again to go on; what is already in place is "
+           "kept.")
+# init takes its config back when a step fails, not when one is interrupted, and a re-run keeps a
+# loop that has a config: this names what finishes the install, where "run it again" would not.
+HALF_INSTALLED = ("\nStopped while init was installing loop {loop!r}: its config is written, its "
+                  "routes, shims or hooks may not be.\nRunning setup again would keep the loop as "
+                  "it is and not finish it. Remove it first:\n  hermes dk uninstall --loop "
+                  "{loop}{admin}\nthen run setup again.")
 
 
 def _ask(question: str, default: str, interactive: bool) -> str:

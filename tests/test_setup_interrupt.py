@@ -15,7 +15,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import commands_doc  # noqa: E402
 from diaktoros.cli import prompts, setup_command  # noqa: E402
 
-SAID = "\nStopped. Setup is safe to run again: what is already in place is kept.\n"
+SAID = prompts.STOPPED + "\n"
 
 
 class Interrupt(unittest.TestCase):
@@ -48,6 +48,14 @@ class Interrupt(unittest.TestCase):
                 self.assertTrue(out.endswith(SAID), out)
                 self.assertTrue(out.startswith("hermes dk setup — acme/widgets"))
                 self.assertNotIn("Traceback", out)
+
+    def test_what_it_says(self):
+        self.assertEqual(prompts.STOPPED, "\nStopped: setup did not finish. Run it again to go on; "
+                                          "what is already in place is kept.")
+
+    def test_the_half_installed_advice_carries_the_hook_admin_setup_was_given(self):
+        said = prompts.HALF_INSTALLED.format(loop="widgets", admin=" --admin-token octo")
+        self.assertIn("\n  hermes dk uninstall --loop widgets --admin-token octo\nthen run", said)
 
     def test_any_other_failure_still_surfaces_as_it_did(self):
         with self.assertRaises(RuntimeError):
