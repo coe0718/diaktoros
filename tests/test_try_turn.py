@@ -193,6 +193,7 @@ class Turn(unittest.TestCase):
                                   reasoning_effort="")
         self.reviewer.credential_provider.return_value = None
         self.github, self.seen, self.scratch = [], {}, []
+        self.last_words = "last words"               # the end of what the sandbox prints
         self.files = ([], "")                        # what GitHub answers for the PR's file list
         self.agent = lambda sock: broker_ipc.request("review", verdict="REQUEST_CHANGES",
                                                      body=BODY, socket_path=sock)
@@ -214,9 +215,10 @@ class Turn(unittest.TestCase):
             diff=(pathlib.Path(kw["review_dir"]) / "pr.diff").exists(),
             answer=self.agent(str(pathlib.Path(kw["broker_socket_dir"]) / "broker.sock")))
         self.scratch.append(checkout)
-        return subprocess.CompletedProcess([], self.seen.get("exit", 0), "out", "last words")
+        return subprocess.CompletedProcess([], self.seen.get("exit", 0), "out", self.last_words)
 
-    def review(self, **changes):
+    def review(self, call=None, **changes):
+        """``try_turn.review`` behind the stand-ins; or ``call()``, for a caller of it (the command)."""
         api = ApiServer(location=f"{self.fx._codeload.base}/acme-widgets-{self.fx.head}.tar.gz")
         self.addCleanup(api.close)
         self.fx._codeload.body = self.fx.tarball
@@ -248,6 +250,8 @@ class Turn(unittest.TestCase):
                 mock.patch.object(try_turn.tempfile, "TemporaryDirectory", side_effect=temp), \
                 mock.patch.object(contained, "run", side_effect=self.run_sandbox):
             try:
+                if call is not None:
+                    return call()
                 return try_turn.review(kw.pop("token_file", self.s.token_file), **kw)
             finally:
                 self.loop_brokers = loop_broker.call_count

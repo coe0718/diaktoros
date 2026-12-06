@@ -169,7 +169,7 @@ def pr_record(loop: dict, row, reviews, comments=None, seen: list | None = None)
     newest = [(review_id, f"### {title}\n", body) for _, review_id, title, body in reversed(items)]
     left_out = "[…truncated by the host: {} earlier verdict(s) or answer(s) are left out]"
     cap = RECORD_BYTES - len(left_out.format(RECORD_BYTES).encode())   # room for that note
-    room = cap - sum(len(head.encode()) + 16 for _, head, _ in newest)   # 16: a clip's own tail
+    room = cap - sum(len(head.encode()) + 7 for _, head, _ in newest)   # 7: an '(empty)' body
     budgets = verdict_clip.shares([len(str(body or '').encode()) for *_, body in newest], room,
                                   RECORD_ITEM_BYTES, RECORD_ITEM_FLOOR)
     parts, total = [], 0
