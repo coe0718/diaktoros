@@ -2,7 +2,7 @@
 
 ``diaktoros:hold`` applied by a maintainer, or a maintainer's ``/loop hold`` comment, holds the
 PR; ``/loop release`` lifts either kind, removing the label only a label hold. The latest valid event wins. Only
-``config.maintainers`` count (``triage.maintainers`` plus ``operator_agents``, #757; the
+``config.maintainers`` count (``maintainers``, the operator and ``operator_agents``, #757; the
 maintainers stand on their own, with or without ``triage.fix_label``): anyone else's label or
 comment is ignored and logged. A loop with neither has nobody who can hold, so the hold can
 never fire there.
@@ -50,7 +50,7 @@ def decide(loop: dict, number: int, events: list, comments: list) -> dict | None
         if who not in allowed:
             if kind != "unlabel":      # anyone may remove their own mistake; it lifts nothing
                 log(f"#{number}: ignored {kind} by {who or '?'} "
-                    "— not in triage.maintainers or operator_agents")
+                    "— not a maintainer, the operator or in operator_agents")
             continue
         if kind == "release":
             held = None

@@ -324,6 +324,10 @@ def _init_settings(args, d: dict) -> dict:
         "review_only": ([name.strip() for name in str(d["review_only"]).split(",") if name.strip()]
                         if getattr(args, "review_only", None) is None
                         else [name for name in args.review_only if name.strip()]),
+        # The logins trusted to direct the loop, triage on or off (#1222).
+        "maintainers": ([name.strip() for name in str(d["maintainers"]).split(",") if name.strip()]
+                        if getattr(args, "maintainer", None) is None
+                        else [name for name in args.maintainer if name.strip()]),
         # Agents that post as the operator's account (#757).
         "operator_agents": ([name.strip() for name in str(d["operator_agents"]).split(",")
                              if name.strip()]
@@ -1080,6 +1084,8 @@ def _init_review_only_flags(init) -> None:  # noqa: ANN001
                            "plugin setting, else no cap)")
     init.add_argument("--review-only", action="append", default=None,
                       help="a GitHub login whose PRs the reviewer reviews but the fixer never touches (repeat it, or comma-separated) (default: the plugin setting)")
+    init.add_argument("--maintainer", action="append", default=None,
+                      help="a GitHub login trusted to direct the loop, triage on or off: its comments reach the seats and its re-request starts a fresh review (repeat it, or comma-separated) (default: the plugin setting)")
     init.add_argument("--operator-agent", action="append", default=None,
                       help="a GitHub login of an agent that posts as the operator's own account; its comments reach the seats as maintainer data, labelled operator agent (repeat it, or comma-separated) (default: the plugin setting)")
 

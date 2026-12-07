@@ -661,7 +661,7 @@ def _next_run(c) -> tuple[str, str]:
         kind = "retry"
         action = (f"a review run for head {c.short}: the pending request for "
                   f"{c.loop['reviewer_seat']} started none. A request counts only from a fixer, the "
-                  "reviewer or a maintainer (triage.maintainers); anyone else's is ignored. Run "
+                  "reviewer or a maintainer (maintainers); anyone else's is ignored. Run "
                   f"`hermes dk review --loop {c.loop['id']} --pr {c.number}` (or ask again as "
                   "one of them); if it came from one, "
                   f"`trace --loop {c.loop['id']}` its delivery to see why the gate declined")

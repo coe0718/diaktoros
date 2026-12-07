@@ -72,19 +72,24 @@ def check_triage(loop: dict) -> list[doctor.Check]:
     checks.append(doctor.Check("triage:fix_authors", doctor.VERIFIED,
                                f"{', '.join(sorted(issue_inputs.fix_authors(loop)))} (triage.authors, "
                                f"plus the loop's own filing identities: {', '.join(own) or 'none'})"))
-    # #1217: with no maintainers, no comment reaches the seats and no re-request starts a review.
-    names = sorted(config.maintainers(loop))
-    agents = config.operator_agents(loop)
-    people = [n for n in names if n not in agents]       # #757: agents are named apart
-    checks.append(doctor.Check("triage:maintainers", doctor.VERIFIED,
-                               f"{', '.join(people) or 'none in person'}"
-                               + (f" · operator agents: {', '.join(sorted(agents))}" if agents else "")
-                               + " (their comments reach both seats)") if names else
-                  doctor.Check("triage:maintainers", doctor.UNKNOWN,
-                               "no maintainers: no one's PR or issue comments reach the seats, and no "
-                               "re-request starts a fresh review",
-                               f"run `hermes dk triage --loop {loop['id']} --maintainer <login>`"))
     return checks
+
+
+def check_maintainers(loop: dict) -> doctor.Check:
+    """Who directs the loop (#1217), whether triage is on or off (#1222): with no maintainers, no
+    comment reaches the seats and no re-request starts a fresh review."""
+    agents, operator = config.operator_agents(loop), config.operator_login(loop)
+    people = [n for n in config.listed_maintainers(loop) if n not in agents | {operator}]
+    named = (people + ([f"{operator} (the operator: the reader's login)"] if operator else []))
+    if not (named or agents):
+        return doctor.Check("maintainers", doctor.UNKNOWN,
+                            "no maintainers: no one's PR or issue comments reach the seats, and no "
+                            "re-request starts a fresh review",
+                            f"run `hermes dk set --loop {loop['id']} --maintainer <login>`")
+    return doctor.Check("maintainers", doctor.VERIFIED,
+                        f"{', '.join(named) or 'none in person'}"      # #757: agents named apart
+                        + (f" · operator agents: {', '.join(sorted(agents))}" if agents else "")
+                        + " (their comments reach both seats)")
 
 
 def check_adjudicator_profile(loop: dict) -> doctor.Check:

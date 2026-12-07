@@ -187,15 +187,8 @@ def normalize_triage(raw, loop: dict, where: str) -> dict:
         if not isinstance(login, str) or login != login.strip() or not login:
             raise config.ConfigError(f"{where}: triage.login must be a GitHub login")
         out["login"] = login.lower()
-    # The maintainers are trusted for more than issue fixes (#1217): their comments reach both
-    # seats (#511), their re-request starts a fresh review (#375), they hold a PR (#477). So they
-    # stand on their own, with or without a fix label, and turning fixes off keeps them.
-    maintainers = raw.get("maintainers")
-    if maintainers not in (None, []):
-        if (not isinstance(maintainers, list)
-                or not all(isinstance(m, str) and m.strip() for m in maintainers)):
-            raise config.ConfigError(f"{where}: triage.maintainers must be a list of GitHub logins")
-        out["maintainers"] = sorted({m.strip().lower() for m in maintainers})
+    # The maintainers are trusted for more than issue fixes (#1217), so they live at the loop's
+    # top level (#1222): ``lists.check_maintainers`` has already moved an old block's list up.
     if raw.get("fix_daily_turns") not in (None, ""):
         out["fix_daily_turns"] = config.validate_daily_turns(raw["fix_daily_turns"],
                                                     "triage.fix_daily_turns", where)
@@ -208,8 +201,8 @@ def normalize_triage(raw, loop: dict, where: str) -> dict:
         if fix_label.casefold() in {x.casefold() for x in out["labels"]}:
             raise config.ConfigError(f"{where}: triage.fix_label must not be one of triage.labels — the "
                               "triage seat could then hand issues to the fixer itself")
-        if not out.get("maintainers"):
-            raise config.ConfigError(f"{where}: triage.fix_label needs triage.maintainers: the logins "
+        if not config.listed_maintainers(loop):
+            raise config.ConfigError(f"{where}: triage.fix_label needs maintainers: the logins "
                               "whose applying it hands an issue to the fixer")
         out["fix_label"] = fix_label
         auto = raw.get("auto_fix_labels")

@@ -518,6 +518,8 @@ DOCTOR_FIXTURE_CHECKS = frozenset({
     "fixer-push", "sandbox:caps",
     # Signing what the loop posts (#197): on by default, so the fixture reads as on.
     "attribution",
+    # #1222: who directs the loop, triage on or off (the reader's login counts as the operator).
+    "maintainers",
     # Commit authorship (#757): commits that show as a seat's with no seat turn behind them.
     "authorship",
     "token:rev-coach", "token:dev-fixer", "token:read-acct", "read_token",

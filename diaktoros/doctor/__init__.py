@@ -1190,6 +1190,7 @@ def check_loop(loop: dict, offline: bool = False) -> list[Check]:
         checks.append(seat_checks.check_adjudicator_profile(loop))
     if config.triage_enabled(loop):
         checks.extend(seat_checks.check_triage(loop))
+    checks.append(seat_checks.check_maintainers(loop))      # triage on or off (#1222)
     checks.extend(seat_checks.check_seat_models(loop))
     checks.extend(seat_checks.check_seat_extras(loop))
     checks.append(check_fixer_push(loop))

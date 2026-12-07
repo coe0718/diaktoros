@@ -269,6 +269,29 @@ def check_operator_agents(value, loop: dict, where: str) -> list[str]:
     return names
 
 
+def check_maintainers(loop: dict, where: str) -> tuple[list[str], object]:
+    """``maintainers`` (#1222) and the ``triage`` block without its old ``maintainers``: the
+    logins trusted to direct the loop live at the top level, so turning triage off (which clears
+    its block) keeps them. An old loop file's ``triage.maintainers`` is moved up, joined with any
+    top-level list, so no loop ends up holding both and none is dropped."""
+    names = check_maintainer_logins(loop.get("maintainers"), loop, where)
+    triage = loop.get("triage")
+    if not isinstance(triage, dict) or triage.get("maintainers") in (None, []):
+        return names, triage
+    old = triage["maintainers"]
+    if not isinstance(old, list) or not all(isinstance(m, str) and m.strip() for m in old):
+        raise config.ConfigError(f"{where}: triage.maintainers must be a list of GitHub logins")
+    moved = _check_login_list(list(dict.fromkeys(m.strip().lower() for m in old)),
+                              "triage.maintainers", where)
+    return (list(dict.fromkeys(names + moved)),
+            {key: value for key, value in triage.items() if key != "maintainers"})
+
+
+def check_maintainer_logins(value, loop: dict, where: str) -> list[str]:  # noqa: ARG001
+    """``maintainers`` alone (#1222): GitHub logins, lowercased, unique (``set --maintainer``)."""
+    return _check_login_list(value, "maintainers", where)
+
+
 def _check_login_list(value, key: str, where: str) -> list[str]:
     """A list of GitHub logins, lowercased, unique, at most ``REVIEW_ONLY_MAX`` (``review_only``
     and ``operator_agents``)."""

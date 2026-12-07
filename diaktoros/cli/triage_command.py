@@ -24,6 +24,7 @@ def _triage_lines(loop: dict) -> list[str]:
     if not triage.get("route"):
         return [f"[{loop['id']}] issue triage: off"]
     seat = (loop.get("seats") or {}).get("triage") or {}
+    maintainers = config.listed_maintainers(loop)       # top level since #1222
     return [f"[{loop['id']}] issue triage: on — route {triage['route']} · profile "
             f"{triage['profile']} · labels as {config.triage_login(loop)}",
             f"  authors: {', '.join(triage['authors'])}",
@@ -31,15 +32,15 @@ def _triage_lines(loop: dict) -> list[str]:
             f"  comment: {'allowed' if triage['comment'] else 'off (labels only)'}"
             + (f" · daily cap {seat['daily_turns']}" if seat.get("daily_turns") else ""),
             (f"  issue fixes: label {triage['fix_label']!r} by "
-             f"{', '.join(triage['maintainers'])} hands an issue to the fixer"
+             f"{', '.join(maintainers)} hands an issue to the fixer"
              f" · at most {config.seat_daily_turns(loop, 'issue_fixer')} a day"
              + ("" if config.unattended_fixer_push_enabled(loop) else
                 f" — OFF until unattended fixer pushes are on: "
                 f"{config.fixer_push_enable_command(loop)}")) if triage.get("fix_label")
             else "  issue fixes: off (--fix-label LABEL --maintainer LOGIN turns them on)",
-            ("  maintainers: " + ", ".join(triage["maintainers"])
+            ("  maintainers: " + ", ".join(maintainers)
              + " (their comments reach both seats; their re-request starts a fresh review)")
-            if triage.get("maintainers") else
+            if maintainers else
             "  maintainers: none — no one's comments reach the seats, and no re-request starts a "
             "fresh review (--maintainer LOGIN)",
             _auto_offer_line(triage)]
@@ -103,6 +104,14 @@ def _mapped_tokens(args, loop: dict) -> dict | None:
     return tokens
 
 
+def _off_refusal(loop: dict, given: list[str]) -> str:
+    """Why a change to triage's settings is refused while triage is off."""
+    return (f"refused: issue triage is off on {loop['id']}, so {', '.join(given)} would change "
+            f"nothing; add --enable (with {', '.join(config.TRIAGE_ENABLE_FLAGS)}) to turn it on"
+            + (f"; maintainers don't need triage: `hermes dk set --loop {loop['id']} --maintainer "
+               "LOGIN` (#1222)" if "--maintainer" in given else ""))
+
+
 def cmd_triage(args) -> int:
     """Turn issue triage (#213) on or off for one loop, or show it.
 
@@ -123,9 +132,7 @@ def cmd_triage(args) -> int:
                 print(line)
             return 0
         if not (loop.get("triage") or {}).get("route"):
-            print(f"refused: issue triage is off on {loop['id']}, so {', '.join(given)} would "
-                  f"change nothing; add --enable (with {', '.join(config.TRIAGE_ENABLE_FLAGS)}) "
-                  "to turn it on")
+            print(_off_refusal(loop, given))
             return 2
         args.enable = True      # triage is on: apply the flags as --enable would (#527)
     admin = args.admin_token or None
@@ -190,11 +197,10 @@ def cmd_triage(args) -> int:
     if login:
         block["login"] = login
     # The maintainers and the issue-fix daily cap stand on their own (#1217): turning issue
-    # fixes off (--fix-label '') keeps them. --maintainer '' clears the list.
+    # fixes off (--fix-label '') keeps them. --maintainer '' clears the list. The maintainers live
+    # at the loop's top level (#1222), so turning triage off keeps them too.
     wanted = [m for m in args.maintainer or [] if m.strip()]
-    maintainers = (wanted if wanted else [] if args.maintainer else current.get("maintainers") or [])
-    if maintainers:
-        block["maintainers"] = maintainers
+    maintainers = (wanted if wanted else [] if args.maintainer else config.listed_maintainers(loop))
     # The issue-fix daily cap (#247); omitted keeps the current one, 0 the default.
     fix_cap = (current.get("fix_daily_turns") if args.fix_daily_turns is None
                else args.fix_daily_turns or None)
@@ -226,7 +232,8 @@ def cmd_triage(args) -> int:
             seat["daily_turns"] = args.daily_turns
         seats["triage"] = seat
     try:
-        updated = config.normalize({**loop, "triage": block, "tokens": tokens, "seats": seats})
+        updated = config.normalize({**loop, "triage": block, "maintainers": maintainers,
+                                    "tokens": tokens, "seats": seats})
         if not config.profile_exists(updated["triage"]["profile"]):
             raise config.ConfigError(f"no Hermes profile named {updated['triage']['profile']!r} "
                                      f"(looked in {config.profiles_root()})")
@@ -333,8 +340,8 @@ def add_triage(sub) -> None:  # noqa: ANN001
     triage.add_argument("--maintainer", action="append", default=[],
                         help="a maintainer's login (repeatable; '' clears the list): their "
                              "comments reach both seats, their re-request starts a fresh review, "
-                             "and their applying --fix-label hands an issue to the fixer. Kept "
-                             "when --fix-label '' turns issue fixes off")
+                             "and their applying --fix-label hands an issue to the fixer. Writes "
+                             "the loop's maintainers, kept when triage or its fixes are turned off")
     triage.add_argument("--daily-turns", type=int, default=None,
                         help="at most this many triage turns per day (0 removes the cap)")
     triage.add_argument("--fix-daily-turns", type=int, default=None,

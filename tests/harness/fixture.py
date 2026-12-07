@@ -215,6 +215,13 @@ elif "/compare/" in path:
     print(json.dumps({"status": "identical", "ahead_by": 0}))
 elif path.endswith("/git/ref/heads/main"):
     print(json.dumps({"ref": "refs/heads/main", "object": {"type": "commit", "sha": "c" * 40}}))
+elif re.search(r"/issues/\\d+/(events|comments)(?:\\?.*)?$", path):
+    # A PR's issue events and comments (the maintainer-hold read, #477; every loop reads it once
+    # its reader is the operator, #1222): world "issue_events"/"issue_comments" per PR, else none.
+    number, kind = re.search(r"/issues/(\\d+)/(events|comments)", path).groups()
+    page = re.search(r"[?&]page=(\\d+)", path)
+    items = (world.get("issue_" + kind) or {}).get(number, [])
+    print(json.dumps(items if not page or page.group(1) == "1" else []))
 elif "/pulls?" in path:
     print(json.dumps([p for p in world["prs"].values() if p.get("state") == "open"]))
 elif n_of(path) is not None:

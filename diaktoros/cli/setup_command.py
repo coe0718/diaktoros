@@ -282,6 +282,9 @@ def _setup_setting_argv(args, d: dict, interactive: bool) -> list[str]:
                                        "never touches, comma-separated (blank: none)",
                                        d["review_only"], interactive).split(",") if name.strip()])
     argv += [f"--review-only={name.strip()}" for name in reviewed]
+    maintainers = (args.maintainer if getattr(args, "maintainer", None) is not None else
+                   [name for name in str(d["maintainers"]).split(",") if name.strip()])
+    argv += [f"--maintainer={name.strip()}" for name in maintainers]      # #1222
     agents = (args.operator_agent if getattr(args, "operator_agent", None) is not None else
               [name for name in str(d["operator_agents"]).split(",") if name.strip()])
     argv += [f"--operator-agent={name.strip()}" for name in agents]
