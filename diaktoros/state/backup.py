@@ -62,6 +62,7 @@ import zlib
 
 from .ledger import LOCK_WAIT_S, read_only
 from ..config import credentials
+from ..config import install_marker
 from .. import config, route_intent, routes, run_supervisor, util
 
 VERSION = 1
@@ -333,6 +334,13 @@ def _listed_files(loops: list[dict]) -> tuple[list[tuple[pathlib.Path, pathlib.P
     cfg = config.config_dir()
     for path in sorted(cfg.glob("*.json")) if cfg.is_dir() else []:
         if path.is_file() and not path.is_symlink():
+            # A loop whose install has not finished (#2923) is archived as what it is: its
+            # marker goes with it, and first, so a restore never has the config without it.
+            # Looked for after the config was seen: a config exists only while its marker
+            # does, until the install finishes.
+            marker = install_marker.path(path.stem)
+            if marker.is_file() and not marker.is_symlink():
+                files.append((marker, marker, "file"))
             files.append((path, path, "file"))
     for key in ("runtime", "pacing"):
         path = config.host_path(key)

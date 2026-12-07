@@ -621,7 +621,9 @@ using the same code as the command named in it:
    as defaults. It shows `init`'s dry run, asks you to confirm, then runs `init`. A loop that
    already exists is kept as it is. A loop whose install did not finish is not kept: setup
    says so and asks whether to take it back (`uninstall`) and install it again. It never does
-   that unasked; with `--yes` it prints the command and stops.
+   that unasked: with `--yes` it prints the command and stops, with `--dry-run` it says what it
+   would ask and changes nothing, and a loop that serves another repository is refused as
+   usual, not offered for removal.
 3. **The watchdog.** It schedules the shared watchdog job, only if it is missing.
 4. **Checks.** It runs [`doctor`](#doctor) and [`selftest --no-model`](#selftest). Any ❌ stops it
    here, with the fix line above. If the [onboarding record](#onboard) already has `identities`
@@ -815,7 +817,9 @@ command and every gate says its install did not finish, and `doctor` and `arm` a
 stop on it. Your other loops are not affected. Take it back with [`uninstall`](#uninstall) and
 install it again, or run [`setup`](#setup), which offers both. While another `init` or
 `uninstall` is still working on the same loop, the message says that instead, and a second
-`init` of it is refused. Nothing finishes a half-made install in place.
+`init` of it is refused. Nothing finishes a half-made install in place. A
+[`backup`](#backup) taken meanwhile carries the marker with the config, so a restore brings the
+loop back unfinished, not as one that runs.
 
 ```bash
 hermes dk init --repo "<owner>/<repository>" --fixer "<fixer-login>" --reviewer "<reviewer-login>" --fixer-profile "<fixer-profile>" --reviewer-profile "<reviewer-profile>" --read-token "<reader-login>" --token "<reader-login>=<absolute-reader-token-file>" --token "<reviewer-login>=<absolute-reviewer-token-file>" --token "<fixer-login>=<absolute-fixer-token-file>" --host "<gateway-origin>" --hooks --admin-token "<reader-login>" --schedule 15m --dry-run

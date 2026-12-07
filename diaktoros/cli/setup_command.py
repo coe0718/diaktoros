@@ -8,6 +8,7 @@ Its argument parser is ``setup_parser``.
 """
 from __future__ import annotations
 
+import contextlib
 import pathlib
 import shlex
 import sys
@@ -376,16 +377,21 @@ def _setup(args) -> int:
     return _setup_arm(args, loop_id, admin, interactive)
 
 
-def _take_back(loop_id: str, admin: str, interactive: bool) -> int | None:
+def _take_back(loop_id: str, admin: str, interactive: bool, dry_run: bool) -> int | None:
     """A loop whose install did not finish (#2923): taken back when the operator agrees, so the
     install can run again. ``None`` then; else the exit code setup stops with. Never unattended:
-    ``--yes`` answers the questions of an install, not whether to remove one."""
+    ``--yes`` answers the questions of an install, not whether to remove one. And never in a dry
+    run, which asks nothing and removes nothing."""
     if install_marker.state(loop_id) == "installing":
         print(f"   ❌ {install_marker.refusal(loop_id)}")
         return 2
     flags = [f"--loop={loop_id}", *([f"--admin-token={admin}"] if admin else [])]
     print(f"   ⚠ loop {loop_id!r} was being installed and the install did not finish. It is not "
           "run, and keeping it would not finish it.")
+    if dry_run:
+        print(f"   would ask whether to take it back (`hermes dk uninstall {' '.join(flags)}`) "
+              "and install it again; a dry run changes nothing")
+        return 0
     if not _agree("Take it back and install it again?", True, interactive, False):
         print(f"\nsetup stopped: take it back with `hermes dk uninstall {' '.join(flags)}`, "
               "then run setup again")
@@ -403,13 +409,11 @@ def _setup_loop(args, repo: str, loop_id: str,
     print("\n2. The loop")
     existing = (config.config_dir() / f"{loop_id}.json").exists()
     admin = args.admin_token or ""
-    if existing and install_marker.state(loop_id):
-        if (rc := _take_back(loop_id, admin, interactive)) is not None:
-            return rc, admin
-        existing = False
     if existing:
-        try:
-            loop = config.load_id(loop_id)
+        unfinished = bool(install_marker.state(loop_id))
+        try:        # an unfinished one is read to see whose it is, as a listing reads it
+            with install_marker.listing() if unfinished else contextlib.nullcontext():
+                loop = config.load_id(loop_id)
         except config.ConfigError as exc:
             print(f"   ❌ loop {loop_id!r} exists but does not load: {exc}")
             return 2, admin
@@ -417,9 +421,14 @@ def _setup_loop(args, repo: str, loop_id: str,
             print(f"   ❌ loop {loop_id!r} serves {loop['repo']}, not {repo} — pass --id to name "
                   "a new loop")
             return 2, admin
-        print(f"   ✅ loop {loop_id!r} is configured — kept as it is (change it with `hermes "
-              f"dk set --loop {loop_id}`)")
-    else:
+        if unfinished:               # after the two checks above: it is this repository's loop
+            if (rc := _take_back(loop_id, admin, interactive, args.dry_run)) is not None:
+                return rc, admin
+            existing = False
+        else:
+            print(f"   ✅ loop {loop_id!r} is configured — kept as it is (change it with `hermes "
+                  f"dk set --loop {loop_id}`)")
+    if not existing:
         argv, admin = _setup_init_argv(args, repo, loop_id, interactive)
         print("   init dry run:")
         if _verb(*argv, "--dry-run") != 0:
