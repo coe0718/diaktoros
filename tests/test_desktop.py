@@ -715,12 +715,15 @@ class Package(unittest.TestCase):
         for path in (PLUGIN_JS, ROOT / "dashboard" / "manifest.json"):
             self.assertRegex(path.read_text(), r"controls? .{0,40}(not wired yet|are wired)", path.name)
 
-    def test_drain_confirmed_docstring_names_sent_not_started(self):
+    def test_drain_confirmed_docstring_ties_started_to_the_gate_acknowledgement(self):
+        # #1417: a confirmed drain reports "started" only with the gate's acknowledgement of its
+        # claim; a 2xx without it is "not started", and "sent" is no longer an outcome.
         from diaktoros import one_shot_action
         doc = one_shot_action.drain_confirmed.__doc__
         outcomes = doc.split("each queued entry is reported:")[1].split("Nothing process-wide")[0]
-        self.assertIn("``sent``", outcomes)
-        self.assertNotIn("``started``", outcomes)
+        self.assertIn("``started`` (the gate acknowledged this drain's claim", outcomes)
+        self.assertIn("``not started``", outcomes)
+        self.assertNotIn("``sent``", outcomes)
 
     def test_plugin_js_names_the_package_and_ships_off(self):
         source = PLUGIN_JS.read_text()

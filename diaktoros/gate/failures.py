@@ -55,7 +55,7 @@ import time
 import traceback
 from collections.abc import Callable
 
-from .. import config, gh
+from .. import config, drain_ack, gh
 from ..util import flock_held, iso_at, log, register_lock
 from .. import envnames
 
@@ -1212,8 +1212,11 @@ def resolve_in_process(gate: str, payload, started: float | None = None) -> None
 
 
 def _resolve_completed(payload, key: str, redrive: bool, started_wall: float) -> None:
-    """:func:`run`'s event completed: settle its earlier failure in every ledger, and the
-    GitHub read it owned."""
+    """:func:`run`'s event completed: answer a confirmed drain's claim (``drain_ack``), settle
+    its earlier failure in every ledger, and the GitHub read it owned. An answer that could not
+    be settled leaves the failure open, so the watchdog re-drives it again (#2937, F8)."""
+    if not drain_ack.gate_ended({}):
+        return
     how = (f"re-driven by the watchdog; completed at {iso_at(time.time())}" if redrive
            else f"event completed on a later delivery at {iso_at(time.time())}")
     for ledger in _ledgers_for(payload):
@@ -1371,8 +1374,9 @@ def run(gate: str, main: Callable[[], None]) -> None:
         f"; {then}")
     if alarm:
         signal.setitimer(signal.ITIMER_REAL, 0)
+    drain_ack.gate_ended(entry)
     if kind in ("incomplete", DEFERRED):
-        raise SystemExit(0)   # the gate already printed its [SILENT]; the ledger tells them apart
+        raise SystemExit(0)   # printed [SILENT]; the ledger tells them apart
     raise SystemExit(3 if kind == "timeout" else 143 if kind == "stopped" else 2)
 
 

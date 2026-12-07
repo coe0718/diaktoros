@@ -148,7 +148,17 @@ written. Desktop still refuses re-review until its confirmed control is wired to
 point; `--another-round` and `--reconsider` stay host-CLI only. The drain's
 entry point (`one_shot_action.drain_confirmed`, #1047) binds a confirmed queue snapshot: if the
 seat's live queue is not that queue, nothing is started, dropped or pruned. Each queued run's
-outcome is reported, and a partial or uncertain one is not success. Desktop still refuses drain
+outcome is reported, and a partial or uncertain one is not success. A queued run is reported
+started only when the gate acknowledges that drain's claim (#1417). The drain's route POST
+carries the claim's id in a host-set payload field (`diaktoros_drain_claim`), which only the
+host can set because it signs route POSTs. The gate writes the acknowledgement only when its
+own enqueue armed the turn (not a run another event had already armed) and it removed the queue
+entry it read, and that entry carries that same claim, so a forged field, a replaced entry or an
+unrelated run at the same head is never counted as a start. Any other answer the gate gives is
+recorded as its reason, never as a start, and written only once the gate has finished all its
+work: an answer from a delivery that did not complete (a GitHub read that failed before or after
+the answer, or a crash, timeout or stop) is recorded as unsettled (the watchdog may re-drive that delivery and start the run), so the drain
+reports it as uncertain and never hands the claimed entry back; only the re-drive that settles clears the mark, and only while the entry is still that mark. Desktop still refuses drain
 until its confirmed control is wired to that entry point. No route invokes a subprocess CLI or
 monkeypatches the host to make a button work. A CLI drain exits 0 when the watchdog script returned and prints that queue
 and run outcomes are unconfirmed; 0 does not prove the sweep covered the queue (a held
