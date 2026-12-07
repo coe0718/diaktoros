@@ -1,0 +1,106 @@
+"""The gate's acknowledgement of a confirmed drain's claim (#1417).
+
+A confirmed drain (``one_shot_action.drain_confirmed``) claims each queue entry before its route
+POST: the entry gets ``drain: {"at", "id"}``, where ``id`` is a fresh uuid (``drain._claim_and_wake``).
+The POST carries that id in a host-set payload field (``FIELD``). Route POSTs are signed by the
+host with the route's secret, and GitHub never sets this field, so no outside sender can.
+
+The run ledger keys a turn by repo, PR, head, seat and turn key, not by delivery, so a ledger row
+cannot say which POST queued it: an unrelated same-head run, or a replaced queue entry, looks the
+same (the #1407 review, rounds 4 to 6). The acknowledgement is what ties a start to one claim.
+``gate.block_pr_agent`` writes it only when it scheduled the turn and the queue entry it observed
+is the claimed one (``acknowledge``). The drain reads and removes it (``take``) and reports
+``started`` only when it is there.
+
+The record lives in ``<state_dir>/drain-acks.json`` as ``{claim: {run, outcome, seat, key, head,
+at}}``. ``run`` is the run ledger's id for the turn, or None when the ledger could not be read.
+The newest ``KEEP`` records are kept, so an acknowledgement no drain took (a drain that stopped
+before it read its answer) does not grow the file without bound.
+"""
+from __future__ import annotations
+
+import re
+import sqlite3
+import time
+from pathlib import Path
+
+from .util import log
+
+# The host-set route payload field that carries a confirmed drain's claim id.
+FIELD = "diaktoros_drain_claim"
+FILE = "drain-acks.json"
+KEEP = 200
+_CLAIM = re.compile(r"[0-9a-f]{32}")
+
+
+def claim_of(payload: object) -> str:
+    """The drain claim a route payload carries, or ``""``: only a 32-character lowercase hex
+    uuid (``uuid.uuid4().hex``, as the drain writes it) is accepted."""
+    claim = payload.get(FIELD) if isinstance(payload, dict) else None
+    return claim if isinstance(claim, str) and _CLAIM.fullmatch(claim) else ""
+
+
+def with_claim(payload: dict, claim: str) -> dict:
+    """A copy of ``payload`` carrying ``claim`` in ``FIELD``."""
+    return {**payload, FIELD: claim}
+
+
+def acknowledge(loop: dict, st, claim: str, *, seat: str, key: str, number: int, head: str,
+                turn_key: str, outcome: str) -> None:
+    """Record that the gate scheduled the turn for ``claim`` (``outcome`` is the ledger's
+    ``enqueued``, ``rearmed`` or ``pending``). The caller has checked that this is a scheduled
+    turn and that the queue entry it observed carries this claim. Raises when it cannot write."""
+    record = {"run": _run_id(loop["repo"], number, head, seat, turn_key), "outcome": outcome,
+              "seat": seat, "key": key, "head": head, "at": time.time()}
+    path = st.dir / FILE
+    with st.locked():
+        data = _records(st)
+        data[claim] = record
+        newest = sorted(data.items(), key=lambda item: _at(item[1]))[-KEEP:]
+        st.kv_set_strict(path, dict(newest))
+
+
+def take(st, claim: str) -> dict | None:
+    """The acknowledgement of ``claim``, removed from the file; None when the gate wrote none.
+    A record that cannot be removed is not returned, so it is never read twice."""
+    if not claim:
+        return None
+    with st.locked():
+        data = _records(st)
+        record = data.pop(claim, None)
+        if not isinstance(record, dict):
+            return None
+        try:
+            st.kv_set_strict(st.dir / FILE, data)
+        except Exception as exc:  # noqa: BLE001 - an unremoved record is not reported started
+            log(f"drain acknowledgement for {record.get('key')} could not be removed: {exc}")
+            return None
+    return record
+
+
+def _records(st) -> dict:
+    data = st.kv_get(st.dir / FILE, {})
+    return data if isinstance(data, dict) else {}
+
+
+def _at(record: object) -> float:
+    at = record.get("at") if isinstance(record, dict) else None
+    return at if isinstance(at, (int, float)) and not isinstance(at, bool) else 0.0
+
+
+def _run_id(repo: str, number: int, head: str, seat: str, turn_key: str) -> str | None:
+    """The run ledger's id for this turn identity (the ledger's unique index), or None when the
+    ledger is missing or cannot be read. Never creates the ledger."""
+    from . import run_supervisor
+    from .state import ledger
+    path = Path(run_supervisor.production_ledger())
+    if not path.exists():
+        return None
+    try:
+        with ledger.connect(path, timeout=ledger.LOCK_WAIT_S) as con:
+            row = con.execute("SELECT id FROM runs WHERE repo=? AND pr=? AND head=? AND seat=? "
+                              "AND turn_key=?", (repo, number, head, seat, turn_key)).fetchone()
+    except sqlite3.Error as exc:
+        log(f"drain acknowledgement: the run ledger could not be read ({exc})")
+        return None
+    return row[0] if row else None

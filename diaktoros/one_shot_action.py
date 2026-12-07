@@ -416,21 +416,23 @@ def drain_confirmed(loop, seat, expected):
     ``expected`` is the ``drain_snapshot`` that was shown. If the seat's live queue is not that
     queue, nothing is started, dropped or pruned (``stale``). Otherwise the watchdog's own
     per-entry checks run, up to the seat's free slots, and each queued entry is reported:
-    ``sent`` (the route accepted the POST; never "started"), ``left`` (still queued),
-    ``dropped`` (no longer a valid request) or ``uncertain`` (a POST that may have been sent).
-    Nothing process-wide changes: the GitHub budget, log lines and decision recorder are this
-    call's (``gh.gate_scope``, ``util.gate_call``), as for the review entry point (#1046).
+    ``started`` (the gate acknowledged this drain's claim, naming the run), ``not started``
+    (the route accepted the POST, but the gate scheduled no turn for this claim), ``left``
+    (still queued), ``dropped`` (no longer a valid request) or ``uncertain`` (a POST that may
+    have been sent). Nothing process-wide changes: the GitHub budget, log lines and decision
+    recorder are this call's (``gh.gate_scope``, ``util.gate_call``), as for the review entry
+    point (#1046).
 
-    Returns ``{"ok", "status", "sent", "outcomes"}``. ``status`` is ``stale``, ``refused``,
+    Returns ``{"ok", "status", "started", "outcomes"}``. ``status`` is ``stale``, ``refused``,
     ``nothing queued``, ``nothing to start`` (every entry was dropped as no longer valid),
-    ``sent`` (at least one request sent and answered, none left queued), ``partial`` (some
-    left queued) or ``unknown`` (an uncertain POST, or the budget ran out). ``sent`` means the
-    route accepted the POST, never "started", and is not success (``ok`` is false): nothing
-    ties a run in the ledger to one POST, so whether a run started is the run ledger's to say
-    (``status``), as for ``hermes dk drain``, until the gate acknowledges the claim (#1417).
+    ``started`` (at least one run started, none left queued or not started), ``partial`` (some
+    left queued or not started) or ``unknown`` (an uncertain POST, or the budget ran out).
+    ``started`` counts only entries the gate acknowledged (#1417): its run ledger turn was
+    scheduled for this drain's claim, so an unrelated same-head run or a replaced entry never
+    counts.
     """
     from . import util
-    out = {"ok": False, "status": "refused", "sent": 0, "outcomes": []}
+    out = {"ok": False, "status": "refused", "started": 0, "outcomes": []}
     why = _drain_refusal(loop, seat, expected)
     if why:
         out["outcomes"].append({"key": "", "number": None, "outcome": "refused", "why": why})
@@ -442,7 +444,7 @@ def drain_confirmed(loop, seat, expected):
     try:
         with util.gate_call(), gh.gate_scope(time.monotonic() + budget,
                                              per_call=min(watchdog.WATCHDOG_PER_CALL_S, budget)):
-            sent = watchdog.drain(loop, state_mod.state_for(loop), seat, quiet=True,
+            started = watchdog.drain(loop, state_mod.state_for(loop), seat, quiet=True,
                                      expected=expected, report=report)
     except gh.GateBudgetExceeded:
         # Starts already made stand; every confirmed entry not reached is left (F3).
@@ -451,7 +453,7 @@ def drain_confirmed(loop, seat, expected):
         report += [{"key": key, "number": _queue_number(key), "outcome": "left",
                     "why": "the GitHub budget ran out before it was reached"}
                    for key, *_rest in expected if key not in seen]
-        out.update(status="unknown", sent=sum(e["outcome"] == "sent" for e in report),
+        out.update(status="unknown", started=sum(e["outcome"] == "started" for e in report),
                    outcomes=report)
         return out
     outcomes = {entry["outcome"] for entry in report}
@@ -461,17 +463,14 @@ def drain_confirmed(loop, seat, expected):
         status = "nothing queued"
     elif "uncertain" in outcomes:
         status = "unknown"
-    elif "left" in outcomes:
+    elif "left" in outcomes or "not started" in outcomes:
         status = "partial"
-    elif not sent:
+    elif not started:
         status = "nothing to start"     # every entry was dropped as no longer a valid request
     else:
-        status = "sent"
-    # ``sent`` is not success (#1047's amended "Done when"): the route accepted the POST, and
-    # whether a run started is unconfirmed until the gate acknowledges the claim (#1417).
-    out.update(ok=status in ("nothing queued", "nothing to start"), status=status,
-               sent=sent,
-               outcomes=report)
+        status = "started"              # each start is the gate's acknowledgement (#1417)
+    out.update(ok=status in ("nothing queued", "nothing to start", "started"), status=status,
+               started=started, outcomes=report)
     return out
 
 

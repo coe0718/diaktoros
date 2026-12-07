@@ -313,7 +313,7 @@ def _hold_for_missing_runtime(loop: dict, st: state_mod.LoopState, seat: str, nu
 
 def block_pr_agent(loop: dict, st: state_mod.LoopState, seat: str,
                    number: int, head: str, on_queued=None, *, turn_key: str = '',
-                   on_push_off=None) -> None:
+                   on_push_off=None, drain_claim: str = '') -> None:
     """Durably enqueue an isolated turn; NEVER return a gateway-dispatch payload.
 
     An absent/invalid private runtime configuration is a visible fail-closed hold.
@@ -321,6 +321,8 @@ def block_pr_agent(loop: dict, st: state_mod.LoopState, seat: str,
     before launching a detached worker. No checkout or agent runs in this script.
     A fixer turn on a loop without unattended pushes is held instead (``hold_fixer_push_off``),
     and ``on_push_off`` (when given) is the notice sent in place of ``on_queued``.
+    ``drain_claim`` is a confirmed drain's claim id from the route payload (#1417,
+    ``drain_ack.claim_of``): a scheduled turn acknowledges it (``_acknowledge_drain``).
     """
     from ..run_supervisor import RECONSIDER_KEY, FixerPushDisabled
 
@@ -336,6 +338,8 @@ def block_pr_agent(loop: dict, st: state_mod.LoopState, seat: str,
                 # Only the gate removes its observed queue entry, and only once a turn is
                 # really armed (#729): a ``duplicate <state>`` scheduled nothing.
                 st.queue_pop_if(seat, key, queued)
+                _acknowledge_drain(loop, st, seat, number, head, turn_key, queued, drain_claim,
+                                   outcome)
             else:
                 on_queued = None   # no "queued" notice for a turn that will never run
                 # Keep the observed row, but say why: the watchdog must tell this confirmed
@@ -363,17 +367,7 @@ def block_pr_agent(loop: dict, st: state_mod.LoopState, seat: str,
                 on_queued = None   # a held reconsider is never replayed: no notice (#1994)
             final = _hold_for_missing_runtime(loop, st, seat, number, head, queued, exc)
     if push_off:
-        # Checked before the runtime: a turn that could never publish is not worth a worker.
-        # The hold reason keeps the exact enable command at its front (#81) — every surface
-        # (``is_fixer_push_hold``, explain, the watchdog) matches on those words — with the
-        # policy denial named after it.
-        reason = config.fixer_push_hold_reason(loop)
-        denial = fixer_push_denial(loop, context=f"#{number} @ {head[:7]} ")
-        if denial:
-            reason = f"{reason} {denial}"
-        hold_fixer_push_off(loop, st, number, head, reason)
-        final = (f"{seat} turn held: {reason}", "held")
-        log(f"#{number} @ {head[:7]} fixer held: {reason}")
+        final = _hold_push_off(loop, st, seat, number, head)
     notice = on_push_off if push_off and on_push_off is not None else on_queued
     if notice is not None:
         try:
@@ -381,6 +375,45 @@ def block_pr_agent(loop: dict, st: state_mod.LoopState, seat: str,
         except Exception as exc:
             log(f"#{number} @ {head[:7]} observer notice failed: {type(exc).__name__}: {exc}")
     silence(*final)
+
+
+def _hold_push_off(loop: dict, st: state_mod.LoopState, seat: str, number: int,
+                   head: str) -> tuple[str, str]:
+    """``block_pr_agent``'s hold for a fixer turn on a loop without unattended pushes. Returns
+    the ``silence`` answer.
+
+    Checked before the runtime: a turn that could never publish is not worth a worker. The hold
+    reason keeps the exact enable command at its front (#81) — every surface
+    (``is_fixer_push_hold``, explain, the watchdog) matches on those words — with the policy
+    denial named after it."""
+    reason = config.fixer_push_hold_reason(loop)
+    denial = fixer_push_denial(loop, context=f"#{number} @ {head[:7]} ")
+    if denial:
+        reason = f"{reason} {denial}"
+    hold_fixer_push_off(loop, st, number, head, reason)
+    log(f"#{number} @ {head[:7]} fixer held: {reason}")
+    return (f"{seat} turn held: {reason}", "held")
+
+
+def _acknowledge_drain(loop: dict, st: state_mod.LoopState, seat: str, number: int, head: str,
+                       turn_key: str, queued, claim: str, outcome: str) -> None:
+    """Acknowledge a confirmed drain's claim for a turn this gate scheduled (#1417).
+
+    Written only when the queue entry this gate observed is that claim, at this head: a
+    replaced entry, a re-drive, or a payload field no drain claim matches writes nothing. Never
+    fails the gate: a turn is scheduled either way, and a missing acknowledgement only makes the
+    drain report it as not started."""
+    drain = queued.get("drain") if isinstance(queued, dict) else None
+    if not claim or not isinstance(drain, dict) or drain.get("id") != claim \
+            or queued.get("head") != head:
+        return
+    from .. import drain_ack
+    try:
+        drain_ack.acknowledge(loop, st, claim, seat=seat, key=seat_key(loop, number),
+                              number=number, head=head, turn_key=turn_key, outcome=outcome)
+    except Exception as exc:  # noqa: BLE001 - the turn is scheduled; the drain says not started
+        log(f"#{number} @ {head[:7]} {seat} drain acknowledgement not written: "
+            f"{type(exc).__name__}: {exc}")
 
 
 def isolation_block(loop: dict, number: int, workspace: dict | None, seat: str) -> dict:

@@ -1091,7 +1091,11 @@ now runs as a call bound to a confirmed head (#1046), with nothing process-wide 
 page's confirmed control for it is a follow-up. A drain
 would start queued work for a seat and may lead to GitHub writes. Its core entry point now
 binds the confirmed queue snapshot (#1047: if the seat's queue changed, nothing starts) and
-reports each queued run's outcome; the page's control for it is a follow-up too. These are disclosed refusals, not
+reports each queued run's outcome; the page's control for it is a follow-up too. It reports a
+run as started only when the gate acknowledged that drain's claim, naming the run (#1417); a
+request the route accepted without that acknowledgement is reported as not started, with what
+the queue says now. The watchdog's sweep and `hermes dk drain` send no claim, so they still
+read a start from the queue entry leaving the queue. These are disclosed refusals, not
 inert buttons or weaker gates. The CLI still calls those core entry points through the shared
 host owner; `review --another-round` remains CLI-only. CLI drain exits 0 when the watchdog script returned, and prints that
 queue and run outcomes are unconfirmed. That code does not prove the sweep covered the queue:

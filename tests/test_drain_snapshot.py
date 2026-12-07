@@ -1,7 +1,8 @@
 """#1047: a drain bound to a confirmed queue snapshot, reporting what it did per run.
 
 The real watchdog drain runs against the harness's fake GitHub; the route POST is the one stand-in
-(``routes.fire``), so a test decides whether the gate answered it.
+(``routes.fire``), so a test decides whether the gate answered it. ``test_drain_ack.py`` drives
+the same drain through the real reviewer gate (#1417).
 """
 from __future__ import annotations
 
@@ -51,16 +52,23 @@ class Drain(unittest.TestCase):
 
     def answer(self, consume=True):
         """The route POST: when ``consume``, the gate queues the run, as a real gate does: a run
-        ledger row for the PR, head and seat, then the queue entry taken."""
+        ledger row for the PR, head and seat, the queue entry taken, and the drain's claim
+        acknowledged (#1417, the gate's own ``_acknowledge_drain``)."""
         def fire(route, event, payload, tag, host, on_attempt=None, on_unsent=None):
             self.fired.append(tag)
             if on_attempt:
                 on_attempt()
             if consume:
+                from diaktoros import drain_ack, gate
                 pr = payload.get("pull_request") or {}
+                number, head = pr.get("number"), (pr.get("head") or {}).get("sha")
                 seat = "fixer" if tag.startswith("drain-fix") else "reviewer"
-                self.gate_queues(pr.get("number"), (pr.get("head") or {}).get("sha"), seat)
-                self.st().queue_pop(seat, f"{t.REPO}#{pr.get('number')}")
+                key = f"{t.REPO}#{number}"
+                seen = self.st().queue_items(seat).get(key)
+                self.gate_queues(number, head, seat)
+                self.st().queue_pop(seat, key)
+                gate._acknowledge_drain(self.loop(), self.st(), seat, number, head, "", seen,
+                                        drain_ack.claim_of(payload), "enqueued")
             return True
         return mock.patch.object(routes, "fire", side_effect=fire)
 
@@ -80,8 +88,9 @@ class Drain(unittest.TestCase):
         self.assertEqual([row[:2] for row in shown], [[f"{t.REPO}#7", t.HEAD_A]])
         with self.answer():
             result = self.drain(shown)
-        self.assertEqual((result["ok"], result["status"], result["sent"]), (False, "sent", 1))
-        self.assertEqual([(o["number"], o["outcome"]) for o in result["outcomes"]], [(7, "sent")])
+        self.assertEqual((result["ok"], result["status"], result["started"]), (True, "started", 1))
+        self.assertEqual([(o["number"], o["outcome"]) for o in result["outcomes"]], [(7, "started")])
+        self.assertIn("the gate scheduled run ", result["outcomes"][0]["why"])
         self.assertEqual(self.fired, ["drain-review-7"])
 
     def test_a_queue_that_changed_since_the_confirmation_starts_nothing(self):
@@ -92,7 +101,7 @@ class Drain(unittest.TestCase):
         before = self.st().queue_items("reviewer")
         with self.answer():
             result = self.drain(shown)
-        self.assertEqual((result["ok"], result["status"], result["sent"]), (False, "stale", 0))
+        self.assertEqual((result["ok"], result["status"], result["started"]), (False, "stale", 0))
         self.assertEqual(self.fired, [], "no worker was woken")
         self.assertEqual(self.st().queue_items("reviewer"), before, "nothing dropped or pruned")
 
@@ -133,18 +142,19 @@ class Drain(unittest.TestCase):
         self.assertEqual([row[0] for row in actions.drain_snapshot(self.loop(), "reviewer")],
                          [f"{t.REPO}#7", f"{t.REPO}#8"])
 
-    def test_a_2xx_the_gate_left_queued_is_sent_and_marked_unverified(self):
-        # #1407 round 7 F8: every 2xx is "sent" (#1047's amended "Done when"). An entry the gate
-        # left is marked an unverified POST, as the sweep marks it: never left claimed, and never
-        # restored as the entry a slower reader could send again.
+    def test_a_2xx_the_gate_left_queued_is_not_started_and_marked_unverified(self):
+        # #1407 round 7 F8, #1417: a 2xx without the gate's acknowledgement is "not started". An
+        # entry the gate left is marked an unverified POST, as the sweep marks it: never left
+        # claimed, and never restored as the entry a slower reader could send again.
         t.reset(prs={"7": t.pr(7)})
         self.queue(7)
         before = self.st().queue_items("reviewer")[f"{t.REPO}#7"]
         with self.answer(consume=False):
             result = self.drain(actions.drain_snapshot(self.loop(), "reviewer"))
-        # The 2xx counts as sent, and the entry left behind is reported too (F9).
-        self.assertEqual((result["ok"], result["status"], result["sent"]), (False, "partial", 1))
-        self.assertEqual([o["outcome"] for o in result["outcomes"]], ["sent", "left"])
+        # The 2xx is not a start, and the entry left behind is reported too (F9).
+        self.assertEqual((result["ok"], result["status"], result["started"]), (False, "partial", 0))
+        self.assertEqual([o["outcome"] for o in result["outcomes"]], ["not started", "left"])
+        self.assertIn("the gate left the claim queued", result["outcomes"][0]["why"])
         self.assertIn("manual reconciliation required", result["outcomes"][1]["why"])
         after = self.st().queue_items("reviewer")[f"{t.REPO}#7"]
         self.assertNotIn("drain", after)
@@ -162,7 +172,7 @@ class Drain(unittest.TestCase):
             return False
         with mock.patch.object(routes, "fire", side_effect=fire):
             result = self.drain(actions.drain_snapshot(self.loop(), "reviewer"))
-        self.assertEqual((result["ok"], result["status"], result["sent"]), (False, "unknown", 0))
+        self.assertEqual((result["ok"], result["status"], result["started"]), (False, "unknown", 0))
         self.assertEqual(result["outcomes"][0]["outcome"], "uncertain")
 
     def test_paused_hooks_refuse_before_anything(self):
@@ -207,7 +217,7 @@ class Drain(unittest.TestCase):
                 self.answer():
             result = self.drain(shown)
         self.assertEqual(self.fired, ["drain-review-7"])
-        self.assertEqual((result["status"], result["sent"]), ("sent", 1))
+        self.assertEqual((result["status"], result["started"]), ("started", 1))
         self.assertIn(f"{t.REPO}#8", self.st().queue_items("reviewer"), "left for its own turn")
 
     def test_an_entry_that_changes_during_the_checks_is_not_woken(self):
@@ -242,7 +252,7 @@ class Drain(unittest.TestCase):
                 self.answer():
             result = self.drain(shown)
         self.assertEqual(self.fired, [])
-        self.assertEqual((result["status"], result["sent"]), ("partial", 0))
+        self.assertEqual((result["status"], result["started"]), ("partial", 0))
         self.assertEqual(result["outcomes"][0]["why"], "the entry changed since it was confirmed")
 
     def test_a_concurrent_drain_cannot_mark_an_entry_this_drain_claimed(self):
@@ -268,7 +278,7 @@ class Drain(unittest.TestCase):
             result = self.drain(shown)
         self.assertEqual(marked, [False], "the other drain's mark lost to this drain's claim")
         self.assertEqual(self.fired, ["drain-review-7"])
-        self.assertEqual((result["status"], result["sent"]), ("sent", 1))
+        self.assertEqual((result["status"], result["started"]), ("started", 1))
 
     def test_a_sweep_past_its_checks_cannot_send_what_a_confirmed_drain_sent(self):
         # #1407 round 3 F1: the sweep finishes its checks, the confirmed drain claims and sends,
@@ -289,9 +299,9 @@ class Drain(unittest.TestCase):
             swept = actions._script("watchdog").drain(self.loop(), self.st(), "reviewer", quiet=True)
         self.assertEqual(self.fired, ["drain-review-7"], "one POST")
         self.assertEqual(swept, 0)
-        self.assertEqual(results["confirmed"]["outcomes"][0]["outcome"], "sent")
+        self.assertEqual(results["confirmed"]["outcomes"][0]["outcome"], "not started")
 
-    def test_a_new_request_during_the_post_is_sent_and_kept(self):
+    def test_a_new_request_during_the_post_is_not_started_and_kept(self):
         # #1407 round 3 F1: a webhook replaces the claimed entry while the POST is out.
         t.reset(prs={"7": t.pr(7)})
         self.queue(7)
@@ -304,8 +314,9 @@ class Drain(unittest.TestCase):
             return True
         with mock.patch.object(routes, "fire", side_effect=fire):
             result = self.drain(shown)
-        self.assertEqual((result["ok"], result["status"], result["sent"]), (False, "sent", 1))
-        self.assertEqual(result["outcomes"][0]["outcome"], "sent")
+        self.assertEqual((result["ok"], result["status"], result["started"]), (False, "partial", 0))
+        self.assertEqual(result["outcomes"][0]["outcome"], "not started")
+        self.assertIn("the queue now says: seat busy", result["outcomes"][0]["why"])
         self.assertNotIn("drain", self.st().queue_items("reviewer")[f"{t.REPO}#7"],
                          "the newer request stays, unclaimed, for its own turn")
 
@@ -324,14 +335,15 @@ class Drain(unittest.TestCase):
             return True
         with mock.patch.object(routes, "fire", side_effect=fire):
             result = self.drain(shown)
-        # Answered, and nothing claims the run started: whether one did is the ledger's.
-        self.assertEqual(result["outcomes"][0]["outcome"], "sent")
-        self.assertNotIn("started", [o["outcome"] for o in result["outcomes"]])
+        # Answered, and nothing claims the run started: the gate acknowledged no claim (#1417).
+        self.assertEqual(result["outcomes"][0]["outcome"], "not started")
+        self.assertIn("the entry left the queue without it", result["outcomes"][0]["why"])
+        self.assertEqual((result["ok"], result["status"], result["started"]), (False, "partial", 0))
 
     def test_a_confirmed_drain_never_claims_a_start_it_cannot_attribute(self):
         # #1407 round 5 F1: a concurrent direct event replaces the claim, queues its own
         # same-head run, and removes its replacement; this POST queued nothing. The ledger
-        # cannot tell the runs apart, so a confirmed drain reports "sent", never "started".
+        # cannot tell the runs apart, and the gate acknowledged no claim: "not started" (#1417).
         t.reset(prs={"7": t.pr(7)})
         self.queue(7)
         shown = actions.drain_snapshot(self.loop(), "reviewer")
@@ -346,10 +358,10 @@ class Drain(unittest.TestCase):
         with mock.patch.object(routes, "fire", side_effect=fire):
             result = self.drain(shown)
         self.assertNotIn("started", [o["outcome"] for o in result["outcomes"]])
-        self.assertNotIn("started", result)
-        self.assertEqual(result["outcomes"][0]["outcome"], "sent")
-        self.assertIn("whether the gate queued a run is the run ledger's", result["outcomes"][0]["why"])
-        self.assertEqual((result["ok"], result["status"]), (False, "sent"))   # never a success
+        self.assertEqual(result["started"], 0)
+        self.assertEqual(result["outcomes"][0]["outcome"], "not started")
+        self.assertIn("the gate did not acknowledge this claim", result["outcomes"][0]["why"])
+        self.assertEqual((result["ok"], result["status"]), (False, "partial"))   # never a success
 
     def test_a_same_head_request_queued_during_the_hold_check_is_kept(self):
         # #1407 round 4 F6: the removal compared only the head, so a newer same-head request
@@ -482,9 +494,10 @@ class Drain(unittest.TestCase):
         self.assertEqual([o["outcome"] for o in result["outcomes"]], ["dropped"])
         self.assertEqual(self.fired, [])
 
-    def test_a_2xx_whose_unverified_mark_loses_its_compare_is_sent_alone(self):
+    def test_a_2xx_whose_unverified_mark_loses_its_compare_is_not_started_alone(self):
         # #1450: the gate consumed the claim between the re-read and the mark. Nothing was
-        # marked and nothing is queued, so no "left" is reported and the status is "sent".
+        # marked and nothing is queued, so no "left" is reported; without the gate's
+        # acknowledgement it is "not started" (#1417).
         t.reset(prs={"7": t.pr(7)})
         self.queue(7)
         real_replace = state_mod.LoopState.queue_replace_if
@@ -496,8 +509,8 @@ class Drain(unittest.TestCase):
         with mock.patch.object(state_mod.LoopState, "queue_replace_if", autospec=True,
                                side_effect=consume_then_replace), self.answer(consume=False):
             result = self.drain(actions.drain_snapshot(self.loop(), "reviewer"))
-        self.assertEqual((result["ok"], result["status"], result["sent"]), (False, "sent", 1))
-        self.assertEqual([o["outcome"] for o in result["outcomes"]], ["sent"])
+        self.assertEqual((result["ok"], result["status"], result["started"]), (False, "partial", 0))
+        self.assertEqual([o["outcome"] for o in result["outcomes"]], ["not started"])
         self.assertEqual(self.st().queue_items("reviewer"), {})
 
     def test_a_stale_claim_whose_mark_loses_is_not_reported_an_unverified_post(self):
@@ -607,9 +620,9 @@ class Drain(unittest.TestCase):
         with mock.patch("diaktoros.config.seat_concurrency", return_value=2), \
                 mock.patch.object(gh, "pr", side_effect=spent_on_8), self.answer():
             result = self.drain(shown)
-        self.assertEqual((result["ok"], result["status"], result["sent"]), (False, "unknown", 1))
+        self.assertEqual((result["ok"], result["status"], result["started"]), (False, "unknown", 1))
         self.assertEqual(sorted((o["number"], o["outcome"]) for o in result["outcomes"]),
-                         [(7, "sent"), (8, "left")])
+                         [(7, "started"), (8, "left")])
 
     def test_a_confirmed_drain_never_reconciles_a_retarget(self):
         # #1407 review F4: the sweep's stacked-retarget branch starts a fresh review and
