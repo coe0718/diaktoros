@@ -159,14 +159,18 @@ def _creates(call: ast.Call) -> bool:
 
 
 def _annotations(function: ast.AST) -> list:
-    """A function's parameter and return annotations: evaluated, if at all, in the scope around
-    it, which ``scope_nodes`` does not walk them in (#2917 review F6)."""
+    """A function's parameter and return annotations, and a function's or class's type
+    parameters' bounds and defaults (3.12+): read from the scope around it, which
+    ``scope_nodes`` does not walk them in (#2917 review F6)."""
+    params = [part for p in getattr(function, "type_params", None) or ()
+              for part in (getattr(p, "bound", None), getattr(p, "default_value", None)) if part]
     if isinstance(function, ast.Lambda) or not isinstance(function, _FUNCTIONS):
-        return []
+        return params
     args = function.args
-    return [a.annotation for a in (*args.posonlyargs, *args.args, *args.kwonlyargs,
-                                   *(x for x in (args.vararg, args.kwarg) if x))
-            if a.annotation is not None] + ([function.returns] if function.returns else [])
+    return params + [a.annotation for a in (*args.posonlyargs, *args.args, *args.kwonlyargs,
+                                            *(x for x in (args.vararg, args.kwarg) if x))
+                     if a.annotation is not None] + (
+        [function.returns] if function.returns else [])
 
 
 def _scan(scope: ast.AST, chain: list, tables: dict, resolves, found: list,
@@ -185,6 +189,11 @@ def _scan(scope: ast.AST, chain: list, tables: dict, resolves, found: list,
             _scan(node, outer, tables, resolves, found, seen)
         else:
             _check(node, chain, resolves, found, seen)
+        if isinstance(scope, ast.Module) and isinstance(node, ast.comprehension):
+            # scope_nodes leaves a module comprehension's target out (it binds nothing in the
+            # module), but a read inside it, `for t.x.y in …`, is still a read (#2917 review F7).
+            for inner in ast.walk(node.target):
+                _check(inner, chain, resolves, found, seen)
 
 
 def _check(node: ast.AST, chain: list, resolves, found: list, seen: set | None) -> None:

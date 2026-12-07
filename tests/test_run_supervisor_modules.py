@@ -471,9 +471,29 @@ class Split(unittest.TestCase):
                 found = _unresolved_submodule_references(source)
                 self.assertEqual({ref for _, ref in found}, {late})
                 self.assertEqual({n for n, _ in found}, {line})
+        if sys.version_info >= (3, 12):     # type parameters' bounds (3.12) and defaults (3.13)
+            forms = ["def f[T: t._limit_note]():", "class K[T: (int, t._limit_note)]:"]
+            forms += ["def f[T = t._limit_note]():"] if sys.version_info >= (3, 13) else []
+            for signature in forms:
+                with self.subTest(signature):
+                    source = f"{binding}{signature}\n    pass\n"
+                    self.assertEqual(_unresolved_submodule_references(source), [(2, late)])
+                    self.assertEqual(_unchecked_nodes(source), [])
         # The enclosing scope's binding is the one read, not the function's own.
         own = "import os as t\ndef f(x: t.path):\n    " + binding.strip() + "\n"
         self.assertEqual(_unresolved_submodule_references(own), [])
+
+    def test_the_reference_check_reads_inside_a_module_comprehensions_target(self):
+        # #2917 review F7: scope_nodes skips a module comprehension's target, reads included.
+        late = "turns._limit_note"
+        binding = "from diaktoros.run_supervisor import turns as t\n"
+        for comp in ("[1 for t._limit_note.x in (1,)]", "{1 for t._limit_note[0] in ((1,),)}",
+                     "list(1 for (a, t._limit_note.x) in ((1, 2),))",
+                     "{k: 1 for k, t._limit_note.x in ((1, 2),)}"):
+            with self.subTest(comp):
+                self.assertEqual(_unresolved_submodule_references(f"{binding}{comp}\n"),
+                                 [(2, late)])
+                self.assertEqual(_unchecked_nodes(f"{binding}{comp}\n"), [])
 
     def test_the_reference_check_checks_every_read_call_and_string_in_the_source(self):
         # Whatever ast.walk reaches, the scan checks: a node it skips is a reference unseen.
