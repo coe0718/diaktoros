@@ -76,6 +76,18 @@ class Exit(test_seat_models.Base):
         self.assertLess(took, 30, "bounded by the grace, not by the hook")
         self.assertGreater(took, 0.9, "and the hook was given it")
 
+    def test_the_bound_holds_when_a_hook_closes_stderr_and_then_hangs(self):
+        # Review F1 on #2936: the overdue thread wrote a line to fd 2 before leaving. With fd 2
+        # closed by a hook that write raised, the thread died, and the process hung until the
+        # resolve timeout with the profile lock held and the answer lost.
+        self.hermes_does("""
+            import atexit, os, time
+            atexit.register(lambda: (os.close(2), time.sleep(600)))
+        """)
+        got, took = self.resolve(grace=1)
+        self.assertEqual(got, "vendor/rev-model")
+        self.assertLess(took, 30)
+
     def test_a_thread_hermes_left_running_costs_the_grace_and_not_the_answer(self):
         self.hermes_does("""
             import threading, time

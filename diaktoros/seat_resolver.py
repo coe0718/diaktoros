@@ -31,9 +31,8 @@ def done(**answer):
     out.flush()
     out.close()
     import threading
-    def overdue():
-        time.sleep(EXIT_GRACE)
-        os.write(2, b"diaktoros resolver: Hermes did not finish exiting in time; left without it\n")
+    def overdue():              # nothing but the wait and the exit: any I/O here could fail or
+        time.sleep(EXIT_GRACE)  # block (a hook may have closed fd 2) and the exit never be reached
         os._exit(0)
     threading.Thread(target=overdue, daemon=True).start()
     sys.exit(0)
