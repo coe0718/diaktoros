@@ -154,13 +154,22 @@ hermes dk start
 | `--repo` | `REPO` |  | any repository the token can read, yours or not |
 | `--token-file` | `TOKEN` |  | read-only is enough: nothing is written. As a flag it is a file holding the token, never the token itself |
 | `--pr` | `PR` |  | an open pull request there; a fork's, a draft and your own all work |
-| `--reviewer-profile` | `REVIEWER_PROFILE` |  | asked only when the launch profile has no model to give |
+| `--reviewer-profile` | `REVIEWER_PROFILE` |  | asked only when the launch profile has no model to give. One that is there, or a new name: Hermes is then asked to create it and choose its model |
 | `--yes` |  |  | ask nothing: take the flags as the answers, and stop after the review |
 <!-- /flags -->
 
 - **A pull request's address answers two questions.** At the repository question, paste the
   address (`https://github.com/owner/name/pull/7`) or write `owner/name#7`, and the number is
   not asked for. The number may be written `7` or `#7`.
+- **A profile that cannot review yet is made by Hermes, not by the wizard.** When the launch
+  profile has no model, you are asked for a profile. Name one that is there and has a model
+  and the review goes on. Name one that has no model, or a new name, and the wizard offers to
+  run Hermes's own commands for it: `hermes profile create NAME` (only for a new name), then
+  `hermes -p NAME model`, Hermes's picker for a provider and model. Each is shown before it
+  runs and is given the terminal. The wizard passes the name and nothing else, writes no file
+  in a profile, and does not see what you type there. Say no, or if a command fails, and it
+  prints the commands to run by hand. This is offered only at the keyboard: with `--yes`, or
+  for a profile given as `--reviewer-profile`, the missing model is reported as before.
 - **The token is asked for before the number,** so the open pull requests can be listed: up
   to ten, most recently updated first, each with its number, title, author and whether it is
   a draft. Any open pull request's number works, listed or not. Nothing is listed when the
