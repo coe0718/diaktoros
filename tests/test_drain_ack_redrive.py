@@ -59,7 +59,8 @@ class FailedRead(Fixture):
         self.assertEqual(now["reason"], drain.ROUTE_UNCERTAIN)
         self.assertNotEqual(now, before, "the pre-claim entry is not valid again")
         self.assertEqual((result["started"], result["status"]), (0, "unknown"))
-        self.assertEqual(self.acks(), {}, "the drain took the gate's answer")
+        [waiting] = self.acks().values()    # the drain took the answer; only the mark's waits
+        self.assertEqual(waiting["redrive"]["marker"], now)
 
     def test_the_re_driven_delivery_starts_the_run_the_drain_called_uncertain(self):
         result, [payload] = self.drain_with_a_failed_read()

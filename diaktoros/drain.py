@@ -207,7 +207,7 @@ def _confirmed_answer(st: state_mod.LoopState, seat: str, key: str, entry: dict,
     if ack is not None and ack.get("started") is False:
         return _declined(st, seat, key, entry, current, head, note, ack, give_back)
     if ack is not None and ack.get("started") is None:
-        return _unsettled(st, seat, key, entry, current, head, note, ack)
+        return _unsettled(st, seat, key, entry, current, head, note, ack, give_back)
     if ack is not None and ack.get("run"):
         note(key, "started", f"the gate scheduled run {ack['run']} for head {head[:7]} "
                              f"({ack.get('outcome')})")
@@ -255,21 +255,32 @@ def _declined(st: state_mod.LoopState, seat: str, key: str, entry: dict, current
 
 
 def _unsettled(st: state_mod.LoopState, seat: str, key: str, entry: dict, current, head: str,
-               note, ack: dict) -> str:
+               note, ack: dict, give_back: dict | None = None) -> str:
     """The gate answered, but its delivery did not complete (``drain_ack.settle``, #2937 review,
     F6): a GitHub read failed, before or after the answer, or the gate crashed, ran out of time
     or was stopped. The gateway saved the delivery for the watchdog to re-drive, so the same
     request may still start a run. ``uncertain``, never ``not started``; a claim the gate left queued is marked an
-    unverified POST, as an unanswered one is, and never handed back."""
+    unverified POST, as an unanswered one is, and never handed back. The re-drive settles it
+    (``drain_ack.await_redrive``, #2937 review, F7): one that starts the run consumes the mark,
+    and one that ends in a settled decline puts the entry back as it was before the claim, unless
+    a newer request has replaced the mark since."""
     reads = "; ".join(ack.get("reads") or []) or "no detail"
     note(key, "uncertain", f"the gate answered the request for head {head[:7]} "
                            f"({ack.get('reason') or ack.get('decision') or 'no reason'}), but "
                            f"its delivery did not complete ({reads}): it is saved for the "
                            "watchdog to re-drive, and that re-drive may still start this request")
+    marked: list = []
     if current == entry and st.queue_replace_if(seat, key, entry, entry["head"],
-                                                entry.get("url", ""), ROUTE_UNCERTAIN):
+                                                entry.get("url", ""), ROUTE_UNCERTAIN,
+                                                written=marked):
         note(key, "left", "the gate left it queued: marked an unverified POST — manual "
                           "reconciliation required until the re-drive settles it")
+        try:
+            if give_back is not None:
+                drain_ack.await_redrive(st, entry["drain"]["id"], seat=seat, key=key,
+                                        marker=marked[0], give_back=give_back)
+        except Exception as exc:  # noqa: BLE001 - the mark stands for manual reconciliation
+            log(f"{key}: the re-drive cannot settle the mark ({type(exc).__name__}: {exc})")
     return ANSWERED
 
 

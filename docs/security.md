@@ -158,7 +158,7 @@ unrelated run at the same head is never counted as a start. Any other answer the
 recorded as its reason, never as a start, and written only once the gate has finished all its
 work: an answer from a delivery that did not complete (a GitHub read that failed before or after
 the answer, or a crash, timeout or stop) is recorded as unsettled (the watchdog may re-drive that delivery and start the run), so the drain
-reports it as uncertain and never hands the claimed entry back. Desktop still refuses drain
+reports it as uncertain and never hands the claimed entry back; only the re-drive that settles clears the mark, and only while the entry is still that mark. Desktop still refuses drain
 until its confirmed control is wired to that entry point. No route invokes a subprocess CLI or
 monkeypatches the host to make a button work. A CLI drain exits 0 when the watchdog script returned and prints that queue
 and run outcomes are unconfirmed; 0 does not prove the sweep covered the queue (a held

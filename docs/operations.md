@@ -1100,7 +1100,7 @@ finished all its work, and an answer from a delivery that did not complete (a Gi
 failed before or after the answer, also the merge-check refresh a decline makes, or a crash,
 timeout or stop) is not settled: the gateway saves that delivery for the watchdog to re-drive,
 and the re-drive may still start the request, so the drain reports it as uncertain, naming the
-failed read, and marks a claim the gate left queued an unverified POST instead of handing it back. A request the route accepted with no answer from the
+failed read, and marks a claim the gate left queued an unverified POST instead of handing it back. The re-drive that settles clears that mark: a decline puts the entry back as it was before the claim, a scheduled turn drops it, and a newer request that replaced the mark is left alone; a re-drive that fails again keeps it for manual reconciliation. A request the route accepted with no answer from the
 gate is reported as not started, with what the queue says now, and a claim it left queued is
 marked an unverified POST. An acknowledged start whose run id could not be read is uncertain. The watchdog's sweep and `hermes dk drain` send no claim, so they still
 read a start from the queue entry leaving the queue. These are disclosed refusals, not

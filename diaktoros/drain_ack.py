@@ -21,7 +21,11 @@ The record lives in ``<state_dir>/drain-acks.json`` as ``{claim: {started, run, 
 key, head, at}}`` for a start, ``{claim: {started: false, reason, decision, at}}`` for a
 decline, and ``{claim: {started: null, reads, reason, decision, at}}`` for an answer from a gate
 whose delivery did not complete (a GitHub read failed, before or after the answer, or the gate
-crashed, timed out or was stopped), which the watchdog may re-drive (unsettled). ``run`` is the run ledger's id for the turn, or None when the ledger could not be read.
+crashed, timed out or was stopped), which the watchdog may re-drive (unsettled). After the drain
+marks such a claim's entry an unverified POST it writes ``{claim: {redrive: {seat, key, marker,
+give_back}, at}}`` (``await_redrive``): the re-drive that settles puts ``give_back`` back on a
+decline, or only drops the mark when a turn is scheduled anyway, while the entry is still
+``marker`` (``_reconcile``). ``run`` is the run ledger's id for the turn, or None when the ledger could not be read.
 The newest ``KEEP`` records are kept, so an acknowledgement no drain took (a drain that stopped
 before it read its answer) does not grow the file without bound.
 """
@@ -89,9 +93,47 @@ def settle(failed: list[str]) -> None:
     if held is None:
         return
     st, claim, reason, decision = held
+    if not failed and _reconcile(st, claim, decision):
+        return
     record = {"started": None, "reads": list(failed)} if failed else {"started": False}
     _write(st, claim, {**record, "reason": reason, "decision": decision, "at": time.time()},
            replace=False)
+
+
+def await_redrive(st, claim: str, *, seat: str, key: str, marker: dict,
+                  give_back: dict) -> None:
+    """The drain marked ``claim``'s entry an unverified POST (``marker``) after an unsettled
+    answer (#2937 review, F7): the watchdog's re-drive of that delivery carries the claim, and a
+    re-drive that ends in a settled decline puts ``give_back``, the entry as it was before the
+    claim, back in the queue (``settle``). Raises when it cannot write (the mark then stays for
+    manual reconciliation)."""
+    _write(st, claim, {"redrive": {"seat": seat, "key": key, "marker": marker,
+                                   "give_back": give_back}, "at": time.time()}, replace=True)
+
+
+def _reconcile(st, claim: str, decision: str) -> bool:
+    """A re-driven delivery's settled answer for a claim the drain left marked: on a decline the
+    mark goes back to the pre-claim entry; when a turn is scheduled all the same (``accepted``:
+    another request's, or one already pending) the mark is only dropped, since that turn is the
+    work. Either only while it is still that mark (a run the re-drive started consumed it; a
+    newer request replaced it). True when the claim was awaiting its re-drive."""
+    with st.locked():
+        data = _records(st)
+        waiting = data.get(claim)
+        waiting = waiting.get("redrive") if isinstance(waiting, dict) else None
+        if not isinstance(waiting, dict):
+            return False
+        data.pop(claim)
+        st.kv_set_strict(st.dir / FILE, data)
+    if decision == "accepted":
+        if st.queue_pop_if(waiting["seat"], waiting["key"], waiting["marker"]):
+            log(f"{waiting['key']}: the re-driven delivery found a turn scheduled — the "
+                "unverified POST is settled")
+    elif st.queue_swap_if(waiting["seat"], waiting["key"], waiting["marker"],
+                          waiting["give_back"]):
+        log(f"{waiting['key']}: the re-driven delivery was declined — back in the queue, no "
+            "longer an unverified POST")
+    return True
 
 
 def gate_ended(failure: dict) -> None:

@@ -97,7 +97,9 @@ class LateRead(Fixture):
                          drain.ROUTE_UNCERTAIN)
         self.assertEqual((result["started"], result["status"]), (0, "unknown"))
         self.assertEqual(self.failures(), ["incomplete"], "the watchdog re-drives it")
-        self.assertEqual(self.acks(), {}, "the drain took the gate's answer")
+        [(claim, waiting)] = self.acks().items()    # the drain took the answer; the mark waits
+        self.assertEqual(set(waiting), {"redrive", "at"})
+        self.assertEqual(waiting["redrive"]["marker"], self.st.queue_items("reviewer")[self.key])
 
     def test_the_re_driven_delivery_starts_the_run_the_drain_called_uncertain(self):
         result, [payload] = self.drain(fail_after_silence=True)
@@ -106,6 +108,41 @@ class LateRead(Fixture):
         self.webhook(payload, fail_after_silence=False)     # the re-drive, GitHub back up
         self.assertTrue(self.run_id(), "the same request started a run after the drain returned")
         self.assertEqual(self.st.queue_items("reviewer"), {})
+
+    def test_a_re_driven_decline_puts_the_entry_back_as_it_was_before_the_claim(self):
+        before = self.st.queue_items("reviewer")[self.key]
+        _, [payload] = self.drain(fail_after_silence=True)
+        self.webhook(payload, fail_after_silence=False)    # the re-drive; the hold still stands
+        self.assertEqual(self.st.queue_items("reviewer")[self.key], before)
+        self.assertEqual(self.failures(), [], "the re-drive settled the failure")
+        self.assertEqual(self.acks(), {})
+
+    def test_a_late_re_drive_settles_the_mark_and_a_failed_one_keeps_it(self):
+        before = self.st.queue_items("reviewer")[self.key]
+        _, [payload] = self.drain(fail_after_silence=True)
+        self.webhook(payload, fail_after_silence=True)     # the first re-drive fails again
+        self.assertEqual(self.st.queue_items("reviewer")[self.key]["reason"],
+                         drain.ROUTE_UNCERTAIN, "still for manual reconciliation")
+        self.assertEqual(len(self.acks()), 1, "still awaiting a re-drive that settles")
+        self.webhook(payload, fail_after_silence=False)    # a later one completes
+        self.assertEqual(self.st.queue_items("reviewer")[self.key], before)
+
+    def test_a_newer_request_is_never_undone_by_the_re_drive(self):
+        _, [payload] = self.drain(fail_after_silence=True)
+        self.st.queue_add("reviewer", self.key, t.HEAD_A, "url", "a newer request")
+        newer = self.st.queue_items("reviewer")[self.key]
+        self.webhook(payload, fail_after_silence=False)
+        self.assertEqual(self.st.queue_items("reviewer")[self.key], newer)
+        self.assertEqual(self.acks(), {})
+
+    def test_a_re_drive_that_finds_a_turn_scheduled_drops_the_mark_without_giving_back(self):
+        from diaktoros import drain_ack
+        self.drain(fail_after_silence=True)
+        [claim] = self.acks()
+        drain_ack.decline(self.st, claim, "another event armed the turn", "accepted")
+        drain_ack.settle([])                       # as the re-drive's gate ends, a turn scheduled
+        self.assertEqual(self.st.queue_items("reviewer"), {}, "the turn is the work; no re-queue")
+        self.assertEqual(self.acks(), {})
 
     def test_a_decline_whose_delivery_completed_is_settled_and_given_back(self):
         before = self.st.queue_items("reviewer")[self.key]
