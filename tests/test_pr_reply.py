@@ -231,6 +231,40 @@ class Sweep(Base):
                 self.assertEqual(self.state(run), "pending")
                 self.clear()
 
+    def test_a_superseded_turn_at_an_old_head_never_hides_the_current_heads(self):
+        # #2940 review F5: the old head's turn is cancelled (superseded) after the current head's
+        # turn ended, so it is the PR's newest fixer row; the current head's still re-arms.
+        for path in ("sweep", "webhook"):
+            with self.subTest(path):
+                run = self.ended(ago=600)
+                self.turn("cancelled", "superseded: head moved", head=tfr.OLD,
+                          updated=time.time() - 30)
+                self.comments = [comment(41)]
+                if path == "sweep":
+                    self.sweep()
+                else:
+                    self.loop["comment_webhook"] = True
+                    decision, reason = self.webhook()
+                    self.assertEqual(decision, "accepted", reason)
+                self.assertEqual(self.state(run), "pending")
+                self.clear()
+
+    def test_a_claim_that_could_not_be_written_is_read_again_without_a_new_update(self):
+        # #2940 review F6: an unwritten claim is not a spent comment, so the PR is not marked read.
+        run = self.ended()
+        self.comments = [comment(41)]
+        real = self.st.kv_set_strict
+
+        def refuse(path, data):
+            if path.name == pr_reply.CLAIMS:
+                raise OSError("disk full")
+            return real(path, data)
+        with mock.patch.object(self.st, "kv_set_strict", side_effect=refuse):
+            self.assertEqual(self.sweep(), [])
+        self.assertEqual((self.state(run), self.claims()), ("failed", {}))
+        self.sweep()                                    # writes work again; same PR update
+        self.assertEqual((self.state(run), self.claims()["41"]["state"]), ("pending", "committed"))
+
     def test_what_unstick_would_not_re_arm_a_comment_does_not_either(self):
         capped = [{**fg.verdict(i), "submitted_at": f"2026-01-01T00:0{i}:00Z"} for i in (1, 2, 3)]
         for name, change in (("approved", lambda: setattr(self, "reviews",
@@ -344,6 +378,22 @@ class Claims(Base):
         decision, _ = self.webhook()
         self.assertEqual((decision, self.state(run), path.read_text()),
                          ("declined", "failed", "[]"))
+
+    def test_a_dangling_record_link_is_unreadable_and_kept_on_both_paths(self):
+        # #2940 review F7: a link whose target is gone exists; it is never read as "no record".
+        run = self.ended()
+        self.comments = [comment(41)]
+        path = self.st.dir / pr_reply.CLAIMS
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(self.st.dir / "gone.json")
+        lines = self.sweep()
+        self.assertIn("not acted on", lines[0])
+        self.assertEqual((self.state(run), path.is_symlink(), path.exists()),
+                         ("failed", True, False))
+        self.loop["comment_webhook"] = True
+        decision, _ = self.webhook()
+        self.assertEqual((decision, self.state(run), path.is_symlink(), path.exists()),
+                         ("declined", "failed", True, False))
 
     def test_a_re_arm_that_raises_before_it_lands_leaves_the_comment_unspent(self):
         run = self.ended()

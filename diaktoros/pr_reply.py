@@ -140,8 +140,10 @@ def on_comment(loop: dict, number: int, login: str) -> None:
 
 
 def candidates(loop: dict, numbers: list[int]) -> list:
-    """For each of the PRs ``numbers`` (the open ones), its newest fix turn (the verdict's own,
-    key ``""``) when that turn ended re-armable, however long ago. Raises on a ledger that is there
+    """For each of the PRs ``numbers`` (the open ones), the newest fix turn (the verdict's own,
+    key ``""``) at each head, when that turn ended re-armable, however long ago. Per head: a
+    superseded turn at an old head, cancelled after the current head's turn ended, never hides
+    it (#2940 review F5); the callers keep the row at the PR's current head. Raises on a ledger that is there
     but unreadable; none when there is no ledger."""
     if not numbers:
         return []
@@ -155,7 +157,7 @@ def candidates(loop: dict, numbers: list[int]) -> list:
             f"SELECT r.pr, r.head, r.id, r.state, r.updated FROM runs r WHERE r.repo=? "
             f"AND r.seat='fixer' AND COALESCE(r.turn_key, '')='' AND r.state IN ({marks}) "
             f"AND r.pr IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM runs n "
-            f"WHERE n.repo=r.repo AND n.pr=r.pr AND n.seat='fixer' "
+            f"WHERE n.repo=r.repo AND n.pr=r.pr AND n.head=r.head AND n.seat='fixer' "
             f"AND COALESCE(n.turn_key, '')='' AND n.updated>r.updated) "
             f"ORDER BY r.updated DESC",
             (loop["repo"], *REARMABLE, json.dumps([int(n) for n in numbers])))]
@@ -166,8 +168,10 @@ def candidates(loop: dict, numbers: list[int]) -> list:
 def wake(loop: dict, st, pr: dict, row: dict) -> str:
     """For one PR and its ended fix turn ``row``: ``rearmed``, ``waiting`` (no maintainer comment
     since the turn ended), ``unreadable``, ``claimed`` (that comment already acted), ``not owed``
-    (``unstick`` would not re-arm it), ``refused`` (``retry`` refused it) or ``busy`` (another
-    attempt holds ``LOCK``; the next sweep reads it again)."""
+    (``unstick`` would not re-arm it), ``refused`` (``retry`` refused it), ``busy`` (another
+    attempt holds ``LOCK``, or an intent waits to be settled), ``taken`` (claimed meanwhile) or
+    ``unwritten`` (the claim could not be recorded). Only ``waiting`` and ``claimed`` mark the
+    PR's update as read; every other outcome is read again by the next sweep."""
     number = row["pr"]
     comments, error = gh.issue_comments_read(loop, number)
     if comments is None:
@@ -201,8 +205,9 @@ def _rearm(loop: dict, st, pr: dict, owed: dict, reply: dict) -> str:
                 "the next sweep reads it again")
             return "busy"
         settle(st)
-        if not _claim(st, cid, number, owed["run_id"]):
-            return "claimed"
+        claimed = _claim(st, cid, number, owed["run_id"])
+        if claimed != "claimed":
+            return claimed              # "taken" (already claimed) or "unwritten"
         try:
             result = retry_action.perform(loop, number, "fixer", confirm_head=owed["head"],
                                           read_pr=lambda: pr, run_id=owed["run_id"])
@@ -268,10 +273,11 @@ def _save_reads(st, reads: dict) -> None:
 
 def _claims(st) -> dict:
     """``CLAIMS``, ``{}`` when there is none; ``ClaimsUnreadable`` when it is there but is not a
-    record (never read as empty, which would make every comment actionable again)."""
+    record (never read as empty, which would make every comment actionable again). A link whose
+    target is gone is there: unreadable, never "none" (#2940 review F7)."""
     path = st.dir / CLAIMS
     try:
-        if not path.exists():
+        if not os.path.lexists(path):
             return {}
         found = json.loads(path.read_text())
     except (OSError, ValueError) as exc:
@@ -281,20 +287,21 @@ def _claims(st) -> dict:
     return found
 
 
-def _claim(st, cid: str, number: int, run_id: str) -> bool:
-    """Record ``cid``'s intent unless it is already claimed; False when it was, or when the
-    record could not be written (nothing is then re-armed)."""
+def _claim(st, cid: str, number: int, run_id: str) -> str:
+    """Record ``cid``'s intent: ``claimed``; ``taken`` when it is already claimed; ``unwritten``
+    when the record could not be written. Nothing is re-armed unless ``claimed``, and an
+    unwritten claim is not a spent comment: the sweep reads it again (#2940 review F6)."""
     with st.locked():
         claims = _claims(st)
         if cid in claims:
-            return False
+            return "taken"
         claims[cid] = {"pr": number, "run": run_id, "state": "intent", "at": time.time()}
         try:
             st.kv_set_strict(st.dir / CLAIMS, claims)
         except Exception as exc:
             log(f"state write failed ({CLAIMS}): {exc}")
-            return False
-    return True
+            return "unwritten"
+    return "claimed"
 
 
 def _set(st, cid: str, state: str) -> None:
