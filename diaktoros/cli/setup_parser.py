@@ -85,6 +85,8 @@ def _setup_review_only_flags(first) -> None:  # noqa: ANN001
                             "plugin setting, else no cap)")
     first.add_argument("--review-only", action="append", default=None,
                        help="a GitHub login whose PRs the reviewer reviews but the fixer never touches (repeat it, or comma-separated) (default: the plugin setting)")
+    first.add_argument("--maintainer", action="append", default=None,
+                       help="a GitHub login trusted to direct the loop, triage on or off: its comments reach the seats and its re-request starts a fresh review (repeat it, or comma-separated) (default: the plugin setting)")
     first.add_argument("--operator-agent", action="append", default=None,
                        help="a GitHub login of an agent that posts as the operator's own account; its comments reach the seats as maintainer data, labelled operator agent (repeat it, or comma-separated) (default: the plugin setting)")
 

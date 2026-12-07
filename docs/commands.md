@@ -154,13 +154,26 @@ hermes dk start
 | `--repo` | `REPO` |  | any repository the token can read, yours or not |
 | `--token-file` | `TOKEN` |  | read-only is enough: nothing is written. As a flag it is a file holding the token, never the token itself |
 | `--pr` | `PR` |  | an open pull request there; a fork's, a draft and your own all work |
-| `--reviewer-profile` | `REVIEWER_PROFILE` |  | asked only when the launch profile has no model to give |
+| `--reviewer-profile` | `REVIEWER_PROFILE` |  | asked only when the launch profile has no model to give. One that is there, or a new name: Hermes is then asked to create it and choose its model |
 | `--yes` |  |  | ask nothing: take the flags as the answers, and stop after the review |
 <!-- /flags -->
 
 - **A pull request's address answers two questions.** At the repository question, paste the
   address (`https://github.com/owner/name/pull/7`) or write `owner/name#7`, and the number is
   not asked for. The number may be written `7` or `#7`.
+- **A profile that cannot review yet is made by Hermes, not by the wizard.** When the launch
+  profile has no model, you are asked for a profile. Name one that is there and has a model
+  and the review goes on. Name one that has no model, or a new name, and the wizard offers to
+  run Hermes's own commands for it: `hermes -p default profile create NAME` (only for a new
+  name), then `hermes -p NAME model`, Hermes's picker for a provider and model. Each names
+  its profile with `-p`, so a profile you chose with `hermes profile use` is not the one
+  changed. Each is shown before it runs and is given the terminal. The wizard passes the name and nothing else, writes no file
+  in a profile, and does not see what you type there. Say no, or if a command fails, and it
+  prints the commands to run by hand. This is offered only at the keyboard: with `--yes`, or
+  for a profile given as `--reviewer-profile`, the missing model is reported as before. It is
+  also not offered when the wizard was started from a named Hermes profile (`hermes -p X dk
+  start`): Hermes would make the profile somewhere Diaktoros does not look, so it says that
+  and asks you to start it from the default profile (`hermes -p default dk start`).
 - **The token is asked for before the number,** so the open pull requests can be listed: up
   to ten, most recently updated first, each with its number, title, author and whether it is
   a draft. Any open pull request's number works, listed or not. Nothing is listed when the
@@ -734,6 +747,7 @@ keeps an existing loop; it does not automatically repair every missing hook/rout
 | `--provider-breaker-failures` | `N` |  | turns in a row killed by a provider error before the account waits, 0-20, 0 = off (default: the plugin setting, else 3) |
 | `--review-only-daily` | `N` |  | reviewer turns a day on review-only PRs, 1-1000 (default: the plugin setting, else no cap) |
 | `--review-only` | `REVIEW_ONLY` (repeatable) |  | a GitHub login whose PRs the reviewer reviews but the fixer never touches (repeat it, or comma-separated) (default: the plugin setting) |
+| `--maintainer` | `MAINTAINER` (repeatable) |  | a GitHub login trusted to direct the loop, triage on or off: its comments reach the seats and its re-request starts a fresh review (repeat it, or comma-separated) (default: the plugin setting) |
 | `--operator-agent` | `OPERATOR_AGENT` (repeatable) |  | a GitHub login of an agent that posts as the operator's own account; its comments reach the seats as maintainer data, labelled operator agent (repeat it, or comma-separated) (default: the plugin setting) |
 | `--required-check` | `REQUIRED_CHECK` (repeatable) |  | a check run or status context that gates an approval, exactly as GitHub names it (repeat it; none = every check gates) (default: the plugin setting) |
 | `--shadow-profile` | `SHADOW_PROFILE` |  | the Hermes profile shadow reviews run as (#218): a second reviewer model whose verdicts are recorded, never posted (default: the plugin setting, else none) |
@@ -927,6 +941,7 @@ check sequence. New loops always start with unattended fixer pushes off.
 | `--provider-breaker-failures` | `N` |  | turns in a row killed by a provider error before the account waits, 0-20, 0 = off (default: the plugin setting, else 3) |
 | `--review-only-daily` | `N` |  | reviewer turns a day on review-only PRs, 1-1000 (default: the plugin setting, else no cap) |
 | `--review-only` | `REVIEW_ONLY` (repeatable) |  | a GitHub login whose PRs the reviewer reviews but the fixer never touches (repeat it, or comma-separated) (default: the plugin setting) |
+| `--maintainer` | `MAINTAINER` (repeatable) |  | a GitHub login trusted to direct the loop, triage on or off: its comments reach the seats and its re-request starts a fresh review (repeat it, or comma-separated) (default: the plugin setting) |
 | `--operator-agent` | `OPERATOR_AGENT` (repeatable) |  | a GitHub login of an agent that posts as the operator's own account; its comments reach the seats as maintainer data, labelled operator agent (repeat it, or comma-separated) (default: the plugin setting) |
 | `--required-check` | `REQUIRED_CHECK` (repeatable) |  | a check run or status context that gates an approval, exactly as GitHub names it (repeat it; none = every check gates) (default: the plugin setting) |
 | `--shadow-profile` | `SHADOW_PROFILE` |  | the Hermes profile shadow reviews run as (#218): a second reviewer model whose verdicts are recorded, never posted (default: the plugin setting, else none) |
@@ -1046,6 +1061,8 @@ accepts these combinations, and the handler applies flags in order (unmute wins 
 | `--review-only-daily` | `N` |  | reviewer turns a day on review-only PRs, 1-1000; 0 = no cap |
 | `--review-only` | `REVIEW_ONLY` (repeatable) |  | a GitHub login whose PRs the reviewer reviews but the fixer never touches (repeat it, or comma-separated); replaces the list (one of `--review-only`, `--no-review-only`) |
 | `--no-review-only` |  |  | clear the review-only list (one of `--review-only`, `--no-review-only`) |
+| `--maintainer` | `MAINTAINER` (repeatable) |  | a GitHub login trusted to direct the loop, triage on or off: its comments reach the seats and its re-request starts a fresh review (repeat it, or comma-separated); replaces the list (one of `--maintainer`, `--no-maintainers`) |
+| `--no-maintainers` |  |  | clear the maintainers list (the operator's own logins still count) (one of `--maintainer`, `--no-maintainers`) |
 | `--operator-agent` | `OPERATOR_AGENT` (repeatable) |  | a GitHub login of an agent that posts as the operator's own account; its comments reach the seats as maintainer data, labelled operator agent (repeat it, or comma-separated); replaces the list (one of `--operator-agent`, `--no-operator-agents`) |
 | `--no-operator-agents` |  |  | clear the operator-agents list (one of `--operator-agent`, `--no-operator-agents`) |
 | `--waive-toolchain` | `RUNTIME` (repeatable) |  | a runtime the repository needs that this loop reviews by reading instead (rust, node or go; repeat it); replaces the list (one of `--waive-toolchain`, `--no-waived-toolchains`) |
@@ -1342,7 +1359,7 @@ may preserve activation; do not assume every update pauses a live hook.
 | `--login` | `LOGIN` |  | account that labels (default: the reviewer seat); needs issues: write, never the reader |
 | `--token` | `TOKEN` (repeatable) |  | login=/path/to/pat for --login (or --admin-token), if not mapped |
 | `--fix-label` | `FIX_LABEL` |  | a label a maintainer applies to hand an issue to the fixer (#214; needs unattended fixer pushes on); '' turns it off |
-| `--maintainer` | `MAINTAINER` (repeatable) |  | a maintainer's login (repeatable; '' clears the list): their comments reach both seats, their re-request starts a fresh review, and their applying --fix-label hands an issue to the fixer. Kept when --fix-label '' turns issue fixes off |
+| `--maintainer` | `MAINTAINER` (repeatable) |  | a maintainer's login (repeatable; '' clears the list): their comments reach both seats, their re-request starts a fresh review, and their applying --fix-label hands an issue to the fixer. Writes the loop's maintainers, kept when triage or its fixes are turned off |
 | `--daily-turns` | `DAILY_TURNS` |  | at most this many triage turns per day (0 removes the cap) |
 | `--fix-daily-turns` | `FIX_DAILY_TURNS` |  | at most this many issue-fix turns per day (0 = the default, 10); issue fixes are always capped |
 | `--auto-fix-label` | `AUTO_FIX_LABEL` (repeatable) |  | a triage label that hands an issue to the fixer without a maintainer (#232; repeatable; never P0-P2; '' clears the list) |
@@ -2031,7 +2048,7 @@ hermes dk ready --loop "<loop-id>"
 Asks for a fresh review of a PR's current head, as the operator. Use it after you push to a loop
 PR yourself, after reconciling a quarantined run, or whenever `explain` or the watchdog says the
 reviewer never posted a verdict. A review request on GitHub only counts from a fixer, the
-reviewer or a maintainer (`triage.maintainers`), so this is the path for everyone else, and for
+reviewer or a maintainer (`maintainers`), so this is the path for everyone else, and for
 loops without triage.
 
 ```bash
@@ -2532,7 +2549,7 @@ hermes dk continue --loop "<loop-id>" --run "<run-id>" --dry-run
 hermes dk continue --loop "<loop-id>" --run "<run-id>"
 ```
 
-A reply `continue <run-id>` is honoured only from a login in `triage.maintainers`; any other
+A reply `continue <run-id>` is honoured only from a login in `maintainers`; any other
 sender is ignored. It needs a chat gateway that hands the reply to `continue_run.from_chat`;
 this repository ships no such gateway hook, so only the CLI fires today.
 

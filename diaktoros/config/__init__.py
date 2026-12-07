@@ -266,6 +266,7 @@ DEFAULTS: dict = {
     "prices": {},             # model -> $/M tokens, for stats' cost estimate (#1790); {} = none
     "review_only": [],        # authors reviewed but never fixed (#191); [] = fixers only
     "operator_agents": [],    # agents that post as the operator's account (#757); [] = none named
+    "maintainers": [],        # logins trusted to direct the loop, triage on or off (#1222)
     "toolchains_waived": [],  # runtimes the repo needs that this loop reviews by reading; [] = none
     "review_only_update": False,  # push a clean merge of the base into a review-only PR (opt-in)
     "review_only_cap": None,   # verdicts per review-only PR; None = the loop's `cap`
@@ -544,7 +545,7 @@ SKILL_PREFIX, OLD_SKILL_PREFIX = "diaktoros:", "hermes-review-loop:"
 
 def operator_agents(loop: dict) -> set[str]:
     """Logins that speak with maintainer authority but are agents, not the operator in person
-    (``operator_agents``, #757). Only a label: the authority is ``triage.maintainers``."""
+    (``operator_agents``, #757). Only a label: the authority is ``maintainers``."""
     names = loop.get("operator_agents")
     return {str(name).lower() for name in names} if isinstance(names, list) else set()
 
@@ -812,13 +813,32 @@ def auto_fix_eligible(loop: dict, present) -> bool:
     return bool(names & auto_fix_labels(loop)) and not any(AUTO_FIX_BLOCKED.match(x) for x in names)
 
 
+def listed_maintainers(loop: dict) -> list[str]:
+    """The ``maintainers`` setting (#1222), lowercased, in order: the top-level list, else an old
+    loop file's ``triage.maintainers`` (``normalize`` moves those up; a raw dict may still hold
+    them). Never the operator or the operator agents: see ``maintainers``."""
+    names = loop.get("maintainers") or (loop.get("triage") or {}).get("maintainers") or []
+    return list(dict.fromkeys(str(n).strip().lower() for n in names if str(n).strip()))
+
+
+def operator_logins(loop: dict) -> list[str]:
+    """The operator's own logins (#521, #1222), lowercased, the reader first: the reader
+    (``read_token``) and every other login the loop maps a token for, such as the hook admin,
+    unless it is a seat's account or a GitHub App. A seat speaks for the loop, and an App is
+    never a person."""
+    names = [str(loop.get("read_token") or "")] + [str(k) for k in loop.get("tokens") or {}]
+    seats = seat_accounts(loop)
+    return [name for name in dict.fromkeys(n.strip().lower() for n in names)
+            if name and name not in seats and not is_app(loop, name)]
+
+
 def maintainers(loop: dict) -> set[str]:
-    """The loop's maintainers (``triage.maintainers``, lowercased), trusted to direct it: hand an
-    issue to the fixer (#214) and ask the reviewer for a fresh review (#375), plus the
-    ``operator_agents`` (#757): agents that post as the operator's account and speak with the
-    same authority. Empty without either."""
-    names = (loop.get("triage") or {}).get("maintainers") or []
-    return {str(name).strip().lower() for name in names if str(name).strip()} | operator_agents(loop)
+    """The loop's maintainers, lowercased, trusted to direct it whether triage is on or off: hand
+    an issue to the fixer (#214), ask the reviewer for a fresh review (#375), and have their
+    comments reach the seats (#511). The ``maintainers`` setting (#1222), the operator's own logins
+    (``operator_logins``, #521) and the ``operator_agents`` (#757): agents that post as the
+    operator's account and speak with the same authority."""
+    return set(listed_maintainers(loop)) | operator_agents(loop) | set(operator_logins(loop))
 
 
 def hook_events(loop: dict, role: str) -> list[str]:
@@ -1167,6 +1187,7 @@ def normalize(raw: dict, source: pathlib.Path | None = None) -> dict:
     loop["observer"] = blocks.normalize_observer(loop.get("observer"))
     loop_checks._check_limits(loop, where)
     loop_checks._check_tokens(loop, where)
+    loop["maintainers"], loop["triage"] = lists.check_maintainers(loop, where)
     loop_checks._add_optional_seats(loop, seats, raw_seats, where)
     loop_checks._check_roots(loop, where)
     loop_checks._check_run_concurrency(loop, seats, where)

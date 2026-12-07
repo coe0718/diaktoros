@@ -17,7 +17,7 @@ import tempfile
 import warnings
 
 from .. import wizard_steps
-from . import start_target, try_command
+from . import start_profile, start_target, try_command
 
 
 _STEP = wizard_steps.step("try")
@@ -128,7 +128,8 @@ def _pull(args, ask, answers: dict, token, redact, interactive: bool) -> bool:
 
 def _reviewer(args, answers: dict, settings: dict, redact, interactive: bool):
     """The reviewer's model: from the flag's profile, else the launch profile, else (asked only
-    then) one the person names. A profile that was named is left in ``answers``."""
+    then) one the person names. A profile that was named is left in ``answers``. A named one
+    that cannot review yet (not there, or no model) is offered to Hermes to make."""
     ask = next(a for a in _STEP.asks if a.key == "reviewer_profile")
     asking = interactive and not args.reviewer_profile
     reviewer = try_command.reviewer_for(args.reviewer_profile or "default", settings, redact,
@@ -141,6 +142,8 @@ def _reviewer(args, answers: dict, settings: dict, redact, interactive: bool):
         if not _answer(ask, answers, "", interactive):
             return None
         reviewer = try_command.reviewer_for(answers[ask.key], settings, redact, asking=True)
+        if not reviewer and start_profile.set_up(answers[ask.key]):    # Hermes's own commands
+            reviewer = try_command.reviewer_for(answers[ask.key], settings, redact, asking=True)
         if reviewer:
             return reviewer
     return None

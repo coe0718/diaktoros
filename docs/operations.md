@@ -558,8 +558,8 @@ inspection, not replay. [Issues](issues.md) covers setup and truthful limitation
 
 ## Holding one PR
 
-A maintainer (`triage.maintainers`, or an agent in `operator_agents`, which counts as a
-maintainer) holds a PR by applying the `diaktoros:hold` label or
+A maintainer (`maintainers`, the operator's own login, which is the reader's, or an agent in
+`operator_agents`, which counts as a maintainer) holds a PR by applying the `diaktoros:hold` label or
 commenting `/loop hold`. `/loop release` lifts either; removing the label lifts only a label
 hold, never a `/loop hold` comment. The latest
 event from a maintainer or operator agent wins; anyone else's label or comment is ignored and logged.
@@ -569,9 +569,10 @@ and start after release (the next watchdog sweep re-arms the worker). A turn alr
 running is not interrupted. `explain` and `status` show who held it and when, and the
 watchdog reports no stall for it. A hold that cannot be read is treated as held.
 
-It cannot fire on a loop with neither `triage.maintainers` (set with or without
-`triage.fix_label`) nor `operator_agents`: nobody there is allowed to hold. A loop with only
-`operator_agents` can hold. The hold is read at claim time and by the watchdog sweep,
+Since #1222 the operator is always a maintainer: the reader's login and any other login the
+loop maps a token for, such as a human hook admin (#2941), unless it is a seat's account or a
+GitHub App. Only a loop with no such login and neither `maintainers` nor `operator_agents` has
+nobody allowed to hold. A loop with only `operator_agents` can hold. The hold is read at claim time and by the watchdog sweep,
 so it needs the read token to see issue events and comments.
 
 An operator agent's hold is recorded as `agent hold` (a person's is `hold`) when the watchdog

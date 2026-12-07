@@ -7,7 +7,7 @@ An *answer* to a finding is, posted after the review that last stated it (``stat
 ``findings.apply``):
 
 * a fixer-answers comment on the PR that names the finding (``F<n>``), or
-* any comment by a loop maintainer (``triage.maintainers``) on the PR or on an issue it closes.
+* any comment by a loop maintainer (``maintainers``) on the PR or on an issue it closes.
 
 The reviewer's prompt lists the answered findings with the answer quoted (``section``). The
 broker refuses a bare ``F<n>: open`` for one, and a reason that is the previous round's text

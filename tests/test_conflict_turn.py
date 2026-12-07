@@ -346,7 +346,9 @@ class FailedFixSequence(Worker):
              mock.patch.object(pr_facts, "pr_change", return_value=pr_facts.PRChange("C", "D")), \
              mock.patch.object(trusted_turn, "run_turn",
                                side_effect=lambda _loop, scope, **_kw: turn(scope)), \
-             mock.patch.object(self.sup, "recover"):
+             mock.patch.object(self.sup, "recover"), \
+             mock.patch.object(gh, "issue_events_read", return_value=([], "")), \
+             mock.patch.object(gh, "issue_comments_read", return_value=([], "")):   # no hold (#1222)
             self.sup._run_one()
 
     def seat_push(self, scope):

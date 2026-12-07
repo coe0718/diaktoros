@@ -269,9 +269,51 @@ def check_operator_agents(value, loop: dict, where: str) -> list[str]:
     return names
 
 
-def _check_login_list(value, key: str, where: str) -> list[str]:
-    """A list of GitHub logins, lowercased, unique, at most ``REVIEW_ONLY_MAX`` (``review_only``
-    and ``operator_agents``)."""
+def check_maintainers(loop: dict, where: str) -> tuple[list[str], object]:
+    """``maintainers`` (#1222) and the ``triage`` block without its old ``maintainers``: the
+    logins trusted to direct the loop live at the top level, so turning triage off (which clears
+    its block) keeps them. An old loop file's ``triage.maintainers`` is moved up, joined with any
+    top-level list, so no loop ends up holding both and none is dropped.
+
+    A loop file is read as the old ``triage.maintainers`` always was (``_loaded_names``), not as
+    ``set --maintainer`` checks a new value: any list an older version accepted still loads, and
+    the joined list, written back, loads again unchanged (#2941 review, F2 and F3)."""
+    names = _loaded_names(loop.get("maintainers"), "maintainers", where)
+    triage = loop.get("triage")
+    if not isinstance(triage, dict) or triage.get("maintainers") in (None, []):
+        return names, triage
+    moved = _loaded_names(triage["maintainers"], "triage.maintainers", where)
+    return (list(dict.fromkeys(names + moved)),
+            {key: value for key, value in triage.items() if key != "maintainers"})
+
+
+def _loaded_names(value, key: str, where: str) -> list[str]:
+    """A loop file's maintainer list: non-empty strings, stripped, lowercased and unique, in
+    order, the rule ``triage.maintainers`` has always had. No length limit and no login pattern:
+    an older loop file with more than 50 names, or an App's ``name[bot]``, still loads. Each
+    entry stays one literal, as it always was: an entry such as ``"owner,other"`` is never split,
+    so loading grants no login authority the file did not (#2941 review, F6), and an entry that
+    is only a comma still counts as listed (F2). Text typed into ``init``/``setup``/``set``/
+    ``triage --maintainer`` or the settings form is split on commas and checked instead
+    (``check_maintainer_logins``, F8)."""
+    if value in (None, "", []):
+        return []
+    if not isinstance(value, list) or not all(isinstance(m, str) and m.strip() for m in value):
+        raise config.ConfigError(f"{where}: {key} must be a list of GitHub logins")
+    return list(dict.fromkeys(m.strip().lower() for m in value))
+
+
+def check_maintainer_logins(value, loop: dict, where: str) -> list[str]:  # noqa: ARG001
+    """A new ``maintainers`` value (#1222, ``set --maintainer``): GitHub logins or App logins
+    (``name[bot]``), lowercased, unique. No length limit, as a loop file has none."""
+    return _check_login_list(value, "maintainers", where, bots=True, limit=None)
+
+
+def _check_login_list(value, key: str, where: str, *, bots: bool = False,
+                      limit: int | None = REVIEW_ONLY_MAX) -> list[str]:
+    """A list of GitHub logins, lowercased, unique, at most ``limit`` (``review_only`` and
+    ``operator_agents``: ``REVIEW_ONLY_MAX``; None for no limit). ``bots`` also accepts an App's
+    login (``name[bot]``)."""
     if value in (None, ""):
         return []
     if not isinstance(value, list) or not all(isinstance(name, str) for name in value):
@@ -280,17 +322,18 @@ def _check_login_list(value, key: str, where: str) -> list[str]:
     # always split them, and `--review-only a,b` now does too (it used to fail as one login).
     parts = [part.strip().lower() for name in value for part in name.split(",")]
     names = [part for part in parts if part]
-    bad = [name for name in names if not _LOGIN.match(name)]
+    bad = [name for name in names
+           if not (_LOGIN.match(name) or bots and config.APP_LOGIN.match(name))]
     twice = sorted({name for name in names if names.count(name) > 1})
     problems = (["an empty entry (a blank login or a stray comma)"] if len(names) < len(parts)
                 else []) + \
         ([f"not a GitHub login: {', '.join(repr(n) for n in bad)}"] if bad else []) + \
         ([f"listed twice: {', '.join(twice)}"] if twice else []) + \
-        ([f"{len(names)} logins, more than {REVIEW_ONLY_MAX}"] if len(names) > REVIEW_ONLY_MAX
-         else [])
+        ([f"{len(names)} logins, more than {limit}"] if limit and len(names) > limit else [])
     if problems:
-        raise config.ConfigError(f"{where}: {key!r} must be at most {REVIEW_ONLY_MAX} unique "
-                          f"GitHub logins ({'; '.join(problems)})")
+        most = f"at most {limit} " if limit else ""
+        raise config.ConfigError(f"{where}: {key!r} must be {most}unique GitHub logins "
+                          f"({'; '.join(problems)})")
     return names
 
 

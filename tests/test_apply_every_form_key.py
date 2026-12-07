@@ -63,6 +63,7 @@ PUSHES = {
     "fix_daily_turns": "6",
     "review_only": "someone",
     "operator_agents": "docs-agent, bug-hunter",
+    "maintainers": "owner-a, owner-b",
     "review_only_cap": "5",
     "review_only_rerequest_grants": True,
     "observer_weekly_report": "tue 08:00",

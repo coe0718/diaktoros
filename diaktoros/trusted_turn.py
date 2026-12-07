@@ -637,7 +637,8 @@ TOOLS = {
               '{"base_head", "message", "patch_b64", "sha256"}.) '),
     'adjudicator': ('`/work` is read-only; write files under `/tmp`. To deliver your ruling use '
                     '`python -P -m diaktoros.broker_client ruling --verdict ACCEPT '
-                    '--body-file /tmp/ruling.txt` (or REJECT/RESPEC). An adjudicator gets '
+                    '--body-file /tmp/ruling.txt` (or RESPEC; a REJECT adds `--kind unfinished '
+                    '--must "F2: ..." --must "..."` or `--kind disagreement`). An adjudicator gets '
                     'exactly one ruling and cannot review, push or merge. '),
     'triage': ('To deliver your triage use `python -P -m diaktoros.broker_client triage --label bug '
                '--label P2` (one `--label` per label, from the list above, spelled exactly; none '

@@ -71,7 +71,7 @@ Gates answer `[SILENT]` so Hermes does **not** launch a normal gateway agent for
 | Rule | Adjudicator route configured and current situation still eligible | Record/report ACCEPT, REJECT or RESPEC; optional comment; human decides |
 | Close or merge | Closure event and cleanup | Cancel/reconcile work and clean owned local artifacts; no automatic merge |
 
-Explicit `review_requested` events must name the configured reviewer seat and come from an allowlisted fixer/reviewer sender, or from a loop maintainer (`triage.maintainers`). A maintainer's request asks for a fresh review at the current head; unlike the fixer's own request, it is not a hand-back, so it never frees a fixer that still holds the PR (the review queues behind it). Anyone else's request is ignored. Without maintainers, toggling the PR to draft and back starts a review too (`ready_for_review`). Out-of-scope authors, fork PRs, draft PRs and wrong-base PRs do not qualify for the ordinary loop. Stacked PR/retarget handling has additional reconciliation rules; see [architecture](architecture.md), not assumptions based only on this simplified lifecycle.
+Explicit `review_requested` events must name the configured reviewer seat and come from an allowlisted fixer/reviewer sender, or from a loop maintainer (`maintainers`). A maintainer's request asks for a fresh review at the current head; unlike the fixer's own request, it is not a hand-back, so it never frees a fixer that still holds the PR (the review queues behind it). Anyone else's request is ignored. Without maintainers, toggling the PR to draft and back starts a review too (`ready_for_review`). Out-of-scope authors, fork PRs, draft PRs and wrong-base PRs do not qualify for the ordinary loop. Stacked PR/retarget handling has additional reconciliation rules; see [architecture](architecture.md), not assumptions based only on this simplified lifecycle.
 
 ### When the fixer disputes the review
 
@@ -239,7 +239,7 @@ The broker enforces these rules before it spends the review write (#475):
   review raises a new one. Mark them fixed or withdrawn, or request changes.
 - A finding that was **answered** since the review that last stated it cannot be restated as a
   bare `F1: open` (#703). An answer is a fixer-answers comment on the PR that names the finding
-  (`F<n>`), or any comment by a loop maintainer (`triage.maintainers`) on the PR or on an issue
+  (`F<n>`), or any comment by a loop maintainer (`maintainers`) on the PR or on an issue
   it closes, posted after that review. The reviewer's prompt lists each answered finding with
   the answer quoted as data. The line must carry a reason (`F1: open — <why the answer does not
   hold>`) that is not the finding's previous text again, or the finding is withdrawn

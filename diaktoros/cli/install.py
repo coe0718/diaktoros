@@ -325,6 +325,12 @@ def _init_settings(args, d: dict) -> dict:
         "review_only": ([name.strip() for name in str(d["review_only"]).split(",") if name.strip()]
                         if getattr(args, "review_only", None) is None
                         else [name for name in args.review_only if name.strip()]),
+        # The logins trusted to direct the loop, triage on or off (#1222): typed text, so split
+        # on commas and checked as `set --maintainer` checks it (#2941 review, F8). Only a loop
+        # file's own entries load as literals.
+        "maintainers": lists.check_maintainer_logins(
+            [name for name in ([str(d["maintainers"])] if getattr(args, "maintainer", None) is None
+                               else args.maintainer) if name.strip()], {}, "--maintainer"),
         # Agents that post as the operator's account (#757).
         "operator_agents": ([name.strip() for name in str(d["operator_agents"]).split(",")
                              if name.strip()]
@@ -530,10 +536,11 @@ def _init_weekly_report(args, d: dict) -> int | None:
 
 def _init_raw(args, d: dict, people: dict, tokens: dict, apps: dict) -> dict | int:
     """The loop dict before its limits and seat knobs; or 2."""
-    # Shadow reviews (#218, #1004): the flags win, else the plugin settings. Built before the
-    # loop dict so a bad value is a refusal, not a traceback.
+    # Shadow reviews (#218, #1004) and the loop's settings (a typed --maintainer list, #2941
+    # review F8): the flags win, else the plugin settings. Built before the loop dict so a bad
+    # value is a refusal, not a traceback.
     try:
-        shadow = _init_shadow(args, d)
+        shadow, settings = _init_shadow(args, d), _init_settings(args, d)
     except config.ConfigError as exc:
         print(f"refused: {exc}")
         return 2
@@ -567,7 +574,7 @@ def _init_raw(args, d: dict, people: dict, tokens: dict, apps: dict) -> dict | i
         "turn_budget_s": getattr(args, "turn_budget", None),
         "observer": _observer_args(args, args.id or args.repo.split("/")[-1]),
         # The loop's settings: each flag wins, else the plugin settings form's value.
-        **_init_settings(args, d),
+        **settings,
     }
 
 
@@ -1151,6 +1158,8 @@ def _init_review_only_flags(init) -> None:  # noqa: ANN001
                            "plugin setting, else no cap)")
     init.add_argument("--review-only", action="append", default=None,
                       help="a GitHub login whose PRs the reviewer reviews but the fixer never touches (repeat it, or comma-separated) (default: the plugin setting)")
+    init.add_argument("--maintainer", action="append", default=None,
+                      help="a GitHub login trusted to direct the loop, triage on or off: its comments reach the seats and its re-request starts a fresh review (repeat it, or comma-separated) (default: the plugin setting)")
     init.add_argument("--operator-agent", action="append", default=None,
                       help="a GitHub login of an agent that posts as the operator's own account; its comments reach the seats as maintainer data, labelled operator agent (repeat it, or comma-separated) (default: the plugin setting)")
 

@@ -51,6 +51,7 @@ FLAGS.update({
     "clone": lambda t: ["--clone", str(t.clone2)],
     "turn_budget_s": ["--turn-budget", PUSHES["turn_budget_s"]],
     "operator_agents": _each("--operator-agent", PUSHES["operator_agents"]),
+    "maintainers": _each("--maintainer", PUSHES["maintainers"]),
     "required_checks": _each("--required-check", PUSHES["required_checks"]),
     "human_paths": _each("--human-path", PUSHES["human_paths"]),
     "shadow_always_paths": _each("--shadow-always-path", PUSHES["shadow_always_paths"]),
