@@ -5,6 +5,7 @@ Driven through the real ``hermes dk`` parser, with the real ``try`` turn behind
 shown is recorded, so a test can say exactly what was asked.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import json
 import pathlib
 import sys
 import unittest
@@ -15,10 +16,13 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import test_try_command  # noqa: E402
 import test_try_turn  # noqa: E402
 from diaktoros import seat_model, wizard_steps  # noqa: E402
+from diaktoros.trusted_fetch import FetchDenied  # noqa: E402
 from diaktoros.cli import setup_command, start_command  # noqa: E402
 
 TOKEN = test_try_command.TOKEN
 REPO_Q = "GitHub repository (owner/name), or a pull request's address:"
+TOKEN_Q = "GitHub token that can read it (not shown):"
+PR_Q = "Pull request number:"
 
 
 class Start(unittest.TestCase):
@@ -30,6 +34,35 @@ class Start(unittest.TestCase):
         self.prompts, self.setups = [], []
         self.terminal = True
         self.setup_status = 0
+        # GitHub's list of open pull requests, and each read of it. The one the fixture's turn
+        # reviews is #7; any other number is a 404, as GitHub answers for one it will not show.
+        self.open = [{"number": 7, "title": "Fix the parser", "user": {"login": "mona"},
+                      "draft": False}]
+        self.lists, self.status = [], 404
+        staged = self.turn.s.answer
+
+        def answer(loop, path, login, limit, accept):
+            if "/pulls?" in path:
+                self.lists.append((path, login, limit))
+                if self.open is None:
+                    self.denied(path)
+                body = json.dumps(self.open).encode()
+                if len(body) > limit:            # the transport's own bound, at the caller's limit
+                    raise FetchDenied("GitHub response exceeds bounds")
+                return body
+            if "/pulls/" in path and not path.endswith("/pulls/7"):
+                self.denied(path)
+            return staged(loop, path, login, limit, accept)
+        self.turn.s.answer = answer
+
+    def denied(self, path):
+        """What ``trusted_fetch._request`` raises for GitHub's ``self.status``."""
+        import urllib.error
+        try:
+            raise urllib.error.HTTPError(path, self.status, "no", {}, None)
+        except urllib.error.HTTPError as exc:
+            exc.close()        # as the transport does: it holds a response open
+            raise FetchDenied("GitHub response unavailable") from exc
 
     def start(self, *argv, typed=(), env=None):
         """``(exit status, output)`` for ``hermes dk start ARGV`` with ``typed`` at the keyboard."""
@@ -58,12 +91,15 @@ class Start(unittest.TestCase):
         return code, out
 
     def test_from_nothing_to_a_printed_review_in_three_answers(self):
-        code, out = self.start(typed=["acme/widgets", "7", TOKEN, "n"])
+        code, out = self.start(typed=["acme/widgets", TOKEN, "7", "n"])
         self.assertEqual(code, 0, out)
         self.assertEqual(self.prompts, [
-            ("shown", REPO_Q), ("shown", "Pull request number:"),
-            ("hidden", "GitHub token that can read it (not shown):"),
+            ("shown", REPO_Q), ("hidden", TOKEN_Q), ("shown", PR_Q),
             ("shown", "Continue? [y/N]:")])
+        # The token comes before the number so the open pull requests can be shown to pick from.
+        self.assertIn("   Open pull requests in acme/widgets, most recently updated first:\n"
+                      "     #7      Fix the parser  (mona)\n", out)
+        self.assertLess(out.index("Open pull requests in"), out.index("one reviewer turn on"))
         self.assertIn("== the review it would post: REQUEST_CHANGES ==", out)
         self.assertIn("Nothing was posted to GitHub and nothing was installed.", out)
         self.assertLess(out.index("Step 0. Check this host"), out.index("Step 1. See one review"))
@@ -72,7 +108,7 @@ class Start(unittest.TestCase):
         self.assertEqual(self.setups, [])
 
     def test_the_ladder_it_prints_is_the_step_list(self):
-        _code, out = self.start(typed=["acme/widgets", "7", TOKEN, "n"])
+        _code, out = self.start(typed=["acme/widgets", TOKEN, "7", "n"])
         for number, step in enumerate(wizard_steps.STEPS):
             self.assertIn(f"  {number}. {step.title}: {step.result}.\n", out)
         self.assertIn(f"It needs {wizard_steps.step('loop').needs}.", out)
@@ -94,7 +130,7 @@ class Start(unittest.TestCase):
 
     def test_a_host_that_cannot_run_a_turn_is_told_why_and_asked_nothing(self):
         self.c.sandbox_problem = "bwrap is not in /usr/bin:/bin"
-        code, out = self.start(typed=["acme/widgets", "7", TOKEN])
+        code, out = self.start(typed=["acme/widgets", TOKEN, "7"])
         self.assertEqual(code, 2)
         self.assertEqual(self.prompts, [])
         self.assertIn("  ✗ bwrap:installed: bwrap is not in /usr/bin:/bin\n", out)
@@ -103,11 +139,10 @@ class Start(unittest.TestCase):
         self.assertEqual(self.c.asked, [a for a in self.c.asked if a[0] == "runtime"])
 
     def test_a_typo_at_the_keyboard_is_asked_again_and_three_end_it(self):
-        code, out = self.start(typed=["widgets", "acme/widgets", "seven", "0", "7", TOKEN, "n"])
+        code, out = self.start(typed=["widgets", "acme/widgets", TOKEN, "seven", "0", "7", "n"])
         self.assertEqual(code, 0, out)
-        self.assertEqual([p for _k, p in self.prompts][:5],
-                         [REPO_Q, REPO_Q, "Pull request number:", "Pull request number:",
-                          "Pull request number:"])
+        self.assertEqual([p for _k, p in self.prompts][:6],
+                         [REPO_Q, REPO_Q, TOKEN_Q, PR_Q, PR_Q, PR_Q])
         self.assertIn("   a repository is owner/name, as in its GitHub address\n", out)
         self.assertEqual(out.count("a pull request is its number"), 2)
         self.assertNotIn("--repo:", out, "at the keyboard the fix is to type it again, not a flag")
@@ -124,7 +159,8 @@ class Start(unittest.TestCase):
         for argv, typed, why, asked in (
                 ((), [""], f"{REPO_Q[:-1]}: not given.", 1),
                 ((), [], f"{REPO_Q[:-1]}: not given.", 1),
-                ((), ["acme/widgets", "7", ""], "GitHub token that can read it: not given.", 3),
+                ((), ["acme/widgets", ""], "GitHub token that can read it: not given.", 2),
+                ((), ["acme/widgets", TOKEN, ""], "Pull request number: not given.", 3),
                 (("--repo", "widgets"), ["acme/widgets"], "--repo: a repository is owner/name", 0),
                 (("--repo", "acme/widgets", "--pr", "x"), ["7"], "--pr: a pull request is its", 0)):
             self.prompts.clear()
@@ -143,8 +179,10 @@ class Start(unittest.TestCase):
                              [REPO_Q, "GitHub token that can read it (not shown):",
                               "Continue? [y/N]:"])
             self.assertIn("one reviewer turn on acme/widgets#7.", out)
+            self.assertNotIn("Open pull requests", out, "the number was given: nothing to pick")
+        self.assertEqual(self.lists, [])
         self.prompts.clear()
-        code, out = self.start(typed=["acme/widgets", "#7", TOKEN, "n"])
+        code, out = self.start(typed=["acme/widgets", TOKEN, "#7", "n"])
         self.assertEqual(code, 0, out)
         code, out = self.start("--repo", "https://github.com/acme/widgets/pull/7",
                                typed=[TOKEN, "n"])
@@ -153,7 +191,7 @@ class Start(unittest.TestCase):
     def test_an_address_given_for_the_number_may_change_the_repository_and_says_so(self):
         self.turn.s.pr["base"]["repo"] = {"full_name": "acme/gadgets"}
         self.turn.s.pr["head"]["repo"] = {"full_name": "acme/gadgets"}
-        code, out = self.start(typed=["acme/widgets", "github.com/acme/gadgets/pull/7", TOKEN, "n"])
+        code, out = self.start(typed=["acme/widgets", TOKEN, "github.com/acme/gadgets/pull/7", "n"])
         self.assertEqual(code, 0, out)
         self.assertIn("   taking repo acme/gadgets from that\n", out)
         self.assertIn("one reviewer turn on acme/gadgets#7.", out)
@@ -161,8 +199,8 @@ class Start(unittest.TestCase):
 
     def test_ctrl_c_at_a_prompt_or_in_the_turn_ends_it_in_one_line(self):
         for typed, agent in ((["acme/widgets", KeyboardInterrupt], None),
-                             (["acme/widgets", "7", KeyboardInterrupt], None),
-                             (["acme/widgets", "7", TOKEN], mock.Mock(side_effect=KeyboardInterrupt))):
+                             (["acme/widgets", TOKEN, KeyboardInterrupt], None),
+                             (["acme/widgets", TOKEN, "7"], mock.Mock(side_effect=KeyboardInterrupt))):
             if agent:
                 self.turn.agent = agent
             code, out = self.start(typed=typed)
@@ -199,7 +237,7 @@ class Start(unittest.TestCase):
                 "review", verdict="REQUEST_CHANGES", socket_path=sock,
                 body=f"I found {TOKEN}\n\nNot verified: nothing")
         self.turn.agent = agent
-        code, out = self.start(typed=["acme/widgets", "7", TOKEN, "n"])
+        code, out = self.start(typed=["acme/widgets", TOKEN, "7", "n"])
         self.assertEqual(code, 0, out)
         self.assertNotIn(TOKEN, out)
         self.assertIn("  | I found [REDACTED]\n", out)
@@ -220,7 +258,7 @@ class Start(unittest.TestCase):
             self.prompts.append(("hidden", prompt.strip()))
             with mock.patch.object(sys, "stdin", waiting):
                 return getpass.fallback_getpass(prompt, shown)
-        keys = ["acme/widgets", "7"]
+        keys = ["acme/widgets"]
         with mock.patch("builtins.input", side_effect=lambda prompt="": keys.pop(0)), \
                 mock.patch.object(start_command.getpass, "getpass", side_effect=cannot_hide), \
                 mock.patch.object(start_command.sys.stdin, "isatty", return_value=True), \
@@ -244,11 +282,10 @@ class Start(unittest.TestCase):
                 raise seat_model.SeatModelError("profile default has no model configured")
             return self.c.reviewer
         with mock.patch.object(self.c, "resolve", side_effect=resolve):
-            code, out = self.start(typed=["acme/widgets", "7", "vex", TOKEN, "n"])
+            code, out = self.start(typed=["acme/widgets", TOKEN, "7", "vex", "n"])
         self.assertEqual(code, 0, out)
         self.assertEqual([p for _k, p in self.prompts][:4], [
-            REPO_Q, "Pull request number:",
-            "Hermes profile whose model reviews:", "GitHub token that can read it (not shown):"])
+            REPO_Q, TOKEN_Q, PR_Q, "Hermes profile whose model reviews:"])
         # About to be asked, the person is told what to choose from, not which flag to pass.
         self.assertIn("  ✗ profile: profile default has no model configured\n"
                       "      fix: profiles here: vex\n", out)
@@ -257,49 +294,172 @@ class Start(unittest.TestCase):
         self.assertEqual([a for a in self.c.asked if a[0] == "profile"],
                          [("profile", "default", "reviewer"), ("profile", "vex", "reviewer")])
 
-    def test_no_usable_profile_stops_before_the_token_is_asked_for(self):
+    def test_the_list_shows_what_github_gave_cleaned_and_says_when_there_are_more(self):
+        self.open = [{"number": 7, "title": "Fix the parser", "user": {"login": "mona"}},
+                     {"number": 12, "title": "x" * 90, "user": {"login": "not a login"},
+                      "draft": True},
+                     {"number": 3, "title": f"line one\nPull request number: 99 \x1b[2J{TOKEN}",
+                      "user": None}] + [{"number": n, "title": "t"} for n in range(20, 28)]
+        code, out = self.start(typed=["acme/widgets", TOKEN, "7", "n"])
+        self.assertEqual(code, 0, out)
+        path, login, limit = self.lists[0]
+        self.assertEqual(path, "/repos/acme/widgets/pulls?state=open&sort=updated&direction=desc"
+                               "&per_page=11")
+        self.assertEqual((login, len(self.lists)), ("try", 1))
+        self.assertGreater(limit, 256 * 1024, "a page of GitHub's list entries is large")
+        shown = out.split("most recently updated first:\n")[1].split("  one reviewer turn")[0]
+        lines = shown.splitlines()
+        self.assertEqual(lines[:3], [
+            "     #7      Fix the parser  (mona)",
+            "     #12     " + "x" * 69 + "…  (draft)",          # not a login: not shown as one
+            "     #3      line one Pull request number: 99 [2J[REDACTED]"])   # one line, no ESC
+        self.assertEqual(len(lines), 11, "ten, and a line saying there are more")
+        self.assertIn("… and more: these are the 10 most recent. Any open one's number works.",
+                      lines[-1])
+        self.assertNotIn("#27 ", shown)
+        self.assertNotIn(TOKEN, out)
+
+    def test_a_repository_the_token_cannot_list_ends_it_with_what_github_said(self):
+        self.open = None
+        for self.status, said in (
+                (401, "GitHub did not accept this token"),
+                (403, "GitHub refused this token (no access to it, or the token's rate limit is "
+                      "spent)"),
+                (404, "GitHub shows nothing there to this token (a typo, or private and the "
+                      "token cannot see it)"),
+                (500, "GitHub response unavailable")):
+            self.prompts.clear()
+            code, out = self.start(typed=["acme/widgets", TOKEN, "7"])
+            self.assertEqual(code, 2)
+            self.assertIn(f"   can't read acme/widgets with this token: {said}\n", out)
+            self.assertEqual([p for _k, p in self.prompts], [REPO_Q, TOKEN_Q])
+            self.assertEqual(self.c.asked, [a for a in self.c.asked if a[0] == "runtime"],
+                             "no profile was resolved")
+            self.assertFalse("answer" in self.turn.seen)
+
+    def test_no_open_pull_request_ends_it_before_anything_else_is_asked(self):
+        self.open = []
+        code, out = self.start(typed=["acme/widgets", TOKEN, "7"])
+        self.assertEqual(code, 2)
+        self.assertIn("   acme/widgets has no open pull request this token can see, and a review "
+                      "needs one.\n", out)
+        self.assertEqual([p for _k, p in self.prompts], [REPO_Q, TOKEN_Q])
+
+    def test_a_number_the_token_cannot_read_is_asked_again_and_a_flag_is_not(self):
+        code, out = self.start(typed=["acme/widgets", TOKEN, "8", "7", "n"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual([p for _k, p in self.prompts][:4], [REPO_Q, TOKEN_Q, PR_Q, PR_Q])
+        self.assertIn("   can't read acme/widgets#8 with this token: GitHub shows nothing there "
+                      "to this token", out)
+        self.assertIn("one reviewer turn on acme/widgets#7.", out)
+
+        self.prompts.clear()
+        self.turn.seen = {}
+        code, out = self.start(typed=["acme/widgets", TOKEN, "8", "9", "10", "7"])
+        self.assertEqual((code, self.left), (2, ["7"]), "three in all, as for a typo")
+
+    def test_typos_and_unreadable_numbers_share_the_three_tries(self):
+        # One budget for the question, whatever is wrong with each answer (#2929 review F1).
+        for typed in (["x", "8", "y", "7"], ["8", "x", "9", "7"], ["x", "y", "8", "7"]):
+            self.prompts.clear()
+            self.turn.seen = {}
+            code, out = self.start(typed=["acme/widgets", TOKEN, *typed])
+            self.assertEqual((code, self.left), (2, ["7"]), typed)
+            self.assertEqual([p for _k, p in self.prompts], [REPO_Q, TOKEN_Q] + [PR_Q] * 3)
+            self.assertFalse("answer" in self.turn.seen)
+        code, out = self.start(typed=["acme/widgets", TOKEN, "x", "8", "7", "n"])
+        self.assertEqual(code, 0, "the third try is still a try")
+
+    def test_an_unreadable_address_at_the_number_prompt_leaves_the_repository_as_it_was(self):
+        # Asked again, like anything else typed there that is no answer. #2930 asked for a stop
+        # here; the maintainer decided on the re-ask (his comment on PR #2929: "asked again, same
+        # as a bad number. The repository must not change on a refused answer"). So what must not
+        # happen is the address's repository sticking: a number picked from the list shown for
+        # acme/widgets would then be read in another repository.
+        code, out = self.start(typed=["acme/widgets", TOKEN,
+                                      "https://github.com/acme/gadgets/pull/8", "7", "n"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("   can't read acme/gadgets#8 with this token: ", out)
+        self.assertNotIn("taking repo acme/gadgets", out)
+        self.assertIn("one reviewer turn on acme/widgets#7.", out)
+        self.assertIn("`hermes dk setup --repo acme/widgets`", out)
+        self.assertEqual([p for _k, p in self.prompts][:4], [REPO_Q, TOKEN_Q, PR_Q, PR_Q])
+
+    def test_a_list_larger_than_its_bound_ends_it_before_anything_else(self):
+        self.open = [{"number": 7, "title": "t" * (4 * 1024 * 1024 + 1)}]   # the bound, written out
+        code, out = self.start(typed=["acme/widgets", TOKEN, "7"])
+        self.assertEqual(code, 2)
+        self.assertIn("   can't read acme/widgets with this token: GitHub response exceeds "
+                      "bounds\n", out)
+        self.assertEqual([p for _k, p in self.prompts], [REPO_Q, TOKEN_Q])
+        self.assertEqual(self.lists[0][2], 4 * 1024 * 1024)
+        self.assertFalse("answer" in self.turn.seen)
+
+        for argv, typed in ((("--repo", "acme/widgets", "--pr", "8"), [TOKEN, "7"]),
+                            ((), ["acme/widgets#8", TOKEN, "7"])):
+            self.prompts.clear()
+            self.c.asked.clear()
+            code, out = self.start(*argv, typed=typed)
+            self.assertEqual((code, self.left), (2, ["7"]), out)
+            self.assertIn("can't read acme/widgets#8 with this token", out)
+            self.assertNotIn("Open pull requests", out)
+            self.assertEqual([a for a in self.c.asked if a[0] == "profile"], [])
+        self.assertFalse("answer" in self.turn.seen)
+
+    def test_a_pull_request_try_cannot_name_is_said_before_a_profile_or_a_sandbox(self):
+        self.turn.s.pr["state"] = "closed"
+        code, out = self.start("--yes", "--repo", "acme/widgets", "--pr", "7",
+                               env={"GH_TOKEN": TOKEN})
+        self.assertEqual(code, 2)
+        self.assertIn("   --pr: can't read acme/widgets#7 with this token: PR unavailable or "
+                      "closed\n", out)
+        self.assertEqual([a for a in self.c.asked if a[0] == "profile"], [])
+        self.assertEqual(self.lists, [], "with flags nothing is listed")
+
+    def test_no_usable_profile_stops_before_a_turn_and_after_the_pull_request_was_read(self):
         self.c.profile_error = "profile default has no model configured"
-        code, out = self.start(typed=["acme/widgets", "7", "nope", "nah", "no", TOKEN])
+        code, out = self.start(typed=["acme/widgets", TOKEN, "7", "nope", "nah", "no", "left"])
         self.assertEqual(code, 2)
         self.assertEqual([p for _k, p in self.prompts],
-                         [REPO_Q, "Pull request number:"] + ["Hermes profile whose model reviews:"] * 3)
-        self.assertEqual(self.left, [TOKEN], "the token was never read")
+                         [REPO_Q, TOKEN_Q, PR_Q] + ["Hermes profile whose model reviews:"] * 3)
+        self.assertEqual(self.left, ["left"])
+        self.assertFalse("answer" in self.turn.seen)
 
     def test_a_profile_given_as_a_flag_that_has_no_model_gets_the_flags_fix_and_no_question(self):
         self.c.profile_error = "profile nope has no model configured"
-        code, out = self.start("--reviewer-profile", "nope", typed=["acme/widgets", "7", "vex"])
+        code, out = self.start("--reviewer-profile", "nope", typed=["acme/widgets", TOKEN, "7", "vex"])
         self.assertEqual(code, 2)
-        self.assertEqual([p for _k, p in self.prompts], [REPO_Q, "Pull request number:"])
+        self.assertEqual([p for _k, p in self.prompts], [REPO_Q, TOKEN_Q, PR_Q])
         self.assertIn("fix: pass --reviewer-profile NAME (profiles here: vex), or create one "
                       "with `hermes profile create NAME`", out)
 
     def test_a_profile_that_was_named_goes_on_to_setup_and_the_launch_profile_does_not(self):
-        code, _out = self.start("--reviewer-profile", "vex", typed=["acme/widgets", "7", TOKEN, "y"])
+        code, _out = self.start("--reviewer-profile", "vex", typed=["acme/widgets", TOKEN, "7", "y"])
         self.assertEqual(self.setups, [("setup", "--repo", "acme/widgets", "--reviewer-profile", "vex")])
         self.setups.clear()
-        code, out = self.start("--reviewer-profile", "vex", typed=["acme/widgets", "7", TOKEN, "n"])
+        code, out = self.start("--reviewer-profile", "vex", typed=["acme/widgets", TOKEN, "7", "n"])
         self.assertIn("`hermes dk setup --repo acme/widgets --reviewer-profile vex`", out)
-        self.start(typed=["acme/widgets", "7", TOKEN, "y"])
+        self.start(typed=["acme/widgets", TOKEN, "7", "y"])
         self.assertEqual(self.setups, [("setup", "--repo", "acme/widgets")])
 
     def test_yes_to_the_next_step_runs_setup_for_that_repository_and_no_does_not(self):
-        code, out = self.start(typed=["acme/widgets", "7", TOKEN, "y"])
+        code, out = self.start(typed=["acme/widgets", TOKEN, "7", "y"])
         self.assertEqual((code, self.setups), (0, [("setup", "--repo", "acme/widgets")]))
         self.assertNotIn("Stopping here is fine", out)
         self.setups.clear()
         for no in ("n", "", "no", "maybe"):
-            code, out = self.start(typed=["acme/widgets", "7", TOKEN, no])
+            code, out = self.start(typed=["acme/widgets", TOKEN, "7", no])
             self.assertEqual((code, self.setups), (0, []), no)
             self.assertIn("When you want it: `hermes dk setup --repo acme/widgets`", out)
 
     def test_setups_own_exit_status_is_the_wizards_when_it_was_run(self):
         self.setup_status = 3
-        code, _out = self.start(typed=["acme/widgets", "7", TOKEN, "y"])
+        code, _out = self.start(typed=["acme/widgets", TOKEN, "7", "y"])
         self.assertEqual((code, self.setups), (3, [("setup", "--repo", "acme/widgets")]))
 
     def test_a_turn_with_no_review_is_not_followed_by_an_offer(self):
         self.turn.agent = lambda sock: None
-        code, out = self.start(typed=["acme/widgets", "7", TOKEN, "y"])
+        code, out = self.start(typed=["acme/widgets", TOKEN, "7", "y"])
         self.assertEqual(code, 1)
         self.assertIn("The next step is offered once this one has worked.", out)
         self.assertNotIn("Continue?", " ".join(p for _k, p in self.prompts))
@@ -308,7 +468,7 @@ class Start(unittest.TestCase):
 
     def test_declining_leaves_the_hermes_home_as_try_leaves_it(self):
         before = test_try_command.tree(self.c.home)
-        self.assertEqual(self.start(typed=["acme/widgets", "7", TOKEN, "n"])[0], 0)
+        self.assertEqual(self.start(typed=["acme/widgets", TOKEN, "7", "n"])[0], 0)
         self.assertEqual(test_try_command.tree(self.c.home), before)
         self.assertFalse([p for p in [*self.c.scratch, *self.turn.scratch] if p.exists()])
 
