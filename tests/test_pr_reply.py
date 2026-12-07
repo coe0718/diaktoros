@@ -432,7 +432,9 @@ class Claims(Base):
                 self.sweep()
                 self.assertEqual((self.claims().get("41") or {}).get("state"), settled)
                 if not touched:                         # dropped: the comment acts again
-                    self.comments = [comment(41, ago=60)]
+                    # The comment is a PR update too: the first sweep may have recorded the
+                    # listed update as read (whole seconds: it can be 2 s old by then).
+                    self.comments, self.pr = [comment(41, ago=0)], listed(updated_ago=0)
                     self.set_row(run, "failed", 600)
                     self.sweep()
                     self.assertEqual(self.state(run), "pending")
