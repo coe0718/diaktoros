@@ -113,6 +113,7 @@ class Client(unittest.TestCase):
     def test_the_limits_are_the_brokers(self):
         self.assertEqual(broker_client.RULING_KINDS, ruling_terms.KINDS)
         self.assertEqual(broker_client.MUST_MAX, ruling_terms.MUST_MAX)
+        self.assertEqual(broker_client.MUST_ITEM_MAX, ruling_terms.ITEM_MAX)
 
     def test_a_rejects_kind_and_list_are_sent(self):
         code, [(op, kw)] = self.run_client("ruling", "--verdict", "REJECT", "--body-file", "BODY",
@@ -132,11 +133,25 @@ class Client(unittest.TestCase):
                       ("--verdict", "REJECT", "--kind", "disagreement", "--must", "F7"),
                       ("--verdict", "REJECT", "--kind", "later", "--must", "F7"),
                       ("--verdict", "ACCEPT", "--kind", "unfinished"),
-                      ("--verdict", "RESPEC", "--must", "F7")):
+                      ("--verdict", "RESPEC", "--must", "F7"),
+                      # #2935: an item the broker would refuse.
+                      ("--verdict", "REJECT", "--kind", "unfinished", "--must", "F7",
+                       "--must", " \n "),
+                      ("--verdict", "REJECT", "--kind", "unfinished",
+                       "--must", "x" * (ruling_terms.ITEM_MAX + 1))):
             with self.subTest(extra=extra):
                 self.assertEqual(self.run_client(*base, *extra), (2, []))
         self.assertEqual(self.run_client("review", "--verdict", "APPROVE", "--body-file", "BODY",
                                          "--kind", "unfinished"), (2, []))
+
+    def test_an_item_at_the_bound_once_its_whitespace_collapses_is_sent(self):
+        # The broker measures an item with its whitespace collapsed; so does the client (#2935).
+        item = "x" * (ruling_terms.ITEM_MAX - 2) + "\n   y"
+        code, [(op, kw)] = self.run_client("ruling", "--verdict", "REJECT", "--body-file", "BODY",
+                                           "--kind", "unfinished", "--must", item)
+        self.assertEqual((code, kw["must"]), (0, [item]))
+        self.assertEqual(ruling_terms.check("REJECT", "unfinished", [item])[1],
+                         ["x" * (ruling_terms.ITEM_MAX - 2) + " y"])
 
     def test_the_payload_carries_them_only_on_a_ruling(self):
         frames = []

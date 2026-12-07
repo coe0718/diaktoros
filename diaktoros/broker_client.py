@@ -66,6 +66,7 @@ MAX_ANSWERS = 8 * 1024
 MAX_NOTE = 8 * 1024                # diaktoros.fixer_notes.NOTE_MAX
 RULING_KINDS = ('unfinished', 'disagreement')   # diaktoros.ruling_terms.KINDS
 MUST_MAX = 10                      # diaktoros.ruling_terms.MUST_MAX
+MUST_ITEM_MAX = 400                # diaktoros.ruling_terms.ITEM_MAX
 FILED_ISSUE_BODY_MAX = 6 * 1024    # broker_filing.FILED_ISSUE_BODY_MAX
 ISSUE_TITLE_MAX = 120              # broker.ISSUE_PR_TITLE_MAX
 MAX_REQUEST = 16 * 1024
@@ -475,6 +476,13 @@ def _ruling_terms(parser, args) -> None:
     if args.kind == 'unfinished' and not 1 <= len(args.must) <= MUST_MAX:
         parser.error(f'an unfinished REJECT needs 1 to {MUST_MAX} --must items (your ruling is '
                      'unspent)')
+    # #2935: what the broker would refuse in an item, refused here too, measured as it measures
+    # (whitespace collapsed).
+    if any(not item.strip() for item in args.must):
+        parser.error('a --must item is empty (your ruling is unspent)')
+    if any(len(' '.join(item.split())) > MUST_ITEM_MAX for item in args.must):
+        parser.error(f'each --must item is at most {MUST_ITEM_MAX} characters; keep its reason '
+                     'in the body (your ruling is unspent)')
 
 
 def _request_review(parser, args):

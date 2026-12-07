@@ -149,7 +149,19 @@ class OperatorNotices:
                    "head is reviewed fresh. " if self._fixer_answers(row) else
                    "the decision is yours. ") +
                 f"Reason as written by the adjudicator (model output, not verified by the loop):\n"
-                f"{body}")
+                f"{body}" + self._terms(row))
+
+    @staticmethod
+    def _terms(row) -> str:
+        """A REJECT's kind and next-round list as stored (#2793 review F1): the outbox is the one
+        delivery that never fails, so it carries the items the comment may not have."""
+        from .. import ruling_terms
+        try:
+            kind = row['kind']
+        except (KeyError, IndexError):
+            return ''
+        text = ruling_terms.comment_text(kind, ruling_terms.loaded(row))
+        return f"\n\n{text}" if text else ''
 
     def _fixer_answers(self, row) -> bool:
         """Whether this ruling hands its findings to the fixer (#2258), by the rules ``ready`` and
