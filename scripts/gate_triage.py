@@ -7,7 +7,7 @@ before any model sees its text (spam and prompt injection on a public repo stop 
 The issue is re-read from GitHub first; one that is closed, is a pull request, changed author,
 or already carries a label from the triage list (a person got there first) is left alone.
 
-It also hands an issue to the fixer (#214): when a maintainer (``triage.maintainers``) applies
+It also hands an issue to the fixer (#214): when a maintainer (``maintainers``) applies
 ``triage.fix_label`` to an open issue by an allowlisted author, and the repository's unattended
 fixer pushes are on, one isolated issue-fix turn is queued from the base branch's current commit.
 Only a person's ``labeled`` event counts, never the triage seat's own labels: ``fix_label`` is
@@ -40,9 +40,9 @@ def fix(loop: dict, payload: dict) -> None:
         silence("payload has no issue number")
     number = issue["number"]
     sender = str((payload.get("sender") or {}).get("login") or "").lower()
-    if sender not in config.maintainers(loop):      # triage.maintainers and operator_agents (#757)
+    if sender not in config.maintainers(loop):      # maintainers, the operator, operator_agents (#757)
         silence(f"issue #{number}: {sender or 'an unknown account'} applied the fix label, and "
-                "is not in triage.maintainers")
+                "is not a maintainer")
     from diaktoros import fix_declined
     if not config.issue_fixes_enabled(loop):
         # A maintainer's request too, declined for the loop's policy, not the issue (#1804, F3).

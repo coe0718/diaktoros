@@ -490,8 +490,13 @@ What to do:
 2. Decide, with a reason, exactly one of: **ACCEPT** (the remaining findings do not block),
    **REJECT** (the work should not land as it stands), or **RESPEC** (the two sides disagree about
    the goal, not the code — say precisely what the next round should be about).
+   A REJECT also says which kind it is: `--kind unfinished` when both sides agree on the goal
+   and the findings and the work is incomplete, with one `--must` per thing the next round must
+   do (1 to 10, each citing its finding), or `--kind disagreement` when they disagree about the
+   work itself.
 3. Write the reason to a file, quoting the specific findings you are ruling on with their
-   `file:line`, and submit it through the broker's ruling command (below). You get one ruling.
+   `file:line`, and submit it through the broker's ruling command (below). You get one ruling;
+   one the broker refuses as malformed is not spent, so fix it and submit again.
 4. Do **not** merge, push or review — you have no way to, and the human owns that step. The
    host delivers your ruling to the operator and records it; your job is to turn a stalled
    argument into a decision they can act on in one read.

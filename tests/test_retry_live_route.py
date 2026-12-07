@@ -204,7 +204,7 @@ class World(http.server.BaseHTTPRequestHandler):
         elif path.startswith(base + '/tarball/'):
             # #66: the whole head as one tarball (GitHub's {owner}-{repo}-{sha}/ prefix).
             self._send(200, tarball(world['blobs']), 'application/x-gzip')
-        elif path.endswith('/comments') or path.endswith('/commits') or path.endswith('/timeline'):
+        elif path.endswith(('/comments', '/commits', '/timeline', '/events')):   # /events: holds (#1222)
             self._send(200, [])
         else:
             world['unknown'].append(self.path)

@@ -28,7 +28,7 @@ not a token value. See [commands](commands.md) for the complete CLI reference.
 | | Triage | Issue fix |
 | --- | --- | --- |
 | Trigger | `issues` webhook action `opened` | Action `labeled` with configured fix label, or a triage label in `triage.auto_fix_labels` (never with P0-P2; capped by `auto_fix_daily`, #232) |
-| Authorization | Author in `triage.authors` | Sender in `triage.maintainers`, author in `triage.authors` or one of the loop's own filing identities (the reader, the reviewer seat) |
+| Authorization | Author in `triage.authors` | Sender in `maintainers`, author in `triage.authors` or one of the loop's own filing identities (the reader, the reviewer seat) |
 | Live eligibility | Open issue, not PR, no configured triage label already present | Open issue, not PR, fix label still present, pushes enabled |
 | Model environment | Triage profile, empty read-only `/work` | Fixer profile/model/account, base commit checkout |
 | Write | Add allowlisted labels and optionally one short comment | One new-branch PR sequence or one cannot-fix comment |
@@ -213,7 +213,7 @@ ask costs a fixer turn, an issue gets at most three (questions and plans togethe
 ask blocks another until it is answered.
 
 - A **question** resumes on the first comment after it from a loop maintainer
-  (`triage.maintainers`). Anyone else's reply is ignored.
+  (`maintainers`). Anyone else's reply is ignored.
 - A **plan** resumes only on a comment that is exactly `/loop approve` (case-insensitive). The
   broker ends the posted plan comment with a line saying so (#2047); a question gets no such
   line, and the fixer's own text (what `status` and the next turn see) is kept without it.
@@ -230,7 +230,7 @@ gets one new fix turn, from the base branch's current commit, when all of these 
   the last 14 days;
 - no issue-fix turn for it is queued or running;
 - it is open and still carries `triage.fix_label` (an auto-offer label is not enough);
-- a maintainer (`triage.maintainers`) commented after that turn was queued. The fixer's,
+- a maintainer (`maintainers`) commented after that turn was queued. The fixer's,
   reviewer's or triage account's own comments never count, even when listed as maintainers.
 
 A reply written while the turn ran wakes the next one, and several replies before a sweep are

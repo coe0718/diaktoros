@@ -64,6 +64,9 @@ MAX_DIFF_SOURCE = 16 * 1024 * 1024  # the largest file the client will read to d
 # diaktoros.fixer_answers.ANSWERS_MAX, and the broker's request line limit the answers travel in.
 MAX_ANSWERS = 8 * 1024
 MAX_NOTE = 8 * 1024                # diaktoros.fixer_notes.NOTE_MAX
+RULING_KINDS = ('unfinished', 'disagreement')   # diaktoros.ruling_terms.KINDS
+MUST_MAX = 10                      # diaktoros.ruling_terms.MUST_MAX
+MUST_ITEM_MAX = 400                # diaktoros.ruling_terms.ITEM_MAX
 FILED_ISSUE_BODY_MAX = 6 * 1024    # broker_filing.FILED_ISSUE_BODY_MAX
 ISSUE_TITLE_MAX = 120              # broker.ISSUE_PR_TITLE_MAX
 MAX_REQUEST = 16 * 1024
@@ -249,7 +252,8 @@ def read_answers(path: str) -> str:
 
 def call(operation: str, *, verdict: str = '', body: str = '', manifest=None,
          labels: list | None = None, socket_path: str | None = None,
-         repro: list | None = None, ask: str = '', findings: dict | None = None) -> dict:
+         repro: list | None = None, ask: str = '', findings: dict | None = None,
+         kind: str = '', must: list | None = None) -> dict:
     if operation == 'push':
         payload = {'operation': 'push', 'manifest': manifest}
     elif operation == 'triage':
@@ -271,6 +275,10 @@ def call(operation: str, *, verdict: str = '', body: str = '', manifest=None,
         payload = {'operation': operation, 'verdict': verdict, 'body': body}
         if findings is not None and operation == 'request_review':
             payload['findings'] = findings     # #2795: the fixer's status of each finding
+        if operation == 'ruling' and kind:
+            payload['kind'] = kind             # #2793: a REJECT's kind and next-round list
+        if operation == 'ruling' and must:
+            payload['must'] = list(must)
     else:
         raise ValueError('unsupported operation')
     frame = json.dumps(payload, separators=(',', ':')).encode() + b'\n'
@@ -378,6 +386,13 @@ def _parser() -> argparse.ArgumentParser:
                         help='issue_comment: post the body as your one question or your plan and '
                              'hand the issue back; a maintainer\'s reply (or /loop approve for a '
                              'plan) starts a fresh turn')
+    parser.add_argument('--kind', choices=RULING_KINDS,
+                        help='ruling, REJECT only (required there): unfinished (the goal and '
+                             'the findings are agreed and the work is incomplete) or '
+                             'disagreement (the sides disagree about the work itself)')
+    parser.add_argument('--must', action='append', default=[],
+                        help=f'ruling, REJECT --kind unfinished only (1 to {MUST_MAX}): one thing '
+                             'the next round must do, citing the finding (repeatable)')
     parser.add_argument('--comment-file',
                         help=f'triage: one short comment ({TRIAGE_COMMENT_MAX} characters at '
                              'most), only when the loop allows one')
@@ -445,6 +460,31 @@ def _note(parser, args):
     return lambda: call('note', body=body)
 
 
+def _ruling_terms(parser, args) -> None:
+    """Refuse ``--kind``/``--must`` where the broker would (#2793), before anything is sent."""
+    if (args.kind or args.must) and args.operation != 'ruling':
+        parser.error('--kind and --must are ruling options')
+    if args.operation != 'ruling':
+        return
+    if args.verdict != 'REJECT' and (args.kind or args.must):
+        parser.error('only a REJECT takes --kind and --must (your ruling is unspent)')
+    if args.verdict == 'REJECT' and not args.kind:
+        parser.error('a REJECT needs --kind unfinished or --kind disagreement (your ruling is '
+                     'unspent)')
+    if args.kind == 'disagreement' and args.must:
+        parser.error('a disagreement takes no --must (your ruling is unspent)')
+    if args.kind == 'unfinished' and not 1 <= len(args.must) <= MUST_MAX:
+        parser.error(f'an unfinished REJECT needs 1 to {MUST_MAX} --must items (your ruling is '
+                     'unspent)')
+    # #2935: what the broker would refuse in an item, refused here too, measured as it measures
+    # (whitespace collapsed).
+    if any(not item.strip() for item in args.must):
+        parser.error('a --must item is empty (your ruling is unspent)')
+    if any(len(' '.join(item.split())) > MUST_ITEM_MAX for item in args.must):
+        parser.error(f'each --must item is at most {MUST_ITEM_MAX} characters; keep its reason '
+                     'in the body (your ruling is unspent)')
+
+
 def _request_review(parser, args):
     """``request_review``'s checks: the answers read (and bounded) before anything is sent."""
     if (args.files or args.message is not None or args.message_file or args.dry_run
@@ -487,6 +527,7 @@ def main() -> None:
     parser = _parser()
     args = parser.parse_args()
     _answers_options(parser, args)
+    _ruling_terms(parser, args)
     if args.comment_file and args.operation != 'triage':
         parser.error('--comment-file is a triage option')
     if args.label and args.operation not in ('triage', 'file_issue'):
@@ -539,7 +580,8 @@ def main() -> None:
             parser.error('body too large')
 
         def operation():
-            return call(args.operation, verdict=args.verdict, body=body)
+            return call(args.operation, verdict=args.verdict, body=body,
+                        kind=args.kind or '', must=args.must)
     try:
         result = operation()
     except TimeoutError:

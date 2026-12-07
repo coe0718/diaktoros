@@ -202,7 +202,9 @@ class Claim(Base):
     def claim(self, api=None, reviews=None):
         with mock.patch.object(config, "by_repo", return_value=self.loop), \
              mock.patch.object(gh, "api", side_effect=_ci_green.green(api or (lambda *a, **k: self.pr))), \
-             mock.patch.object(gh, "reviews", return_value=self.reviews if reviews is None else reviews):
+             mock.patch.object(gh, "reviews", return_value=self.reviews if reviews is None else reviews), \
+             mock.patch.object(gh, "issue_events_read", return_value=([], "")), \
+             mock.patch.object(gh, "issue_comments_read", return_value=([], "")):   # no hold (#1222)
             result = self.sup._claim()
         return result, Supervisor(self.db).get(f"{REPO}:7:{HEAD}:adjudicator:breach:3")
 
@@ -324,7 +326,9 @@ class Ruling(Base):
             return json.loads(client.recv(16384))
 
     def ruling(self, verdict_="ACCEPT", body="Findings 1-3 are style; src/x.rs:3 is fixed."):
-        return {"operation": "ruling", "verdict": verdict_, "body": body}
+        # #2793: a REJECT carries its kind; these tests are not about it.
+        return {"operation": "ruling", "verdict": verdict_, "body": body,
+                **({"kind": "disagreement"} if verdict_ == "REJECT" else {})}
 
     def recorded(self):
         return self.sup.rulings()
@@ -374,6 +378,109 @@ class Ruling(Base):
                 self.assertFalse(response["ok"])
         self.assertEqual(self.recorded(), [])
         self.assertTrue(self.send(server, self.ruling("RESPEC"))["ok"])
+
+    def test_a_rejects_terms_are_checked_before_the_ruling_is_spent(self):
+        # #2793: a REJECT says unfinished (with its list) or a disagreement; a malformed one is
+        # refused unspent, and the adjudicator's corrected resubmission is the one ruling.
+        server = self.start()
+        reject = {"operation": "ruling", "verdict": "REJECT", "body": "F7 stands."}
+        for bad in (reject, {**reject, "kind": "unfinished"},
+                    {**reject, "kind": "unfinished", "must": "F7"},
+                    {**reject, "kind": "unfinished", "must": ["x"] * 11},
+                    {**reject, "kind": "disagreement", "must": ["F7"]},
+                    {**reject, "kind": "later", "must": ["F7"]},
+                    {**self.ruling("ACCEPT"), "kind": "unfinished"},
+                    {**self.ruling("RESPEC"), "must": ["F7"]},
+                    {**reject, "kind": "unfinished", "must": ["F7"], "extra": 1}):
+            with self.subTest(bad):
+                response = self.send(server, bad)
+                self.assertFalse(response["ok"])
+                self.assertIn("resubmit" if "extra" not in bad else "out of scope",
+                              response["error"])
+        self.assertEqual(self.recorded(), [])
+        must = ["F7: bound the retry at src/x.rs:1", "a test that fails without F7"]
+        self.assertTrue(self.send(server, {**reject, "kind": "unfinished", "must": must})["ok"])
+        [row] = self.recorded()
+        self.assertEqual((row["verdict"], row["kind"], json.loads(row["must"])),
+                         ("REJECT", "unfinished", must))
+
+    def test_an_unfinished_rejects_list_ends_its_comment_and_its_count_is_in_the_notice(self):
+        self.configure_identity()
+        must = ["F7: bound the retry at src/x.rs:1", "a test that fails without F7"]
+        self.assertTrue(self.send(self.start(), {"operation": "ruling", "verdict": "REJECT",
+                                                 "body": "F7 stands.", "kind": "unfinished",
+                                                 "must": must})["ok"])
+        [post] = self.posts()
+        self.assertIn("F7 stands.\n\n**Unfinished work.** The next round must:\n\n"
+                      "1. F7: bound the retry at src/x.rs:1\n2. a test that fails without F7",
+                      post[2]["body"])
+        outcome = observer.notify.call_args.kwargs["outcome"]
+        self.assertTrue(outcome.startswith("REJECT (unfinished: 2 items) · 3/3 verdicts"), outcome)
+        self.assertNotIn("bound the retry", outcome)
+
+    def test_the_operator_outbox_carries_the_kind_and_list_whatever_the_comment_did(self):
+        # #2793 review F1: only the optional comment carried them, so a ruling with no comment
+        # identity, a lost POST or an interrupted delivery reached the operator without them.
+        must = ["F7: bound the retry at src/x.rs:1", "a test that fails without F7"]
+        unfinished = {"operation": "ruling", "verdict": "REJECT", "body": "F7 stands.",
+                      "kind": "unfinished", "must": must}
+        original = gh.api.side_effect
+
+        def lost(loop, path, method="GET", body=None, login=None):
+            return None if method == "POST" else original(loop, path, method, body, login)
+        for name, identity, api, comment in (("no identity", False, original, "none"),
+                                             ("POST lost", True, lost, "uncertain")):
+            with self.subTest(name):
+                with ledger.connect(self.db) as con:
+                    con.execute("DELETE FROM rulings")
+                    con.execute("DELETE FROM operator_notices")
+                    con.execute("UPDATE runs SET state='running'")
+                self.loop["seats"].pop("adjudicator", None)
+                if identity:
+                    self.configure_identity()
+                gh.api.side_effect = api
+                self.assertTrue(self.send(self.start(), unfinished)["ok"])
+                self.assertEqual(self.recorded()[0]["comment"], comment)
+                messages = []
+                with ledger.connect(self.db) as con:
+                    con.execute("UPDATE runs SET state='succeeded'")
+                Supervisor(self.db).notify(messages.append)
+                [ruled] = [m for m in messages if "adjudicator ruling" in m]
+                self.assertIn("F7 stands.\n\n**Unfinished work.** The next round must:\n\n"
+                              "1. F7: bound the retry at src/x.rs:1\n"
+                              "2. a test that fails without F7", ruled)
+        with self.subTest("interrupted before any delivery"):
+            with ledger.connect(self.db) as con:
+                con.execute("DELETE FROM rulings")
+                con.execute("DELETE FROM operator_notices")
+                con.execute("UPDATE runs SET state='running'")
+            self.sup.record_ruling(self.run_id, REPO, 7, HEAD, "REJECT", "Not the work.",
+                                   kind="disagreement")
+            with ledger.connect(self.db) as con:
+                con.execute("UPDATE runs SET state='uncertain'")
+            messages = []
+            Supervisor(self.db).notify(messages.append)
+            [ruled] = [m for m in messages if "adjudicator ruling" in m]
+            self.assertIn("delivery interrupted", ruled)
+            self.assertTrue(ruled.endswith("Not the work.\n\n**A disagreement about the work**, "
+                                           "not unfinished work."), ruled)
+
+    def test_the_ledger_checks_the_terms_itself(self):
+        # #2793 review F2: record_ruling refuses malformed terms without the broker's check, and
+        # stores them as the check returns them.
+        for verdict, kind, must in (("REJECT", None, ["F7"]), ("REJECT", "unfinished", None),
+                                    ("REJECT", "unfinished", [" "]),
+                                    ("REJECT", "disagreement", ["F7"]),
+                                    ("REJECT", "later", ["F7"]), ("ACCEPT", "unfinished", ["F7"])):
+            with self.subTest(verdict=verdict, kind=kind, must=must):
+                with self.assertRaises(ValueError):
+                    self.sup.record_ruling(self.run_id, REPO, 7, HEAD, verdict, "b", kind=kind,
+                                           must=must)
+        self.assertEqual(self.recorded(), [])
+        self.sup.record_ruling(self.run_id, REPO, 7, HEAD, "REJECT", "b", kind="unfinished",
+                               must=["  F7:\n bound   it "])
+        [row] = self.recorded()
+        self.assertEqual((row["kind"], json.loads(row["must"])), ("unfinished", ["F7: bound it"]))
 
     def test_other_roles_cannot_rule_and_keep_their_own_operations(self):
         for role in ("reviewer", "fixer"):
@@ -683,7 +790,7 @@ class Ruling(Base):
                 observer.notify.reset_mock()
                 self.assertTrue(self.send(self.start(), self.ruling("REJECT"))["ok"])
                 self.assertEqual(observer.notify.call_args.kwargs["outcome"],
-                                 f"REJECT · 3/3 verdicts{clause}")
+                                 f"REJECT (a disagreement) · 3/3 verdicts{clause}")
 
     def test_a_shadow_rulings_comment_posts_on_the_head_the_reviewer_approved(self):
         # #2755: a shadow escalation rules on a head the reviewer approved, so the "approved
@@ -918,6 +1025,8 @@ class Turn(Base):
         self.assertNotIn("ruling", fixer)
         self.assertNotIn("broker_client review", fixer)
         self.assertIn("broker_client ruling --verdict ACCEPT", adjudicator)
+        self.assertIn("--kind unfinished", adjudicator)        # #2793
+        self.assertIn("--kind disagreement", adjudicator)
         for other in ("broker_client review", "broker_client push", "request_review"):
             self.assertNotIn(other, adjudicator)
         with self.assertRaises(trusted_turn.TurnDenied):

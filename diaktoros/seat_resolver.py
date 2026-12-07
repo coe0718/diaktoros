@@ -18,10 +18,31 @@ modes, refused_modes = set(policy["modes"]), set(policy["refused_modes"])
 anthropic_aliases, stale = set(policy["anthropic"]), policy.get("stale") or ""
 sys.path.insert(0, source)
 
+EXIT_GRACE = 5      # seconds Hermes gets to leave in, once the answer is out
+
 def done(**answer):
+    # The answer first, and the pipe closed: nothing that runs after this can add to it, and the
+    # caller's read ends here. Then leave the way a Hermes process leaves, so that what Hermes
+    # set up for this process, Hermes takes down: its exit hooks run (#2899: the copy of each
+    # home provider plugin it makes per process is removed by one, and was left behind on every
+    # resolution while this ended in os._exit). An exit that hangs (a hook, a thread Hermes
+    # started that never ends) must not hold the profile lock, so it has EXIT_GRACE and no more.
+    #
+    # The bound is the kernel's, not this interpreter's: a real-time timer whose signal has its
+    # default action, which ends the process. A thread that slept and called os._exit could not
+    # run while a hook sat in native code holding the GIL, and anything it did first (a line to
+    # a closed fd 2) could stop it reaching the exit. Nothing here runs when the timer fires.
     out.write(json.dumps(answer))
     out.flush()
-    os._exit(0)
+    out.close()
+    # Its default action is not enough if the signal is blocked: a mask is inherited from
+    # whoever started this process, and a blocked signal is never delivered. So it is unblocked
+    # here, in the thread that will be the one left when the hooks run.
+    import signal
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+    signal.setitimer(signal.ITIMER_REAL, EXIT_GRACE)
+    sys.exit(0)
 
 # An error raised while Hermes reads a profile may quote a credential this program never sees (an
 # upstream echoing the key it rejected, a pool key before it is returned, a key from the .env an

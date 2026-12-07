@@ -1031,16 +1031,22 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
             # ruling; the host files it after the ruling, as the reader.
             return self._record_ruling_issue(raw, request)
         if (self.scope.role != "adjudicator" or not isinstance(request, dict)
-                or set(request) != {"operation", "verdict", "body"}
+                or not {"operation", "verdict", "body"} <= set(request)
+                <= {"operation", "verdict", "body", "kind", "must"}
                 or request["operation"] != "ruling"):
             raise ProtocolError("operation out of scope")
         if len(raw) > MAX_REQUEST:
             raise ProtocolError("request too large")
         verdict, body = request["verdict"], request["body"]
+        from .. import ruling_terms
         from ..run_supervisor import RULINGS, Supervisor
         if (verdict not in RULINGS or not isinstance(body, str) or not body.strip()
                 or len(body.encode()) > MAX_BODY):
             raise ProtocolError("invalid ruling fields")
+        try:            # #2793: refused before the ruling is spent, so the adjudicator resubmits
+            kind, must = ruling_terms.check(verdict, request.get("kind"), request.get("must"))
+        except ValueError as exc:
+            raise ProtocolError(f"{exc}; nothing was recorded, resubmit") from None
         if self._used:
             raise ProtocolError("run capability already used")
         if not self.scope.run_id or not self.scope.ledger_db:
@@ -1050,10 +1056,11 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
         supervisor = Supervisor(self.scope.ledger_db, create=False)
         recorded = supervisor.record_ruling(self.scope.run_id, self.scope.repo,
                                             self.scope.number, self.scope.head, verdict, body,
-                                            shadow_run=self.scope.shadow_run)
+                                            shadow_run=self.scope.shadow_run, kind=kind, must=must)
         self.completed = True
         try:
-            _deliver_ruling(self._loop, self.scope, supervisor, recorded["turn_key"], verdict, body)
+            _deliver_ruling(self._loop, self.scope, supervisor, recorded["turn_key"], verdict,
+                            body + _terms_paragraph(kind, must))
         except Exception:
             # Already durable, and the operator outbox reports it regardless.
             pass
@@ -1266,6 +1273,13 @@ def _write_triage(launch_loop: dict, scope: RunScope, supervisor, labels: list[s
             util.log(f"issue #{scope.number}: {outcome}")
 
 
+def _terms_paragraph(kind: str | None, must: list[str] | None) -> str:
+    """The ruling comment's closing paragraph for a REJECT's kind and list (#2793), or ""."""
+    from .. import ruling_terms
+    text = ruling_terms.comment_text(kind, must)
+    return f"\n\n{text}" if text else ""
+
+
 def _deliver_ruling(launch_loop: dict, scope: RunScope, supervisor, turn_key: str,
                     verdict: str, body: str) -> None:
     """The PR comment, only for a configured identity, then the observer notice (best effort),
@@ -1341,7 +1355,7 @@ WRITE_TIMEOUT = 900
 
 
 def request(operation: str, *, verdict: str = "", body: str = "",
-            manifest: object = None,
+            manifest: object = None, terms: dict | None = None,
             socket_path: str = contained.BROKER_MOUNT + "/broker.sock") -> dict:
     """Credentialless in-namespace caller; never accepts a target repo or token."""
     if operation == "push":
@@ -1349,7 +1363,8 @@ def request(operation: str, *, verdict: str = "", body: str = "",
     elif operation == "triage":
         payload = {"operation": operation, "labels": list(manifest or []), "body": body}
     elif operation in ("review", "request_review", "ruling"):
-        payload = {"operation": operation, "verdict": verdict, "body": body}
+        payload = {"operation": operation, "verdict": verdict, "body": body,
+                   **(terms if operation == "ruling" and terms else {})}     # #2793
     else:
         raise ProtocolError("unsupported operation")
     raw = json.dumps(payload, separators=(",", ":")).encode()
@@ -1374,6 +1389,8 @@ def main() -> None:
     parser.add_argument("--verdict", default="")
     parser.add_argument("--body-file")
     parser.add_argument("--manifest-file")
+    parser.add_argument("--kind")                       # #2793: ruling_terms.check judges both
+    parser.add_argument("--must", action="append")
     args = parser.parse_args()
     if args.operation == "push":
         if args.body_file or not args.manifest_file:
@@ -1393,7 +1410,8 @@ def main() -> None:
         body = Path(args.body_file).read_text() if args.body_file else ""
         if len(body.encode()) > MAX_BODY:
             parser.error("review body too large")
-        result = request(args.operation, verdict=args.verdict, body=body)
+        terms = {k: v for k, v in (("kind", args.kind), ("must", args.must)) if v is not None}
+        result = request(args.operation, verdict=args.verdict, body=body, terms=terms)
     print(json.dumps(result))
     if not result["ok"]:
         raise SystemExit(1)

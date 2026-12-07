@@ -61,6 +61,10 @@ sys.exit(code)
 
 class Base(unittest.TestCase):
     def setUp(self):
+        for read in ('issue_events_read', 'issue_comments_read'):   # the hold read: the
+            held = patch(f'diaktoros.gh.{read}', return_value=([], ''))   # reader is a
+            held.start()                                  # maintainer (#1222)
+            self.addCleanup(held.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)

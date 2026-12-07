@@ -145,7 +145,8 @@ class LedgerRecords(ShadowIssueRecords):
                 (max(1, min(int(limit), 200)),))]
 
     def record_ruling(self, run_id: str, repo: str, pr: int, head: str,
-                      verdict: str, body: str, shadow_run: str | None = None) -> dict:
+                      verdict: str, body: str, shadow_run: str | None = None,
+                      kind: str | None = None, must: list[str] | None = None) -> dict:
         """Durably record the one ruling a live adjudicator run may make.
 
         ``shadow_run`` is the run id of the shadow review its prompt showed ('' for none), so
@@ -154,10 +155,16 @@ class LedgerRecords(ShadowIssueRecords):
 
         This commit is the ruling's acknowledgement: it happens before any notice or GitHub
         write, so a failed transport can never lose it, and the run ID primary key makes a
-        replayed request a refusal rather than a second ruling.
+        replayed request a refusal rather than a second ruling. ``kind`` and ``must`` are a
+        REJECT's next-round terms (#2793), checked by ``ruling_terms.check`` (ValueError) when
+        either is given. The broker requires a REJECT's kind; a caller that gives neither records
+        NULL for both, as every ruling from before them reads.
         """
         if verdict not in run_supervisor.RULINGS or not isinstance(body, str) or not body.strip():
             raise ValueError('invalid ruling')
+        from .. import ruling_terms
+        if kind is not None or must is not None:
+            kind, must = ruling_terms.check(verdict, kind, must)
         with self._connect() as con:
             con.execute('BEGIN IMMEDIATE')
             row = con.execute('SELECT repo,pr,head,seat,state,launch_intent,turn_key '
@@ -170,9 +177,9 @@ class LedgerRecords(ShadowIssueRecords):
                 raise ValueError('ruling already recorded')
             now = time.time()
             con.execute('INSERT INTO rulings(run_id,repo,pr,head,turn_key,verdict,body,created,'
-                        'updated,shadow_run) VALUES(?,?,?,?,?,?,?,?,?,?)',
+                        'updated,shadow_run,kind,must) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
                         (run_id, repo, pr, head, row['turn_key'], verdict, body, now, now,
-                         shadow_run))
+                         shadow_run, kind, ruling_terms.stored(must)))
             con.execute('COMMIT')
         return {'run_id': run_id, 'turn_key': row['turn_key']}
 
