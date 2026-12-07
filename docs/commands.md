@@ -1028,7 +1028,7 @@ accepts these combinations, and the handler applies flags in order (unmute wins 
 | `--bounce-before-review` | `on` \| `off` |  | send an untested or unfinished fixer head back before its review; needs unattended fixer pushes |
 | `--adjudicator-approves` | `on` \| `off` |  | on an ACCEPT ruling with green checks, approve as the adjudicator login and dismiss the change request it overruled; off stops it; needs the adjudicator comment login |
 | `--adjudicator-file-issues` | `on` \| `off` |  | file the findings a ruling lets through as issues, by the reader, labelled adjudicator-found; off stops it |
-| `--adjudicator-ruled-round` | `on` \| `off` |  | grant one more fixer round on an unfinished-work REJECT, from the ruling's must-do list, once per PR; off leaves every REJECT to you |
+| `--adjudicator-ruled-round` | `on` \| `off` |  | an unfinished-work REJECT gets one ruled fix round; off stops it |
 | `--change-proof` | `on` \| `off` |  | run each reviewed head's changed tests on its merge base and at the head, and show the reviewer; off stops it |
 | `--main-flake-rerun` | `on` \| `off` |  | rerun main's failed CI jobs once when they look like a flake, before a red-main notice; off stops it |
 | `--update-behind` | `on` \| `off` |  | merge the base into a loop PR that fell behind, keeping its approval when the merge touches nothing the PR changed; needs unattended fixer pushes; off stops it |
