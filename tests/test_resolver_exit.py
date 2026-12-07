@@ -114,6 +114,36 @@ class Exit(test_seat_models.Base):
         self.assertEqual(got, "vendor/rev-model")
         self.assertLess(took, 30)
 
+    def test_a_process_hermes_left_running_with_the_resolvers_stderr_does_not_hold_the_answer(self):
+        # Review F3 on #2936: the caller read the resolver's stderr from a pipe, to its end. A
+        # process started at exit that inherits fd 1 and fd 2 keeps that pipe open after the
+        # resolver has gone, so the caller waited out its timeout and dropped the answer.
+        import os
+        import signal
+        pid_file = self.root / "left-running.pid"
+        self.hermes_does("""
+            import atexit, os, pathlib
+            def leave_one_running():         # inherits fd 1 and fd 2, as any child does
+                pid = os.posix_spawn("/bin/sleep", ["sleep", "600"], {{}})
+                pathlib.Path(%r).write_text(str(pid))
+            atexit.register(leave_one_running)
+        """ % str(pid_file))
+        got, took = self.resolve()
+        self.addCleanup(lambda: os.kill(int(pid_file.read_text()), signal.SIGKILL))
+        self.assertEqual(got, "vendor/rev-model")
+        self.assertLess(took, 30)
+        os.kill(int(pid_file.read_text()), 0)            # it is still running: nothing waited for it
+
+    def test_what_the_resolver_said_last_is_still_named_when_it_gives_no_answer(self):
+        self.hermes_does("""
+            import sys
+            sys.stderr.write("first line\\nImportError: no module named hermes_thing\\n")
+            sys.stderr.flush()
+            raise SystemExit(3)
+        """)
+        got, _took = self.resolve()
+        self.assertIn("Hermes gave no answer (rc=3): ImportError: no module named hermes_thing", got)
+
     def test_a_thread_hermes_left_running_costs_the_grace_and_not_the_answer(self):
         self.hermes_does("""
             import threading, time

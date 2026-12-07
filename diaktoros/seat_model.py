@@ -54,6 +54,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 from urllib.parse import urlsplit
 
@@ -670,11 +671,9 @@ def run_resolver(profile: str, mode: str, settings: dict | None,
     locked = profile_lock(profile) if mode in ("resolve", "refresh") else contextlib.nullcontext()
     try:
         with locked:
-            process = subprocess.run([python, "-E", "-s", "-B", "-c",
-                                      util.leak_guard_code(seat_resolver.RESOLVER),
-                                      source, mode, policy],
-                                     env=util.leak_guard_env(env, pythonpath=False), cwd=str(home), stdin=subprocess.DEVNULL,
-                                     capture_output=True, timeout=timeout, check=False)
+            process, said_last = _run_child(
+                [python, "-E", "-s", "-B", "-c", util.leak_guard_code(seat_resolver.RESOLVER),
+                 source, mode, policy], util.leak_guard_env(env, pythonpath=False), home, timeout)
     except subprocess.TimeoutExpired:
         raise SeatModelError(f"profile {profile}: Hermes did not resolve within {timeout}s") from None
     except OSError as exc:
@@ -687,13 +686,29 @@ def run_resolver(profile: str, mode: str, settings: dict | None,
     except (ValueError, UnicodeDecodeError):
         # Name what the child said last (redacted): "no answer" alone sends the operator to the
         # runtime file when the reason -- an import error, a relaunch -- is right there.
-        said = [line for line in process.stderr[-4096:].decode("utf-8", "replace").splitlines()
+        said = [line for line in said_last.decode("utf-8", "replace").splitlines()
                 if line.strip()]
         why = f": {_redact(said[-1])[:200]}" if said else ""
         raise SeatModelError(f"profile {profile}: Hermes gave no answer "
                              f"(rc={process.returncode}){why}; check venv/source in the runtime "
                              "file") from None
     return answer
+
+
+def _run_child(argv: list, env: dict, home, timeout) -> tuple[subprocess.CompletedProcess, bytes]:
+    """Run the resolver: ``(the finished process, the last 4096 bytes it said on stderr)``.
+
+    The answer comes on a pipe only the resolver holds (it is not inheritable, and the resolver
+    closes it once it has answered), so reading it to its end waits for the resolver alone. What
+    the resolver and anything it starts say goes to a file, not a pipe: a pipe is read to its
+    end too, and a process Hermes left running with the resolver's fd 2 would keep that end
+    from coming, holding the profile lock until the timeout and losing the answer (#2936)."""
+    with tempfile.TemporaryFile() as errors:
+        process = subprocess.run(argv, env=env, cwd=str(home), stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=errors, timeout=timeout,
+                                 check=False)
+        errors.seek(max(0, errors.seek(0, os.SEEK_END) - 4096))
+        return process, errors.read()
 
 
 def seats_for(loop: dict) -> list[str]:
