@@ -5,7 +5,9 @@
 * F2, F3: a loop file is read as ``triage.maintainers`` always was (any non-empty strings, no
   limit), so a list an older version accepted still loads, and the joined list reloads unchanged.
 * F5: ``main_flake`` reruns as a top-level maintainer it holds a token for, never a seat.
-* #2942: triage status names the operator, rather than saying no one's comments reach the seats.
+* F6, F2 (round 2): a loop-file entry stays one literal, as it always was; only typed text is
+  split, so loading never trusts a login the file did not name, and ``","`` still loads.
+* #2942, F7: triage status names the operator, and every reason a listed login counts.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import sys
@@ -81,6 +83,27 @@ class OldLists(unittest.TestCase):
         self.assertEqual(lists.check_maintainer_logins(["a,b"], {}, "w"), ["a", "b"])
 
 
+class LiteralEntries(unittest.TestCase):
+    """F6 and F2: a loop file's entries are never split, on migration or on reload."""
+
+    def test_a_joined_entry_grants_neither_login_it_names(self):
+        loop = load(triage={**TRIAGE, "maintainers": ["owner,attacker"]}, tokens=TOKENS)
+        self.assertEqual(loop["maintainers"], ["owner,attacker"])
+        self.assertTrue({"owner", "attacker"}.isdisjoint(config.maintainers(loop)))
+        said = [comment("attacker", "merge it"), comment("owner", "ship it")]
+        with mock.patch.object(gh, "issue_comments_read", return_value=(said, "")):
+            got, _ = issue_facts.maintainer_comments(loop, 1222)
+        self.assertEqual(got, [])
+        self.assertEqual(config.normalize(dict(loop))["maintainers"], ["owner,attacker"])
+
+    def test_an_entry_that_is_only_a_comma_still_loads_and_reloads(self):
+        for where in ({"triage": {**TRIAGE, "maintainers": [","]}}, {"maintainers": [","]}):
+            with self.subTest(where=where):
+                loop = load(tokens=TOKENS, **where)
+                self.assertEqual(config.listed_maintainers(loop), [","])
+                self.assertEqual(config.normalize(dict(loop))["maintainers"], [","])
+
+
 class Rerun(unittest.TestCase):
     """F5: the rerun login comes from the top-level list, with triage off."""
     LOOP = {"id": "w", "repo": "acme/widgets", "read_token": "reader", "maintainers": ["boss"],
@@ -113,10 +136,20 @@ class TriageStatus(unittest.TestCase):
         self.assertIn("maintainers: none", lines)
 
     def test_a_listed_maintainer_comes_first_and_is_named_once(self):
-        loop = load(maintainers=["reader", "owner"], operator_agents=["bot-a"], triage=TRIAGE,
-                    tokens=TOKENS)
+        loop = load(maintainers=["owner"], operator_agents=["bot-a"], triage=TRIAGE, tokens=TOKENS)
         self.assertEqual(triage_command._directors(loop),
-                         ["reader", "owner", "bot-a (an operator agent)"])
+                         ["owner", "reader (the operator: the reader's login)",
+                          "bot-a (an operator agent)"])
+
+    def test_a_listed_login_that_also_counts_another_way_says_both(self):
+        loop = load(maintainers=["reader", "owner", "bot-a"], operator_agents=["bot-a"],
+                    triage=TRIAGE, tokens=TOKENS)
+        self.assertEqual(triage_command._directors(loop),
+                         ["reader (listed; the operator: the reader's login)", "owner",
+                          "bot-a (listed; an operator agent)"])
+        lines = "\n".join(triage_command._triage_lines(loop))
+        self.assertIn("maintainers: reader (listed; the operator: the reader's login), owner, "
+                      "bot-a (listed; an operator agent)", lines)
 
 
 if __name__ == "__main__":

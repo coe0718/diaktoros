@@ -290,15 +290,16 @@ def check_maintainers(loop: dict, where: str) -> tuple[list[str], object]:
 def _loaded_names(value, key: str, where: str) -> list[str]:
     """A loop file's maintainer list: non-empty strings, stripped, lowercased and unique, in
     order, the rule ``triage.maintainers`` has always had. No length limit and no login pattern:
-    an older loop file with more than 50 names, or an App's ``name[bot]``, still loads. An entry
-    holding commas is split, as ``set --maintainer`` splits one, so a hand-written ``"a,b"``
-    trusts the two logins it names and the result loads again unchanged."""
+    an older loop file with more than 50 names, or an App's ``name[bot]``, still loads. Each
+    entry stays one literal, as it always was: an entry such as ``"owner,other"`` is never split,
+    so loading grants no login authority the file did not (#2941 review, F6), and an entry that
+    is only a comma still counts as listed (F2). Only text typed into ``set --maintainer``, the
+    settings form or ``triage --maintainer`` is split on commas."""
     if value in (None, "", []):
         return []
     if not isinstance(value, list) or not all(isinstance(m, str) and m.strip() for m in value):
         raise config.ConfigError(f"{where}: {key} must be a list of GitHub logins")
-    parts = (part.strip().lower() for name in value for part in name.split(","))
-    return list(dict.fromkeys(part for part in parts if part))
+    return list(dict.fromkeys(m.strip().lower() for m in value))
 
 
 def check_maintainer_logins(value, loop: dict, where: str) -> list[str]:  # noqa: ARG001

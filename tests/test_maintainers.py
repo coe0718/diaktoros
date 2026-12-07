@@ -34,7 +34,7 @@ class Setting(unittest.TestCase):
     def test_top_level_default_lowercased_deduped_and_validated(self):
         self.assertEqual(load()["maintainers"], [])
         self.assertEqual(load(maintainers=["Owner", "Two,three", "owner"])["maintainers"],
-                         ["owner", "two", "three"])        # a file is read as the old list was
+                         ["owner", "two,three"])           # a file entry stays one literal
         for bad in ("owner", [3], ["", "x"], [" "]):
             with self.subTest(bad=bad), self.assertRaises(config.ConfigError):
                 load(maintainers=bad)

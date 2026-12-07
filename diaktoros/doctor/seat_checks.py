@@ -94,8 +94,14 @@ def check_maintainers(loop: dict) -> doctor.Check:
 
 def operator_label(loop: dict, login: str) -> str:
     """``login`` named as the operator (#1222): the reader's login, or another mapped token's."""
+    return f"{login} ({operator_role(loop, login)})"
+
+
+def operator_role(loop: dict, login: str) -> str:
+    """Why ``login`` is the operator (``config.operator_logins``): the reader's login, or
+    another mapped token's."""
     reader = str(loop.get("read_token") or "").strip().lower()
-    return f"{login} (the operator: {'the reader' if login == reader else 'a mapped token'}'s login)"
+    return f"the operator: {'the reader' if login == reader else 'a mapped token'}'s login"
 
 
 def check_adjudicator_profile(loop: dict) -> doctor.Check:

@@ -47,13 +47,20 @@ def _triage_lines(loop: dict) -> list[str]:
 
 
 def _directors(loop: dict) -> list[str]:
-    """Who directs the loop (``config.maintainers``), each as status names them: the listed
-    ``maintainers``, then the operator's own logins and the operator agents, which count unlisted
-    (#2942)."""
+    """Who directs the loop (``config.maintainers``), each named with every reason it counts
+    (#2942): the listed ``maintainers`` first, then the operator's own logins and the operator
+    agents, which count unlisted. A listed login that is also the operator or an operator agent
+    says both, so clearing the list visibly leaves it trusted (#2941 review, F7); a login that
+    is only listed is named bare."""
     listed, operators = config.listed_maintainers(loop), config.operator_logins(loop)
-    agents = sorted(config.operator_agents(loop) - set(listed) - set(operators))
-    return (listed + [seat_checks.operator_label(loop, name) for name in operators if name not in listed]
-            + [f"{name} (an operator agent)" for name in agents])
+    agents = config.operator_agents(loop)
+    named = []
+    for name in dict.fromkeys(listed + operators + sorted(agents)):
+        why = (["listed"] if name in listed else []) \
+            + ([seat_checks.operator_role(loop, name)] if name in operators else []) \
+            + (["an operator agent"] if name in agents else [])
+        named.append(name if why == ["listed"] else f"{name} ({'; '.join(why)})")
+    return named
 
 
 def _auto_offer_line(triage: dict) -> str:
