@@ -655,7 +655,6 @@ def _pre_restore_snapshot(left: dict | None = None,
 
 def _restore(args, manifest: dict, archive: pathlib.Path, left: dict | None = None) -> int:
     from ..state import backup
-    from ..state import migrate
     from ..state import restore_checks
     with backup.nothing_written():                     # the reads: nothing written yet
         lines = [f"restore: {len(manifest['files'])} file(s), {len(manifest.get('routes') or {})} "
@@ -685,6 +684,26 @@ def _restore(args, manifest: dict, archive: pathlib.Path, left: dict | None = No
                                  "passed SQLite's integrity check",
                                  "dry run: nothing was written"]))
         return 0
+    # Everything a restore writes that makes a loop an install (its files, then its routes,
+    # shims and watchdog job) goes back with the host's install lock held, as one step no
+    # ``init`` or ``uninstall`` can run inside. Held only for the files, a loop removed and
+    # installed again before the routes went back got the archive's older routes under its
+    # new config (#2938 review F15). Taken before the first write, so "busy" writes nothing.
+    try:
+        with install_marker.held(make_dir=True):
+            return _restore_write(manifest, archive, left, lines)
+    except install_marker.Busy:
+        raise backup.NothingWritten("a loop is being installed or removed on this host right "
+                                    "now; restore again when that has finished") from None
+    except install_marker.Unusable as exc:
+        raise backup.NothingWritten(str(exc)) from None
+
+
+def _restore_write(manifest: dict, archive: pathlib.Path, left: dict | None,
+                   lines: list[str]) -> int:
+    """``_restore``'s writes, in order, under the install lock its caller holds."""
+    from ..state import backup
+    from ..state import migrate
     with backup.nothing_written():                     # #2594 review: no live write yet
         snapshot = backup.existing(manifest) and _pre_restore_snapshot(
             left, frozenset(f["path"] for f in manifest["files"]))

@@ -630,6 +630,69 @@ class Setup(unittest.TestCase):
         self.assertIn(str(LOOP_FILE), [entry["path"] for entry in manifest["files"]])
         self.assertEqual([name in manifest["routes"] for name in names], [True] * len(names))
 
+    def test_a_restore_puts_files_and_routes_back_as_one_step_nothing_installs_inside(self):
+        """#2938 review F15: restore held the lock while it put files back and let it go
+        before the routes. A loop removed and installed again in that gap kept its new config
+        and got the archive's older routes."""
+        import subprocess
+        import tempfile
+        from diaktoros import routes
+        from diaktoros.state import backup
+        rc, out = self.setup_cli(*self.flags())
+        self.assertEqual(rc, 0, out)
+        names = [seat["route"] for seat in config.load_id(LOOP_ID)["seats"].values()]
+        archived = {name: routes.route(name) for name in names}
+        real, tried = backup.put_files, []
+        removal = (f"import sys\nsys.path.insert(0, {str(pathlib.Path(__file__).parents[1])!r})\n"
+                   "from diaktoros.config import install_marker\n"
+                   f"with install_marker.removing({LOOP_ID!r}):\n    print('removing')\n")
+
+        def files_then_a_removal(archive, manifest):       # files are back; routes are not yet
+            done = real(archive, manifest)
+            tried.append(subprocess.run([sys.executable, "-c", removal], capture_output=True,
+                                        text=True, env=dict(os.environ), timeout=120))
+            return done
+        with tempfile.TemporaryDirectory() as temp:
+            archive = pathlib.Path(temp) / "backup.tar.gz"
+            backup.create(archive)
+            with patch.object(backup, "put_files", side_effect=files_then_a_removal):
+                rc, out = t.run_cli(t.parser_for(None).parse_args(
+                    ["restore", str(archive), "--force"]))
+        self.assertEqual(len(tried), 1, out)
+        self.assertIn("Busy", tried[0].stderr, "an uninstall there has to wait")
+        self.assertEqual(tried[0].stdout, "")
+        self.assertIn("route entr(ies) put back", out)
+        self.assertEqual({name: routes.route(name) for name in names}, archived)
+        self.assertEqual(config.load_id(LOOP_ID)["repo"], t.REPO)
+
+    def test_a_restore_command_is_refused_with_nothing_written_while_a_loop_is_installed(self):
+        import subprocess
+        import tempfile
+        from diaktoros.state import backup
+        rc, out = self.setup_cli(*self.flags())
+        self.assertEqual(rc, 0, out)
+        with tempfile.TemporaryDirectory() as temp:
+            archive = pathlib.Path(temp) / "backup.tar.gz"
+            backup.create(archive)
+            before = LOOP_FILE.read_bytes()
+            LOOP_FILE.write_bytes(before + b" ")
+            holder = subprocess.Popen(
+                [sys.executable, "-c",
+                 f"import sys, time\nsys.path.insert(0, {str(pathlib.Path(__file__).parents[1])!r})"
+                 "\nfrom diaktoros.config import install_marker\n"
+                 "with install_marker.held():\n    print('held', flush=True)\n    time.sleep(600)\n"],
+                stdout=subprocess.PIPE, text=True, env=dict(os.environ))
+            self.addCleanup(holder.communicate)
+            self.addCleanup(holder.kill)
+            self.assertEqual(holder.stdout.readline(), "held\n")
+            made = sorted(pathlib.Path(temp).iterdir())
+            rc, out = t.run_cli(t.parser_for(None).parse_args(["restore", str(archive), "--force"]))
+            self.assertNotEqual(rc, 0, out)
+            self.assertIn("a loop is being installed or removed on this host right now", out)
+            self.assertEqual(LOOP_FILE.read_bytes(), before + b" ", "nothing was put back")
+            self.assertEqual(sorted(pathlib.Path(temp).iterdir()), made)
+            LOOP_FILE.write_bytes(before)
+
     def test_a_backup_and_a_restore_are_refused_while_a_loop_is_being_installed(self):
         import subprocess
         import tempfile
