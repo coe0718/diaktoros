@@ -17,6 +17,7 @@ from . import checks as cli_checks
 from . import common as cli_common
 from . import install as cli_install
 from . import seat_flags
+from .prompts import HALF_INSTALLED, STOPPED, _agree, _ask
 from ..config import lists
 from ..config import prices
 from ..config import settings_form
@@ -29,28 +30,6 @@ def _verb(*argv: str) -> int:
     except SystemExit:
         return 2
     return parsed.func(parsed)
-
-
-def _ask(question: str, default: str, interactive: bool) -> str:
-    """One answer: typed, or the default (always the default without a terminal)."""
-    if not interactive:
-        return default
-    try:
-        answer = input(f"   {question}{f' [{default}]' if default else ''}: ").strip()
-    except EOFError:
-        answer = ""
-    return answer or default
-
-
-def _agree(question: str, default: bool, interactive: bool, unattended: bool) -> bool:
-    """A yes/no; without a terminal (``--yes``) the answer is ``unattended``."""
-    if not interactive:
-        return unattended
-    try:
-        answer = input(f"   {question} [{'Y/n' if default else 'y/N'}]: ").strip().lower()
-    except EOFError:
-        answer = ""
-    return default if not answer else answer in ("y", "yes")
 
 
 def _chosen_node(args, current: dict | None, detected: dict) -> tuple[str | None, str]:
@@ -345,6 +324,15 @@ def _setup_check_argv(args, d: dict, interactive: bool) -> list[str]:
 
 
 def cmd_setup(args) -> int:
+    """``_setup``, ended in one line and exit status 130 when interrupted (Ctrl-C)."""
+    try:
+        return _setup(args)
+    except KeyboardInterrupt:
+        print(STOPPED)
+        return 130
+
+
+def _setup(args) -> int:
     """A first install in one command, safe to re-run (#215).
 
     1. the runtime file: working paths kept, the rest detected (``runtime_detect``), written 0600;
@@ -421,7 +409,14 @@ def _setup_loop(args, repo: str, loop_id: str,
         if not _agree("Install this loop?", True, interactive, True):
             print("setup stopped: nothing installed")
             return 1, admin
-        if _verb(*argv) == 2:
+        try:
+            installed = _verb(*argv)
+        except KeyboardInterrupt:
+            if not (config.config_dir() / f"{loop_id}.json").exists():
+                raise           # stopped before init wrote anything
+            print(HALF_INSTALLED.format(loop=loop_id, admin=f" --admin-token {admin}" * bool(admin)))
+            return 130, admin
+        if installed == 2:
             print("\nsetup stopped: init failed — see above; re-running setup is safe")
             return 2, admin
     return None, admin
