@@ -32,6 +32,7 @@ from diaktoros import (  # noqa: E402
     app_ingress,
     bounce,
     config,
+    drain_ack,
     gate,
     gh,
     merge_check,
@@ -430,7 +431,7 @@ def decide(payload: dict, reconsider: str | None = None) -> None:
         release_handoff(loop, st, number, action, sender, author)
         silence(why)
     queue_review(loop, st, number, head, turn_key, action, sender, author, rounds,
-                 handoff=on_record or not recovered)
+                 handoff=on_record or not recovered, drain_claim=drain_ack.claim_of(payload))
 
 
 def bounced(loop: dict, number: int, head: str, author: str, rounds: int, held: bool) -> str:
@@ -514,10 +515,12 @@ def release_handoff(loop: dict, st, number: int, action: str, sender: str, autho
 
 
 def queue_review(loop: dict, st, number: int, head: str, turn_key: str, action: str,
-                 sender: str, author: str, rounds: int, handoff: bool = True) -> None:
+                 sender: str, author: str, rounds: int, handoff: bool = True,
+                 drain_claim: str = "") -> None:
     """Free the fixer's seat on a handoff, then claim the reviewer seat (or queue for it).
     ``handoff`` False: a recovered request of unknown origin (``recovered_elsewhere``) frees
-    no seat."""
+    no seat. ``drain_claim``: a confirmed drain's claim, acknowledged if the turn is scheduled
+    (#1417)."""
     # A request *is* the handoff: the fixer pushes, then asks. That is the only signal that means
     # the fixer is finished with this PR, so it is what frees the fixer's slot. A review must never
     # start against a PR the fixer is still working — and everything else (opened, ready_for_review,
@@ -529,7 +532,7 @@ def queue_review(loop: dict, st, number: int, head: str, turn_key: str, action: 
     gate.drain_seat(loop, "fixer")
 
     gate.block_pr_agent(
-        loop, st, "reviewer", number, head, turn_key=turn_key,
+        loop, st, "reviewer", number, head, turn_key=turn_key, drain_claim=drain_claim,
         on_queued=lambda: observer.notify(
             loop, st, "handoff" if action == "review_requested" else "opened", number, head,
             identity=action, actor=sender if action == "review_requested" else author,
