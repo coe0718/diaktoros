@@ -821,20 +821,24 @@ def listed_maintainers(loop: dict) -> list[str]:
     return list(dict.fromkeys(str(n).strip().lower() for n in names if str(n).strip()))
 
 
-def operator_login(loop: dict) -> str:
-    """The operator's own login (#521, #1222): the reader (``read_token``), the one account the
-    loop file maps for the person, unless it is a seat's account or a GitHub App. '' otherwise."""
-    login = str(loop.get("read_token") or "").strip().lower()
-    return "" if not login or login in seat_accounts(loop) or is_app(loop, login) else login
+def operator_logins(loop: dict) -> list[str]:
+    """The operator's own logins (#521, #1222), lowercased, the reader first: the reader
+    (``read_token``) and every other login the loop maps a token for, such as the hook admin,
+    unless it is a seat's account or a GitHub App. A seat speaks for the loop, and an App is
+    never a person."""
+    names = [str(loop.get("read_token") or "")] + [str(k) for k in loop.get("tokens") or {}]
+    seats = seat_accounts(loop)
+    return [name for name in dict.fromkeys(n.strip().lower() for n in names)
+            if name and name not in seats and not is_app(loop, name)]
 
 
 def maintainers(loop: dict) -> set[str]:
     """The loop's maintainers, lowercased, trusted to direct it whether triage is on or off: hand
     an issue to the fixer (#214), ask the reviewer for a fresh review (#375), and have their
-    comments reach the seats (#511). The ``maintainers`` setting (#1222), the operator's own login
-    (``operator_login``, #521) and the ``operator_agents`` (#757): agents that post as the
+    comments reach the seats (#511). The ``maintainers`` setting (#1222), the operator's own logins
+    (``operator_logins``, #521) and the ``operator_agents`` (#757): agents that post as the
     operator's account and speak with the same authority."""
-    return set(listed_maintainers(loop)) | operator_agents(loop) | ({operator_login(loop)} - {""})
+    return set(listed_maintainers(loop)) | operator_agents(loop) | set(operator_logins(loop))
 
 
 def hook_events(loop: dict, role: str) -> list[str]:

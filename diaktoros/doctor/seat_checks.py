@@ -78,9 +78,9 @@ def check_triage(loop: dict) -> list[doctor.Check]:
 def check_maintainers(loop: dict) -> doctor.Check:
     """Who directs the loop (#1217), whether triage is on or off (#1222): with no maintainers, no
     comment reaches the seats and no re-request starts a fresh review."""
-    agents, operator = config.operator_agents(loop), config.operator_login(loop)
-    people = [n for n in config.listed_maintainers(loop) if n not in agents | {operator}]
-    named = (people + ([f"{operator} (the operator: the reader's login)"] if operator else []))
+    agents, operators = config.operator_agents(loop), config.operator_logins(loop)
+    people = [n for n in config.listed_maintainers(loop) if n not in agents | set(operators)]
+    named = people + [operator_label(loop, name) for name in operators]
     if not (named or agents):
         return doctor.Check("maintainers", doctor.UNKNOWN,
                             "no maintainers: no one's PR or issue comments reach the seats, and no "
@@ -90,6 +90,12 @@ def check_maintainers(loop: dict) -> doctor.Check:
                         f"{', '.join(named) or 'none in person'}"      # #757: agents named apart
                         + (f" · operator agents: {', '.join(sorted(agents))}" if agents else "")
                         + " (their comments reach both seats)")
+
+
+def operator_label(loop: dict, login: str) -> str:
+    """``login`` named as the operator (#1222): the reader's login, or another mapped token's."""
+    reader = str(loop.get("read_token") or "").strip().lower()
+    return f"{login} (the operator: {'the reader' if login == reader else 'a mapped token'}'s login)"
 
 
 def check_adjudicator_profile(loop: dict) -> doctor.Check:

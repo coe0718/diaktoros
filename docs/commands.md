@@ -1026,7 +1026,7 @@ accepts these combinations, and the handler applies flags in order (unmute wins 
 | `--review-only` | `REVIEW_ONLY` (repeatable) |  | a GitHub login whose PRs the reviewer reviews but the fixer never touches (repeat it, or comma-separated); replaces the list (one of `--review-only`, `--no-review-only`) |
 | `--no-review-only` |  |  | clear the review-only list (one of `--review-only`, `--no-review-only`) |
 | `--maintainer` | `MAINTAINER` (repeatable) |  | a GitHub login trusted to direct the loop, triage on or off: its comments reach the seats and its re-request starts a fresh review (repeat it, or comma-separated); replaces the list (one of `--maintainer`, `--no-maintainers`) |
-| `--no-maintainers` |  |  | clear the maintainers list (the reader's login still counts) (one of `--maintainer`, `--no-maintainers`) |
+| `--no-maintainers` |  |  | clear the maintainers list (the operator's own logins still count) (one of `--maintainer`, `--no-maintainers`) |
 | `--operator-agent` | `OPERATOR_AGENT` (repeatable) |  | a GitHub login of an agent that posts as the operator's own account; its comments reach the seats as maintainer data, labelled operator agent (repeat it, or comma-separated); replaces the list (one of `--operator-agent`, `--no-operator-agents`) |
 | `--no-operator-agents` |  |  | clear the operator-agents list (one of `--operator-agent`, `--no-operator-agents`) |
 | `--waive-toolchain` | `RUNTIME` (repeatable) |  | a runtime the repository needs that this loop reviews by reading instead (rust, node or go; repeat it); replaces the list (one of `--waive-toolchain`, `--no-waived-toolchains`) |

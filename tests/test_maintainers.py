@@ -2,6 +2,8 @@
 
 Who directs the loop no longer hangs on triage: an old file's ``triage.maintainers`` still loads
 and moves up, a loop with triage off still hears its maintainers, and doctor names them either way.
+The hook admin, the old lists an earlier version accepted and the rest of the #2941 review are in
+``test_maintainers_review.py``.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import sys
@@ -31,9 +33,9 @@ def load(**extra) -> dict:
 class Setting(unittest.TestCase):
     def test_top_level_default_lowercased_deduped_and_validated(self):
         self.assertEqual(load()["maintainers"], [])
-        self.assertEqual(load(maintainers=["Owner", "Two,three"])["maintainers"],
-                         ["owner", "two", "three"])
-        for bad in ("owner", [3], ["a b"], ["Owner", "owner"]):
+        self.assertEqual(load(maintainers=["Owner", "Two,three", "owner"])["maintainers"],
+                         ["owner", "two", "three"])        # a file is read as the old list was
+        for bad in ("owner", [3], ["", "x"], [" "]):
             with self.subTest(bad=bad), self.assertRaises(config.ConfigError):
                 load(maintainers=bad)
 
@@ -49,13 +51,13 @@ class Setting(unittest.TestCase):
                 load(triage={"maintainers": bad})
 
     def test_the_operator_is_the_reader_unless_the_reader_is_a_seat_or_an_app(self):
-        self.assertEqual(config.operator_login(load()), "reader")
+        self.assertEqual(config.operator_logins(load()), ["reader"])
         self.assertEqual(config.maintainers(load(maintainers=["owner"])), {"owner", "reader"})
         self.assertEqual(config.listed_maintainers(load(maintainers=["owner"])), ["owner"])
-        self.assertEqual(config.operator_login(load(read_token="rev")), "")
+        self.assertEqual(config.operator_logins(load(read_token="rev")), [])
         self.assertEqual(config.maintainers(load(read_token="rev")), set())
         app = load(read_token="app[bot]", apps={"app[bot]": {"app_id": 1, "key_file": "/k.pem"}})
-        self.assertEqual(config.operator_login(app), "")
+        self.assertEqual(config.operator_logins(app), [])
 
     def test_a_fix_label_needs_a_listed_maintainer_not_just_the_operator(self):
         with self.assertRaises(config.ConfigError) as caught:

@@ -13,7 +13,7 @@ from .. import (
     util,
 )
 from ..gate import shims as gate_shims
-from ..doctor import hook_checks
+from ..doctor import hook_checks, seat_checks
 from . import common as cli_common
 from . import route_sync
 from ..config import credentials
@@ -24,7 +24,7 @@ def _triage_lines(loop: dict) -> list[str]:
     if not triage.get("route"):
         return [f"[{loop['id']}] issue triage: off"]
     seat = (loop.get("seats") or {}).get("triage") or {}
-    maintainers = config.listed_maintainers(loop)       # top level since #1222
+    maintainers = _directors(loop)       # the listed setting, top level since #1222, and more
     return [f"[{loop['id']}] issue triage: on — route {triage['route']} · profile "
             f"{triage['profile']} · labels as {config.triage_login(loop)}",
             f"  authors: {', '.join(triage['authors'])}",
@@ -44,6 +44,16 @@ def _triage_lines(loop: dict) -> list[str]:
             "  maintainers: none — no one's comments reach the seats, and no re-request starts a "
             "fresh review (--maintainer LOGIN)",
             _auto_offer_line(triage)]
+
+
+def _directors(loop: dict) -> list[str]:
+    """Who directs the loop (``config.maintainers``), each as status names them: the listed
+    ``maintainers``, then the operator's own logins and the operator agents, which count unlisted
+    (#2942)."""
+    listed, operators = config.listed_maintainers(loop), config.operator_logins(loop)
+    agents = sorted(config.operator_agents(loop) - set(listed) - set(operators))
+    return (listed + [seat_checks.operator_label(loop, name) for name in operators if name not in listed]
+            + [f"{name} (an operator agent)" for name in agents])
 
 
 def _auto_offer_line(triage: dict) -> str:

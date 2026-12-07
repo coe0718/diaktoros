@@ -569,9 +569,10 @@ and start after release (the next watchdog sweep re-arms the worker). A turn alr
 running is not interrupted. `explain` and `status` show who held it and when, and the
 watchdog reports no stall for it. A hold that cannot be read is treated as held.
 
-Since #1222 the operator (the reader's login) is always a maintainer unless the reader is a
-seat's account or a GitHub App. Only such a loop with neither `maintainers` nor
-`operator_agents` has nobody allowed to hold. A loop with only `operator_agents` can hold. The hold is read at claim time and by the watchdog sweep,
+Since #1222 the operator is always a maintainer: the reader's login and any other login the
+loop maps a token for, such as a human hook admin (#2941), unless it is a seat's account or a
+GitHub App. Only a loop with no such login and neither `maintainers` nor `operator_agents` has
+nobody allowed to hold. A loop with only `operator_agents` can hold. The hold is read at claim time and by the watchdog sweep,
 so it needs the read token to see issue events and comments.
 
 An operator agent's hold is recorded as `agent hold` (a person's is `hold`) when the watchdog

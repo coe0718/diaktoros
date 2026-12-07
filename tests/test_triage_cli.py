@@ -8,6 +8,7 @@ profile, refusals write nothing, and the repo hooks it plans include the issues 
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import json
 import os
 import pathlib
 import sys
@@ -76,7 +77,8 @@ class TriageVerb(unittest.TestCase):
         self.assertNotIn("maintainers", triage)   # top-level since #1222
         self.assertEqual((loop["maintainers"], triage["fix_daily_turns"]), (["owner"], 40))
         self.assertIn("issue fixes: off", out)
-        self.assertIn("maintainers: owner (their comments reach both seats", out)
+        self.assertIn("maintainers: owner, read-acct (the operator: the reader's login) (their "
+                      "comments reach both seats", out)
 
     def test_a_bare_empty_fix_label_turns_fixes_off_and_keeps_the_maintainers(self):
         # Shadow review of #1218: `triage --loop X --fix-label ''` alone, no --enable.
@@ -110,15 +112,17 @@ class TriageVerb(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         loop = config.load_id(LOOP_ID)
         self.assertEqual(config.listed_maintainers(loop), [])
-        self.assertIn("maintainers: none", out)
+        # status names who still directs the loop, not "none" (#2942)
+        self.assertIn("maintainers: read-acct (the operator: the reader's login)", out)
+        self.assertNotIn("owner (", out)
         from diaktoros import doctor
         # The reader still counts as the operator (#1222) ...
         check = seat_checks.check_maintainers(loop)
         self.assertEqual(check.status, doctor.VERIFIED)
         self.assertNotIn("owner", check.detail)
         self.assertIn("(the operator: the reader's login)", check.detail)
-        # ... and with a seat account reading, no one directs the loop.
-        check = seat_checks.check_maintainers({**loop, "read_token": t.REVIEWER})
+        # ... and with a seat account reading and no other login mapped, no one directs the loop.
+        check = seat_checks.check_maintainers({**loop, "read_token": t.REVIEWER, "tokens": {}})
         self.assertEqual(check.status, doctor.UNKNOWN)
         self.assertIn("--maintainer", check.fix)
 
@@ -258,6 +262,22 @@ class TriageVerb(unittest.TestCase):
         check = {c.name: c for c in doctor.check_loop(loop, offline=True)}["maintainers"]
         self.assertEqual(check.status, doctor.VERIFIED)
         self.assertIn("owner", check.detail)
+
+    def test_disable_on_an_old_file_keeps_its_triage_maintainers_at_the_top_level(self):
+        # #2941 review F4: a loop file from before #1222 holds the list under triage only.
+        self.assertEqual(self.enable()[0], 0)
+        raw = json.loads(LOOP_FILE.read_text())
+        raw.pop("maintainers", None)
+        raw["triage"]["maintainers"] = ["Owner", "Second"]
+        LOOP_FILE.write_text(json.dumps(raw))
+        rc, out = self.cli("triage", "--loop", LOOP_ID, "--disable")
+        self.assertEqual(rc, 0, out)
+        written = json.loads(LOOP_FILE.read_text())
+        self.assertEqual(written["maintainers"], ["owner", "second"])
+        self.assertNotIn("maintainers", written.get("triage") or {})
+        loop = config.load_id(LOOP_ID)
+        self.assertEqual((loop["triage"], loop["maintainers"]), ({}, ["owner", "second"]))
+        self.assertIn("second", config.maintainers(loop))
 
     def test_disable_removes_the_route_and_shim_and_keeps_the_seats(self):
         self.assertEqual(self.enable()[0], 0)
