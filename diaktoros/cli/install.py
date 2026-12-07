@@ -1058,6 +1058,7 @@ def _init_switch_flags(init, d) -> None:  # noqa: ANN001
                                        "adjudicator login and dismiss the change request it "
                                        "overruled"),
             ("--adjudicator-file-issues", "file the findings a ruling lets through as issues, by the reader, labelled adjudicator-found"),
+            ("--adjudicator-ruled-round", "grant one more fixer round on an unfinished-work REJECT, from the ruling's must-do list, once per PR"),
             ("--change-proof", "run each reviewed head's changed tests on its merge base and at the head, and show the reviewer"),
             ("--main-flake-rerun", "rerun main's failed CI jobs once when they look like a flake, before a red-main notice"),
             ("--update-behind", "merge the base into a loop PR that fell behind, keeping its approval when the merge touches nothing the PR changed"),

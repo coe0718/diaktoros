@@ -277,6 +277,7 @@ DEFAULTS: dict = {
     "bounce_before_review": True,  # send an unfinished fixer head back before its review (#2795)
     "adjudicator_approves": False,  # an ACCEPT ruling approves as the adjudicator (#905)
     "adjudicator_file_issues": False,  # a ruling's non-blocking findings become issues (#1864)
+    "adjudicator_ruled_round": True,  # an unfinished-work REJECT grants one more round (#2793)
     "change_proof": False,    # the host proves each reviewed head's changed tests (#1782)
     "main_flake_rerun": False,  # main's flaky red is rerun once before its notice (#1784)
     "update_behind": False,   # the host merges the base into a behind loop PR (#1785)
@@ -1432,6 +1433,12 @@ def adjudicator_file_issues(loop: dict) -> bool:
     """Whether the findings an adjudicator rules valid but not blocking are filed as issues
     (#1864): asked for in its ruling turn, filed afterwards by the reader. Off unless set."""
     return loop.get("adjudicator_file_issues") is True
+
+
+def adjudicator_ruled_round(loop: dict) -> bool:
+    """Whether an unfinished-work REJECT grants its ruled round (#2793, ``ruled_round``): one
+    more fixer turn on the ruling's must-do list, and one more verdict. On unless set to false."""
+    return loop.get("adjudicator_ruled_round") is not False
 
 
 # The most issues the host files a day for adjudicator rulings (#1864), a bound, not a setting: at

@@ -1075,6 +1075,15 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
                                       db=self.scope.ledger_db)
             except Exception:
                 pass
+        elif verdict == "REJECT" and kind == "unfinished":
+            # #2793: an unfinished-work REJECT grants its ruled round now; the watchdog sweep
+            # queues the same turn (same key) if this does not.
+            try:
+                from .. import ruled_round
+                ruled_round.queue(self._loop, self.scope.number, self.scope.head,
+                                  db=self.scope.ledger_db)
+            except Exception:
+                pass
         return {"accepted": True}
 
 

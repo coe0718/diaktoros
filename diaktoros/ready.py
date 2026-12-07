@@ -23,8 +23,8 @@ gates, as everywhere else. Branch protection is not read; ``mergeable_state`` ``
 """
 from __future__ import annotations
 
-from . import (behind_declined, ci, config, explain, gate, gh, ruled_unchecked, stale_approval,
-               transition)
+from . import (behind_declined, ci, config, explain, gate, gh, ruled_round, ruled_unchecked,
+               stale_approval, transition)
 from .gate import failures as gate_failures
 
 # GitHub mergeable_state values that leave a PR mergeable (``unstable`` is only a non-required
@@ -269,7 +269,8 @@ def _changes_requested(loop: dict, st, pr: dict, head: str, reviews: list) -> st
     author = str((pr.get("user") or {}).get("login") or "").lower()
     return _with_turn(loop, number, head, "fixer",
                       f"changes requested at head {head[:7]} "
-                      f"({len(gate.verdicts(reviews, loop))} of {loop.get('cap')} verdicts)"
+                      f"({len(gate.verdicts(reviews, loop))} of "
+                      f"{ruled_round.cap(loop, number, head)} verdicts)"
                       + _cap_reached(loop, st, number, head, reviews, author, pr, push_first=True))
 
 
@@ -327,7 +328,8 @@ def _escalation(loop: dict, number: int, head: str, marker,
     parked = gate.breach_delivery_status(marker if isinstance(marker, dict) else {}, head) in {
         "awaiting-adjudication", "adjudicating"}
     if not (gate.escalated(marker, head) or parked and (
-            spent is None or gate.breach_holds(marker, head, spent, loop["cap"]))):
+            spent is None or gate.breach_holds(marker, head, spent,
+                                               ruled_round.cap(loop, number, head)))):
         return []
     ruled = explain._ruled(loop, number, head, marker)
     if ruled == "REJECT" and gate.shadows.fixer_takes_upheld(loop, marker, head):

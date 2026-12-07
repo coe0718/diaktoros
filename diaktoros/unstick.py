@@ -24,7 +24,8 @@ from __future__ import annotations
 
 import sqlite3
 
-from . import config, fix_rescue, gate, gh, merge_only, pr_hold, review_kick, run_supervisor
+from . import (config, fix_rescue, gate, gh, merge_only, pr_hold, review_kick, ruled_round,
+               run_supervisor)
 from . import state as state_mod
 from . import transition, util
 from .run_supervisor import views
@@ -123,12 +124,13 @@ def _owed(loop: dict, st, number: int, head: str, pr: dict, reviews: list, lates
     if state == "APPROVED":
         return 1, f"{at}: approved — nothing is owed; the merge is yours"
     marker = st.breach_get(number)
-    if gate.escalated(marker, head) or (not review_only and spent >= loop["cap"]
+    cap = ruled_round.cap(loop, number, head)       # #2793: +1 after a ruled round
+    if gate.escalated(marker, head) or (not review_only and spent >= cap
                                         and gate.breach_delivery_status(marker, head)):
         return 1, (f"{at}: parked for a ruling — the adjudicator's; `hermes dk explain --loop "
                    f"{loop['id']} --pr {number}` follows it")
-    if not review_only and spent >= loop["cap"]:
-        return 1, (f"{at}: {spent}/{loop['cap']} verdicts spent — `hermes dk escalate --loop "
+    if not review_only and spent >= cap:
+        return 1, (f"{at}: {spent}/{cap} verdicts spent — `hermes dk escalate --loop "
                    f"{loop['id']} --pr {number}` sends it for a ruling")
     if state == "CHANGES_REQUESTED":
         if review_only:
