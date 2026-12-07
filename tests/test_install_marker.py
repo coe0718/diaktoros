@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 import run_tests as t  # noqa: E402
 from diaktoros import config  # noqa: E402
-from diaktoros.config import install_marker  # noqa: E402
+from diaktoros.config import install_marker, marked_loops  # noqa: E402
 
 LOOP_ID = "markedwidgets"
 INSTALLER = """
@@ -346,9 +346,10 @@ class Marker(unittest.TestCase):
             self.assertIn(LOOP_ID, [loop["id"] for loop in config.all_loops()], "it is listed")
             self.assertEqual(config.by_repo(t.REPO)["id"], "widgets")
             self.assertEqual(config.loop_for_repo(t.REPO)["id"], "widgets")
-            self.assertEqual(config.loops_to_run("widgets")[0]["id"], "widgets")
+            self.assertEqual(marked_loops.loops_to_run("widgets")[0]["id"], "widgets")
             for refused in (lambda: config.by_repo("acme/marked"),
-                            lambda: config.loops_to_run(), lambda: config.loops_to_run(LOOP_ID),
+                            lambda: marked_loops.loops_to_run(),
+                            lambda: marked_loops.loops_to_run(LOOP_ID),
                             lambda: config.load_id(LOOP_ID)):
                 with self.assertRaisesRegex(config.ConfigError, LOOP_ID):
                     refused()

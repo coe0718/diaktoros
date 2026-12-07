@@ -61,7 +61,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request
 
 from .. import envnames, util
-from . import flags
+from . import flags, marked_loops
 
 # Seat identity: *who* a seat is. A profile decides the model, the budget and the credentials the
 # run happens with; a login decides the GitHub attribution. Both are per loop — two repositories can
@@ -1215,6 +1215,7 @@ def load_file(path: pathlib.Path) -> dict:
         raise ConfigError(f"{path}: malformed loop file ({type(exc).__name__}: {exc})") from exc
 
 
+@marked_loops.guarded
 def load_id_for_reader_repair(loop_id: str, reader: str) -> dict | None:
     """The loop ``set --read-token`` may repair: one whose *only* defect is a missing reader.
 
@@ -1231,9 +1232,6 @@ def load_id_for_reader_repair(loop_id: str, reader: str) -> dict | None:
         return None
     if not isinstance(raw, dict) or str(raw.get("read_token") or "").strip() or not reader:
         return None
-    from . import install_marker
-    if unfinished := install_marker.refusal(loop_id):
-        raise ConfigError(unfinished)
     try:
         loop = normalize({**raw, "read_token": reader}, path)
     except ConfigError:
@@ -1256,9 +1254,8 @@ def config_file_id(name: str) -> str | None:
     return path.stem if path.suffix == ".json" and _names_one_file(path.stem) else None
 
 
+@marked_loops.guarded
 def load_id(loop_id: str) -> dict:
-    """The loop named ``loop_id``. One whose install has not finished is refused (#2923): asked
-    for by name, a loop is asked for to be acted on. ``all_loops`` lists it all the same."""
     if not _names_one_file(loop_id):
         raise ConfigError('loop ID must name one config file')
     path = config_dir() / f"{loop_id}.json"
@@ -1266,40 +1263,20 @@ def load_id(loop_id: str) -> dict:
         raise ConfigError(f"{path}: symlinked loop configs are not allowed")
     if not path.is_file():
         raise ConfigError(f"no loop config named {loop_id!r} in {config_dir()}")
-    from . import install_marker         # here, not module level (#676)
-    if unfinished := install_marker.refusal(loop_id):
-        raise ConfigError(unfinished)
     loop = load_file(path)
     if loop['id'] != loop_id:
         raise ConfigError(f"{path}: loop ID does not match filename")
     return loop
 
 
+@marked_loops.lists
 def all_loops() -> list[dict]:
     """Every readable loop, sorted by id. A broken file raises — silently skipping a repo
-    would mean silently not driving it, which is the failure mode this tool exists to kill.
-
-    A loop whose install has not finished is listed (#2923): it exists, it owns its routes and
-    its repository, and one loop's install must not stop every other loop. It is refused where
-    it would be run: by name (``load_id``) and for its own repository (``by_repo``)."""
+    would mean silently not driving it, which is the failure mode this tool exists to kill."""
     directory = config_dir()
     if not directory.exists():
         return []
-    from . import install_marker
-    with install_marker.listing():
-        return [load_id(p.stem) for p in sorted(directory.glob("*.json"))]
-
-
-def loops_to_run(loop_id: str | None = None) -> list[dict]:
-    """The loop named, or every loop, for a verb that acts on them (``doctor``, ``arm``): all
-    or nothing, as ``all_loops`` is, and a loop whose install has not finished is a refusal
-    (#2923), not something to act on."""
-    from . import install_marker
-    loops = [load_id(loop_id)] if loop_id else all_loops()
-    for loop in loops:
-        if unfinished := install_marker.refusal(loop["id"]):
-            raise ConfigError(unfinished)
-    return loops
+    return [load_id(p.stem) for p in sorted(directory.glob("*.json"))]
 
 
 def readable_loops() -> tuple[list[dict], list[tuple[str, str]]]:
@@ -1376,14 +1353,12 @@ def loop_for_repo(full_name: str, warn=None) -> dict | None:
     return matches[0] if matches else None
 
 
+@marked_loops.guarded_repo
 def by_repo(full_name: str) -> dict | None:
     want = str(full_name or "").lower()
     matches = [loop for loop in all_loops() if loop['repo'] == want]
     if len(matches) > 1:
         raise ConfigError(f"duplicate loop configs for {want}: unattended writes denied")
-    from . import install_marker
-    if matches and (unfinished := install_marker.refusal(matches[0]["id"])):
-        raise ConfigError(unfinished)        # this repository's loop is not installed yet
     return matches[0] if matches else None
 
 
