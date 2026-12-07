@@ -85,7 +85,8 @@ TRY_ASKS = (
         "an open pull request there; a fork's, a draft and your own all work", _pull,
         read_target, listed=True),
     Ask("reviewer_profile", "--reviewer-profile", "Hermes profile whose model reviews",
-        "asked only when the launch profile has no model to give", _any, optional=True),
+        "asked only when the launch profile has no model to give. One that is there, or a new "
+        "name: Hermes is then asked to create it and choose its model", _any, optional=True),
 )
 
 # What installing a loop asks for, each phrase beside the ``setup`` flags it stands for. The

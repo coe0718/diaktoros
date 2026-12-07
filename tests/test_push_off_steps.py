@@ -242,6 +242,11 @@ class AfterEnabling(Steps):
                          if f"is {state} with no fix pushed" in b]
                 self.assertEqual(len(ended), 1, ended)
                 self.assertEqual("hermes dk unstick" in ended[0], offered, ended[0])
+                # #2025: and a maintainer's comment re-arms exactly what unstick would.
+                self.assertEqual("a maintainer's comment on the PR re-arms it" in ended[0],
+                                 offered, ended[0])
+                self.assertEqual("nothing restarts it by itself" in ended[0], not offered,
+                                 ended[0])
                 with sup._connect() as con:
                     con.execute("DELETE FROM runs")
 

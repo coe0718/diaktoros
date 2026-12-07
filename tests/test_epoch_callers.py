@@ -11,6 +11,7 @@ drives each one with a missing and a garbage time.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import ast
+import contextlib
 from pathlib import Path
 import sys
 import time
@@ -38,6 +39,9 @@ GUARDED = {
                                       "unreadable update time reads them", "test_wake"),
     "diaktoros/fix_reply.py::newest_reply": ("an unreadable comment time is no reply after "
                                              "`since`", "test_newest_reply"),
+    "diaktoros/pr_reply.py::sweep": ("only 0 < updated_at <= the turn's end skips the PR: an "
+                                     "unreadable update time reads its comments (#2025)",
+                                     "test_pr_reply_sweep"),
     "diaktoros/doctor/cron_checks.py::check_watchdog_last_run": (
         "an unreadable last_run is UNKNOWN, never a fresh run", "test_watchdog_last_run"),
     "diaktoros/gh.py::_older_than": ("an unreadable created_at is not older than the floor: "
@@ -116,6 +120,34 @@ class EveryEpochCaller(unittest.TestCase):
                 mock.patch.object(gh, "issue_comments_read") as read:
             self.assertEqual(fix_reply._wake(loop, None, {"number": 4, "began": T}), "waiting")
             read.assert_not_called()             # control: a readable older update skips them
+
+    def test_pr_reply_sweep(self):
+        from diaktoros import pr_reply
+        row = {"pr": 7, "head": "h", "id": "r1", "state": "failed", "updated": T}
+
+        def state_free():                        # no loop state: the lock and the read record
+            return [
+                mock.patch.object(pr_reply, "settle"),
+                mock.patch.object(pr_reply, "_attempt", return_value=contextlib.nullcontext(True)),
+                mock.patch.object(pr_reply, "_reads", return_value={}),
+                mock.patch.object(pr_reply, "_save_reads"),
+                mock.patch.object(pr_reply, "candidates", return_value=[row])]
+        for bad in BAD:
+            pr = {"number": 7, "head": {"sha": "h"}, "updated_at": bad}
+            with self.subTest(bad=bad), contextlib.ExitStack() as stack:
+                for patch in state_free():
+                    stack.enter_context(patch)
+                wake = stack.enter_context(mock.patch.object(pr_reply, "wake",
+                                                             return_value="waiting"))
+                pr_reply.sweep({"id": "l"}, None, [pr], [])
+                wake.assert_called_once()        # not "nothing written since": comments read
+        pr = {"number": 7, "head": {"sha": "h"}, "updated_at": "2020-01-01T00:00:00Z"}
+        with contextlib.ExitStack() as stack:
+            for patch in state_free():
+                stack.enter_context(patch)
+            wake = stack.enter_context(mock.patch.object(pr_reply, "wake"))
+            pr_reply.sweep({"id": "l"}, None, [pr], [])
+            wake.assert_not_called()             # control: a readable older update skips it
 
     def test_newest_reply(self):
         def comment(at):

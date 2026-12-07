@@ -277,6 +277,14 @@ class _Workload(Volume):
                 'base': {'ref': 'main', 'sha': 'b' * 40, 'repo': {'full_name': 'o/r'}},
                 'head': {'sha': HEAD, 'ref': f'b{number}', 'repo': {'full_name': 'o/r'}}}
 
+    def hold_read(self, kind):
+        """The claim's maintainer-hold read (``pr_hold.read``), counted: the reader is the
+        operator, so a maintainer, and every claim reads holds (#1222)."""
+        def read(loop, number, *args, **kwargs):
+            self.calls[f'/repos/o/r/issues/N/{kind}'] += 1
+            return [], ''
+        return read
+
     def ci_reason(self, row, loop, queued, expired=False):
         if row['seat'] != 'reviewer':
             return None
@@ -306,6 +314,8 @@ class _Workload(Volume):
              patch('diaktoros.gh.api', side_effect=self.api), \
              patch('diaktoros.gh.reviews', side_effect=lambda *a, **k: self.calls.update(
                  ['/repos/o/r/pulls/N/reviews']) or []), \
+             patch('diaktoros.gh.issue_events_read', side_effect=self.hold_read('events')), \
+             patch('diaktoros.gh.issue_comments_read', side_effect=self.hold_read('comments')), \
              patch.object(run_supervisor.Supervisor, '_ci_hold_reason', self.ci_reason,
                           create=True), \
              patch.object(run_supervisor.Supervisor, '_ci_poll_defers', return_value=False,

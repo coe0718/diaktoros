@@ -38,6 +38,10 @@ REVIEW = {"id": 9, "state": "CHANGES_REQUESTED", "commit_id": HEAD}
 
 class CancelledFixer(unittest.TestCase):
     def setUp(self):
+        for read in ('issue_events_read', 'issue_comments_read'):   # the hold read: the
+            held = mock.patch(f'diaktoros.gh.{read}', return_value=([], ''))   # reader is a
+            held.start()                                  # maintainer (#1222)
+            self.addCleanup(held.stop)
         tmp = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)

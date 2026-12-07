@@ -44,15 +44,14 @@ class Decision:
 
 
 def rerun_login(loop: dict) -> str:
-    """Who reruns: the first ``triage.maintainers`` login the loop holds a token for, never a seat's
-    login; '' when there is none."""
+    """Who reruns: the first listed maintainer (``maintainers``, #1222) the loop holds a token for,
+    never a seat's login; '' when there is none."""
     tokens = {str(name).lower() for name in (loop.get("tokens") or {})}
     seats = {str((seat or {}).get("login") or "").lower()
              for seat in (loop.get("seats") or {}).values() if isinstance(seat, dict)}
     seats.add(config.triage_login(loop).lower())
-    for name in (loop.get("triage") or {}).get("maintainers") or []:
-        login = str(name).strip().lower()
-        if login and login in tokens and login not in seats:
+    for login in config.listed_maintainers(loop):
+        if login in tokens and login not in seats:
             return login
     return ""
 

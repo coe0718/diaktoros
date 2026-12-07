@@ -455,8 +455,10 @@ class ShowTests(_Base):
         rc, out = self.run_cli(["show", "--loop", "widgets"])
         self.assertEqual(rc, 0, out)
         self.assertLess(out.index("\non\n"), out.index("off — would matter"))
-        rows = {r["name"]: r for r in json.loads(
-            self.run_cli(["show", "--loop", "widgets", "--json"])[1])["settings"]}
+        # raw_decode: run_cli folds stderr in, and the unregistered feed's route is logged there
+        # (the reader is a maintainer since #1222, so the re-request grant's feed is checked).
+        rows = {r["name"]: r for r in json.JSONDecoder().raw_decode(
+            self.run_cli(["show", "--loop", "widgets", "--json"])[1])[0]["settings"]}
         self.assertEqual((rows["fix_ci"]["value"], rows["fix_ci"]["state"]), (True, "on"))
         self.assertEqual((rows["review_only_cap"]["value"], rows["review_only_cap"]["source"]),
                          (2, "loop file"))
