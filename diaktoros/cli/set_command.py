@@ -171,24 +171,20 @@ def _list_changes(args, loop: dict, changes: dict) -> None:
         if names != (loop.get("generated") or []):
             changes["generated"] = names
     _shadow_changes(args, loop, changes)
-    if getattr(args, "review_only", None) is not None or getattr(args, "no_review_only", False):
+    for key, given, clear, check in (    # #191, #757, and the maintainers (#1222)
+            ("review_only", "review_only", "no_review_only", lists.check_review_only),
+            ("operator_agents", "operator_agent", "no_operator_agents", lists.check_operator_agents),
+            ("maintainers", "maintainer", "no_maintainers", lists.check_maintainer_logins)):
+        if getattr(args, given, None) is None and not getattr(args, clear, False):
+            continue
         try:
-            names = lists.check_review_only([] if args.no_review_only else args.review_only,
-                                             loop, "--review-only")
+            names = check([] if getattr(args, clear) else getattr(args, given), loop,
+                          "--" + given.replace("_", "-"))
         except config.ConfigError as exc:
             print(f"refused: {exc}")
             raise _Refused
-        if names != (loop.get("review_only") or []):
-            changes["review_only"] = names
-    if getattr(args, "operator_agent", None) is not None or getattr(args, "no_operator_agents", False):
-        try:
-            agents = lists.check_operator_agents(
-                [] if args.no_operator_agents else args.operator_agent, loop, "--operator-agent")
-        except config.ConfigError as exc:
-            print(f"refused: {exc}")
-            raise _Refused
-        if agents != (loop.get("operator_agents") or []):
-            changes["operator_agents"] = agents
+        if names != (loop.get(key) or []):
+            changes[key] = names
     toolchains.set_waived(args, loop, changes, _Refused)
 
 

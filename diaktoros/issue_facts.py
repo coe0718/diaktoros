@@ -2,7 +2,7 @@
 
 One reader for both seats: the reviewer and the fixer (issue-fix turn and fix rounds) see the
 same issue text, so they cannot hold different requirements. Only the issue's own body and
-comments by ``triage.maintainers`` are shown, bounded, as data; anyone else's comment is left out.
+comments by ``maintainers`` are shown, bounded, as data; anyone else's comment is left out.
 Also the Requirements check the broker runs on a review of a PR that closes an issue.
 
 Every other issue the PR names (``deferred to #N``, ``Follow-up to #N``, any ``#N`` in its

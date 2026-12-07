@@ -84,7 +84,7 @@ class Base(unittest.TestCase):
 class Config(Base):
     def test_issue_fixes_need_a_label_maintainers_and_unattended_pushes(self):
         self.assertTrue(config.issue_fixes_enabled(self.loop))
-        self.assertEqual(self.loop["triage"]["maintainers"], ["jeremy"])
+        self.assertEqual(self.loop["maintainers"], ["jeremy"])   # moved up from triage (#1222)
         off = config.normalize({**self.raw, "unattended_fixer_push": False})
         self.assertFalse(config.issue_fixes_enabled(off))
         for name, change in (("no maintainers", {"maintainers": []}),
@@ -95,7 +95,8 @@ class Config(Base):
         # (comments to the seats, re-requests, holds), and issue fixes are simply off.
         paused = config.normalize({**self.raw, "triage": {**self.raw["triage"], "fix_label": "",
                                                           "maintainers": ["X"]}})
-        self.assertEqual(config.maintainers(paused), {"x"})
+        self.assertEqual(config.listed_maintainers(paused), ["x"])
+        self.assertEqual(config.maintainers(paused), {"x", "read"})   # + the operator (#1222)
         self.assertFalse(config.issue_fixes_enabled(paused))
 
     def test_the_issue_fixer_is_the_fixer_seat(self):
@@ -582,7 +583,7 @@ class Gate(Base):
 
     def test_nobody_else_and_nothing_else_starts_a_fix(self):
         log = self.run_gate(self.labeled(sender="owner"))       # the author is not a maintainer
-        self.assertIn("not in triage.maintainers", log)
+        self.assertIn("is not a maintainer", log)
         self.run_gate(self.labeled(label="bug"))
         self.live = issue(author="drive-by")
         self.run_gate(self.labeled())

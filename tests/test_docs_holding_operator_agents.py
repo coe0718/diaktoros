@@ -1,7 +1,7 @@
 """The holding-one-PR section must name operator agents as holders (#1574).
 
-``config.maintainers`` is ``triage.maintainers`` united with ``operator_agents`` (#757), and
-``pr_hold`` honours that union, so a loop with only operator agents can hold.
+``config.maintainers`` is ``maintainers`` united with ``operator_agents`` (#757) and the
+operator (#1222), and ``pr_hold`` honours that union, so a loop with only operator agents can hold.
 """
 from __future__ import annotations
 
@@ -24,8 +24,8 @@ class HoldingSectionNamesOperatorAgents(unittest.TestCase):
 
     def test_cannot_fire_only_without_both(self):
         text = section()
-        self.assertNotIn("cannot fire on a loop without `triage.maintainers`", text)
-        self.assertIn("neither `triage.maintainers`", text)
+        self.assertNotIn("cannot fire on a loop without `maintainers`", text)
+        self.assertIn("neither `maintainers`", text)   # top-level since #1222
         self.assertIn("nor `operator_agents`", text)
 
     def test_agent_hold_in_the_report_is_qualified(self):

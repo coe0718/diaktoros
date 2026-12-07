@@ -580,7 +580,9 @@ class PerSeatClocks(unittest.TestCase):
                  mock.patch.object(wd, "drain_queued"), \
                  mock.patch.object(wd.observer, "notify"), \
                  mock.patch.object(wd.observer, "retry", return_value=False), \
-                 mock.patch.object(wd.observer, "flush"):
+                 mock.patch.object(wd.observer, "flush"), \
+                 mock.patch.object(wd.gh, "issue_events_read", return_value=([], "")), \
+                 mock.patch.object(wd.gh, "issue_comments_read", return_value=([], "")):  # #1222
                 lines = wd.sweep_loop(loop, st)
         return [line for line in lines if "#7" in line]
 

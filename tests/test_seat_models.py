@@ -407,8 +407,10 @@ class LaunchPreparation(Base):
     def test_no_answer_names_what_the_child_said(self):
         said = ('{"kind": "unavailable", "error": "Hermes is not importable from /src '
                 '(ModuleNotFoundError: No module named \'dotenv\')"}')
-        done = subprocess.CompletedProcess([], 0, b"", ("notice\n" + said + "\n").encode())
-        with mock.patch.object(seat_model.subprocess, "run", return_value=done):
+        def run(*_argv, stderr, **_kw):          # what the child says goes to a file (#2936)
+            stderr.write(("notice\n" + said + "\n").encode())
+            return subprocess.CompletedProcess([], 0, b"", None)
+        with mock.patch.object(seat_model.subprocess, "run", side_effect=run):
             with self.assertRaises(seat_model.SeatModelError) as caught:
                 seat_model.run_resolver("rev", "resolve", self.settings)
         self.assertIn("No module named 'dotenv'", str(caught.exception))

@@ -51,6 +51,7 @@ import json
 import os
 from pathlib import Path
 import re
+import selectors
 import stat
 import subprocess
 import sys
@@ -670,11 +671,9 @@ def run_resolver(profile: str, mode: str, settings: dict | None,
     locked = profile_lock(profile) if mode in ("resolve", "refresh") else contextlib.nullcontext()
     try:
         with locked:
-            process = subprocess.run([python, "-E", "-s", "-B", "-c",
-                                      util.leak_guard_code(seat_resolver.RESOLVER),
-                                      source, mode, policy],
-                                     env=util.leak_guard_env(env, pythonpath=False), cwd=str(home), stdin=subprocess.DEVNULL,
-                                     capture_output=True, timeout=timeout, check=False)
+            process, said_last = _run_child(
+                [python, "-E", "-s", "-B", "-c", util.leak_guard_code(seat_resolver.RESOLVER),
+                 source, mode, policy], util.leak_guard_env(env, pythonpath=False), home, timeout)
     except subprocess.TimeoutExpired:
         raise SeatModelError(f"profile {profile}: Hermes did not resolve within {timeout}s") from None
     except OSError as exc:
@@ -687,13 +686,60 @@ def run_resolver(profile: str, mode: str, settings: dict | None,
     except (ValueError, UnicodeDecodeError):
         # Name what the child said last (redacted): "no answer" alone sends the operator to the
         # runtime file when the reason -- an import error, a relaunch -- is right there.
-        said = [line for line in process.stderr[-4096:].decode("utf-8", "replace").splitlines()
+        said = [line for line in said_last.decode("utf-8", "replace").splitlines()
                 if line.strip()]
         why = f": {_redact(said[-1])[:200]}" if said else ""
         raise SeatModelError(f"profile {profile}: Hermes gave no answer "
                              f"(rc={process.returncode}){why}; check venv/source in the runtime "
                              "file") from None
     return answer
+
+
+def _run_child(argv: list, env: dict, home, timeout) -> tuple[subprocess.CompletedProcess, bytes]:
+    """Run the resolver: ``(the finished process, the last 4096 bytes it said on stderr)``.
+
+    The answer comes on a pipe only the resolver holds (it is not inheritable, and the resolver
+    closes it once it has answered), so reading it to its end waits for the resolver alone.
+
+    What the resolver says on stderr is wanted only for the error that names it, and anything
+    the resolver starts inherits that descriptor and may outlive it (#2936). So it is neither a
+    pipe read to its end (that waits for every such process, holding the profile lock until the
+    timeout and losing the answer) nor a file (one of them still writing would fill it with
+    nobody reading). It is a pipe a thread empties while the resolver runs, keeping the last
+    4096 bytes; when the resolver has gone, the reading end is closed. A process that still
+    holds the other end and writes to it is then told so by the kernel (EPIPE), and nothing it
+    writes is kept anywhere."""
+    read_end, write_end = os.pipe()
+    tail, stop = bytearray(), threading.Event()
+
+    def drain() -> None:
+        # ``selectors``, not ``select.select``: that one cannot watch a descriptor numbered
+        # 1024 or more, which a long-running host with many files open hands out (#2936).
+        with selectors.DefaultSelector() as ready:
+            ready.register(read_end, selectors.EVENT_READ)
+            while True:
+                stopping = stop.is_set()    # then: one last look at what is already there
+                if ready.select(0 if stopping else 0.05):
+                    chunk = os.read(read_end, 65536)
+                    if not chunk:
+                        return              # every writer has closed
+                    tail.extend(chunk)
+                    del tail[:-4096]
+                if stopping:
+                    return
+    reader = threading.Thread(target=drain, daemon=True)
+    try:
+        with os.fdopen(write_end, "wb", buffering=0) as errors:
+            reader.start()
+            process = subprocess.run(argv, env=env, cwd=str(home), stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=errors, timeout=timeout,
+                                     check=False)
+    finally:
+        stop.set()
+        if reader.ident is not None:
+            reader.join()
+        os.close(read_end)
+    return process, bytes(tail)
 
 
 def seats_for(loop: dict) -> list[str]:

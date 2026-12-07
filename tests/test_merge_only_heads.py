@@ -281,6 +281,10 @@ class FixerClaim(unittest.TestCase):
     """The fixer's answer turn, queued at the reviewed head, runs at the merge-only head."""
 
     def setUp(self):
+        for read in ('issue_events_read', 'issue_comments_read'):   # the hold read: the
+            held = patch(f'diaktoros.gh.{read}', return_value=([], ''))   # reader is a
+            held.start()                                  # maintainer (#1222)
+            self.addCleanup(held.stop)
         fresh(self)
         tmp = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
         self.addCleanup(tmp.cleanup)

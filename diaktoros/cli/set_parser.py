@@ -107,6 +107,11 @@ def _set_review_only_flags(change) -> None:  # noqa: ANN001
                           help="a GitHub login whose PRs the reviewer reviews but the fixer never touches (repeat it, or comma-separated); replaces the list")
     reviewed.add_argument("--no-review-only", action="store_true",
                           help="clear the review-only list")
+    trusted = change.add_mutually_exclusive_group()
+    trusted.add_argument("--maintainer", action="append", default=None,
+                         help="a GitHub login trusted to direct the loop, triage on or off: its comments reach the seats and its re-request starts a fresh review (repeat it, or comma-separated); replaces the list")
+    trusted.add_argument("--no-maintainers", action="store_true",
+                         help="clear the maintainers list (the operator's own logins still count)")
     agents = change.add_mutually_exclusive_group()
     agents.add_argument("--operator-agent", action="append", default=None,
                         help="a GitHub login of an agent that posts as the operator's own account; its comments reach the seats as maintainer data, labelled operator agent (repeat it, or comma-separated); replaces the list")

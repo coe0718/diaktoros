@@ -410,9 +410,9 @@ def check_main_flake_rerun(loop: dict, offline: bool = False) -> doctor.Check | 
     login = main_flake.rerun_login(loop)
     if not login:
         return doctor.Check("main-flake-rerun", doctor.MISMATCH,
-                            "on, but the loop holds no token for a triage maintainer who is not a "
+                            "on, but the loop holds no token for a listed maintainer who is not a "
                             "seat, so no flaky main is ever rerun",
-                            f"name your login in triage.maintainers and its token file in tokens, "
+                            f"name your login in maintainers and its token file in tokens, "
                             f"or {off}")
     if not config.required_checks(loop):
         return doctor.Check("main-flake-rerun", doctor.MISMATCH,
@@ -502,9 +502,9 @@ def check_review_only_rerequest_grants(loop: dict) -> doctor.Check | None:
     who = sorted(config.maintainers(loop))
     if not who:
         return doctor.Check("rerequest-grants", doctor.MISMATCH,
-                            "on, but the loop names no maintainer (triage.maintainers or "
+                            "on, but the loop names no maintainer (maintainers or "
                             "operator_agents), so no re-request grants a round",
-                            f"name your login in triage.maintainers, or {off}")
+                            f"name your login in maintainers, or {off}")
     feed = review_asks.unannounced(loop)
     if feed:
         return doctor.Check("rerequest-grants", doctor.MISMATCH,

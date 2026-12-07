@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_issue_fix as base  # noqa: E402
 BASE, REPO, issue = base.BASE, base.REPO, base.issue
 
-from diaktoros import fix_hold, fix_reply, gate, gh, observer, prompts  # noqa: E402
+from diaktoros import fix_hold, fix_reply, gate, gh, observer, prompts, util  # noqa: E402
 from diaktoros import state as state_mod  # noqa: E402
 from diaktoros.state import ledger  # noqa: E402
 from diaktoros.run_supervisor import Supervisor  # noqa: E402
@@ -247,12 +247,19 @@ class Delivery(Replies):
         for name, payload in (("edited", self.comment(action="edited")),
                               ("deleted", self.comment(action="deleted")),
                               ("a stranger", self.comment(sender="stranger")),
-                              ("the fixer seat, though listed", self.comment(sender="fix")),
-                              ("on a PR", self.comment(on_pr=True))):
+                              ("the fixer seat, though listed", self.comment(sender="fix"))):
             with self.subTest(name):
                 decision, reason = self.deliver(payload)
                 self.assertEqual(decision, "declined", reason)
                 self.assertEqual((self.github_reads, self.reads, self.enqueued), (0, 0, []))
+        # #2025: a maintainer's comment on a PR goes to pr_reply (tests/test_pr_reply.py), which
+        # may re-arm that PR's ended fix turn; it never reads or wakes an issue fix.
+        with mock.patch("diaktoros.pr_reply.on_comment",
+                        side_effect=lambda loop, n, login: util.silence(f"#{n}: pr_reply")) as pr:
+            decision, reason = self.deliver(self.comment(on_pr=True))
+        self.assertEqual((decision, reason, self.reads, self.enqueued),
+                         ("declined", f"#{pr.call_args.args[1]}: pr_reply", 0, []))
+        self.assertEqual(pr.call_args.args[2], "jeremy")
 
     def test_an_answer_to_an_ask_resumes_it_at_once_and_no_other_issues(self):
         self.st.fix_ask_set(12, "question", 100, "Which API shape?")

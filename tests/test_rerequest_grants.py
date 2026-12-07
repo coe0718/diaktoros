@@ -719,8 +719,11 @@ class Setting(unittest.TestCase):
             loop = routed(self, config.normalize(tro.raw(**extra)))
             rows = {r.name: r for r in show._rows(loop)}
             return rows[KEY]
-        self.assertEqual(row(**{KEY: True}).note, "on, but inert: needs a maintainer "
-                                                  "(triage.maintainers or operator_agents)")
+        # The reader is the operator and a maintainer (#1222) unless it is a seat account.
+        self.assertEqual(row(**{KEY: True}, read_token="rev").note,
+                         "on, but inert: needs a maintainer (maintainers or operator_agents)")
+        self.assertEqual(row(**{KEY: True}).note, "on, but inert: needs an observer feed that "
+                                                  "sends granted (no observer configured)")
         self.assertEqual(row(**{KEY: True}, operator_agents=[MAINT]).note,
                          "on, but inert: needs an observer feed that sends granted "
                          "(no observer configured)")

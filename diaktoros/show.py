@@ -73,7 +73,7 @@ def _switches(loop: dict, schema, rows: list, enable: str) -> None:
     login = "" if config.adjudicator_login(loop) else "the adjudicator comment login (--adjudicator-login)"
     from . import review_asks   # here, not module level: review_asks imports the gate
     asks = ("a reviewer GitHub can request, not a GitHub App" if config.reviewer_is_app(loop)
-            else "a maintainer (triage.maintainers or operator_agents)" if not config.maintainers(loop)
+            else "a maintainer (maintainers or operator_agents)" if not config.maintainers(loop)
             else (f"an observer feed that sends granted ({why})" if (why := review_asks.unannounced(loop))
                   else ""))
     for key, off, needs in (
@@ -201,6 +201,10 @@ def _rows_review_only(schema, triage, loop) -> None:  # noqa: ANN001
     schema("review_only", ("review_only",), list(loop.get("review_only") or []),
            on=bool(loop.get("review_only")),
            off="every author's PR may be fixed by the fixer")
+    schema("maintainers", ("maintainers",), config.listed_maintainers(loop),    # #1222
+           on=bool(config.listed_maintainers(loop)),
+           off="only the operator (the reader's login) and operator agents direct the loop",
+           note="trusted to direct the loop whether triage is on or off")
     schema("operator_agents", ("operator_agents",), list(loop.get("operator_agents") or []),
            on=bool(loop.get("operator_agents")),
            off="no agent is named as posting from the operator's account",
