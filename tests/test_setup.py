@@ -494,7 +494,7 @@ class Setup(unittest.TestCase):
                 self.assertEqual(elsewhere.read_text(), "not ours", "and never followed")
                 t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
 
-    def test_init_refuses_a_marker_it_cannot_lock_and_says_what_to_do(self):
+    def test_a_marker_left_with_no_loop_does_not_stop_an_install_and_is_not_followed(self):
         import tempfile
         from diaktoros.config import install_marker
         marker = install_marker.path(LOOP_ID)
@@ -502,15 +502,108 @@ class Setup(unittest.TestCase):
             elsewhere = pathlib.Path(temp) / "elsewhere"
             elsewhere.write_text("not ours")
             marker.symlink_to(elsewhere)
-            self.addCleanup(marker.unlink, missing_ok=True)
-            rc, out = self.setup_cli(*self.flags())
-            self.assertEqual(rc, 2, out)
-            self.assertIn("refused: the install marker cannot be used", out)
-            self.assertNotIn("Traceback", out)
-            self.assertEqual((LOOP_FILE.exists(), elsewhere.read_text()), (False, "not ours"))
-            marker.unlink()
+            self.addCleanup(lambda: os.path.lexists(marker) and marker.unlink())
             rc, out = self.setup_cli(*self.flags())
             self.assertEqual(rc, 0, out)
+            self.assertFalse(os.path.lexists(marker), "the install used it and removed it")
+            self.assertEqual(elsewhere.read_text(), "not ours")
+            self.assertEqual(config.load_id(LOOP_ID)["repo"], t.REPO)
+
+    def test_an_install_whose_marker_cannot_be_removed_says_so_and_the_loop_is_not_run(self):
+        import shutil
+        from diaktoros.config import install_marker
+        marker = install_marker.path(LOOP_ID)
+        marker.mkdir()
+        (marker / "something").write_text("x")              # not empty: it cannot be removed
+        self.addCleanup(shutil.rmtree, marker, True)
+        rc, out = self.setup_cli(*self.flags())
+        self.assertEqual(rc, 2, out)
+        self.assertIn(f"the install finished, but its marker could not be removed ({marker}: ",
+                      out)
+        self.assertIn("The loop is not run until that is removed by hand.", out)
+        with self.assertRaisesRegex(config.ConfigError, "its install did not finish"):
+            config.load_id(LOOP_ID)
+        rc, out = t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
+        self.assertEqual((rc, LOOP_FILE.exists()), (1, False), out)
+        self.assertIn(f"install marker NOT removed ({marker}: ", out)
+        shutil.rmtree(marker)
+        rc, out = self.setup_cli(*self.flags())
+        self.assertEqual(rc, 0, out)
+
+    def test_a_lock_that_is_not_a_file_refuses_init_and_uninstall_with_what_to_remove(self):
+        import contextlib
+        from diaktoros.config import install_marker
+        lock = t.LOOPS_DIR / install_marker.LOCK
+
+        @contextlib.contextmanager
+        def a_pipe_where_the_lock_goes():                # opening a pipe to write would hang
+            kept = lock.read_bytes() if lock.is_file() else None
+            lock.unlink(missing_ok=True)
+            os.mkfifo(lock)
+            try:
+                yield
+            finally:
+                lock.unlink()
+                if kept is not None:
+                    lock.write_bytes(kept)
+        said = f"refused: {lock} is not a regular file. Remove it, then run this again"
+        with a_pipe_where_the_lock_goes():
+            rc, out = self.setup_cli(*self.flags())                   # init
+        self.assertEqual(rc, 2, out)
+        self.assertIn(said, out)
+        self.assertEqual((LOOP_FILE.exists(), install_marker.state(LOOP_ID)), (False, ""))
+        self.interrupted()
+        with a_pipe_where_the_lock_goes():
+            rc, out = t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
+        self.assertEqual(rc, 2, out)
+        self.assertIn(said, out)
+        self.assertTrue(LOOP_FILE.exists(), "nothing was removed without the lock")
+        self.assertEqual(install_marker.state(LOOP_ID), "unfinished")
+        t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
+
+    def test_while_an_install_or_removal_is_running_setup_does_not_offer_the_take_back(self):
+        from diaktoros.config import install_marker
+        self.interrupted()
+        held = install_marker._lock()
+        at_terminal = [flag for flag in self.flags() if flag != "--yes"]
+        try:
+            with patch("builtins.input", return_value="y"), \
+                    patch.object(sys.stdin, "isatty", return_value=True):
+                rc, out = self.setup_cli(*at_terminal)
+            removed = t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
+        finally:
+            os.close(held)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("an `init` or `uninstall` is running on this host right now. Wait for it, "
+                      "then run setup again", out)
+        self.assertNotIn("Take it back", out)
+        self.assertEqual(removed[0], 2, removed[1])
+        self.assertIn("refused: another `init` or `uninstall` is running on this host right now",
+                      removed[1])
+        self.assertTrue(LOOP_FILE.exists())
+        t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
+
+    def test_restores_closing_doctor_names_an_unfinished_loop_and_does_not_call_it_verified(self):
+        """#2938 review F9: restore gave its listing of loops straight to its doctor step,
+        which ran the checks on an unfinished loop's config and could report every check
+        verified for a loop nothing is allowed to run."""
+        import tempfile
+        from diaktoros.state import backup, migrate
+        self.interrupted()
+        lines = migrate.doctor_step(config.all_loops())
+        mine = [line for line in lines if line.startswith(f"doctor: {LOOP_ID}:")]
+        self.assertEqual(len(mine), 1, lines)
+        self.assertIn("NOT INSTALLED — loop 'setupwidgets': its install did not finish", mine[0])
+        self.assertNotIn("doctor: every check verified", lines)
+        with tempfile.TemporaryDirectory() as temp:              # and through the command
+            archive = pathlib.Path(temp) / "backup.tar.gz"
+            backup.create(archive)
+            rc, out = t.run_cli(t.parser_for(None).parse_args(["restore", str(archive), "--force"]))
+        self.assertIn(f"doctor: {LOOP_ID}: NOT INSTALLED — ", out)
+        self.assertNotIn("doctor: every check verified", out)
+        with self.assertRaisesRegex(config.ConfigError, "its install did not finish"):
+            config.load_id(LOOP_ID)
+        t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
 
     def test_a_backup_of_finished_loops_holds_no_marker(self):
         import tempfile

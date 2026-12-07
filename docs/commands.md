@@ -810,16 +810,20 @@ can leave a partial install. This is not one atomic transaction across
 GitHub, routes and cron. Follow the failure output before retrying.
 
 **An install that stops partway is marked.** `init` makes `~/.hermes/diaktoros.d/<id>.installing`
-before its first write and removes it once the hooks are in, and holds a lock on it while it
-runs. If `init` dies between those points (Ctrl-C, a closed terminal, a kill, a crash, a power
-cut), the marker stays, and that loop is not run: asked for by name or for its repository, every
-command and every gate says its install did not finish, and `doctor` and `arm` across all loops
-stop on it. Your other loops are not affected. Take it back with [`uninstall`](#uninstall) and
-install it again, or run [`setup`](#setup), which offers both. While another `init` or
-`uninstall` is still working on the same loop, the message says that instead, and a second
-`init` of it is refused. Nothing finishes a half-made install in place. A
-[`backup`](#backup) taken meanwhile carries the marker with the config, so a restore brings the
+before its first write and removes it once the hooks are in. If `init` dies between those points
+(Ctrl-C, a closed terminal, a kill, a crash, a power cut), the marker stays, and that loop is not
+run: asked for by name or for its repository, every command and every gate says its install did
+not finish, and `doctor` and `arm` across all loops stop on it. Your other loops are not
+affected. Take it back with [`uninstall`](#uninstall) and install it again, or run
+[`setup`](#setup), which offers both. Nothing finishes a half-made install in place. A
+[`backup`](#backup) taken meanwhile carries a marker with the config, so a restore brings the
 loop back unfinished, not as one that runs.
+
+**One install or removal at a time.** `init` and `uninstall` hold one lock for the host
+(`~/.hermes/diaktoros.d/install.lock`, which is never deleted) while they work. A second one
+waits a couple of seconds and is then refused with "another `init` or `uninstall` is running on
+this host right now". If something other than a plain file is at the lock's path, both refuse
+and name it for removal.
 
 ```bash
 hermes dk init --repo "<owner>/<repository>" --fixer "<fixer-login>" --reviewer "<reviewer-login>" --fixer-profile "<fixer-profile>" --reviewer-profile "<reviewer-profile>" --read-token "<reader-login>" --token "<reader-login>=<absolute-reader-token-file>" --token "<reviewer-login>=<absolute-reviewer-token-file>" --token "<fixer-login>=<absolute-fixer-token-file>" --host "<gateway-origin>" --hooks --admin-token "<reader-login>" --schedule 15m --dry-run

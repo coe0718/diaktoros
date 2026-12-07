@@ -655,8 +655,14 @@ def shim_step(loops: list[dict], write_watchdog_shim, watchdog_shim: pathlib.Pat
 
 def doctor_step(loops: list[dict]) -> list[str]:
     from .. import doctor  # noqa: PLC0415 - heavy module
+    from ..config import install_marker  # noqa: PLC0415
     lines = []
     for loop in loops:
+        if unfinished := install_marker.refusal(loop["id"]):
+            # ``loops`` is a listing (``all_loops``), which holds unfinished installs too. Its
+            # checks would run on the dict and could all pass; it is not a loop that runs.
+            lines.append(f"doctor: {loop['id']}: NOT INSTALLED — {unfinished}")
+            continue
         for check in doctor.check_loop(loop):
             if check.status not in (doctor.VERIFIED, doctor.SKIPPED):
                 lines.append(f"doctor: {loop['id']}: {check.name} {check.status} — {check.detail}"

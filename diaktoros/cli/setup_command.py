@@ -382,8 +382,9 @@ def _take_back(loop_id: str, admin: str, interactive: bool, dry_run: bool) -> in
     install can run again. ``None`` then; else the exit code setup stops with. Never unattended:
     ``--yes`` answers the questions of an install, not whether to remove one. And never in a dry
     run, which asks nothing and removes nothing."""
-    if install_marker.state(loop_id) == "installing":
-        print(f"   ❌ {install_marker.refusal(loop_id)}")
+    if install_marker.busy():
+        print(f"   ❌ loop {loop_id!r} has not finished installing, and an `init` or `uninstall` "
+              "is running on this host right now. Wait for it, then run setup again")
         return 2
     flags = [f"--loop={loop_id}", *([f"--admin-token={admin}"] if admin else [])]
     print(f"   ⚠ loop {loop_id!r} was being installed and the install did not finish. It is not "

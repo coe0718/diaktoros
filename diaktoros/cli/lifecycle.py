@@ -1180,8 +1180,20 @@ def _uninstall_teardown(loop: dict, args, target: pathlib.Path | None) -> int:
 def cmd_uninstall(args) -> int:
     """``_uninstall``, allowed to load a loop whose install did not finish: taking that back is
     what this verb is for (#2923). The loop's marker goes when its config has gone."""
-    with install_marker.removing(str(args.loop or "")):
-        return _uninstall(args)
+    try:
+        with install_marker.removing(str(args.loop or "")) as left:
+            code = _uninstall(args)
+    except install_marker.Busy:
+        print("refused: another `init` or `uninstall` is running on this host right now; wait "
+              "for it, then run this again")
+        return 2
+    except install_marker.Unusable as exc:
+        print(f"refused: {exc}. Remove it, then run this again")
+        return 2
+    for why in left:
+        print(f"install marker NOT removed ({why}). The loop is gone, so it marks nothing now, "
+              "but remove it by hand before installing a loop of that name again")
+    return code or (1 if left else 0)
 
 
 def _uninstall(args) -> int:

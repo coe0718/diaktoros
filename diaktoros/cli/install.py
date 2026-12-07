@@ -890,7 +890,10 @@ def _init_install(args, loop: dict) -> list | int:
                                          written_routes)
         if isinstance(hook_lines, int):
             return hook_lines
-        finished()
+        if still_marked := finished():
+            print(f"the install finished, but its marker could not be removed ({still_marked}). "
+                  "The loop is not run until that is removed by hand.")
+            return 2
     return hook_lines
 
 
@@ -929,11 +932,11 @@ def cmd_init(args) -> int:
     try:
         installed = _init_install(args, loop)
     except install_marker.Busy:
-        print(f"refused: another process is installing loop {loop['id']!r} right now")
+        print("refused: another `init` or `uninstall` is running on this host right now; wait "
+              "for it, then run this again")
         return 2
     except install_marker.Unusable as exc:
-        print(f"refused: the install marker cannot be used ({exc}). Remove it, or if loop "
-              f"{loop['id']!r} exists, take it back with `hermes dk uninstall --loop {loop['id']}`")
+        print(f"refused: {exc}. Remove it, then run this again")
         return 2
     if isinstance(installed, int):
         return installed
