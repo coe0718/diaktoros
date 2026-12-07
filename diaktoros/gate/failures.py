@@ -1213,8 +1213,10 @@ def resolve_in_process(gate: str, payload, started: float | None = None) -> None
 
 def _resolve_completed(payload, key: str, redrive: bool, started_wall: float) -> None:
     """:func:`run`'s event completed: answer a confirmed drain's claim (``drain_ack``), settle
-    its earlier failure in every ledger, and the GitHub read it owned."""
-    drain_ack.gate_ended({})
+    its earlier failure in every ledger, and the GitHub read it owned. An answer that could not
+    be settled leaves the failure open, so the watchdog re-drives it again (#2937, F8)."""
+    if not drain_ack.gate_ended({}):
+        return
     how = (f"re-driven by the watchdog; completed at {iso_at(time.time())}" if redrive
            else f"event completed on a later delivery at {iso_at(time.time())}")
     for ledger in _ledgers_for(payload):

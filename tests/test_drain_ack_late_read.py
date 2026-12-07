@@ -25,7 +25,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import run_tests as t  # noqa: E402
 from test_drain_ack import Fixture, submit  # noqa: E402
 
-from diaktoros import config, drain, gate, gh, merge_check, routes  # noqa: E402
+from diaktoros import config, drain, drain_ack, gate, gh, merge_check, routes  # noqa: E402
 from diaktoros import one_shot_action as actions  # noqa: E402
 from diaktoros import state as state_mod  # noqa: E402
 from diaktoros.gate import failures as gate_failures  # noqa: E402
@@ -69,6 +69,7 @@ class LateRead(Fixture):
 
     def drain(self, fail_after_silence):
         sent, late = [], []
+        self.sent = sent
 
         def fire(route, event, payload, tag, host, on_attempt=None, on_unsent=None):
             on_attempt and on_attempt()
@@ -136,13 +137,37 @@ class LateRead(Fixture):
         self.assertEqual(self.acks(), {})
 
     def test_a_re_drive_that_finds_a_turn_scheduled_drops_the_mark_without_giving_back(self):
-        from diaktoros import drain_ack
         self.drain(fail_after_silence=True)
         [claim] = self.acks()
         drain_ack.decline(self.st, claim, "another event armed the turn", "accepted")
         drain_ack.settle([])                       # as the re-drive's gate ends, a turn scheduled
         self.assertEqual(self.st.queue_items("reviewer"), {}, "the turn is the work; no re-queue")
         self.assertEqual(self.acks(), {})
+
+    def test_a_re_drive_that_settles_before_the_drain_registers_still_clears_the_mark(self):
+        before, real = self.st.queue_items("reviewer")[self.key], drain_ack.await_redrive
+
+        def watchdog_first(st, claim, **waiting):     # round 6, F7: the re-drive wins the race
+            self.webhook(self.sent[0], fail_after_silence=False)
+            real(st, claim, **waiting)
+        with mock.patch.object(drain_ack, "await_redrive", watchdog_first):
+            self.drain(fail_after_silence=True)
+        self.assertEqual(self.st.queue_items("reviewer")[self.key], before)
+        self.assertEqual((self.failures(), self.acks()), ([], {}))
+
+    def test_a_re_drive_whose_queue_write_fails_stays_owed_and_the_next_one_settles(self):
+        before = self.st.queue_items("reviewer")[self.key]
+        _, [payload] = self.drain(fail_after_silence=True)
+        with mock.patch.object(state_mod.LoopState, "queue_swap_if",       # round 6, F8
+                               side_effect=OSError("simulated queue write failure")):
+            self.webhook(payload, fail_after_silence=False)
+        self.assertEqual(self.st.queue_items("reviewer")[self.key]["reason"],
+                         drain.ROUTE_UNCERTAIN)
+        self.assertEqual(self.failures(), ["incomplete"], "still owed a re-drive")
+        self.assertEqual(len(self.acks()), 1, "the mark still waits for it")
+        self.webhook(payload, fail_after_silence=False)
+        self.assertEqual(self.st.queue_items("reviewer")[self.key], before)
+        self.assertEqual((self.failures(), self.acks()), ([], {}))
 
     def test_a_decline_whose_delivery_completed_is_settled_and_given_back(self):
         before = self.st.queue_items("reviewer")[self.key]

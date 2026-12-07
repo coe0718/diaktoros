@@ -105,43 +105,58 @@ def await_redrive(st, claim: str, *, seat: str, key: str, marker: dict,
     """The drain marked ``claim``'s entry an unverified POST (``marker``) after an unsettled
     answer (#2937 review, F7): the watchdog's re-drive of that delivery carries the claim, and a
     re-drive that ends in a settled decline puts ``give_back``, the entry as it was before the
-    claim, back in the queue (``settle``). Raises when it cannot write (the mark then stays for
-    manual reconciliation)."""
-    _write(st, claim, {"redrive": {"seat": seat, "key": key, "marker": marker,
-                                   "give_back": give_back}, "at": time.time()}, replace=True)
+    claim, back in the queue (``settle``). A re-drive that settled between the drain's read and
+    this call (round 6, F7) left its answer here instead: that answer is applied now. Raises
+    when it cannot write (the mark then stays for manual reconciliation)."""
+    waiting = {"seat": seat, "key": key, "marker": marker, "give_back": give_back}
+    with st.locked():
+        done = _records(st).get(claim)
+        if not (isinstance(done, dict) and done.get("started") in (True, False)):
+            _write(st, claim, {"redrive": waiting, "at": time.time()}, replace=True)
+            return
+    _retire(st, claim, waiting, "accepted" if done.get("started") else done.get("decision"))
 
 
 def _reconcile(st, claim: str, decision: str) -> bool:
-    """A re-driven delivery's settled answer for a claim the drain left marked: on a decline the
-    mark goes back to the pre-claim entry; when a turn is scheduled all the same (``accepted``:
-    another request's, or one already pending) the mark is only dropped, since that turn is the
-    work. Either only while it is still that mark (a run the re-drive started consumed it; a
-    newer request replaced it). True when the claim was awaiting its re-drive."""
+    """A re-driven delivery's settled answer for a claim awaiting its re-drive (``_retire``).
+    True when the claim was awaiting one."""
     with st.locked():
-        data = _records(st)
-        waiting = data.get(claim)
-        waiting = waiting.get("redrive") if isinstance(waiting, dict) else None
-        if not isinstance(waiting, dict):
-            return False
-        data.pop(claim)
-        st.kv_set_strict(st.dir / FILE, data)
-    if decision == "accepted":
-        if st.queue_pop_if(waiting["seat"], waiting["key"], waiting["marker"]):
-            log(f"{waiting['key']}: the re-driven delivery found a turn scheduled — the "
-                "unverified POST is settled")
-    elif st.queue_swap_if(waiting["seat"], waiting["key"], waiting["marker"],
-                          waiting["give_back"]):
-        log(f"{waiting['key']}: the re-driven delivery was declined — back in the queue, no "
-            "longer an unverified POST")
+        waiting = _records(st).get(claim)
+    waiting = waiting.get("redrive") if isinstance(waiting, dict) else None
+    if not isinstance(waiting, dict):
+        return False
+    _retire(st, claim, waiting, decision)
     return True
 
 
-def gate_ended(failure: dict) -> None:
+def _retire(st, claim: str, waiting: dict, decision) -> None:
+    """Settle a mark the drain left: on a decline the mark goes back to the pre-claim entry;
+    when a turn is scheduled all the same (``accepted``: another request's, or one already
+    pending) the mark is only dropped, since that turn is the work. Either only while it is still
+    that mark (a run the re-drive started consumed it; a newer request replaced it). The queue
+    goes first and the claim's record after (round 6, F8): a failure in between keeps the record,
+    and ``gate_ended`` then leaves the delivery unresolved, so the watchdog re-drives it again."""
+    seat, key, marker = waiting["seat"], waiting["key"], waiting["marker"]
+    if decision == "accepted":
+        if st.queue_pop_if(seat, key, marker):
+            log(f"{key}: the re-driven delivery found a turn scheduled — the unverified POST "
+                "is settled")
+    elif st.queue_swap_if(seat, key, marker, waiting["give_back"]):
+        log(f"{key}: the re-driven delivery was declined — back in the queue, no longer an "
+            "unverified POST")
+    with st.locked():
+        data = _records(st)
+        if data.pop(claim, None) is not None:
+            st.kv_set_strict(st.dir / FILE, data)
+
+
+def gate_ended(failure: dict) -> bool:
     """``settle`` for a webhook gate (``gate.failures.run``), once all its work is done: a decline
     only when the delivery completed (``failure`` empty); otherwise unsettled, with the failure
     the gate recorded (``kind`` ``incomplete``: any failed read, also one after the gate's
     silence; or a crash, timeout or stop), since the watchdog re-drives that delivery, claim
-    and all. Never raises: the drain marks an unanswered claim an unverified POST."""
+    and all. Never raises: the drain marks an unanswered claim an unverified POST. False when
+    the answer could not be settled, so a completed re-drive stays owed (round 6, F8)."""
     kind = failure.get("kind")
     failed = ([] if not kind else [str(failure.get("error"))] if kind == "incomplete"
               else [f"the gate ended: {kind} ({failure.get('error_type')})"])
@@ -149,6 +164,8 @@ def gate_ended(failure: dict) -> None:
         settle(failed)
     except Exception as err:  # noqa: BLE001 - the gate's own answer is already decided
         log(f"drain claim answer not written: {type(err).__name__}: {err}")
+        return False
+    return True
 
 
 def call_ended(finished: bool) -> None:
