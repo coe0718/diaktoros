@@ -16,7 +16,7 @@ from ..gate import shims as gate_shims
 from ..doctor import hook_checks, seat_checks
 from . import common as cli_common
 from . import route_sync
-from ..config import credentials
+from ..config import credentials, lists
 
 
 def _triage_lines(loop: dict) -> list[str]:
@@ -44,6 +44,19 @@ def _triage_lines(loop: dict) -> list[str]:
             "  maintainers: none — no one's comments reach the seats, and no re-request starts a "
             "fresh review (--maintainer LOGIN)",
             _auto_offer_line(triage)]
+
+
+def _typed_maintainers(args, loop: dict) -> list[str] | None:
+    """``--maintainer``: typed text, so split on commas and checked as ``set --maintainer``
+    checks it (#2941 review, F8); ``--maintainer ''`` clears the list, and omitting it keeps the
+    loop's. None (with the refusal printed) for a value that is not logins."""
+    try:
+        wanted = lists.check_maintainer_logins([m for m in args.maintainer or [] if m.strip()],
+                                               loop, "--maintainer")
+    except config.ConfigError as exc:
+        print(f"refused: {exc}; nothing changed")
+        return None
+    return wanted if wanted else [] if args.maintainer else config.listed_maintainers(loop)
 
 
 def _directors(loop: dict) -> list[str]:
@@ -216,8 +229,9 @@ def cmd_triage(args) -> int:
     # The maintainers and the issue-fix daily cap stand on their own (#1217): turning issue
     # fixes off (--fix-label '') keeps them. --maintainer '' clears the list. The maintainers live
     # at the loop's top level (#1222), so turning triage off keeps them too.
-    wanted = [m for m in args.maintainer or [] if m.strip()]
-    maintainers = (wanted if wanted else [] if args.maintainer else config.listed_maintainers(loop))
+    maintainers = _typed_maintainers(args, loop)
+    if maintainers is None:
+        return 2
     # The issue-fix daily cap (#247); omitted keeps the current one, 0 the default.
     fix_cap = (current.get("fix_daily_turns") if args.fix_daily_turns is None
                else args.fix_daily_turns or None)

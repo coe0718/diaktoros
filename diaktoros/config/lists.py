@@ -293,8 +293,9 @@ def _loaded_names(value, key: str, where: str) -> list[str]:
     an older loop file with more than 50 names, or an App's ``name[bot]``, still loads. Each
     entry stays one literal, as it always was: an entry such as ``"owner,other"`` is never split,
     so loading grants no login authority the file did not (#2941 review, F6), and an entry that
-    is only a comma still counts as listed (F2). Only text typed into ``set --maintainer``, the
-    settings form or ``triage --maintainer`` is split on commas."""
+    is only a comma still counts as listed (F2). Text typed into ``init``/``setup``/``set``/
+    ``triage --maintainer`` or the settings form is split on commas and checked instead
+    (``check_maintainer_logins``, F8)."""
     if value in (None, "", []):
         return []
     if not isinstance(value, list) or not all(isinstance(m, str) and m.strip() for m in value):

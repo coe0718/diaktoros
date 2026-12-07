@@ -284,7 +284,8 @@ def _setup_setting_argv(args, d: dict, interactive: bool) -> list[str]:
     argv += [f"--review-only={name.strip()}" for name in reviewed]
     maintainers = (args.maintainer if getattr(args, "maintainer", None) is not None else
                    [name for name in str(d["maintainers"]).split(",") if name.strip()])
-    argv += [f"--maintainer={name.strip()}" for name in maintainers]      # #1222
+    argv += [f"--maintainer={part.strip()}" for name in maintainers      # #1222; F8: one each
+             for part in name.split(",") if part.strip()]
     agents = (args.operator_agent if getattr(args, "operator_agent", None) is not None else
               [name for name in str(d["operator_agents"]).split(",") if name.strip()])
     argv += [f"--operator-agent={name.strip()}" for name in agents]

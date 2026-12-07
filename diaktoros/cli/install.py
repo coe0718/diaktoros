@@ -324,10 +324,13 @@ def _init_settings(args, d: dict) -> dict:
         "review_only": ([name.strip() for name in str(d["review_only"]).split(",") if name.strip()]
                         if getattr(args, "review_only", None) is None
                         else [name for name in args.review_only if name.strip()]),
-        # The logins trusted to direct the loop, triage on or off (#1222).
-        "maintainers": ([name.strip() for name in str(d["maintainers"]).split(",") if name.strip()]
-                        if getattr(args, "maintainer", None) is None
-                        else [name for name in args.maintainer if name.strip()]),
+        # The logins trusted to direct the loop, triage on or off (#1222): typed text, so split
+        # on commas and checked as `set --maintainer` checks it (#2941 review, F8). Only a loop
+        # file's own entries load as literals.
+        "maintainers": lists.check_maintainer_logins(
+            [name for name in (str(d["maintainers"]).split(",")
+                               if getattr(args, "maintainer", None) is None else args.maintainer)
+             if name.strip()], {}, "--maintainer"),
         # Agents that post as the operator's account (#757).
         "operator_agents": ([name.strip() for name in str(d["operator_agents"]).split(",")
                              if name.strip()]
@@ -533,10 +536,11 @@ def _init_weekly_report(args, d: dict) -> int | None:
 
 def _init_raw(args, d: dict, people: dict, tokens: dict, apps: dict) -> dict | int:
     """The loop dict before its limits and seat knobs; or 2."""
-    # Shadow reviews (#218, #1004): the flags win, else the plugin settings. Built before the
-    # loop dict so a bad value is a refusal, not a traceback.
+    # Shadow reviews (#218, #1004) and the loop's settings (a typed --maintainer list, #2941
+    # review F8): the flags win, else the plugin settings. Built before the loop dict so a bad
+    # value is a refusal, not a traceback.
     try:
-        shadow = _init_shadow(args, d)
+        shadow, settings = _init_shadow(args, d), _init_settings(args, d)
     except config.ConfigError as exc:
         print(f"refused: {exc}")
         return 2
@@ -570,7 +574,7 @@ def _init_raw(args, d: dict, people: dict, tokens: dict, apps: dict) -> dict | i
         "turn_budget_s": getattr(args, "turn_budget", None),
         "observer": _observer_args(args, args.id or args.repo.split("/")[-1]),
         # The loop's settings: each flag wins, else the plugin settings form's value.
-        **_init_settings(args, d),
+        **settings,
     }
 
 
