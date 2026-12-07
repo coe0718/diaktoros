@@ -21,11 +21,12 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 HERMES = """#!{python}
 import os, pathlib, sys
 argv = sys.argv[1:]
+rest = argv[2:] if argv[0] == "-p" else argv
 record = pathlib.Path({record!r})
 ttys = [os.isatty(fd) for fd in (0, 1, 2)]
 same = len({{os.ttyname(fd) for fd in (0, 1, 2)}}) == 1 if all(ttys) else False
-if argv[0] == "profile":
-    made = pathlib.Path(os.environ["HERMES_HOME"]) / "profiles" / argv[2]
+if rest[0] == "profile":
+    made = pathlib.Path(os.environ["HERMES_HOME"]) / "profiles" / rest[2]
     made.mkdir(parents=True, exist_ok=True)
     (made / "config.yaml").write_text("model: {{}}\\n")
     answer = ""
@@ -96,7 +97,7 @@ class Terminal(unittest.TestCase):
         self.assertIn("picked vendor/the-model", seen, "its stderr is the terminal too")
         self.assertEqual(process.wait(timeout=60), 0)
         self.assertEqual([eval(line) for line in self.record.read_text().splitlines()], [
-            (["profile", "create", "rev"], [True, True, True], True, ""),
+            (["-p", "default", "profile", "create", "rev"], [True, True, True], True, ""),
             (["-p", "rev", "model"], [True, True, True], True, "vendor/the-model")])
 
     def test_a_hand_off_that_keeps_the_terminal_from_hermes_fails_this_test(self):
@@ -114,7 +115,7 @@ start_profile.subprocess.run = captured
         seen = self.read_until(ours, "Run that now? [Y/n]: ")
         os.write(ours, b"y\n")
         seen = self.read_until(ours, "RESULT False", seen)
-        self.assertIn("`hermes profile create rev` exited with status 7.", seen)
+        self.assertIn("`hermes -p default profile create rev` exited with status 7.", seen)
         self.assertNotIn("pick a model> ", seen)
 
 

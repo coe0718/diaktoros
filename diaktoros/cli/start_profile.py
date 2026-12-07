@@ -4,8 +4,8 @@
 A profile is Hermes's. The wizard does not write one, or any file in one: when the profile it
 was given cannot review, it offers to run Hermes's own commands for it,
 
-    hermes profile create NAME        (only when there is no such profile)
-    hermes -p NAME model              (Hermes's picker for a provider and a model)
+    hermes -p default profile create NAME    (only when there is no such profile)
+    hermes -p NAME model                     (Hermes's picker for a provider and a model)
 
 shows each before it runs, and hands it the terminal (the child inherits this process's stdin,
 stdout and stderr: nothing is piped or captured). The only thing passed is the name, and only a
@@ -13,6 +13,11 @@ name that cannot be read as an option. Whatever the person types into those comm
 login) goes to Hermes and is never seen here.
 
 What is run is exactly what was shown and agreed to: the commands are worked out once.
+
+Every command names its profile with ``-p``. Hermes gives a command that names none the
+profile the person last chose with ``hermes profile use``, so a bare ``hermes model`` would
+set the model of that profile, not of the one asked for, and a bare ``profile create`` would
+be made from it. ``-p default`` is the launch profile here: a named one is refused below.
 
 Both commands need a person at a terminal, so this is offered only when the wizard is asking
 questions. Whether the profile can review afterwards is not judged here: the caller asks Hermes
@@ -38,8 +43,9 @@ NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}\Z")     # Hermes: "lowercase, alpha
 
 def commands(name: str) -> list[list[str]]:
     """Hermes's arguments for what ``name`` still needs, in the order they are run."""
-    pick = ["model"] if name == "default" else ["-p", name, "model"]
-    return [pick] if config.profile_exists(name) else [["profile", "create", name], pick]
+    pick = ["-p", name, "model"]
+    made = config.profile_exists(name)
+    return [pick] if made else [["-p", "default", "profile", "create", name], pick]
 
 
 def _named_launch() -> str:
@@ -50,7 +56,7 @@ def _named_launch() -> str:
     return (f"   Diaktoros was started from a named Hermes profile ({home.name}). It looks for "
             f"profiles under {config.profiles_root()}, and Hermes would make this one under "
             f"{home.parent}, so the two would not be the same profile.\n   Start it from the "
-            "default profile instead: `hermes dk start`, without `-p`.")
+            "default profile instead: `hermes -p default dk start`.")
 
 
 def _run(hermes: str, step: list[str]) -> str:
@@ -74,10 +80,12 @@ def set_up(name: str) -> bool:
         return False
     steps = commands(name)                                   # once: what is shown is what runs
     shown = [f"hermes {' '.join(step)}" for step in steps]
-    later = f"   Then run `hermes dk start` again. By hand: {'; then '.join(shown)}"
+
+    def later(left: list[str]) -> str:      # what is still to run: not what already has
+        return f"   Then run `hermes dk start` again. By hand: {'; then '.join(left)}"
     hermes = cli_common._hermes_bin()
     if hermes is None:
-        print("   There is no `hermes` on PATH here to run that with.\n" + later)
+        print("   There is no `hermes` on PATH here to run that with.\n" + later(shown))
         return False
     doing = "create it and choose its model" if len(steps) == 2 else "choose its model"
     print(f"   Hermes can {doing} now: {'; then '.join(shown)}\n"
@@ -88,14 +96,14 @@ def set_up(name: str) -> bool:
         print()
         agreed = False
     if not agreed:
-        print(later)
+        print(later(shown))
         return False
-    for step, said in zip(steps, shown):
+    for done, (step, said) in enumerate(zip(steps, shown)):
         print(f"\n   $ {said}", flush=True)
         if why := _run(hermes, step):
-            print(f"\n   `{said}` {why}.\n" + later)
+            print(f"\n   `{said}` {why}.\n" + later(shown[done:]))
             return False
-        if step[0] == "profile" and not config.profile_exists(name):
+        if "create" in step and not config.profile_exists(name):
             print(f"\n   Hermes made profile {name}, but not under {config.profiles_root()}, "
                   "where Diaktoros looks for it. Nothing more was run. If you do not want that "
                   f"profile: `hermes profile delete {name}`.")

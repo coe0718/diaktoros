@@ -164,15 +164,16 @@ hermes dk start
 - **A profile that cannot review yet is made by Hermes, not by the wizard.** When the launch
   profile has no model, you are asked for a profile. Name one that is there and has a model
   and the review goes on. Name one that has no model, or a new name, and the wizard offers to
-  run Hermes's own commands for it: `hermes profile create NAME` (only for a new name), then
-  `hermes -p NAME model`, Hermes's picker for a provider and model. Each is shown before it
-  runs and is given the terminal. The wizard passes the name and nothing else, writes no file
+  run Hermes's own commands for it: `hermes -p default profile create NAME` (only for a new
+  name), then `hermes -p NAME model`, Hermes's picker for a provider and model. Each names
+  its profile with `-p`, so a profile you chose with `hermes profile use` is not the one
+  changed. Each is shown before it runs and is given the terminal. The wizard passes the name and nothing else, writes no file
   in a profile, and does not see what you type there. Say no, or if a command fails, and it
   prints the commands to run by hand. This is offered only at the keyboard: with `--yes`, or
   for a profile given as `--reviewer-profile`, the missing model is reported as before. It is
   also not offered when the wizard was started from a named Hermes profile (`hermes -p X dk
   start`): Hermes would make the profile somewhere Diaktoros does not look, so it says that
-  and asks you to start it from the default profile.
+  and asks you to start it from the default profile (`hermes -p default dk start`).
 - **The token is asked for before the number,** so the open pull requests can be listed: up
   to ten, most recently updated first, each with its number, title, author and whether it is
   a draft. Any open pull request's number works, listed or not. Nothing is listed when the
