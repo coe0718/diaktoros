@@ -200,7 +200,8 @@ class Between(Base):
         from diaktoros import config, observer
         from diaktoros.broker import ipc as broker_ipc
         raw = b'{"operation":"ruling"}'
-        request = {"operation": "ruling", "verdict": verdict, "body": "style, not defects"}
+        request = {"operation": "ruling", "verdict": verdict, "body": "style, not defects",
+                   **({"kind": "disagreement"} if verdict == "REJECT" else {})}     # #2793
         with mock.patch.object(config, "by_repo", return_value=self.loop), \
                 mock.patch.object(observer, "notify", return_value=True):
             server = broker_ipc.RunBroker(self.loop, scope, self.st.dir)

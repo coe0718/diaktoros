@@ -54,15 +54,15 @@ class OperatorNotices:
         outbox drain to send again (``_recover_ruling_feeds``, #2902): nothing else would retry
         it. Any other unsent notice is settled: a deliberate no-send, or one the observer's own
         sweep retries. True when the ruling's notice is settled, False when it is left pending."""
-        from .. import observer, state as state_mod
+        from .. import observer, ruling_terms, state as state_mod
         [row] = self.rulings(run_id=run_id)
         turn_key = row['turn_key']
         rounds = turn_key.split(':', 1)[1] if turn_key.startswith('breach:') else '?'
         try:
             sent = observer.notify(loop, state_mod.state_for(loop), 'ruling', int(row['pr']),
                                    row['head'], identity=turn_key,
-                                   outcome=(f"{row['verdict']} · {rounds}/{loop['cap']} verdicts"
-                                            + feed_clause(row)),
+                                   outcome=(f"{row['verdict']}{ruling_terms.notice_clause(row)}"
+                                            f" · {rounds}/{loop['cap']} verdicts" + feed_clause(row)),
                                    next_turn=self.ruling_next_turn(run_id),   # #2495
                                    strict=True)
         except observer.NotRecorded:

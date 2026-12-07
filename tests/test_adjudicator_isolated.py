@@ -324,7 +324,9 @@ class Ruling(Base):
             return json.loads(client.recv(16384))
 
     def ruling(self, verdict_="ACCEPT", body="Findings 1-3 are style; src/x.rs:3 is fixed."):
-        return {"operation": "ruling", "verdict": verdict_, "body": body}
+        # #2793: a REJECT carries its kind; these tests are not about it.
+        return {"operation": "ruling", "verdict": verdict_, "body": body,
+                **({"kind": "disagreement"} if verdict_ == "REJECT" else {})}
 
     def recorded(self):
         return self.sup.rulings()
@@ -374,6 +376,45 @@ class Ruling(Base):
                 self.assertFalse(response["ok"])
         self.assertEqual(self.recorded(), [])
         self.assertTrue(self.send(server, self.ruling("RESPEC"))["ok"])
+
+    def test_a_rejects_terms_are_checked_before_the_ruling_is_spent(self):
+        # #2793: a REJECT says unfinished (with its list) or a disagreement; a malformed one is
+        # refused unspent, and the adjudicator's corrected resubmission is the one ruling.
+        server = self.start()
+        reject = {"operation": "ruling", "verdict": "REJECT", "body": "F7 stands."}
+        for bad in (reject, {**reject, "kind": "unfinished"},
+                    {**reject, "kind": "unfinished", "must": "F7"},
+                    {**reject, "kind": "unfinished", "must": ["x"] * 11},
+                    {**reject, "kind": "disagreement", "must": ["F7"]},
+                    {**reject, "kind": "later", "must": ["F7"]},
+                    {**self.ruling("ACCEPT"), "kind": "unfinished"},
+                    {**self.ruling("RESPEC"), "must": ["F7"]},
+                    {**reject, "kind": "unfinished", "must": ["F7"], "extra": 1}):
+            with self.subTest(bad):
+                response = self.send(server, bad)
+                self.assertFalse(response["ok"])
+                self.assertIn("resubmit" if "extra" not in bad else "out of scope",
+                              response["error"])
+        self.assertEqual(self.recorded(), [])
+        must = ["F7: bound the retry at src/x.rs:1", "a test that fails without F7"]
+        self.assertTrue(self.send(server, {**reject, "kind": "unfinished", "must": must})["ok"])
+        [row] = self.recorded()
+        self.assertEqual((row["verdict"], row["kind"], json.loads(row["must"])),
+                         ("REJECT", "unfinished", must))
+
+    def test_an_unfinished_rejects_list_ends_its_comment_and_its_count_is_in_the_notice(self):
+        self.configure_identity()
+        must = ["F7: bound the retry at src/x.rs:1", "a test that fails without F7"]
+        self.assertTrue(self.send(self.start(), {"operation": "ruling", "verdict": "REJECT",
+                                                 "body": "F7 stands.", "kind": "unfinished",
+                                                 "must": must})["ok"])
+        [post] = self.posts()
+        self.assertIn("F7 stands.\n\n**Unfinished work.** The next round must:\n\n"
+                      "1. F7: bound the retry at src/x.rs:1\n2. a test that fails without F7",
+                      post[2]["body"])
+        outcome = observer.notify.call_args.kwargs["outcome"]
+        self.assertTrue(outcome.startswith("REJECT (unfinished: 2 items) · 3/3 verdicts"), outcome)
+        self.assertNotIn("bound the retry", outcome)
 
     def test_other_roles_cannot_rule_and_keep_their_own_operations(self):
         for role in ("reviewer", "fixer"):
@@ -683,7 +724,7 @@ class Ruling(Base):
                 observer.notify.reset_mock()
                 self.assertTrue(self.send(self.start(), self.ruling("REJECT"))["ok"])
                 self.assertEqual(observer.notify.call_args.kwargs["outcome"],
-                                 f"REJECT · 3/3 verdicts{clause}")
+                                 f"REJECT (a disagreement) · 3/3 verdicts{clause}")
 
     def test_a_shadow_rulings_comment_posts_on_the_head_the_reviewer_approved(self):
         # #2755: a shadow escalation rules on a head the reviewer approved, so the "approved
@@ -918,6 +959,8 @@ class Turn(Base):
         self.assertNotIn("ruling", fixer)
         self.assertNotIn("broker_client review", fixer)
         self.assertIn("broker_client ruling --verdict ACCEPT", adjudicator)
+        self.assertIn("--kind unfinished", adjudicator)        # #2793
+        self.assertIn("--kind disagreement", adjudicator)
         for other in ("broker_client review", "broker_client push", "request_review"):
             self.assertNotIn(other, adjudicator)
         with self.assertRaises(trusted_turn.TurnDenied):
