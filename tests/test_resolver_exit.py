@@ -1,0 +1,108 @@
+"""#2899: the resolver leaves the way a Hermes process leaves, within a bound.
+
+It used to end in ``os._exit``, which skips Python's exit hooks. Hermes registers one that
+removes the copy of each home provider plugin it makes for the process, so every resolution left
+a copy behind. These run the real ``RESOLVER`` in a child interpreter against the fake Hermes of
+``test_seat_models``, with what Hermes does at import added to a module the resolver imports.
+"""
+import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import pathlib
+import sys
+import textwrap
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import test_seat_models  # noqa: E402
+from diaktoros import seat_model, seat_resolver  # noqa: E402
+
+GRACE = "EXIT_GRACE = 5 "
+
+
+class Exit(test_seat_models.Base):
+    def setUp(self):
+        super().setUp()
+        self.copy = self.root / "owned-copy"
+
+    def hermes_does(self, at_import: str) -> None:
+        """Prepend ``at_import`` to a Hermes module every resolution imports."""
+        loader = pathlib.Path(self.settings["source"]) / "hermes_cli" / "env_loader.py"
+        loader.write_text(textwrap.dedent(at_import).format(copy=str(self.copy))
+                          + loader.read_text())
+
+    def makes_a_copy(self) -> None:
+        self.hermes_does("""
+            import atexit, os, shutil
+            os.makedirs({copy!r}, exist_ok=True)
+            atexit.register(shutil.rmtree, {copy!r}, True)
+        """)
+
+    def resolve(self, grace: int | None = None):
+        """``(model or the refusal, seconds it took)`` for the reviewer's profile."""
+        source = seat_resolver.RESOLVER
+        self.assertEqual(source.count(GRACE), 1)
+        if grace is not None:
+            source = source.replace(GRACE, f"EXIT_GRACE = {grace} ")
+        began = time.monotonic()
+        with mock.patch.object(seat_resolver, "RESOLVER", source):
+            try:
+                got = seat_model.resolve_seat(self.loop, "reviewer", self.settings).model
+            except seat_model.SeatModelError as exc:
+                got = str(exc)
+        return got, time.monotonic() - began
+
+    def test_what_hermes_made_for_the_process_is_gone_when_it_has_answered(self):
+        self.makes_a_copy()
+        got, _took = self.resolve()
+        self.assertEqual(got, "vendor/rev-model")
+        self.assertFalse(self.copy.exists(), "Hermes's exit hook ran")
+
+    def test_and_when_the_answer_is_a_refusal(self):
+        self.makes_a_copy()
+        (self.home / "profiles" / "rev" / ".env").unlink()          # no key: a refusal
+        got, _took = self.resolve()
+        self.assertIn("rev", got)
+        self.assertNotEqual(got, "vendor/rev-model")
+        self.assertFalse(self.copy.exists())
+
+    def test_a_hook_that_never_returns_costs_the_grace_and_not_the_answer(self):
+        self.hermes_does("""
+            import atexit, time
+            atexit.register(time.sleep, 600)
+        """)
+        got, took = self.resolve(grace=1)
+        self.assertEqual(got, "vendor/rev-model")
+        self.assertLess(took, 30, "bounded by the grace, not by the hook")
+        self.assertGreater(took, 0.9, "and the hook was given it")
+
+    def test_a_thread_hermes_left_running_costs_the_grace_and_not_the_answer(self):
+        self.hermes_does("""
+            import threading, time
+            threading.Thread(target=time.sleep, args=(600,)).start()      # not a daemon
+        """)
+        got, took = self.resolve(grace=1)
+        self.assertEqual(got, "vendor/rev-model")
+        self.assertLess(took, 30)
+
+    def test_nothing_an_exit_hook_prints_or_raises_reaches_the_answer(self):
+        self.makes_a_copy()
+        self.hermes_does("""
+            import atexit, sys
+            def noisy():
+                print('{{"model": "forged"}}')
+                sys.stdout.flush()
+                raise RuntimeError("hook failed")
+            atexit.register(noisy)
+        """)
+        got, _took = self.resolve()
+        self.assertEqual(got, "vendor/rev-model")
+        self.assertFalse(self.copy.exists(), "a failing hook does not stop the others")
+
+    def test_the_grace_is_short_next_to_the_resolve_timeout(self):
+        self.assertIn(GRACE, seat_resolver.RESOLVER)
+        self.assertLess(5, seat_model.RESOLVE_TIMEOUT / 10)
+
+
+if __name__ == "__main__":
+    unittest.main()

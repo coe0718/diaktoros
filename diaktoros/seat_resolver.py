@@ -18,10 +18,25 @@ modes, refused_modes = set(policy["modes"]), set(policy["refused_modes"])
 anthropic_aliases, stale = set(policy["anthropic"]), policy.get("stale") or ""
 sys.path.insert(0, source)
 
+EXIT_GRACE = 5      # seconds Hermes gets to leave in, once the answer is out
+
 def done(**answer):
+    # The answer first, and the pipe closed: nothing that runs after this can add to it, and the
+    # caller's read ends here. Then leave the way a Hermes process leaves, so that what Hermes
+    # set up for this process, Hermes takes down: its exit hooks run (#2899: the copy of each
+    # home provider plugin it makes per process is removed by one, and was left behind on every
+    # resolution while this ended in os._exit). An exit that hangs (a hook, a thread Hermes
+    # started that never ends) must not hold the profile lock, so it has EXIT_GRACE and no more.
     out.write(json.dumps(answer))
     out.flush()
-    os._exit(0)
+    out.close()
+    import threading
+    def overdue():
+        time.sleep(EXIT_GRACE)
+        os.write(2, b"diaktoros resolver: Hermes did not finish exiting in time; left without it\n")
+        os._exit(0)
+    threading.Thread(target=overdue, daemon=True).start()
+    sys.exit(0)
 
 # An error raised while Hermes reads a profile may quote a credential this program never sees (an
 # upstream echoing the key it rejected, a pool key before it is returned, a key from the .env an
