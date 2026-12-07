@@ -51,7 +51,7 @@ import json
 import os
 from pathlib import Path
 import re
-import select
+import selectors
 import stat
 import subprocess
 import sys
@@ -713,16 +713,20 @@ def _run_child(argv: list, env: dict, home, timeout) -> tuple[subprocess.Complet
     tail, stop = bytearray(), threading.Event()
 
     def drain() -> None:
-        while True:
-            stopping = stop.is_set()        # then: one last look at what is already there
-            if select.select([read_end], [], [], 0 if stopping else 0.05)[0]:
-                chunk = os.read(read_end, 65536)
-                if not chunk:
-                    return                  # every writer has closed
-                tail.extend(chunk)
-                del tail[:-4096]
-            if stopping:
-                return
+        # ``selectors``, not ``select.select``: that one cannot watch a descriptor numbered
+        # 1024 or more, which a long-running host with many files open hands out (#2936).
+        with selectors.DefaultSelector() as ready:
+            ready.register(read_end, selectors.EVENT_READ)
+            while True:
+                stopping = stop.is_set()    # then: one last look at what is already there
+                if ready.select(0 if stopping else 0.05):
+                    chunk = os.read(read_end, 65536)
+                    if not chunk:
+                        return              # every writer has closed
+                    tail.extend(chunk)
+                    del tail[:-4096]
+                if stopping:
+                    return
     reader = threading.Thread(target=drain, daemon=True)
     try:
         with os.fdopen(write_end, "wb", buffering=0) as errors:

@@ -170,6 +170,30 @@ class Exit(test_seat_models.Base):
         self.assertEqual(cut_off.read_text() if cut_off.exists() else "still writing",
                          "BrokenPipeError")
 
+    def test_stderr_is_drained_when_this_process_has_more_than_1024_descriptors_open(self):
+        # Review F5 on #2936: the drain used select.select, which refuses a descriptor numbered
+        # 1024 or more. Its thread died, a resolver that said more than a pipe holds blocked
+        # before it answered, and the caller waited out its timeout with the profile lock.
+        import os
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        want = 1400
+        if hard != resource.RLIM_INFINITY and hard < want:
+            self.skipTest(f"this host allows only {hard} descriptors")
+        resource.setrlimit(resource.RLIMIT_NOFILE, (max(soft, want), hard))
+        self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, (soft, hard))
+        low = [os.open(os.devnull, os.O_RDONLY) for _ in range(1100)]
+        self.addCleanup(lambda: [os.close(fd) for fd in low])
+        self.assertGreater(max(low), 1024)
+        process, said = seat_model._run_child(
+            [sys.executable, "-c",
+             "import sys\nsys.stderr.write('x' * 300000 + '\\nthe last line\\n')\n"
+             "sys.stderr.flush()\nsys.stdout.write('answered')\n"],
+            dict(os.environ), self.root, 60)
+        self.assertEqual((process.returncode, process.stdout), (0, b"answered"))
+        self.assertTrue(said.endswith(b"\nthe last line\n"))
+        self.assertEqual(len(said), 4096)
+
     def test_what_the_resolver_said_last_is_still_named_when_it_gives_no_answer(self):
         self.hermes_does("""
             import sys
