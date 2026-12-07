@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_human_paths as thp  # noqa: E402
 import test_setup as ts  # noqa: E402
 import test_triage_cli as ttc  # noqa: E402
-from diaktoros import config, gh, issue_facts  # noqa: E402
+from diaktoros import config, gh, issue_facts, runtime_detect  # noqa: E402
 
 
 def heard(loop: dict) -> list[str]:
@@ -88,12 +88,27 @@ class Setup(unittest.TestCase):
         self.assertEqual(heard(config.load_id(ts.LOOP_ID)), ["Alice", "bob"])
 
     def test_a_bad_typed_value_is_refused_and_never_falls_back_to_the_form(self):
+        runtime = runtime_detect.path()
         for bad in ("a,,b", ",", "a b"):
             with self.subTest(bad=bad):
+                runtime.unlink(missing_ok=True)
                 rc, out = self.setup_cli(*self.flags("--maintainer", bad),
                                          settings={"maintainers": "default-owner"})
                 self.assertEqual(rc, 2, out)
                 self.assertFalse(ts.LOOP_FILE.exists(), "a refusal installs nothing")
+                self.assertFalse(runtime.exists(), "nor writes the shared runtime file")
+
+    def test_a_refusal_leaves_an_existing_runtime_file_as_it_was(self):
+        runtime = runtime_detect.path()
+        runtime.parent.mkdir(parents=True, exist_ok=True)
+        runtime.write_bytes(b'{"kept": "another loop\'s paths"}\n')
+        for flags, settings in ((("--maintainer", "a,,b"), {}),
+                                ((), {"maintainers": "x, X"})):
+            with self.subTest(flags=flags, settings=settings):
+                rc, out = self.setup_cli(*self.flags(*flags), settings=settings)
+                self.assertEqual(rc, 2, out)
+                self.assertEqual(runtime.read_bytes(), b'{"kept": "another loop\'s paths"}\n')
+                self.assertFalse(ts.LOOP_FILE.exists())
 
     def test_the_forms_list_is_split_when_nothing_is_typed(self):
         rc, out = self.setup_cli(*self.flags(), settings={"maintainers": "Alice, Bob"})

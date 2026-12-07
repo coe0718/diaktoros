@@ -304,6 +304,23 @@ def _setup_setting_argv(args, d: dict, interactive: bool) -> list[str]:
                           "change_proof_max", "provider_breaker_failures", "reply_settle_seconds"))
     return argv
 
+def _maintainers_refused(args, loop_id: str) -> bool:
+    """Whether a new loop's maintainers (typed, else the form's text) are refused, checked
+    before setup writes anything, the runtime file included (#2941 review, F8): ``init``
+    checks them again. An existing loop is kept as it is, so nothing is checked."""
+    if (config.config_dir() / f"{loop_id}.json").exists():
+        return False
+    typed = getattr(args, "maintainer", None)
+    form = str(settings_form.settings_defaults(cli_common._SETTINGS)["maintainers"]).strip()
+    try:
+        lists.check_maintainer_logins(typed if typed is not None else [form] if form else [],
+                                      {}, "--maintainer" if typed is not None else "settings")
+    except config.ConfigError as exc:
+        print(f"setup refused: {exc}; nothing written")
+        return True
+    return False
+
+
 def _setup_check_argv(args, d: dict, interactive: bool) -> list[str]:
     """Step 2's checks and paths for ``init``: required checks, reserved and generated paths,
     and what each check covers."""
@@ -366,6 +383,8 @@ def _setup(args) -> int:
     print(f"hermes dk setup — {repo} (loop {loop_id!r}). Safe to re-run: what is already "
           "in place is kept." + (" Dry run: nothing is written." if args.dry_run else ""))
 
+    if _maintainers_refused(args, loop_id):
+        return 2
     runtime_ok = _setup_runtime(args, interactive)
     if sys.platform == "darwin" and not runtime_ok:
         return 1
