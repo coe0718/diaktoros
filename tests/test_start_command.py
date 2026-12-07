@@ -17,12 +17,13 @@ import test_try_command  # noqa: E402
 import test_try_turn  # noqa: E402
 from diaktoros import seat_model, wizard_steps  # noqa: E402
 from diaktoros.trusted_fetch import FetchDenied  # noqa: E402
-from diaktoros.cli import setup_command, start_command  # noqa: E402
+from diaktoros.cli import setup_command, start_command, start_profile  # noqa: E402
 
 TOKEN = test_try_command.TOKEN
 REPO_Q = "GitHub repository (owner/name), or a pull request's address:"
 TOKEN_Q = "GitHub token that can read it (not shown):"
 PR_Q = "Pull request number:"
+PROFILE_Q = "Hermes profile whose model reviews:"
 
 
 class Start(unittest.TestCase):
@@ -76,7 +77,7 @@ class Start(unittest.TestCase):
                 key = keys.pop(0)
                 if key is KeyboardInterrupt:
                     raise KeyboardInterrupt
-                return key
+                return key() if callable(key) else key
             return read
 
         def verb(*args):
@@ -285,7 +286,7 @@ class Start(unittest.TestCase):
             code, out = self.start(typed=["acme/widgets", TOKEN, "7", "vex", "n"])
         self.assertEqual(code, 0, out)
         self.assertEqual([p for _k, p in self.prompts][:4], [
-            REPO_Q, TOKEN_Q, PR_Q, "Hermes profile whose model reviews:"])
+            REPO_Q, TOKEN_Q, PR_Q, PROFILE_Q])
         # About to be asked, the person is told what to choose from, not which flag to pass.
         self.assertIn("  ✗ profile: profile default has no model configured\n"
                       "      fix: profiles here: vex\n", out)
@@ -418,11 +419,278 @@ class Start(unittest.TestCase):
 
     def test_no_usable_profile_stops_before_a_turn_and_after_the_pull_request_was_read(self):
         self.c.profile_error = "profile default has no model configured"
-        code, out = self.start(typed=["acme/widgets", TOKEN, "7", "nope", "nah", "no", "left"])
+        code, out = self.start(typed=["acme/widgets", TOKEN, "7", "Nope", "-nah", "no way", "left"])
         self.assertEqual(code, 2)
-        self.assertEqual([p for _k, p in self.prompts],
-                         [REPO_Q, TOKEN_Q, PR_Q] + ["Hermes profile whose model reviews:"] * 3)
+        self.assertEqual([p for _k, p in self.prompts], [REPO_Q, TOKEN_Q, PR_Q] + [PROFILE_Q] * 3)
         self.assertEqual(self.left, ["left"])
+        self.assertFalse("answer" in self.turn.seen)
+        # None of those is a name Hermes could be given, so nothing was offered or run.
+        self.assertEqual(out.count("A profile's name is lowercase letters, digits, - and _"), 3)
+        self.assertNotIn("Run that now?", out)
+
+    def hermes(self, status: dict | None = None) -> pathlib.Path:
+        """A stand-in ``hermes`` on this run's PATH lookup: it logs its arguments, gives the
+        profile a model when asked to pick one, and exits with ``status[first argument]``.
+        Resolution then follows it: a profile has a model once ``model`` ran for it."""
+        root = self.turn.root
+        log, script = root / "hermes.log", root / "hermes"
+        script.write_text(f"""#!{sys.executable}
+import json, os, pathlib, sys
+argv = sys.argv[1:]
+with open({str(log)!r}, "a") as out:
+    out.write(" ".join(argv) + "\\n")
+status = json.loads({json.dumps(json.dumps(status or {}))})
+# Which profile a command is for, as Hermes decides it (hermes_cli/main.py,
+# _apply_profile_override): the one named with -p; with none, the one last chosen with
+# `hermes profile use`, kept in <root>/active_profile; else the default.
+home = pathlib.Path(os.environ["HERMES_HOME"])
+root = home.parent.parent if home.parent.name == "profiles" else home
+sticky = root / "active_profile"
+if argv[0] == "-p":
+    acting, rest = argv[1], argv[2:]
+else:
+    acting, rest = (sticky.read_text().strip() if sticky.exists() else "default"), argv
+verb = rest[0]
+if verb == "model" and not status.get(verb):
+    pathlib.Path({str(root)!r}, "modelled-" + acting).touch()
+if verb == "profile" and not status.get(verb):
+    made = root / "profiles" / rest[2]
+    made = pathlib.Path(status["elsewhere"]) / rest[2] if status.get("elsewhere") else made
+    made.mkdir(parents=True, exist_ok=True)
+    (made / "config.yaml").write_text("model: {{}}\\n")
+    pathlib.Path({str(root)!r}, "made-from-" + acting).touch()
+sys.exit(status.get(verb, 0))
+""")
+        script.chmod(0o755)
+        from diaktoros import config
+        import shutil
+        self.addCleanup(shutil.rmtree, config.profiles_root() / "rev", True)
+
+        def resolve(profile, seat, settings):
+            self.c.asked.append(("profile", profile, seat))
+            if not (root / f"modelled-{profile}").exists():
+                raise seat_model.SeatModelError(f"profile {profile} has no model configured")
+            return self.c.reviewer
+        self.c.resolve = resolve
+        self.env = {"DIAKTOROS_HERMES": str(script)}
+        return log
+
+    def ran(self, log) -> list[str]:
+        return log.read_text().splitlines() if log.exists() else []
+
+    def test_a_new_profile_is_made_by_hermes_and_the_review_goes_on(self):
+        log = self.hermes()
+        code, out = self.start(typed=["acme/widgets", TOKEN, "7", "rev", "", "n"], env=self.env)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.ran(log), ["-p default profile create rev", "-p rev model"])
+        self.assertEqual([p for _k, p in self.prompts],
+                         [REPO_Q, TOKEN_Q, PR_Q, PROFILE_Q, "Run that now? [Y/n]:",
+                          "Continue? [y/N]:"])
+        self.assertIn("   Hermes can create it and choose its model now: hermes -p default profile create rev; "
+                      "then hermes -p rev model\n   What you type there goes to Hermes. Diaktoros "
+                      "does not see it or keep it.\n", out)
+        self.assertLess(out.index("   $ hermes -p default profile create rev"),
+                        out.index("   $ hermes -p rev model"))
+        self.assertLess(out.index("   $ hermes -p rev model"),
+                        out.index("== the review it would post"))
+        self.assertEqual([a[1] for a in self.c.asked if a[0] == "profile"], ["default", "rev", "rev"])
+
+    def test_a_profile_that_is_there_only_has_its_model_chosen(self):
+        log = self.hermes()
+        code, out = self.start(typed=["acme/widgets", TOKEN, "7", "vex", "y", "n"], env=self.env)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.ran(log), ["-p vex model"])
+        self.assertIn("   Hermes can choose its model now: hermes -p vex model\n", out)
+        self.ran(log) and log.unlink()
+        code, out = self.start(typed=["acme/widgets", TOKEN, "7", "default", "", "n"], env=self.env)
+        self.assertEqual((code, self.ran(log)), (0, ["-p default model"]), out)
+
+    def test_every_command_names_its_profile_so_a_usual_profile_is_not_the_one_changed(self):
+        # Review F6 on #2943: Hermes gives a command that names no profile the one last chosen
+        # with `hermes profile use`. A bare `hermes model` for the default profile set that
+        # profile's model instead, and the default stayed without one.
+        from diaktoros import config
+        log = self.hermes()
+        usual = config.home() / "active_profile"
+        usual.write_text("vex\n")
+        self.addCleanup(usual.unlink, missing_ok=True)
+        root = self.turn.root
+        code, out = self.start(typed=["acme/widgets", TOKEN, "7", "default", "", "n"], env=self.env)
+        self.assertEqual((code, self.ran(log)), (0, ["-p default model"]), out)
+        self.assertEqual(((root / "modelled-default").exists(), (root / "modelled-vex").exists()),
+                         (True, False), "the default profile's model was set, not the usual one's")
+        log.unlink()
+        (root / "modelled-default").unlink()
+        code, out = self.start(typed=["acme/widgets", TOKEN, "7", "rev", "", "n"], env=self.env)
+        self.assertEqual((code, self.ran(log)),
+                         (0, ["-p default profile create rev", "-p rev model"]), out)
+        self.assertTrue((root / "made-from-default").exists())
+        self.assertFalse((root / "made-from-vex").exists(), "not made from the usual profile")
+        self.assertEqual(((root / "modelled-rev").exists(), (root / "modelled-vex").exists()),
+                         (True, False))
+
+    def test_after_a_create_that_worked_the_by_hand_line_names_only_what_is_left(self):
+        # Issue #2945: when the picker failed after the profile was made, the by-hand line
+        # said to create the profile again, which Hermes refuses for one that exists.
+        log = self.hermes({"model": 3})
+        code, out = self.start(typed=["acme/widgets", TOKEN, "7", "rev", "", "rev", "n"],
+                               env=self.env)
+        self.assertEqual(code, 2, out)
+        self.assertEqual(self.ran(log), ["-p default profile create rev", "-p rev model"])
+        self.assertIn("   `hermes -p rev model` exited with status 3.\n   Then run `hermes dk "
+                      "start` again. By hand: hermes -p rev model\n", out)
+        self.assertIn("   Hermes can choose its model now: hermes -p rev model\n", out,
+                      "asked again, the profile is there and only the picker is offered")
+
+    def test_saying_no_runs_nothing_and_says_what_to_run_by_hand(self):
+        log = self.hermes()
+        code, out = self.start(typed=["acme/widgets", TOKEN, "7", "rev", "n", "rev", "no", "rev",
+                                      "N", "left"], env=self.env)
+        self.assertEqual((code, self.ran(log), self.left), (2, [], ["left"]), out)
+        self.assertEqual(out.count("   Then run `hermes dk start` again. By hand: hermes -p default "
+                                   "profile create rev; then hermes -p rev model\n"), 3)
+        self.assertFalse("answer" in self.turn.seen)
+
+    def test_a_hermes_command_that_fails_stops_there_and_the_profile_is_asked_for_again(self):
+        log = self.hermes({"profile": 1})
+        code, out = self.start(typed=["acme/widgets", TOKEN, "7", "rev", "", "vex", "", "n"],
+                               env=self.env)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.ran(log), ["-p default profile create rev", "-p vex model"],
+                         "no model was chosen for a profile that was not made")
+        self.assertIn("   `hermes -p default profile create rev` exited with status 1.\n   Then run `hermes "
+                      "dk start` again. By hand: hermes -p default profile create rev; then hermes -p rev "
+                      "model\n", out)
+
+    def test_a_hermes_that_cannot_be_started_is_a_failed_command_not_a_traceback(self):
+        # Review F5 on #2943: found on PATH and then gone, or not runnable, raised OSError.
+        log = self.hermes()
+        gone = self.turn.root / "no-such-hermes"
+        blocked = self.turn.root / "not-executable"
+        blocked.write_text("#!/bin/sh\n")
+        for path, kind in ((gone, "FileNotFoundError"), (blocked, "PermissionError")):
+            code, out = self.start(typed=["acme/widgets", TOKEN, "7", "rev", "", "rev", "n"],
+                                   env={"DIAKTOROS_HERMES": str(path)})
+            self.assertEqual(code, 2, out)
+            self.assertIn(f"   `hermes -p default profile create rev` could not be started ({kind}).\n"
+                          "   Then run `hermes dk start` again. By hand:", out)
+            self.assertNotIn("Traceback", out)
+        self.assertEqual(self.ran(log), [])
+
+    def test_the_end_of_input_at_the_offer_runs_nothing_and_ends_like_any_other_prompt(self):
+        # Review F3: Ctrl-D at "Run that now?" raised EOFError out of the wizard.
+        log = self.hermes()
+        code, out = self.start(typed=["acme/widgets", TOKEN, "7", "rev"], env=self.env)
+        self.assertEqual((code, self.ran(log)), (2, []), out)
+        self.assertEqual([p for _k, p in self.prompts][-3:],
+                         [PROFILE_Q, "Run that now? [Y/n]:", PROFILE_Q])
+        self.assertIn("By hand: hermes -p default profile create rev; then hermes -p rev model", out)
+        self.assertNotIn("Traceback", out)
+
+    def at_the_offer(self, change):
+        """Typed answers in which ``change()`` happens while "Run that now?" is on screen."""
+        def agree():
+            change()
+            return ""
+        return agree
+
+    def test_what_runs_is_what_was_shown_when_the_profile_appears_meanwhile(self):
+        # Review F4: the commands were worked out again after the answer, so a profile that
+        # appeared (or went) in between ran something other than what was shown and agreed to.
+        from diaktoros import config
+        log = self.hermes()
+        made = config.profiles_root() / "rev"
+
+        def appear():
+            made.mkdir(parents=True)
+            (made / "config.yaml").write_text("model: {}\n")
+        code, out = self.start(typed=["acme/widgets", TOKEN, "7", "rev", self.at_the_offer(appear),
+                                      "n"], env=self.env)
+        self.assertEqual(code, 0, out)
+        self.assertIn("Hermes can create it and choose its model now: hermes -p default profile create rev; "
+                      "then hermes -p rev model", out)
+        self.assertEqual(self.ran(log), ["-p default profile create rev", "-p rev model"])
+
+    def test_what_runs_is_what_was_shown_when_the_profile_goes_meanwhile(self):
+        import shutil
+        from diaktoros import config
+        log = self.hermes()
+        vex = config.profiles_root() / "vex"
+        kept = self.turn.root / "vex-kept"
+        self.addCleanup(lambda: kept.exists() and shutil.move(str(kept), str(vex)))
+        code, out = self.start(typed=["acme/widgets", TOKEN, "7", "vex",
+                                      self.at_the_offer(lambda: shutil.move(str(vex), str(kept))),
+                                      "n"], env=self.env)
+        self.assertIn("Hermes can choose its model now: hermes -p vex model\n", out)
+        self.assertEqual(self.ran(log), ["-p vex model"], "no profile was created unasked")
+
+    def test_from_a_named_launch_profile_nothing_is_offered_and_the_reason_is_said(self):
+        # Review F1: Hermes makes profiles under its root; started from a named profile,
+        # Diaktoros looks under that profile. A profile Hermes made would not be the one read.
+        from diaktoros import config
+        log = self.hermes()
+        launch = self.turn.root / "hermes-root" / "profiles" / "launch"
+        launch.mkdir(parents=True)
+        code, out = self.start(typed=["acme/widgets", TOKEN, "7", "rev", "rev", "rev", "left"],
+                               env={**self.env, "HERMES_HOME": str(launch)})
+        self.assertEqual((code, self.ran(log), self.left), (2, [], ["left"]), out)
+        self.assertIn("   Diaktoros was started from a named Hermes profile (launch). It looks for "
+                      f"profiles under {launch / 'profiles'}, and Hermes would make this one under "
+                      f"{launch.parent}, so the two would not be the same profile.\n   Start it "
+                      "from the default profile instead: `hermes -p default dk start`.", out)
+        self.assertNotIn("Run that now?", out)
+        self.assertFalse((launch.parent / "rev").exists())
+        self.assertNotEqual(config.profiles_root(), launch / "profiles", "the env was put back")
+
+    def test_a_profile_hermes_made_somewhere_diaktoros_does_not_read_stops_before_the_picker(self):
+        elsewhere = self.turn.root / "elsewhere"
+        log = self.hermes({"elsewhere": str(elsewhere)})
+        code, out = self.start(typed=["acme/widgets", TOKEN, "7", "rev", "", "rev", "n"],
+                               env=self.env)
+        self.assertEqual(code, 2, out)
+        self.assertTrue((elsewhere / "rev" / "config.yaml").exists())
+        self.assertEqual(self.ran(log), ["-p default profile create rev"], "the picker was not run")
+        self.assertIn("   Hermes made profile rev, but not under ", out)
+        self.assertIn("where Diaktoros looks for it. Nothing more was run. If you do not want "
+                      "that profile: `hermes profile delete rev`.", out)
+
+    def test_a_profile_hermes_left_without_a_model_is_asked_for_again_three_times_in_all(self):
+        log = self.hermes()
+        (self.turn.root / "hermes").write_text(
+            (self.turn.root / "hermes").read_text().replace(".touch()", ".exists()"))
+        code, out = self.start(typed=["acme/widgets", TOKEN, "7", "vex", "", "vex", "", "vex", "",
+                                      "left"], env=self.env)
+        self.assertEqual((code, self.left), (2, ["left"]), out)
+        self.assertEqual(self.ran(log), ["-p vex model"] * 3)
+        self.assertEqual(out.count("profile vex has no model configured"), 6, "before and after")
+        self.assertFalse("answer" in self.turn.seen)
+
+    def test_with_no_hermes_to_run_the_commands_are_named_and_nothing_is_asked(self):
+        self.hermes()
+        with mock.patch.object(start_profile.cli_common, "_hermes_bin", return_value=None):
+            code, out = self.start(typed=["acme/widgets", TOKEN, "7", "rev", "rev", "rev", "left"])
+        self.assertEqual((code, self.left), (2, ["left"]), out)
+        self.assertIn("   There is no `hermes` on PATH here to run that with.\n   Then run `hermes "
+                      "dk start` again. By hand: hermes -p default profile create rev; then hermes -p rev "
+                      "model\n", out)
+        self.assertNotIn("Run that now?", out)
+
+    def test_nothing_is_offered_without_a_person_or_for_a_profile_given_as_a_flag(self):
+        log = self.hermes()
+        token = self.turn.root / "tok"
+        token.write_text(TOKEN)
+        flags = ("--repo", "acme/widgets", "--pr", "7", "--token-file", str(token))
+        for argv, typed in ((("--yes", *flags), []), ((*flags, "--reviewer-profile", "rev"), [""])):
+            code, out = self.start(*argv, typed=typed, env=self.env)
+            self.assertEqual((code, self.ran(log)), (2, []), out)
+            self.assertNotIn("Run that now?", out)
+
+    def test_ctrl_c_inside_hermes_ends_the_wizard_in_one_line(self):
+        self.hermes()
+        with mock.patch.object(start_profile.subprocess, "run", side_effect=KeyboardInterrupt):
+            code, out = self.start(typed=["acme/widgets", TOKEN, "7", "rev", ""], env=self.env)
+        self.assertEqual(code, 130, out)
+        self.assertNotIn("Traceback", out)
         self.assertFalse("answer" in self.turn.seen)
 
     def test_a_profile_given_as_a_flag_that_has_no_model_gets_the_flags_fix_and_no_question(self):
