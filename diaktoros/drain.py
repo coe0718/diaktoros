@@ -194,7 +194,8 @@ def _confirmed_answer(st: state_mod.LoopState, seat: str, key: str, entry: dict,
     """A confirmed drain's 2xx (#1417): ``started`` only with the gate's acknowledgement of
     this claim (``drain_ack.take``), naming the run (an acknowledgement without the run's id is
     ``uncertain``); ``not started`` with the gate's own reason when it declined the claim
-    (``_declined``); otherwise ``not started``, with what the queue says now. The entry's
+    (``_declined``); ``uncertain`` when it answered after a failed GitHub read, which the
+    watchdog may re-drive (``_unsettled``); otherwise ``not started``, with what the queue says now. The entry's
     removal, or a run in the ledger at the same head, is never read as a start: a newer request
     or an unrelated same-head run looks the same.
 
@@ -205,6 +206,8 @@ def _confirmed_answer(st: state_mod.LoopState, seat: str, key: str, entry: dict,
     ack = drain_ack.take(st, entry["drain"]["id"])
     if ack is not None and ack.get("started") is False:
         return _declined(st, seat, key, entry, current, head, note, ack, give_back)
+    if ack is not None and ack.get("started") is None:
+        return _unsettled(st, seat, key, entry, current, head, note, ack)
     if ack is not None and ack.get("run"):
         note(key, "started", f"the gate scheduled run {ack['run']} for head {head[:7]} "
                              f"({ack.get('outcome')})")
@@ -248,6 +251,24 @@ def _declined(st: state_mod.LoopState, seat: str, key: str, entry: dict, current
     if current == entry and give_back is not None and st.queue_swap_if(seat, key, entry,
                                                                        give_back):
         note(key, "left", "the gate left it queued: back in the queue, no longer claimed")
+    return ANSWERED
+
+
+def _unsettled(st: state_mod.LoopState, seat: str, key: str, entry: dict, current, head: str,
+               note, ack: dict) -> str:
+    """The gate answered after a failed GitHub read (``drain_ack.decline``, #2937 review, F6):
+    the gateway saved the delivery for the watchdog to re-drive, so the same request may still
+    start a run. ``uncertain``, never ``not started``; a claim the gate left queued is marked an
+    unverified POST, as an unanswered one is, and never handed back."""
+    reads = "; ".join(ack.get("reads") or []) or "a GitHub read"
+    note(key, "uncertain", f"the gate answered the request for head {head[:7]} "
+                           f"({ack.get('reason') or ack.get('decision') or 'no reason'}), but "
+                           f"after a failed GitHub read ({reads}): the delivery is saved for the "
+                           "watchdog to re-drive, and that re-drive may still start this request")
+    if current == entry and st.queue_replace_if(seat, key, entry, entry["head"],
+                                                entry.get("url", ""), ROUTE_UNCERTAIN):
+        note(key, "left", "the gate left it queued: marked an unverified POST — manual "
+                          "reconciliation required until the re-drive settles it")
     return ANSWERED
 
 

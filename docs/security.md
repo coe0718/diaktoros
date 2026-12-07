@@ -155,7 +155,9 @@ host can set because it signs route POSTs. The gate writes the acknowledgement o
 own enqueue armed the turn (not a run another event had already armed) and it removed the queue
 entry it read, and that entry carries that same claim, so a forged field, a replaced entry or an
 unrelated run at the same head is never counted as a start. Any other answer the gate gives is
-recorded as its reason, never as a start. Desktop still refuses drain
+recorded as its reason, never as a start, and an answer given after a failed GitHub read is
+recorded as unsettled (the watchdog may re-drive that delivery and start the run), so the drain
+reports it as uncertain and never hands the claimed entry back. Desktop still refuses drain
 until its confirmed control is wired to that entry point. No route invokes a subprocess CLI or
 monkeypatches the host to make a button work. A CLI drain exits 0 when the watchdog script returned and prints that queue
 and run outcomes are unconfirmed; 0 does not prove the sweep covered the queue (a held

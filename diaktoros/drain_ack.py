@@ -17,8 +17,9 @@ that is not this claim's (#2937 review, F1 and F4). The drain reads and removes 
 unverified POST when the gate recorded nothing.
 
 The record lives in ``<state_dir>/drain-acks.json`` as ``{claim: {started, run, outcome, seat,
-key, head, at}}`` for a start and ``{claim: {started: false, reason, decision, at}}`` for a
-decline. ``run`` is the run ledger's id for the turn, or None when the ledger could not be read.
+key, head, at}}`` for a start, ``{claim: {started: false, reason, decision, at}}`` for a
+decline, and ``{claim: {started: null, reads, reason, decision, at}}`` for an answer from a gate
+whose GitHub read failed, which the watchdog may re-drive (unsettled). ``run`` is the run ledger's id for the turn, or None when the ledger could not be read.
 The newest ``KEEP`` records are kept, so an acknowledgement no drain took (a drain that stopped
 before it read its answer) does not grow the file without bound.
 """
@@ -64,9 +65,25 @@ def acknowledge(loop: dict, st, claim: str, *, seat: str, key: str, number: int,
 def decline(st, claim: str, reason: str, decision: str = "declined") -> None:
     """Record the gate's answer to ``claim`` when it started no run of its own: ``reason`` is
     what the gate said (``util.silence``). Never replaces a record already written for the claim,
-    so an acknowledgement stands. Raises when it cannot write."""
-    _write(st, claim, {"started": False, "reason": reason, "decision": decision,
-                       "at": time.time()}, replace=False)
+    so an acknowledgement stands. Raises when it cannot write.
+
+    A gate that has already failed a GitHub read is not settled (#2937 review, F6): the gateway
+    records that delivery as ``incomplete`` (``gate.failures.run``) and the watchdog re-drives
+    its saved payload, claim and all, so the same request may still start a run. Its answer is
+    recorded as unsettled (``started: None``, with the failed reads), never as a decline."""
+    reads = incomplete_reads()
+    record = {"started": None, "reads": reads} if reads else {"started": False}
+    _write(st, claim, {**record, "reason": reason, "decision": decision, "at": time.time()},
+           replace=False)
+
+
+def incomplete_reads() -> list[str]:
+    """The GitHub reads this gate has failed so far that make its delivery ``incomplete``
+    (``gate.failures.run``: any failed call but a 404, 410 or 422, which are facts)."""
+    from . import gh
+    from .gate.failures import _FACT_ERRORS
+    return [f"{method} {path}: {error}"[:200] for method, path, error in gh.failed_calls()
+            if not _FACT_ERRORS.match(error)]
 
 
 def _write(st, claim: str, record: dict, *, replace: bool) -> None:
