@@ -1435,12 +1435,6 @@ def adjudicator_file_issues(loop: dict) -> bool:
     return loop.get("adjudicator_file_issues") is True
 
 
-def adjudicator_ruled_round(loop: dict) -> bool:
-    """Whether an unfinished-work REJECT grants its ruled round (#2793, ``ruled_round``): one
-    more fixer turn on the ruling's must-do list, and one more verdict. On unless set to false."""
-    return loop.get("adjudicator_ruled_round") is not False
-
-
 # The most issues the host files a day for adjudicator rulings (#1864), a bound, not a setting: at
 # most FILED_ISSUES_MAX per ruling, and rulings are rare.
 ADJUDICATOR_ISSUES_DAILY = 25

@@ -676,8 +676,7 @@ def _stall_kind(c: _Sweep, pr: dict, number: int, head: str, author: str, review
     marker = c.breach.get(f"{loop['repo']}#{number}") or {}
     # A marker that no longer holds (#780) parks nothing, ruled or not. One that holds with
     # its delivery failed is not a silent stall either: the retry owns it.
-    cap = ruled_round.cap(loop, number, head)               # #2793: +1 after a ruled round
-    holds = gate.breach_holds(marker, head, len(changes), cap)
+    holds = gate.breach_holds(marker, head, len(changes), cap := ruled_round.cap(loop, number, head))
     if holds and gate.breach_delivery_status(marker, head) == "delivery-pending":
         return ""
     observed_at = c.current_heads[str(number)]["observed_at"]
@@ -690,8 +689,9 @@ def _stall_kind(c: _Sweep, pr: dict, number: int, head: str, author: str, review
     # A review-only PR has no fixer and no adjudication: changes requested is back with its author (#191).
     # Its verdicts still have a cap (review_only_cap): at it, the next move is a maintainer's.
     review_only = author in config.review_only(loop)
-    if (review_only and len(changes) >= config.review_only_cap(loop)
-            and not st.review_cap_granted(number, head, len(changes))):
+    review_capped = (review_only and len(changes) >= config.review_only_cap(loop)
+                     and not st.review_cap_granted(number, head, len(changes)))
+    if review_capped:
         # #2620: a pending request makes a maintainer's re-request send nothing. Pushes and
         # strangers' requests leave one the gate never sees, so every sweep reconciles it.
         review_asks.clear_pending_request(loop, st, number, head, len(changes), pr)
@@ -701,8 +701,7 @@ def _stall_kind(c: _Sweep, pr: dict, number: int, head: str, author: str, review
         pass                                  # human_paths: a person's approval (#478)
     elif review_only and at_head:
         pass                                  # the author's move, not a stall
-    elif (review_only and len(changes) >= config.review_only_cap(loop)
-          and not st.review_cap_granted(number, head, len(changes))):
+    elif review_capped:
         pass                                  # review cap reached: a maintainer's move
     elif len(changes) >= cap and head_postdates_arming and not review_only:
         kind = _cap_spent_kind(c, number, head, len(changes))

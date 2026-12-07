@@ -695,10 +695,7 @@ class ClaimAndLaunch(ClaimReads, TurnHolds):
             latest = gate.latest_effective_review_at_head(reviews, loop, row['head'])
             if latest is None or not fix_retry.current(row, latest):
                 raise ValueError('fixer verdict no longer current')
-            if (str(row['turn_key'] or '').startswith(run_supervisor.RULED_KEY)
-                    and ruled_round.current_key(loop, row['pr'], row['head'],
-                                                db=self.db) != row['turn_key']):
-                # #2793: again before launch: the ruling is the round's work order.
+            if ruled_round.stale(loop, row, self.db):     # #2793: again before launch
                 raise ValueError('ruled round no longer current')
             if self._policy_hold(turn):
                 return None

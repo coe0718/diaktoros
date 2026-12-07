@@ -32,8 +32,9 @@ from . import config, ruling_terms
 
 
 def enabled(loop: dict) -> bool:
-    """``adjudicator_ruled_round``: on unless set to false."""
-    return config.adjudicator_ruled_round(loop)
+    """``adjudicator_ruled_round``: whether an unfinished-work REJECT grants its ruled round. On
+    unless set to false."""
+    return loop.get("adjudicator_ruled_round") is not False
 
 
 def _connect(db=None):
@@ -77,6 +78,14 @@ def current_key(loop: dict, number: int, head: str, db=None) -> str | None:
     launch and the push compare their row's key with it: a different key, or none, ends the turn."""
     found = ruling(loop, number, head, db=db)
     return key_for(found["created"]) if found else None
+
+
+def stale(loop: dict, row, db=None) -> bool:
+    """Whether ``row`` is a ruled round whose ruling no longer stands (``current_key``): the claim
+    and the launch end it. Any other row is never stale here."""
+    from .run_supervisor import RULED_KEY
+    key = str(row['turn_key'] or '')
+    return key.startswith(RULED_KEY) and current_key(loop, row['pr'], row['head'], db=db) != key
 
 
 def granted(loop: dict, number: int, db=None) -> dict | None:

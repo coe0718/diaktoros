@@ -67,9 +67,9 @@ class Base(ruling.Base):
 class Setting(unittest.TestCase):
     def test_on_by_default_and_a_strict_boolean(self):
         self.assertIs(config.DEFAULTS["adjudicator_ruled_round"], True)
-        self.assertTrue(config.adjudicator_ruled_round({}))
-        self.assertTrue(config.adjudicator_ruled_round({"adjudicator_ruled_round": True}))
-        self.assertFalse(config.adjudicator_ruled_round({"adjudicator_ruled_round": False}))
+        self.assertTrue(ruled_round.enabled({}))
+        self.assertTrue(ruled_round.enabled({"adjudicator_ruled_round": True}))
+        self.assertFalse(ruled_round.enabled({"adjudicator_ruled_round": False}))
         self.assertIn("adjudicator_ruled_round", flags.SWITCHES)
         with self.assertRaisesRegex(config.ConfigError, "adjudicator_ruled_round"):
             flags.check({**config.DEFAULTS, "adjudicator_ruled_round": "no"}, "loop")

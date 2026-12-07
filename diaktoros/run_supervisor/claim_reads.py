@@ -306,11 +306,7 @@ class ClaimReads:
                 ruled = gate.shadows.upheld_shadow_ruling(loop, row['pr'], row['head'], db=self.db)
                 if ruled is None or row['turn_key'] != f"{run_supervisor.SHADOW_FIX_KEY}{int(ruled)}":
                     read.superseded = 'upheld shadow ruling no longer current'
-            elif (str(row['turn_key'] or '').startswith(run_supervisor.RULED_KEY)
-                  and ruled_round.current_key(loop, row['pr'], row['head'],
-                                              db=self.db) != row['turn_key']):
-                # #2793: a ruled round's work order is its ruling, which must still stand; the
-                # change request it answers is checked below like any verdict's.
+            elif ruled_round.stale(loop, row, self.db):    # #2793: its ruling must still stand
                 read.superseded = 'ruled round no longer current'
             elif str(row['turn_key'] or '').startswith(run_supervisor.CONFLICT_KEY):
                 # #303: a conflict turn answers no verdict (the PR may be approved, or
