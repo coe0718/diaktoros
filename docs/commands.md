@@ -169,7 +169,10 @@ hermes dk start
   runs and is given the terminal. The wizard passes the name and nothing else, writes no file
   in a profile, and does not see what you type there. Say no, or if a command fails, and it
   prints the commands to run by hand. This is offered only at the keyboard: with `--yes`, or
-  for a profile given as `--reviewer-profile`, the missing model is reported as before.
+  for a profile given as `--reviewer-profile`, the missing model is reported as before. It is
+  also not offered when the wizard was started from a named Hermes profile (`hermes -p X dk
+  start`): Hermes would make the profile somewhere Diaktoros does not look, so it says that
+  and asks you to start it from the default profile.
 - **The token is asked for before the number,** so the open pull requests can be listed: up
   to ten, most recently updated first, each with its number, title, author and whether it is
   a draft. Any open pull request's number works, listed or not. Nothing is listed when the
