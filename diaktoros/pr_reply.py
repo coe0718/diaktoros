@@ -56,8 +56,10 @@ def sweep(loop: dict, st, prs: list, lines: list[str]) -> None:
     for row in rows:
         pr = listed.get(row["pr"])
         # Closed, moved on, or nothing written on it since the turn ended: no comment to read.
+        # An unreadable update time is unknown, never "nothing since" (#2304): its comments
+        # are read.
         if (pr is None or gate.head_of(pr) != row["head"]
-                or epoch(pr.get("updated_at")) <= row["updated"]):
+                or 0 < epoch(pr.get("updated_at")) <= row["updated"]):
             continue
         try:
             outcome = wake(loop, st, pr, row)
