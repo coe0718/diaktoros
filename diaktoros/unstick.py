@@ -33,8 +33,21 @@ from .run_supervisor import views
 def perform(loop: dict, number: int, *, dry_run: bool = False) -> dict:
     """``{"lines", "code"}``: 0 when a step was taken (or, dry, would be), 1 when nothing is the
     loop's to do (the line says whose move it is), 2 when the PR could not be read."""
-    tag = f"[{loop['id']}] #{number}"
     pr = gh.pr(loop, number)
+    owed = decide(loop, number, pr)
+    if "code" in owed:
+        return owed
+    at = f"[{loop['id']}] #{number} @ {owed['head'][:7]}"
+    if dry_run:
+        return _out(0, f"{at}: would {owed['step']}")
+    return _take(loop, number, owed["head"], pr, owed["step"], owed["run_id"])
+
+
+def decide(loop: dict, number: int, pr) -> dict:
+    """The step ``pr`` (the PR as just read) is owed, without taking it: ``{"step", "run_id",
+    "head"}``, or ``perform``'s ``{"lines", "code"}`` when none is the loop's. One rule for
+    ``unstick`` and a maintainer's PR comment (#2025, ``pr_reply``)."""
+    tag = f"[{loop['id']}] #{number}"
     if not isinstance(pr, dict) or pr.get("number") != number:
         return _out(2, f"{tag}: the PR could not be read — nothing done")
     head = gate.head_of(pr)
@@ -62,9 +75,7 @@ def perform(loop: dict, number: int, *, dry_run: bool = False) -> dict:
     if isinstance(step, tuple) and isinstance(step[0], int):
         return _out(*step)
     step, run_id = step if isinstance(step, tuple) else (step, None)
-    if dry_run:
-        return _out(0, f"{at}: would {step}")
-    return _take(loop, number, head, pr, step, run_id)
+    return {"step": step, "run_id": run_id, "head": head}
 
 
 class LedgerUnread(Exception):
