@@ -52,7 +52,7 @@ class Cli(unittest.TestCase):
         args = t.parser_for({"maintainers": "a, b"}).parse_args(["setup", "--repo", t.REPO])
         argv, _ = cli_setup._setup_init_argv(args, t.REPO, thp.LOOP_ID, interactive=False)
         self.assertEqual([a for a in argv if a.startswith("--maintainer")],
-                         ["--maintainer=a", "--maintainer=b"])
+                         ["--maintainer=a, b"])       # init splits and checks it (#2941, F8)
 
 
 if __name__ == "__main__":

@@ -282,10 +282,13 @@ def _setup_setting_argv(args, d: dict, interactive: bool) -> list[str]:
                                        "never touches, comma-separated (blank: none)",
                                        d["review_only"], interactive).split(",") if name.strip()])
     argv += [f"--review-only={name.strip()}" for name in reviewed]
-    maintainers = (args.maintainer if getattr(args, "maintainer", None) is not None else
-                   [name for name in str(d["maintainers"]).split(",") if name.strip()])
-    argv += [f"--maintainer={part.strip()}" for name in maintainers      # #1222; F8: one each
-             for part in name.split(",") if part.strip()]
+    # #1222: typed values (or the form's text) go to init exactly as typed, so init's own check
+    # refuses a stray comma or a non-login, and an explicit value never falls back to the form
+    # (#2941 review, F8).
+    typed = getattr(args, "maintainer", None)
+    form = str(d["maintainers"]).strip()
+    argv += [f"--maintainer={name}" for name in (typed if typed is not None else
+                                                 [form] if form else [])]
     agents = (args.operator_agent if getattr(args, "operator_agent", None) is not None else
               [name for name in str(d["operator_agents"]).split(",") if name.strip()])
     argv += [f"--operator-agent={name.strip()}" for name in agents]

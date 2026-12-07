@@ -1,8 +1,9 @@
 """#2941 review, round 3 (F8): typed maintainers are split on commas and checked.
 
-A loop file's entries load as literals (F6, F2), but text typed into ``init``, ``setup`` or
-``triage --maintainer`` is what ``set --maintainer`` and the settings form take: comma-separated
-logins. ``--maintainer alice,bob`` lists alice and bob, so both reach the seats and a stranger
+A loop file's entries load as literals (F6, F2), but text typed into ``init``, ``setup``,
+``triage --maintainer`` or ``apply``'s settings form is what ``set --maintainer`` takes:
+comma-separated logins, checked (round 4: ``setup`` hands ``init`` the text as typed, and
+``apply`` checks it too, F8 and F9). ``--maintainer alice,bob`` lists alice and bob, so both reach the seats and a stranger
 does not; a value that is not logins is refused and writes nothing.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
@@ -13,11 +14,10 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import run_tests as t  # noqa: E402
 import test_human_paths as thp  # noqa: E402
+import test_setup as ts  # noqa: E402
 import test_triage_cli as ttc  # noqa: E402
 from diaktoros import config, gh, issue_facts  # noqa: E402
-from diaktoros.cli import setup_command as cli_setup  # noqa: E402
 
 
 def heard(loop: dict) -> list[str]:
@@ -52,12 +52,53 @@ class InitAndSetup(unittest.TestCase):
                 rc, out = self.init("--maintainer", bad)
                 self.assertEqual(rc, 2, out)
                 self.assertFalse(thp.LOOP_FILE.exists(), "a refusal writes no loop file")
+                rc, out = self.init(settings={"maintainers": bad})      # the form's text too
+                self.assertEqual(rc, 2, out)
+                self.assertFalse(thp.LOOP_FILE.exists())
 
-    def test_setup_hands_init_each_typed_login(self):
-        args = t.parser_for().parse_args(["setup", "--repo", t.REPO, "--maintainer", "Alice,Bob"])
-        argv, _ = cli_setup._setup_init_argv(args, t.REPO, thp.LOOP_ID, interactive=False)
-        self.assertEqual([a for a in argv if a.startswith("--maintainer")],
-                         ["--maintainer=Alice", "--maintainer=Bob"])
+    def test_apply_checks_typed_text_and_a_refusal_leaves_the_file_unchanged(self):
+        self.assertEqual(self.init("--maintainer", "owner")[0], 0)
+        for bad in ("a,,b", "a b", "x,X", ","):
+            with self.subTest(bad=bad):
+                rc, out = self.cli("apply", "--loop", thp.LOOP_ID, settings={"maintainers": bad})
+                self.assertEqual(rc, 2, out)
+                self.assertEqual(self.written(), ["owner"])
+        rc, out = self.cli("apply", "--loop", thp.LOOP_ID, settings={"maintainers": "Alice, Bob"})
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.written(), ["alice", "bob"])
+        self.assertEqual(heard(config.load_id(thp.LOOP_ID)), ["Alice", "bob"])
+
+
+class Setup(unittest.TestCase):
+    """``setup`` hands ``init`` what was typed, so ``init`` splits and checks it."""
+    setUpClass = classmethod(ts.Setup.setUpClass.__func__)
+    tearDownClass = classmethod(ts.Setup.tearDownClass.__func__)
+    setUp = ts.Setup.setUp
+    recorder = ts.Setup.recorder
+    setup_cli = ts.Setup.setup_cli
+    flags = ts.Setup.flags
+
+    def written(self) -> list:
+        return json.loads(ts.LOOP_FILE.read_text()).get("maintainers", [])
+
+    def test_a_typed_list_is_split_and_both_logins_reach_the_seats(self):
+        rc, out = self.setup_cli(*self.flags("--maintainer", "Alice,Bob"))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.written(), ["alice", "bob"])
+        self.assertEqual(heard(config.load_id(ts.LOOP_ID)), ["Alice", "bob"])
+
+    def test_a_bad_typed_value_is_refused_and_never_falls_back_to_the_form(self):
+        for bad in ("a,,b", ",", "a b"):
+            with self.subTest(bad=bad):
+                rc, out = self.setup_cli(*self.flags("--maintainer", bad),
+                                         settings={"maintainers": "default-owner"})
+                self.assertEqual(rc, 2, out)
+                self.assertFalse(ts.LOOP_FILE.exists(), "a refusal installs nothing")
+
+    def test_the_forms_list_is_split_when_nothing_is_typed(self):
+        rc, out = self.setup_cli(*self.flags(), settings={"maintainers": "Alice, Bob"})
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.written(), ["alice", "bob"])
 
 
 class Triage(unittest.TestCase):

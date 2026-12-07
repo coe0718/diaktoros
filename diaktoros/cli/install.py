@@ -328,9 +328,8 @@ def _init_settings(args, d: dict) -> dict:
         # on commas and checked as `set --maintainer` checks it (#2941 review, F8). Only a loop
         # file's own entries load as literals.
         "maintainers": lists.check_maintainer_logins(
-            [name for name in (str(d["maintainers"]).split(",")
-                               if getattr(args, "maintainer", None) is None else args.maintainer)
-             if name.strip()], {}, "--maintainer"),
+            [name for name in ([str(d["maintainers"])] if getattr(args, "maintainer", None) is None
+                               else args.maintainer) if name.strip()], {}, "--maintainer"),
         # Agents that post as the operator's account (#757).
         "operator_agents": ([name.strip() for name in str(d["operator_agents"]).split(",")
                              if name.strip()]

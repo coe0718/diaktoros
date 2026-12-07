@@ -687,8 +687,11 @@ def _apply_switches(overlaid, d, settings) -> None:  # noqa: ANN001
         overlaid["review_only"] = [name.strip() for name in str(d["review_only"]).split(",")
                                    if name.strip()]
     if _form_value(settings, "maintainers") is not None:      # #1222
-        overlaid["maintainers"] = [name.strip() for name in str(d["maintainers"]).split(",")
-                                   if name.strip()]
+        # Typed text, checked as `set --maintainer` checks it (#2941 review, F9): a stray comma,
+        # a non-login or a login twice is refused, never dropped or kept as a literal.
+        typed = str(d["maintainers"]).strip()
+        overlaid["maintainers"] = (lists.check_maintainer_logins([typed], {}, "settings")
+                                   if typed else [])
     if _form_value(settings, "operator_agents") is not None:
         overlaid["operator_agents"] = [name.strip() for name in str(d["operator_agents"]).split(",")
                                        if name.strip()]
