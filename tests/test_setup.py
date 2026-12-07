@@ -839,6 +839,99 @@ class Setup(unittest.TestCase):
         self.assertIn(str(LOOP_FILE), listed)
         self.assertEqual([path for path in listed if path.endswith(".installing")], [])
 
+    def at_the_take_back_prompt(self, change):
+        """Setup at a terminal on an unfinished loop, answering yes after ``change()`` has
+        run while the question is on screen: ``(rc, out)``."""
+        at_terminal = [flag for flag in self.flags() if flag != "--yes"]
+        asked = []
+
+        def answer(prompt=""):
+            if "Take it back" in prompt and not asked:
+                asked.append(prompt)
+                change()
+                return "y"
+            return ""
+        with patch("builtins.input", side_effect=answer), \
+                patch.object(sys.stdin, "isatty", return_value=True):
+            got = self.setup_cli(*at_terminal)
+        self.assertEqual(len(asked), 1, got[1])
+        return got
+
+    def test_yes_to_taking_back_one_install_does_not_remove_the_one_put_in_its_place(self):
+        """#2938 review F16: the answer was to a question about the unfinished install that
+        was there before the prompt. Taken back and replaced by a finished install meanwhile,
+        the yes removed the replacement, routes and all."""
+        from diaktoros import routes
+        from diaktoros.config import install_marker
+        self.interrupted()
+        replaced = {}
+
+        def another_operator():
+            rc, out = t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
+            self.assertEqual(rc, 0, out)
+            rc, out = self.setup_cli(*self.flags())
+            self.assertEqual(rc, 0, out)
+            replaced["config"] = LOOP_FILE.read_bytes()
+            replaced["routes"] = {seat["route"]: routes.route(seat["route"])
+                                  for seat in config.load_id(LOOP_ID)["seats"].values()}
+        rc, out = self.at_the_take_back_prompt(another_operator)
+        self.assertEqual(rc, 2, out)
+        self.assertIn(f"loop {LOOP_ID!r} is no longer the unfinished install you were asked "
+                      "about (it was taken back or replaced meanwhile). Nothing was removed.", out)
+        self.assertEqual(LOOP_FILE.read_bytes(), replaced["config"])
+        self.assertEqual({name: routes.route(name) for name in replaced["routes"]},
+                         replaced["routes"])
+        self.assertTrue(all(replaced["routes"].values()))
+        self.assertEqual(install_marker.state(LOOP_ID), "")
+        self.assertEqual(config.load_id(LOOP_ID)["repo"], t.REPO)
+
+    def test_yes_to_one_unfinished_install_does_not_remove_another_unfinished_one(self):
+        from diaktoros.config import install_marker
+        from diaktoros.gate import shims as gate_shims
+        self.interrupted()
+        later = {}
+
+        def another_operator():                     # taken back, and a new install stops partway
+            rc, out = t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
+            self.assertEqual(rc, 0, out)
+            self.interrupted(gate_shims, "install")
+            later["seen"] = install_marker.seen(LOOP_ID)
+        rc, out = self.at_the_take_back_prompt(another_operator)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("is no longer the unfinished install you were asked about", out)
+        self.assertEqual(install_marker.seen(LOOP_ID), later["seen"], "the later one is untouched")
+        self.assertIsNotNone(later["seen"])
+        rc, out = self.at_the_take_back_prompt(lambda: None)       # asked about this one: taken
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(install_marker.state(LOOP_ID), "")
+        t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
+
+    def test_yes_while_another_removal_holds_the_lock_removes_nothing(self):
+        import subprocess
+        from diaktoros.config import install_marker
+        self.interrupted()
+        before = install_marker.seen(LOOP_ID)
+        holders = []
+
+        def another_operator():                     # starts an install or removal: holds the lock
+            holder = subprocess.Popen(
+                [sys.executable, "-c",
+                 f"import sys, time\nsys.path.insert(0, {str(pathlib.Path(__file__).parents[1])!r})"
+                 "\nfrom diaktoros.config import install_marker\n"
+                 "with install_marker.held():\n    print('held', flush=True)\n    time.sleep(600)\n"],
+                stdout=subprocess.PIPE, text=True, env=dict(os.environ))
+            self.addCleanup(holder.communicate)
+            self.addCleanup(holder.kill)
+            self.assertEqual(holder.stdout.readline(), "held\n")
+            holders.append(holder)
+        rc, out = self.at_the_take_back_prompt(another_operator)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("setup stopped: nothing was removed", out)
+        self.assertEqual(install_marker.seen(LOOP_ID), before)
+        holders[0].kill()
+        holders[0].wait(timeout=30)
+        t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
+
     def test_an_unfinished_install_that_cannot_be_taken_back_stops_setup(self):
         from diaktoros.cli import setup_command
         from diaktoros.config import install_marker

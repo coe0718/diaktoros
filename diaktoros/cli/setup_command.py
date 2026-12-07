@@ -403,11 +403,17 @@ def _setup(args) -> int:
     return _setup_arm(args, loop_id, admin, interactive)
 
 
-def _take_back(loop_id: str, admin: str, interactive: bool, dry_run: bool) -> int | None:
+def _take_back(loop_id: str, repo: str, admin: str, interactive: bool,
+               dry_run: bool) -> int | None:
     """A loop whose install did not finish (#2923): taken back when the operator agrees, so the
     install can run again. ``None`` then; else the exit code setup stops with. Never unattended:
     ``--yes`` answers the questions of an install, not whether to remove one. And never in a dry
-    run, which asks nothing and removes nothing."""
+    run, which asks nothing and removes nothing.
+
+    The answer is to a question about one install. While it was on screen that install may
+    have been taken back and another put in its place, so the removal happens with the install
+    lock held and only if what is there is still what was asked about (``_asked_about``)."""
+    asked = install_marker.seen(loop_id)
     try:
         running = install_marker.busy()
     except install_marker.Unusable as exc:
@@ -429,10 +435,34 @@ def _take_back(loop_id: str, admin: str, interactive: bool, dry_run: bool) -> in
         print(f"\nsetup stopped: take it back with `hermes dk uninstall {' '.join(flags)}`, "
               "then run setup again")
         return 2
-    if _verb("uninstall", *flags) != 0:
+    try:
+        with install_marker.held():
+            if not _asked_about(loop_id, repo, asked):
+                print(f"\nsetup stopped: loop {loop_id!r} is no longer the unfinished install "
+                      "you were asked about (it was taken back or replaced meanwhile). Nothing "
+                      "was removed. Run setup again")
+                return 2
+            removed = _verb("uninstall", *flags)
+    except (install_marker.Busy, install_marker.Unusable) as exc:
+        print(f"\nsetup stopped: nothing was removed — an `init` or `uninstall` is running on "
+              f"this host, or its lock cannot be used ({exc}). Run setup again")
+        return 2
+    if removed != 0:
         print("\nsetup stopped: the unfinished install could not be taken back — see above")
         return 2
     return None
+
+
+def _asked_about(loop_id: str, repo: str, asked: tuple | None) -> bool:
+    """Whether ``loop_id`` is, now, the unfinished install of ``repo`` that ``asked`` describes.
+    Called with the install lock held, so the answer stays true while the removal runs."""
+    if asked is None or install_marker.seen(loop_id) != asked:
+        return False
+    try:
+        with install_marker.listing():
+            return config.load_id(loop_id)["repo"].lower() == repo.lower()
+    except config.ConfigError:
+        return False
 
 
 def _setup_loop(args, repo: str, loop_id: str,
@@ -455,7 +485,7 @@ def _setup_loop(args, repo: str, loop_id: str,
                   "a new loop")
             return 2, admin
         if unfinished:               # after the two checks above: it is this repository's loop
-            if (rc := _take_back(loop_id, admin, interactive, args.dry_run)) is not None:
+            if (rc := _take_back(loop_id, repo, admin, interactive, args.dry_run)) is not None:
                 return rc, admin
             existing = False
         else:

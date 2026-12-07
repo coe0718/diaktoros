@@ -71,6 +71,19 @@ def state(loop_id: str) -> str:
     return "unfinished" if os.path.lexists(path(loop_id)) else ""
 
 
+def seen(loop_id: str) -> tuple | None:
+    """What identifies this unfinished install of ``loop_id``, or ``None`` when it is not one:
+    the marker that was made for it (which file, and when) and the config as written. For
+    whoever asks a person about an unfinished loop and acts on the answer later: the same
+    value then, read with the lock held, means it is still the install that was asked about."""
+    try:
+        marker = os.lstat(path(loop_id))
+        with open(_dir() / f"{loop_id}.json", "rb") as config:
+            return marker.st_dev, marker.st_ino, marker.st_mtime_ns, config.read()
+    except OSError:
+        return None
+
+
 def refusal(loop_id: str) -> str:
     """Why ``loop_id`` must not be run, or ``""``. Asked by ``config.load_id`` and ``by_repo``."""
     if loop_id in _OPEN or _LISTING.get() or not state(loop_id):
