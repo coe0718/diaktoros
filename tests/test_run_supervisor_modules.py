@@ -24,13 +24,16 @@ from diaktoros import run_supervisor  # noqa: E402
 
 PACKAGE = pathlib.Path(run_supervisor.__file__).resolve().parent
 ROOT = PACKAGE.parents[1]
-# The shadow rules live in tools/submodule_shadows.py, outside tests/, so the host's base-failure
-# proof runs the tests below against the base's rules, not this PR's (#1973, #2509).
+# The shadow rules (tools/submodule_shadows.py) and the reference scan
+# (tools/submodule_references.py) live outside tests/, so the host's base-failure proof runs the
+# tests below against the base's rules, not this PR's (#1973, #2509, #2917 review F1).
 sys.path.insert(0, str(ROOT / "tools"))
 import submodule_shadows  # noqa: E402
 from submodule_shadows import ALL_SUBMODULES  # noqa: E402
 from submodule_shadows import local_submodule_shadows as _local_submodule_shadows  # noqa: E402
 from submodule_shadows import shadowed_submodules as _shadowed_submodules  # noqa: E402
+from submodule_references import unresolved_submodule_references as _unresolved_submodule_references  # noqa: E402,E501
+from submodule_references import unchecked_nodes as _unchecked_nodes  # noqa: E402
 
 SUBMODULES = ("pr_facts", "turn_prompts", "records", "views", "notices", "intake", "workers", "claims",
               "issue_inputs", "ledger_schema", "waits", "merge_hold", "shadow_turns",
@@ -136,53 +139,6 @@ def _prose_names_of_moved(text: str) -> list[tuple[int, str]]:
             if name not in SUBMODULES and name in moved:
                 found.append((number, name))
     return found
-
-
-def _unresolved_submodule_references(source: str, inside: bool = False) -> list[tuple[int, str]]:
-    """(line, reference) for each reference in the source to a submodule's name that does not
-    resolve (#2875 review F1): ``<sub>.X`` and ``run_supervisor.<sub>.X`` reads,
-    ``patch.object(<sub>, "X")`` (unless ``create=True``) and ``"diaktoros.run_supervisor.<sub>.X"``
-    strings, where ``<sub>`` is a name the source binds to a submodule. A split retargets every
-    reference to the moved code's one home, so none may name the home it left, run or not.
-    ``inside``: the source is a package module, where ``from . import <sub>`` is a submodule."""
-    tree, subs, package = ast.parse(source), {}, set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom):
-            here = node.module is None and node.level == 1 and inside
-            if here or (node.module or "").split(".")[-1] == "run_supervisor":
-                subs.update((a.asname or a.name, a.name) for a in node.names
-                            if a.name in ALL_SUBMODULES)
-            if node.module in ("diaktoros", None) and node.level in (0, 2 if inside else 1):
-                package.update(a.asname or a.name for a in node.names if a.name == "run_supervisor")
-
-    def sub_of(node):
-        if isinstance(node, ast.Name) and node.id in subs:
-            return subs[node.id]
-        if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
-                and node.value.id in package and node.attr in ALL_SUBMODULES):
-            return node.attr
-        return None
-
-    def resolves(sub, name):
-        return hasattr(importlib.import_module(f"diaktoros.run_supervisor.{sub}"), name)
-    found = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
-            sub = sub_of(node.value)
-            if sub and not resolves(sub, node.attr):
-                found.append((node.lineno, f"{sub}.{node.attr}"))
-        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-              and node.func.attr == "object" and len(node.args) >= 2
-              and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str)
-              and not any(k.arg == "create" for k in node.keywords)):
-            sub = sub_of(node.args[0])
-            if sub and not resolves(sub, node.args[1].value):
-                found.append((node.lineno, f"{sub}.{node.args[1].value}"))
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            for sub, name in re.findall(r"\bdiaktoros\.run_supervisor\.(\w+)\.(\w+)", node.value):
-                if sub in ALL_SUBMODULES and not resolves(sub, name):
-                    found.append((node.lineno, f"{sub}.{name}"))
-    return sorted(found)
 
 
 
@@ -395,6 +351,157 @@ class Split(unittest.TestCase):
         self.assertEqual(_unresolved_submodule_references(inner, inside=True),
                          [(2, "turns._limit_note")])
         self.assertEqual(_unresolved_submodule_references(inner), [])
+
+    def test_the_reference_check_follows_plain_imports_and_only_a_literal_create(self):
+        # #2877: a submodule reached by `import … [as …]` is as much its home as one reached by
+        # `from … import`; and only a literal true `create` lets patch.object name a missing
+        # attribute (`create=False`, or one not known until run time, raises when entered).
+        source = ("import diaktoros.run_supervisor.turns as tt\n"
+                  "import diaktoros.run_supervisor.turns\n"
+                  "import diaktoros.run_supervisor as rs\n"
+                  "import os\n"
+                  "tt._limit_note, tt._ClaimRead\n"
+                  "diaktoros.run_supervisor." + "turns._limit_note\n"
+                  "rs.turns._limit_note, rs.claim_reads._limit_note, os.turns._limit_note\n"
+                  "mock.patch.object(tt, '_limit_note', create=False)\n"
+                  "mock.patch.object(tt, '_limit_note', create=flag)\n"
+                  "mock.patch.object(tt, '_limit_note', create=True)\n"
+                  "mock.patch.object(tt, '_limit_note', DEFAULT, None, True)\n")
+        self.assertEqual(_unresolved_submodule_references(source), [
+            (5, "turns._limit_note"), (6, "turns._limit_note"), (7, "turns._limit_note"),
+            (8, "turns._limit_note"), (9, "turns._limit_note")])
+
+    def test_the_reference_check_looks_a_name_up_in_its_own_scope(self):
+        # #2917 review F2: one file-wide binding table let an unrelated import in another
+        # function replace the module's submodule binding, so the module's reference went unseen.
+        late = "turns._limit_note"
+        for binding in ("from diaktoros.run_supervisor import turns as t",
+                        "import diaktoros.run_supervisor.turns as t"):
+            with self.subTest(binding):
+                source = (f"{binding}\nt._limit_note\n"
+                          "def unrelated():\n    import os as t\n    t.path\n")
+                self.assertEqual(_unresolved_submodule_references(source), [(2, late)])
+                # The other way round: the function's own import is the submodule.
+                inner = (f"import os as t\ndef f():\n    {binding}\n    t._limit_note\n"
+                         "t.path\n")
+                self.assertEqual(_unresolved_submodule_references(inner), [(4, late)])
+                # A class body's import is seen in that body, not in its methods.
+                klass = (f"class C:\n    {binding}\n    t._limit_note\n"
+                         "    def m(self):\n        t._limit_note\n")
+                self.assertEqual(_unresolved_submodule_references(klass), [(3, late)])
+
+    def test_the_reference_check_checks_every_submodule_a_name_may_hold(self):
+        # #2917 review F3: a name bound to two submodules was checked against one of them only.
+        late = "turns._limit_note"
+        for first, second in (("claim_reads", "turns"), ("turns", "claim_reads")):
+            with self.subTest(first=first):
+                source = (f"from diaktoros.run_supervisor import {first} as t\n"
+                          f"from diaktoros.run_supervisor import {second} as t\n"
+                          "t._limit_note\n")
+                self.assertEqual(_unresolved_submodule_references(source), [(3, late)])
+
+    def test_the_reference_check_looks_a_global_import_up_in_the_module(self):
+        # #2917 review F4: an import under `global` binds the module's name; it is not the
+        # function's own, so the module's reference after the call is checked, and the
+        # function's `nonlocal` import binds the enclosing function's.
+        late = "turns._limit_note"
+        for binding in ("from diaktoros.run_supervisor import turns as t",
+                        "import diaktoros.run_supervisor.turns as t"):
+            with self.subTest(binding):
+                source = (f"def setup():\n    global t\n    {binding}\n"
+                          "setup()\nt._limit_note\n")
+                self.assertEqual(_unresolved_submodule_references(source), [(5, late)])
+                # Declared global, the module's binding is the one read, not an enclosing one.
+                skip = ("import os as t\nt.path\n"
+                        f"def outer():\n    {binding}\n    def f():\n        global t\n"
+                        "        t.path\n")
+                self.assertEqual(_unresolved_submodule_references(skip), [])
+                closure = (f"def outer():\n    t = None\n    def f():\n        nonlocal t\n"
+                           f"        {binding}\n    f()\n    t._limit_note\n")
+                self.assertEqual(_unresolved_submodule_references(closure), [(7, late)])
+                # #2917 review F5: past a function between that does not bind it.
+                through = ("def outer():\n    t = None\n    def middle():\n"
+                           "        def inner():\n            nonlocal t\n"
+                           f"            {binding}\n        inner()\n    middle()\n"
+                           "    return t._limit_note\n")
+                self.assertEqual(_unresolved_submodule_references(through), [(9, late)])
+                # A parameter binds it as much as an assignment does.
+                param = ("def outer(t):\n    def inner():\n        nonlocal t\n"
+                         f"        {binding}\n    inner()\n    t._limit_note\n")
+                self.assertEqual(_unresolved_submodule_references(param), [(6, late)])
+                # A comprehension's target is its own, not the function's; `:=` in one is not.
+                comp = ("def outer():\n    t = None\n    def middle():\n"
+                        "        [t for t in ()]\n        def inner():\n"
+                        f"            nonlocal t\n            {binding}\n        inner()\n"
+                        "    middle()\n    return t._limit_note\n")
+                self.assertEqual(_unresolved_submodule_references(comp), [(10, late)])
+                walrus = comp.replace("[t for t in ()]", "[(t := x) for x in (1,)]")
+                walrus += "    t.path\n"
+                self.assertEqual(_unresolved_submodule_references(walrus), [])
+                walrus = walrus.replace("        inner()\n", "        inner()\n"
+                                        "        t._limit_note\n")
+                self.assertEqual(_unresolved_submodule_references(walrus), [(9, late)])
+                # Names bound without a Name node: `except … as`, and `match` captures.
+                for binds in ("try:\n            pass\n        except OSError as t:\n"
+                              "            pass",
+                              "match 1:\n            case int() as t:\n                pass",
+                              "match []:\n            case [*t]:\n                pass",
+                              "match {}:\n            case {**t}:\n                pass"):
+                    with self.subTest(binds=binds.split(":")[0]):
+                        source = ("def outer():\n    t = None\n    def middle():\n"
+                                  f"        {binds}\n        def inner():\n"
+                                  f"            nonlocal t\n            {binding}\n"
+                                  "        inner()\n        t._limit_note\n"
+                                  "    middle()\n    t.path\n")
+                        line = source.splitlines().index("        t._limit_note") + 1
+                        self.assertEqual(_unresolved_submodule_references(source),
+                                         [(line, late)])
+
+    def test_the_reference_check_reads_annotations_in_the_scope_that_evaluates_them(self):
+        # #2917 review F6: a nested function's parameter and return annotations are evaluated
+        # in the scope around it, which scope_nodes does not walk them in.
+        late = "turns._limit_note"
+        binding = "from diaktoros.run_supervisor import turns as t\n"
+        for signature, line in (("def f(x: t._limit_note):", 2), ("def f() -> t._limit_note:", 2),
+                                ("def f(*a: t._limit_note, **k: t._limit_note):", 2),
+                                ("async def f(x, /, *, y: t._limit_note):", 2),
+                                ("class C:\n    def m(self, x: t._limit_note):", 3)):
+            with self.subTest(signature):
+                source = f"{binding}{signature}\n        pass\n"
+                found = _unresolved_submodule_references(source)
+                self.assertEqual({ref for _, ref in found}, {late})
+                self.assertEqual({n for n, _ in found}, {line})
+        if sys.version_info >= (3, 12):     # type parameters' bounds (3.12) and defaults (3.13)
+            forms = ["def f[T: t._limit_note]():", "class K[T: (int, t._limit_note)]:"]
+            forms += ["def f[T = t._limit_note]():"] if sys.version_info >= (3, 13) else []
+            for signature in forms:
+                with self.subTest(signature):
+                    source = f"{binding}{signature}\n    pass\n"
+                    self.assertEqual(_unresolved_submodule_references(source), [(2, late)])
+                    self.assertEqual(_unchecked_nodes(source), [])
+        # The enclosing scope's binding is the one read, not the function's own.
+        own = "import os as t\ndef f(x: t.path):\n    " + binding.strip() + "\n"
+        self.assertEqual(_unresolved_submodule_references(own), [])
+
+    def test_the_reference_check_reads_inside_a_module_comprehensions_target(self):
+        # #2917 review F7: scope_nodes skips a module comprehension's target, reads included.
+        late = "turns._limit_note"
+        binding = "from diaktoros.run_supervisor import turns as t\n"
+        for comp in ("[1 for t._limit_note.x in (1,)]", "{1 for t._limit_note[0] in ((1,),)}",
+                     "list(1 for (a, t._limit_note.x) in ((1, 2),))",
+                     "{k: 1 for k, t._limit_note.x in ((1, 2),)}"):
+            with self.subTest(comp):
+                self.assertEqual(_unresolved_submodule_references(f"{binding}{comp}\n"),
+                                 [(2, late)])
+                self.assertEqual(_unchecked_nodes(f"{binding}{comp}\n"), [])
+
+    def test_the_reference_check_checks_every_read_call_and_string_in_the_source(self):
+        # Whatever ast.walk reaches, the scan checks: a node it skips is a reference unseen.
+        roots = [ROOT / "diaktoros", ROOT / "tests", ROOT / "tools", ROOT / "scripts"]
+        for path in sorted(p for root in roots for p in root.rglob("*.py")):
+            missed = _unchecked_nodes(path.read_text())
+            self.assertEqual([(type(n).__name__, n.lineno) for n in missed], [],
+                             path.relative_to(ROOT))
 
     def test_no_function_shadows_a_submodule_it_calls(self):
         for path in PACKAGE.glob("*.py"):

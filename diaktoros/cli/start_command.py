@@ -17,7 +17,7 @@ import tempfile
 import warnings
 
 from .. import wizard_steps
-from . import try_command
+from . import start_target, try_command
 
 
 _STEP = wizard_steps.step("try")
@@ -59,9 +59,12 @@ def _typed(ask) -> str:
         return ""
 
 
-def _answer(ask, answers: dict, given: str, interactive: bool) -> bool:
+def _answer(ask, answers: dict, given: str, interactive: bool, also=None) -> bool:
     """Put a checked answer to ``ask`` into ``answers``: the flag's, else typed, asked again on
-    a typo (``TRIES`` times in all). False after saying what is wrong."""
+    a typo (``TRIES`` times in all). False after saying what is wrong.
+
+    ``also(answers as they would become)`` is one more check, "" when it passes. It shares the
+    same tries, and an answer it refuses changes nothing in ``answers``."""
     text = str(given or "").strip()
     for attempt in range(TRIES if interactive and not text else 1):
         text = text or (_typed(ask) if interactive else "")
@@ -71,6 +74,7 @@ def _answer(ask, answers: dict, given: str, interactive: bool) -> bool:
         else:                             # an address is checked in every answer it gives
             wrong = next((wizard_steps.problem(a, found[a.key]) for a in _STEP.asks
                           if a.key in found and wizard_steps.problem(a, found[a.key])), "")
+            wrong = wrong or (also({**answers, **found}) if also else "")
         if not wrong:
             for key, value in found.items():     # an address can change an earlier answer
                 if answers.get(key) not in (None, value):
@@ -90,6 +94,36 @@ def _ladder() -> None:
           "only what it needs, and the next is offered only when it worked.")
     for number, step in enumerate(wizard_steps.STEPS):
         print(f"  {number}. {step.title}: {step.result}.")
+
+
+def _token(args, ask, answers: dict, scratch: pathlib.Path, redact, interactive: bool):
+    """The token's file: the flag's, else the environment's, else typed; ``None`` after saying
+    what is wrong. What was typed leaves ``answers`` here."""
+    if not args.token and not try_command.token_file(scratch)[0]:     # no file, no environment
+        if not _answer(ask, answers, "", interactive):
+            return None
+    token, wrong = try_command.token_file(scratch, args.token, answers.pop("token", ""))
+    if token is None:
+        print(f"   {try_command._line(redact, wrong)}")
+        return None
+    redact.add_file(token)
+    return token
+
+
+def _pull(args, ask, answers: dict, token, redact, interactive: bool) -> bool:
+    """The pull request, read once with the token before anything is spent on it. At the
+    keyboard the open ones are shown first. One the token cannot read is no answer: it is asked
+    again like a typo, within the same tries, and leaves the repository as it was."""
+    def unread(now: dict) -> str:
+        return start_target.unreadable(now["repo"], int(now["pr"]), token, redact)
+    if not args.pr and ask.key in answers:          # the repository's address answered it
+        wrong = unread(answers)
+        if wrong:
+            print(f"   {wrong}")
+        return not wrong
+    if interactive and not args.pr and not start_target.show_open(answers["repo"], token, redact):
+        return False
+    return _answer(ask, answers, args.pr, interactive, also=unread)
 
 
 def _reviewer(args, answers: dict, settings: dict, redact, interactive: bool):
@@ -162,23 +196,26 @@ def _start(args, interactive: bool) -> int:
         print("  this host can run a sandboxed turn")
 
         print(f"\nStep 1. {_STEP.title}. It needs {_STEP.needs}.")
-        for ask in _STEP.asks:
-            if ask.secret or ask.optional or ask.key in answers and not getattr(args, ask.key):
-                continue                 # a pull request's address has already answered both
-            if not _answer(ask, answers, getattr(args, ask.key), interactive):
+        for ask in _STEP.asks:           # a flag that is no answer ends it before any question
+            given = "" if ask.secret or ask.optional else getattr(args, ask.key)
+            if given and not _answer(ask, {}, given, False):
+                return 2
+        token = None
+        for ask in _STEP.asks:           # in the list's order: the token before what it reads
+            if ask.optional:
+                continue
+            if ask.secret:
+                token = _token(args, ask, answers, scratch, redact, interactive)
+                ok = token is not None
+            elif ask.listed:
+                ok = _pull(args, ask, answers, token, redact, interactive)
+            else:
+                ok = _answer(ask, answers, getattr(args, ask.key), interactive)
+            if not ok:
                 return 2
         reviewer = _reviewer(args, answers, settings, redact, interactive)
         if not reviewer:
             return 2
-        secret = next(ask for ask in _STEP.asks if ask.secret)
-        if not args.token and not try_command.token_file(scratch)[0]:   # no file, no environment
-            if not _answer(secret, answers, "", interactive):
-                return 2
-        token, wrong = try_command.token_file(scratch, args.token, answers.pop("token", ""))
-        if token is None:
-            print(f"   {try_command._line(redact, wrong)}")
-            return 2
-        redact.add_file(token)
         print(f"  one reviewer turn on {try_command._line(redact, answers['repo'])}"
               f"#{answers['pr']}. Nothing is posted; nothing is installed.")
         code = try_command.run(redact, repo=answers["repo"], number=int(answers["pr"]),
