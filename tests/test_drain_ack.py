@@ -79,9 +79,9 @@ class DrainAck(unittest.TestCase):
             return actions.drain_confirmed(self.loop, "reviewer", shown)
 
     def run_id(self):
-        path = run_supervisor.production_ledger()
-        import sqlite3
-        with sqlite3.connect(path) as con:
+        from diaktoros.state import ledger
+        # ledger.connect closes its connection (sqlite3's own ``with`` only commits).
+        with ledger.connect(run_supervisor.production_ledger()) as con:
             return con.execute("SELECT id FROM runs WHERE repo=? AND pr=7 AND seat='reviewer'",
                                (t.REPO,)).fetchone()[0]
 
