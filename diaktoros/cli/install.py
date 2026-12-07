@@ -869,17 +869,28 @@ def _init_install_shims(loop: dict, path, previous_config, previous_routes: dict
         return 2
 
 
-def _init_install(args, loop: dict) -> list | int:
-    """Config, routes, shims and hooks, as one install: the hooks' lines, or the exit code of
-    a step that refused and took its writes back.
+def _init_install(args, raw: dict) -> tuple | int:
+    """Verify, then config, routes, shims and hooks, as one install: ``(loop, the hooks'
+    lines)``, or the exit code of a step that refused and took its writes back.
+
+    Run inside ``install_marker.held()``, and that is why the checks are made here, again,
+    though ``cmd_init`` has made them once (#2938 review F12): whether the loop exists and who
+    owns its routes is only true while no other install or removal can run. Checked only
+    before the lock, another ``init`` could finish in between, and this one would then write
+    over it and, if a later step failed, take the other's config "back".
 
     The loop is marked as installing from before the first write until the hooks are in
     (``config.install_marker``, #2923), so a run that dies between those steps leaves a loop
     every reader refuses, not one that looks installed. What follows this (the arming ping, the
     watchdog job) reports its own failure and is redone by ``setup`` or by hand."""
+    if isinstance(verified := _init_verify(args, raw), int):
+        return verified
+    loop, _shim_lines = verified
+    if (code := _init_preflight(args, loop)) is not None:
+        return code
     previous_config = None
     previous_routes = {name: routes.route(name) for name in cli_common._routes_of(loop).values()}
-    with install_marker.install(loop["id"]) as finished:
+    with install_marker.marked(loop["id"]) as finished:
         if isinstance(written := _init_write(loop, previous_config, previous_routes), int):
             return written
         path, written_routes = written
@@ -894,7 +905,7 @@ def _init_install(args, loop: dict) -> list | int:
             print(f"the install finished, but its marker could not be removed ({still_marked}). "
                   "The loop is not run until that is removed by hand.")
             return 2
-    return hook_lines
+    return loop, hook_lines
 
 
 def cmd_init(args) -> int:
@@ -923,14 +934,12 @@ def cmd_init(args) -> int:
     if (code := _init_raw_knobs(args, d, raw)) is not None:
         return code
     if isinstance(verified := _init_verify(args, raw), int):
-        return verified
-    loop, shim_lines = verified
+        return verified                 # refused with nothing written, not even the lock
     if args.dry_run:
-        return _init_dry_run(args, loop, shim_lines)
-    if (code := _init_preflight(args, loop)) is not None:
-        return code
+        return _init_dry_run(args, *verified)
     try:
-        installed = _init_install(args, loop)
+        with install_marker.held(make_dir=True):
+            installed = _init_install(args, raw)       # verified again, now that nothing moves
     except install_marker.Busy:
         print("refused: another `init` or `uninstall` is running on this host right now; wait "
               "for it, then run this again")
@@ -940,7 +949,8 @@ def cmd_init(args) -> int:
         return 2
     if isinstance(installed, int):
         return installed
-    for line in installed:
+    loop, hook_lines = installed
+    for line in hook_lines:
         print(f"  {line}")
     if (code := _init_ingress_and_schedule(args, loop)) is not None:
         return code

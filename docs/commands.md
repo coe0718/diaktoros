@@ -823,7 +823,9 @@ loop back unfinished, not as one that runs.
 (`~/.hermes/diaktoros.d/install.lock`, which is never deleted) while they work. A second one
 waits a couple of seconds and is then refused with "another `init` or `uninstall` is running on
 this host right now". If something other than a plain file is at the lock's path, both refuse
-and name it for removal.
+and name it for removal. [`backup`](#backup) holds the same lock for the moment it reads the
+loop files, and [`restore`](#restore) while it puts files back, so neither sees or writes a
+loop halfway through an install; either is refused while one is running.
 
 ```bash
 hermes dk init --repo "<owner>/<repository>" --fixer "<fixer-login>" --reviewer "<reviewer-login>" --fixer-profile "<fixer-profile>" --reviewer-profile "<reviewer-profile>" --read-token "<reader-login>" --token "<reader-login>=<absolute-reader-token-file>" --token "<reviewer-login>=<absolute-reviewer-token-file>" --token "<fixer-login>=<absolute-fixer-token-file>" --host "<gateway-origin>" --hooks --admin-token "<reader-login>" --schedule 15m --dry-run

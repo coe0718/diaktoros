@@ -382,7 +382,13 @@ def _take_back(loop_id: str, admin: str, interactive: bool, dry_run: bool) -> in
     install can run again. ``None`` then; else the exit code setup stops with. Never unattended:
     ``--yes`` answers the questions of an install, not whether to remove one. And never in a dry
     run, which asks nothing and removes nothing."""
-    if install_marker.busy():
+    try:
+        running = install_marker.busy()
+    except install_marker.Unusable as exc:
+        print(f"   ❌ loop {loop_id!r} has not finished installing, and it cannot be taken back "
+              f"yet: {exc}. Remove that, then run setup again")
+        return 2
+    if running:
         print(f"   ❌ loop {loop_id!r} has not finished installing, and an `init` or `uninstall` "
               "is running on this host right now. Wait for it, then run setup again")
         return 2

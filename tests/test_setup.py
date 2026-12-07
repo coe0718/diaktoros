@@ -509,6 +509,135 @@ class Setup(unittest.TestCase):
             self.assertEqual(elsewhere.read_text(), "not ours")
             self.assertEqual(config.load_id(LOOP_ID)["repo"], t.REPO)
 
+    def test_an_install_that_finished_while_this_one_waited_is_not_written_over(self):
+        """#2938 review F12: init checked that the loop did not exist before it took the lock.
+        Another init could finish in between; this one then wrote over it and, when a later
+        step failed, took the other's config "back". The checks are now made under the lock."""
+        from diaktoros import routes
+        from diaktoros.config import install_marker
+        from diaktoros.gate import shims as gate_shims
+        real, waited = install_marker.held, []
+
+        def held(make_dir=False):
+            if make_dir and not waited:               # this init is about to take the lock:
+                waited.append(True)                   # the other one runs to its end first
+                rc, out = self.setup_cli(*self.flags())
+                self.assertEqual(rc, 0, out)
+                waited.append(LOOP_FILE.read_text())
+            return real(make_dir)
+        real_shims = gate_shims.install
+
+        def fail_for_the_late_one(loop, dry_run=False, **kw):
+            if dry_run or len(waited) < 2:
+                return real_shims(loop, dry_run=dry_run, **kw)
+            raise OSError("disk full")                # only a write by the late init reaches this
+        with patch.object(install_marker, "held", side_effect=held), \
+                patch.object(gate_shims, "install", side_effect=fail_for_the_late_one):
+            rc, out = self.setup_cli(*self.flags())
+        self.assertEqual(rc, 2, out)
+        self.assertIn(f"refused: loop {LOOP_ID!r} already exists", out)
+        self.assertNotIn("taken back", out)
+        self.assertEqual(LOOP_FILE.read_text(), waited[1], "the finished install is as it was")
+        loop = config.load_id(LOOP_ID)
+        self.assertTrue(all(routes.route(seat["route"]) for seat in loop["seats"].values()))
+        self.assertEqual(install_marker.state(LOOP_ID), "")
+
+    def test_setup_names_a_lock_it_cannot_use_when_a_loop_needs_taking_back(self):
+        """#2938 review F11: with something other than a file at the lock's path, setup on an
+        unfinished loop raised instead of saying what init and uninstall say."""
+        from diaktoros.config import install_marker
+        lock = t.LOOPS_DIR / install_marker.LOCK
+        self.interrupted()
+        kept = lock.read_bytes()
+        lock.unlink()
+        os.mkfifo(lock)
+        try:
+            at_terminal = [flag for flag in self.flags() if flag != "--yes"]
+            with patch("builtins.input", return_value="y"), \
+                    patch.object(sys.stdin, "isatty", return_value=True):
+                asked = self.setup_cli(*at_terminal)
+            dry = self.setup_cli(*self.flags(), "--dry-run")
+        finally:
+            lock.unlink()
+            lock.write_bytes(kept)
+        self.assertEqual(asked[0], 2, asked[1])
+        self.assertIn(f"it cannot be taken back yet: {lock} is not a regular file. Remove that, "
+                      "then run setup again", asked[1])
+        self.assertNotIn("Take it back", asked[1])
+        self.assertNotIn("Traceback", asked[1] + dry[1])
+        self.assertTrue(LOOP_FILE.exists())
+        t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
+
+    def test_a_backup_holds_each_config_and_its_marker_as_they_were_at_one_moment(self):
+        """#2938 review F10: the backup noted "not marked" when it listed a finished loop and
+        read the config later. Removed and installed again in between, the archive held the
+        new, unfinished config with no marker. Both are now read at once, under the lock."""
+        import tarfile
+        import tempfile
+        from diaktoros.config import install_marker
+        from diaktoros.state import backup
+        rc, out = self.setup_cli(*self.flags())
+        self.assertEqual(rc, 0, out)
+        finished = LOOP_FILE.read_bytes()
+        real = backup._listed_files
+
+        def listed_then_replaced(loops):
+            files = real(loops)
+            t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
+            LOOP_FILE.write_text("{}")                 # a new install that stopped partway
+            install_marker.path(LOOP_ID).touch()
+            return files
+        with tempfile.TemporaryDirectory() as temp:
+            archive = pathlib.Path(temp) / "backup.tar.gz"
+            with patch.object(backup, "_listed_files", side_effect=listed_then_replaced):
+                backup.create(archive)
+            manifest = backup.read_manifest(archive)
+            listed = {entry["path"]: entry["member"] for entry in manifest["files"]}
+            self.assertNotIn(str(install_marker.path(LOOP_ID)), listed)
+            with tarfile.open(archive) as tar:
+                self.assertEqual(tar.extractfile(listed[str(LOOP_FILE)]).read(), finished,
+                                 "the config of the moment it was listed, not the later one")
+        install_marker.path(LOOP_ID).unlink()
+        LOOP_FILE.unlink()
+
+    def test_a_backup_and_a_restore_are_refused_while_a_loop_is_being_installed(self):
+        import subprocess
+        import tempfile
+        from diaktoros.state import backup
+        rc, out = self.setup_cli(*self.flags())
+        self.assertEqual(rc, 0, out)
+        with tempfile.TemporaryDirectory() as earlier:
+            made = pathlib.Path(earlier) / "earlier.tar.gz"
+            backup.create(made)
+            before = LOOP_FILE.read_bytes()
+            self._refused_while_held(backup, made, before, subprocess, tempfile)
+
+    def _refused_while_held(self, backup, made, before, subprocess, tempfile):
+        holder = subprocess.Popen(
+            [sys.executable, "-c",
+             f"import sys, time\nsys.path.insert(0, {str(pathlib.Path(__file__).parents[1])!r})\n"
+             "from diaktoros.config import install_marker\n"
+             "with install_marker.held():\n    print('held', flush=True)\n    time.sleep(600)\n"],
+            stdout=subprocess.PIPE, text=True, env=dict(os.environ))
+        self.addCleanup(holder.communicate)
+        self.addCleanup(holder.kill)
+        self.assertEqual(holder.stdout.readline(), "held\n")
+        with tempfile.TemporaryDirectory() as temp:
+            archive = pathlib.Path(temp) / "backup.tar.gz"
+            with self.assertRaisesRegex(backup.BackupError, "being installed or removed"):
+                backup.create(archive)
+            self.assertFalse(archive.exists())
+            LOOP_FILE.write_bytes(before + b" ")              # so a restore would change it
+            with self.assertRaisesRegex(backup.NothingWritten, "being installed or removed"):
+                backup.put_files(made, backup.read_manifest(made))
+            self.assertEqual(LOOP_FILE.read_bytes(), before + b" ", "nothing was put back")
+            holder.kill()
+            holder.wait(timeout=30)
+            backup.create(archive)
+            self.assertTrue(archive.exists())
+            backup.put_files(made, backup.read_manifest(made))
+            self.assertEqual(LOOP_FILE.read_bytes(), before)
+
     def test_an_install_whose_marker_cannot_be_removed_says_so_and_the_loop_is_not_run(self):
         import shutil
         from diaktoros.config import install_marker

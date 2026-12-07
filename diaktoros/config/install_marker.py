@@ -115,12 +115,39 @@ def _lock() -> int:
 
 
 def busy() -> bool:
-    """Whether an install or removal is running on this host right now."""
+    """Whether another process is installing or removing a loop on this host right now.
+    ``Unusable`` (the lock's path holds something that is not a plain file) is the caller's."""
     try:
-        os.close(_lock())
-        return False
+        with held():
+            return False
     except Busy:
         return True
+
+
+_HELD = 0       # how many ``held`` blocks this process is inside: the lock is taken once
+
+
+@contextlib.contextmanager
+def held(make_dir: bool = False):
+    """Hold the host's install lock for the block: no ``init`` or ``uninstall`` begins or ends
+    a write meanwhile. For whoever must see a config and its marker as they are together
+    (``init`` checking what exists before it writes, ``backup`` reading them). Raises ``Busy``
+    or ``Unusable``. A block inside another in the same process holds the one lock. With no
+    directory of loops there is nothing to hold, unless ``make_dir`` (``init``) makes it."""
+    global _HELD
+    if make_dir:
+        try:
+            _dir().mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise Unusable(f"{_dir()} cannot be made ({exc.strerror or exc})") from None
+    fd = _lock() if not _HELD and _dir().is_dir() else None
+    _HELD += 1
+    try:
+        yield
+    finally:
+        _HELD -= 1
+        if fd is not None:
+            os.close(fd)
 
 
 def _remove(marker: pathlib.Path) -> str:
@@ -138,34 +165,38 @@ def _remove(marker: pathlib.Path) -> str:
 
 
 @contextlib.contextmanager
-def install(loop_id: str):
-    """Hold the lock and mark ``loop_id`` for the block; yields ``finished``, to call after the
+def marked(loop_id: str):
+    """Mark ``loop_id`` for the block, inside ``held``; yields ``finished``, to call after the
     last step: it removes the marker and returns ``""``, or why the marker is still there (the
     loop then stays refused). Leaving without it keeps the marker when the config exists (the
     install stopped partway) and removes it when the config does not (nothing was left behind,
-    or it was all taken back). Raises ``Busy`` or ``Unusable`` before anything is written."""
-    _dir().mkdir(parents=True, exist_ok=True)
-    marker, fd = path(loop_id), _lock()
+    or it was all taken back). ``Unusable`` when the marker cannot be made."""
+    marker = path(loop_id)
     done: list[bool] = []
 
     def finished() -> str:
         why = _remove(marker)
         done.append(not why)
         return why
+    if not os.path.lexists(marker):             # one left by an earlier install is used as it is
+        try:
+            os.close(os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+        except OSError as exc:
+            raise Unusable(f"{marker} cannot be made ({exc.strerror or exc})") from None
+    _OPEN.add(loop_id)
     try:
-        if not os.path.lexists(marker):         # one left by an earlier install is used as it is
-            try:
-                os.close(os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                                 0o600))
-            except OSError as exc:
-                raise Unusable(f"{marker} cannot be made ({exc.strerror or exc})") from None
-        _OPEN.add(loop_id)
         yield finished
     finally:
         _OPEN.discard(loop_id)
         if not done and not (_dir() / f"{loop_id}.json").exists():
             _remove(marker)
-        os.close(fd)
+
+
+@contextlib.contextmanager
+def install(loop_id: str):
+    """``held`` and ``marked`` together, for an install that has nothing to check in between."""
+    with held(make_dir=True), marked(loop_id) as finished:
+        yield finished
 
 
 @contextlib.contextmanager
@@ -176,19 +207,15 @@ def removing(loop_id: str):
     was none). The marker goes only when the config has gone, and while the lock is still
     held, so never from under an install that began later. Raises ``Busy`` or ``Unusable``."""
     from . import _names_one_file
-    if not _dir().is_dir():         # no directory of loops: no loop, no marker, nothing to hold
-        yield []
-        return
-    fd = _lock()
     named = _names_one_file(loop_id)
     left: list[str] = []
-    if named:
-        _OPEN.add(loop_id)
-    try:
-        yield left
-    finally:
-        _OPEN.discard(loop_id)
-        if named and state(loop_id) and not (_dir() / f"{loop_id}.json").exists():
-            if why := _remove(path(loop_id)):
-                left.append(why)
-        os.close(fd)
+    with held():
+        if named:
+            _OPEN.add(loop_id)
+        try:
+            yield left
+        finally:
+            _OPEN.discard(loop_id)
+            if named and state(loop_id) and not (_dir() / f"{loop_id}.json").exists():
+                if why := _remove(path(loop_id)):
+                    left.append(why)
