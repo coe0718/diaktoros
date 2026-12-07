@@ -17,7 +17,7 @@ from __future__ import annotations
 import time
 import uuid
 
-from . import config, drain_ack, gate, gh, review_kick, routes, transition
+from . import config, drain_ack, drain_redrive, gate, gh, review_kick, routes, transition
 from . import state as state_mod
 from .util import log
 
@@ -261,7 +261,7 @@ def _unsettled(st: state_mod.LoopState, seat: str, key: str, entry: dict, curren
     or was stopped. The gateway saved the delivery for the watchdog to re-drive, so the same
     request may still start a run. ``uncertain``, never ``not started``; a claim the gate left queued is marked an
     unverified POST, as an unanswered one is, and never handed back. The re-drive settles it
-    (``drain_ack.await_redrive``, #2937 review, F7): one that starts the run consumes the mark,
+    (``drain_redrive``, #2937 review, F7): one that starts the run consumes the mark,
     and one that ends in a settled decline puts the entry back as it was before the claim, unless
     a newer request has replaced the mark since."""
     reads = "; ".join(ack.get("reads") or []) or "no detail"
@@ -277,8 +277,8 @@ def _unsettled(st: state_mod.LoopState, seat: str, key: str, entry: dict, curren
                           "reconciliation required until the re-drive settles it")
         try:
             if give_back is not None:
-                drain_ack.await_redrive(st, entry["drain"]["id"], seat=seat, key=key,
-                                        marker=marked[0], give_back=give_back)
+                drain_redrive.await_redrive(st, entry["drain"]["id"], seat=seat, key=key,
+                                            marker=marked[0], give_back=give_back)
         except Exception as exc:  # noqa: BLE001 - the mark stands for manual reconciliation
             log(f"{key}: the re-drive cannot settle the mark ({type(exc).__name__}: {exc})")
     return ANSWERED

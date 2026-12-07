@@ -61,7 +61,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request
 
 from .. import envnames, util
-from . import flags
+from . import flags, marked_loops
 
 # Seat identity: *who* a seat is. A profile decides the model, the budget and the credentials the
 # run happens with; a login decides the GitHub attribution. Both are per loop — two repositories can
@@ -1215,6 +1215,7 @@ def load_file(path: pathlib.Path) -> dict:
         raise ConfigError(f"{path}: malformed loop file ({type(exc).__name__}: {exc})") from exc
 
 
+@marked_loops.guarded
 def load_id_for_reader_repair(loop_id: str, reader: str) -> dict | None:
     """The loop ``set --read-token`` may repair: one whose *only* defect is a missing reader.
 
@@ -1253,6 +1254,7 @@ def config_file_id(name: str) -> str | None:
     return path.stem if path.suffix == ".json" and _names_one_file(path.stem) else None
 
 
+@marked_loops.guarded
 def load_id(loop_id: str) -> dict:
     if not _names_one_file(loop_id):
         raise ConfigError('loop ID must name one config file')
@@ -1267,6 +1269,7 @@ def load_id(loop_id: str) -> dict:
     return loop
 
 
+@marked_loops.lists
 def all_loops() -> list[dict]:
     """Every readable loop, sorted by id. A broken file raises — silently skipping a repo
     would mean silently not driving it, which is the failure mode this tool exists to kill."""
@@ -1350,6 +1353,7 @@ def loop_for_repo(full_name: str, warn=None) -> dict | None:
     return matches[0] if matches else None
 
 
+@marked_loops.guarded_repo
 def by_repo(full_name: str) -> dict | None:
     want = str(full_name or "").lower()
     matches = [loop for loop in all_loops() if loop['repo'] == want]
