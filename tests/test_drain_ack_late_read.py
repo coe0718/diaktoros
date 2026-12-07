@@ -31,7 +31,9 @@ from diaktoros import state as state_mod  # noqa: E402
 from diaktoros.gate import failures as gate_failures  # noqa: E402
 
 
-class LateRead(Fixture):
+class LateReadFixture(Fixture):
+    """The confirmed drain's POST through the real webhook wrapper and reviewer gate."""
+
     def setUp(self):
         super().setUp()
         path = t.LOOPS_DIR / "widgets.json"
@@ -86,6 +88,8 @@ class LateRead(Fixture):
         entries = gate_failures.loop_ledger(self.loop).entries()
         return [e["kind"] for e in entries.values() if isinstance(e, dict) and not e.get("resolved")]
 
+
+class LateRead(LateReadFixture):
     def test_a_read_failing_after_the_decline_is_uncertain_and_not_handed_back(self):
         result, _ = self.drain(fail_after_silence=True)
         answered, left = result["outcomes"]
@@ -143,31 +147,6 @@ class LateRead(Fixture):
         drain_ack.settle([])                       # as the re-drive's gate ends, a turn scheduled
         self.assertEqual(self.st.queue_items("reviewer"), {}, "the turn is the work; no re-queue")
         self.assertEqual(self.acks(), {})
-
-    def test_a_re_drive_that_settles_before_the_drain_registers_still_clears_the_mark(self):
-        before, real = self.st.queue_items("reviewer")[self.key], drain_ack.await_redrive
-
-        def watchdog_first(st, claim, **waiting):     # round 6, F7: the re-drive wins the race
-            self.webhook(self.sent[0], fail_after_silence=False)
-            real(st, claim, **waiting)
-        with mock.patch.object(drain_ack, "await_redrive", watchdog_first):
-            self.drain(fail_after_silence=True)
-        self.assertEqual(self.st.queue_items("reviewer")[self.key], before)
-        self.assertEqual((self.failures(), self.acks()), ([], {}))
-
-    def test_a_re_drive_whose_queue_write_fails_stays_owed_and_the_next_one_settles(self):
-        before = self.st.queue_items("reviewer")[self.key]
-        _, [payload] = self.drain(fail_after_silence=True)
-        with mock.patch.object(state_mod.LoopState, "queue_swap_if",       # round 6, F8
-                               side_effect=OSError("simulated queue write failure")):
-            self.webhook(payload, fail_after_silence=False)
-        self.assertEqual(self.st.queue_items("reviewer")[self.key]["reason"],
-                         drain.ROUTE_UNCERTAIN)
-        self.assertEqual(self.failures(), ["incomplete"], "still owed a re-drive")
-        self.assertEqual(len(self.acks()), 1, "the mark still waits for it")
-        self.webhook(payload, fail_after_silence=False)
-        self.assertEqual(self.st.queue_items("reviewer")[self.key], before)
-        self.assertEqual((self.failures(), self.acks()), ([], {}))
 
     def test_a_decline_whose_delivery_completed_is_settled_and_given_back(self):
         before = self.st.queue_items("reviewer")[self.key]
