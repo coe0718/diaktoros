@@ -371,9 +371,11 @@ class Start(unittest.TestCase):
         self.assertEqual(code, 0, "the third try is still a try")
 
     def test_an_unreadable_address_at_the_number_prompt_leaves_the_repository_as_it_was(self):
-        # Asked again, like anything else typed there that is no answer (#2930). What must not
-        # happen: the address's repository sticking, so that a number picked from the list
-        # shown for acme/widgets is then read in another repository.
+        # Asked again, like anything else typed there that is no answer. #2930 asked for a stop
+        # here; the maintainer decided on the re-ask (his comment on PR #2929: "asked again, same
+        # as a bad number. The repository must not change on a refused answer"). So what must not
+        # happen is the address's repository sticking: a number picked from the list shown for
+        # acme/widgets would then be read in another repository.
         code, out = self.start(typed=["acme/widgets", TOKEN,
                                       "https://github.com/acme/gadgets/pull/8", "7", "n"])
         self.assertEqual(code, 0, out)
