@@ -83,12 +83,24 @@ def context(payload: dict):
 
 def _record_decisions(loop: dict, payload: dict) -> None:
     """From here on, every ``silence(reason)`` in this process is appended to the loop's
-    gate-decisions.jsonl (#209)."""
+    gate-decisions.jsonl (#209), and answers the confirmed drain claim the payload carries."""
     from .. import util
     from . import decisions
     name = pathlib.Path(sys.argv[0] or "gate").stem or "gate"
-    util.set_decision_recorder(lambda reason, decision: decisions.record(
-        loop, name, payload, decision, reason))
+    from .. import drain_ack
+    claim = drain_ack.claim_of(payload)
+
+    def recorder(reason: str, decision: str) -> None:
+        try:
+            decisions.record(loop, name, payload, decision, reason)
+        finally:
+            # A confirmed drain's claim (#1417) hears why the gate started no run of its own:
+            # an early refusal, a hold or a decline (#2937 review, F4). A scheduled turn
+            # (``accepted``) is answered by ``block_pr_agent`` (``_answer_drain``), never here.
+            if claim and decision != "accepted":
+                drain_ack.decline(state_mod.state_for(loop), claim, reason, decision)
+
+    util.set_decision_recorder(recorder)
 
 
 def pr_of(payload: dict) -> dict:
@@ -322,7 +334,7 @@ def block_pr_agent(loop: dict, st: state_mod.LoopState, seat: str,
     A fixer turn on a loop without unattended pushes is held instead (``hold_fixer_push_off``),
     and ``on_push_off`` (when given) is the notice sent in place of ``on_queued``.
     ``drain_claim`` is a confirmed drain's claim id from the route payload (#1417,
-    ``drain_ack.claim_of``): a scheduled turn acknowledges it (``_acknowledge_drain``).
+    ``drain_ack.claim_of``): a scheduled turn answers it (``_answer_drain``).
     """
     from ..run_supervisor import RECONSIDER_KEY, FixerPushDisabled
 
@@ -336,13 +348,10 @@ def block_pr_agent(loop: dict, st: state_mod.LoopState, seat: str,
             scheduled = outcome in SCHEDULED_OUTCOMES
             if scheduled:
                 # Only the gate removes its observed queue entry, and only once a turn is
-                # really armed (#729): a ``duplicate <state>`` scheduled nothing. A drain's
-                # claim is acknowledged only when this gate consumed that entry: if another
-                # event replaced or removed it during the enqueue, the turn scheduled here may
-                # be that event's, never this claim's (#2937 review, F1).
-                if st.queue_pop_if(seat, key, queued):
-                    _acknowledge_drain(loop, st, seat, number, head, turn_key, queued,
-                                       drain_claim, outcome)
+                # really armed (#729): a ``duplicate <state>`` scheduled nothing.
+                popped = st.queue_pop_if(seat, key, queued)
+                _answer_drain(loop, st, seat, number, head, turn_key, queued, drain_claim,
+                              outcome, popped)
             else:
                 on_queued = None   # no "queued" notice for a turn that will never run
                 # Keep the observed row, but say why: the watchdog must tell this confirmed
@@ -398,25 +407,35 @@ def _hold_push_off(loop: dict, st: state_mod.LoopState, seat: str, number: int,
     return (f"{seat} turn held: {reason}", "held")
 
 
-def _acknowledge_drain(loop: dict, st: state_mod.LoopState, seat: str, number: int, head: str,
-                       turn_key: str, queued, claim: str, outcome: str) -> None:
-    """Acknowledge a confirmed drain's claim for a turn this gate scheduled (#1417).
+def _answer_drain(loop: dict, st: state_mod.LoopState, seat: str, number: int, head: str,
+                  turn_key: str, queued, claim: str, outcome: str, popped: bool) -> None:
+    """Answer a confirmed drain's claim for a turn this gate scheduled (#1417, ``drain_ack``).
 
-    Called only after this gate removed the entry it observed (``queue_pop_if``), and written
-    only when that entry is the claim, at this head: a replaced entry, a re-drive, or a payload
-    field no drain claim matches writes nothing. Never
-    fails the gate: a turn is scheduled either way, and a missing acknowledgement only makes the
+    Acknowledged as this claim's start only when the entry this gate observed is the claim, at
+    this head, this gate consumed it (``popped``), and its own enqueue armed the run
+    (``enqueued`` or ``rearmed``). A ``pending`` run was armed by another event first, and a
+    consumed entry does not make that run this claim's; nor does a run scheduled after another
+    event replaced or removed the entry (#2937 review, F1). Those write the reason instead.
+    Never fails the gate: a turn is scheduled either way, and a missing record only makes the
     drain report it as not started."""
-    drain = queued.get("drain") if isinstance(queued, dict) else None
-    if not claim or not isinstance(drain, dict) or drain.get("id") != claim \
-            or queued.get("head") != head:
+    if not claim:
         return
     from .. import drain_ack
+    drain = queued.get("drain") if isinstance(queued, dict) else None
+    ours = isinstance(drain, dict) and drain.get("id") == claim and queued.get("head") == head
     try:
-        drain_ack.acknowledge(loop, st, claim, seat=seat, key=seat_key(loop, number),
-                              number=number, head=head, turn_key=turn_key, outcome=outcome)
+        if ours and popped and outcome != "pending":
+            drain_ack.acknowledge(loop, st, claim, seat=seat, key=seat_key(loop, number),
+                                  number=number, head=head, turn_key=turn_key, outcome=outcome)
+        elif not (ours and popped):
+            drain_ack.decline(st, claim, f"another request replaced or removed this claim before "
+                              f"the gate consumed it; the {seat} turn it scheduled for head "
+                              f"{head[:7]} ({outcome}) is that request's", "accepted")
+        else:
+            drain_ack.decline(st, claim, f"a {seat} turn for head {head[:7]} was already pending, "
+                              "armed by another event; this claim armed nothing new", "accepted")
     except Exception as exc:  # noqa: BLE001 - the turn is scheduled; the drain says not started
-        log(f"#{number} @ {head[:7]} {seat} drain acknowledgement not written: "
+        log(f"#{number} @ {head[:7]} {seat} drain answer not written: "
             f"{type(exc).__name__}: {exc}")
 
 

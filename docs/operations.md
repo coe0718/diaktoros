@@ -1092,9 +1092,12 @@ page's confirmed control for it is a follow-up. A drain
 would start queued work for a seat and may lead to GitHub writes. Its core entry point now
 binds the confirmed queue snapshot (#1047: if the seat's queue changed, nothing starts) and
 reports each queued run's outcome; the page's control for it is a follow-up too. It reports a
-run as started only when the gate acknowledged that drain's claim, naming the run (#1417); a
-request the route accepted without that acknowledgement is reported as not started, with what
-the queue says now, and an acknowledged start whose run id could not be read is uncertain. The watchdog's sweep and `hermes dk drain` send no claim, so they still
+run as started only when the gate acknowledged that drain's claim, naming the run (#1417). A
+gate that started no run of its own says why (a refusal, a hold, or a run another event had
+already armed at that head), and the drain reports that reason as not started and puts an entry
+the gate left back in the queue unclaimed. A request the route accepted with no answer from the
+gate is reported as not started, with what the queue says now, and a claim it left queued is
+marked an unverified POST. An acknowledged start whose run id could not be read is uncertain. The watchdog's sweep and `hermes dk drain` send no claim, so they still
 read a start from the queue entry leaving the queue. These are disclosed refusals, not
 inert buttons or weaker gates. The CLI still calls those core entry points through the shared
 host owner; `review --another-round` remains CLI-only. CLI drain exits 0 when the watchdog script returned, and prints that

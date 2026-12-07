@@ -417,7 +417,8 @@ def drain_confirmed(loop, seat, expected):
     queue, nothing is started, dropped or pruned (``stale``). Otherwise the watchdog's own
     per-entry checks run, up to the seat's free slots, and each queued entry is reported:
     ``started`` (the gate acknowledged this drain's claim, naming the run), ``not started``
-    (the route accepted the POST, but the gate scheduled no turn for this claim), ``left``
+    (the route accepted the POST, but the gate scheduled no turn for this claim; with the
+    gate's reason when it recorded one, ``drain_ack.decline``), ``left``
     (still queued), ``dropped`` (no longer a valid request) or ``uncertain`` (a POST that may
     have been sent, or an acknowledged start whose run id could not be read). Nothing process-wide changes: the GitHub budget, log lines and decision
     recorder are this call's (``gh.gate_scope``, ``util.gate_call``), as for the review entry

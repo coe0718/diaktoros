@@ -166,7 +166,7 @@ def _wake(loop: dict, st: state_mod.LoopState, seat: str, key: str, entry: dict,
     # entry, after Supervisor.enqueue succeeds. Never pop a replacement here.
     current = st.queue_items(seat).get(key)
     if posted and bound:
-        return _confirmed_answer(st, seat, key, entry, current, head, note)
+        return _confirmed_answer(st, seat, key, entry, current, head, note, give_back)
     if posted and current is None:
         st.note(f"drained {seat} for {key}")
         if not quiet:
@@ -190,18 +190,21 @@ def _wake(loop: dict, st: state_mod.LoopState, seat: str, key: str, entry: dict,
 
 
 def _confirmed_answer(st: state_mod.LoopState, seat: str, key: str, entry: dict, current,
-                      head: str, note) -> str:
+                      head: str, note, give_back: dict | None = None) -> str:
     """A confirmed drain's 2xx (#1417): ``started`` only with the gate's acknowledgement of
     this claim (``drain_ack.take``), naming the run (an acknowledgement without the run's id is
-    ``uncertain``); otherwise ``not started``, with what the
-    queue says now. The entry's removal, or a run in the ledger at the same head, is never read
-    as a start: a newer request or an unrelated same-head run looks the same.
+    ``uncertain``); ``not started`` with the gate's own reason when it declined the claim
+    (``_declined``); otherwise ``not started``, with what the queue says now. The entry's
+    removal, or a run in the ledger at the same head, is never read as a start: a newer request
+    or an unrelated same-head run looks the same.
 
-    A claim the gate left untouched is marked as the sweep marks it, an unverified POST: a
-    fresh entry, so no reader holding the pre-claim entry can send it again. An entry the gate
-    (or a newer request) replaced is left as it is."""
+    A claim the gate left untouched with no answer recorded is marked as the sweep marks it, an
+    unverified POST: a fresh entry, so no reader holding the pre-claim entry can send it again.
+    An entry the gate (or a newer request) replaced is left as it is."""
     st.note(f"drained {seat} for {key}")
     ack = drain_ack.take(st, entry["drain"]["id"])
+    if ack is not None and ack.get("started") is False:
+        return _declined(st, seat, key, entry, current, head, note, ack, give_back)
     if ack is not None and ack.get("run"):
         note(key, "started", f"the gate scheduled run {ack['run']} for head {head[:7]} "
                              f"({ack.get('outcome')})")
@@ -228,6 +231,23 @@ def _confirmed_answer(st: state_mod.LoopState, seat: str, key: str, entry: dict,
                                                 entry.get("url", ""), ROUTE_UNCERTAIN):
         note(key, "left", "the gate left it queued: marked an unverified POST — manual "
                           "reconciliation required")
+    return ANSWERED
+
+
+def _declined(st: state_mod.LoopState, seat: str, key: str, entry: dict, current, head: str,
+              note, ack: dict, give_back: dict | None) -> str:
+    """The gate answered this claim without starting a run of its own (``drain_ack.decline``,
+    #2937 review, F4): ``not started``, with the gate's reason. The POST is accounted for, so a
+    claim the gate left queued goes back to the queue as it was before the claim (``give_back``),
+    never marked an unverified POST. An entry the gate (or a newer request) replaced or removed
+    is left as it is."""
+    now = "" if current is None or current == entry else \
+        f"; the queue now says: {current.get('reason') or 'a newer request'}"
+    note(key, "not started", f"the gate answered the request for head {head[:7]}: "
+                             f"{ack.get('reason') or ack.get('decision') or 'declined'}{now}")
+    if current == entry and give_back is not None and st.queue_swap_if(seat, key, entry,
+                                                                       give_back):
+        note(key, "left", "the gate left it queued: back in the queue, no longer claimed")
     return ANSWERED
 
 

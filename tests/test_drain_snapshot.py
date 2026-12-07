@@ -53,7 +53,7 @@ class Drain(unittest.TestCase):
     def answer(self, consume=True):
         """The route POST: when ``consume``, the gate queues the run, as a real gate does: a run
         ledger row for the PR, head and seat, the queue entry taken, and the drain's claim
-        acknowledged (#1417, the gate's own ``_acknowledge_drain``)."""
+        acknowledged (#1417, the gate's own ``_answer_drain``)."""
         def fire(route, event, payload, tag, host, on_attempt=None, on_unsent=None):
             self.fired.append(tag)
             if on_attempt:
@@ -66,9 +66,9 @@ class Drain(unittest.TestCase):
                 key = f"{t.REPO}#{number}"
                 seen = self.st().queue_items(seat).get(key)
                 self.gate_queues(number, head, seat)
-                self.st().queue_pop(seat, key)
-                gate._acknowledge_drain(self.loop(), self.st(), seat, number, head, "", seen,
-                                        drain_ack.claim_of(payload), "enqueued")
+                popped = self.st().queue_pop_if(seat, key, seen)
+                gate._answer_drain(self.loop(), self.st(), seat, number, head, "", seen,
+                                   drain_ack.claim_of(payload), "enqueued", popped)
             return True
         return mock.patch.object(routes, "fire", side_effect=fire)
 

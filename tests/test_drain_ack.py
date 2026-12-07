@@ -112,7 +112,8 @@ class DrainAck(Fixture):
             self.st.queue_pop("reviewer", self.key)
         result = self.drain(before=replace_then_remove)
         self.assertEqual([o["outcome"] for o in result["outcomes"]], ["not started"])
-        self.assertIn("did not acknowledge this claim", result["outcomes"][0]["why"])
+        self.assertIn("another request replaced or removed this claim before the gate consumed it",
+                      result["outcomes"][0]["why"])
         self.assertEqual((result["ok"], result["status"], result["started"]), (False, "partial", 0))
         self.assertEqual(self.acks(), {})
 
@@ -133,7 +134,8 @@ class DrainAck(Fixture):
     def test_a_declined_turn_writes_no_acknowledgement(self):
         result = self.drain(enqueue=lambda *a, **k: "duplicate failed")
         self.assertEqual([o["outcome"] for o in result["outcomes"]], ["not started"])
-        self.assertIn("the queue now says: turn declined", result["outcomes"][0]["why"])
+        self.assertIn("the gate answered the request for head aaaaaaa: reviewer turn duplicate "
+                      "failed; the queue now says: turn declined", result["outcomes"][0]["why"])
         self.assertEqual((result["status"], result["started"]), ("partial", 0))
         self.assertEqual(self.acks(), {})
 
@@ -146,10 +148,14 @@ class DrainAck(Fixture):
         self.assertEqual(self.acks(), {})
 
     def test_a_claim_the_queue_entry_does_not_carry_is_never_acknowledged(self):
-        # Keyed by the claim: a forged or stale field matches no entry the gate observed.
-        result = self.drain(claim=uuid.uuid4().hex)
+        # Keyed by the claim: a forged or stale field matches no entry the gate observed. The
+        # gate answers it with its reason, never as a start, and no drain takes that answer.
+        forged = uuid.uuid4().hex
+        result = self.drain(claim=forged)
         self.assertEqual([o["outcome"] for o in result["outcomes"]], ["not started"])
-        self.assertEqual(self.acks(), {})
+        self.assertEqual(list(self.acks()), [forged])
+        self.assertIs(self.acks()[forged]["started"], False)
+        self.assertNotIn("run", self.acks()[forged])
 
     def fixer_drain(self, pushes: bool):
         """A confirmed fixer drain whose POST runs the real fixer gate (``gate_fixer.main``)."""

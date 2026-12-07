@@ -8,12 +8,17 @@ host with the route's secret, and GitHub never sets this field, so no outside se
 The run ledger keys a turn by repo, PR, head, seat and turn key, not by delivery, so a ledger row
 cannot say which POST queued it: an unrelated same-head run, or a replaced queue entry, looks the
 same (the #1407 review, rounds 4 to 6). The acknowledgement is what ties a start to one claim.
-``gate.block_pr_agent`` writes it only when it scheduled the turn and the queue entry it observed
-is the claimed one (``acknowledge``). The drain reads and removes it (``take``) and reports
-``started`` only when it is there.
+``gate.block_pr_agent`` writes it only when its own enqueue created or re-armed the turn
+(``enqueued`` or ``rearmed``, never a ``pending`` run another event armed) and it consumed the
+queue entry it observed, the claimed one (``acknowledge``). A gate that answered the claim any
+other way writes its reason instead (``decline``): an early refusal, a hold, or a scheduled turn
+that is not this claim's (#2937 review, F1 and F4). The drain reads and removes the record
+(``take``): ``started`` only with an acknowledgement, the gate's reason with a decline, and an
+unverified POST when the gate recorded nothing.
 
-The record lives in ``<state_dir>/drain-acks.json`` as ``{claim: {run, outcome, seat, key, head,
-at}}``. ``run`` is the run ledger's id for the turn, or None when the ledger could not be read.
+The record lives in ``<state_dir>/drain-acks.json`` as ``{claim: {started, run, outcome, seat,
+key, head, at}}`` for a start and ``{claim: {started: false, reason, decision, at}}`` for a
+decline. ``run`` is the run ledger's id for the turn, or None when the ledger could not be read.
 The newest ``KEEP`` records are kept, so an acknowledgement no drain took (a drain that stopped
 before it read its answer) does not grow the file without bound.
 """
@@ -48,20 +53,35 @@ def with_claim(payload: dict, claim: str) -> dict:
 def acknowledge(loop: dict, st, claim: str, *, seat: str, key: str, number: int, head: str,
                 turn_key: str, outcome: str) -> None:
     """Record that the gate scheduled the turn for ``claim`` (``outcome`` is the ledger's
-    ``enqueued``, ``rearmed`` or ``pending``). The caller has checked that this is a scheduled
-    turn and that the queue entry it observed carries this claim. Raises when it cannot write."""
-    record = {"run": _run_id(loop["repo"], number, head, seat, turn_key), "outcome": outcome,
-              "seat": seat, "key": key, "head": head, "at": time.time()}
-    path = st.dir / FILE
+    ``enqueued`` or ``rearmed``). The caller has checked that its own enqueue armed the turn and
+    that it consumed the queue entry carrying this claim. Raises when it cannot write."""
+    _write(st, claim, {"started": True,
+                       "run": _run_id(loop["repo"], number, head, seat, turn_key),
+                       "outcome": outcome, "seat": seat, "key": key, "head": head,
+                       "at": time.time()}, replace=True)
+
+
+def decline(st, claim: str, reason: str, decision: str = "declined") -> None:
+    """Record the gate's answer to ``claim`` when it started no run of its own: ``reason`` is
+    what the gate said (``util.silence``). Never replaces a record already written for the claim,
+    so an acknowledgement stands. Raises when it cannot write."""
+    _write(st, claim, {"started": False, "reason": reason, "decision": decision,
+                       "at": time.time()}, replace=False)
+
+
+def _write(st, claim: str, record: dict, *, replace: bool) -> None:
     with st.locked():
         data = _records(st)
+        if not replace and claim in data:
+            return
         data[claim] = record
         newest = sorted(data.items(), key=lambda item: _at(item[1]))[-KEEP:]
-        st.kv_set_strict(path, dict(newest))
+        st.kv_set_strict(st.dir / FILE, dict(newest))
 
 
 def take(st, claim: str) -> dict | None:
-    """The acknowledgement of ``claim``, removed from the file; None when the gate wrote none.
+    """The gate's record for ``claim`` (an acknowledgement or a decline), removed from the file;
+    None when the gate wrote none.
     A record that cannot be removed is not returned, so it is never read twice."""
     if not claim:
         return None

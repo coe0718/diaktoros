@@ -1,7 +1,9 @@
 """#2937 review: a confirmed drain's start is the gate's acknowledgement, and nothing looser.
 
 F1: another event replaces the claimed entry while the gate enqueues, queues its own same-head
-run and removes its replacement; the gate's ``pending`` is that run's, never this claim's. F2:
+run and removes its replacement; the gate's ``pending`` is that run's, never this claim's. Round
+2: another gate that read the same claimed entry arms its run first and this gate, finding that
+run ``pending``, removes the entry; a consumed entry does not make that run this claim's. F2:
 an acknowledgement whose run id could not be read is not a named start. F3: a 2xx without an
 acknowledgement still spends the free slot, so a second request is never sent past it.
 """
@@ -41,8 +43,24 @@ class Races(Fixture):
             result = self.drain(enqueue=enqueue_racing)
         self.assertTrue(self.run_id(), "the direct event's run is in the ledger at this head")
         self.assertEqual([o["outcome"] for o in result["outcomes"]], ["not started"])
-        self.assertIn("the entry left the queue without it", result["outcomes"][0]["why"])
+        self.assertIn("another request replaced or removed this claim", result["outcomes"][0]["why"])
         self.assertEqual((result["ok"], result["status"], result["started"]), (False, "partial", 0))
+        self.assertEqual(self.acks(), {})
+
+    def test_a_run_another_gate_armed_first_is_not_this_claims_start(self):
+        # #2937 round 2, F1: both gates read the claimed entry; the other one arms the run and
+        # has not yet removed the entry when this gate's enqueue finds the run pending.
+        def other_gate_first(loop, seat, number, head, **kwargs):
+            self.assertEqual(armed(self.loop, "reviewer", 7, t.HEAD_A), "enqueued")
+            return armed(loop, seat, number, head, **kwargs)
+        with mock.patch.object(run_supervisor.Supervisor, "_spawn"):
+            result = self.drain(enqueue=other_gate_first)
+        self.assertTrue(self.run_id(), "the other gate's run is in the ledger at this head")
+        self.assertEqual([o["outcome"] for o in result["outcomes"]], ["not started"])
+        self.assertIn("was already pending, armed by another event; this claim armed nothing new",
+                      result["outcomes"][0]["why"])
+        self.assertEqual((result["ok"], result["status"], result["started"]), (False, "partial", 0))
+        self.assertEqual(self.st.queue_items("reviewer"), {}, "this gate consumed the entry")
         self.assertEqual(self.acks(), {})
 
     def test_an_acknowledgement_without_a_run_id_is_uncertain_not_started(self):
