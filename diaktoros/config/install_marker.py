@@ -178,11 +178,24 @@ def marked(loop_id: str):
         why = _remove(marker)
         done.append(not why)
         return why
-    if not os.path.lexists(marker):             # one left by an earlier install is used as it is
-        try:
+    made = not os.path.lexists(marker)          # one left by an earlier install is used as it is
+    try:
+        if made:
             os.close(os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
-        except OSError as exc:
-            raise Unusable(f"{marker} cannot be made ({exc.strerror or exc})") from None
+        # The marker has to outlast a power cut that the config after it survives: its
+        # directory entry is on disk before the first write of the install begins. The config
+        # is written with its own directory sync, after its rename; without this one, that
+        # sync could be the first to carry the marker too, and a cut before it could keep the
+        # config and lose the marker (#2938 review F14).
+        directory = os.open(marker.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    except OSError as exc:
+        if made:
+            _remove(marker)
+        raise Unusable(f"{marker} cannot be made to last ({exc.strerror or exc})") from None
     _OPEN.add(loop_id)
     try:
         yield finished

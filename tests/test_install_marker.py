@@ -281,6 +281,51 @@ class Marker(unittest.TestCase):
                 pass
             self.assertEqual((left, config.config_dir().exists()), ([], False))
 
+    def test_the_marker_is_on_disk_before_the_install_writes_anything(self):
+        # Review F14 on #2938: the marker was created but its directory was not synced before
+        # the config was written, so a power cut could keep the config and lose the marker.
+        events, real_fsync, real_open = [], os.fsync, os.open
+
+        def fsync(fd):
+            events.append(("fsync", os.path.realpath(f"/proc/self/fd/{fd}")
+                           if os.path.exists("/proc/self/fd") else str(fd)))
+            return real_fsync(fd)
+
+        def opened(path, flags, *rest, **kw):
+            fd = real_open(path, flags, *rest, **kw)
+            events.append(("open", str(path)))
+            return fd
+        with unittest.mock.patch.object(install_marker.os, "fsync", side_effect=fsync), \
+                unittest.mock.patch.object(install_marker.os, "open", side_effect=opened):
+            with install_marker.install(LOOP_ID) as finished:
+                events.append(("write", str(self.config)))
+                self.config.write_text(self.body)
+                self.assertEqual(finished(), "")
+        order = [event[0] for event in events]
+        made = events.index(("open", str(self.marker)))
+        synced = order.index("fsync")
+        self.assertLess(made, synced, events)
+        self.assertLess(synced, order.index("write"), "synced before the install's first write")
+        self.assertEqual(events[synced - 1], ("open", str(self.marker.parent)),
+                         "and what is synced is the marker's directory")
+
+    def test_a_marker_that_cannot_be_made_to_last_stops_the_install_before_it_writes(self):
+        with unittest.mock.patch.object(install_marker.os, "fsync",
+                                        side_effect=OSError(5, "Input/output error")):
+            with self.assertRaisesRegex(install_marker.Unusable, "cannot be made to last"):
+                with install_marker.install(LOOP_ID):
+                    self.fail("went on with a marker that may not survive")
+        self.assertFalse(os.path.lexists(self.marker), "the marker it made is taken away again")
+        self.assertFalse(self.config.exists())
+        self.assertFalse(install_marker.busy(), "and the lock is let go")
+        self.marker.symlink_to(self.config)                   # one that was there is left there
+        with unittest.mock.patch.object(install_marker.os, "fsync",
+                                        side_effect=OSError(5, "Input/output error")):
+            with self.assertRaises(install_marker.Unusable):
+                with install_marker.install(LOOP_ID):
+                    self.fail("went on")
+        self.assertTrue(os.path.lexists(self.marker))
+
     def test_readers_never_take_the_lock(self):
         self.config.write_text(self.body)
         self.marker.touch()

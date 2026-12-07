@@ -337,20 +337,28 @@ def _loop_files() -> list[tuple[pathlib.Path, bytes, str]]:
     it marks by being there, and what is on disk is never opened."""
     files: list[tuple[pathlib.Path, bytes, str]] = []
     cfg = config.config_dir()
+    with _loops_at_rest():
+        for path in sorted(cfg.glob("*.json")) if cfg.is_dir() else []:
+            if path.is_file() and not path.is_symlink():
+                data = path.read_bytes()
+                if install_marker.state(path.stem):
+                    files.append((install_marker.path(path.stem), b"", "file"))
+                files.append((path, data, "file"))
+    return files
+
+
+@contextlib.contextmanager
+def _loops_at_rest():
+    """Hold the host's install lock for the block (``install_marker.held``), as a backup's
+    refusal when it cannot: no loop is installed or removed while it is held."""
     try:
         with install_marker.held():
-            for path in sorted(cfg.glob("*.json")) if cfg.is_dir() else []:
-                if path.is_file() and not path.is_symlink():
-                    data = path.read_bytes()
-                    if install_marker.state(path.stem):
-                        files.append((install_marker.path(path.stem), b"", "file"))
-                    files.append((path, data, "file"))
+            yield
     except install_marker.Busy:
         raise BackupError("a loop is being installed or removed on this host right now; back "
                           "up again when that has finished") from None
-    except (install_marker.Unusable, OSError) as exc:
+    except install_marker.Unusable as exc:
         raise BackupError(f"cannot read the loop files: {exc}") from exc
-    return files
 
 
 def _listed_files(loops: list[dict]) -> tuple[list[tuple[pathlib.Path, pathlib.Path | None, str]],
@@ -462,10 +470,15 @@ def create(out: pathlib.Path | None = None, keep: int = DEFAULT_KEEP,
     with held_off(held):         # no migrate or restore starts until the archive is whole (#2322)
         chosen = bool(out)
         out = (pathlib.Path(out).expanduser() if chosen else default_out()).absolute()
-        loops = config.all_loops()
-        files, skipped = _listed_files(loops)
+        # One moment for what makes a loop an install: its config and marker (``_loop_files``)
+        # and its routes, watchdog job and token paths (``_manifest``). With the lock let go in
+        # between, a loop removed there was archived as a finished config without its routes,
+        # which restores as a loop that loads and has no gates (#2938 review F13).
+        with _loops_at_rest():
+            loops = config.all_loops()
+            files, skipped = _listed_files(loops)
+            manifest = _manifest(loops, skipped, half_moved)
         ledger = run_supervisor.production_ledger()
-        manifest = _manifest(loops, skipped, half_moved)
         out.parent.mkdir(parents=True, exist_ok=True)
         fd, out = _open_new(out, chosen)
         try:

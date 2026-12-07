@@ -600,6 +600,36 @@ class Setup(unittest.TestCase):
         install_marker.path(LOOP_ID).unlink()
         LOOP_FILE.unlink()
 
+    def test_a_backup_takes_a_loops_config_and_its_routes_at_one_moment(self):
+        """#2938 review F13: the lock was let go between reading the configs and reading the
+        routes. A loop removed there was archived as a finished config with no routes, and
+        restored as a loop that loads and has no gates. The lock is now held across both."""
+        import subprocess
+        import tempfile
+        from diaktoros.state import backup
+        rc, out = self.setup_cli(*self.flags())
+        self.assertEqual(rc, 0, out)
+        names = [seat["route"] for seat in config.load_id(LOOP_ID)["seats"].values()]
+        real, tried = backup._manifest, []
+        removal = (f"import sys\nsys.path.insert(0, {str(pathlib.Path(__file__).parents[1])!r})\n"
+                   "from diaktoros.config import install_marker\n"
+                   f"with install_marker.removing({LOOP_ID!r}):\n    print('removing')\n")
+
+        def between(loops, skipped, half_moved):          # configs are read; routes are not yet
+            tried.append(subprocess.run([sys.executable, "-c", removal], capture_output=True,
+                                        text=True, env=dict(os.environ), timeout=120))
+            return real(loops, skipped, half_moved)
+        with tempfile.TemporaryDirectory() as temp:
+            archive = pathlib.Path(temp) / "backup.tar.gz"
+            with patch.object(backup, "_manifest", side_effect=between):
+                backup.create(archive)
+            manifest = backup.read_manifest(archive)
+        self.assertEqual(len(tried), 1)
+        self.assertIn("Busy", tried[0].stderr, "an uninstall there has to wait")
+        self.assertEqual(tried[0].stdout, "")
+        self.assertIn(str(LOOP_FILE), [entry["path"] for entry in manifest["files"]])
+        self.assertEqual([name in manifest["routes"] for name in names], [True] * len(names))
+
     def test_a_backup_and_a_restore_are_refused_while_a_loop_is_being_installed(self):
         import subprocess
         import tempfile
