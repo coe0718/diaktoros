@@ -84,6 +84,10 @@ Fix that prerequisite, then resume setup or the named CLI step. Do not recreate 
 or another cron job just because the wizard exited nonzero. Verify hook readback and
 signed pings, not only the presence of a route.
 
+If the message is that a loop's **install did not finish**, `init` itself was stopped partway
+(Ctrl-C, a closed terminal, a crash). That loop is marked and nothing runs it. Run `setup` again
+and agree to take it back, or `hermes dk uninstall --loop <id>` and then `setup`.
+
 ## I opened a PR or requested a review, and nothing happened
 
 | Symptom/cause | How to confirm | Action |
