@@ -198,8 +198,10 @@ def take(st, claim: str) -> dict | None:
 def _records(st, strict: bool = True) -> dict:
     """The records; ``{}`` when the file is absent. Unreadable raises, so no writer rewrites the
     file from nothing and loses a record waiting for a re-drive (#2953 review, F1); ``take``
-    reads it as no answer (``strict`` false)."""
-    return strict_read(st, FILE) if strict else st.kv_get(st.dir / FILE, {}) or {}
+    reads it, or a file that holds no JSON object, as no answer (``strict`` false; #2953 review,
+    F2)."""
+    from .state import read_record
+    return strict_read(st, FILE) if strict else read_record(st, FILE)
 
 
 def strict_read(st, name: str) -> dict:

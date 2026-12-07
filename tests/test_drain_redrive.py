@@ -11,6 +11,7 @@ sweep is the watchdog's own ``drain_queued``.
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import json
 import pathlib
 import sys
 import threading
@@ -20,7 +21,8 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_drain_ack_late_read import LateReadFixture  # noqa: E402
 
-from diaktoros import drain, drain_ack, drain_redrive  # noqa: E402
+from diaktoros import drain, drain_ack, drain_redrive, routes  # noqa: E402
+from diaktoros import one_shot_action as actions  # noqa: E402
 from diaktoros import state as state_mod  # noqa: E402
 from scripts import watchdog  # noqa: E402
 
@@ -150,6 +152,24 @@ class Redrive(LateReadFixture):
         self.assertEqual((self.failures(), len(self.acks())), (["incomplete"], 1), "still owed")
         self.webhook(payload, fail_after_silence=False)
         self.settled_back()
+
+    def test_an_answer_file_holding_no_json_object_reads_as_no_answer(self):  # review, F2
+        for junk in ([1], "broken", 42, True):
+            with self.subTest(junk=junk):
+                def fire(route, event, payload, tag, host, on_attempt=None, on_unsent=None):
+                    on_attempt and on_attempt()
+                    (self.st.dir / drain_ack.FILE).write_text(json.dumps(junk))
+                    return True
+                shown = actions.drain_snapshot(self.loop, "reviewer")
+                with mock.patch.object(routes, "fire", side_effect=fire):
+                    result = actions.drain_confirmed(self.loop, "reviewer", shown)
+                answered = result["outcomes"][0]
+                self.assertEqual(answered["outcome"], "not started")
+                self.assertIn("did not acknowledge this claim", answered["why"])
+                self.assertTrue(self.marked(), "reported and marked as an unverified POST")
+                self.st.queue_swap_if("reviewer", self.key,
+                                      self.st.queue_items("reviewer")[self.key], self.before)
+
 
 if __name__ == "__main__":
     import unittest
