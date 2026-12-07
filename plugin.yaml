@@ -353,7 +353,7 @@ config_schema:
     label: "Wake the fixer on an issue reply"
     type: bool
     default: false
-    description: "On: a maintainer's reply on an issue the fixer commented on or asked about queues its next fix turn when GitHub reports the comment, without waiting for the next watchdog sweep. Needs the triage route and repo hook to carry issue_comment (`hermes dk apply --hooks` after turning it on). Off: the sweep wakes it."
+    description: "On: a maintainer's reply on an issue the fixer commented on or asked about queues its next fix turn when GitHub reports the comment, without waiting for the next watchdog sweep, and one on a PR whose fix turn ended unpushed re-arms it. Needs the triage route and repo hook to carry issue_comment (`hermes dk apply --hooks` after turning it on). Off: the sweep does both."
   protection_webhook:
     label: "Re-check protection when it changes"
     type: bool

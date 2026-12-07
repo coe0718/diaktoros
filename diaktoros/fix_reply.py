@@ -160,8 +160,9 @@ def on_comment(loop: dict, payload: dict) -> None:
     number = issue.get("number") if isinstance(issue, dict) else None
     if type(number) is not int or number < 1:
         silence("issue_comment: payload has no issue number")
-    if "pull_request" in issue:
-        silence(f"#{number}: a comment on a PR; the seats read it in their next turn (#666)")
+    if "pull_request" in issue:                     # #2025: may re-arm the ended fix turn
+        from . import pr_reply
+        pr_reply.on_comment(loop, number, login)
     st = state_mod.state_for(loop)
     if number in st.fix_ask_open():                 # an ask (#483) resumes by its own rules
         lines: list[str] = []

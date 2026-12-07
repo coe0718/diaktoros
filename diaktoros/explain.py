@@ -883,10 +883,12 @@ def _fix_not_out(c) -> None:
                           f"out — the fixer gate did not start one for that delivery; "
                           f"{unstick} queues it")
     elif c.fixer_turn not in LIVE_TURN:
-        rearms = f"; {unstick} re-arms it" if explain_next.fixer_retry(c)[0] else ""
+        # #2025: a maintainer's comment on the PR re-arms what unstick would (pr_reply).
+        restarts = (f"a maintainer's comment on the PR re-arms it (read by the next sweep), as "
+                    f"{unstick} does" if explain_next.fixer_retry(c)[0]
+                    else "nothing restarts it by itself")
         c.blockers.append(f"{explain_next.shown_turn(c)} at head {c.short} is "
-                          f"{c.fixer_turn} with no fix pushed — nothing restarts it by itself"
-                          f"{rearms}")
+                          f"{c.fixer_turn} with no fix pushed — {restarts}")
 
 
 def _queue_blockers(c, declined: bool) -> None:

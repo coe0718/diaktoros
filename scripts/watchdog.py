@@ -52,6 +52,7 @@ from diaktoros import push_settle  # noqa: E402
 from diaktoros import review_asks  # noqa: E402
 from diaktoros import ruling_issues  # noqa: E402
 from diaktoros import ruling_reconcile  # noqa: E402
+from diaktoros import pr_reply  # noqa: E402
 from diaktoros import shadow_issues  # noqa: E402
 from diaktoros import shadow_notice  # noqa: E402
 from diaktoros import review_kick  # noqa: E402
@@ -419,6 +420,11 @@ def _recover(c: _Sweep) -> None:
         lines.extend(fix_hold.sweep(loop, st))
     except Exception as exc:
         lines.append(f"⚠️ Diaktoros [{loop['id']}] held issue fixes: "
+                     f"{type(exc).__name__}: {exc}")
+    try:                                      # #2025: any delivery path, webhook or none
+        pr_reply.sweep(loop, st, prs, lines)  # a maintainer's PR comment re-arms the fix turn
+    except Exception as exc:
+        lines.append(f"⚠️ Diaktoros [{loop['id']}] maintainers' PR comments: "
                      f"{type(exc).__name__}: {exc}")
     try:
         lines.extend(triage_sweep.sweep(loop, st))

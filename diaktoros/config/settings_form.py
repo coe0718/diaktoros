@@ -390,9 +390,10 @@ SETTINGS_SCHEMA: dict = {
                         "description": "On: a maintainer's reply on an issue the fixer commented "
                                        "on or asked about queues its next fix turn when GitHub "
                                        "reports the comment, without waiting for the next "
-                                       "watchdog sweep. Needs the triage route and repo hook to "
-                                       "carry issue_comment (`hermes dk apply --hooks` after "
-                                       "turning it on). Off: the sweep wakes it."},
+                                       "watchdog sweep, and one on a PR whose fix turn ended "
+                                       "unpushed re-arms it. Needs the triage route and repo "
+                                       "hook to carry issue_comment (`hermes dk apply --hooks` "
+                                       "after turning it on). Off: the sweep does both."},
     "protection_webhook": {"label": "Re-check protection when it changes", "type": "bool",
                            "default": False,
                            "description": "On: when the repository's branch protection or "
