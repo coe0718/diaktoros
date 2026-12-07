@@ -9,31 +9,46 @@ through ``retry_action.perform`` pinned to that run, so ``retry``'s refusals sta
 The re-armed turn reads the comment as data with the PR's other maintainer comments (#666).
 
 Every delivery path counts (the maintainer's decision after the REJECT on #2738): the watchdog
-sweep reads the comments of each open PR whose fix turn ended at its head, so a loop with
-``comment_webhook`` off, a lost delivery and a failed PR read all reach it; with the webhook on,
-``fix_reply.on_comment`` hands a PR comment here at once. A delivery is a nudge, never the truth:
-only the PR number is taken from it, and everything is read again as the sweep reads it.
+sweep reads the comments of each open PR whose fix turn ended at its head, however long ago, so
+a loop with ``comment_webhook`` off, a lost delivery and a failed PR read all reach it; with the
+webhook on, ``fix_reply.on_comment`` hands a PR comment here at once. A delivery is a nudge,
+never the truth: only the PR number is taken from it, and everything is read again as the sweep
+reads it. The sweep's work is bounded by the open PRs, not by age: candidates come from its own
+open-PR listing, a PR is read only when GitHub shows it updated since the turn ended and since
+its last read (``READS``), and at most ``LIMIT`` a sweep, the least recently tried first, so a
+PR whose reads keep failing never starves another (#2940 review F1, F2).
+
+GitHub's times are whole seconds and the ledger's are not: a comment stamped in the second the
+turn ended counts as after it (``_since``), so a comment that really came later is never lost;
+the cost is at most one extra re-arm for a comment from that same second (review F3).
 
 Each comment acts at most once. ``CLAIMS`` records it under the loop's state lock before
 anything is re-armed (an ``intent``), and as ``committed`` once the re-arm is in the ledger. A
 record that exists but cannot be read stops every re-arm (``ClaimsUnreadable``), never read as
-empty. An intent left by a failure or a crash is settled against the ledger: committed when the
-pinned run changed after the intent, dropped (so the comment may act again) only when it did not.
+empty. One attempt at a time holds ``LOCK`` from its claim to its record, and intents are settled
+only under it, so an intent seen there was left by an attempt that is gone (an exception or a
+crash; the lock dies with its process), never by one still running (review F4). It is settled
+against the ledger: committed when the pinned run changed after the intent, dropped (so the
+comment may act again) only when it did not.
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
+import math
+import os
 import sqlite3
 import time
 
-from . import config, fix_reply, gate, gh, unstick
+from . import config, fix_reply, gate, gh, unstick, util
 from .run_supervisor import REARMABLE, views
 from .util import epoch, log, silence
 
 CLAIMS = "pr-replies.json"   # {"<comment id>": {"pr", "run", "state": "intent"|"committed", "at"}}
-WINDOW_DAYS = 14             # a fix turn that ended longer ago is no longer woken by a comment
-LIMIT = 10                   # candidate PRs a sweep reads comments for
-SETTLE_S = 300               # an intent this old is settled against the ledger by the sweep
+READS = "pr-reply-reads.json"  # {"<run id>": {"tried": epoch, "seen": "<PR updated_at>"}}
+LOCK = util.register_lock("pr-replies.lock")  # held by the one attempt claiming and re-arming (and by settling)
+LIMIT = 10                   # comment reads a sweep makes, the least recently tried PRs first
 
 
 class ClaimsUnreadable(Exception):
@@ -43,24 +58,43 @@ class ClaimsUnreadable(Exception):
 def sweep(loop: dict, st, prs: list, lines: list[str]) -> None:
     """Settle old intents, then re-arm each open PR's ended fix turn a maintainer has commented
     on since. ``prs`` is the sweep's open PR listing (its heads and update times)."""
+    listed = {p["number"]: p for p in prs
+              if isinstance(p, dict) and type(p.get("number")) is int}
     try:
-        settle(st)
-        rows = candidates(loop, time.time() - WINDOW_DAYS * 86400)
+        with _attempt(st) as mine:
+            if mine:                    # else an attempt is running; the next sweep settles
+                settle(st)
+        rows = candidates(loop, list(listed))
     except ClaimsUnreadable as exc:
         lines.append(f"⚠️ {loop['id']}: maintainers' PR comments not acted on — {exc}")
         return
     except (sqlite3.Error, OSError) as exc:
         log(f"maintainers' PR comments not checked: {type(exc).__name__}: {exc}")
         return
-    listed = {p.get("number"): p for p in prs if isinstance(p, dict)}
+    reads = known = _reads(st)
+    due = []
     for row in rows:
-        pr = listed.get(row["pr"])
-        # Closed, moved on, or nothing written on it since the turn ended: no comment to read.
-        # An unreadable update time is unknown, never "nothing since" (#2304): its comments
-        # are read.
-        if (pr is None or gate.head_of(pr) != row["head"]
-                or 0 < epoch(pr.get("updated_at")) <= row["updated"]):
+        pr = listed[row["pr"]]
+        updated = epoch(pr.get("updated_at"))
+        # Moved on, nothing written on it since the turn ended, or nothing since this turn's
+        # last read: no comment to read. An unreadable update time is unknown, never "nothing
+        # since" (#2304): its comments are read.
+        if gate.head_of(pr) != row["head"] or 0 < updated < _since(row["updated"]):
             continue
+        if updated > 0 and (reads.get(row["id"]) or {}).get("seen") == pr.get("updated_at"):
+            continue
+        due.append((row, pr))
+    # The least recently tried first, so PRs whose reads keep failing never starve the rest.
+    due.sort(key=lambda d: _tried(reads.get(d[0]["id"])))
+    due = due[:LIMIT]
+    now = time.time()
+    reads = {row["id"]: reads[row["id"]] for row in rows if isinstance(reads.get(row["id"]), dict)}
+    for row, _pr in due:
+        reads[row["id"]] = {**reads.get(row["id"], {}), "tried": now}
+    if reads != known:
+        _save_reads(st, reads)
+    for row, pr in due:
+        started = time.time()
         try:
             outcome = wake(loop, st, pr, row)
         except ClaimsUnreadable as exc:
@@ -70,6 +104,11 @@ def sweep(loop: dict, st, prs: list, lines: list[str]) -> None:
             log(f"#{row['pr']}: maintainer's PR comment not acted on: "
                 f"{type(exc).__name__}: {exc}")
             continue
+        if outcome in ("waiting", "claimed") and 0 < epoch(pr.get("updated_at")) <= started - 2:
+            # Read, and nothing new to act on: a comment from now on changes the PR's update
+            # time (whole seconds: a read in the second it was updated is not trusted).
+            reads[row["id"]] = {**reads[row["id"]], "seen": pr.get("updated_at")}
+            _save_reads(st, reads)
         if outcome == "rearmed":
             lines.append(f"#{row['pr']} @ {row['head'][:7]}: a maintainer commented; the fix "
                          "turn that ended unpushed is re-armed")
@@ -84,8 +123,7 @@ def on_comment(loop: dict, number: int, login: str) -> None:
         silence(f"#{number}: a comment on a PR that could not be read; the watchdog sweep "
                 "reads it again")
     try:
-        rows = [row for row in candidates(loop, time.time() - WINDOW_DAYS * 86400, number)
-                if row["head"] == gate.head_of(pr)]
+        rows = [row for row in candidates(loop, [number]) if row["head"] == gate.head_of(pr)]
     except (sqlite3.Error, OSError) as exc:
         silence(f"#{number}: run ledger unreadable ({type(exc).__name__}); the sweep reads it")
     if not rows:
@@ -101,10 +139,12 @@ def on_comment(loop: dict, number: int, login: str) -> None:
             "accepted")
 
 
-def candidates(loop: dict, since: float, number: int | None = None) -> list:
-    """Each PR's newest fix turn (the verdict's own, key ``""``) that ended re-armable since
-    ``since``, newest first, at most ``LIMIT``; ``number``: that PR's alone. Raises on a ledger
-    that is there but unreadable; none when there is no ledger."""
+def candidates(loop: dict, numbers: list[int]) -> list:
+    """For each of the PRs ``numbers`` (the open ones), its newest fix turn (the verdict's own,
+    key ``""``) when that turn ended re-armable, however long ago. Raises on a ledger that is there
+    but unreadable; none when there is no ledger."""
+    if not numbers:
+        return []
     con = views.read_only_connect(config.host_path("ledger"))
     if con is None:
         return []
@@ -114,11 +154,11 @@ def candidates(loop: dict, since: float, number: int | None = None) -> list:
         return [dict(row) for row in con.execute(
             f"SELECT r.pr, r.head, r.id, r.state, r.updated FROM runs r WHERE r.repo=? "
             f"AND r.seat='fixer' AND COALESCE(r.turn_key, '')='' AND r.state IN ({marks}) "
-            f"AND r.updated>=? AND (? IS NULL OR r.pr=?) AND NOT EXISTS (SELECT 1 FROM runs n "
+            f"AND r.pr IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM runs n "
             f"WHERE n.repo=r.repo AND n.pr=r.pr AND n.seat='fixer' "
             f"AND COALESCE(n.turn_key, '')='' AND n.updated>r.updated) "
-            f"ORDER BY r.updated DESC LIMIT ?",
-            (loop["repo"], *REARMABLE, since, number, number, LIMIT))]
+            f"ORDER BY r.updated DESC",
+            (loop["repo"], *REARMABLE, json.dumps([int(n) for n in numbers])))]
     finally:
         con.close()
 
@@ -126,17 +166,21 @@ def candidates(loop: dict, since: float, number: int | None = None) -> list:
 def wake(loop: dict, st, pr: dict, row: dict) -> str:
     """For one PR and its ended fix turn ``row``: ``rearmed``, ``waiting`` (no maintainer comment
     since the turn ended), ``unreadable``, ``claimed`` (that comment already acted), ``not owed``
-    (``unstick`` would not re-arm it) or ``refused`` (``retry`` refused it)."""
+    (``unstick`` would not re-arm it), ``refused`` (``retry`` refused it) or ``busy`` (another
+    attempt holds ``LOCK``; the next sweep reads it again)."""
     number = row["pr"]
     comments, error = gh.issue_comments_read(loop, number)
     if comments is None:
         log(f"#{number}: comments unreadable, PR comment check waits: {error}")
         return "unreadable"
-    reply = fix_reply.newest_reply(loop, comments, row["updated"])
+    reply = fix_reply.newest_reply(loop, comments, _since(row["updated"]))
     if reply is None:
         return "waiting"
-    if str(reply["id"]) in _claims(st):
-        return "claimed"
+    claim = _claims(st).get(str(reply["id"]))
+    if claim is not None:
+        # Committed: that comment already acted. An intent: an attempt holds it, or left it to
+        # be settled under ``LOCK``; either way it is not yet known to be spent.
+        return "busy" if isinstance(claim, dict) and claim.get("state") == "intent" else "claimed"
     owed = unstick.decide(loop, number, pr)
     if owed.get("step") != unstick.REFIX:
         why = "; ".join(owed.get("lines") or []) or str(owed.get("step") or "")
@@ -146,28 +190,80 @@ def wake(loop: dict, st, pr: dict, row: dict) -> str:
 
 
 def _rearm(loop: dict, st, pr: dict, owed: dict, reply: dict) -> str:
-    """Claim ``reply`` (an intent), re-arm ``owed``'s pinned run, and record how it ended."""
+    """Claim ``reply`` (an intent), re-arm ``owed``'s pinned run, and record how it ended, all
+    under ``LOCK``: an intent an earlier attempt left is settled first, and no other attempt
+    settles this one's while it runs."""
     from . import retry_action
     number, cid = pr["number"], str(reply["id"])
-    if not _claim(st, cid, number, owed["run_id"]):
-        return "claimed"
-    try:
-        result = retry_action.perform(loop, number, "fixer", confirm_head=owed["head"],
-                                      read_pr=lambda: pr, run_id=owed["run_id"])
-    except Exception:
-        settle(st, only=cid)            # committed if the re-arm landed, else dropped
-        raise
-    if not result["rearmed"]:
-        _drop(st, cid)                  # nothing re-armed: the comment is not spent
-        why = result["message"] or "; ".join(str(e.get("reason") or "")
-                                             for e in result["refused"]) or "nothing to re-arm"
-        log(f"#{number}: maintainer comment {cid}: retry refused the fix turn — {why}")
-        return "refused"
-    _set(st, cid, "committed")
+    with _attempt(st) as mine:
+        if not mine:
+            log(f"#{number}: maintainer comment {cid}: another attempt is re-arming; "
+                "the next sweep reads it again")
+            return "busy"
+        settle(st)
+        if not _claim(st, cid, number, owed["run_id"]):
+            return "claimed"
+        try:
+            result = retry_action.perform(loop, number, "fixer", confirm_head=owed["head"],
+                                          read_pr=lambda: pr, run_id=owed["run_id"])
+        except Exception:
+            settle(st, only=cid)        # committed if the re-arm landed, else dropped
+            raise
+        if not result["rearmed"]:
+            _drop(st, cid)              # nothing re-armed: the comment is not spent
+            why = result["message"] or "; ".join(str(e.get("reason") or "")
+                                                 for e in result["refused"]) or "nothing to re-arm"
+            log(f"#{number}: maintainer comment {cid}: retry refused the fix turn — {why}")
+            return "refused"
+        _set(st, cid, "committed")
     login = str((reply.get("user") or {}).get("login") or "a maintainer")
     log(f"#{number} @ {owed['head'][:7]}: {login} commented; fix run {owed['run_id'][:12]} "
         "re-armed")
     return "rearmed"
+
+
+def _since(ended: float) -> float:
+    """The time a comment must be newer than to count as after a turn that ended at ``ended``.
+    GitHub stamps comments and updates in whole seconds: one stamped in the second the turn ended
+    may have come after it, so it counts (review F3)."""
+    return math.floor(ended) - 0.5
+
+
+@contextlib.contextmanager
+def _attempt(st):
+    """``LOCK``, without waiting: yields True when this attempt holds it, False when another
+    does. Closing the descriptor (or the process ending) releases it. Taken before the state
+    lock, never inside it."""
+    st.dir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(st.dir / LOCK, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+    finally:
+        os.close(fd)
+
+
+def _reads(st) -> dict:
+    """``READS``: when each candidate turn's PR was last tried and read. Only an economy: an
+    unreadable one is empty (every candidate is due, still at most ``LIMIT`` a sweep)."""
+    found = st.kv_get(st.dir / READS, {})
+    return found if isinstance(found, dict) else {}
+
+
+def _tried(entry) -> float:
+    try:
+        return float(entry.get("tried") or 0) if isinstance(entry, dict) else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _save_reads(st, reads: dict) -> None:
+    with st.locked():
+        st.kv_set(st.dir / READS, reads)
 
 
 def _claims(st) -> dict:
@@ -217,13 +313,12 @@ def _drop(st, cid: str) -> None:
 
 
 def settle(st, only: str | None = None) -> None:
-    """Settle intents against the ledger (``only``: that one, now; else each older than
-    ``SETTLE_S``): committed when the pinned run changed after the intent (a re-arm landed),
-    dropped when it did not. One whose run cannot be read stays, for a later sweep."""
-    now = time.time()
+    """Settle intents against the ledger (``only``: that one; else every one). Called only under
+    ``LOCK``, so each was left by an attempt that is no longer running. Committed when the pinned
+    run changed after the intent (a re-arm landed), dropped when it did not. One whose run cannot
+    be read stays, for a later sweep."""
     pending = {cid: e for cid, e in _claims(st).items() if isinstance(e, dict)
-               and e.get("state") == "intent"
-               and (cid == only if only is not None else now - float(e.get("at") or 0) >= SETTLE_S)}
+               and e.get("state") == "intent" and only in (None, cid)}
     for cid, entry in pending.items():
         changed = _run_changed_since(str(entry.get("run") or ""), float(entry.get("at") or 0))
         if changed is True:

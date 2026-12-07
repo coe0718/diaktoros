@@ -884,7 +884,7 @@ def _fix_not_out(c) -> None:
                           f"{unstick} queues it")
     elif c.fixer_turn not in LIVE_TURN:
         # #2025: a maintainer's comment on the PR re-arms what unstick would (pr_reply).
-        restarts = (f"a maintainer's comment on the PR re-arms it (read by the next sweep), as "
+        restarts = (f"a maintainer's comment on the PR re-arms it (read by a watchdog sweep), as "
                     f"{unstick} does" if explain_next.fixer_retry(c)[0]
                     else "nothing restarts it by itself")
         c.blockers.append(f"{explain_next.shown_turn(c)} at head {c.short} is "

@@ -11,6 +11,7 @@ drives each one with a missing and a garbage time.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import ast
+import contextlib
 from pathlib import Path
 import sys
 import time
@@ -123,18 +124,28 @@ class EveryEpochCaller(unittest.TestCase):
     def test_pr_reply_sweep(self):
         from diaktoros import pr_reply
         row = {"pr": 7, "head": "h", "id": "r1", "state": "failed", "updated": T}
+
+        def state_free():                        # no loop state: the lock and the read record
+            return [
+                mock.patch.object(pr_reply, "settle"),
+                mock.patch.object(pr_reply, "_attempt", return_value=contextlib.nullcontext(True)),
+                mock.patch.object(pr_reply, "_reads", return_value={}),
+                mock.patch.object(pr_reply, "_save_reads"),
+                mock.patch.object(pr_reply, "candidates", return_value=[row])]
         for bad in BAD:
             pr = {"number": 7, "head": {"sha": "h"}, "updated_at": bad}
-            with self.subTest(bad=bad), \
-                    mock.patch.object(pr_reply, "settle"), \
-                    mock.patch.object(pr_reply, "candidates", return_value=[row]), \
-                    mock.patch.object(pr_reply, "wake", return_value="waiting") as wake:
+            with self.subTest(bad=bad), contextlib.ExitStack() as stack:
+                for patch in state_free():
+                    stack.enter_context(patch)
+                wake = stack.enter_context(mock.patch.object(pr_reply, "wake",
+                                                             return_value="waiting"))
                 pr_reply.sweep({"id": "l"}, None, [pr], [])
                 wake.assert_called_once()        # not "nothing written since": comments read
         pr = {"number": 7, "head": {"sha": "h"}, "updated_at": "2020-01-01T00:00:00Z"}
-        with mock.patch.object(pr_reply, "settle"), \
-                mock.patch.object(pr_reply, "candidates", return_value=[row]), \
-                mock.patch.object(pr_reply, "wake") as wake:
+        with contextlib.ExitStack() as stack:
+            for patch in state_free():
+                stack.enter_context(patch)
+            wake = stack.enter_context(mock.patch.object(pr_reply, "wake"))
             pr_reply.sweep({"id": "l"}, None, [pr], [])
             wake.assert_not_called()             # control: a readable older update skips it
 

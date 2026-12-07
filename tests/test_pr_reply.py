@@ -10,8 +10,11 @@ from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import contextlib
+import fcntl
 import io
 import json
+import math
+import os
 import sqlite3
 import sys
 import time
@@ -44,7 +47,7 @@ class Base(tfr.Ledger):
     def setUp(self):
         super().setUp()
         self.set_push(True)
-        self.comments, self.reads = [], 0
+        self.comments, self.reads, self.read_prs, self.failing = [], 0, [], set()
         self.reviews = [fg.verdict()]
         self.hold = (None, "")
         self.pr = listed()
@@ -61,7 +64,23 @@ class Base(tfr.Ledger):
 
     def read_comments(self, loop, number):
         self.reads += 1
-        return (self.comments, "") if self.comments is not None else (None, "HTTP 502")
+        self.read_prs.append(number)
+        if self.comments is None or number in self.failing:
+            return None, "HTTP 502"
+        return self.comments, ""
+
+    def ended_on(self, number, ago):
+        """A fix turn of PR ``number`` that ended failed ``ago`` seconds ago."""
+        run = self.ended(ago=ago)
+        with contextlib.closing(sqlite3.connect(self.db)) as con, con:
+            con.execute("UPDATE runs SET pr=? WHERE id=?", (number, run))
+        return run
+
+    def clear(self):
+        with contextlib.closing(sqlite3.connect(self.db)) as con, con:
+            con.execute("DELETE FROM runs")
+        for name in (pr_reply.CLAIMS, pr_reply.READS):
+            (self.st.dir / name).unlink(missing_ok=True)
 
     def ended(self, state="failed", ago=600.0, head=fg.HEAD, error=TIMEOUT):
         return self.turn(state, error, head=head, updated=time.time() - ago)
@@ -121,13 +140,11 @@ class Sweep(Base):
                     con.execute("DELETE FROM runs")
 
     def test_a_pr_with_nothing_new_on_it_is_not_read(self):
-        # Only a PR GitHub shows updated since the turn ended, at that head, still open, and a
-        # turn within the window, costs a comment read.
+        # Only a PR GitHub shows updated since the turn ended, at that head and still open,
+        # costs a comment read.
         for name, prs, ago in (("not updated", [listed(updated_ago=1200)], 600),
                                ("head moved", [listed(head="c" * 40)], 600),
-                               ("closed", [], 600),
-                               ("ended too long ago", [listed()],
-                                pr_reply.WINDOW_DAYS * 86400 + 60)):
+                               ("closed", [], 600)):
             with self.subTest(name):
                 run = self.ended(ago=ago)
                 self.comments, self.reads = [comment(41, ago=30)], 0
@@ -135,6 +152,84 @@ class Sweep(Base):
                 self.assertEqual((self.reads, self.state(run)), (0, "failed"))
                 with contextlib.closing(sqlite3.connect(self.db)) as con, con:
                     con.execute("DELETE FROM runs")
+
+    def test_a_turn_that_ended_long_ago_is_re_armed_on_both_paths(self):
+        # #2940 review F1: no age cutoff; unstick has none, and the comment re-arms what it would.
+        for path in ("sweep", "webhook"):
+            with self.subTest(path):
+                run = self.ended(ago=15 * 86400)
+                self.comments = [comment(41)]
+                if path == "sweep":
+                    self.sweep()
+                else:
+                    self.loop["comment_webhook"] = True
+                    decision, reason = self.webhook()
+                    self.assertEqual(decision, "accepted", reason)
+                self.assertEqual(self.state(run), "pending")
+                self.clear()
+
+    def test_closed_or_unreadable_prs_never_starve_an_eligible_one(self):
+        # #2940 review F2. Ten newer ended turns on PRs no longer open are not candidates at all.
+        for number in range(100, 110):
+            self.ended_on(number, ago=300)
+        run = self.ended(ago=1200)
+        self.comments = [comment(41)]
+        self.sweep()
+        self.assertEqual((self.state(run), self.read_prs), ("pending", [7]))
+        self.clear()
+        # Twelve newer open PRs whose comment reads keep failing: each sweep reads at most LIMIT,
+        # the least recently tried first, so PR 7 is reached by the second sweep.
+        others = list(range(100, 112))
+        for number in others:
+            self.ended_on(number, ago=300)
+        run = self.ended(ago=1200)
+        self.failing = set(others)
+        prs = [self.pr] + [{**listed(), "number": n} for n in others]
+        self.read_prs = []
+        self.sweep(prs)
+        self.assertEqual(len(self.read_prs), pr_reply.LIMIT)
+        self.sweep(prs)
+        self.assertEqual(self.state(run), "pending")
+        self.assertEqual(sorted(set(self.read_prs)), sorted(others + [7]))
+
+    def test_a_pr_read_with_nothing_new_is_read_again_only_once_it_changes(self):
+        run = self.ended()
+        self.comments, self.reads = [], 0
+        self.sweep()
+        self.sweep()
+        self.assertEqual(self.reads, 1)
+        self.pr = listed(updated_ago=10)                # a comment changes the update time
+        self.comments = [comment(41, ago=10)]
+        self.sweep()
+        self.assertEqual((self.reads, self.state(run)), (2, "pending"))
+
+    def test_a_pr_read_in_the_second_it_was_updated_is_read_again(self):
+        # A comment later in that same second keeps the same update time.
+        run = self.ended()
+        self.comments, self.reads = [], 0
+        self.pr = listed(updated_ago=0)
+        self.sweep()
+        self.comments = [comment(41, ago=0)]
+        self.sweep()
+        self.assertEqual((self.reads, self.state(run)), (2, "pending"))
+
+    def test_a_comment_stamped_in_the_second_the_turn_ended_counts_on_both_paths(self):
+        # #2940 review F3: GitHub's whole seconds against the ledger's fractions. The turn ended
+        # at T+0.1; a comment at T+0.8 is stamped T, and so is the PR's update.
+        for path in ("sweep", "webhook"):
+            with self.subTest(path):
+                second = math.floor(time.time()) - 100
+                run = self.turn("failed", TIMEOUT, head=fg.HEAD, updated=second + 0.1)
+                self.comments = [{**comment(41), "created_at": util.iso_at(second)}]
+                self.pr = {**listed(), "updated_at": util.iso_at(second)}
+                if path == "sweep":
+                    self.sweep()
+                else:
+                    self.loop["comment_webhook"] = True
+                    decision, reason = self.webhook()
+                    self.assertEqual(decision, "accepted", reason)
+                self.assertEqual(self.state(run), "pending")
+                self.clear()
 
     def test_what_unstick_would_not_re_arm_a_comment_does_not_either(self):
         capped = [{**fg.verdict(i), "submitted_at": f"2026-01-01T00:0{i}:00Z"} for i in (1, 2, 3)]
@@ -275,15 +370,14 @@ class Claims(Base):
         self.assertEqual(self.state(run), "cancelled")
 
     def test_an_intent_a_crash_left_is_settled_against_the_ledger(self):
-        old = time.time() - pr_reply.SETTLE_S - 60
         for name, touched, settled in (("re-arm landed", True, "committed"),
                                        ("re-arm never ran", False, None)):
             with self.subTest(name):
                 run = self.ended(ago=1200)
                 if touched:
-                    self.set_row(run, "failed", pr_reply.SETTLE_S)     # written after the intent
+                    self.set_row(run, "failed", 600)    # written after the intent
                 self.st.kv_set_strict(self.st.dir / pr_reply.CLAIMS, {
-                    "41": {"pr": 7, "run": run, "state": "intent", "at": old}})
+                    "41": {"pr": 7, "run": run, "state": "intent", "at": time.time() - 900}})
                 self.comments, self.pr = [], listed(updated_ago=1)
                 self.sweep()
                 self.assertEqual((self.claims().get("41") or {}).get("state"), settled)
@@ -292,18 +386,48 @@ class Claims(Base):
                     self.set_row(run, "failed", 600)
                     self.sweep()
                     self.assertEqual(self.state(run), "pending")
-                (self.st.dir / pr_reply.CLAIMS).unlink()
-                with contextlib.closing(sqlite3.connect(self.db)) as con, con:
-                    con.execute("DELETE FROM runs")
+                self.clear()
 
-    def test_a_young_intent_is_left_for_its_own_attempt(self):
+    def test_an_attempt_still_running_keeps_its_intent_whatever_its_age(self):
+        # #2940 review F4: while one attempt is between its claim and its record, another sweep
+        # or delivery settles nothing and re-arms nothing; the first then commits, once.
+        run = self.ended()
+        self.comments = [comment(41)]
+        real, seen = retry_action.perform, {}
+
+        def delayed(*args, **kwargs):
+            if not seen:
+                entry = self.claims()["41"]
+                self.st.kv_set_strict(self.st.dir / pr_reply.CLAIMS,
+                                      {"41": {**entry, "at": entry["at"] - 3600}})   # aged
+                seen["sweep"] = self.sweep()
+                self.loop["comment_webhook"] = True
+                seen["webhook"] = self.webhook()
+                seen["state"], seen["claims"] = self.state(run), self.claims()
+            return real(*args, **kwargs)
+        with mock.patch.object(retry_action, "perform", side_effect=delayed):
+            lines = self.sweep()
+        self.assertEqual((seen["sweep"], seen["state"], seen["claims"]["41"]["state"]),
+                         ([], "failed", "intent"))
+        self.assertEqual(seen["webhook"][0], "declined")
+        self.assertIn("busy", seen["webhook"][1])
+        self.assertIn("re-armed", lines[0])
+        self.assertEqual((self.state(run), self.claims()["41"]["state"]), ("pending", "committed"))
+
+    def test_an_intent_is_settled_only_once_its_attempt_is_gone(self):
         run = self.ended()
         self.st.kv_set_strict(self.st.dir / pr_reply.CLAIMS, {
             "41": {"pr": 7, "run": run, "state": "intent", "at": time.time()}})
         self.comments = [comment(41)]
+        fd = os.open(self.st.dir / pr_reply.LOCK, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)              # its attempt, still running
+            self.sweep()
+            self.assertEqual((self.state(run), self.claims()["41"]["state"]), ("failed", "intent"))
+        finally:
+            os.close(fd)                                # it ends without re-arming
         self.sweep()
-        self.assertEqual((self.state(run), self.claims()["41"]["state"]), ("failed", "intent"))
-
+        self.assertEqual((self.state(run), self.claims()["41"]["state"]), ("pending", "committed"))
 
 if __name__ == "__main__":
     unittest.main()
