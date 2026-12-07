@@ -152,7 +152,7 @@ outcome is reported, and a partial or uncertain one is not success. A queued run
 started only when the gate acknowledges that drain's claim (#1417). The drain's route POST
 carries the claim's id in a host-set payload field (`diaktoros_drain_claim`), which only the
 host can set because it signs route POSTs. The gate writes the acknowledgement only when it
-scheduled the turn and the queue entry it read carries that same claim, so a forged field, a
+scheduled the turn and removed the queue entry it read, and that entry carries that same claim, so a forged field, a
 replaced entry or an unrelated run at the same head is never counted as a start. Desktop still refuses drain
 until its confirmed control is wired to that entry point. No route invokes a subprocess CLI or
 monkeypatches the host to make a button work. A CLI drain exits 0 when the watchdog script returned and prints that queue

@@ -336,10 +336,13 @@ def block_pr_agent(loop: dict, st: state_mod.LoopState, seat: str,
             scheduled = outcome in SCHEDULED_OUTCOMES
             if scheduled:
                 # Only the gate removes its observed queue entry, and only once a turn is
-                # really armed (#729): a ``duplicate <state>`` scheduled nothing.
-                st.queue_pop_if(seat, key, queued)
-                _acknowledge_drain(loop, st, seat, number, head, turn_key, queued, drain_claim,
-                                   outcome)
+                # really armed (#729): a ``duplicate <state>`` scheduled nothing. A drain's
+                # claim is acknowledged only when this gate consumed that entry: if another
+                # event replaced or removed it during the enqueue, the turn scheduled here may
+                # be that event's, never this claim's (#2937 review, F1).
+                if st.queue_pop_if(seat, key, queued):
+                    _acknowledge_drain(loop, st, seat, number, head, turn_key, queued,
+                                       drain_claim, outcome)
             else:
                 on_queued = None   # no "queued" notice for a turn that will never run
                 # Keep the observed row, but say why: the watchdog must tell this confirmed
@@ -399,8 +402,9 @@ def _acknowledge_drain(loop: dict, st: state_mod.LoopState, seat: str, number: i
                        turn_key: str, queued, claim: str, outcome: str) -> None:
     """Acknowledge a confirmed drain's claim for a turn this gate scheduled (#1417).
 
-    Written only when the queue entry this gate observed is that claim, at this head: a
-    replaced entry, a re-drive, or a payload field no drain claim matches writes nothing. Never
+    Called only after this gate removed the entry it observed (``queue_pop_if``), and written
+    only when that entry is the claim, at this head: a replaced entry, a re-drive, or a payload
+    field no drain claim matches writes nothing. Never
     fails the gate: a turn is scheduled either way, and a missing acknowledgement only makes the
     drain report it as not started."""
     drain = queued.get("drain") if isinstance(queued, dict) else None

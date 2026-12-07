@@ -10,7 +10,7 @@ report per entry what it did (``report``): ``started`` (the gate took the entry:
 its entry left the queue; for a confirmed drain, the gate acknowledged its claim, #1417),
 ``not started`` (a confirmed drain's POST got a 2xx without that acknowledgement), ``left``
 (still queued), ``dropped`` (no longer a valid request), ``uncertain`` (a POST that may have
-been sent) or ``stale`` (the queue was not the one confirmed, so nothing happened).
+been sent, or an acknowledged start whose run id could not be read) or ``stale`` (the queue was not the one confirmed, so nothing happened).
 """
 from __future__ import annotations
 
@@ -192,7 +192,8 @@ def _wake(loop: dict, st: state_mod.LoopState, seat: str, key: str, entry: dict,
 def _confirmed_answer(st: state_mod.LoopState, seat: str, key: str, entry: dict, current,
                       head: str, note) -> str:
     """A confirmed drain's 2xx (#1417): ``started`` only with the gate's acknowledgement of
-    this claim (``drain_ack.take``), naming the run; otherwise ``not started``, with what the
+    this claim (``drain_ack.take``), naming the run (an acknowledgement without the run's id is
+    ``uncertain``); otherwise ``not started``, with what the
     queue says now. The entry's removal, or a run in the ledger at the same head, is never read
     as a start: a newer request or an unrelated same-head run looks the same.
 
@@ -201,11 +202,17 @@ def _confirmed_answer(st: state_mod.LoopState, seat: str, key: str, entry: dict,
     (or a newer request) replaced is left as it is."""
     st.note(f"drained {seat} for {key}")
     ack = drain_ack.take(st, entry["drain"]["id"])
-    if ack is not None:
-        run = f"run {ack['run']}" if ack.get("run") else "a run (its id could not be read)"
-        note(key, "started", f"the gate scheduled {run} for head {head[:7]} "
+    if ack is not None and ack.get("run"):
+        note(key, "started", f"the gate scheduled run {ack['run']} for head {head[:7]} "
                              f"({ack.get('outcome')})")
         return STARTED
+    if ack is not None:
+        # A start is reported with its run (#1417): without the id it is not a confirmed
+        # start, only an uncertain one (#2937 review, F2). It used its slot either way.
+        note(key, "uncertain", f"the gate acknowledged this claim for head {head[:7]} "
+                               f"({ack.get('outcome')}), but its run id could not be read "
+                               "from the run ledger — check the ledger for the run")
+        return ANSWERED
     if current is None:
         now = "the entry left the queue without it"
     elif current == entry:

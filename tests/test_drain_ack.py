@@ -31,7 +31,9 @@ def submit(loop, seat, number, head, *, turn_key="", settle=0.0):
         delivery, loop["repo"], number, head, seat, turn_key=turn_key)
 
 
-class DrainAck(unittest.TestCase):
+class Fixture(unittest.TestCase):
+    """A queued reviewer request for PR 7, and a confirmed drain whose POST runs the real gate."""
+
     @classmethod
     def setUpClass(cls):
         t.HOST = t.start_sink()
@@ -89,6 +91,8 @@ class DrainAck(unittest.TestCase):
         path = self.st.dir / drain_ack.FILE
         return json.loads(path.read_text()) if path.exists() else {}
 
+
+class DrainAck(Fixture):
     def test_a_scheduled_turn_acknowledges_the_claim_and_is_started_with_its_run(self):
         result = self.drain()
         self.assertEqual(self.fired, ["drain-review-7"])
