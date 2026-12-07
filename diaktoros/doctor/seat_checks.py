@@ -72,19 +72,36 @@ def check_triage(loop: dict) -> list[doctor.Check]:
     checks.append(doctor.Check("triage:fix_authors", doctor.VERIFIED,
                                f"{', '.join(sorted(issue_inputs.fix_authors(loop)))} (triage.authors, "
                                f"plus the loop's own filing identities: {', '.join(own) or 'none'})"))
-    # #1217: with no maintainers, no comment reaches the seats and no re-request starts a review.
-    names = sorted(config.maintainers(loop))
-    agents = config.operator_agents(loop)
-    people = [n for n in names if n not in agents]       # #757: agents are named apart
-    checks.append(doctor.Check("triage:maintainers", doctor.VERIFIED,
-                               f"{', '.join(people) or 'none in person'}"
-                               + (f" · operator agents: {', '.join(sorted(agents))}" if agents else "")
-                               + " (their comments reach both seats)") if names else
-                  doctor.Check("triage:maintainers", doctor.UNKNOWN,
-                               "no maintainers: no one's PR or issue comments reach the seats, and no "
-                               "re-request starts a fresh review",
-                               f"run `hermes dk triage --loop {loop['id']} --maintainer <login>`"))
     return checks
+
+
+def check_maintainers(loop: dict) -> doctor.Check:
+    """Who directs the loop (#1217), whether triage is on or off (#1222): with no maintainers, no
+    comment reaches the seats and no re-request starts a fresh review."""
+    agents, operators = config.operator_agents(loop), config.operator_logins(loop)
+    people = [n for n in config.listed_maintainers(loop) if n not in agents | set(operators)]
+    named = people + [operator_label(loop, name) for name in operators]
+    if not (named or agents):
+        return doctor.Check("maintainers", doctor.UNKNOWN,
+                            "no maintainers: no one's PR or issue comments reach the seats, and no "
+                            "re-request starts a fresh review",
+                            f"run `hermes dk set --loop {loop['id']} --maintainer <login>`")
+    return doctor.Check("maintainers", doctor.VERIFIED,
+                        f"{', '.join(named) or 'none in person'}"      # #757: agents named apart
+                        + (f" · operator agents: {', '.join(sorted(agents))}" if agents else "")
+                        + " (their comments reach both seats)")
+
+
+def operator_label(loop: dict, login: str) -> str:
+    """``login`` named as the operator (#1222): the reader's login, or another mapped token's."""
+    return f"{login} ({operator_role(loop, login)})"
+
+
+def operator_role(loop: dict, login: str) -> str:
+    """Why ``login`` is the operator (``config.operator_logins``): the reader's login, or
+    another mapped token's."""
+    reader = str(loop.get("read_token") or "").strip().lower()
+    return f"the operator: {'the reader' if login == reader else 'a mapped token'}'s login"
 
 
 def check_adjudicator_profile(loop: dict) -> doctor.Check:

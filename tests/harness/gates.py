@@ -75,8 +75,8 @@ def group_reviewer_gate() -> None:
         (LOOPS_DIR / "widgets.json").write_text(json.dumps(cfg))
     reset(prs={"7": pr(7)})
     with_maintainer()
-    check("a loop with maintainers loads", loop_config.load_id("widgets").get("triage", {}).get(
-        "maintainers"), ["maint-er"])
+    check("a loop with maintainers loads", loop_config.load_id("widgets").get("maintainers"),
+          ["maint-er"])     # triage.maintainers moves up to the top level (#1222)
     check_eligible("a maintainer's request", "gate_reviewer.py", pr_payload(sender="maint-er"),
                    "reviewer")
     reset(prs={"7": pr(7)})

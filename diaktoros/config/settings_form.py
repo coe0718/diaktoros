@@ -193,6 +193,11 @@ SETTINGS_SCHEMA: dict = {
                     "description": "GitHub logins whose PRs the reviewer reviews but the fixer "
                                    "never touches: a changes-requested verdict goes back to the "
                                    "author. Not a fixer or a reviewer. Blank = not set here"},
+    "maintainers": {"label": "Maintainers (comma-separated)", "type": "str", "default": "",
+                    "description": "GitHub logins trusted to direct the loop, triage on or off: "
+                                   "their comments reach the seats, their re-request starts a "
+                                   "fresh review, their fix label hands an issue to the fixer. "
+                                   "The reader's login counts too. Blank = not set here"},
     "operator_agents": {"label": "Operator agents (comma-separated)", "type": "str",
                         "default": "",
                         "description": "GitHub logins of agents that post as the operator's own "
@@ -682,6 +687,12 @@ def _apply_switches(overlaid, d, settings) -> None:  # noqa: ANN001
     if _form_value(settings, "review_only") is not None:
         overlaid["review_only"] = [name.strip() for name in str(d["review_only"]).split(",")
                                    if name.strip()]
+    if _form_value(settings, "maintainers") is not None:      # #1222
+        # Typed text, checked as `set --maintainer` checks it (#2941 review, F9): a stray comma,
+        # a non-login or a login twice is refused, never dropped or kept as a literal.
+        typed = str(d["maintainers"]).strip()
+        overlaid["maintainers"] = (lists.check_maintainer_logins([typed], {}, "settings")
+                                   if typed else [])
     if _form_value(settings, "operator_agents") is not None:
         overlaid["operator_agents"] = [name.strip() for name in str(d["operator_agents"]).split(",")
                                        if name.strip()]

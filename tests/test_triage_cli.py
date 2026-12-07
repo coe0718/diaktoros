@@ -8,6 +8,7 @@ profile, refusals write nothing, and the repo hooks it plans include the issues 
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import json
 import os
 import pathlib
 import sys
@@ -70,27 +71,31 @@ class TriageVerb(unittest.TestCase):
                                      "--fix-daily-turns", "40")[0], 0)
         rc, out = self.enable("--fix-label", "")
         self.assertEqual(rc, 0, out)
-        triage = config.load_id(LOOP_ID)["triage"]
+        loop = config.load_id(LOOP_ID)
+        triage = loop["triage"]
         self.assertNotIn("fix_label", triage)
-        self.assertEqual((triage["maintainers"], triage["fix_daily_turns"]), (["owner"], 40))
+        self.assertNotIn("maintainers", triage)   # top-level since #1222
+        self.assertEqual((loop["maintainers"], triage["fix_daily_turns"]), (["owner"], 40))
         self.assertIn("issue fixes: off", out)
-        self.assertIn("maintainers: owner (their comments reach both seats", out)
+        self.assertIn("maintainers: owner, read-acct (the operator: the reader's login) (their "
+                      "comments reach both seats", out)
 
     def test_a_bare_empty_fix_label_turns_fixes_off_and_keeps_the_maintainers(self):
         # Shadow review of #1218: `triage --loop X --fix-label ''` alone, no --enable.
         self.assertEqual(self.enable("--fix-label", "agent-fix", "--maintainer", "Owner")[0], 0)
         rc, out = self.cli("triage", "--loop", LOOP_ID, "--fix-label", "")
         self.assertEqual(rc, 0, out)
-        triage = config.load_id(LOOP_ID)["triage"]
-        self.assertNotIn("fix_label", triage)
-        self.assertEqual(triage["maintainers"], ["owner"])
+        loop = config.load_id(LOOP_ID)
+        self.assertNotIn("fix_label", loop["triage"])
+        self.assertEqual(loop["maintainers"], ["owner"])
         self.assertIn("issue fixes: off", out)
 
     def test_a_maintainer_needs_no_fix_label_and_still_reaches_the_seats(self):
         rc, out = self.enable("--maintainer", "Owner")
         self.assertEqual(rc, 0, out)
         loop = config.load_id(LOOP_ID)
-        self.assertEqual(config.maintainers(loop), {"owner"})
+        self.assertEqual(config.listed_maintainers(loop), ["owner"])
+        self.assertIn("owner", config.maintainers(loop))
         self.assertFalse(config.issue_fixes_enabled(loop))
         from diaktoros import gh, issue_facts
         comments = [{"user": {"login": "owner"}, "created_at": "2026-10-22T00:00:00Z",
@@ -106,17 +111,25 @@ class TriageVerb(unittest.TestCase):
         rc, out = self.enable("--maintainer", "")
         self.assertEqual(rc, 0, out)
         loop = config.load_id(LOOP_ID)
-        self.assertEqual(config.maintainers(loop), set())
-        self.assertIn("maintainers: none", out)
+        self.assertEqual(config.listed_maintainers(loop), [])
+        # status names who still directs the loop, not "none" (#2942)
+        self.assertIn("maintainers: read-acct (the operator: the reader's login)", out)
+        self.assertNotIn("owner (", out)
         from diaktoros import doctor
-        check = {c.name: c for c in seat_checks.check_triage(loop)}["triage:maintainers"]
+        # The reader still counts as the operator (#1222) ...
+        check = seat_checks.check_maintainers(loop)
+        self.assertEqual(check.status, doctor.VERIFIED)
+        self.assertNotIn("owner", check.detail)
+        self.assertIn("(the operator: the reader's login)", check.detail)
+        # ... and with a seat account reading and no other login mapped, no one directs the loop.
+        check = seat_checks.check_maintainers({**loop, "read_token": t.REVIEWER, "tokens": {}})
         self.assertEqual(check.status, doctor.UNKNOWN)
         self.assertIn("--maintainer", check.fix)
 
     def test_a_fix_label_still_needs_a_maintainer(self):
         rc, out = self.enable("--fix-label", "agent-fix")
         self.assertEqual(rc, 2, out)
-        self.assertIn("needs triage.maintainers", out)
+        self.assertIn("needs maintainers", out)
 
     def test_enable_writes_the_block_the_issues_route_and_the_shim(self):
         rc, out = self.enable()
@@ -238,6 +251,33 @@ class TriageVerb(unittest.TestCase):
         self.assertEqual(rc, 2, out)
         self.assertIn("fix label", out)
         self.assertEqual(LOOP_FILE.read_bytes(), before)
+
+    def test_disable_keeps_the_maintainers_and_doctor_still_names_them(self):
+        # #1222: maintainers live at the top level, so turning triage off keeps who directs the loop.
+        self.assertEqual(self.enable("--maintainer", "Owner")[0], 0)
+        rc, out = self.cli("triage", "--loop", LOOP_ID, "--disable")
+        self.assertEqual(rc, 0, out)
+        loop = config.load_id(LOOP_ID)
+        self.assertEqual((loop["triage"], loop["maintainers"]), ({}, ["owner"]))
+        check = {c.name: c for c in doctor.check_loop(loop, offline=True)}["maintainers"]
+        self.assertEqual(check.status, doctor.VERIFIED)
+        self.assertIn("owner", check.detail)
+
+    def test_disable_on_an_old_file_keeps_its_triage_maintainers_at_the_top_level(self):
+        # #2941 review F4: a loop file from before #1222 holds the list under triage only.
+        self.assertEqual(self.enable()[0], 0)
+        raw = json.loads(LOOP_FILE.read_text())
+        raw.pop("maintainers", None)
+        raw["triage"]["maintainers"] = ["Owner", "Second"]
+        LOOP_FILE.write_text(json.dumps(raw))
+        rc, out = self.cli("triage", "--loop", LOOP_ID, "--disable")
+        self.assertEqual(rc, 0, out)
+        written = json.loads(LOOP_FILE.read_text())
+        self.assertEqual(written["maintainers"], ["owner", "second"])
+        self.assertNotIn("maintainers", written.get("triage") or {})
+        loop = config.load_id(LOOP_ID)
+        self.assertEqual((loop["triage"], loop["maintainers"]), ({}, ["owner", "second"]))
+        self.assertIn("second", config.maintainers(loop))
 
     def test_disable_removes_the_route_and_shim_and_keeps_the_seats(self):
         self.assertEqual(self.enable()[0], 0)

@@ -202,7 +202,9 @@ class Claim(Base):
     def claim(self, api=None, reviews=None):
         with mock.patch.object(config, "by_repo", return_value=self.loop), \
              mock.patch.object(gh, "api", side_effect=_ci_green.green(api or (lambda *a, **k: self.pr))), \
-             mock.patch.object(gh, "reviews", return_value=self.reviews if reviews is None else reviews):
+             mock.patch.object(gh, "reviews", return_value=self.reviews if reviews is None else reviews), \
+             mock.patch.object(gh, "issue_events_read", return_value=([], "")), \
+             mock.patch.object(gh, "issue_comments_read", return_value=([], "")):   # no hold (#1222)
             result = self.sup._claim()
         return result, Supervisor(self.db).get(f"{REPO}:7:{HEAD}:adjudicator:breach:3")
 

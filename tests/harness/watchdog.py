@@ -738,7 +738,7 @@ def group_explain() -> None:
     rc, out = explain()
     check("pending request without run: retry gate", "the pending request for" in out, True)
     check("pending request without run: names who may ask (#375)",
-          "hermes dk review --loop" in out and "triage.maintainers" in out, True)
+          "hermes dk review --loop" in out and "a maintainer (maintainers)" in out, True)
     check("pending request without run: no imaginary verdict", "next:       the reviewer's verdict" in out, False)
     check("pending request without run: pure kind", explain_pr.explain(config.load_id("widgets"),
           state_mod.state_for(config.load_id("widgets")), 7,
@@ -958,8 +958,10 @@ def group_explain() -> None:
     check("  next says there is nothing to drive", "nothing to drive" in out, True)
 
     # GitHub deliberately reports inaccessible repositories/PRs as HTTP 404.
+    # The last two are the hold read (#477): the reader is a maintainer since #1222.
     with mock.patch.object(gh, "fetch", side_effect=[(None, 'HTTP 404 {"message":"Not Found"}'),
-                                                       (None, "HTTP 404"), ([], "")]):
+                                                       (None, "HTTP 404"), ([], ""), ([], ""),
+                                                       ([], "")]):
         facts_404 = explain_pr.explain_facts(config.load_id("widgets"), 404)
     check("HTTP 404 is missing or inaccessible, not transient", facts_404["pr_error"], "")
     check("  404 diagnosis does not recommend retry", explain_pr.explain(config.load_id("widgets"),

@@ -265,7 +265,7 @@ def check_requester(payload: dict, loop: dict, pr: dict, sender: str) -> None:
     if (sender not in set(loop["fixers"]) and sender not in loop["reviewers"]
             and sender not in config.maintainers(loop) and not own):
         silence(f"sender {sender or 'unknown'} is not a fixer, the reviewer or a maintainer "
-                "(triage.maintainers)")
+                "(maintainers)")
 
 
 def eligible_author(loop: dict, pr: dict) -> str:
