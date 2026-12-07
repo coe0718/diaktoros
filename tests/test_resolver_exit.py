@@ -99,6 +99,20 @@ class Exit(test_seat_models.Base):
         self.assertEqual(got, "vendor/rev-model")
         self.assertLess(took, 30)
 
+    def test_the_bound_holds_when_the_caller_had_the_signal_blocked(self):
+        # Review F6 on #2936: a signal mask is inherited. With SIGALRM blocked in the thread
+        # that started the resolver, its default action was set but the signal never arrived.
+        import signal
+        self.hermes_does("""
+            import atexit, time
+            atexit.register(time.sleep, 600)
+        """)
+        before = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+        self.addCleanup(signal.pthread_sigmask, signal.SIG_SETMASK, before)
+        got, took = self.resolve(grace=1)
+        self.assertEqual(got, "vendor/rev-model")
+        self.assertLess(took, 30)
+
     def test_the_bound_is_not_something_a_hook_can_swallow_as_an_exception(self):
         self.hermes_does("""
             import atexit, time

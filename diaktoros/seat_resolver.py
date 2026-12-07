@@ -35,8 +35,12 @@ def done(**answer):
     out.write(json.dumps(answer))
     out.flush()
     out.close()
+    # Its default action is not enough if the signal is blocked: a mask is inherited from
+    # whoever started this process, and a blocked signal is never delivered. So it is unblocked
+    # here, in the thread that will be the one left when the hooks run.
     import signal
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
     signal.setitimer(signal.ITIMER_REAL, EXIT_GRACE)
     sys.exit(0)
 
