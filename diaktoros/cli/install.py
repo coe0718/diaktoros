@@ -931,6 +931,10 @@ def cmd_init(args) -> int:
     except install_marker.Busy:
         print(f"refused: another process is installing loop {loop['id']!r} right now")
         return 2
+    except install_marker.Unusable as exc:
+        print(f"refused: the install marker cannot be used ({exc}). Remove it, or if loop "
+              f"{loop['id']!r} exists, take it back with `hermes dk uninstall --loop {loop['id']}`")
+        return 2
     if isinstance(installed, int):
         return installed
     for line in installed:

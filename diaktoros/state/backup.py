@@ -67,6 +67,7 @@ from .. import config, route_intent, routes, run_supervisor, util
 
 VERSION = 1
 MANIFEST = "manifest.json"
+MARKER = "install-marker"       # a listed file ``create`` writes itself (``_listed_files``)
 WARNING = ("this archive holds route secrets (webhook HMAC keys): keep it private; "
            "it was written mode 0600 and its contents are never printed")
 
@@ -334,13 +335,15 @@ def _listed_files(loops: list[dict]) -> tuple[list[tuple[pathlib.Path, pathlib.P
     cfg = config.config_dir()
     for path in sorted(cfg.glob("*.json")) if cfg.is_dir() else []:
         if path.is_file() and not path.is_symlink():
-            # A loop whose install has not finished (#2923) is archived as what it is: its
-            # marker goes with it, and first, so a restore never has the config without it.
-            # Looked for after the config was seen: a config exists only while its marker
-            # does, until the install finishes.
-            marker = install_marker.path(path.stem)
-            if marker.is_file() and not marker.is_symlink():
-                files.append((marker, marker, "file"))
+            # A loop whose install has not finished (#2923) is archived as what it is: a
+            # marker goes with it, and first, so a restore never has the config without one.
+            # The marker in the archive is written here, not read from disk (``_add_files``):
+            # what was marked when it was listed stays marked in the archive whether the file
+            # on disk is a symlink, cannot be read, or is gone by the time the archive is
+            # written because the install finished meanwhile. Asked after the config was seen:
+            # a config exists only while its marker does, until the install finishes.
+            if install_marker.state(path.stem):
+                files.append((install_marker.path(path.stem), None, MARKER))
             files.append((path, path, "file"))
     for key in ("runtime", "pacing"):
         path = config.host_path(key)
@@ -387,6 +390,12 @@ def _add_files(tar: tarfile.TarFile, files: list[tuple[pathlib.Path, pathlib.Pat
     must_read = frozenset(_path_key(path) for path in must_read)
     for index, (target, source, kind) in enumerate(files):
         member = f"files/{index}"
+        if kind == MARKER:           # an install marker: an empty file of its own, never a read
+            info = tarfile.TarInfo(member)
+            info.mode, info.mtime = 0o600, int(time.time())
+            tar.addfile(info, io.BytesIO(b""))
+            manifest["files"].append({"member": member, "path": str(target), "kind": "file"})
+            continue
         try:
             tar.add(source, arcname=member, recursive=False)
         except FileNotFoundError as exc:

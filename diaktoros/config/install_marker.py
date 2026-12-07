@@ -47,6 +47,10 @@ class Busy(Exception):
     """Another process holds the marker: it is installing this loop now."""
 
 
+class Unusable(Exception):
+    """The marker is there but is not a file that can be locked (a symlink, no permission)."""
+
+
 def _dir() -> pathlib.Path:
     from . import config_dir
     return config_dir()
@@ -147,7 +151,10 @@ def install(loop_id: str):
     taking it back."""
     _dir().mkdir(parents=True, exist_ok=True)
     marker = path(loop_id)
-    fd = _hold(loop_id, create=True)
+    try:
+        fd = _hold(loop_id, create=True)
+    except OSError as exc:
+        raise Unusable(f"{marker}: {exc.strerror or exc}") from None
     done: list[bool] = []
     _OPEN.add(loop_id)
     try:
@@ -166,19 +173,30 @@ def removing(loop_id: str):
     The marker's lock is held for the whole block, so no ``init`` of the same id can begin
     until this has ended, and the marker is removed (when the config has gone) while that lock
     is still held: never one a newer installer has taken. A loop with no marker is not touched,
-    and one another process is installing right now stays refused."""
+    and one another process is installing right now stays refused.
+
+    A marker that is not a lockable file (a symlink, no permission) still marks the loop
+    unfinished, and this is still the way out of it: the take-back goes ahead without a lock,
+    which costs nothing, because ``install`` refuses such a marker too (``Unusable``) and so no
+    install can begin beside it. The marker itself is removed, never followed."""
     from . import _names_one_file
-    fd = None
+    fd, mine = None, False
     if _names_one_file(loop_id):
-        with contextlib.suppress(FileNotFoundError, Busy, OSError):
+        try:
             fd = _hold(loop_id, create=False)
-    if fd is not None:
+            mine = True
+        except (FileNotFoundError, Busy):
+            pass
+        except OSError:
+            mine = True
+    if mine:
         _OPEN.add(loop_id)
     try:
         yield
     finally:
         _OPEN.discard(loop_id)
-        if fd is not None:
-            if not (_dir() / f"{loop_id}.json").exists():
+        if mine and not (_dir() / f"{loop_id}.json").exists():
+            with contextlib.suppress(OSError):
                 path(loop_id).unlink(missing_ok=True)
+        if fd is not None:
             os.close(fd)

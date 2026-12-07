@@ -399,6 +399,119 @@ class Setup(unittest.TestCase):
         rc, gone = t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
         self.assertEqual((rc, LOOP_FILE.exists(), marker.exists()), (0, False, False), gone)
 
+    def restored(self, archive) -> str:
+        """Delete the loop's files, put ``archive`` back, and say how the loop then stands."""
+        from diaktoros.config import install_marker
+        from diaktoros.state import backup
+        manifest = backup.read_manifest(archive)
+        listed = [entry["path"] for entry in manifest["files"]]
+        marker = install_marker.path(LOOP_ID)
+        self.assertIn(str(marker), listed)
+        self.assertNotIn(str(marker), manifest["skipped"])
+        self.assertLess(listed.index(str(marker)), listed.index(str(LOOP_FILE)))
+        LOOP_FILE.unlink()
+        marker.unlink(missing_ok=True)
+        backup.put_files(archive, manifest)
+        self.assertTrue(marker.is_file() and not marker.is_symlink(), "a plain marker is put back")
+        with self.assertRaisesRegex(config.ConfigError, "its install did not finish"):
+            config.by_repo(t.REPO)
+        return install_marker.state(LOOP_ID)
+
+    def test_a_backup_marks_an_unfinished_loop_whose_marker_is_a_symlink(self):
+        """#2938 review F6: the loader refuses a loop whose marker is a symlink, but the backup
+        left that marker out, so a restore brought the loop back loadable."""
+        import tempfile
+        from diaktoros.config import install_marker
+        from diaktoros.state import backup
+        self.interrupted()
+        marker = install_marker.path(LOOP_ID)
+        with tempfile.TemporaryDirectory() as temp:
+            elsewhere = pathlib.Path(temp) / "elsewhere"
+            elsewhere.write_text("not ours")
+            marker.unlink()
+            marker.symlink_to(elsewhere)
+            self.assertEqual(install_marker.state(LOOP_ID), "unfinished")
+            archive = pathlib.Path(temp) / "backup.tar.gz"
+            backup.create(archive)
+            self.assertEqual(self.restored(archive), "unfinished")
+            self.assertEqual(elsewhere.read_text(), "not ours")
+        t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
+
+    def test_a_backup_marks_a_loop_whose_install_finished_while_it_was_being_written(self):
+        """The other half of F6: the marker was listed, then gone by the time the archive read
+        it (the install finished), and the config went in without one. What was unfinished when
+        the backup looked is unfinished in the archive."""
+        import tempfile
+        from diaktoros.config import install_marker
+        from diaktoros.state import backup
+        self.interrupted()
+        real = backup._listed_files
+
+        def listed_then_finished(loops):
+            files = real(loops)
+            install_marker.path(LOOP_ID).unlink()        # the installer finishes, just now
+            return files
+        with tempfile.TemporaryDirectory() as temp:
+            archive = pathlib.Path(temp) / "backup.tar.gz"
+            with patch.object(backup, "_listed_files", side_effect=listed_then_finished):
+                backup.create(archive)
+            self.assertEqual(install_marker.state(LOOP_ID), "")
+            self.assertEqual(self.restored(archive), "unfinished")
+        t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
+
+    def test_a_loop_whose_marker_is_a_symlink_can_still_be_taken_back(self):
+        """#2938 review F7: the loader refused it and named uninstall, and uninstall could not
+        load it either. Now uninstall takes it back and removes the link, not what it points at."""
+        import tempfile
+        from diaktoros import routes
+        from diaktoros.config import install_marker
+        from diaktoros.gate import shims as gate_shims
+        for via in ("uninstall", "setup"):
+            with self.subTest(via), tempfile.TemporaryDirectory() as temp:
+                rc, out, names = self.interrupted(gate_shims, "install")
+                marker = install_marker.path(LOOP_ID)
+                elsewhere = pathlib.Path(temp) / "elsewhere"
+                elsewhere.write_text("not ours")
+                marker.unlink()
+                marker.symlink_to(elsewhere)
+                with self.assertRaisesRegex(config.ConfigError, "hermes dk uninstall --loop"):
+                    config.load_id(LOOP_ID)
+                if via == "uninstall":
+                    rc, out = t.run_cli(t.parser_for(None).parse_args(
+                        ["uninstall", "--loop", LOOP_ID]))
+                    self.assertEqual(rc, 0, out)
+                    self.assertFalse(LOOP_FILE.exists())
+                else:
+                    at_terminal = [flag for flag in self.flags() if flag != "--yes"]
+                    yes = lambda prompt="": "y" if "Take it back" in prompt else ""  # noqa: E731
+                    with patch("builtins.input", side_effect=yes), \
+                            patch.object(sys.stdin, "isatty", return_value=True):
+                        rc, out = self.setup_cli(*at_terminal)
+                    self.assertEqual(rc, 0, out)
+                    self.assertTrue(all(routes.route(name) for name in names), out)
+                    self.assertEqual(config.load_id(LOOP_ID)["repo"], t.REPO)
+                self.assertFalse(os.path.lexists(marker), "the link is removed")
+                self.assertEqual(elsewhere.read_text(), "not ours", "and never followed")
+                t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
+
+    def test_init_refuses_a_marker_it_cannot_lock_and_says_what_to_do(self):
+        import tempfile
+        from diaktoros.config import install_marker
+        marker = install_marker.path(LOOP_ID)
+        with tempfile.TemporaryDirectory() as temp:
+            elsewhere = pathlib.Path(temp) / "elsewhere"
+            elsewhere.write_text("not ours")
+            marker.symlink_to(elsewhere)
+            self.addCleanup(marker.unlink, missing_ok=True)
+            rc, out = self.setup_cli(*self.flags())
+            self.assertEqual(rc, 2, out)
+            self.assertIn("refused: the install marker cannot be used", out)
+            self.assertNotIn("Traceback", out)
+            self.assertEqual((LOOP_FILE.exists(), elsewhere.read_text()), (False, "not ours"))
+            marker.unlink()
+            rc, out = self.setup_cli(*self.flags())
+            self.assertEqual(rc, 0, out)
+
     def test_a_backup_of_finished_loops_holds_no_marker(self):
         import tempfile
         from diaktoros.state import backup

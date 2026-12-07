@@ -221,10 +221,14 @@ class Marker(unittest.TestCase):
         self.marker.symlink_to(self.config)
         self.assertEqual(install_marker.state(LOOP_ID), "unfinished")
         self.refused("did not finish")
-        with self.assertRaises(OSError):
+        with self.assertRaisesRegex(install_marker.Unusable, "markedwidgets.installing"):
             with install_marker.install(LOOP_ID):
                 self.fail("a symlink is not followed to be locked")
         self.assertEqual(self.config.read_text(), self.body)
+        with install_marker.removing(LOOP_ID):        # but the loop can still be taken back
+            self.assertEqual(config.load_id(LOOP_ID)["id"], LOOP_ID)
+            self.config.unlink()
+        self.assertFalse(os.path.lexists(self.marker), "the link itself is removed")
 
     def test_the_reader_repair_path_refuses_it_too(self):
         raw = {**json.loads(self.body), "read_token": ""}
