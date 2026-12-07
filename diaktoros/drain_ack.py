@@ -21,13 +21,11 @@ The record lives in ``<state_dir>/drain-acks.json`` as ``{claim: {started, run, 
 key, head, at}}`` for a start, ``{claim: {started: false, reason, decision, at}}`` for a
 decline, and ``{claim: {started: null, reads, reason, decision, at}}`` for an answer from a gate
 whose delivery did not complete (a GitHub read failed, before or after the answer, or the gate
-crashed, timed out or was stopped), which the watchdog may re-drive (unsettled). After the drain
-marks such a claim's entry an unverified POST it writes ``{claim: {redrive: {seat, key, marker,
-give_back}, at}}`` (``await_redrive``): the re-drive that settles puts ``give_back`` back on a
-decline, or only drops the mark when a turn is scheduled anyway, while the entry is still
-``marker`` (``_reconcile``). ``run`` is the run ledger's id for the turn, or None when the ledger could not be read.
-The newest ``KEEP`` records are kept, so an acknowledgement no drain took (a drain that stopped
-before it read its answer) does not grow the file without bound.
+crashed, timed out or was stopped), which the watchdog may re-drive (unsettled). Once the drain
+has marked such a claim's entry, its record waits for that re-drive (``drain_redrive``). ``run`` is the run ledger's id for the turn, or None when the ledger could not be read.
+The newest ``KEEP`` answers are kept, so an acknowledgement no drain took (a drain that stopped
+before it read its answer) does not grow the file without bound; a record waiting for a re-drive
+is never trimmed (``trimmed``).
 """
 from __future__ import annotations
 
@@ -66,10 +64,10 @@ def acknowledge(loop: dict, st, claim: str, *, seat: str, key: str, number: int,
     """Record that the gate scheduled the turn for ``claim`` (``outcome`` is the ledger's
     ``enqueued`` or ``rearmed``). The caller has checked that its own enqueue armed the turn and
     that it consumed the queue entry carrying this claim. Raises when it cannot write."""
-    _write(st, claim, {"started": True,
-                       "run": _run_id(loop["repo"], number, head, seat, turn_key),
-                       "outcome": outcome, "seat": seat, "key": key, "head": head,
-                       "at": time.time()}, replace=True)
+    publish(st, claim, {"started": True,
+                        "run": _run_id(loop["repo"], number, head, seat, turn_key),
+                        "outcome": outcome, "seat": seat, "key": key, "head": head,
+                        "at": time.time()}, replace=True)
 
 
 def decline(st, claim: str, reason: str, decision: str = "declined") -> None:
@@ -93,61 +91,37 @@ def settle(failed: list[str]) -> None:
     if held is None:
         return
     st, claim, reason, decision = held
-    if not failed and _reconcile(st, claim, decision):
-        return
     record = {"started": None, "reads": list(failed)} if failed else {"started": False}
-    _write(st, claim, {**record, "reason": reason, "decision": decision, "at": time.time()},
-           replace=False)
+    publish(st, claim, {**record, "reason": reason, "decision": decision, "at": time.time()},
+            replace=False)
 
 
-def await_redrive(st, claim: str, *, seat: str, key: str, marker: dict,
-                  give_back: dict) -> None:
-    """The drain marked ``claim``'s entry an unverified POST (``marker``) after an unsettled
-    answer (#2937 review, F7): the watchdog's re-drive of that delivery carries the claim, and a
-    re-drive that ends in a settled decline puts ``give_back``, the entry as it was before the
-    claim, back in the queue (``settle``). A re-drive that settled between the drain's read and
-    this call (round 6, F7) left its answer here instead: that answer is applied now. Raises
-    when it cannot write (the mark then stays for manual reconciliation)."""
-    waiting = {"seat": seat, "key": key, "marker": marker, "give_back": give_back}
-    with st.locked():
-        done = _records(st).get(claim)
-        if not (isinstance(done, dict) and done.get("started") in (True, False)):
-            _write(st, claim, {"redrive": waiting, "at": time.time()}, replace=True)
-            return
-    _retire(st, claim, waiting, "accepted" if done.get("started") else done.get("decision"))
-
-
-def _reconcile(st, claim: str, decision: str) -> bool:
-    """A re-driven delivery's settled answer for a claim awaiting its re-drive (``_retire``).
-    True when the claim was awaiting one."""
-    with st.locked():
-        waiting = _records(st).get(claim)
-    waiting = waiting.get("redrive") if isinstance(waiting, dict) else None
-    if not isinstance(waiting, dict):
-        return False
-    _retire(st, claim, waiting, decision)
-    return True
-
-
-def _retire(st, claim: str, waiting: dict, decision) -> None:
-    """Settle a mark the drain left: on a decline the mark goes back to the pre-claim entry;
-    when a turn is scheduled all the same (``accepted``: another request's, or one already
-    pending) the mark is only dropped, since that turn is the work. Either only while it is still
-    that mark (a run the re-drive started consumed it; a newer request replaced it). The queue
-    goes first and the claim's record after (round 6, F8): a failure in between keeps the record,
-    and ``gate_ended`` then leaves the delivery unresolved, so the watchdog re-drives it again."""
-    seat, key, marker = waiting["seat"], waiting["key"], waiting["marker"]
-    if decision == "accepted":
-        if st.queue_pop_if(seat, key, marker):
-            log(f"{key}: the re-driven delivery found a turn scheduled — the unverified POST "
-                "is settled")
-    elif st.queue_swap_if(seat, key, marker, waiting["give_back"]):
-        log(f"{key}: the re-driven delivery was declined — back in the queue, no longer an "
-            "unverified POST")
+def publish(st, claim: str, record: dict, *, replace: bool) -> None:
+    """Write the gate's answer for ``claim``. A record waiting for this re-drive (``drain_redrive``)
+    is checked and updated under the same lock, so a registration racing this answer is always
+    seen (#2948): a settled answer is kept on it as ``settled`` and then applied; an unsettled one
+    leaves it waiting. Otherwise ``replace`` decides whether an earlier record stands."""
+    from . import drain_redrive
     with st.locked():
         data = _records(st)
-        if data.pop(claim, None) is not None:
-            st.kv_set_strict(st.dir / FILE, data)
+        waiting = data.get(claim)
+        if isinstance(waiting, dict) and isinstance(waiting.get("redrive"), dict):
+            decision = drain_redrive.settled_decision(record)
+            if not decision:
+                return
+            data[claim] = {**waiting, "settled": decision}
+        elif replace or claim not in data:
+            data[claim] = record
+        else:
+            return
+        save(st, data)
+    if decision_of(data.get(claim)):
+        drain_redrive.retire_soon(st, claim)
+
+
+def decision_of(record: object) -> str | None:
+    """The ``settled`` answer a waiting record holds, if any."""
+    return record.get("settled") if isinstance(record, dict) and "redrive" in record else None
 
 
 def gate_ended(failure: dict) -> bool:
@@ -191,14 +165,15 @@ def incomplete_reads() -> list[str]:
             if not _FACT_ERRORS.match(error)]
 
 
-def _write(st, claim: str, record: dict, *, replace: bool) -> None:
-    with st.locked():
-        data = _records(st)
-        if not replace and claim in data:
-            return
-        data[claim] = record
-        newest = sorted(data.items(), key=lambda item: _at(item[1]))[-KEEP:]
-        st.kv_set_strict(st.dir / FILE, dict(newest))
+def save(st, data: dict) -> None:
+    st.kv_set_strict(st.dir / FILE, trimmed(data))
+
+
+def trimmed(data: dict) -> dict:
+    """The newest ``KEEP`` answers, and every record waiting for a re-drive (#2950)."""
+    waiting = {k: v for k, v in data.items() if isinstance(v, dict) and "redrive" in v}
+    rest = sorted(((k, v) for k, v in data.items() if k not in waiting), key=lambda i: _at(i[1]))
+    return {**dict(rest[-KEEP:]), **waiting}
 
 
 def take(st, claim: str) -> dict | None:
@@ -208,7 +183,7 @@ def take(st, claim: str) -> dict | None:
     if not claim:
         return None
     with st.locked():
-        data = _records(st)
+        data = _records(st, strict=False)
         record = data.pop(claim, None)
         if not isinstance(record, dict):
             return None
@@ -220,9 +195,22 @@ def take(st, claim: str) -> dict | None:
     return record
 
 
-def _records(st) -> dict:
-    data = st.kv_get(st.dir / FILE, {})
-    return data if isinstance(data, dict) else {}
+def _records(st, strict: bool = True) -> dict:
+    """The records; ``{}`` when the file is absent. Unreadable raises, so no writer rewrites the
+    file from nothing and loses a record waiting for a re-drive (#2953 review, F1); ``take``
+    reads it, or a file that holds no JSON object, as no answer (``strict`` false; #2953 review,
+    F2)."""
+    from .state import read_record
+    return strict_read(st, FILE) if strict else read_record(st, FILE)
+
+
+def strict_read(st, name: str) -> dict:
+    """A JSON object in ``st``'s state dir: ``{}`` when absent, raising when it cannot be read."""
+    from .state import read_record
+
+    def unreadable(why: str) -> None:
+        raise OSError(f"{name} {why}")
+    return read_record(st, name, unreadable)
 
 
 def _at(record: object) -> float:

@@ -8,6 +8,7 @@ Its argument parser is ``setup_parser``.
 """
 from __future__ import annotations
 
+import contextlib
 import pathlib
 import shlex
 import sys
@@ -18,6 +19,7 @@ from . import common as cli_common
 from . import install as cli_install
 from . import seat_flags
 from .prompts import HALF_INSTALLED, STOPPED, _agree, _ask
+from ..config import install_marker
 from ..config import lists
 from ..config import prices
 from ..config import settings_form
@@ -402,6 +404,68 @@ def _setup(args) -> int:
     return _setup_arm(args, loop_id, admin, interactive)
 
 
+def _take_back(loop_id: str, repo: str, admin: str, interactive: bool,
+               dry_run: bool) -> int | None:
+    """A loop whose install did not finish (#2923): taken back when the operator agrees, so the
+    install can run again. ``None`` then; else the exit code setup stops with. Never unattended:
+    ``--yes`` answers the questions of an install, not whether to remove one. And never in a dry
+    run, which asks nothing and removes nothing.
+
+    The answer is to a question about one install. While it was on screen that install may
+    have been taken back and another put in its place, so the removal happens with the install
+    lock held and only if what is there is still what was asked about (``_asked_about``)."""
+    asked = install_marker.seen(loop_id)
+    try:
+        running = install_marker.busy()
+    except install_marker.Unusable as exc:
+        print(f"   ❌ loop {loop_id!r} has not finished installing, and it cannot be taken back "
+              f"yet: {exc}. Remove that, then run setup again")
+        return 2
+    if running:
+        print(f"   ❌ loop {loop_id!r} has not finished installing, and an `init` or `uninstall` "
+              "is running on this host right now. Wait for it, then run setup again")
+        return 2
+    flags = [f"--loop={loop_id}", *([f"--admin-token={admin}"] if admin else [])]
+    print(f"   ⚠ loop {loop_id!r} was being installed and the install did not finish. It is not "
+          "run, and keeping it would not finish it.")
+    if dry_run:
+        print(f"   would ask whether to take it back (`hermes dk uninstall {' '.join(flags)}`) "
+              "and install it again; a dry run changes nothing")
+        return 0
+    if not _agree("Take it back and install it again?", True, interactive, False):
+        print(f"\nsetup stopped: take it back with `hermes dk uninstall {' '.join(flags)}`, "
+              "then run setup again")
+        return 2
+    try:
+        with install_marker.held():
+            if not _asked_about(loop_id, repo, asked):
+                print(f"\nsetup stopped: loop {loop_id!r} is no longer the unfinished install "
+                      "you were asked about (it was taken back or replaced meanwhile). Nothing "
+                      "was removed. Run setup again")
+                return 2
+            removed = _verb("uninstall", *flags)
+    except (install_marker.Busy, install_marker.Unusable) as exc:
+        print(f"\nsetup stopped: nothing was removed — an `init` or `uninstall` is running on "
+              f"this host, or its lock cannot be used ({exc}). Run setup again")
+        return 2
+    if removed != 0:
+        print("\nsetup stopped: the unfinished install could not be taken back — see above")
+        return 2
+    return None
+
+
+def _asked_about(loop_id: str, repo: str, asked: tuple | None) -> bool:
+    """Whether ``loop_id`` is, now, the unfinished install of ``repo`` that ``asked`` describes.
+    Called with the install lock held, so the answer stays true while the removal runs."""
+    if asked is None or install_marker.seen(loop_id) != asked:
+        return False
+    try:
+        with install_marker.listing():
+            return config.load_id(loop_id)["repo"].lower() == repo.lower()
+    except config.ConfigError:
+        return False
+
+
 def _setup_loop(args, repo: str, loop_id: str,
                 interactive: bool) -> tuple[int | None, str]:
     """Step 2: the loop, kept when it exists, else ``init``'s answers, its dry run and ``init``.
@@ -410,8 +474,10 @@ def _setup_loop(args, repo: str, loop_id: str,
     existing = (config.config_dir() / f"{loop_id}.json").exists()
     admin = args.admin_token or ""
     if existing:
-        try:
-            loop = config.load_id(loop_id)
+        unfinished = bool(install_marker.state(loop_id))
+        try:        # an unfinished one is read to see whose it is, as a listing reads it
+            with install_marker.listing() if unfinished else contextlib.nullcontext():
+                loop = config.load_id(loop_id)
         except config.ConfigError as exc:
             print(f"   ❌ loop {loop_id!r} exists but does not load: {exc}")
             return 2, admin
@@ -419,9 +485,14 @@ def _setup_loop(args, repo: str, loop_id: str,
             print(f"   ❌ loop {loop_id!r} serves {loop['repo']}, not {repo} — pass --id to name "
                   "a new loop")
             return 2, admin
-        print(f"   ✅ loop {loop_id!r} is configured — kept as it is (change it with `hermes "
-              f"dk set --loop {loop_id}`)")
-    else:
+        if unfinished:               # after the two checks above: it is this repository's loop
+            if (rc := _take_back(loop_id, repo, admin, interactive, args.dry_run)) is not None:
+                return rc, admin
+            existing = False
+        else:
+            print(f"   ✅ loop {loop_id!r} is configured — kept as it is (change it with `hermes "
+                  f"dk set --loop {loop_id}`)")
+    if not existing:
         argv, admin = _setup_init_argv(args, repo, loop_id, interactive)
         print("   init dry run:")
         if _verb(*argv, "--dry-run") != 0:

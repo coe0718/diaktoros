@@ -62,6 +62,7 @@ import zlib
 
 from .ledger import LOCK_WAIT_S, read_only
 from ..config import credentials
+from ..config import install_marker
 from .. import config, route_intent, routes, run_supervisor, util
 
 VERSION = 1
@@ -323,17 +324,51 @@ def _open_new(out: pathlib.Path, chosen: bool) -> tuple[int, pathlib.Path]:
     return fd, out
 
 
+def _loop_files() -> list[tuple[pathlib.Path, bytes, str]]:
+    """Every loop's config, and the marker of one whose install has not finished (#2923), as
+    ``(target, its bytes, "file")``: the marker first, so a restore never has a config in
+    place without it.
+
+    They are read here, all of them, while the host's install lock is held, so each config and
+    its marker are of one moment: no ``init`` or ``uninstall`` can begin or end a write in
+    between. Listed now and read when the archive is written, a loop could be removed and
+    installed again in the gap, and the archive would hold the new, unfinished config with the
+    old answer that it was not marked (#2938 review F10). The marker's bytes are always empty:
+    it marks by being there, and what is on disk is never opened."""
+    files: list[tuple[pathlib.Path, bytes, str]] = []
+    cfg = config.config_dir()
+    with _loops_at_rest():
+        for path in sorted(cfg.glob("*.json")) if cfg.is_dir() else []:
+            if path.is_file() and not path.is_symlink():
+                data = path.read_bytes()
+                if install_marker.state(path.stem):
+                    files.append((install_marker.path(path.stem), b"", "file"))
+                files.append((path, data, "file"))
+    return files
+
+
+@contextlib.contextmanager
+def _loops_at_rest():
+    """Hold the host's install lock for the block (``install_marker.held``), as a backup's
+    refusal when it cannot: no loop is installed or removed while it is held."""
+    try:
+        with install_marker.held():
+            yield
+    except install_marker.Busy:
+        raise BackupError("a loop is being installed or removed on this host right now; back "
+                          "up again when that has finished") from None
+    except install_marker.Unusable as exc:
+        raise BackupError(f"cannot read the loop files: {exc}") from exc
+
+
 def _listed_files(loops: list[dict]) -> tuple[list[tuple[pathlib.Path, pathlib.Path | None, str]],
                                               list[str]]:
     """The files ``create`` archives, as ``(target, source, kind)``, and the temp-shaped names it
     leaves out (``skipped``; the manifest lists them, with any listed file that is gone by the
     time ``create`` reads it): the loop files, the runtime and pacing
     files, the gate-failure ledger and each loop's state directory. The ledger is added later."""
-    files: list[tuple[pathlib.Path, pathlib.Path | None, str]] = []
-    cfg = config.config_dir()
-    for path in sorted(cfg.glob("*.json")) if cfg.is_dir() else []:
-        if path.is_file() and not path.is_symlink():
-            files.append((path, path, "file"))
+    files: list[tuple[pathlib.Path, pathlib.Path | bytes | None, str]] = []
+    files += _loop_files()
     for key in ("runtime", "pacing"):
         path = config.host_path(key)
         if path.is_file() and not path.is_symlink():
@@ -379,6 +414,18 @@ def _add_files(tar: tarfile.TarFile, files: list[tuple[pathlib.Path, pathlib.Pat
     must_read = frozenset(_path_key(path) for path in must_read)
     for index, (target, source, kind) in enumerate(files):
         member = f"files/{index}"
+        if isinstance(source, bytes):    # read already, under the install lock (_loop_files)
+            try:                         # the file's own header, as ``tar.add`` would write
+                info = tar.gettarinfo(target, arcname=member)
+                if not info.isreg():
+                    raise OSError
+            except OSError:              # gone since, or not a file (a marker of another kind)
+                info = tarfile.TarInfo(member)
+                info.mode, info.mtime = 0o600, int(time.time())
+            info.size = len(source)
+            tar.addfile(info, io.BytesIO(source))
+            manifest["files"].append({"member": member, "path": str(target), "kind": kind})
+            continue
         try:
             tar.add(source, arcname=member, recursive=False)
         except FileNotFoundError as exc:
@@ -423,10 +470,15 @@ def create(out: pathlib.Path | None = None, keep: int = DEFAULT_KEEP,
     with held_off(held):         # no migrate or restore starts until the archive is whole (#2322)
         chosen = bool(out)
         out = (pathlib.Path(out).expanduser() if chosen else default_out()).absolute()
-        loops = config.all_loops()
-        files, skipped = _listed_files(loops)
+        # One moment for what makes a loop an install: its config and marker (``_loop_files``)
+        # and its routes, watchdog job and token paths (``_manifest``). With the lock let go in
+        # between, a loop removed there was archived as a finished config without its routes,
+        # which restores as a loop that loads and has no gates (#2938 review F13).
+        with _loops_at_rest():
+            loops = config.all_loops()
+            files, skipped = _listed_files(loops)
+            manifest = _manifest(loops, skipped, half_moved)
         ledger = run_supervisor.production_ledger()
-        manifest = _manifest(loops, skipped, half_moved)
         out.parent.mkdir(parents=True, exist_ok=True)
         fd, out = _open_new(out, chosen)
         try:
@@ -629,6 +681,21 @@ def _roll_back(undo: list[tuple[pathlib.Path, pathlib.Path | None]]) -> list[str
 
 
 def put_files(archive: pathlib.Path, manifest: dict) -> int:
+    """``_put_files`` with the host's install lock held (#2923): the loop files a restore puts
+    back are the ones ``init`` and ``uninstall`` write, and a config and its marker go back
+    together. While a loop is being installed or removed nothing is written, and the restore
+    is refused (``NothingWritten``)."""
+    try:
+        with install_marker.held(make_dir=True):
+            return _put_files(archive, manifest)
+    except install_marker.Busy:
+        raise NothingWritten("a loop is being installed or removed on this host right now; "
+                             "restore again when that has finished") from None
+    except install_marker.Unusable as exc:
+        raise NothingWritten(str(exc)) from None
+
+
+def _put_files(archive: pathlib.Path, manifest: dict) -> int:
     """Put the archive's files back, all or none (#1049).
 
     Every member is first streamed to a temp file beside its target (``_stage``), so a member that

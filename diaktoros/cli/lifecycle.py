@@ -25,6 +25,7 @@ from .. import (
     routes,
 )
 from ..gate import shims as gate_shims
+from ..config import install_marker
 from ..doctor import hook_checks
 from . import common as cli_common
 from .common import SHARED_JOB_NAME, SHARED_JOB_NAMES, SHIM
@@ -654,7 +655,6 @@ def _pre_restore_snapshot(left: dict | None = None,
 
 def _restore(args, manifest: dict, archive: pathlib.Path, left: dict | None = None) -> int:
     from ..state import backup
-    from ..state import migrate
     from ..state import restore_checks
     with backup.nothing_written():                     # the reads: nothing written yet
         lines = [f"restore: {len(manifest['files'])} file(s), {len(manifest.get('routes') or {})} "
@@ -684,6 +684,26 @@ def _restore(args, manifest: dict, archive: pathlib.Path, left: dict | None = No
                                  "passed SQLite's integrity check",
                                  "dry run: nothing was written"]))
         return 0
+    # Everything a restore writes that makes a loop an install (its files, then its routes,
+    # shims and watchdog job) goes back with the host's install lock held, as one step no
+    # ``init`` or ``uninstall`` can run inside. Held only for the files, a loop removed and
+    # installed again before the routes went back got the archive's older routes under its
+    # new config (#2938 review F15). Taken before the first write, so "busy" writes nothing.
+    try:
+        with install_marker.held(make_dir=True):
+            return _restore_write(manifest, archive, left, lines)
+    except install_marker.Busy:
+        raise backup.NothingWritten("a loop is being installed or removed on this host right "
+                                    "now; restore again when that has finished") from None
+    except install_marker.Unusable as exc:
+        raise backup.NothingWritten(str(exc)) from None
+
+
+def _restore_write(manifest: dict, archive: pathlib.Path, left: dict | None,
+                   lines: list[str]) -> int:
+    """``_restore``'s writes, in order, under the install lock its caller holds."""
+    from ..state import backup
+    from ..state import migrate
     with backup.nothing_written():                     # #2594 review: no live write yet
         snapshot = backup.existing(manifest) and _pre_restore_snapshot(
             left, frozenset(f["path"] for f in manifest["files"]))
@@ -1177,6 +1197,25 @@ def _uninstall_teardown(loop: dict, args, target: pathlib.Path | None) -> int:
 
 
 def cmd_uninstall(args) -> int:
+    """``_uninstall``, allowed to load a loop whose install did not finish: taking that back is
+    what this verb is for (#2923). The loop's marker goes when its config has gone."""
+    try:
+        with install_marker.removing(str(args.loop or "")) as left:
+            code = _uninstall(args)
+    except install_marker.Busy:
+        print("refused: another `init` or `uninstall` is running on this host right now; wait "
+              "for it, then run this again")
+        return 2
+    except install_marker.Unusable as exc:
+        print(f"refused: {exc}. Remove it, then run this again")
+        return 2
+    for why in left:
+        print(f"install marker NOT removed ({why}). The loop is gone, so it marks nothing now, "
+              "but remove it by hand before installing a loop of that name again")
+    return code or (1 if left else 0)
+
+
+def _uninstall(args) -> int:
     """The inverse of ``init``: hooks, cron job, routes, config and (``--purge``) state.
 
     Order matters. Everything that needs the loop config — its hook routes, its token mapping, its

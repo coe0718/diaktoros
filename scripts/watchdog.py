@@ -137,7 +137,9 @@ from diaktoros.drain import drain  # noqa: E402
 
 def drain_queued(loop: dict, st: state_mod.LoopState, lines: list[str]) -> None:
     """Free capacity is a scheduling signal, not a stall notification."""
+    from diaktoros import drain_redrive
     for seat in ("reviewer", "fixer"):
+        drain_redrive.retry(st, seat)    # a settled re-drive's mark not yet cleared (#2949)
         if drain(loop, st, seat, quiet=True):
             lines.append(f"started the queued {seat} run whose wait was over")
 

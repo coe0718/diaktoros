@@ -437,6 +437,60 @@ class Flow(app_cli.Base):
         self.assertIn("route kept: dk-app-acme-reader", out)
         self.assertIsNotNone(routes.route("dk-app-acme-reader"))
 
+    def second_app_loop(self) -> Path:
+        """A second loop the same App delivers for, written as ``init`` writes one."""
+        other = {**self.loop(), "id": "gadgets", "repo": "acme/gadgets",
+                 "state_dir": str(Path(self.loop()["state_dir"]).parent / "gadgets"),
+                 "seats": {seat: {**cfg, "route": cfg["route"].replace("widgets", "gadgets")}
+                           for seat, cfg in self.loop()["seats"].items()}}
+        cli_common._write_config(config.normalize(other))
+        return config.config_dir() / "gadgets.json"
+
+    def mark(self, *loop_ids) -> None:
+        from diaktoros.config import install_marker
+        for loop_id in loop_ids:
+            install_marker.path(loop_id).touch()
+            self.addCleanup(install_marker.path(loop_id).unlink, missing_ok=True)
+
+    def test_an_unfinished_sibling_does_not_stop_an_app_loops_uninstall(self):
+        # #2938 review F3: uninstall reads every loop to see whether the App's route is shared.
+        # That read raised on an unfinished sibling, after hooks and the job were already gone.
+        from diaktoros.config import install_marker
+        gadgets = self.second_app_loop()
+        self.mark("gadgets")
+        rc, out = self.run_cli(["uninstall", "--loop", "widgets"])       # the healthy one
+        self.assertNotIn("did not finish", out)
+        self.assertIn("route kept: dk-app-acme-reader", out)             # the sibling counts
+        self.assertIsNotNone(routes.route("dk-app-acme-reader"))
+        self.assertFalse((config.config_dir() / "widgets.json").exists(), out)
+        rc, out = self.run_cli(["uninstall", "--loop", "gadgets"])       # then the unfinished one
+        self.assertNotIn("route kept", out)
+        self.assertIsNone(routes.route("dk-app-acme-reader"))
+        self.assertEqual((gadgets.exists(), install_marker.path("gadgets").exists()),
+                         (False, False), out)
+
+    def take_back_both(self, first: str, second: str) -> None:
+        from diaktoros.config import install_marker
+        self.second_app_loop()
+        self.mark("widgets", "gadgets")
+        rc, out = self.run_cli(["uninstall", "--loop", first])
+        self.assertNotIn("did not finish", out)
+        self.assertIn("route kept: dk-app-acme-reader", out)
+        self.assertFalse((config.config_dir() / f"{first}.json").exists(), out)
+        self.assertFalse(install_marker.path(first).exists())
+        self.assertEqual(install_marker.state(second), "unfinished")
+        rc, out = self.run_cli(["uninstall", "--loop", second])
+        self.assertNotIn("did not finish", out)
+        self.assertIsNone(routes.route("dk-app-acme-reader"))
+        self.assertFalse((config.config_dir() / f"{second}.json").exists(), out)
+        self.assertFalse(install_marker.path(second).exists())
+
+    def test_two_unfinished_app_loops_are_taken_back_first_made_first(self):
+        self.take_back_both("widgets", "gadgets")
+
+    def test_two_unfinished_app_loops_are_taken_back_last_made_first(self):
+        self.take_back_both("gadgets", "widgets")
+
     def test_app_webhook_shows_and_sets_the_apps_webhook(self):
         from diaktoros import github_app, gh
         calls, state = [], {"url": "https://example.com/old", "events": ["pull_request"]}
