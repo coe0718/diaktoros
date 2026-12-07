@@ -36,12 +36,11 @@ def show_open(repo: str, token, redact) -> bool:
     return True
 
 
-def check(repo: str, number: int, token, redact) -> bool:
-    """True when the token reads the pull request; else False after saying why not."""
+def unreadable(repo: str, number: int, token, redact) -> str:
+    """"" when the token reads the pull request, else why not, in a line fit to print."""
     try:
         try_target.readable(token, repo, number)
-        return True
+        return ""
     except FetchDenied as exc:
-        print(f"   can't read {_line(redact, repo)}#{number} with this token: "
-              f"{_line(redact, try_target.why(exc))}")
-        return False
+        return (f"can't read {_line(redact, repo)}#{number} with this token: "
+                f"{_line(redact, try_target.why(exc))}")

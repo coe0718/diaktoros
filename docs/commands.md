@@ -168,8 +168,10 @@ hermes dk start
 - **The pull request is read once with the token before anything else is spent.** If GitHub
   will not show it, that is said in a line (`can't read owner/name#7 with this token`, and
   whether the token was not accepted, was refused, or sees nothing there) before a profile is
-  resolved or a sandbox started. At the keyboard the number is then asked again; a flag ends
-  it. Both reads are GETs with the token you gave, through the bounded transport `try` reads the pull request with.
+  resolved or a sandbox started. At the keyboard that counts as a wrong answer: the number is
+  asked again within the same three tries a typo gets, and an address typed there that could
+  not be read does not change the repository. A flag, or an address given at the repository
+  question, ends it. Both reads are GETs with the token you gave, through the bounded transport `try` reads the pull request with.
 - **A typo is asked again.** At a terminal a wrong answer is explained and the question asked
   again, three times in all. An empty answer, and a wrong flag, end it: there is nobody to ask.
 - Every answer is also a flag, so it needs no terminal. With `--yes`, or with no terminal, it

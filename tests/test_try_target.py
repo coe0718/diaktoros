@@ -29,7 +29,7 @@ class Target(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.token = pathlib.Path(temp.name) / "token"
         self.token.write_text(TOKEN)
-        self.status, self.body, self.requests = 200, [], []
+        self.status, self.body, self.requests, self.raw = 200, [], [], None
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -38,7 +38,7 @@ class Target(unittest.TestCase):
 
             def do_GET(self):
                 outer.requests.append((self.path, self.headers.get("Authorization")))
-                body = json.dumps(outer.body).encode()
+                body = outer.raw if outer.raw is not None else json.dumps(outer.body).encode()
                 self.send_response(outer.status)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -65,6 +65,20 @@ class Target(unittest.TestCase):
         self.body = [{**PULL, "number": n} for n in range(1, 12)]
         pulls, more = try_target.open_pulls(self.token, "acme/widgets")
         self.assertEqual(([p.number for p in pulls], more), (list(range(1, 11)), True))
+
+    def test_the_list_is_read_up_to_its_bound_and_refused_one_byte_over(self):
+        # Through the real transport: the bound is the 4 MiB this module asks for, not the
+        # metadata default (too small for a page of GitHub's entries) and not unbounded.
+        bound = 4 * 1024 * 1024        # written out: the test must not grow with the constant
+        pad = bound - len(json.dumps([{"number": 7, "title": ""}]))
+        self.raw = json.dumps([{"number": 7, "title": "t" * pad}]).encode()
+        self.assertEqual(len(self.raw), bound)
+        pulls, _more = try_target.open_pulls(self.token, "acme/widgets")
+        self.assertEqual((pulls[0].number, len(pulls[0].title)), (7, pad))
+        self.raw = json.dumps([{"number": 7, "title": "t" * (pad + 1)}]).encode()
+        with self.assertRaisesRegex(FetchDenied, "GitHub response exceeds bounds"):
+            try_target.open_pulls(self.token, "acme/widgets")
+        self.assertGreater(len(self.raw), trusted_fetch._MAX_METADATA_RESPONSE)
 
     def test_an_answer_that_is_not_a_list_of_pull_requests_is_refused(self):
         for self.body in ({"message": "x"}, [PULL, "x"], [{"number": "7"}], [{"number": 0}],

@@ -59,9 +59,12 @@ def _typed(ask) -> str:
         return ""
 
 
-def _answer(ask, answers: dict, given: str, interactive: bool) -> bool:
+def _answer(ask, answers: dict, given: str, interactive: bool, also=None) -> bool:
     """Put a checked answer to ``ask`` into ``answers``: the flag's, else typed, asked again on
-    a typo (``TRIES`` times in all). False after saying what is wrong."""
+    a typo (``TRIES`` times in all). False after saying what is wrong.
+
+    ``also(answers as they would become)`` is one more check, "" when it passes. It shares the
+    same tries, and an answer it refuses changes nothing in ``answers``."""
     text = str(given or "").strip()
     for attempt in range(TRIES if interactive and not text else 1):
         text = text or (_typed(ask) if interactive else "")
@@ -71,6 +74,7 @@ def _answer(ask, answers: dict, given: str, interactive: bool) -> bool:
         else:                             # an address is checked in every answer it gives
             wrong = next((wizard_steps.problem(a, found[a.key]) for a in _STEP.asks
                           if a.key in found and wizard_steps.problem(a, found[a.key])), "")
+            wrong = wrong or (also({**answers, **found}) if also else "")
         if not wrong:
             for key, value in found.items():     # an address can change an earlier answer
                 if answers.get(key) not in (None, value):
@@ -108,18 +112,18 @@ def _token(args, ask, answers: dict, scratch: pathlib.Path, redact, interactive:
 
 def _pull(args, ask, answers: dict, token, redact, interactive: bool) -> bool:
     """The pull request, read once with the token before anything is spent on it. At the
-    keyboard the open ones are shown first, and one the token cannot read is asked again."""
-    typed = interactive and not args.pr and ask.key not in answers
-    if typed and not start_target.show_open(answers["repo"], token, redact):
+    keyboard the open ones are shown first. One the token cannot read is no answer: it is asked
+    again like a typo, within the same tries, and leaves the repository as it was."""
+    def unread(now: dict) -> str:
+        return start_target.unreadable(now["repo"], int(now["pr"]), token, redact)
+    if not args.pr and ask.key in answers:          # the repository's address answered it
+        wrong = unread(answers)
+        if wrong:
+            print(f"   {wrong}")
+        return not wrong
+    if interactive and not args.pr and not start_target.show_open(answers["repo"], token, redact):
         return False
-    for attempt in range(TRIES if typed else 1):
-        if attempt or args.pr or ask.key not in answers:   # an address may have answered it
-            if not _answer(ask, answers, args.pr, interactive):
-                return False
-        if start_target.check(answers["repo"], int(answers["pr"]), token, redact):
-            return True
-        del answers[ask.key]
-    return False
+    return _answer(ask, answers, args.pr, interactive, also=unread)
 
 
 def _reviewer(args, answers: dict, settings: dict, redact, interactive: bool):

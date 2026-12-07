@@ -16,6 +16,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import test_try_command  # noqa: E402
 import test_try_turn  # noqa: E402
 from diaktoros import seat_model, wizard_steps  # noqa: E402
+from diaktoros.trusted_fetch import FetchDenied  # noqa: E402
 from diaktoros.cli import setup_command, start_command  # noqa: E402
 
 TOKEN = test_try_command.TOKEN
@@ -45,7 +46,10 @@ class Start(unittest.TestCase):
                 self.lists.append((path, login, limit))
                 if self.open is None:
                     self.denied(path)
-                return json.dumps(self.open).encode()
+                body = json.dumps(self.open).encode()
+                if len(body) > limit:            # the transport's own bound, at the caller's limit
+                    raise FetchDenied("GitHub response exceeds bounds")
+                return body
             if "/pulls/" in path and not path.endswith("/pulls/7"):
                 self.denied(path)
             return staged(loop, path, login, limit, accept)
@@ -54,7 +58,6 @@ class Start(unittest.TestCase):
     def denied(self, path):
         """What ``trusted_fetch._request`` raises for GitHub's ``self.status``."""
         import urllib.error
-        from diaktoros.trusted_fetch import FetchDenied
         try:
             raise urllib.error.HTTPError(path, self.status, "no", {}, None)
         except urllib.error.HTTPError as exc:
@@ -355,6 +358,41 @@ class Start(unittest.TestCase):
         code, out = self.start(typed=["acme/widgets", TOKEN, "8", "9", "10", "7"])
         self.assertEqual((code, self.left), (2, ["7"]), "three in all, as for a typo")
 
+    def test_typos_and_unreadable_numbers_share_the_three_tries(self):
+        # One budget for the question, whatever is wrong with each answer (#2929 review F1).
+        for typed in (["x", "8", "y", "7"], ["8", "x", "9", "7"], ["x", "y", "8", "7"]):
+            self.prompts.clear()
+            self.turn.seen = {}
+            code, out = self.start(typed=["acme/widgets", TOKEN, *typed])
+            self.assertEqual((code, self.left), (2, ["7"]), typed)
+            self.assertEqual([p for _k, p in self.prompts], [REPO_Q, TOKEN_Q] + [PR_Q] * 3)
+            self.assertFalse("answer" in self.turn.seen)
+        code, out = self.start(typed=["acme/widgets", TOKEN, "x", "8", "7", "n"])
+        self.assertEqual(code, 0, "the third try is still a try")
+
+    def test_an_unreadable_address_at_the_number_prompt_leaves_the_repository_as_it_was(self):
+        # Asked again, like anything else typed there that is no answer (#2930). What must not
+        # happen: the address's repository sticking, so that a number picked from the list
+        # shown for acme/widgets is then read in another repository.
+        code, out = self.start(typed=["acme/widgets", TOKEN,
+                                      "https://github.com/acme/gadgets/pull/8", "7", "n"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("   can't read acme/gadgets#8 with this token: ", out)
+        self.assertNotIn("taking repo acme/gadgets", out)
+        self.assertIn("one reviewer turn on acme/widgets#7.", out)
+        self.assertIn("`hermes dk setup --repo acme/widgets`", out)
+        self.assertEqual([p for _k, p in self.prompts][:4], [REPO_Q, TOKEN_Q, PR_Q, PR_Q])
+
+    def test_a_list_larger_than_its_bound_ends_it_before_anything_else(self):
+        self.open = [{"number": 7, "title": "t" * (4 * 1024 * 1024 + 1)}]   # the bound, written out
+        code, out = self.start(typed=["acme/widgets", TOKEN, "7"])
+        self.assertEqual(code, 2)
+        self.assertIn("   can't read acme/widgets with this token: GitHub response exceeds "
+                      "bounds\n", out)
+        self.assertEqual([p for _k, p in self.prompts], [REPO_Q, TOKEN_Q])
+        self.assertEqual(self.lists[0][2], 4 * 1024 * 1024)
+        self.assertFalse("answer" in self.turn.seen)
+
         for argv, typed in ((("--repo", "acme/widgets", "--pr", "8"), [TOKEN, "7"]),
                             ((), ["acme/widgets#8", TOKEN, "7"])):
             self.prompts.clear()
@@ -371,8 +409,8 @@ class Start(unittest.TestCase):
         code, out = self.start("--yes", "--repo", "acme/widgets", "--pr", "7",
                                env={"GH_TOKEN": TOKEN})
         self.assertEqual(code, 2)
-        self.assertIn("   can't read acme/widgets#7 with this token: PR unavailable or closed\n",
-                      out)
+        self.assertIn("   --pr: can't read acme/widgets#7 with this token: PR unavailable or "
+                      "closed\n", out)
         self.assertEqual([a for a in self.c.asked if a[0] == "profile"], [])
         self.assertEqual(self.lists, [], "with flags nothing is listed")
 
