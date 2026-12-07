@@ -353,15 +353,21 @@ def _run_reviewer(payload, reconsider=None, holds=None) -> list[str]:
     budget, _backstop = gate_failures.plan(limit or gate_failures.GATEWAY_DEFAULT_TIMEOUT_S)
     with _LOCK:        # loading the script briefly extends sys.path; never two at once
         decide = _script("gate_reviewer").decide
+    from . import drain_ack
     with util.gate_call() as call, gh.gate_scope(time.monotonic() + budget):
+        drain_ack.discard()
+        finished = False
         try:
             decide(payload, reconsider=reconsider)
+            finished = True
         except SystemExit as exc:
-            if exc.code not in (None, 0):
+            finished = exc.code in (None, 0)
+            if not finished:
                 raise
         finally:
             if holds is not None:
                 holds.extend(call["holds"])
+            drain_ack.call_ended(finished)    # once all the gate's work is done (#2937, F6)
     return list(call["logs"])
 
 
@@ -420,8 +426,8 @@ def drain_confirmed(loop, seat, expected):
     (the route accepted the POST, but the gate scheduled no turn for this claim; with the
     gate's reason when it recorded one, ``drain_ack.decline``), ``left``
     (still queued), ``dropped`` (no longer a valid request) or ``uncertain`` (a POST that may
-    have been sent, an acknowledged start whose run id could not be read, or an answer the gate
-    gave after a failed GitHub read, whose delivery the watchdog may re-drive). Nothing process-wide changes: the GitHub budget, log lines and decision
+    have been sent, an acknowledged start whose run id could not be read, or an answer from a
+    gate whose delivery did not complete, which the watchdog may re-drive). Nothing process-wide changes: the GitHub budget, log lines and decision
     recorder are this call's (``gh.gate_scope``, ``util.gate_call``), as for the review entry
     point (#1046).
 

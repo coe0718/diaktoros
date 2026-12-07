@@ -97,6 +97,7 @@ def _record_decisions(loop: dict, payload: dict) -> None:
             # A confirmed drain's claim (#1417) hears why the gate started no run of its own:
             # an early refusal, a hold or a decline (#2937 review, F4). A scheduled turn
             # (``accepted``) is answered by ``block_pr_agent`` (``_answer_drain``), never here.
+            # Held, not written: ``drain_ack.settle`` writes it once the gate has finished.
             if claim and decision != "accepted":
                 drain_ack.decline(state_mod.state_for(loop), claim, reason, decision)
 

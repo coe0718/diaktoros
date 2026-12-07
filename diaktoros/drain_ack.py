@@ -11,7 +11,8 @@ same (the #1407 review, rounds 4 to 6). The acknowledgement is what ties a start
 ``gate.block_pr_agent`` writes it only when its own enqueue created or re-armed the turn
 (``enqueued`` or ``rearmed``, never a ``pending`` run another event armed) and it consumed the
 queue entry it observed, the claimed one (``acknowledge``). A gate that answered the claim any
-other way writes its reason instead (``decline``): an early refusal, a hold, or a scheduled turn
+other way writes its reason instead (``decline``, written by ``settle`` once the gate has
+finished): an early refusal, a hold, or a scheduled turn
 that is not this claim's (#2937 review, F1 and F4). The drain reads and removes the record
 (``take``): ``started`` only with an acknowledgement, the gate's reason with a decline, and an
 unverified POST when the gate recorded nothing.
@@ -19,12 +20,14 @@ unverified POST when the gate recorded nothing.
 The record lives in ``<state_dir>/drain-acks.json`` as ``{claim: {started, run, outcome, seat,
 key, head, at}}`` for a start, ``{claim: {started: false, reason, decision, at}}`` for a
 decline, and ``{claim: {started: null, reads, reason, decision, at}}`` for an answer from a gate
-whose GitHub read failed, which the watchdog may re-drive (unsettled). ``run`` is the run ledger's id for the turn, or None when the ledger could not be read.
+whose delivery did not complete (a GitHub read failed, before or after the answer, or the gate
+crashed, timed out or was stopped), which the watchdog may re-drive (unsettled). ``run`` is the run ledger's id for the turn, or None when the ledger could not be read.
 The newest ``KEEP`` records are kept, so an acknowledgement no drain took (a drain that stopped
 before it read its answer) does not grow the file without bound.
 """
 from __future__ import annotations
 
+import contextvars
 import re
 import sqlite3
 import time
@@ -37,6 +40,9 @@ FIELD = "diaktoros_drain_claim"
 FILE = "drain-acks.json"
 KEEP = 200
 _CLAIM = re.compile(r"[0-9a-f]{32}")
+# The decline a gate has made and not yet written (``decline`` / ``settle``): one per gate
+# process, or per gate call in the host (``one_shot_action._run_reviewer``).
+_HELD: contextvars.ContextVar = contextvars.ContextVar("drain_decline", default=None)
 
 
 def claim_of(payload: object) -> str:
@@ -63,18 +69,58 @@ def acknowledge(loop: dict, st, claim: str, *, seat: str, key: str, number: int,
 
 
 def decline(st, claim: str, reason: str, decision: str = "declined") -> None:
-    """Record the gate's answer to ``claim`` when it started no run of its own: ``reason`` is
-    what the gate said (``util.silence``). Never replaces a record already written for the claim,
-    so an acknowledgement stands. Raises when it cannot write.
+    """Hold the gate's answer to ``claim`` when it started no run of its own: ``reason`` is what
+    the gate said (``util.silence``). Nothing is written yet: ``settle`` writes it once the gate
+    has done all its work (#2937 review, round 4, F6). The reviewer gate still reads GitHub
+    after its silence (``refresh_declined``), and a read that fails there makes the delivery
+    ``incomplete`` (``gate.failures.run``), which the watchdog re-drives, claim and all."""
+    _HELD.set((st, claim, reason, decision))
 
-    A gate that has already failed a GitHub read is not settled (#2937 review, F6): the gateway
-    records that delivery as ``incomplete`` (``gate.failures.run``) and the watchdog re-drives
-    its saved payload, claim and all, so the same request may still start a run. Its answer is
-    recorded as unsettled (``started: None``, with the failed reads), never as a decline."""
-    reads = incomplete_reads()
-    record = {"started": None, "reads": reads} if reads else {"started": False}
+
+def settle(failed: list[str]) -> None:
+    """Write the answer ``decline`` held, now that the gate has finished: a decline
+    (``started: False``) when nothing failed, otherwise unsettled (``started: None``, with
+    ``failed``: the failed reads, or how the gate ended), since the gateway saved that delivery
+    for the watchdog to re-drive and the same request may still start a run. Never replaces a
+    record already written for the claim, so an acknowledgement stands. Raises when it cannot
+    write; nothing held, nothing written."""
+    held = _HELD.get()
+    _HELD.set(None)
+    if held is None:
+        return
+    st, claim, reason, decision = held
+    record = {"started": None, "reads": list(failed)} if failed else {"started": False}
     _write(st, claim, {**record, "reason": reason, "decision": decision, "at": time.time()},
            replace=False)
+
+
+def gate_ended(failure: dict) -> None:
+    """``settle`` for a webhook gate (``gate.failures.run``), once all its work is done: a decline
+    only when the delivery completed (``failure`` empty); otherwise unsettled, with the failure
+    the gate recorded (``kind`` ``incomplete``: any failed read, also one after the gate's
+    silence; or a crash, timeout or stop), since the watchdog re-drives that delivery, claim
+    and all. Never raises: the drain marks an unanswered claim an unverified POST."""
+    kind = failure.get("kind")
+    failed = ([] if not kind else [str(failure.get("error"))] if kind == "incomplete"
+              else [f"the gate ended: {kind} ({failure.get('error_type')})"])
+    try:
+        settle(failed)
+    except Exception as err:  # noqa: BLE001 - the gate's own answer is already decided
+        log(f"drain claim answer not written: {type(err).__name__}: {err}")
+
+
+def call_ended(finished: bool) -> None:
+    """``gate_ended`` for a gate run as a call in the host (``one_shot_action._run_reviewer``,
+    inside its ``gh.gate_scope``): unsettled after a failed read or when the gate did not
+    finish (``finished`` false: it crashed, refused its input or ran out of budget)."""
+    reads = incomplete_reads()
+    gate_ended({"kind": "incomplete", "error": "; ".join(reads)} if reads else
+               {} if finished else {"kind": "crash", "error_type": "an unfinished gate call"})
+
+
+def discard() -> None:
+    """Forget an answer ``decline`` held and nobody settled (a new gate call starts clean)."""
+    _HELD.set(None)
 
 
 def incomplete_reads() -> list[str]:

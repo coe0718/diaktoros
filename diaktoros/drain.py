@@ -194,8 +194,8 @@ def _confirmed_answer(st: state_mod.LoopState, seat: str, key: str, entry: dict,
     """A confirmed drain's 2xx (#1417): ``started`` only with the gate's acknowledgement of
     this claim (``drain_ack.take``), naming the run (an acknowledgement without the run's id is
     ``uncertain``); ``not started`` with the gate's own reason when it declined the claim
-    (``_declined``); ``uncertain`` when it answered after a failed GitHub read, which the
-    watchdog may re-drive (``_unsettled``); otherwise ``not started``, with what the queue says now. The entry's
+    (``_declined``); ``uncertain`` when it answered but its delivery did not complete (a failed
+    GitHub read, before or after the answer), which the watchdog may re-drive (``_unsettled``); otherwise ``not started``, with what the queue says now. The entry's
     removal, or a run in the ledger at the same head, is never read as a start: a newer request
     or an unrelated same-head run looks the same.
 
@@ -256,14 +256,15 @@ def _declined(st: state_mod.LoopState, seat: str, key: str, entry: dict, current
 
 def _unsettled(st: state_mod.LoopState, seat: str, key: str, entry: dict, current, head: str,
                note, ack: dict) -> str:
-    """The gate answered after a failed GitHub read (``drain_ack.decline``, #2937 review, F6):
-    the gateway saved the delivery for the watchdog to re-drive, so the same request may still
-    start a run. ``uncertain``, never ``not started``; a claim the gate left queued is marked an
+    """The gate answered, but its delivery did not complete (``drain_ack.settle``, #2937 review,
+    F6): a GitHub read failed, before or after the answer, or the gate crashed, ran out of time
+    or was stopped. The gateway saved the delivery for the watchdog to re-drive, so the same
+    request may still start a run. ``uncertain``, never ``not started``; a claim the gate left queued is marked an
     unverified POST, as an unanswered one is, and never handed back."""
-    reads = "; ".join(ack.get("reads") or []) or "a GitHub read"
+    reads = "; ".join(ack.get("reads") or []) or "no detail"
     note(key, "uncertain", f"the gate answered the request for head {head[:7]} "
                            f"({ack.get('reason') or ack.get('decision') or 'no reason'}), but "
-                           f"after a failed GitHub read ({reads}): the delivery is saved for the "
+                           f"its delivery did not complete ({reads}): it is saved for the "
                            "watchdog to re-drive, and that re-drive may still start this request")
     if current == entry and st.queue_replace_if(seat, key, entry, entry["head"],
                                                 entry.get("url", ""), ROUTE_UNCERTAIN):

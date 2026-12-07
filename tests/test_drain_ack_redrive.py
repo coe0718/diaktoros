@@ -3,7 +3,7 @@ GitHub read is not settled.
 
 The gateway records that delivery as ``incomplete`` (``gate.failures.run``) and the watchdog
 re-drives its saved payload, claim and all, so the same request may still start a run. The gate's
-answer is recorded unsettled (``drain_ack.decline`` with the failed reads), and the drain reports
+answer is recorded unsettled (``drain_ack.settle`` with the failed reads), and the drain reports
 it ``uncertain`` and marks the claim an unverified POST, never ``not started`` with the entry
 handed back as if nothing had been sent.
 """
@@ -51,7 +51,7 @@ class FailedRead(Fixture):
         result, _ = self.drain_with_a_failed_read()
         answered, left = result["outcomes"]
         self.assertEqual((answered["outcome"], left["outcome"]), ("uncertain", "left"))
-        self.assertIn("after a failed GitHub read (GET /repos/acme/widgets/pulls/7/reviews",
+        self.assertIn("its delivery did not complete (GET /repos/acme/widgets/pulls/7/reviews",
                       answered["why"])
         self.assertIn("that re-drive may still start this request", answered["why"])
         self.assertIn("manual reconciliation required until the re-drive settles it", left["why"])
