@@ -932,6 +932,88 @@ class Setup(unittest.TestCase):
         holders[0].wait(timeout=30)
         t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
 
+    def competitor(self) -> dict:
+        """Another operator, as a second process running the real commands to their end: take
+        the loop back, and if that worked install it again. The exit code of each (``None``
+        for an install that was never reached)."""
+        import subprocess
+        init = ["init", "--repo", t.REPO, "--id", LOOP_ID, "--host", t.HOST,
+                "--reviewer", t.REVIEWER, "--fixer", t.FIXER,
+                "--reviewer-profile", "reviewer-profile", "--fixer-profile", "fixer-profile",
+                "--token", f"{t.REVIEWER}={t.SEAT_PATS[0]}",
+                "--token", f"{t.FIXER}={t.SEAT_PATS[1]}", *t.READER_ARGS]
+        script = f"""
+import argparse, contextlib, io, json, sys
+sys.path.insert(0, {str(pathlib.Path(__file__).parents[1])!r})
+from diaktoros import cli
+
+class Context:
+    def register_cli_command(self, name, help_text, setup, description="", **kw):
+        self.setup = setup
+    def register_skill(self, *args, **kw):
+        pass
+
+def dk(argv):
+    context = Context()
+    cli.register_cli(context, settings=None)
+    parser = argparse.ArgumentParser(prog="hermes dk")
+    context.setup(parser)
+    parsed, said = parser.parse_args(argv), io.StringIO()
+    with contextlib.redirect_stdout(said):
+        return parsed.func(parsed), said.getvalue()
+
+removed, said = dk(["uninstall", "--loop", {LOOP_ID!r}])
+installed = dk({init!r}) if removed == 0 else (None, "")
+print(json.dumps({{"uninstall": removed, "init": installed[0], "said": said + installed[1]}}))
+"""
+        done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
+                              env=dict(os.environ), timeout=300)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout.splitlines()[-1])
+
+    def test_nothing_replaces_the_loop_between_the_recheck_and_its_removal(self):
+        """#2938 review F17: the recheck and the removal are one step under the lock. Without
+        that, another operator could take the loop back and install a replacement after the
+        recheck had passed, and setup's removal would then delete the replacement.
+
+        Setup is stopped right after its recheck says yes. A second process then runs the real
+        uninstall and, if that works, the real init, to their end. What is asserted is what
+        happened, not what was printed: the competitor did not get in, and the loop setup then
+        removed is the one it asked about."""
+        from diaktoros.cli import setup_command
+        from diaktoros.config import install_marker
+        self.interrupted()
+        asked = install_marker.seen(LOOP_ID)
+        self.assertIsNotNone(asked)
+        real_check, real_verb, seen = setup_command._asked_about, setup_command._verb, {}
+
+        def recheck(loop_id, repo, was):
+            still = real_check(loop_id, repo, was)
+            if still and "competitor" not in seen:
+                seen["competitor"] = self.competitor()
+                seen["after competitor"] = install_marker.seen(LOOP_ID)
+            return still
+
+        def verb(*argv):
+            if argv[0] == "uninstall":
+                seen["removing"] = install_marker.seen(LOOP_ID)
+            return real_verb(*argv)
+        with patch.object(setup_command, "_asked_about", side_effect=recheck), \
+                patch.object(setup_command, "_verb", side_effect=verb):
+            rc, out = self.at_the_take_back_prompt(lambda: None)
+        got = seen["competitor"]
+        self.assertEqual((got["uninstall"], got["init"]), (2, None), got["said"])
+        self.assertEqual(seen["after competitor"], asked, "it changed nothing")
+        self.assertEqual(seen["removing"], asked, "what setup removed is what it asked about")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(install_marker.state(LOOP_ID), "")
+        self.assertEqual(config.load_id(LOOP_ID)["repo"], t.REPO)
+        # Once the take-back is over, the same competitor does get in, with the same commands.
+        later = self.competitor()
+        self.assertEqual((later["uninstall"], later["init"]), (0, 0), later["said"])
+        self.assertEqual(install_marker.state(LOOP_ID), "")
+        t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
+
     def test_an_unfinished_install_that_cannot_be_taken_back_stops_setup(self):
         from diaktoros.cli import setup_command
         from diaktoros.config import install_marker
