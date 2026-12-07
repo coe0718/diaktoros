@@ -51,10 +51,10 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import stat
 import subprocess
 import sys
-import tempfile
 import threading
 from urllib.parse import urlsplit
 
@@ -699,16 +699,43 @@ def _run_child(argv: list, env: dict, home, timeout) -> tuple[subprocess.Complet
     """Run the resolver: ``(the finished process, the last 4096 bytes it said on stderr)``.
 
     The answer comes on a pipe only the resolver holds (it is not inheritable, and the resolver
-    closes it once it has answered), so reading it to its end waits for the resolver alone. What
-    the resolver and anything it starts say goes to a file, not a pipe: a pipe is read to its
-    end too, and a process Hermes left running with the resolver's fd 2 would keep that end
-    from coming, holding the profile lock until the timeout and losing the answer (#2936)."""
-    with tempfile.TemporaryFile() as errors:
-        process = subprocess.run(argv, env=env, cwd=str(home), stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.PIPE, stderr=errors, timeout=timeout,
-                                 check=False)
-        errors.seek(max(0, errors.seek(0, os.SEEK_END) - 4096))
-        return process, errors.read()
+    closes it once it has answered), so reading it to its end waits for the resolver alone.
+
+    What the resolver says on stderr is wanted only for the error that names it, and anything
+    the resolver starts inherits that descriptor and may outlive it (#2936). So it is neither a
+    pipe read to its end (that waits for every such process, holding the profile lock until the
+    timeout and losing the answer) nor a file (one of them still writing would fill it with
+    nobody reading). It is a pipe a thread empties while the resolver runs, keeping the last
+    4096 bytes; when the resolver has gone, the reading end is closed. A process that still
+    holds the other end and writes to it is then told so by the kernel (EPIPE), and nothing it
+    writes is kept anywhere."""
+    read_end, write_end = os.pipe()
+    tail, stop = bytearray(), threading.Event()
+
+    def drain() -> None:
+        while True:
+            stopping = stop.is_set()        # then: one last look at what is already there
+            if select.select([read_end], [], [], 0 if stopping else 0.05)[0]:
+                chunk = os.read(read_end, 65536)
+                if not chunk:
+                    return                  # every writer has closed
+                tail.extend(chunk)
+                del tail[:-4096]
+            if stopping:
+                return
+    reader = threading.Thread(target=drain, daemon=True)
+    try:
+        with os.fdopen(write_end, "wb", buffering=0) as errors:
+            reader.start()
+            process = subprocess.run(argv, env=env, cwd=str(home), stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=errors, timeout=timeout,
+                                     check=False)
+    finally:
+        stop.set()
+        if reader.ident is not None:
+            reader.join()
+        os.close(read_end)
+    return process, bytes(tail)
 
 
 def seats_for(loop: dict) -> list[str]:

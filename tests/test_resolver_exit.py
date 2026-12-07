@@ -134,6 +134,42 @@ class Exit(test_seat_models.Base):
         self.assertLess(took, 30)
         os.kill(int(pid_file.read_text()), 0)            # it is still running: nothing waited for it
 
+    def test_a_process_left_writing_to_the_resolvers_stderr_is_cut_off_not_collected(self):
+        # Review F4 on #2936: with stderr on a file, a process left running that keeps writing
+        # filled that file with nobody reading it. Here one writes as fast as it can; once the
+        # resolver has gone its writes fail (EPIPE), which it records, so nothing is being kept.
+        import os
+        import signal
+        pid_file, cut_off = self.root / "writer.pid", self.root / "writer.cut-off"
+        writer = (
+            "import os, pathlib, signal\n"
+            "signal.signal(signal.SIGPIPE, signal.SIG_IGN)\n"
+            "try:\n"
+            "    while True:\n"
+            "        os.write(2, b'x' * 65536)\n"
+            "except OSError as exc:\n"
+            f"    pathlib.Path({str(cut_off)!r}).write_text(type(exc).__name__)\n")
+        self.hermes_does("""
+            import atexit, os, pathlib, sys
+            def leave_one_writing():
+                pid = os.posix_spawn(sys.executable, [sys.executable, "-c", %r], {{}})
+                pathlib.Path(%r).write_text(str(pid))
+            atexit.register(leave_one_writing)
+        """ % (writer, str(pid_file)))
+        got, took = self.resolve()
+
+        def stop_writer():
+            with __import__("contextlib").suppress(OSError):
+                os.kill(int(pid_file.read_text()), signal.SIGKILL)
+        self.addCleanup(stop_writer)
+        self.assertEqual(got, "vendor/rev-model")
+        self.assertLess(took, 30)
+        deadline = time.monotonic() + 30
+        while not cut_off.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(cut_off.read_text() if cut_off.exists() else "still writing",
+                         "BrokenPipeError")
+
     def test_what_the_resolver_said_last_is_still_named_when_it_gives_no_answer(self):
         self.hermes_does("""
             import sys
