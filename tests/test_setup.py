@@ -242,33 +242,124 @@ class Setup(unittest.TestCase):
                 "--read-token", t.READ_LOGIN, "--read-token-file", str(t.READ_PAT),
                 *[f"--{key}={value}" for key, value in self.paths.items()], *extra]
 
-    def test_init_interrupted_after_its_config_is_written_names_what_finishes_it(self):
-        """A re-run keeps a loop that has a config, so Ctrl-C partway through init must not be
-        answered with "run it again": the half-installed loop would be kept, never finished."""
-        from diaktoros import routes
+    def interrupted(self, step: str):
+        """Setup with Ctrl-C at ``cli_common.<step>`` of the real init: ``(rc, out, route names)``."""
         from diaktoros.cli import common as cli_common
+        with patch.object(cli_common, step, side_effect=KeyboardInterrupt):
+            rc, out = self.setup_cli(*self.flags())
+        raw = json.loads(LOOP_FILE.read_text())
+        return rc, out, [seat["route"] for seat in raw["seats"].values() if seat.get("route")]
+
+    def test_init_interrupted_after_its_config_is_written_leaves_a_loop_nothing_runs(self):
+        """Ctrl-C partway through init leaves the config on disk. It is marked unfinished
+        (#2923): every reader refuses it, and what setup prints says how it is taken back."""
+        from diaktoros import routes
+        from diaktoros.config import install_marker
         steps = {"_install_routes": False, "_install_shims": True}   # step: routes written by then
         for step, routed in steps.items():
-            with self.subTest(step), patch.object(cli_common, step, side_effect=KeyboardInterrupt):
-                rc, out = self.setup_cli(*self.flags())
-            self.assertEqual(rc, 130, out)
-            self.assertTrue(LOOP_FILE.exists(), "the config init wrote is still there")
-            names = cli_common._routes_of(config.load_id(LOOP_ID)).values()
-            self.assertEqual([bool(routes.route(name)) for name in names], [routed] * len(names))
-            self.assertIn(f"hermes dk uninstall --loop {LOOP_ID}\nthen run setup again.", out)
-            self.assertNotIn("Run it again to go on", out)
-            self.assertNotIn("Traceback", out)
-            # What a re-run does without that: keeps the loop, which is why it is not the advice.
-            rc, again = self.setup_cli(*self.flags())
-            self.assertIn(f"loop {LOOP_ID!r} is configured — kept as it is", again)
-            # And the advice works: uninstall clears it, then setup installs the whole loop.
-            rc, gone = t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
-            self.assertEqual((rc, LOOP_FILE.exists()), (0, False), gone)
-            self.assertEqual([bool(routes.route(name)) for name in names], [False] * len(names))
+            with self.subTest(step):
+                rc, out, names = self.interrupted(step)
+                self.assertEqual(rc, 130, out)
+                self.assertTrue(names)
+                self.assertEqual([bool(routes.route(name)) for name in names], [routed] * len(names))
+                self.assertEqual(install_marker.state(LOOP_ID), "unfinished")
+                self.assertIn("It is marked unfinished and is not run.", out)
+                self.assertIn(f"\n  hermes dk uninstall --loop {LOOP_ID}\nthen run setup again.", out)
+                self.assertNotIn("Traceback", out)
+                # Every reader goes through the loader, and the loader refuses it.
+                with self.assertRaisesRegex(config.ConfigError, "its install did not finish"):
+                    config.load_id(LOOP_ID)
+                with self.assertRaisesRegex(config.ConfigError, "unattended writes denied"):
+                    config.loop_for_repo(t.REPO)                     # the wake path
+                self.assertIn(LOOP_ID, [name for name, _why in config.readable_loops()[1]])
+                rc, said = t.run_cli(t.parser_for(None).parse_args(["doctor", "--loop", LOOP_ID]))
+                self.assertEqual(rc, 2)
+                self.assertIn("its install did not finish", said)
+                # The advice by hand works: uninstall clears it, marker included.
+                rc, gone = t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
+                self.assertEqual((rc, LOOP_FILE.exists(), install_marker.state(LOOP_ID)),
+                                 (0, False, ""), gone)
+                self.assertEqual([bool(routes.route(name)) for name in names], [False] * len(names))
+
+    def test_a_rerun_offers_to_take_an_unfinished_install_back_and_never_does_it_unasked(self):
+        from diaktoros import routes
+        from diaktoros.config import install_marker
+        rc, out, names = self.interrupted("_install_routes")
+        # --yes answers an install's questions, not whether to remove one.
+        rc, out = self.setup_cli(*self.flags())
+        self.assertEqual(rc, 2, out)
+        self.assertIn(f"loop {LOOP_ID!r} was being installed and the install did not finish", out)
+        self.assertIn(f"take it back with `hermes dk uninstall --loop={LOOP_ID}`, then run setup "
+                      "again", out)
+        self.assertNotIn("kept as it is", out)
+        self.assertEqual(install_marker.state(LOOP_ID), "unfinished")
+        self.assertTrue(LOOP_FILE.exists(), "nothing was removed")
+        # At a terminal: no leaves it; yes takes it back and installs the whole loop.
+        at_terminal = [flag for flag in self.flags() if flag != "--yes"]
+        asked = []
+
+        def answer(reply):
+            def read(prompt=""):
+                asked.append(prompt.strip())
+                return reply if "Take it back" in prompt else ""
+            return read
+        with patch("builtins.input", side_effect=answer("n")), \
+                patch.object(sys.stdin, "isatty", return_value=True):
+            rc, out = self.setup_cli(*at_terminal)
+        self.assertEqual((rc, install_marker.state(LOOP_ID)), (2, "unfinished"), out)
+        self.assertEqual(asked[0], "Take it back and install it again? [Y/n]:")
+        with patch("builtins.input", side_effect=answer("y")), \
+                patch.object(sys.stdin, "isatty", return_value=True):
+            rc, out = self.setup_cli(*at_terminal)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(install_marker.state(LOOP_ID), "")
+        self.assertTrue(all(routes.route(name) for name in names), out)
+        self.assertEqual(config.load_id(LOOP_ID)["repo"], t.REPO)
+        t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
+
+    def test_an_unfinished_install_that_cannot_be_taken_back_stops_setup(self):
+        from diaktoros.cli import setup_command
+        from diaktoros.config import install_marker
+        self.interrupted("_install_routes")
+        at_terminal = [flag for flag in self.flags() if flag != "--yes"]
+        real = setup_command._verb
+        with patch("builtins.input", return_value="y"), \
+                patch.object(sys.stdin, "isatty", return_value=True), patch.object(
+                setup_command, "_verb",
+                side_effect=lambda *argv: 2 if argv[0] == "uninstall" else real(*argv)):
+            rc, out = self.setup_cli(*at_terminal)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("the unfinished install could not be taken back", out)
+        self.assertNotIn("init dry run", out)
+        self.assertEqual(install_marker.state(LOOP_ID), "unfinished")
+        t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
+
+    def test_an_install_that_finishes_or_is_taken_back_by_init_leaves_no_marker(self):
+        from diaktoros.cli import common as cli_common
+        from diaktoros.config import install_marker
+        with patch.object(cli_common, "_install_routes", side_effect=RuntimeError("registry")):
             rc, out = self.setup_cli(*self.flags())
-            self.assertEqual(rc, 0, out)
-            self.assertTrue(all(routes.route(name) for name in names), out)
-            t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
+        self.assertEqual(rc, 2, out)                           # init's own rollback: all gone
+        self.assertEqual((LOOP_FILE.exists(), install_marker.path(LOOP_ID).exists()), (False, False))
+        rc, out = self.setup_cli(*self.flags())
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((LOOP_FILE.exists(), install_marker.path(LOOP_ID).exists()), (True, False))
+        rc, out = self.setup_cli(*self.flags())
+        self.assertIn(f"loop {LOOP_ID!r} is configured — kept as it is", out)
+
+    def test_init_refuses_a_loop_whose_install_did_not_finish_with_what_to_do(self):
+        self.interrupted("_install_routes")
+        rc, out = t.run_cli(t.parser_for(None).parse_args(
+            ["init", "--repo", t.REPO, "--id", LOOP_ID, "--host", t.HOST, "--reviewer", t.REVIEWER,
+             "--fixer", t.FIXER, "--reviewer-profile", "reviewer-profile",
+             "--fixer-profile", "fixer-profile", "--token", f"{t.REVIEWER}={t.SEAT_PATS[0]}",
+             "--token", f"{t.FIXER}={t.SEAT_PATS[1]}", *t.READER_ARGS]))
+        self.assertEqual(rc, 2, out)
+        # Refused where init first reads the loops, before its own "already exists" check.
+        self.assertIn(f"loop {LOOP_ID!r}: its install did not finish", out)
+        self.assertIn(f"`hermes dk uninstall --loop {LOOP_ID}`", out)
+        self.assertNotIn("use `hermes dk set`", out)
+        t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
 
     def test_init_interrupted_while_creating_hooks_names_the_admin_uninstall_needs(self):
         """With a hook admin, init was creating hooks: the command setup prints must carry that

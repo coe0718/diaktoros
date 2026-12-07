@@ -22,6 +22,7 @@ from ..gate import shims as gate_shims
 from . import common as cli_common
 from . import seat_flags
 from ..config import credentials
+from ..config import install_marker
 from ..config import lists
 from ..config import prices
 from ..config import settings_form
@@ -837,6 +838,29 @@ def _init_next_steps(args, loop: dict) -> None:
           "GH_TOKEN.")
 
 
+def _init_install(args, loop: dict) -> tuple | int:
+    """Config, routes, shims and hooks, as one install: ``(shims_ok, hook lines)``, or the exit
+    code of a step that refused and took its writes back.
+
+    The loop is marked as installing from before the first write until the hooks are in
+    (``config.install_marker``, #2923), so a run that dies between those steps leaves a loop
+    every reader refuses, not one that looks installed. What follows this (the arming ping, the
+    watchdog job) reports its own failure and is redone by ``setup`` or by hand."""
+    previous_config = None
+    previous_routes = {name: routes.route(name) for name in cli_common._routes_of(loop).values()}
+    with install_marker.install(loop["id"]) as finished:
+        if isinstance(written := _init_write(loop, previous_config, previous_routes), int):
+            return written
+        path, written_routes = written
+        shims_ok = cli_common._install_shims(loop)
+        hook_lines = _init_install_hooks(args, loop, path, previous_config, previous_routes,
+                                         written_routes)
+        if isinstance(hook_lines, int):
+            return hook_lines
+        finished()
+    return shims_ok, hook_lines
+
+
 def cmd_init(args) -> int:
     """Install a loop: write its config, its routes, and (on request) its hooks and cron job.
 
@@ -869,16 +893,14 @@ def cmd_init(args) -> int:
         return _init_dry_run(args, loop, shim_lines)
     if (code := _init_preflight(args, loop)) is not None:
         return code
-    previous_config = None
-    previous_routes = {name: routes.route(name) for name in cli_common._routes_of(loop).values()}
-    if isinstance(written := _init_write(loop, previous_config, previous_routes), int):
-        return written
-    path, written_routes = written
-    shims_ok = cli_common._install_shims(loop)
-    hook_lines = _init_install_hooks(args, loop, path, previous_config, previous_routes,
-                                     written_routes)
-    if isinstance(hook_lines, int):
-        return hook_lines
+    try:
+        installed = _init_install(args, loop)
+    except install_marker.Busy:
+        print(f"refused: another process is installing loop {loop['id']!r} right now")
+        return 2
+    if isinstance(installed, int):
+        return installed
+    shims_ok, hook_lines = installed
     for line in hook_lines:
         print(f"  {line}")
     if (code := _init_ingress_and_schedule(args, loop)) is not None:

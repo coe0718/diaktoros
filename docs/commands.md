@@ -619,7 +619,9 @@ using the same code as the command named in it:
 2. **The loop.** It asks the [`init`](#init) questions (repository, accounts, profiles, token
    files, reader, gateway address, observer, signing, hook admin), with the settings form's values
    as defaults. It shows `init`'s dry run, asks you to confirm, then runs `init`. A loop that
-   already exists is kept as it is.
+   already exists is kept as it is. A loop whose install did not finish is not kept: setup
+   says so and asks whether to take it back (`uninstall`) and install it again. It never does
+   that unasked; with `--yes` it prints the command and stops.
 3. **The watchdog.** It schedules the shared watchdog job, only if it is missing.
 4. **Checks.** It runs [`doctor`](#doctor) and [`selftest --no-model`](#selftest). Any ❌ stops it
    here, with the fix line above. If the [onboarding record](#onboard) already has `identities`
@@ -803,6 +805,14 @@ and each has its own credential (a PAT's token file, or a GitHub App's key file)
 writes no installed loop. Config/route and hook-install failures attempt rollback, but shims,
 cron and ping failures can leave a partial install. This is not one atomic transaction across
 GitHub, routes and cron. Follow the failure output before retrying.
+
+**An install that stops partway is marked.** `init` makes `~/.hermes/diaktoros.d/<id>.installing`
+before its first write and removes it once the hooks are in, and holds a lock on it while it
+runs. If `init` dies between those points (Ctrl-C, a closed terminal, a kill, a crash, a power
+cut), the marker stays, and no command and no gate will load that loop: they say its install did
+not finish. Take it back with [`uninstall`](#uninstall) and install it again, or run
+[`setup`](#setup), which offers both. While another `init` is still running on the same loop,
+the message says that instead. Nothing finishes a half-made install in place.
 
 ```bash
 hermes dk init --repo "<owner>/<repository>" --fixer "<fixer-login>" --reviewer "<reviewer-login>" --fixer-profile "<fixer-profile>" --reviewer-profile "<reviewer-profile>" --read-token "<reader-login>" --token "<reader-login>=<absolute-reader-token-file>" --token "<reviewer-login>=<absolute-reviewer-token-file>" --token "<fixer-login>=<absolute-fixer-token-file>" --host "<gateway-origin>" --hooks --admin-token "<reader-login>" --schedule 15m --dry-run
@@ -2615,6 +2625,10 @@ It undoes the parts that need the config first. If any of them cannot be undone 
 hook is refused), it stops, keeps the config so you can retry, and prints the commands that
 finish the job. It refuses to leave live hooks behind unless you pass `--keep-hooks`.
 `--keep-config` removes everything except the config file.
+
+`uninstall` is also how a loop whose install did not finish is taken back (see [`init`](#init)):
+it is the one command allowed to load such a loop. Its marker goes with its config, so with
+`--keep-config` the loop stays marked and unrun.
 
 **Destructive options.** Switches default off. There is no uninstall dry-run or confirmation.
 `--keep-hooks` explicitly leaves live hooks posting to removed routes; it is not a safe pause.

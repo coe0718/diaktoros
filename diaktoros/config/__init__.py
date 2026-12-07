@@ -1210,6 +1210,9 @@ def load_id_for_reader_repair(loop_id: str, reader: str) -> dict | None:
         return None
     if not isinstance(raw, dict) or str(raw.get("read_token") or "").strip() or not reader:
         return None
+    from . import install_marker
+    if unfinished := install_marker.refusal(loop_id):
+        raise ConfigError(unfinished)
     try:
         loop = normalize({**raw, "read_token": reader}, path)
     except ConfigError:
@@ -1240,6 +1243,9 @@ def load_id(loop_id: str) -> dict:
         raise ConfigError(f"{path}: symlinked loop configs are not allowed")
     if not path.is_file():
         raise ConfigError(f"no loop config named {loop_id!r} in {config_dir()}")
+    from . import install_marker         # here, not module level (#676)
+    if unfinished := install_marker.refusal(loop_id):       # every reader refuses it (#2923)
+        raise ConfigError(unfinished)
     loop = load_file(path)
     if loop['id'] != loop_id:
         raise ConfigError(f"{path}: loop ID does not match filename")

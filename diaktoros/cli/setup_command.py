@@ -18,6 +18,7 @@ from . import common as cli_common
 from . import install as cli_install
 from . import seat_flags
 from .prompts import HALF_INSTALLED, STOPPED, _agree, _ask
+from ..config import install_marker
 from ..config import lists
 from ..config import prices
 from ..config import settings_form
@@ -375,6 +376,26 @@ def _setup(args) -> int:
     return _setup_arm(args, loop_id, admin, interactive)
 
 
+def _take_back(loop_id: str, admin: str, interactive: bool) -> int | None:
+    """A loop whose install did not finish (#2923): taken back when the operator agrees, so the
+    install can run again. ``None`` then; else the exit code setup stops with. Never unattended:
+    ``--yes`` answers the questions of an install, not whether to remove one."""
+    if install_marker.state(loop_id) == "installing":
+        print(f"   ❌ {install_marker.refusal(loop_id)}")
+        return 2
+    flags = [f"--loop={loop_id}", *([f"--admin-token={admin}"] if admin else [])]
+    print(f"   ⚠ loop {loop_id!r} was being installed and the install did not finish. It is not "
+          "run, and keeping it would not finish it.")
+    if not _agree("Take it back and install it again?", True, interactive, False):
+        print(f"\nsetup stopped: take it back with `hermes dk uninstall {' '.join(flags)}`, "
+              "then run setup again")
+        return 2
+    if _verb("uninstall", *flags) != 0:
+        print("\nsetup stopped: the unfinished install could not be taken back — see above")
+        return 2
+    return None
+
+
 def _setup_loop(args, repo: str, loop_id: str,
                 interactive: bool) -> tuple[int | None, str]:
     """Step 2: the loop, kept when it exists, else ``init``'s answers, its dry run and ``init``.
@@ -382,6 +403,10 @@ def _setup_loop(args, repo: str, loop_id: str,
     print("\n2. The loop")
     existing = (config.config_dir() / f"{loop_id}.json").exists()
     admin = args.admin_token or ""
+    if existing and install_marker.state(loop_id):
+        if (rc := _take_back(loop_id, admin, interactive)) is not None:
+            return rc, admin
+        existing = False
     if existing:
         try:
             loop = config.load_id(loop_id)

@@ -25,6 +25,7 @@ from .. import (
     routes,
 )
 from ..gate import shims as gate_shims
+from ..config import install_marker
 from ..doctor import hook_checks
 from . import common as cli_common
 from .common import SHARED_JOB_NAME, SHARED_JOB_NAMES, SHIM
@@ -1177,6 +1178,13 @@ def _uninstall_teardown(loop: dict, args, target: pathlib.Path | None) -> int:
 
 
 def cmd_uninstall(args) -> int:
+    """``_uninstall``, allowed to load a loop whose install did not finish: taking that back is
+    what this verb is for (#2923). The loop's marker goes when its config has gone."""
+    with install_marker.removing(str(args.loop or "")):
+        return _uninstall(args)
+
+
+def _uninstall(args) -> int:
     """The inverse of ``init``: hooks, cron job, routes, config and (``--purge``) state.
 
     Order matters. Everything that needs the loop config — its hook routes, its token mapping, its
