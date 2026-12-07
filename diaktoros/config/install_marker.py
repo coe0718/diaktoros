@@ -17,6 +17,10 @@ still there. The way out of an unfinished install is the inverse of ``init``: ``
 takes back what is there and removes the marker with the config; then ``init`` can run again.
 ``setup`` offers both. Nothing tries to finish an install in place.
 
+``uninstall`` holds the same lock for as long as it takes the loop back, so an ``init`` of the
+same id cannot start until the marker it would lock has been removed with its file; and a lock
+only counts when it is on the file the path still names (``_hold`` checks, and tries again).
+
 The process that is installing or removing a loop must still be able to load it; ``_OPEN`` holds
 the ids this process is doing that for. It is per process on purpose: nobody else is let in.
 
@@ -26,12 +30,17 @@ A marker with no config beside it marks nothing (there is no loop to refuse) and
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import fcntl
 import os
 import pathlib
+import time
 
 SUFFIX = ".installing"
 _OPEN: set[str] = set()
+# True while ``config.all_loops`` reads: it lists what exists, and one loop's install must not
+# stop every other loop. Where a loop would be run, the refusal is asked for again outside it.
+_LISTING: contextvars.ContextVar[bool] = contextvars.ContextVar("dk_listing_loops", default=False)
 
 
 class Busy(Exception):
@@ -69,10 +78,10 @@ def state(loop_id: str) -> str:
 
 def refusal(loop_id: str) -> str:
     """Why ``loop_id`` must not be loaded, or ``""``. Asked by ``config.load_id``."""
-    found = "" if loop_id in _OPEN else state(loop_id)
+    found = "" if loop_id in _OPEN or _LISTING.get() else state(loop_id)
     if found == "installing":
-        return (f"loop {loop_id!r} is being installed by another process right now; it is not "
-                "run until that finishes")
+        return (f"loop {loop_id!r} is being installed or taken back by another process right "
+                "now; it is not run until that finishes")
     if found:
         return (f"loop {loop_id!r}: its install did not finish, so it is not run. Take it back "
                 f"with `hermes dk uninstall --loop {loop_id}` and install it again (`hermes dk "
@@ -80,20 +89,65 @@ def refusal(loop_id: str) -> str:
     return ""
 
 
+WAIT, TRIES = 0.05, 40      # a reader's look at the marker takes its lock for a moment
+
+
+def _locked(marker: pathlib.Path, create: bool) -> int:
+    """An exclusive lock on the marker file: its descriptor, or ``Busy``. Without ``create``, a
+    marker that is not there raises ``FileNotFoundError``."""
+    if create:
+        fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    else:
+        fd = os.open(marker, os.O_WRONLY | os.O_NOFOLLOW)
+    for _attempt in range(TRIES):
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except OSError:
+            time.sleep(WAIT)
+    os.close(fd)
+    raise Busy(marker.name)
+
+
+def _hold(loop_id: str, create: bool) -> int:
+    """``_locked``, on the file ``path(loop_id)`` names *now*. Between opening a marker and
+    locking it, the process that held it may have removed it: the lock is then on a file nobody
+    else can see, and would exclude nobody. So the two are compared, and it is done again."""
+    marker = path(loop_id)
+    for _attempt in range(TRIES):
+        fd = _locked(marker, create)
+        try:
+            named = os.stat(marker, follow_symlinks=False)
+            if (named.st_dev, named.st_ino) == (os.fstat(fd).st_dev, os.fstat(fd).st_ino):
+                return fd
+        except FileNotFoundError:
+            pass
+        os.close(fd)
+        if not create:
+            raise FileNotFoundError(marker)
+    raise Busy(loop_id)
+
+
+@contextlib.contextmanager
+def listing():
+    """For ``config.all_loops``: within the block ``refusal`` is "" for every loop."""
+    token = _LISTING.set(True)
+    try:
+        yield
+    finally:
+        _LISTING.reset(token)
+
+
 @contextlib.contextmanager
 def install(loop_id: str):
     """Mark ``loop_id`` as being installed for the block; yields ``finished``, to call after the
     last step. Leaving without that call keeps the marker when the config exists (the install
     stopped partway) and removes it when the config does not (nothing was left behind, or it
-    was all taken back). Raises ``Busy`` when another process is installing the same loop."""
+    was all taken back). Raises ``Busy`` when another process is installing the same loop, or
+    taking it back."""
     _dir().mkdir(parents=True, exist_ok=True)
     marker = path(loop_id)
-    fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        os.close(fd)
-        raise Busy(loop_id) from None
+    fd = _hold(loop_id, create=True)
     done: list[bool] = []
     _OPEN.add(loop_id)
     try:
@@ -107,16 +161,24 @@ def install(loop_id: str):
 
 @contextlib.contextmanager
 def removing(loop_id: str):
-    """Let this process load ``loop_id`` though its install did not finish, to take it back;
-    the marker goes when the config has gone. A loop another process is installing right now
-    stays refused."""
+    """Let this process load ``loop_id`` though its install did not finish, to take it back.
+
+    The marker's lock is held for the whole block, so no ``init`` of the same id can begin
+    until this has ended, and the marker is removed (when the config has gone) while that lock
+    is still held: never one a newer installer has taken. A loop with no marker is not touched,
+    and one another process is installing right now stays refused."""
     from . import _names_one_file
-    mine = _names_one_file(loop_id) and state(loop_id) == "unfinished"
-    if mine:
+    fd = None
+    if _names_one_file(loop_id):
+        with contextlib.suppress(FileNotFoundError, Busy, OSError):
+            fd = _hold(loop_id, create=False)
+    if fd is not None:
         _OPEN.add(loop_id)
     try:
         yield
     finally:
         _OPEN.discard(loop_id)
-        if mine and not (_dir() / f"{loop_id}.json").exists():
-            path(loop_id).unlink(missing_ok=True)
+        if fd is not None:
+            if not (_dir() / f"{loop_id}.json").exists():
+                path(loop_id).unlink(missing_ok=True)
+            os.close(fd)

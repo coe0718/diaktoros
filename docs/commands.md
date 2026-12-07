@@ -802,17 +802,20 @@ Installs a new loop for one repository. Through a staged installation it writes:
 Everything is checked before the first file is written: the profiles exist, the logins are in
 their allowlists, the four accounts (reader, reviewer, fixer, optional adjudicator) are distinct
 and each has its own credential (a PAT's token file, or a GitHub App's key file), and no route name belongs to someone else. A refused `init`
-writes no installed loop. Config/route and hook-install failures attempt rollback, but shims,
-cron and ping failures can leave a partial install. This is not one atomic transaction across
+writes no installed loop. A config, route, gate-shim or hook step that fails takes back what
+`init` had written (and says so if part of that could not be undone); cron and ping failures
+can leave a partial install. This is not one atomic transaction across
 GitHub, routes and cron. Follow the failure output before retrying.
 
 **An install that stops partway is marked.** `init` makes `~/.hermes/diaktoros.d/<id>.installing`
 before its first write and removes it once the hooks are in, and holds a lock on it while it
 runs. If `init` dies between those points (Ctrl-C, a closed terminal, a kill, a crash, a power
-cut), the marker stays, and no command and no gate will load that loop: they say its install did
-not finish. Take it back with [`uninstall`](#uninstall) and install it again, or run
-[`setup`](#setup), which offers both. While another `init` is still running on the same loop,
-the message says that instead. Nothing finishes a half-made install in place.
+cut), the marker stays, and that loop is not run: asked for by name or for its repository, every
+command and every gate says its install did not finish, and `doctor` and `arm` across all loops
+stop on it. Your other loops are not affected. Take it back with [`uninstall`](#uninstall) and
+install it again, or run [`setup`](#setup), which offers both. While another `init` or
+`uninstall` is still working on the same loop, the message says that instead, and a second
+`init` of it is refused. Nothing finishes a half-made install in place.
 
 ```bash
 hermes dk init --repo "<owner>/<repository>" --fixer "<fixer-login>" --reviewer "<reviewer-login>" --fixer-profile "<fixer-profile>" --reviewer-profile "<reviewer-profile>" --read-token "<reader-login>" --token "<reader-login>=<absolute-reader-token-file>" --token "<reviewer-login>=<absolute-reviewer-token-file>" --token "<fixer-login>=<absolute-fixer-token-file>" --host "<gateway-origin>" --hooks --admin-token "<reader-login>" --schedule 15m --dry-run

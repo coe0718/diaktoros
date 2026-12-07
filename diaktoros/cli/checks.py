@@ -30,7 +30,7 @@ def cmd_doctor(args) -> int:
     about itself.
     """
     try:
-        loops = [config.load_id(args.loop)] if args.loop else config.all_loops()
+        loops = config.loops_to_run(args.loop)
     except config.ConfigError as exc:
         print(f"cannot preflight loop: {hook_checks._safe_report_text(str(exc))}")
         return 2
@@ -188,7 +188,7 @@ def cmd_corpus(args) -> int:
 def cmd_arm(args) -> int:
     """Arm or pause loops by flipping their repo hooks; exit 1 unless GitHub confirms every one."""
     try:
-        loops = [config.load_id(args.loop)] if args.loop else config.all_loops()
+        loops = config.loops_to_run(args.loop)
     except config.ConfigError as exc:
         print(f"cannot {'pause' if args.pause else 'arm'}: {exc}")
         return 2

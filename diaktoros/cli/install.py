@@ -686,7 +686,9 @@ def _init_preflight(args, loop: dict) -> int | None:
     """2 when the loop, its observer route or a previous install's hooks already exist."""
     path = config.config_dir() / f"{loop['id']}.json"
     if path.exists():
-        print(f"refused: loop {loop['id']!r} already exists; use `hermes dk set` "
+        unfinished = install_marker.refusal(loop["id"])        # not one to change with `set`
+        print(f"refused: {unfinished}" if unfinished else
+              f"refused: loop {loop['id']!r} already exists; use `hermes dk set` "
               "to change it without losing observer destination/receipt bindings")
         return 2
     observer_name = (loop.get("observer") or {}).get("route")
@@ -838,9 +840,38 @@ def _init_next_steps(args, loop: dict) -> None:
           "GH_TOKEN.")
 
 
-def _init_install(args, loop: dict) -> tuple | int:
-    """Config, routes, shims and hooks, as one install: ``(shims_ok, hook lines)``, or the exit
-    code of a step that refused and took its writes back.
+def _init_install_shims(loop: dict, path, previous_config, previous_routes: dict,
+                        written_routes: list) -> int | None:
+    """The gate shims; 2 with the shims, routes and config taken back when one cannot be written.
+
+    A loop without its shims has routes the gateway cannot run, so it is not an install to
+    leave behind and call done (#2938 review F2). ``set`` and ``apply`` keep their own rule for
+    a shim that fails on a loop that is already installed."""
+    try:
+        for line in gate_shims.install(loop):
+            print(f"  {line}")
+        return None
+    except (OSError, config.ConfigError) as exc:
+        failed = []
+        for what, undo in (
+                ("gate shims", lambda: gate_shims.remove(loop, [
+                    other for other in config.all_loops() if other["id"] != loop["id"]])),
+                ("routes", lambda: routes.restore_entries(previous_routes)),
+                ("route intent", lambda: route_intent.forget(loop, written_routes)),
+                ("config", lambda: _init_take_back_config(path, previous_config))):
+            try:
+                undo()
+            except Exception as rollback_exc:
+                failed.append(f"{what}: {rollback_exc}")
+        print(f"gate shim install FAILED: {exc}")
+        print("ROLLBACK FAILED — inspect before retrying: " + "; ".join(failed) if failed else
+              "  shims, routes and config taken back; fix the above and re-run init")
+        return 2
+
+
+def _init_install(args, loop: dict) -> list | int:
+    """Config, routes, shims and hooks, as one install: the hooks' lines, or the exit code of
+    a step that refused and took its writes back.
 
     The loop is marked as installing from before the first write until the hooks are in
     (``config.install_marker``, #2923), so a run that dies between those steps leaves a loop
@@ -852,13 +883,15 @@ def _init_install(args, loop: dict) -> tuple | int:
         if isinstance(written := _init_write(loop, previous_config, previous_routes), int):
             return written
         path, written_routes = written
-        shims_ok = cli_common._install_shims(loop)
+        if (code := _init_install_shims(loop, path, previous_config, previous_routes,
+                                        written_routes)) is not None:
+            return code
         hook_lines = _init_install_hooks(args, loop, path, previous_config, previous_routes,
                                          written_routes)
         if isinstance(hook_lines, int):
             return hook_lines
         finished()
-    return shims_ok, hook_lines
+    return hook_lines
 
 
 def cmd_init(args) -> int:
@@ -900,13 +933,12 @@ def cmd_init(args) -> int:
         return 2
     if isinstance(installed, int):
         return installed
-    shims_ok, hook_lines = installed
-    for line in hook_lines:
+    for line in installed:
         print(f"  {line}")
     if (code := _init_ingress_and_schedule(args, loop)) is not None:
         return code
     _init_next_steps(args, loop)
-    return 0 if shims_ok else 1
+    return 0
 
 
 # -- the parser for this module's commands (#676 step 7) --------------------------------------

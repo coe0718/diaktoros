@@ -242,10 +242,15 @@ class Setup(unittest.TestCase):
                 "--read-token", t.READ_LOGIN, "--read-token-file", str(t.READ_PAT),
                 *[f"--{key}={value}" for key, value in self.paths.items()], *extra]
 
-    def interrupted(self, step: str):
-        """Setup with Ctrl-C at ``cli_common.<step>`` of the real init: ``(rc, out, route names)``."""
+    def interrupted(self, module=None, step: str = "_install_routes"):
+        """Setup with Ctrl-C at ``module.<step>`` of the real init (default: the route step):
+        ``(rc, out, route names)``."""
         from diaktoros.cli import common as cli_common
-        with patch.object(cli_common, step, side_effect=KeyboardInterrupt):
+        def stop(*_args, dry_run=False, **_kw):          # init's dry run comes first: let it by
+            if dry_run:
+                return []
+            raise KeyboardInterrupt
+        with patch.object(module or cli_common, step, side_effect=stop):
             rc, out = self.setup_cli(*self.flags())
         raw = json.loads(LOOP_FILE.read_text())
         return rc, out, [seat["route"] for seat in raw["seats"].values() if seat.get("route")]
@@ -255,10 +260,13 @@ class Setup(unittest.TestCase):
         (#2923): every reader refuses it, and what setup prints says how it is taken back."""
         from diaktoros import routes
         from diaktoros.config import install_marker
-        steps = {"_install_routes": False, "_install_shims": True}   # step: routes written by then
-        for step, routed in steps.items():
+        from diaktoros.cli import common as cli_common
+        from diaktoros.gate import shims as gate_shims
+        steps = {"routes": (cli_common, "_install_routes", False),    # last: routes written by then
+                 "shims": (gate_shims, "install", True)}
+        for step, (module, name, routed) in steps.items():
             with self.subTest(step):
-                rc, out, names = self.interrupted(step)
+                rc, out, names = self.interrupted(module, name)
                 self.assertEqual(rc, 130, out)
                 self.assertTrue(names)
                 self.assertEqual([bool(routes.route(name)) for name in names], [routed] * len(names))
@@ -284,7 +292,7 @@ class Setup(unittest.TestCase):
     def test_a_rerun_offers_to_take_an_unfinished_install_back_and_never_does_it_unasked(self):
         from diaktoros import routes
         from diaktoros.config import install_marker
-        rc, out, names = self.interrupted("_install_routes")
+        rc, out, names = self.interrupted()
         # --yes answers an install's questions, not whether to remove one.
         rc, out = self.setup_cli(*self.flags())
         self.assertEqual(rc, 2, out)
@@ -320,7 +328,7 @@ class Setup(unittest.TestCase):
     def test_an_unfinished_install_that_cannot_be_taken_back_stops_setup(self):
         from diaktoros.cli import setup_command
         from diaktoros.config import install_marker
-        self.interrupted("_install_routes")
+        self.interrupted()
         at_terminal = [flag for flag in self.flags() if flag != "--yes"]
         real = setup_command._verb
         with patch("builtins.input", return_value="y"), \
@@ -347,16 +355,86 @@ class Setup(unittest.TestCase):
         rc, out = self.setup_cli(*self.flags())
         self.assertIn(f"loop {LOOP_ID!r} is configured — kept as it is", out)
 
+    def test_a_shim_that_cannot_be_written_takes_the_install_back(self):
+        """#2938 review F2: init used to go on past a failed shim step and call the loop
+        installed. A loop without its shims has routes the gateway cannot run."""
+        from diaktoros import routes
+        from diaktoros.config import install_marker
+        from diaktoros.gate import shims as gate_shims
+        real, wrote = gate_shims.install, []
+
+        def fail(loop, dry_run=False, **kw):
+            if dry_run:
+                return real(loop, dry_run=True, **kw)
+            wrote.extend(real(loop, **kw))               # the shims are written, then it fails
+            raise OSError("disk full")
+        hooked = []
+        with patch.object(gate_shims, "install", side_effect=fail), patch.object(
+                __import__("diaktoros.cli.common", fromlist=["x"]), "_install_hooks",
+                side_effect=lambda *a, **k: hooked.append(a) or []):
+            rc, out = self.setup_cli(*self.flags("--admin-token", t.FIXER))
+        self.assertEqual(rc, 2, out)
+        self.assertTrue(wrote)
+        self.assertIn("gate shim install FAILED: disk full\n"
+                      "  shims, routes and config taken back; fix the above and re-run init", out)
+        self.assertEqual(hooked, [], "no hook was created for a loop that was taken back")
+        self.assertEqual((LOOP_FILE.exists(), install_marker.path(LOOP_ID).exists()), (False, False))
+        self.assertFalse([name for name in (f"{LOOP_ID}-review", f"{LOOP_ID}-fix")
+                          if routes.route(name)])
+        self.assertFalse([line for line in wrote if "wrote" in line
+                          and pathlib.Path(line.split()[-1]).exists()], wrote)
+        rc, out = self.setup_cli(*self.flags())                  # and nothing is in the way
+        self.assertEqual(rc, 0, out)
+
+    def test_a_shim_failure_whose_routes_cannot_be_restored_says_so(self):
+        from diaktoros import routes
+        from diaktoros.config import install_marker
+        from diaktoros.gate import shims as gate_shims
+
+        def fail(loop, dry_run=False, **kw):
+            if dry_run:
+                return []
+            raise OSError("disk full")
+        with patch.object(gate_shims, "install", side_effect=fail), \
+                patch.object(routes, "restore_entries", side_effect=OSError("registry locked")):
+            rc, out = self.setup_cli(*self.flags())
+        self.assertEqual(rc, 2, out)
+        self.assertIn("ROLLBACK FAILED — inspect before retrying: routes: registry locked", out)
+        # Each part is taken back on its own: the config still went, so there is no loop to
+        # mark, and the routes the message names are what is left to inspect.
+        self.assertEqual((LOOP_FILE.exists(), install_marker.path(LOOP_ID).exists()), (False, False))
+
+    def test_another_loops_unfinished_install_does_not_block_uninstall_doctor_or_arm(self):
+        """#2938 review F3: uninstall reads every loop to see whether a route is shared. An
+        unfinished sibling made that raise, after hooks and the job were already gone."""
+        from diaktoros.config import install_marker
+        rc, out = self.setup_cli(*self.flags())
+        self.assertEqual(rc, 0, out)
+        other = t.LOOPS_DIR / "othermarked.json"
+        other.write_text(json.dumps({**json.loads(LOOP_FILE.read_text()), "id": "othermarked",
+                                     "repo": "acme/other"}))
+        marker = install_marker.path("othermarked")
+        marker.touch()
+        for path in (other, marker):
+            self.addCleanup(path.unlink, missing_ok=True)
+        for verb in (["doctor"], ["arm", "--pause"]):            # acting on every loop: refused
+            rc, out = t.run_cli(t.parser_for(None).parse_args(verb))
+            self.assertEqual(rc, 2, out)
+            self.assertIn("loop 'othermarked': its install did not finish", out)
+        rc, out = t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
+        self.assertEqual((rc, LOOP_FILE.exists()), (0, False), out)
+        rc, out = t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", "othermarked"]))
+        self.assertEqual((rc, other.exists(), marker.exists()), (0, False, False), out)
+
     def test_init_refuses_a_loop_whose_install_did_not_finish_with_what_to_do(self):
-        self.interrupted("_install_routes")
+        self.interrupted()
         rc, out = t.run_cli(t.parser_for(None).parse_args(
             ["init", "--repo", t.REPO, "--id", LOOP_ID, "--host", t.HOST, "--reviewer", t.REVIEWER,
              "--fixer", t.FIXER, "--reviewer-profile", "reviewer-profile",
              "--fixer-profile", "fixer-profile", "--token", f"{t.REVIEWER}={t.SEAT_PATS[0]}",
              "--token", f"{t.FIXER}={t.SEAT_PATS[1]}", *t.READER_ARGS]))
         self.assertEqual(rc, 2, out)
-        # Refused where init first reads the loops, before its own "already exists" check.
-        self.assertIn(f"loop {LOOP_ID!r}: its install did not finish", out)
+        self.assertIn(f"refused: loop {LOOP_ID!r}: its install did not finish", out)
         self.assertIn(f"`hermes dk uninstall --loop {LOOP_ID}`", out)
         self.assertNotIn("use `hermes dk set`", out)
         t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
