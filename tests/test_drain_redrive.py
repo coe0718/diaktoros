@@ -25,6 +25,16 @@ from diaktoros import state as state_mod  # noqa: E402
 from scripts import watchdog  # noqa: E402
 
 QUEUE_DOWN = OSError("simulated queue write failure")
+READ_TEXT = pathlib.Path.read_text
+
+
+def unreadable(name: str):
+    """Every read of the state file ``name`` fails while this holds (a transient read error)."""
+    def read_text(path, *args, **kwargs):
+        if path.name == name:
+            raise OSError(f"simulated read failure: {name}")
+        return READ_TEXT(path, *args, **kwargs)
+    return mock.patch.object(pathlib.Path, "read_text", read_text)
 
 
 class Redrive(LateReadFixture):
@@ -113,6 +123,33 @@ class Redrive(LateReadFixture):
         self.sweep()
         self.assertEqual(self.acks(), {})
 
+
+    def test_an_unreadable_queue_drops_no_waiting_record(self):          # #2953 review, F1
+        _, [payload] = self.drain(fail_after_silence=True)
+        with unreadable("pending.json"):
+            self.sweep()
+        self.assertEqual(len(self.acks()), 1, "not taken for a mark that has gone")
+        self.webhook(payload, fail_after_silence=False)
+        self.settled_back()
+
+    def test_an_unreadable_queue_drops_no_settled_record(self):
+        _, [payload] = self.drain(fail_after_silence=True)
+        with mock.patch.object(state_mod.LoopState, "queue_swap_if", side_effect=QUEUE_DOWN):
+            self.webhook(payload, fail_after_silence=False)
+        with unreadable("pending.json"):
+            self.sweep()
+        self.assertEqual([r.get("settled") for r in self.acks().values()], ["declined"])
+        self.sweep()
+        self.settled_back()
+
+    def test_an_unreadable_record_file_is_never_rewritten_from_nothing(self):
+        _, [payload] = self.drain(fail_after_silence=True)
+        with unreadable(drain_ack.FILE):
+            self.webhook(payload, fail_after_silence=False)
+        self.assertTrue(self.marked())
+        self.assertEqual((self.failures(), len(self.acks())), (["incomplete"], 1), "still owed")
+        self.webhook(payload, fail_after_silence=False)
+        self.settled_back()
 
 if __name__ == "__main__":
     import unittest

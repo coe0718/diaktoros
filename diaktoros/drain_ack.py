@@ -183,7 +183,7 @@ def take(st, claim: str) -> dict | None:
     if not claim:
         return None
     with st.locked():
-        data = _records(st)
+        data = _records(st, strict=False)
         record = data.pop(claim, None)
         if not isinstance(record, dict):
             return None
@@ -195,9 +195,20 @@ def take(st, claim: str) -> dict | None:
     return record
 
 
-def _records(st) -> dict:
-    data = st.kv_get(st.dir / FILE, {})
-    return data if isinstance(data, dict) else {}
+def _records(st, strict: bool = True) -> dict:
+    """The records; ``{}`` when the file is absent. Unreadable raises, so no writer rewrites the
+    file from nothing and loses a record waiting for a re-drive (#2953 review, F1); ``take``
+    reads it as no answer (``strict`` false)."""
+    return strict_read(st, FILE) if strict else st.kv_get(st.dir / FILE, {}) or {}
+
+
+def strict_read(st, name: str) -> dict:
+    """A JSON object in ``st``'s state dir: ``{}`` when absent, raising when it cannot be read."""
+    from .state import read_record
+
+    def unreadable(why: str) -> None:
+        raise OSError(f"{name} {why}")
+    return read_record(st, name, unreadable)
 
 
 def _at(record: object) -> float:

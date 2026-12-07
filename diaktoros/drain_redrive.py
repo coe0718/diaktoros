@@ -14,7 +14,8 @@ the entry is still ``marker``, and removes the record last. A retirement that fa
 settled record, and the watchdog's sweep retries it (``retry``, #2949). Waiting records are never
 trimmed with the disposable answers (``drain_ack.trimmed``, #2950): one leaves when it is retired,
 or when its mark has left the queue (reconciled by hand, or replaced by a newer request), since
-no re-drive can settle a mark that is gone.
+no re-drive can settle a mark that is gone. A queue or record file that cannot be read is never
+taken for an empty one: nothing is dropped until it reads (#2953 review, F1).
 """
 from __future__ import annotations
 
@@ -63,13 +64,23 @@ def retire(st, claim: str) -> None:
         return
     seat, key, marker = waiting["seat"], waiting["key"], waiting["marker"]
     if record["settled"] == "accepted":
-        if st.queue_pop_if(seat, key, marker):
-            log(f"{key}: the re-driven delivery found a turn scheduled — the unverified POST "
-                "is settled")
-    elif st.queue_swap_if(seat, key, marker, waiting["give_back"]):
-        log(f"{key}: the re-driven delivery was declined — back in the queue, no longer an "
-            "unverified POST")
+        done = st.queue_pop_if(seat, key, marker)
+        what = "found a turn scheduled — the unverified POST is settled"
+    else:
+        done = st.queue_swap_if(seat, key, marker, waiting["give_back"])
+        what = "was declined — back in the queue, no longer an unverified POST"
+    if done:
+        log(f"{key}: the re-driven delivery {what}")
+    elif _entry(st, seat, key) == marker:     # the queue read failed, not the compare (F1)
+        raise OSError(f"{key}: the queue could not be read; the mark stays until it can")
     _forget(st, claim, record)
+
+
+def _entry(st, seat: str, key: str):
+    """``seat``'s queue entry at ``key``, read strictly: raises when the queue cannot be read, so
+    an unreadable queue is never taken for a mark that has gone (#2953 review, F1)."""
+    items = drain_ack.strict_read(st, st.pending.name).get(seat)
+    return items.get(key) if isinstance(items, dict) else None
 
 
 def retire_soon(st, claim: str) -> None:
@@ -86,7 +97,6 @@ def retry(st, seat: str) -> None:
     whose mark has left the queue is dropped. Never raises."""
     try:
         records = drain_ack._records(st)
-        queued = st.queue_items(seat)
     except Exception as err:  # noqa: BLE001 - the next sweep reads them again
         log(f"drain marks not read: {type(err).__name__}: {err}")
         return
@@ -96,11 +106,12 @@ def retry(st, seat: str) -> None:
             continue
         if record.get("settled"):
             retire_soon(st, claim)
-        elif queued.get(waiting.get("key")) != waiting.get("marker"):
-            try:
+            continue
+        try:
+            if _entry(st, seat, waiting.get("key")) != waiting.get("marker"):
                 _forget(st, claim, record)
-            except Exception as err:  # noqa: BLE001 - the next sweep drops it
-                log(f"drain mark record not dropped: {type(err).__name__}: {err}")
+        except Exception as err:  # noqa: BLE001 - an unreadable queue drops nothing
+            log(f"drain mark record kept: {type(err).__name__}: {err}")
 
 
 def _forget(st, claim: str, record: dict) -> None:
