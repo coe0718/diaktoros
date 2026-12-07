@@ -27,7 +27,9 @@ class Steps(unittest.TestCase):
     def test_the_host_check_asks_nothing_and_a_review_asks_three_things(self):
         self.assertEqual(wizard_steps.step("preflight").asks, ())
         asks = wizard_steps.step("try").asks
-        self.assertEqual([a.key for a in asks if not a.optional], ["repo", "pr", "token"])
+        # The token is asked before the number: with it a face can show what there is to pick.
+        self.assertEqual([a.key for a in asks if not a.optional], ["repo", "token", "pr"])
+        self.assertEqual([a.key for a in asks if a.listed], ["pr"])
         self.assertEqual([a.key for a in asks if a.optional], ["reviewer_profile"])
         self.assertEqual([a.key for a in asks if a.secret], ["token"])
 
@@ -46,7 +48,7 @@ class Steps(unittest.TestCase):
                          "a secret's flag names a file, never the secret")
 
     def test_what_counts_as_an_answer(self):
-        repo, pull, token, profile = wizard_steps.step("try").asks
+        repo, token, pull, profile = wizard_steps.step("try").asks
         for text in ("acme/widgets", "a/b", "A-1_x/_y.z", " acme/widgets "):
             self.assertEqual(wizard_steps.problem(repo, text), "", text)
         for text in ("", "acme", "acme/", "/widgets", "acme/widgets/x", "acme widgets/x",
@@ -77,7 +79,7 @@ class Steps(unittest.TestCase):
                              {"repo": "https://gitlab.com/acme/widgets/pull/7"}),
                             ("#seven", {"repo": "#seven"})):
             self.assertEqual(wizard_steps.read_target(text), found, text)
-        repo, pull = wizard_steps.step("try").asks[:2]
+        repo, _token, pull = wizard_steps.step("try").asks[:3]
         self.assertIs(repo.read, wizard_steps.read_target)
         self.assertIs(pull.read, wizard_steps.read_target)
         # what an address gives is still checked: another host's is not a repository
@@ -97,9 +99,11 @@ class Steps(unittest.TestCase):
     def test_the_list_can_be_sent_to_a_page_as_it_is(self):
         sent = json.loads(json.dumps(wizard_steps.describe()))
         self.assertEqual([s["key"] for s in sent], [s.key for s in wizard_steps.STEPS])
-        self.assertEqual(sent[1]["asks"][2], {
+        self.assertEqual(sent[1]["asks"][1], {
             "key": "token", "flag": "--token-file", "question": "GitHub token that can read it",
-            "why": wizard_steps.step("try").asks[2].why, "secret": True, "optional": False})
+            "why": wizard_steps.step("try").asks[1].why, "secret": True, "optional": False,
+            "listed": False})
+        self.assertEqual([a["key"] for a in sent[1]["asks"] if a["listed"]], ["pr"])
         for found in sent:
             self.assertEqual(set(found), {"key", "title", "needs", "result", "verb", "asks"})
             self.assertTrue(found["title"] and found["needs"] and found["result"])
