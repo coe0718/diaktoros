@@ -88,6 +88,32 @@ class Exit(test_seat_models.Base):
         self.assertEqual(got, "vendor/rev-model")
         self.assertLess(took, 30)
 
+    def test_the_bound_holds_when_a_hook_hangs_in_native_code_holding_the_gil(self):
+        # Review F2 on #2936: the bound was a Python thread, which cannot run while native code
+        # holds the GIL. ``PyDLL`` keeps the GIL for the call, as an extension module can.
+        self.hermes_does("""
+            import atexit, ctypes
+            atexit.register(ctypes.PyDLL(None).sleep, 600)
+        """)
+        got, took = self.resolve(grace=1)
+        self.assertEqual(got, "vendor/rev-model")
+        self.assertLess(took, 30)
+
+    def test_the_bound_is_not_something_a_hook_can_swallow_as_an_exception(self):
+        self.hermes_does("""
+            import atexit, time
+            def stubborn():
+                while True:
+                    try:
+                        time.sleep(600)
+                    except BaseException:
+                        pass
+            atexit.register(stubborn)
+        """)
+        got, took = self.resolve(grace=1)
+        self.assertEqual(got, "vendor/rev-model")
+        self.assertLess(took, 30)
+
     def test_a_thread_hermes_left_running_costs_the_grace_and_not_the_answer(self):
         self.hermes_does("""
             import threading, time

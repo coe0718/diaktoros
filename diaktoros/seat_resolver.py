@@ -27,14 +27,17 @@ def done(**answer):
     # home provider plugin it makes per process is removed by one, and was left behind on every
     # resolution while this ended in os._exit). An exit that hangs (a hook, a thread Hermes
     # started that never ends) must not hold the profile lock, so it has EXIT_GRACE and no more.
+    #
+    # The bound is the kernel's, not this interpreter's: a real-time timer whose signal has its
+    # default action, which ends the process. A thread that slept and called os._exit could not
+    # run while a hook sat in native code holding the GIL, and anything it did first (a line to
+    # a closed fd 2) could stop it reaching the exit. Nothing here runs when the timer fires.
     out.write(json.dumps(answer))
     out.flush()
     out.close()
-    import threading
-    def overdue():              # nothing but the wait and the exit: any I/O here could fail or
-        time.sleep(EXIT_GRACE)  # block (a hook may have closed fd 2) and the exit never be reached
-        os._exit(0)
-    threading.Thread(target=overdue, daemon=True).start()
+    import signal
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.setitimer(signal.ITIMER_REAL, EXIT_GRACE)
     sys.exit(0)
 
 # An error raised while Hermes reads a profile may quote a credential this program never sees (an
