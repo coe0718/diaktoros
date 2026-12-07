@@ -124,6 +124,12 @@ def end_gate() -> list[tuple[str, str, str]]:
     return errors
 
 
+def failed_calls() -> list[tuple[str, str, str]]:
+    """The failed calls this gate has made so far (``end_gate`` returns them at its end), left
+    in place: a copy of ``(method, path, error)`` per call."""
+    return list(_gate().get("errors") or [])
+
+
 def remaining() -> float | None:
     """Seconds left in the current budget, or ``None`` when no budget is set."""
     deadline = _gate().get("deadline")

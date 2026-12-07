@@ -28,6 +28,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from diaktoros import (  # noqa: E402
     config,
+    drain_ack,
     escalate_pending,
     findings,
     gate,
@@ -360,8 +361,10 @@ def _adjudicated_instead(loop: dict, st, number: int, pr_head: str, prior: int) 
         silence(f"cap reached on #{number} — handed to adjudication instead of a fix")
 
 
-def _queue_fixer(loop: dict, st, number: int, pr_head: str, prior: int, review: dict) -> None:
-    """Hand the verdict to the fixer seat, or hold it for the operator when fixer pushes are off."""
+def _queue_fixer(loop: dict, st, number: int, pr_head: str, prior: int, review: dict,
+                 drain_claim: str = "") -> None:
+    """Hand the verdict to the fixer seat, or hold it for the operator when fixer pushes are off.
+    ``drain_claim``: a confirmed drain's claim, acknowledged if the turn is scheduled (#1417)."""
     # A loop that has not opted in to unattended fixer pushes gets no fixer turn: it could not
     # publish, so it would spend a model conversation and fail. block_pr_agent holds the verdict
     # for the operator instead (no ledger row), and the same notice says what to run. Its key is
@@ -375,7 +378,7 @@ def _queue_fixer(loop: dict, st, number: int, pr_head: str, prior: int, review: 
     gate.block_pr_agent(
         loop, st, "fixer", number, pr_head,
         on_queued=verdict_notice("fixer queued"),
-        on_push_off=verdict_notice(gate.fixer_push_off_notice(loop)))
+        on_push_off=verdict_notice(gate.fixer_push_off_notice(loop)), drain_claim=drain_claim)
 
 
 def main() -> None:
@@ -415,7 +418,7 @@ def main() -> None:
         _return_to_author(loop, st, number, pr_head, prior, review, author)
     _adjudicated_instead(loop, st, number, pr_head, prior)
     _escalate_instead(loop, st, number, pr_head, prior, pr, review)
-    _queue_fixer(loop, st, number, pr_head, prior, review)
+    _queue_fixer(loop, st, number, pr_head, prior, review, drain_ack.claim_of(payload))
 
 
 
