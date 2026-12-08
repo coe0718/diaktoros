@@ -206,6 +206,25 @@ class Queue(Base):
         self.assertEqual(outcome, "unreadable")
         enqueue.assert_not_called()
 
+    def test_a_grant_lookup_that_cannot_open_the_ledger_is_unreadable_not_unspent(self):
+        # #2954 review F3: the ruling reads, then the grant lookup finds no ledger to open. That
+        # is not "no round yet": a second unfinished REJECT must not get a second round.
+        first = self.rejected()
+        self.grant(key=f"ruled:{int(first)}")
+        self.rejected()
+        real, opened = ruled_round._connect, []
+
+        def second_fails(db=None):
+            opened.append(db)
+            return real(db) if len(opened) == 1 else None
+        with mock.patch.object(ruled_round, "_connect", side_effect=second_fails):
+            outcome, enqueue = self.queue()
+        self.assertEqual((outcome, len(opened)), ("unreadable", 2))
+        enqueue.assert_not_called()
+        self.assertEqual(self.queue()[0], "spent")                  # the ledger back
+        with mock.patch.object(ruled_round, "_connect", return_value=None):
+            self.assertEqual(ruled_round.cap(self.loop, 7, NEXT, db=self.db), 3)
+
     def test_an_early_escalation_grants_nothing_and_leaves_the_round_unspent(self):
         self.rejected(rounds=1)
         outcome, enqueue = self.queue()
@@ -402,6 +421,28 @@ class Launch(Base):
             con.execute("DELETE FROM runs WHERE seat='fixer'")
         self.assertIn("1. " + MUST[0], str(self.launch(f"ruled:{int(at)}").prompt))
 
+    def test_a_ruling_that_changes_between_the_check_and_the_work_order_ends_the_run(self):
+        # #2954 review F5: the launch's check passes, then a newer ruling lands before the prompt
+        # reads its list. An ACCEPT leaves no list; a newer unfinished REJECT has another
+        # turn's. Either way the turn ends; it never runs as a plain fix or on the wrong list.
+        for name, newer in (("an ACCEPT", {"verdict": "ACCEPT"}), ("a newer REJECT", {})):
+            with self.subTest(name):
+                at = self.rejected()
+                real, calls = ruled_round.ruling, []
+
+                def lands_between(*args, **kwargs):
+                    calls.append(1)
+                    if len(calls) == 2:                 # the work order's read
+                        self.rejected(**newer)
+                    return real(*args, **kwargs)
+                with mock.patch.object(ruled_round, "ruling", side_effect=lands_between), \
+                        self.assertRaisesRegex(ValueError, "ruled round no longer current"):
+                    self.launch(f"ruled:{int(at)}")
+                self.assertGreaterEqual(len(calls), 2)
+                with closing(sqlite3.connect(self.db)) as con, con:
+                    con.execute("DELETE FROM runs WHERE seat='fixer'")
+                    con.execute("DELETE FROM rulings")
+
     def test_a_ruling_no_longer_current_ends_the_run(self):
         at = self.rejected()
         self.rejected(verdict="ACCEPT")
@@ -427,6 +468,35 @@ class CapSites(Base):
                 gate_reviewer.check_caps(self.loop, st, 7, NEXT, changes(3, NEXT), "synchronize",
                                          "fixer", "fixer", {}, "")
             self.assertEqual(breach.called, breached)
+
+    def test_the_fixer_gate_queues_the_fix_below_the_raised_cap(self):
+        # #2954 review F4, through the real fixer gate: after the round, an earlier change request
+        # was dismissed, so the next one is the third that stands: below the raised cap of 4, a
+        # fix is owed, not a breach.
+        import contextlib
+        import io
+        from scripts import gate_fixer
+        self.set_push(True)
+        self.grant()                                    # the round, at the ruled head
+        reviews = changes(4, NEXT)
+        reviews[0] = {**reviews[0], "state": "DISMISSED"}
+        live = {**fg.LIVE, "head": {"sha": NEXT, "ref": "fix-7"}}
+        payload = {"action": "submitted", "repository": {"full_name": fg.REPO},
+                   "pull_request": live, "review": {**reviews[-1], "state": "changes_requested"}}
+        self.assertEqual(len(gate.verdicts(reviews, self.loop)), 3)
+        with mock.patch.object(gate_fixer.sys, "stdin", io.StringIO(json.dumps(payload))), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch.object(gate_fixer.gh, "pr", return_value=live), \
+                mock.patch.object(gate_fixer.gate, "fetch_reviews", return_value=reviews), \
+                mock.patch.object(gate_fixer.gate, "drain_seat"), \
+                mock.patch.object(gate, "breach", return_value="new") as breach, \
+                mock.patch.object(gate, "enqueue_isolated", return_value="enqueued") as enqueue, \
+                mock.patch.object(gate_fixer.observer, "notify"), \
+                self.assertRaises(SystemExit):
+            gate_fixer.main()
+        breach.assert_not_called()
+        enqueue.assert_called_once()
+        self.assertEqual(enqueue.call_args.args[1:4], ("fixer", 7, NEXT))
 
     def test_a_breach_after_the_round_names_the_verdicts_spent(self):
         from scripts import gate_reviewer

@@ -99,11 +99,12 @@ def stale(loop: dict, row, db=None) -> bool:
 
 def granted(loop: dict, number: int, db=None) -> dict | None:
     """The PR's ruled round, once granted: its fixer row (``head``, ``turn_key``, ``state``), the
-    first one queued. None when there is none; raises when the ledger cannot be read."""
-    from .run_supervisor import RULED_KEY
+    first one queued. None when there is none; raises when the ledger cannot be read or opened
+    (never None then: that would read as no round yet, #2954 review F3)."""
+    from .run_supervisor import RULED_KEY, RetryableError
     con = _connect(db)
     if con is None:
-        return None
+        raise RetryableError("the run ledger is unreadable")
     try:
         row = con.execute("SELECT head, turn_key, state FROM runs WHERE repo=? AND pr=? AND "
                           "seat='fixer' AND substr(COALESCE(turn_key, ''), 1, ?)=? "
@@ -117,10 +118,11 @@ def granted(loop: dict, number: int, db=None) -> dict | None:
 def cap(loop: dict, number: int, head: str, db=None) -> int:
     """The PR's verdict cap at ``head``: the loop's, plus one at a head after its ruled round's
     (``granted``). The ruled head keeps the loop's cap. An unreadable ledger reads the loop's."""
+    from .run_supervisor import RetryableError
     base = loop["cap"]
     try:
         found = granted(loop, number, db=db)
-    except (sqlite3.Error, OSError):
+    except (sqlite3.Error, OSError, RetryableError):
         return base
     return base + 1 if found is not None and found["head"] != head else base
 
@@ -147,7 +149,7 @@ def queue(loop: dict, number: int, head: str, db=None) -> str:
     key = key_for(found["created"])
     try:
         before = granted(loop, number, db=db)
-    except (sqlite3.Error, OSError):
+    except (sqlite3.Error, OSError, RetryableError):
         return "unreadable"
     if before is not None and before["turn_key"] != key:
         return "spent"           # once per PR: a second unfinished REJECT is the operator's

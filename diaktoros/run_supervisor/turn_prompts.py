@@ -260,14 +260,17 @@ def this_round_section(seat: str, facts: dict) -> str:
 
 def ruled_round_section(loop: dict, row) -> str:
     """A ruled round's work order (#2793): the adjudicator's must-do list from its unfinished-work
-    REJECT, and that the round works from it alone. Empty for any other fixer turn, or when the
-    ruling no longer stands (the launch then refuses the turn)."""
+    REJECT, and that the round works from it alone. Empty for any other fixer turn. Read again
+    here, so the list is the one the turn was queued for: a ruling that no longer stands, or a
+    newer one with another key, raises and the launch ends the turn, as its own check does
+    (#2954 review F5). Unreadable: ``RetryableError``, and the launch waits."""
     from .. import ruled_round
-    if not str(dict(row).get('turn_key') or '').startswith(run_supervisor.RULED_KEY):
+    key = str(dict(row).get('turn_key') or '')
+    if not key.startswith(run_supervisor.RULED_KEY):
         return ''
-    found = ruled_round.ruling(loop, row['pr'], row['head'])    # unreadable: the launch waits
-    if found is None:
-        return ''
+    found = ruled_round.ruling(loop, row['pr'], row['head'])
+    if found is None or ruled_round.key_for(found['created']) != key:
+        raise ValueError('ruled round no longer current')
     items = '\n'.join(f"{n}. {item}" for n, item in enumerate(found['must'], 1))
     return ("\n\n## Your work order: a ruled round (#2793)\n\n"
             "The verdict cap on this PR was spent, and the adjudicator ruled REJECT because the "
