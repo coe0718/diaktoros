@@ -291,9 +291,29 @@ class Deferred(rr.Base):
         with closing(sqlite3.connect(self.db)) as con, con:      # the limit at another head
             con.execute("UPDATE filed_issues SET head=?", (fg.HEAD,))
         self.assertIn("needs the number", self.check(bare))
+        with closing(sqlite3.connect(self.db)) as con, con:      # its POST still under way
+            con.execute("UPDATE filed_issues SET head=?, issue_number=NULL, state='recorded' "
+                        "WHERE seq=1", (NEXT,))
+        self.assertIn("needs the number", self.check(bare))
         with closing(sqlite3.connect(self.db)) as con, con:      # an unknown outcome
-            con.execute("UPDATE filed_issues SET issue_number=NULL, state='uncertain' WHERE seq=1")
+            con.execute("UPDATE filed_issues SET state='uncertain' WHERE seq=1")
         self.assertEqual(self.check(bare), "")
+
+    def test_another_seats_filing_gives_no_leave(self):
+        # #2959 review F8: a shadow's filing in flight, or left uncertain, is not this review's.
+        self.grant(key=self.key(self.rejected()))
+        sup = run_supervisor.Supervisor(self.db)
+        bare = "F1: fixed\nF2: deferred"
+        sup.enqueue(f"{fg.REPO}:7:{NEXT}:shadow", fg.REPO, 7, NEXT, "shadow")
+        with closing(sqlite3.connect(self.db)) as con:
+            [run] = con.execute("SELECT id FROM runs WHERE seat='shadow'").fetchone()
+        seq = sup.record_shadow_filing(run, fg.REPO, 7, NEXT, "shadow's finding", 1)
+        self.assertIn("needs the number", self.check(bare))       # its POST under way
+        sup.filed_issue_status(run, seq, "uncertain", error="POST outcome unknown: 502")
+        self.assertIn("needs the number", self.check(bare))
+        for n in (2, 3, 4):                                       # a shadow at three filings
+            sup.record_shadow_filing(run, fg.REPO, 7, NEXT, f"shadow's {n}", 1)
+        self.assertIn("needs the number", self.check(bare))
 
     def test_it_is_closed_in_the_record_and_the_reports(self):
         from diaktoros import findings, history_render, stats
