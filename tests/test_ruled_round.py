@@ -36,20 +36,26 @@ def changes(n: int, head: str = fg.HEAD) -> list:
              "submitted_at": f"2026-01-01T00:0{i}:00Z"} for i in range(1, n + 1)]
 
 
+def unreadable():
+    """``ruled_round``'s ledger reads fail, as under a transient lock (#2954 review F2)."""
+    return mock.patch.object(ruled_round, "_connect",
+                             side_effect=sqlite3.OperationalError("temporary lock"))
+
+
 class Base(ruling.Base):
     def setUp(self):
         super().setUp()
         self.loop = {**self.loop, "unattended_fixer_push": True}
 
     def rejected(self, kind="unfinished", must=MUST, head=fg.HEAD, verdict="REJECT",
-                 shadow_run=""):
+                 shadow_run="", rounds=3):
         """A ruling row with its #2793 terms; its time."""
         self.n += 1
         at = time.time() + self.n
         with closing(sqlite3.connect(self.db)) as con, con:
             con.execute("INSERT INTO rulings(run_id,repo,pr,head,turn_key,verdict,body,created,"
                         "updated,shadow_run,kind,must) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (f"r{self.n}", fg.REPO, 7, head, "breach:3", verdict, "unfinished work",
+                        (f"r{self.n}", fg.REPO, 7, head, f"breach:{rounds}", verdict, "unfinished work",
                          at, at, shadow_run, kind if verdict == "REJECT" else None,
                          json.dumps(must) if kind == "unfinished" else None))
         return at
@@ -130,6 +136,21 @@ class Ruling(Base):
         self.rejected(head=NEXT)                                     # a newer ruling elsewhere
         self.assertIsNone(self.found())
 
+    def test_only_on_a_spent_cap_not_an_operators_early_escalation(self):
+        # #2954 review F1: an operator may escalate below the cap; its unfinished REJECT is theirs.
+        self.rejected(rounds=2)
+        self.assertIsNone(self.found())
+        self.rejected(rounds=3)
+        self.assertIsNotNone(self.found())
+
+    def test_an_unreadable_ledger_raises_for_a_retry_not_none(self):
+        self.rejected()
+        with unreadable(), self.assertRaises(run_supervisor.RetryableError):
+            self.found()
+        with mock.patch.object(ruled_round, "_connect", return_value=None), \
+                self.assertRaises(run_supervisor.RetryableError):
+            self.found()                                             # no ledger to open
+
 
 class Queue(Base):
     def queue(self, author="fixer"):
@@ -180,6 +201,17 @@ class Queue(Base):
             outcome, enqueue = self.queue()
         self.assertEqual(outcome, "unreadable")
         enqueue.assert_not_called()
+        with unreadable():                                           # the ruling itself
+            outcome, enqueue = self.queue()
+        self.assertEqual(outcome, "unreadable")
+        enqueue.assert_not_called()
+
+    def test_an_early_escalation_grants_nothing_and_leaves_the_round_unspent(self):
+        self.rejected(rounds=1)
+        outcome, enqueue = self.queue()
+        self.assertEqual(outcome, "")
+        enqueue.assert_not_called()
+        self.assertIsNone(ruled_round.granted(self.loop, 7, db=self.db))
 
 
 class Delivery(Base):
@@ -212,6 +244,23 @@ class Delivery(Base):
                 if calls:
                     self.assertEqual(q.call_args.args[1:], (7, fg.HEAD))
                     self.assertEqual(q.call_args.kwargs["db"], launch.scope.ledger_db)
+                with closing(sqlite3.connect(self.db)) as con, con:
+                    con.execute("DELETE FROM runs WHERE seat='adjudicator'")
+                    con.execute("DELETE FROM rulings")
+
+    def test_the_rulings_own_delivery_grants_it_only_on_a_spent_cap(self):
+        # #2954 review F1, through the real broker and the real queue: the borrowed claim is an
+        # operator's escalation at one verdict; the same ruling on a spent cap grants the round.
+        for rounds, calls in ((1, 0), (3, 1)):
+            with self.subTest(rounds=rounds):
+                launch, row = self.claim()
+                with closing(sqlite3.connect(self.db)) as con, con:
+                    con.execute("UPDATE runs SET turn_key=? WHERE id=?", (f"breach:{rounds}", row["id"]))
+                live = {**fg.LIVE, "user": {"login": "fixer"}}
+                with mock.patch.object(gh, "pr", return_value=live), \
+                        mock.patch.object(gate, "enqueue_isolated", return_value="enqueued") as enqueue:
+                    self.rule(launch.scope, "REJECT", "unfinished", MUST)
+                self.assertEqual(enqueue.call_count, calls)
                 with closing(sqlite3.connect(self.db)) as con, con:
                     con.execute("DELETE FROM runs WHERE seat='adjudicator'")
                     con.execute("DELETE FROM rulings")
@@ -288,6 +337,20 @@ class Claim(Base):
         self.rejected(verdict="ACCEPT")                 # overruled before the claim
         self.assertEqual(self.read(sup, row).superseded, "ruled round no longer current")
 
+    def test_an_unreadable_ledger_is_a_read_to_retry_not_an_overruled_ruling(self):
+        # #2954 review F2: at both checks (past the escalation, and the ruling still standing).
+        self.mark_escalated(by="operator")
+        at = self.rejected()
+        sup, row = self.fixer_row(f"ruled:{int(at)}")
+        for live in (True, False):
+            with self.subTest(live=live):
+                with unreadable():
+                    read = self.read(sup, row, live=live)
+                self.assertFalse(read.superseded, vars(read))
+                self.assertIn("unreadable", read.read_error)
+        read = self.read(sup, row)                      # the ledger back: claimed
+        self.assertFalse(read.superseded or read.read_error or read.refused, vars(read))
+
 
 class Launch(Base):
     def launch(self, key):
@@ -319,12 +382,25 @@ class Launch(Base):
         prompt = str(self.launch(f"ruled:{int(at)}").prompt)
         self.assertIn("Your work order: a ruled round", prompt)
         self.assertIn("Work from this list alone", prompt)
+        # #2956: it promises no reviewer scope this part does not give (the reviewer is told
+        # nothing about the round yet).
+        self.assertIn("The head you push is reviewed as usual", prompt)
+        self.assertNotIn("held to this list", prompt)
         for n, item in enumerate(MUST, 1):
             self.assertIn(f"{n}. {item}", prompt)
 
     def test_a_plain_fix_turn_has_no_work_order(self):
         self.rejected()
         self.assertNotIn("a ruled round", str(self.launch("").prompt))
+
+    def test_an_unreadable_ledger_waits_then_launches(self):
+        # #2954 review F2: a retry, not the end of the turn; the next attempt has its list.
+        at = self.rejected()
+        with unreadable(), self.assertRaises(run_supervisor.RetryableError):
+            self.launch(f"ruled:{int(at)}")
+        with closing(sqlite3.connect(self.db)) as con, con:
+            con.execute("DELETE FROM runs WHERE seat='fixer'")
+        self.assertIn("1. " + MUST[0], str(self.launch(f"ruled:{int(at)}").prompt))
 
     def test_a_ruling_no_longer_current_ends_the_run(self):
         at = self.rejected()
