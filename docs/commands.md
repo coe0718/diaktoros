@@ -837,10 +837,18 @@ writes no installed loop. A config, route, gate-shim or hook step that fails tak
 can leave a partial install. This is not one atomic transaction across
 GitHub, routes and cron. Follow the failure output before retrying.
 
-**An install that stops partway is marked.** `init` makes `~/.hermes/diaktoros.d/<id>.installing`
+**Ctrl-C takes an install back.** Interrupted between its first write and its last, `init`
+undoes what it had written, in reverse: the hooks it created (once the hook step has begun),
+the gate shims, the routes, its own record of them, and the config. It says so, and the
+interrupt then ends the command as usual. A second Ctrl-C during that rollback is held off;
+it is short, since every GitHub call in it has a timeout. A step that cannot be undone is
+named after `ROLLBACK FAILED`, and the others still are. If the config is the one left, the
+loop stays marked, as below.
+
+**An install that dies partway is marked.** `init` makes `~/.hermes/diaktoros.d/<id>.installing`
 before its first write and removes it once the hooks are in. If `init` dies between those points
-(Ctrl-C, a closed terminal, a kill, a crash, a power cut), the marker stays, and that loop is not
-run: asked for by name or for its repository, every command and every gate says its install did
+with no chance to undo anything (a closed terminal, a kill, a crash, a power cut), the marker
+stays, and that loop is not run: asked for by name or for its repository, every command and every gate says its install did
 not finish, and `doctor` and `arm` across all loops stop on it. Your other loops are not
 affected. Take it back with [`uninstall`](#uninstall) and install it again, or run
 [`setup`](#setup), which offers both. Nothing finishes a half-made install in place. A

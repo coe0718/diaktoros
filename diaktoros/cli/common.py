@@ -27,6 +27,7 @@ from .. import (
 from ..gate import shims as gate_shims
 from ..doctor import hook_checks
 from ..config import host_guards
+from . import hook_rollback
 
 
 # The Hermes plugin context register_cli was given: `migrate` writes settings through it (#425).
@@ -473,25 +474,15 @@ def _install_hooks(loop: dict, token_login: str | None, active: bool = False,
             created.append(result["id"])
         state = "armed" if active else "paused"
         return [f"hook {id} → {url} ({state})" for id, (_, url, _) in zip(created, hooks)]
-    except Exception as exc:
-        failures = []
-        # A lost POST response may still have created a hook: compare with the baseline.
-        try:
-            current = _hook_listing(loop, token_login, require_active=False)
-            target_urls = {url for _, url, _ in hooks}
-            created = list(set(created) | {h["id"] for h in current
-                           if h["id"] not in {b["id"] for b in baseline}
-                           and h["config"]["url"] in target_urls})
-        except Exception as read_exc:
-            failures.append(f"cannot identify newly created hooks: {read_exc}")
-        for hook_id in created:
-            try:
-                gh.api(loop, f"/repos/{loop['repo']}/hooks/{hook_id}", method="DELETE",
-                       login=token_login or loop.get("read_token"))
-                if any(h["id"] == hook_id for h in _hook_listing(loop, token_login, require_active=False)):
-                    raise config.ConfigError("still present after DELETE")
-            except Exception as rollback_exc:
-                failures.append(f"hook {hook_id}: {rollback_exc}")
+    except (Exception, KeyboardInterrupt) as exc:   # Ctrl-C too (#2920); SystemExit keeps its meaning
+        failures = hook_rollback.take_back(
+            loop, token_login or loop.get("read_token"), baseline, {url for _, url, _ in hooks},
+            created, lambda: _hook_listing(loop, token_login, require_active=False))
+        if isinstance(exc, KeyboardInterrupt):
+            print("interrupted while creating hooks: " + (
+                "ROLLBACK FAILED: " + "; ".join(failures) if failures
+                else "the ones already created were removed"))
+            raise
         raise config.ConfigError(f"hook install failed: {exc}; " +
                                  ("ROLLBACK FAILED: " + "; ".join(failures) if failures
                                   else "created hooks removed")) from exc

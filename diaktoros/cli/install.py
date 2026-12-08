@@ -20,6 +20,7 @@ from .. import (
 )
 from ..gate import shims as gate_shims
 from . import common as cli_common
+from . import init_interrupt
 from . import seat_flags
 from ..config import credentials
 from ..config import install_marker
@@ -889,7 +890,10 @@ def _init_install(args, raw: dict) -> tuple | int:
     The loop is marked as installing from before the first write until the hooks are in
     (``config.install_marker``, #2923), so a run that dies between those steps leaves a loop
     every reader refuses, not one that looks installed. What follows this (the arming ping, the
-    watchdog job) reports its own failure and is redone by ``setup`` or by hand."""
+    watchdog job) reports its own failure and is redone by ``setup`` or by hand.
+
+    Ctrl-C between those steps is not a death: everything written is taken back and the
+    interrupt goes on to the caller (``init_interrupt``, #2920)."""
     if isinstance(verified := _init_verify(args, raw), int):
         return verified
     loop, _shim_lines = verified
@@ -897,18 +901,26 @@ def _init_install(args, raw: dict) -> tuple | int:
         return code
     previous_config = None
     previous_routes = {name: routes.route(name) for name in cli_common._routes_of(loop).values()}
+    hooking, intent_before = False, init_interrupt.intent_record(loop)
     with install_marker.marked(loop["id"]) as finished:
-        if isinstance(written := _init_write(loop, previous_config, previous_routes), int):
-            return written
-        path, written_routes = written
-        if (code := _init_install_shims(loop, path, previous_config, previous_routes,
-                                        written_routes)) is not None:
-            return code
-        hook_lines = _init_install_hooks(args, loop, path, previous_config, previous_routes,
-                                         written_routes)
-        if isinstance(hook_lines, int):
-            return hook_lines
-        if still_marked := finished():
+        try:
+            if isinstance(written := _init_write(loop, previous_config, previous_routes), int):
+                return written
+            path, written_routes = written
+            if (code := _init_install_shims(loop, path, previous_config, previous_routes,
+                                            written_routes)) is not None:
+                return code
+            hooking = bool(args.hooks)   # set before the step: no hook is made without it
+            hook_lines = _init_install_hooks(args, loop, path, previous_config, previous_routes,
+                                             written_routes)
+            if isinstance(hook_lines, int):
+                return hook_lines
+            still_marked = finished()
+        except KeyboardInterrupt:
+            init_interrupt.take_back(loop, previous_routes, intent_before,
+                                     hooks_as=args.admin_token, hooking=hooking)
+            raise
+        if still_marked:
             print(f"the install finished, but its marker could not be removed ({still_marked}). "
                   "The loop is not run until that is removed by hand.")
             return 2
