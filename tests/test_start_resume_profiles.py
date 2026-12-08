@@ -66,6 +66,23 @@ class Profiles(resume.Resume):
         self.assertIn("with reviewer profile vex.", out)
         self.assertEqual([a for a in self.c.asked if a[0] == "profile"],
                          [("profile", "vex", "reviewer")])
+        # Round 4: and it is in the first thing kept. Ctrl-C right after that first write
+        # left a file with no profile, which picked up with the launch profile.
+        start_resume.forget()
+        real = start_resume.keep
+
+        def keep_then_stop(answers, interactive):
+            real(answers, interactive)
+            raise KeyboardInterrupt
+        with mock.patch.object(start_resume, "keep", side_effect=keep_then_stop) as kept:
+            code, out = self.start("--reviewer-profile", "vex",
+                                   typed=["acme/widgets", TOKEN, "7"])
+        self.assertEqual((code, kept.call_count), (130, 1), out)
+        self.assertEqual(json.loads(self.file.read_text())["reviewer_profile"], "vex")
+        self.c.asked.clear()
+        self.assertEqual(self.start(typed=["", TOKEN], again=True)[0], 130)
+        self.assertEqual([a for a in self.c.asked if a[0] == "profile"],
+                         [("profile", "vex", "reviewer")])
         # Round 2: it is kept before it is resolved, since that can be interrupted too.
         start_resume.forget()
         self.c.resolve = mock.Mock(side_effect=KeyboardInterrupt)

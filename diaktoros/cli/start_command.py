@@ -129,14 +129,11 @@ def _pull(args, ask, answers: dict, token, redact, interactive: bool) -> bool:
 
 def _reviewer(args, answers: dict, settings: dict, redact, interactive: bool):
     """The reviewer's model: from the flag's profile, else the launch profile, else (asked only
-    then) one the person names, or named last time. A profile that was named is left in
-    ``answers``, and kept. A named one that cannot review yet (not there, or no model) is
+    then) one the person names, or named last time. A profile that was named is in
+    ``answers`` (the flag's from the start, so nothing is ever kept without it), and kept. A named one that cannot review yet (not there, or no model) is
     offered to Hermes to make."""
     ask = next(a for a in _STEP.asks if a.key == "reviewer_profile")
     asking = interactive and not args.reviewer_profile
-    if args.reviewer_profile:                        # a flag names it too: kept before it is
-        answers[ask.key] = args.reviewer_profile     # resolved, which can be interrupted
-        start_resume.keep(answers, interactive)
     reviewer = None if asking and answers.get(ask.key) else try_command.reviewer_for(
         args.reviewer_profile or "default", settings, redact, asking=asking)
     if reviewer or not asking:
@@ -207,6 +204,8 @@ def _start(args, interactive: bool) -> int:
             return 2
         print("  this host can run a sandboxed turn")
         answers = start_resume.offer(args, redact, interactive)
+        if args.reviewer_profile:        # in the answers before anything is asked or kept
+            answers["reviewer_profile"] = args.reviewer_profile
 
         print(f"\nStep 1. {_STEP.title}. It needs {_STEP.needs}.")
         for ask in _STEP.asks:           # a flag that is no answer ends it before any question
