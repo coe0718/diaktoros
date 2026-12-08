@@ -99,9 +99,32 @@ class Profiles(resume.Resume):
         self.assertEqual((code, self.asked(), self.ran(log)),
                          (2, [PICK, TOKEN_Q, base.PROFILE_Q], []), out)
         self.assertIn("A profile's name is lowercase letters, digits, - and _", out)
-        for name in ("../x", "a/b", ".hidden", "-p", "x" * 201, "a b"):
+
+    def test_a_name_no_profile_can_have_keeps_nothing_so_the_launch_profile_is_not_picked(self):
+        # Round 3: kept without its profile, the file read as "none was named".
+        for name in ("../x", "a/b", ".hidden", "-p", "x" * 256, "a b"):
+            self.keep()
             start_resume.keep({"repo": "acme/widgets", "pr": "7", "reviewer_profile": name}, True)
-            self.assertEqual(json.loads(self.file.read_text())["reviewer_profile"], "", name)
+            self.assertFalse(os.path.lexists(self.file), name)
+        self.turn.agent = mock.Mock(side_effect=KeyboardInterrupt)
+        self.c.profile_error = "profile a/b not found"
+        code, out = self.start("--reviewer-profile", "a/b", typed=["acme/widgets", TOKEN, "7"])
+        self.assertEqual((code, os.path.lexists(self.file)), (2, False), out)
+        self.assertNotIn(KEPT, out)
+
+    def test_a_profile_name_as_long_as_a_directorys_can_be_is_kept_and_reviews(self):
+        # Round 3, F1: a 200-character cap dropped an existing 201-character profile.
+        self.turn.agent = mock.Mock(side_effect=KeyboardInterrupt)
+        for name in ("p" * 201, "p" * 255):
+            start_resume.forget()
+            code, out = self.start("--reviewer-profile", name, typed=["acme/widgets", TOKEN, "7"])
+            self.assertEqual(code, 130, out)
+            self.assertEqual(json.loads(self.file.read_text())["reviewer_profile"], name)
+            self.assertLessEqual(self.file.stat().st_size, start_resume.BYTES)
+            self.c.asked.clear()
+            self.assertEqual(self.start(typed=["", TOKEN], again=True)[0], 130)
+            self.assertEqual([a for a in self.c.asked if a[0] == "profile"],
+                             [("profile", name, "reviewer")])
 
 
 for _name in dir(resume.Resume):       # each module runs its own tests

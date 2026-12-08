@@ -38,14 +38,16 @@ BYTES = 2048                      # far more than the file this writes
 STEP = "try"                      # the only step that can stop with answers worth keeping
 KEYS = {"version", "step", "repo", "pr", "reviewer_profile", "at"}
 FLAGS = ("repo", "pr", "reviewer_profile")      # given as a flag, each is a new target
-LONGEST = 200                     # characters of any one kept answer
+LONGEST = 200                     # characters of a kept repository or number
+NAME_MAX = 255                    # a profile is a directory: no name longer than this is one
 
 
 def _profile(name: object) -> bool:
     """Whether ``name`` is one Diaktoros takes for a profile that is there (``Vex.prod`` is).
     That is wider than what Hermes takes for a new one: ``start_profile`` checks that itself,
-    before it offers to have Hermes make anything."""
-    return (isinstance(name, str) and len(name) <= LONGEST
+    before it offers to have Hermes make anything. The only bound on length is the file
+    system's own on a directory's name, so no profile that can exist is left out."""
+    return (isinstance(name, str) and len(name) <= NAME_MAX
             and bool(config._PROFILE_NAME.fullmatch(name)))
 
 
@@ -108,14 +110,18 @@ def load(now: float | None = None) -> dict | None:
 
 
 def keep(answers: dict, interactive: bool) -> None:
-    """Keep the target in ``answers`` (it has been read with the token), and a profile's name
-    when one was named and is a name a profile here can have."""
+    """Keep the target in ``answers`` (it has been read with the token), and the profile's name
+    when one was named.
+
+    A name no profile can have is not kept, and then nothing is: a file without it would be
+    picked up as "no profile was named", and the launch profile's model would review."""
     if not interactive:
         return
     profile = str(answers.get("reviewer_profile") or "")
+    if profile and not _profile(profile):
+        return forget()
     kept = {"version": 1, "step": STEP, "repo": answers["repo"], "pr": answers["pr"],
-            "reviewer_profile": profile if _profile(profile) else "",
-            "at": int(time.time())}
+            "reviewer_profile": profile, "at": int(time.time())}
     try:
         path().parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         util.atomic_write(path(), json.dumps(kept, sort_keys=True) + "\n")

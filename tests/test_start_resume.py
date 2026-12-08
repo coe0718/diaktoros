@@ -120,7 +120,7 @@ class Resume(base.Start):
                        {"repo": "acme/widgets --yes"}, {"repo": ["acme/widgets"]}, {"pr": "0"},
                        {"pr": 7}, {"pr": "7 "}, {"reviewer_profile": "-p"},
                        {"reviewer_profile": None}, {"reviewer_profile": "Rev\x1b[2J"},
-                       {"reviewer_profile": "../x"}, {"reviewer_profile": "x" * 201}):
+                       {"reviewer_profile": "../x"}, {"reviewer_profile": "x" * 256}):
             self.keep(**change)
             self.fresh()
             self.assertFalse(os.path.lexists(self.file), change)
