@@ -17,7 +17,7 @@ import tempfile
 import warnings
 
 from .. import wizard_steps
-from . import start_profile, start_target, try_command
+from . import start_profile, start_resume, start_target, try_command
 
 
 _STEP = wizard_steps.step("try")
@@ -120,7 +120,8 @@ def _pull(args, ask, answers: dict, token, redact, interactive: bool) -> bool:
         wrong = unread(answers)
         if wrong:
             print(f"   {wrong}")
-        return not wrong
+        if not wrong or not start_resume.gone(answers, ask.key):
+            return not wrong
     if interactive and not args.pr and not start_target.show_open(answers["repo"], token, redact):
         return False
     return _answer(ask, answers, args.pr, interactive, also=unread)
@@ -128,24 +129,27 @@ def _pull(args, ask, answers: dict, token, redact, interactive: bool) -> bool:
 
 def _reviewer(args, answers: dict, settings: dict, redact, interactive: bool):
     """The reviewer's model: from the flag's profile, else the launch profile, else (asked only
-    then) one the person names. A profile that was named is left in ``answers``. A named one
-    that cannot review yet (not there, or no model) is offered to Hermes to make."""
+    then) one the person names, or named last time. A profile that was named is left in
+    ``answers``, and kept. A named one that cannot review yet (not there, or no model) is
+    offered to Hermes to make."""
     ask = next(a for a in _STEP.asks if a.key == "reviewer_profile")
     asking = interactive and not args.reviewer_profile
-    reviewer = try_command.reviewer_for(args.reviewer_profile or "default", settings, redact,
-                                        asking=asking)
+    reviewer = None if asking and answers.get(ask.key) else try_command.reviewer_for(
+        args.reviewer_profile or "default", settings, redact, asking=asking)
     if args.reviewer_profile:
         answers[ask.key] = args.reviewer_profile
     if reviewer or not asking:
         return reviewer
     for _attempt in range(TRIES):
-        if not _answer(ask, answers, "", interactive):
+        if not answers.get(ask.key) and not _answer(ask, answers, "", interactive):
             return None
+        start_resume.keep(answers, interactive)
         reviewer = try_command.reviewer_for(answers[ask.key], settings, redact, asking=True)
         if not reviewer and start_profile.set_up(answers[ask.key]):    # Hermes's own commands
             reviewer = try_command.reviewer_for(answers[ask.key], settings, redact, asking=True)
         if reviewer:
             return reviewer
+        answers.pop(ask.key)             # not this one: the next try asks
     return None
 
 
@@ -178,17 +182,21 @@ def _offer_next(done: str, answers: dict, redact, interactive: bool) -> int:
 def cmd_start(args) -> int:
     """0 when the review was printed (whether or not a loop was then installed), 1 when the turn
     gave none, 2 when a step could not start, 130 when it was interrupted."""
+    stopped = False
     try:
-        return _start(args, not args.yes and sys.stdin.isatty())
+        code = _start(args, not args.yes and sys.stdin.isatty())
     except KeyboardInterrupt:
+        stopped, code = True, 130
+    if code and not args.yes and sys.stdin.isatty():
+        start_resume.note()              # what a run that stopped short left for the next
+    if stopped:
         print("\nStopped. Nothing was posted to GitHub, and nothing was installed by this command.")
-        return 130
+    return code
 
 
 def _start(args, interactive: bool) -> int:
     _ladder()
     redact = try_command.redactor()
-    answers: dict = {}
     with tempfile.TemporaryDirectory(prefix="dk-try-cmd-") as tmp:
         scratch = pathlib.Path(tmp)
         print(f"\nStep 0. {wizard_steps.step('preflight').title}")
@@ -197,6 +205,7 @@ def _start(args, interactive: bool) -> int:
             print("Fix the above and run `hermes dk start` again; nothing was asked or changed.")
             return 2
         print("  this host can run a sandboxed turn")
+        answers = start_resume.offer(args, redact, interactive)
 
         print(f"\nStep 1. {_STEP.title}. It needs {_STEP.needs}.")
         for ask in _STEP.asks:           # a flag that is no answer ends it before any question
@@ -213,9 +222,11 @@ def _start(args, interactive: bool) -> int:
             elif ask.listed:
                 ok = _pull(args, ask, answers, token, redact, interactive)
             else:
-                ok = _answer(ask, answers, getattr(args, ask.key), interactive)
+                ok = ask.key in answers or _answer(ask, answers, getattr(args, ask.key),
+                                                   interactive)
             if not ok:
                 return 2
+        start_resume.keep(answers, interactive)
         reviewer = _reviewer(args, answers, settings, redact, interactive)
         if not reviewer:
             return 2
@@ -226,4 +237,6 @@ def _start(args, interactive: bool) -> int:
     if code != 0:
         print("The next step is offered once this one has worked.")
         return code
+    if interactive:
+        start_resume.forget()            # the step worked: nothing is left to pick up
     return _offer_next("try", answers, redact, interactive)
