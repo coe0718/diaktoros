@@ -10,7 +10,10 @@ from __future__ import annotations
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import pathlib
 import shlex
+import signal
+import subprocess
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -18,7 +21,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import run_tests as t  # noqa: E402
 import test_init_interrupt as base  # noqa: E402
 from diaktoros import config, routes  # noqa: E402
-from diaktoros.cli import common as cli_common  # noqa: E402
+from diaktoros.cli import common as cli_common, init_interrupt  # noqa: E402
+from test_shield import HOLD  # noqa: E402
 from diaktoros.config import install_marker  # noqa: E402
 from diaktoros.gate import shims as gate_shims  # noqa: E402
 
@@ -128,11 +132,49 @@ class Edges(base.Interrupt):
                 routes, "restore_entries", side_effect=KeyboardInterrupt):
             rc, out = self.setup_cli(*self.flags())
         self.assertEqual((rc, install_marker.state(LOOP_ID)), (130, "unfinished"), out)
-        self.assertIn("\ninit interrupted, and its rollback was stopped by Ctrl-C after waiting "
-                      "more than 10s on routes. NOT UNDONE: routes, route intent, config. The "
+        self.assertIn("\ninit interrupted, and its rollback was stopped: Ctrl-C ended it after "
+                      "more than 10s, on routes. NOT UNDONE: routes, route intent, config. The "
                       "loop is still marked unfinished.\n", out)
         self.assertIn(UNFINISHED, out)
         self.assertNotIn("nothing is installed", out)
+        self.uninstall_as_printed(out, "")
+
+    def test_a_rollback_stuck_behind_a_held_lock_ends_by_itself_with_no_second_ctrl_c(self):
+        """Round 2, F3: a later Ctrl-C could end a stalled rollback, but with nobody there it
+        waited for good, holding init and the install lock. Here another process really holds
+        the route registry's lock, taken once the install is past its own route writes, and
+        nothing is sent: the step is ended on its own, and what is left is a marked loop."""
+        lock = routes.subs_path().with_name(routes.subs_path().name + ".lock")
+        real, holders = gate_shims.install, []
+
+        def then_the_lock_is_taken(loop, *args, dry_run=False, **kwargs):
+            lines = real(loop, *args, dry_run=dry_run, **kwargs)
+            if dry_run:
+                return lines
+            holder = subprocess.Popen([sys.executable, "-c", HOLD, str(lock)],
+                                      stdout=subprocess.PIPE, text=True)
+            holders.append(holder)
+            self.addCleanup(holder.wait)
+            self.addCleanup(holder.kill)
+            self.assertEqual(holder.stdout.readline(), "held\n")
+            holder.stdout.close()
+            raise KeyboardInterrupt
+        started = time.monotonic()
+        with patch.object(gate_shims, "install", then_the_lock_is_taken), \
+                patch.object(init_interrupt, "STEP_LIMIT", 0.5):
+            rc, out = self.setup_cli(*self.flags())
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertIsNone(holders[0].poll(), "the lock was held throughout: nothing let go")
+        self.assertEqual((rc, install_marker.state(LOOP_ID)), (130, "unfinished"), out)
+        self.assertIn("\ninit interrupted, and its rollback was stopped: routes was not finished "
+                      "after 0.5s. NOT UNDONE: routes, route intent, config. The loop is still "
+                      "marked unfinished.\n", out)
+        self.assertIn(UNFINISHED, out)
+        self.assertEqual((signal.getsignal(signal.SIGALRM), signal.getitimer(signal.ITIMER_REAL)),
+                         (signal.SIG_DFL, (0.0, 0.0)))
+        self.assertIs(signal.getsignal(signal.SIGINT), base.HANDLER)
+        holders[0].kill()
+        holders[0].wait()
         self.uninstall_as_printed(out, "")
 
 

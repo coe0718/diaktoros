@@ -73,6 +73,43 @@ class Shield(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 10)
         self.assertIsNone(holder.poll(), "the lock was still held: nothing released it")
 
+    def test_a_step_waiting_on_a_held_lock_is_ended_by_itself_and_the_alarm_is_put_back(self):
+        """Round 2, F3 on #2960: no signal is sent here. The timer alone ends the wait."""
+        lock = routes.subs_path().with_name(routes.subs_path().name + ".lock")
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        holder = subprocess.Popen([sys.executable, "-c", HOLD, str(lock)],
+                                  stdout=subprocess.PIPE, text=True)
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        self.assertEqual(holder.stdout.readline(), "held\n")
+        holder.stdout.close()
+        mine = signal.signal(signal.SIGALRM, lambda *_: None)
+        self.addCleanup(signal.signal, signal.SIGALRM, mine)
+        theirs = signal.getsignal(signal.SIGALRM)
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})       # inherited blocked
+        self.addCleanup(signal.pthread_sigmask, signal.SIG_UNBLOCK, {signal.SIGALRM})
+        started = time.monotonic()
+        with self.assertRaisesRegex(shield.Stalled, "not finished after 0.3s"), \
+                shield.shielded(), shield.bounded(0.3):
+            routes.restore_entries({"no-such-route": None})
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertIsNone(holder.poll(), "the lock was still held: nothing released it")
+        self.assertIs(signal.getsignal(signal.SIGALRM), theirs)
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
+        self.assertIn(signal.SIGALRM, signal.pthread_sigmask(signal.SIG_BLOCK, set()))
+
+    def test_a_step_that_finishes_in_time_is_not_ended_and_a_running_timer_goes_on(self):
+        fired = []
+        self.addCleanup(signal.signal, signal.SIGALRM,
+                        signal.signal(signal.SIGALRM, lambda *_: fired.append(1)))
+        self.addCleanup(signal.setitimer, signal.ITIMER_REAL, 0)
+        signal.setitimer(signal.ITIMER_REAL, 0.4)
+        with shield.bounded(5):
+            time.sleep(0.01)
+        self.assertGreater(signal.getitimer(signal.ITIMER_REAL)[0], 0, "theirs was put back")
+        time.sleep(0.6)
+        self.assertEqual(fired, [1])
+
     def test_the_handler_is_put_back_when_the_block_raises(self):
         mine = signal.getsignal(signal.SIGINT)
         with self.assertRaises(RuntimeError), shield.shielded():

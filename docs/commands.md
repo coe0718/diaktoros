@@ -847,10 +847,11 @@ interrupt then ends the command as usual. A step that cannot be undone is named 
 marked, as below. Once the marker is gone the install has finished, and Ctrl-C undoes
 nothing: the loop is installed.
 
-A second Ctrl-C during that rollback is held off, for ten seconds. The rollback is normally
-far shorter (every GitHub call in it has a timeout), but it can wait on a lock another
-process holds. After ten seconds Ctrl-C ends it, `NOT UNDONE` names what was left, and the
-loop stays marked.
+The rollback always ends. Every GitHub call in it has a timeout, and each step on this
+host (a file, the route registry) is ended if it has not finished in ten seconds, which
+happens when another process holds a lock it needs. A second Ctrl-C is held off for the
+first ten seconds and ends the rollback after that. When it is ended either way,
+`NOT UNDONE` names the step it was on and the ones after it, and the loop stays marked.
 
 **An install that dies partway is marked.** `init` makes `~/.hermes/diaktoros.d/<id>.installing`
 before its first write and removes it once the hooks are in. If `init` dies between those points

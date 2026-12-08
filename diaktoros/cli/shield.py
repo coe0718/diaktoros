@@ -5,11 +5,17 @@ few places that take writes back after an interrupt do it under ``shielded``: fo
 Ctrl-C is held off, and the handler that was there is put back after it. The caller then
 re-raises the interrupt it caught, so one Ctrl-C still stops the command.
 
-It cannot trap the operator. What runs under it is short when all is well (file writes, and
-GitHub calls that each have a timeout), but it can wait on a lock another process holds, and
-that wait has no end of its own. So the hold has one: after ``GRACE`` seconds a Ctrl-C is
-delivered again, as ``KeyboardInterrupt``, out of whatever the block is waiting in. Before
-that it is dropped, not queued.
+It cannot trap the operator, and a rollback under it ends on its own. What runs there is
+short when all is well (file writes, and GitHub calls that each have a timeout), but it can
+wait on a lock another process holds, and that wait has no end of its own. Two things give
+it one:
+
+    ``bounded``    a step that does not finish in its time is ended by a timer, with
+                   ``Stalled``, whether or not anyone is at the keyboard. This is the bound.
+    ``GRACE``      past it, a Ctrl-C is delivered again, as ``KeyboardInterrupt``, out of
+                   whatever the block is waiting in. Before that it is dropped, not queued.
+
+Neither touches the lock a step waits on: every other writer takes it as before.
 
 One window is left that this cannot close, between the first interrupt being raised and the
 block being entered; a Ctrl-C there ends the command with nothing taken back, and the install
@@ -25,6 +31,36 @@ import signal
 import time
 
 GRACE = 10.0          # seconds a rollback is given before Ctrl-C can end it
+
+
+class Stalled(Exception):
+    """A step under ``bounded`` did not finish in its time, and was ended."""
+
+
+@contextlib.contextmanager
+def bounded(seconds: float):
+    """End the block with ``Stalled`` if it is still running after ``seconds``: a timer
+    (SIGALRM) raises it out of whatever the block is waiting in, a blocking lock included.
+
+    The alarm handler, the signal mask and a timer that was already running are put back.
+    Off the main thread nothing can be bounded this way, and the block just runs."""
+    def expired(_signum, _frame):
+        raise Stalled(f"not finished after {seconds:g}s")
+    try:
+        previous = signal.signal(signal.SIGALRM, expired)
+    except ValueError:
+        yield
+        return
+    mask = signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})   # an inherited block
+    running = signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, signal.SIG_DFL if previous is None else previous)
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        if running[0]:
+            signal.setitimer(signal.ITIMER_REAL, *running)
 
 
 @contextlib.contextmanager

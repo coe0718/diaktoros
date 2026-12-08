@@ -27,12 +27,19 @@ if the config is one of them the loop stays marked, and ``setup`` says how to ta
 
 Nothing is undone once the marker is gone: the install had finished, and undoing a finished
 install with no marker could leave an unmarked half of one. The interrupt then only stops the
-command. And the rollback can itself be ended: a lock it waits on may never be released, so
-after ``shield.GRACE`` seconds Ctrl-C works again. What was not undone by then is named, and
-the loop is still marked, as after a death.
+command.
+
+The rollback always ends. Its GitHub calls each have a timeout. Its steps on this host can
+wait on a lock another process holds (the route registry's has no timeout), so each of them
+is given ``STEP_LIMIT`` seconds and then ended (``shield.bounded``); and past
+``shield.GRACE`` seconds Ctrl-C ends it too. Either way it stops there: the step it was on
+and the ones after it are named as not undone, the config among them, so the loop is still
+marked, as after a death. The locks themselves are untouched: a normal install waits on
+them as it always did.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import pathlib
 import stat
@@ -41,7 +48,9 @@ from .. import config, gh, route_intent, routes, util
 from ..config import install_marker
 from ..gate import shims as gate_shims
 from . import common as cli_common
-from .shield import GRACE, shielded
+from .shield import GRACE, Stalled, bounded, shielded
+
+STEP_LIMIT = 10.0     # seconds for one step on this host (a file, a lock) before it is ended
 
 
 def _remove_hooks(loop: dict, login: str | None) -> None:
@@ -142,6 +151,7 @@ def take_back(loop: dict, previous_routes: dict, was: dict, *, hooks_as: str | N
         ("route intent", lambda: _restore_intent(loop, was["intent"], list(previous_routes))),
         ("config", lambda: (config.config_dir() / f"{loop['id']}.json").unlink(missing_ok=True)),
     ]
+    local = [what for what, _ in steps]       # GitHub's calls have their own timeouts
     if hooking:
         steps.insert(0, ("hooks", lambda: _remove_hooks(loop, hooks_as)))
     names, failed, at = [what for what, _ in steps], [], 0
@@ -149,14 +159,20 @@ def take_back(loop: dict, previous_routes: dict, was: dict, *, hooks_as: str | N
         with shielded():
             for at, (what, undo) in enumerate(steps):
                 try:
-                    undo()
+                    with bounded(STEP_LIMIT) if what in local else contextlib.nullcontext():
+                        undo()
+                except Stalled:
+                    raise
                 except Exception as exc:
                     failed.append(f"{what}: {exc}")
-    except KeyboardInterrupt:
-        print(f"\ninit interrupted, and its rollback was stopped by Ctrl-C after waiting more "
-              f"than {GRACE:g}s on {names[at]}. NOT UNDONE: {', '.join(names[at:])}"
-              + ("; FAILED: " + "; ".join(failed) if failed else "")
+    except (KeyboardInterrupt, Stalled) as stop:
+        why = (f"{names[at]} was {stop}" if isinstance(stop, Stalled) else
+               f"Ctrl-C ended it after more than {GRACE:g}s, on {names[at]}")
+        print(f"\ninit interrupted, and its rollback was stopped: {why}. NOT UNDONE: "
+              + ", ".join(names[at:]) + ("; FAILED: " + "; ".join(failed) if failed else "")
               + ". The loop is still marked unfinished.")
+        if isinstance(stop, Stalled):
+            return                            # the first interrupt is the caller's to re-raise
         raise
     print("\ninit interrupted. " + (
         "ROLLBACK FAILED — inspect before retrying: " + "; ".join(failed) if failed else
