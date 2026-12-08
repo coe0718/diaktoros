@@ -269,7 +269,7 @@ def ruled_round_section(loop: dict, row) -> str:
     if not key.startswith(run_supervisor.RULED_KEY):
         return ''
     found = ruled_round.ruling(loop, row['pr'], row['head'])
-    if found is None or ruled_round.key_for(found['created']) != key:
+    if found is None or ruled_round.key_for(found['run']) != key:
         raise ValueError('ruled round no longer current')
     items = '\n'.join(f"{n}. {item}" for n, item in enumerate(found['must'], 1))
     return ("\n\n## Your work order: a ruled round (#2793)\n\n"

@@ -7,7 +7,7 @@ grants that round on its own, once per PR, where the fixer answers the PR (unatt
 fixer's PR: ``gate.shadows.fixer_answers_upheld``, the condition ``queue_shadow_fix`` uses) and
 ``adjudicator_ruled_round`` is on (the default):
 
-- **The turn.** A fixer turn at the ruled head, keyed ``ruled:<ruling time>`` (``RULED_KEY``), so
+- **The turn.** A fixer turn at the ruled head, keyed ``ruled:<ruling run id>`` (``RULED_KEY``), so
   the ruling's own delivery and the watchdog sweep queue it once. Its prompt carries the must-do
   list as its work order. The claim and the launch each re-check that the ruling still stands
   (``current_key``): a newer ruling or a moved head ends it. Otherwise it is a fix turn like any
@@ -51,7 +51,7 @@ def ruling(loop: dict, number: int, head: str, db=None) -> dict | None:
     a spent cap (its turn ``breach:<verdicts>`` counted at least the loop's cap: an operator's
     early escalation grants nothing, #2954 review F1), REJECT, ``unfinished``, and not a shadow
     escalation's (an upheld shadow review has its own fix, ``queue_shadow_fix``).
-    ``{"created", "must", "body"}``, else None. A ledger that cannot be read raises
+    ``{"run", "created", "must", "body"}``, else None. A ledger that cannot be read raises
     ``RetryableError`` (F2): the claim and the launch then wait, never take it for an overruled
     ruling."""
     from .run_supervisor import RetryableError, pr_facts
@@ -71,13 +71,15 @@ def ruling(loop: dict, number: int, head: str, db=None) -> dict | None:
             or ("shadow_run" in row.keys() and row["shadow_run"])
             or pr_facts.breach_rounds(row["turn_key"]) < loop["cap"]):
         return None
-    return {"created": float(row["created"]), "must": ruling_terms.loaded(row),
+    return {"run": str(row["run_id"]), "created": float(row["created"]), "must": ruling_terms.loaded(row),
             "body": str(row["body"] or "")}
 
 
-def key_for(created: float) -> str:
+def key_for(run: str) -> str:
+    """A ruled turn's key: its ruling's adjudicator run, unique per ruling (two rulings in one
+    second would share a time, #2954 review round 3)."""
     from .run_supervisor import RULED_KEY
-    return f"{RULED_KEY}{int(created)}"
+    return f"{RULED_KEY}{run}"
 
 
 def current_key(loop: dict, number: int, head: str, db=None) -> str | None:
@@ -85,7 +87,7 @@ def current_key(loop: dict, number: int, head: str, db=None) -> str | None:
     launch and the push compare their row's key with it: a different key, or none, ends the turn.
     Raises ``RetryableError`` when the ledger cannot be read."""
     found = ruling(loop, number, head, db=db)
-    return key_for(found["created"]) if found else None
+    return key_for(found["run"]) if found else None
 
 
 def stale(loop: dict, row, db=None) -> bool:
@@ -146,7 +148,7 @@ def queue(loop: dict, number: int, head: str, db=None) -> str:
         return "push off"        # the ruling stays the operator's: no turn that could not publish
     if not gate.shadows.fixer_answers_upheld(loop, number):
         return "not a fixer PR"  # a review-only author answers their own PR
-    key = key_for(found["created"])
+    key = key_for(found["run"])
     try:
         before = granted(loop, number, db=db)
     except (sqlite3.Error, OSError, RetryableError):

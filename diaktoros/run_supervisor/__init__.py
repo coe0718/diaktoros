@@ -525,7 +525,7 @@ DISPUTE_KEY = 'dispute:'
 # A fixer turn on a shadow review the adjudicator upheld (#1004 part 3): ``shadow:<ruling time>``.
 SHADOW_FIX_KEY = 'shadow:'
 # A ruled round (#2793, ``ruled_round``): the fixer turn an unfinished-work REJECT grants, once per
-# PR: ``ruled:<ruling time>``.
+# PR: ``ruled:<ruling run id>``.
 RULED_KEY = 'ruled:'
 # A maintainer's reconsider (#1334, `hermes dk review --reconsider`): one fresh review at a head
 # that already has a verdict. The same key for every reconsider of a head, so one per head.

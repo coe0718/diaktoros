@@ -1,7 +1,7 @@
 """#2793: a ruled round. An unfinished-work REJECT grants one more round on its own, once per PR.
 
 When the cap is spent and the adjudicator rules REJECT with ``kind`` ``unfinished``, the host
-queues a fixer turn at the ruled head (``ruled:<ruling time>``) whose prompt is the ruling's
+queues a fixer turn at the ruled head (``ruled:<ruling run id>``) whose prompt is the ruling's
 must-do list, from the ruling's own delivery and, as a backstop, from the watchdog sweep. Only on
 a fixer's PR with unattended pushes on, with ``adjudicator_ruled_round`` on (the default), and once
 per PR. Once granted, the PR's cap is one higher at every head after the ruled one, at every place
@@ -48,10 +48,10 @@ class Base(ruling.Base):
         self.loop = {**self.loop, "unattended_fixer_push": True}
 
     def rejected(self, kind="unfinished", must=MUST, head=fg.HEAD, verdict="REJECT",
-                 shadow_run="", rounds=3):
+                 shadow_run="", rounds=3, at=None):
         """A ruling row with its #2793 terms; its time."""
         self.n += 1
-        at = time.time() + self.n
+        at = time.time() + self.n if at is None else at
         with closing(sqlite3.connect(self.db)) as con, con:
             con.execute("INSERT INTO rulings(run_id,repo,pr,head,turn_key,verdict,body,created,"
                         "updated,shadow_run,kind,must) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -60,7 +60,13 @@ class Base(ruling.Base):
                          json.dumps(must) if kind == "unfinished" else None))
         return at
 
-    def grant(self, head=fg.HEAD, key="ruled:1"):
+    def key(self, at: float) -> str:
+        """The ruled turn's key for the ruling recorded at ``at``: its run."""
+        with closing(sqlite3.connect(self.db)) as con:
+            return "ruled:" + con.execute("SELECT run_id FROM rulings WHERE created=?",
+                                          (at,)).fetchone()[0]
+
+    def grant(self, head=fg.HEAD, key="ruled:r0"):
         """The PR's ruled round, as its fixer row."""
         self.n += 1
         with closing(sqlite3.connect(self.db)) as con, con:
@@ -123,7 +129,8 @@ class Ruling(Base):
     def test_only_the_prs_newest_unfinished_reject_at_the_head_owes_a_round(self):
         self.assertIsNone(self.found())                              # no ruling
         at = self.rejected()
-        self.assertEqual(self.found(), {"created": at, "must": MUST, "body": "unfinished work"})
+        self.assertEqual(self.found(), {"run": f"r{self.n}", "created": at, "must": MUST,
+                                        "body": "unfinished work"})
         self.assertIsNone(self.found(NEXT))                          # made at another head
         self.rejected(kind="disagreement")
         self.assertIsNone(self.found())                              # the newest is not unfinished
@@ -165,7 +172,7 @@ class Queue(Base):
         outcome, enqueue = self.queue()
         self.assertEqual(outcome, "enqueued")
         enqueue.assert_called_once_with(self.loop, "fixer", 7, fg.HEAD,
-                                        turn_key=f"ruled:{int(at)}")
+                                        turn_key=self.key(at))
 
     def test_nothing_is_queued_where_the_round_is_not_the_hosts_to_grant(self):
         self.assertEqual(self.queue()[0], "")                        # no ruling
@@ -184,9 +191,19 @@ class Queue(Base):
                 self.assertEqual(outcome, want)
                 enqueue.assert_not_called()
 
+    def test_two_rulings_in_one_second_are_two_rulings(self):
+        # #2954 review round 3: the key is the ruling's run, not its time in whole seconds.
+        second = float(int(time.time())) + 0.25
+        first = self.rejected(at=second)
+        self.grant(key=self.key(first))
+        self.rejected(at=second + 0.5)
+        outcome, enqueue = self.queue()
+        self.assertEqual(outcome, "spent")
+        enqueue.assert_not_called()
+
     def test_once_per_pr_a_second_unfinished_reject_is_the_operators(self):
         at = self.rejected()
-        self.grant(key=f"ruled:{int(at)}")
+        self.grant(key=self.key(at))
         outcome, enqueue = self.queue()                              # a redelivery: same key
         self.assertEqual(outcome, "enqueued")
         enqueue.assert_called_once()
@@ -210,7 +227,7 @@ class Queue(Base):
         # #2954 review F3: the ruling reads, then the grant lookup finds no ledger to open. That
         # is not "no round yet": a second unfinished REJECT must not get a second round.
         first = self.rejected()
-        self.grant(key=f"ruled:{int(first)}")
+        self.grant(key=self.key(first))
         self.rejected()
         real, opened = ruled_round._connect, []
 
@@ -348,7 +365,7 @@ class Claim(Base):
     def test_the_round_is_claimed_past_an_escalation_while_its_ruling_stands(self):
         self.mark_escalated(by="operator")              # escalated, then ruled at this head
         at = self.rejected()
-        sup, row = self.fixer_row(f"ruled:{int(at)}")
+        sup, row = self.fixer_row(self.key(at))
         read = self.read(sup, row)
         self.assertFalse(read.superseded or read.read_error or read.refused, vars(read))
         plain = self.read(sup, {**dict(row), "turn_key": ""})
@@ -360,7 +377,7 @@ class Claim(Base):
         # #2954 review F2: at both checks (past the escalation, and the ruling still standing).
         self.mark_escalated(by="operator")
         at = self.rejected()
-        sup, row = self.fixer_row(f"ruled:{int(at)}")
+        sup, row = self.fixer_row(self.key(at))
         for live in (True, False):
             with self.subTest(live=live):
                 with unreadable():
@@ -398,7 +415,7 @@ class Launch(Base):
 
     def test_the_work_order_is_the_rulings_list(self):
         at = self.rejected()
-        prompt = str(self.launch(f"ruled:{int(at)}").prompt)
+        prompt = str(self.launch(self.key(at)).prompt)
         self.assertIn("Your work order: a ruled round", prompt)
         self.assertIn("Work from this list alone", prompt)
         # #2956: it promises no reviewer scope this part does not give (the reviewer is told
@@ -416,18 +433,23 @@ class Launch(Base):
         # #2954 review F2: a retry, not the end of the turn; the next attempt has its list.
         at = self.rejected()
         with unreadable(), self.assertRaises(run_supervisor.RetryableError):
-            self.launch(f"ruled:{int(at)}")
+            self.launch(self.key(at))
         with closing(sqlite3.connect(self.db)) as con, con:
             con.execute("DELETE FROM runs WHERE seat='fixer'")
-        self.assertIn("1. " + MUST[0], str(self.launch(f"ruled:{int(at)}").prompt))
+        self.assertIn("1. " + MUST[0], str(self.launch(self.key(at)).prompt))
 
     def test_a_ruling_that_changes_between_the_check_and_the_work_order_ends_the_run(self):
         # #2954 review F5: the launch's check passes, then a newer ruling lands before the prompt
         # reads its list. An ACCEPT leaves no list; a newer unfinished REJECT has another
         # turn's. Either way the turn ends; it never runs as a plain fix or on the wrong list.
-        for name, newer in (("an ACCEPT", {"verdict": "ACCEPT"}), ("a newer REJECT", {})):
+        # #2954 review round 3: and a newer REJECT within the same second as the first.
+        same_second = float(int(time.time())) + 0.25
+        for name, first, newer in (("an ACCEPT", {}, {"verdict": "ACCEPT"}),
+                                   ("a newer REJECT", {}, {}),
+                                   ("a newer REJECT in the same second",
+                                    {"at": same_second}, {"at": same_second + 0.5})):
             with self.subTest(name):
-                at = self.rejected()
+                at = self.rejected(**first)
                 real, calls = ruled_round.ruling, []
 
                 def lands_between(*args, **kwargs):
@@ -437,7 +459,7 @@ class Launch(Base):
                     return real(*args, **kwargs)
                 with mock.patch.object(ruled_round, "ruling", side_effect=lands_between), \
                         self.assertRaisesRegex(ValueError, "ruled round no longer current"):
-                    self.launch(f"ruled:{int(at)}")
+                    self.launch(self.key(at))
                 self.assertGreaterEqual(len(calls), 2)
                 with closing(sqlite3.connect(self.db)) as con, con:
                     con.execute("DELETE FROM runs WHERE seat='fixer'")
@@ -447,7 +469,7 @@ class Launch(Base):
         at = self.rejected()
         self.rejected(verdict="ACCEPT")
         with self.assertRaisesRegex(ValueError, "ruled round no longer current"):
-            self.launch(f"ruled:{int(at)}")
+            self.launch(self.key(at))
 
 
 class CapSites(Base):
