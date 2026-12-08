@@ -13,7 +13,7 @@ from __future__ import annotations
 import sqlite3
 import time
 
-from .. import run_supervisor
+from .. import ruled_round, run_supervisor
 from . import views
 
 
@@ -58,11 +58,12 @@ class OperatorNotices:
         [row] = self.rulings(run_id=run_id)
         turn_key = row['turn_key']
         rounds = turn_key.split(':', 1)[1] if turn_key.startswith('breach:') else '?'
+        cap = ruled_round.cap(loop, int(row['pr']), row['head'], db=self.db)    # #2793
         try:
             sent = observer.notify(loop, state_mod.state_for(loop), 'ruling', int(row['pr']),
                                    row['head'], identity=turn_key,
                                    outcome=(f"{row['verdict']}{ruling_terms.notice_clause(row)}"
-                                            f" · {rounds}/{loop['cap']} verdicts" + feed_clause(row)),
+                                            f" · {rounds}/{cap} verdicts" + feed_clause(row)),
                                    next_turn=self.ruling_next_turn(run_id),   # #2495
                                    strict=True)
         except observer.NotRecorded:

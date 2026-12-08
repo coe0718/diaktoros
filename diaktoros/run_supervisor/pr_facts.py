@@ -6,7 +6,7 @@ from __future__ import annotations
 import re
 from typing import NamedTuple
 
-from .. import run_supervisor
+from .. import ruled_round, run_supervisor
 from . import verdict_clip
 
 
@@ -98,7 +98,8 @@ def adjudication_state(loop: dict | None, row, ledger=None) -> tuple[str, dict]:
         return 'superseded', {}
     counted = gate.verdicts(reviews, loop)
     # Any standing escalation holds this head for a ruling in place of a spent cap.
-    if len(counted) < loop['cap'] and not gate.escalated(marker, row['head']):
+    if (len(counted) < ruled_round.cap(loop, row['pr'], row['head'], db=ledger)
+            and not gate.escalated(marker, row['head'])):
         return 'superseded', {}
     if (not isinstance(marker, dict) or marker.get('pr') != row['pr']
             or marker.get('head') != row['head'] or marker.get('rounds') != rounds

@@ -19,7 +19,7 @@ import time
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
-from .. import run_supervisor, runtime_detect, util
+from .. import ruled_round, run_supervisor, runtime_detect, util
 from ..state import ledger
 from . import claims, pr_facts, turn_prompts, waits
 from .claim_reads import ClaimReads
@@ -695,6 +695,8 @@ class ClaimAndLaunch(ClaimReads, TurnHolds):
             latest = gate.latest_effective_review_at_head(reviews, loop, row['head'])
             if latest is None or not fix_retry.current(row, latest):
                 raise ValueError('fixer verdict no longer current')
+            if ruled_round.stale(loop, row, self.db):     # #2793: again before launch
+                raise ValueError('ruled round no longer current')
             if self._policy_hold(turn):
                 return None
             self.record_verdict(turn.run_id, turn.owner, latest.get('id'))

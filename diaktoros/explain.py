@@ -8,7 +8,7 @@ from __future__ import annotations
 import time
 from types import SimpleNamespace
 
-from . import base_merge, bounce, config, gate, gh, pr_hold, review_kick
+from . import base_merge, bounce, config, gate, gh, pr_hold, review_kick, ruled_round
 from .gate import decisions as gate_decisions
 from .gate import failures as gate_failures
 from . import run_supervisor
@@ -482,11 +482,11 @@ def _read(c) -> None:
     c.armed_error = str(c.facts.get("armed_error") or "")
 
     c.key = gate.seat_key(c.loop, c.number)
-    c.cap = c.loop["cap"]
     c.repo = c.loop["repo"]
     head_data = (c.pr or {}).get("head")
     raw_head = head_data.get("sha") if isinstance(head_data, dict) else None
     c.head = raw_head if isinstance(raw_head, str) else ""
+    c.cap = ruled_round.cap(c.loop, c.number, c.head)      # #2793: +1 after a ruled round
     c.short = c.head[:7] if c.head else "?"
     c.base = str(((c.pr or {}).get("base") or {}).get("ref") or "")
     c.chain = c.facts.get("chain")

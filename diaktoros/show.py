@@ -87,6 +87,7 @@ def _switches(loop: dict, schema, rows: list, enable: str) -> None:
             ("bounce_before_review", "every fixer head is reviewed as it comes", pushes),
             ("adjudicator_approves", "an ACCEPT ruling is left to you", login),
             ("adjudicator_file_issues", "a ruling's follow-ups stay in its comment", ""),
+            ("adjudicator_ruled_round", "an unfinished-work REJECT waits for you", pushes),
             ("change_proof", "the reviewer proves the changed tests by hand", ""),
             ("main_flake_rerun", "every red main is a main_red notice", ""),
             ("update_behind", "a behind loop PR waits for a person or the fixer", pushes),
