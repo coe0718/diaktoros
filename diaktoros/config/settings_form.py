@@ -443,6 +443,16 @@ SETTINGS_SCHEMA: dict = {
                                                "labelled adjudicator-found, at most 3 a ruling "
                                                "and 25 a day. Off: its follow-ups stay in the "
                                                "ruling comment."},
+    "adjudicator_ruled_round": {"label": "Grant a ruled round on unfinished work", "type": "bool",
+                                "default": True,
+                                "description": "On: when the cap is spent and the adjudicator rules REJECT "
+                                               "because the work is unfinished (not a disagreement), the "
+                                               "host grants one more round on its own, once per PR: a fixer "
+                                               "turn works from the ruling's must-do list, and its head gets "
+                                               "one more review. A change request after that round goes to "
+                                               "the adjudicator again; a second REJECT is yours. Only on a "
+                                               "fixer's PR, with unattended fixer pushes on. Off: every "
+                                               "REJECT waits for you."},
     "main_flake_rerun": {"label": "Rerun a flaky red main once", "type": "bool", "default": False,
                          "description": "On: before a red-main notice, the watchdog reruns main's failed CI jobs once when they look like a flake (every failing test passed in a sibling job of the same head, or every failure is a timeout), as the first maintainer whose token the loop holds, never a seat (#1784). A rerun that passes sends a routine main_flaked notice naming the test; a second red sends main_red, saying a rerun was tried. Never on a PR. Off: every red main is a main_red notice."},
     "update_behind": {"label": "Bring a behind loop PR up to date", "type": "bool", "default": False,

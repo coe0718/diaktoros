@@ -13,7 +13,7 @@ from __future__ import annotations
 import time
 import uuid
 
-from .. import claimant, merge_only, run_supervisor, util
+from .. import claimant, merge_only, ruled_round, run_supervisor, util
 from . import claims, merge_hold, pr_facts, waits
 from . import turns as _turns
 
@@ -239,7 +239,13 @@ class ClaimReads:
                       and str(row['turn_key'] or '').startswith(run_supervisor.SHADOW_FIX_KEY)
                       and ((marker or {}).get('escalated') or {}).get('by')
                       == gate.SHADOW_ESCALATION)
-            if (escalated_loop is not None and not rereview and not upheld
+            # Nor is a ruled round (#2793): the adjudicator's unfinished-work REJECT at this head
+            # is why it exists. Its ruling must still stand (the PR's newest, at this head).
+            ruled = (row['seat'] == 'fixer' and escalated_loop is not None
+                     and str(row['turn_key'] or '').startswith(run_supervisor.RULED_KEY)
+                     and ruled_round.current_key(escalated_loop, row['pr'], row['head'],
+                                                 db=self.db) == row['turn_key'])
+            if (escalated_loop is not None and not rereview and not upheld and not ruled
                     and gate.escalated(marker, row['head'])):
                 read.superseded = 'escalated to adjudication at this head'
         except Exception as exc:
@@ -280,7 +286,8 @@ class ClaimReads:
                 # #2743: a head that only merged the base since this round was queued keeps the
                 # change request it answers (``merge_only``), so the round moves to it.
                 plain = not any(str(row['turn_key'] or '').startswith(k) for k in (
-                    run_supervisor.SHADOW_FIX_KEY, run_supervisor.CONFLICT_KEY))
+                    run_supervisor.SHADOW_FIX_KEY, run_supervisor.CONFLICT_KEY,
+                    run_supervisor.RULED_KEY))
                 follows = (merge_only.leads_to(loop, new, row['head'])
                            if pr.get('state') == 'open' and plain
                            and not ci_fix.is_ci_fix(row['turn_key'])
@@ -299,6 +306,8 @@ class ClaimReads:
                 ruled = gate.shadows.upheld_shadow_ruling(loop, row['pr'], row['head'], db=self.db)
                 if ruled is None or row['turn_key'] != f"{run_supervisor.SHADOW_FIX_KEY}{int(ruled)}":
                     read.superseded = 'upheld shadow ruling no longer current'
+            elif ruled_round.stale(loop, row, self.db):    # #2793: its ruling must still stand
+                read.superseded = 'ruled round no longer current'
             elif str(row['turn_key'] or '').startswith(run_supervisor.CONFLICT_KEY):
                 # #303: a conflict turn answers no verdict (the PR may be approved, or
                 # unreviewed); the worker checks the merge itself before launch. #1907: but a

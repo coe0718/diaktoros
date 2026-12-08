@@ -96,6 +96,7 @@ PUSHES = {
     "bounce_before_review": False,
     "adjudicator_approves": True,
     "adjudicator_file_issues": True,
+    "adjudicator_ruled_round": False,
     "change_proof": True,
     "main_flake_rerun": True,
     "update_behind": True,

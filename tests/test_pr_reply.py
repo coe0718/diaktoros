@@ -428,11 +428,14 @@ class Claims(Base):
                     self.set_row(run, "failed", 600)    # written after the intent
                 self.st.kv_set_strict(self.st.dir / pr_reply.CLAIMS, {
                     "41": {"pr": 7, "run": run, "state": "intent", "at": time.time() - 900}})
-                self.comments, self.pr = [], listed(updated_ago=1)
+                # Old enough that this sweep records the update as read (#2955 review): what a
+                # slow run did by chance, every time.
+                self.comments, self.pr = [], listed(updated_ago=3)
                 self.sweep()
                 self.assertEqual((self.claims().get("41") or {}).get("state"), settled)
                 if not touched:                         # dropped: the comment acts again
-                    self.comments = [comment(41, ago=60)]
+                    # A comment is a PR update too, so the next sweep reads the PR again.
+                    self.comments, self.pr = [comment(41, ago=0)], listed(updated_ago=0)
                     self.set_row(run, "failed", 600)
                     self.sweep()
                     self.assertEqual(self.state(run), "pending")

@@ -5,7 +5,7 @@
 Both read the reviews the reviewer gate itself decides from (``gate_reviews``, #1370)."""
 from __future__ import annotations
 
-from . import config, gate, gh, observer, transition
+from . import config, gate, gh, observer, ruled_round, transition
 
 
 def gate_reviews(loop, st, number, head):
@@ -247,7 +247,7 @@ def reconsider_cap_refusal(loop, st, number, pr, head, reviews) -> str:
         if gate.review_cap_hit(loop, st, number, head, rounds, author):
             return (f"the review cap is reached ({rounds} verdicts) — a reconsider can't lift "
                     "it; `--another-round` grants one more verdict")
-    elif rounds >= loop["cap"]:
-        return (f"the verdict cap is reached ({rounds} of {loop['cap']}) — a reconsider never "
+    elif rounds >= (cap := ruled_round.cap(loop, number, head)):     # #2793
+        return (f"the verdict cap is reached ({rounds} of {cap}) — a reconsider never "
                 "hands a PR to adjudication; `hermes dk escalate` asks for a ruling")
     return ""

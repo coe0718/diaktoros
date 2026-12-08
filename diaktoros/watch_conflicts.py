@@ -10,7 +10,7 @@ import re
 import time
 
 from diaktoros import base_merge, config, conflict_person, gate, gh, merge_only, observer, pr_hold
-from diaktoros import behind_declined, review_only_conflict, safe_push, watch_mode
+from diaktoros import behind_declined, review_only_conflict, ruled_round, safe_push, watch_mode
 from diaktoros import state as state_mod
 from diaktoros.util import log
 
@@ -221,7 +221,7 @@ def fix_owed(loop: dict, st: state_mod.LoopState, number: int, head: str) -> str
     if latest is None or gh.review_state(latest) != "CHANGES_REQUESTED":
         return ""
     if gate.breach_holds(st.breach_get(number), head, len(gate.verdicts(reviews, loop)),
-                         loop["cap"]):
+                         ruled_round.cap(loop, number, head)):
         return ""                         # the adjudicator's or the operator's, not the fixer's
     return "its changes-requested verdict is not answered yet"
 

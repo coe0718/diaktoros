@@ -277,6 +277,7 @@ DEFAULTS: dict = {
     "bounce_before_review": True,  # send an unfinished fixer head back before its review (#2795)
     "adjudicator_approves": False,  # an ACCEPT ruling approves as the adjudicator (#905)
     "adjudicator_file_issues": False,  # a ruling's non-blocking findings become issues (#1864)
+    "adjudicator_ruled_round": True,  # an unfinished-work REJECT grants one more round (#2793)
     "change_proof": False,    # the host proves each reviewed head's changed tests (#1782)
     "main_flake_rerun": False,  # main's flaky red is rerun once before its notice (#1784)
     "update_behind": False,   # the host merges the base into a behind loop PR (#1785)
