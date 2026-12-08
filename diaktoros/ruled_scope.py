@@ -11,15 +11,20 @@ may have cut the file list, more counts as changed, never less.
 
 An open finding the scope leaves out, still valid, is not ``withdrawn``: the reviewer files it as
 a follow-up and marks it ``Fn: deferred #N``. The broker accepts that only in the review of a ruled
-round's head, and only for an issue filed from this PR (``deferred_refusal``, F1). Unmet
-closing-issue requirements and red required CI still block.
+round's head, and only for an issue filed from this PR (``deferred_refusal``, F1). One issue may
+carry several such findings. When filing can give no number (a review at its filing limit, or a
+filing from this PR whose outcome is unknown), ``Fn: deferred`` with no number is accepted, so the
+reviewer always has a truthful verdict (#2959 review round 2, F1). Unmet closing-issue
+requirements and red required CI still block.
 """
 from __future__ import annotations
 
 import re
 import sqlite3
+from collections import Counter
 
 from . import findings, gh, ruled_round
+from .broker.filing import FILED_ISSUES_MAX
 
 PATCH_MAX = 40_000           # characters of the round's patches shown to a seat
 _ISSUE = re.compile(r"#(\d+)\b")
@@ -85,8 +90,12 @@ def section(seat: str, found: dict) -> str:
                  "issue and list it under **Issues filed**, never as a change request. An earlier "
                  "finding still open that is outside this scope and still valid is not withdrawn: "
                  "file it as a follow-up issue, then give it the state `Fn: deferred #N`, with the "
-                 "number the broker returned; the broker accepts `deferred` only here, and only for "
-                 "an issue filed from this PR. A requirement of the closing issue that is `not met`, "
+                 "number the broker returned, or of an issue already filed from this PR that it "
+                 "names. One issue may carry several such findings: file one for all of them. The "
+                 "broker accepts `deferred` only here, and only for an issue filed from this PR; "
+                 "only when filing gives no number (this review reached its issue limit, or a "
+                 "filing's outcome is unknown) write `Fn: deferred` with no number, and say why "
+                 "under **Issues filed**. A requirement of the closing issue that is `not met`, "
                  "and a failing required check, still block. A change request on this head goes "
                  "back to the adjudicator.")
     else:
@@ -102,7 +111,9 @@ def section(seat: str, found: dict) -> str:
 def deferred_refusal(loop: dict, number: int, head: str, deferred: dict, db=None) -> str:
     """Why the review's ``deferred`` states must be refused, or "": ``deferred`` maps each finding
     id to its state line. Each needs this head to be a ruled round's (``scope``) and to name an
-    issue filed from this PR (the ledger's ``filed_issues``). Unreadable: refused, to retry."""
+    issue filed from this PR (the ledger's ``filed_issues``), or no issue when filing can give no
+    number: a filing from this PR whose outcome is unknown, or a review of this head at its
+    limit (``FILED_ISSUES_MAX``). Unreadable: refused, to retry."""
     from .run_supervisor import RetryableError, production_ledger, views
     try:
         if scope(loop, number, head, db=db) is None:
@@ -113,17 +124,24 @@ def deferred_refusal(loop: dict, number: int, head: str, deferred: dict, db=None
         if con is None:
             raise RetryableError("no run ledger")
         try:
-            filed = {int(r[0]) for r in con.execute(
-                "SELECT issue_number FROM filed_issues WHERE repo=? AND pr=? AND issue_number IS "
-                "NOT NULL", (loop["repo"], number))}
+            rows = con.execute("SELECT run_id,head,issue_number FROM filed_issues WHERE repo=? "
+                               "AND pr=?", (loop["repo"], number)).fetchall()
         finally:
             con.close()
+        filed = {int(r[2]) for r in rows if r[2] is not None}
+        runs = Counter(r[0] for r in rows if r[1] == head)
+        # No number to be had: a filing with an unknown outcome, or a review at its limit.
+        unnumbered = any(r[2] is None for r in rows) or any(
+            n >= FILED_ISSUES_MAX for n in runs.values())
     except (sqlite3.Error, OSError, RetryableError):
         return ("the host could not read the ruled round or the issues filed from this PR, so a "
                 "`deferred` finding cannot be checked; nothing was written, retry shortly")
     for fid, rest in sorted(deferred.items()):
         named = _ISSUE.search(findings.state_reason(rest))
+        if named is None and unnumbered:
+            continue
         if named is None or int(named.group(1)) not in filed:
             return (f"{fid}: deferred needs the number of an issue filed from this PR (`{fid}: "
-                    "deferred #N`, after filing it with `file_issue`); nothing was written, resubmit")
+                    "deferred #N`, after filing it with `file_issue`; one issue may carry several "
+                    "findings); nothing was written, resubmit")
     return ""

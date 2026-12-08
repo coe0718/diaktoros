@@ -145,6 +145,8 @@ class Prompts(rr.Base):
         self.assertIn("Block only on an item of this list", text)
         self.assertIn("file it as a follow-up issue", text)
         self.assertIn("`Fn: deferred #N`", text)
+        self.assertIn("One issue may carry several such findings", text)       # round 2 F1
+        self.assertIn("write `Fn: deferred` with no number", text)
         self.assertIn("`not met`, and a failing required check, still block", text)
         for n, item in enumerate(MUST, 1):
             self.assertIn(f"{n}. {item}", text)
@@ -267,6 +269,32 @@ class Deferred(rr.Base):
                               self.check(body))
         self.assertIn("retry shortly", self.check("F1: fixed\nF2: deferred #41", answer=500))
 
+    def test_no_number_only_when_filing_can_give_none(self):
+        # #2959 review round 2, F1: a review at its filing limit, or a filing whose outcome is
+        # unknown, still has a truthful APPROVE; any other `deferred` names an issue filed here.
+        self.grant(key=self.key(self.rejected()))
+        sup = run_supervisor.Supervisor(self.db)
+        sup.enqueue(f"{fg.REPO}:7:{NEXT}:reviewer", fg.REPO, 7, NEXT, "reviewer")
+        with closing(sqlite3.connect(self.db)) as con, con:
+            con.execute("UPDATE runs SET state='running', launch_intent=1 WHERE seat='reviewer'")
+            [run] = con.execute("SELECT id FROM runs WHERE seat='reviewer'").fetchone()
+        bare = "F1: fixed\nF2: deferred (this review reached its issue limit)"
+        for n in (1, 2, 3):
+            self.assertIn("needs the number of an issue filed from this PR", self.check(bare))
+            seq = sup.record_filed_issue(run, fg.REPO, 7, NEXT, f"t{n}", 1, 3, body="b")
+            sup.filed_issue_status(run, seq, "posted", issue_number=300 + n)
+        with self.assertRaisesRegex(ValueError, "at most 3 issues per review"):
+            sup.record_filed_issue(run, fg.REPO, 7, NEXT, "t4", 1, 3, body="b")
+        self.assertEqual(self.check(bare), "")
+        self.assertEqual(self.check("F1: deferred #301\nF2: deferred #301"), "")  # one issue, two
+        self.assertIn("needs the number", self.check("F1: fixed\nF2: deferred #99"))
+        with closing(sqlite3.connect(self.db)) as con, con:      # the limit at another head
+            con.execute("UPDATE filed_issues SET head=?", (fg.HEAD,))
+        self.assertIn("needs the number", self.check(bare))
+        with closing(sqlite3.connect(self.db)) as con, con:      # an unknown outcome
+            con.execute("UPDATE filed_issues SET issue_number=NULL, state='uncertain' WHERE seq=1")
+        self.assertEqual(self.check(bare), "")
+
     def test_it_is_closed_in_the_record_and_the_reports(self):
         from diaktoros import findings, history_render, stats
         entry = findings.apply(self.state.findings_get(7), NEXT, "F1: fixed\nF2: deferred #41")
@@ -316,6 +344,24 @@ class Ready(rr.Base):
         [(status, said)] = self.escalation()
         self.assertEqual(status, ready.FAILURE)
         self.assertNotIn("ruled round", said)
+
+    def test_a_turn_that_ended_for_good_is_a_persons(self):
+        # #2959 review F7: ready read the round as the fixer's after its turn ended unanswered.
+        from diaktoros import ready
+        from diaktoros.run_supervisor import intake
+        self.grant(key=self.key(self.rejected()))
+        with closing(sqlite3.connect(self.db)) as con, con:
+            con.execute("UPDATE runs SET state='failed' WHERE seat='fixer'")
+        for refusal, status in (("held", ready.FAILURE), (None, ready.PENDING)):
+            with self.subTest(refusal=refusal), \
+                    mock.patch.object(intake, "redelivery_refusal", return_value=refusal):
+                [(got, said)] = self.escalation()       # ended, or re-armed
+                self.assertEqual(got, status)
+                self.assertIn("no watchdog sweep re-arms it: a person decides"
+                              if refusal else "the fixer does its 2 must-do items", said)
+        with closing(sqlite3.connect(self.db)) as con, con:
+            con.execute("UPDATE runs SET state='running' WHERE seat='fixer'")
+        self.assertEqual(self.escalation()[0][0], ready.PENDING)
 
 
 class Explain(rr.Base):
