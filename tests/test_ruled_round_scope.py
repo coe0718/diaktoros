@@ -147,6 +147,8 @@ class Prompts(rr.Base):
         self.assertIn("`Fn: deferred #N`", text)
         self.assertIn("One issue may carry several such findings", text)       # round 2 F1
         self.assertIn("write `Fn: deferred` with no number", text)
+        self.assertIn('write `Fn: deferred "<the title it gave>"`', text)              # F9
+        self.assertIn("the finding was already filed with its number not known", text)
         self.assertIn("`not met`, and a failing required check, still block", text)
         for n, item in enumerate(MUST, 1):
             self.assertIn(f"{n}. {item}", text)
@@ -327,6 +329,39 @@ class Deferred(rr.Base):
         with closing(sqlite3.connect(self.db)) as con, con:
             con.execute("UPDATE filed_issues SET state='uncertain', issue_number=NULL WHERE seq=1")
         self.assertIn("needs the number", self.check(bare))       # the earlier one's unknown
+
+    def test_an_earlier_reviews_unknown_filing_is_named_by_title(self):
+        # #2959 review F9: an earlier review's filing whose outcome is unknown holds the finding
+        # (no refiling, no number); the review names it by the title the broker gives.
+        self.grant(key=self.key(self.rejected()))
+        sup = run_supervisor.Supervisor(self.db)
+
+        def review(n, seat="reviewer"):
+            with closing(sqlite3.connect(self.db)) as con, con:
+                con.execute("UPDATE runs SET state='succeeded' WHERE seat IN ('reviewer','shadow')")
+                con.execute("INSERT INTO runs(id,delivery,repo,pr,head,seat,state,attempts,"
+                            "turn_key,created,updated,launch_intent) VALUES(?,?,?,7,?,?,"
+                            "'running',0,?,0,0,1)", (f"v{n}", f"dv{n}", fg.REPO, NEXT, seat,
+                                                     f"round:{n}"))
+            return f"v{n}"
+
+        title = "Retry loop never backs off"
+        seq = sup.record_filed_issue(review(1), fg.REPO, 7, NEXT, title, 1, 3, body="b")
+        sup.filed_issue_status("v1", seq, "uncertain", error="POST outcome unknown: 502")
+        live = review(2)
+        with self.assertRaisesRegex(ValueError, f'already filed from this PR as "{title}", its '
+                                                 "number not known: name it instead"):
+            sup.record_filed_issue(live, fg.REPO, 7, NEXT, title, 1, 3, body="b")
+        self.assertIn("needs the number", self.check("F1: fixed\nF2: deferred"))
+        self.assertEqual(self.check(f'F1: fixed\nF2: deferred "{title.upper()}"'), "")
+        self.assertIn("needs the number", self.check('F1: fixed\nF2: deferred "something else"'))
+        with closing(sqlite3.connect(self.db)) as con, con:      # its POST still under way
+            con.execute("UPDATE filed_issues SET state='recorded'")
+        self.assertIn("needs the number", self.check(f'F1: fixed\nF2: deferred "{title}"'))
+        with closing(sqlite3.connect(self.db)) as con, con:      # a shadow's never holds it
+            con.execute("UPDATE filed_issues SET state='uncertain'")
+            con.execute("UPDATE runs SET seat='shadow' WHERE id='v1'")
+        self.assertIn("needs the number", self.check(f'F1: fixed\nF2: deferred "{title}"'))
 
     def test_another_seats_filing_gives_no_leave(self):
         # #2959 review F8: a shadow's filing in flight, or left uncertain, is not this review's.

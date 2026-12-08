@@ -23,11 +23,12 @@ import re
 import sqlite3
 from collections import Counter
 
-from . import findings, gh, ruled_round
+from . import filing_match, findings, gh, ruled_round
 from .broker.filing import FILED_ISSUES_MAX
 
 PATCH_MAX = 40_000           # characters of the round's patches shown to a seat
 _ISSUE = re.compile(r"#(\d+)\b")
+_TITLE = re.compile(r'"([^"]+)"')      # an earlier filing named by title, its number unknown (F9)
 _GONE = (404, 422)           # GitHub's answer when the two commits share no history (or one is gone)
 
 
@@ -95,9 +96,10 @@ def section(seat: str, found: dict) -> str:
                  "broker accepts `deferred` only here, and only for an issue filed from this PR; "
                  "only when filing gives no number (this review reached its issue limit, or a "
                  "filing's outcome is unknown) write `Fn: deferred` with no number, and say why "
-                 "under **Issues filed**. A requirement of the closing issue that is `not met`, "
-                 "and a failing required check, still block. A change request on this head goes "
-                 "back to the adjudicator.")
+                 "under **Issues filed**. When the broker answers that the finding was already "
+                 "filed with its number not known, write `Fn: deferred \"<the title it gave>\"`. "
+                 "A requirement of the closing issue that is `not met`, and a failing required "
+                 "check, still block. A change request on this head goes back to the adjudicator.")
     else:
         rules = ("\n\n## After the ruled round (#2793)\n\n" + since + "\n\nThis change request came "
                  "on the round's work. Findings outside this list and outside the lines the round "
@@ -114,7 +116,8 @@ def deferred_refusal(loop: dict, number: int, head: str, deferred: dict, db=None
     issue filed from this PR (the ledger's ``filed_issues``), or no issue when filing can give no
     number: the live review's own filing whose outcome is unknown, or that review at its limit
     (``FILED_ISSUES_MAX`` settled filings); never another seat's or an earlier review's filing,
-    or one still under way. Unreadable: refused, to retry."""
+    or one still under way. Or it names, in double quotes, the title of an earlier reviewer's
+    filing from this PR whose outcome is unknown: the one the duplicate guard holds it to (F9). Unreadable: refused, to retry."""
     from .run_supervisor import RetryableError, production_ledger, views
     try:
         if scope(loop, number, head, db=db) is None:
@@ -135,6 +138,12 @@ def deferred_refusal(loop: dict, number: int, head: str, deferred: dict, db=None
                               "r.seat='reviewer' AND r.state IN ('launching','running') AND "
                               "r.launch_intent IS NOT NULL AND f.state IN ('posted','uncertain')",
                               (loop["repo"], number, head)).fetchall()
+            # An earlier filing from this PR whose outcome is unknown, never replayed, that the
+            # duplicate guard holds the finding to (``filing_match.earlier`` names it by title).
+            unknown = {r[0] for r in con.execute(
+                "SELECT f.title_key FROM filed_issues f LEFT JOIN runs r ON r.id=f.run_id WHERE "
+                "f.repo=? AND f.pr=? AND f.state='uncertain' AND f.issue_number IS NULL AND "
+                "COALESCE(r.seat,'') NOT IN ('shadow','adjudicator')", (loop["repo"], number))}
         finally:
             con.close()
         # No number to be had, for this review: one of its filings has an unknown outcome (never
@@ -146,8 +155,9 @@ def deferred_refusal(loop: dict, number: int, head: str, deferred: dict, db=None
         return ("the host could not read the ruled round or the issues filed from this PR, so a "
                 "`deferred` finding cannot be checked; nothing was written, retry shortly")
     for fid, rest in sorted(deferred.items()):
-        named = _ISSUE.search(findings.state_reason(rest))
-        if named is None and unnumbered:
+        reason = findings.state_reason(rest)
+        named, title = _ISSUE.search(reason), _TITLE.search(reason)
+        if named is None and (unnumbered or title and filing_match.key(title.group(1)) in unknown):
             continue
         if named is None or int(named.group(1)) not in filed:
             return (f"{fid}: deferred needs the number of an issue filed from this PR (`{fid}: "

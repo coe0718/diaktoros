@@ -230,7 +230,9 @@ The broker enforces these rules before it spends the review write (#475):
   (#2793), a finding outside the round's scope that still stands may be given `deferred #N`
   instead, where #N is an issue filed from the PR (one issue may carry several). Only when
   filing can give no number (the review reached its issue limit, or one of its own filings has
-  an unknown outcome) is a bare `deferred` accepted. Anywhere else `deferred` is refused.
+  an unknown outcome) is a bare `deferred` accepted. A finding an earlier review already filed,
+  whose outcome is unknown, can't be filed again; the broker names that filing's title, and the
+  review gives `deferred "<title>"`. Anywhere else `deferred` is refused.
 - At a later head, a new finding must cite a file changed in that round (the host compares the
   previous head with this one), or say `missed earlier`; the report counts those against the
   reviewer. GitHub cuts a compare's file list at 300 files without saying so, so a list that
