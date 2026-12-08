@@ -174,6 +174,19 @@ hermes dk start
   also not offered when the wizard was started from a named Hermes profile (`hermes -p X dk
   start`): Hermes would make the profile somewhere Diaktoros does not look, so it says that
   and asks you to start it from the default profile (`hermes -p default dk start`).
+- **A run that stopped short is picked up next time.** Once the pull request has been read,
+  the wizard keeps the repository, the pull request's number and a reviewer profile's name
+  if you named one, in a file of its own beside its other state under the Hermes home
+  (`state/diaktoros-start.json`). It is not one of Hermes's files, and no profile's
+  configuration is written. Never the token: it is asked
+  for again every time. Run `hermes dk start` again within a day and it asks whether to pick
+  up there, so after making a profile in Hermes you answer one question and give the token.
+  Say no and it is forgotten and everything is asked. The pull request is read again with
+  the token first; if it can no longer be reviewed (closed, merged) you are asked for
+  another. The file is removed once a review has been printed, and a file that is not
+  exactly what the wizard writes is removed and never used. It is kept and offered only at
+  the keyboard: with `--yes` or no terminal the file is not touched, and a target given as
+  a flag is a new one that replaces it. A run that stops with it kept says so.
 - **The token is asked for before the number,** so the open pull requests can be listed: up
   to ten, most recently updated first, each with its number, title, author and whether it is
   a draft. Any open pull request's number works, listed or not. Nothing is listed when the
