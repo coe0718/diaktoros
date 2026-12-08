@@ -37,9 +37,6 @@ class Stalled(Exception):
     """A step under ``bounded`` did not finish in its time, and was ended."""
 
 
-SLACK = 0.05          # an alarm this much before the limit is not this timer's
-
-
 @contextlib.contextmanager
 def bounded(seconds: float):
     """End the block with ``Stalled`` if it is still running after ``seconds``: a timer
@@ -50,16 +47,17 @@ def bounded(seconds: float):
     (one that came due during the block fires as the block ends, not late by the block's
     length, and a repeating one keeps its beat). An alarm that is not this timer's, one that
     was pending behind a block or sent meanwhile, is not taken for a stall: it is handed to
-    their handler as the block ends, or left pending if they had it blocked.
+    their handler as the block ends, or left pending if they had it blocked. Whose it is, is
+    read from the timer and not from a clock: this one is one-shot, so while it still has
+    time left an alarm cannot be its own, however close to the limit it lands (#2961).
     Off the main thread nothing can be bounded this way, and the block just runs."""
     state = {"started": None, "over": False, "owed": False}
 
     def expired(_signum, _frame):
         if state["over"]:
             return                            # this timer's, after the block had finished
-        began = state["started"]
-        if began is None or time.monotonic() - began < seconds - SLACK:
-            state["owed"] = True              # too early to be this timer's: theirs
+        if state["started"] is None or signal.getitimer(signal.ITIMER_REAL)[0] > 0:
+            state["owed"] = True              # this timer has not run out: theirs
             return
         raise Stalled(f"not finished after {seconds:g}s")
     try:

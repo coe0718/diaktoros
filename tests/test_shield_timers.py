@@ -12,7 +12,6 @@ import signal
 import sys
 import time
 import unittest
-from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from diaktoros.cli import shield  # noqa: E402
@@ -120,6 +119,21 @@ class Timers(unittest.TestCase):
         self.assertEqual(len(self.fired), 1)
         self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
 
+    def test_an_alarm_from_elsewhere_just_before_the_limit_is_still_theirs(self):
+        """#2961: whose alarm it was, was decided by the clock, with 50 ms of slack. One sent
+        from elsewhere in those last 50 ms was taken for the stall timer: a step that was
+        about to finish was ended, and their handler never ran."""
+        with shield.bounded(0.3):
+            ends = time.monotonic() + 0.29
+            while time.monotonic() < ends - 0.01:         # busy: a sleep would be restarted
+                pass
+            os.kill(os.getpid(), signal.SIGALRM)          # 20 ms before the limit
+            while time.monotonic() < ends:
+                pass
+            self.assertEqual(self.fired, [])
+        self.assertEqual(len(self.fired), 1, "the step finished, and the alarm reached them")
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
+
     def test_this_timers_own_alarm_still_ends_a_step_that_stalls(self):
         started = time.monotonic()
         with self.assertRaisesRegex(shield.Stalled, "not finished after 0.2s"), \
@@ -130,8 +144,7 @@ class Timers(unittest.TestCase):
         self.assertIs(signal.getsignal(signal.SIGALRM), self.theirs)
         with shield.bounded(30):
             own = signal.getsignal(signal.SIGALRM)
-        with patch.object(shield.time, "monotonic", return_value=time.monotonic() + 100):
-            own(signal.SIGALRM, None)         # its alarm arriving late, in the cleanup: ignored
+        own(signal.SIGALRM, None)             # its alarm arriving late, in the cleanup: ignored
         self.assertEqual(self.fired, [])
 
     def test_with_no_timer_running_none_is_left_running(self):
