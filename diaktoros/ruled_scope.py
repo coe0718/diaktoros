@@ -112,8 +112,9 @@ def deferred_refusal(loop: dict, number: int, head: str, deferred: dict, db=None
     """Why the review's ``deferred`` states must be refused, or "": ``deferred`` maps each finding
     id to its state line. Each needs this head to be a ruled round's (``scope``) and to name an
     issue filed from this PR (the ledger's ``filed_issues``), or no issue when filing can give no
-    number: a reviewer's filing at this head whose outcome is unknown, or a review of this head
-    at its limit (``FILED_ISSUES_MAX``); never another seat's filing or one still under way. Unreadable: refused, to retry."""
+    number: the live review's own filing whose outcome is unknown, or that review at its limit
+    (``FILED_ISSUES_MAX`` settled filings); never another seat's or an earlier review's filing,
+    or one still under way. Unreadable: refused, to retry."""
     from .run_supervisor import RetryableError, production_ledger, views
     try:
         if scope(loop, number, head, db=db) is None:
@@ -127,14 +128,18 @@ def deferred_refusal(loop: dict, number: int, head: str, deferred: dict, db=None
             filed = {int(r[0]) for r in con.execute(
                 "SELECT issue_number FROM filed_issues WHERE repo=? AND pr=? AND issue_number IS "
                 "NOT NULL", (loop["repo"], number))}
+            # The review submitting now: the live reviewer run at this head, as the filing
+            # broker knows it (``record_filed_issue``); its filings whose POST has settled.
             own = con.execute("SELECT f.run_id,f.state FROM filed_issues f JOIN runs r ON "
                               "r.id=f.run_id WHERE f.repo=? AND f.pr=? AND f.head=? AND "
-                              "r.seat='reviewer'", (loop["repo"], number, head)).fetchall()
+                              "r.seat='reviewer' AND r.state IN ('launching','running') AND "
+                              "r.launch_intent IS NOT NULL AND f.state IN ('posted','uncertain')",
+                              (loop["repo"], number, head)).fetchall()
         finally:
             con.close()
-        # No number to be had, by a review of this head: its filing's outcome is unknown (never
-        # replayed), or it reached its limit. Another seat's filing, or a POST still under way,
-        # gives no such leave: it may yet be refused and taken back (#2959 review F8).
+        # No number to be had, for this review: one of its filings has an unknown outcome (never
+        # replayed), or it filed its limit. Another seat's or an earlier review's filing, or a
+        # POST still under way, gives no such leave (#2959 review F8).
         unnumbered = any(r[1] == "uncertain" for r in own) or any(
             n >= FILED_ISSUES_MAX for n in Counter(r[0] for r in own).values())
     except (sqlite3.Error, OSError, RetryableError):

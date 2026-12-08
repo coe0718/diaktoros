@@ -299,13 +299,43 @@ class Deferred(rr.Base):
             con.execute("UPDATE filed_issues SET state='uncertain' WHERE seq=1")
         self.assertEqual(self.check(bare), "")
 
+    def test_only_the_live_reviews_settled_filings_count(self):
+        # #2959 review round 4, F8: a POST under way proves no limit, and an earlier review's
+        # limit or unknown outcome is not this review's.
+        self.grant(key=self.key(self.rejected()))
+        sup = run_supervisor.Supervisor(self.db)
+        bare = "F1: fixed\nF2: deferred"
+
+        def review(n):                                # the earlier one ends; this one runs
+            with closing(sqlite3.connect(self.db)) as con, con:
+                con.execute("UPDATE runs SET state='succeeded' WHERE seat='reviewer'")
+                con.execute("INSERT INTO runs(id,delivery,repo,pr,head,seat,state,attempts,"
+                            "turn_key,created,updated,launch_intent) VALUES(?,?,?,7,?,'reviewer',"
+                            "'running',0,?,0,0,1)", (f"v{n}", f"dv{n}", fg.REPO, NEXT, f"round:{n}"))
+            return f"v{n}"
+
+        first = review(1)
+        for n in (1, 2, 3):
+            seq = sup.record_filed_issue(first, fg.REPO, 7, NEXT, f"t{n}", 1, 3, body="b")
+            if n < 3:
+                sup.filed_issue_status(first, seq, "posted", issue_number=300 + n)
+        self.assertIn("needs the number", self.check(bare))       # 2 posted + 1 recorded
+        sup.filed_issue_status(first, seq, "posted", issue_number=303)
+        self.assertEqual(self.check(bare), "")                    # 3 settled: its limit
+        review(2)                                                 # a later review at this head
+        self.assertIn("needs the number", self.check(bare))
+        with closing(sqlite3.connect(self.db)) as con, con:
+            con.execute("UPDATE filed_issues SET state='uncertain', issue_number=NULL WHERE seq=1")
+        self.assertIn("needs the number", self.check(bare))       # the earlier one's unknown
+
     def test_another_seats_filing_gives_no_leave(self):
         # #2959 review F8: a shadow's filing in flight, or left uncertain, is not this review's.
         self.grant(key=self.key(self.rejected()))
         sup = run_supervisor.Supervisor(self.db)
         bare = "F1: fixed\nF2: deferred"
         sup.enqueue(f"{fg.REPO}:7:{NEXT}:shadow", fg.REPO, 7, NEXT, "shadow")
-        with closing(sqlite3.connect(self.db)) as con:
+        with closing(sqlite3.connect(self.db)) as con, con:      # live, as a review would be
+            con.execute("UPDATE runs SET state='running', launch_intent=1 WHERE seat='shadow'")
             [run] = con.execute("SELECT id FROM runs WHERE seat='shadow'").fetchone()
         seq = sup.record_shadow_filing(run, fg.REPO, 7, NEXT, "shadow's finding", 1)
         self.assertIn("needs the number", self.check(bare))       # its POST under way
