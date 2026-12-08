@@ -31,7 +31,6 @@ import stat
 import time
 
 from .. import config, util, wizard_steps
-from . import start_profile
 from .try_output import _line
 
 DAY = 24 * 60 * 60
@@ -39,6 +38,15 @@ BYTES = 2048                      # far more than the file this writes
 STEP = "try"                      # the only step that can stop with answers worth keeping
 KEYS = {"version", "step", "repo", "pr", "reviewer_profile", "at"}
 FLAGS = ("repo", "pr", "reviewer_profile")      # given as a flag, each is a new target
+LONGEST = 200                     # characters of any one kept answer
+
+
+def _profile(name: object) -> bool:
+    """Whether ``name`` is one Diaktoros takes for a profile that is there (``Vex.prod`` is).
+    That is wider than what Hermes takes for a new one: ``start_profile`` checks that itself,
+    before it offers to have Hermes make anything."""
+    return (isinstance(name, str) and len(name) <= LONGEST
+            and bool(config._PROFILE_NAME.fullmatch(name)))
 
 
 def path() -> pathlib.Path:
@@ -76,12 +84,13 @@ def _checked(found: dict, now: float) -> dict | None:
     profile, at = found.get("reviewer_profile"), found.get("at")
     if set(found) != KEYS or found["version"] != 1 or found["step"] != STEP:
         return None
-    if type(at) is not int or not 0 <= now - at < DAY:        # a time ahead of now is not kept
+    # Whole seconds, compared as integers: any integer JSON can hold is then just out of range.
+    if type(at) is not int or not 0 <= int(now) - at < DAY:   # a time ahead of now is not kept
         return None
-    if not all(isinstance(found[key], str) and found[key] == found[key].strip()[:200]
+    if not all(isinstance(found[key], str) and found[key] == found[key].strip()[:LONGEST]
                and not wizard_steps.problem(asks[key], found[key]) for key in ("repo", "pr")):
         return None
-    if not isinstance(profile, str) or (profile and not start_profile.NAME.fullmatch(profile)):
+    if profile != "" and not _profile(profile):
         return None
     answers = {"repo": found["repo"], "pr": found["pr"]}
     return {**answers, "reviewer_profile": profile} if profile else answers
@@ -100,12 +109,12 @@ def load(now: float | None = None) -> dict | None:
 
 def keep(answers: dict, interactive: bool) -> None:
     """Keep the target in ``answers`` (it has been read with the token), and a profile's name
-    when one was named and is a name Hermes would take."""
+    when one was named and is a name a profile here can have."""
     if not interactive:
         return
     profile = str(answers.get("reviewer_profile") or "")
     kept = {"version": 1, "step": STEP, "repo": answers["repo"], "pr": answers["pr"],
-            "reviewer_profile": profile if start_profile.NAME.fullmatch(profile) else "",
+            "reviewer_profile": profile if _profile(profile) else "",
             "at": int(time.time())}
     try:
         path().parent.mkdir(mode=0o700, parents=True, exist_ok=True)

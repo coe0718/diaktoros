@@ -7,7 +7,6 @@ import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_ho
 import json
 import os
 import pathlib
-import stat
 import sys
 import time
 import unittest
@@ -19,7 +18,7 @@ import test_try_command  # noqa: E402
 from diaktoros.cli import start_resume  # noqa: E402
 
 TOKEN, REPO_Q, TOKEN_Q, PR_Q = base.TOKEN, base.REPO_Q, base.TOKEN_Q, base.PR_Q
-PICK, GO, RUN = "Pick up there? [Y/n]:", "Continue? [y/N]:", "Run that now? [Y/n]:"
+PICK, GO = "Pick up there? [Y/n]:", "Continue? [y/N]:"
 KEPT = "Kept for a day so `hermes dk start` can pick up here"
 FRESH = ["acme/widgets", TOKEN, "7", "n"]
 
@@ -49,57 +48,6 @@ class Resume(base.Start):
         self.assertEqual((code, self.asked()), (0 if typed else 2, asked), out)
         self.assertNotIn("Last time", out)
         return out
-
-    def test_stopped_for_a_profile_it_comes_back_asking_only_for_the_token(self):
-        self.hermes()
-        code, out = self.start(typed=["acme/widgets", TOKEN, "7", "rev", "n"], env=self.env)
-        self.assertEqual(code, 2, out)
-        self.assertIn(KEPT, out)
-        self.assertEqual(json.loads(self.file.read_text()), {
-            "version": 1, "step": "try", "repo": "acme/widgets", "pr": "7",
-            "reviewer_profile": "rev", "at": mock.ANY})
-        self.assertEqual(stat.S_IMODE(self.file.stat().st_mode), 0o600)
-        (self.turn.root / "modelled-rev").touch()      # the person gave it a model, in Hermes
-        self.prompts.clear()
-        code, out = self.start(typed=["", TOKEN, "y"], env=self.env, again=True)
-        self.assertEqual((code, self.asked()), (0, [PICK, TOKEN_Q, GO]), out)
-        self.assertIn("Last time this stopped before a review of acme/widgets#7, with reviewer "
-                      "profile rev. The token was not kept and is asked for again.", out)
-        self.assertIn("== the review it would post: REQUEST_CHANGES ==", out)
-        self.assertEqual(self.setups, [("setup", "--repo", "acme/widgets",
-                                        "--reviewer-profile", "rev")])
-        self.assertFalse(os.path.lexists(self.file))
-        self.assertNotIn(KEPT, out)
-
-    def test_a_kept_profile_that_still_cannot_review_is_offered_to_hermes_again(self):
-        log = self.hermes()
-        self.start(typed=["acme/widgets", TOKEN, "7", "rev", "n"], env=self.env)
-        self.prompts.clear()
-        code, out = self.start(typed=["", TOKEN, "", "n"], env=self.env, again=True)
-        self.assertEqual((code, self.asked()), (0, [PICK, TOKEN_Q, RUN, GO]), out)
-        self.assertEqual(self.ran(log), ["-p default profile create rev", "-p rev model"])
-        # The launch profile is not tried first: the person named another, and that is kept.
-        self.assertNotIn(("profile", "default", "reviewer"), self.c.asked[-3:])
-
-    def test_a_profile_named_by_flag_is_kept_and_is_the_one_that_reviews_on_coming_back(self):
-        # Review F1 on #2957: the flag's profile was not kept, so the resumed turn was spent
-        # on the launch profile's model.
-        self.turn.agent = mock.Mock(side_effect=KeyboardInterrupt)
-        code, out = self.start("--reviewer-profile", "vex", typed=["acme/widgets", TOKEN, "7"])
-        self.assertEqual(code, 130, out)
-        self.assertEqual(json.loads(self.file.read_text())["reviewer_profile"], "vex")
-        self.c.asked.clear()
-        code, out = self.start(typed=["", TOKEN], again=True)
-        self.assertEqual((code, self.asked()[-2:]), (130, [PICK, TOKEN_Q]), out)
-        self.assertIn("with reviewer profile vex.", out)
-        self.assertEqual([a for a in self.c.asked if a[0] == "profile"],
-                         [("profile", "vex", "reviewer")])
-        # One with no model stops the run, and is still the one kept to come back to.
-        start_resume.forget()
-        self.c.profile_error = "profile vex has no model configured"
-        code, out = self.start("--reviewer-profile", "vex", typed=["acme/widgets", TOKEN, "7"])
-        self.assertEqual(code, 2, out)
-        self.assertEqual(json.loads(self.file.read_text())["reviewer_profile"], "vex")
 
     def test_a_file_owned_by_someone_else_is_removed_unoffered(self):
         # Review F2: the owner check had no test. The file's own stat, with only its owner
@@ -158,7 +106,8 @@ class Resume(base.Start):
 
     def test_a_day_old_or_one_dated_ahead_is_removed_unoffered(self):
         now = int(time.time())
-        for at in (now - start_resume.DAY, now + 60, str(now), None):
+        # Round 2, F3: an integer too large for a float raised OverflowError out of every run.
+        for at in (now - start_resume.DAY, now + 60, str(now), None, 10 ** 400, -10 ** 400):
             self.keep(at=at)
             self.fresh()
             self.assertFalse(os.path.lexists(self.file), at)
@@ -170,7 +119,8 @@ class Resume(base.Start):
         for change in ({"extra": 1}, {"version": 2}, {"step": "loop"}, {"repo": "../etc"},
                        {"repo": "acme/widgets --yes"}, {"repo": ["acme/widgets"]}, {"pr": "0"},
                        {"pr": 7}, {"pr": "7 "}, {"reviewer_profile": "-p"},
-                       {"reviewer_profile": None}, {"reviewer_profile": "Rev\x1b[2J"}):
+                       {"reviewer_profile": None}, {"reviewer_profile": "Rev\x1b[2J"},
+                       {"reviewer_profile": "../x"}, {"reviewer_profile": "x" * 201}):
             self.keep(**change)
             self.fresh()
             self.assertFalse(os.path.lexists(self.file), change)

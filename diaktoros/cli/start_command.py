@@ -134,11 +134,11 @@ def _reviewer(args, answers: dict, settings: dict, redact, interactive: bool):
     offered to Hermes to make."""
     ask = next(a for a in _STEP.asks if a.key == "reviewer_profile")
     asking = interactive and not args.reviewer_profile
+    if args.reviewer_profile:                        # a flag names it too: kept before it is
+        answers[ask.key] = args.reviewer_profile     # resolved, which can be interrupted
+        start_resume.keep(answers, interactive)
     reviewer = None if asking and answers.get(ask.key) else try_command.reviewer_for(
         args.reviewer_profile or "default", settings, redact, asking=asking)
-    if args.reviewer_profile:
-        answers[ask.key] = args.reviewer_profile
-        start_resume.keep(answers, interactive)      # a flag names it too: kept before a turn
     if reviewer or not asking:
         return reviewer
     for _attempt in range(TRIES):
