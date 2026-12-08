@@ -81,6 +81,43 @@ class Resume(base.Start):
         # The launch profile is not tried first: the person named another, and that is kept.
         self.assertNotIn(("profile", "default", "reviewer"), self.c.asked[-3:])
 
+    def test_a_profile_named_by_flag_is_kept_and_is_the_one_that_reviews_on_coming_back(self):
+        # Review F1 on #2957: the flag's profile was not kept, so the resumed turn was spent
+        # on the launch profile's model.
+        self.turn.agent = mock.Mock(side_effect=KeyboardInterrupt)
+        code, out = self.start("--reviewer-profile", "vex", typed=["acme/widgets", TOKEN, "7"])
+        self.assertEqual(code, 130, out)
+        self.assertEqual(json.loads(self.file.read_text())["reviewer_profile"], "vex")
+        self.c.asked.clear()
+        code, out = self.start(typed=["", TOKEN], again=True)
+        self.assertEqual((code, self.asked()[-2:]), (130, [PICK, TOKEN_Q]), out)
+        self.assertIn("with reviewer profile vex.", out)
+        self.assertEqual([a for a in self.c.asked if a[0] == "profile"],
+                         [("profile", "vex", "reviewer")])
+        # One with no model stops the run, and is still the one kept to come back to.
+        start_resume.forget()
+        self.c.profile_error = "profile vex has no model configured"
+        code, out = self.start("--reviewer-profile", "vex", typed=["acme/widgets", TOKEN, "7"])
+        self.assertEqual(code, 2, out)
+        self.assertEqual(json.loads(self.file.read_text())["reviewer_profile"], "vex")
+
+    def test_a_file_owned_by_someone_else_is_removed_unoffered(self):
+        # Review F2: the owner check had no test. The file's own stat, with only its owner
+        # changed, is refused; unchanged, the same file is offered.
+        real = os.fstat
+
+        def someone_elses(fd):
+            mine = real(fd)
+            return os.stat_result((*mine[:4], mine.st_uid + 1, *mine[5:10]))
+        self.keep()
+        self.assertEqual(start_resume.load(), {"repo": "acme/widgets", "pr": "7"})
+        with mock.patch.object(start_resume.os, "fstat", side_effect=someone_elses):
+            self.assertIsNone(start_resume._read())
+        self.assertTrue(os.path.lexists(self.file))
+        with mock.patch.object(start_resume.os, "fstat", side_effect=someone_elses):
+            self.fresh()
+        self.assertFalse(os.path.lexists(self.file))
+
     def test_the_token_is_never_kept_and_ctrl_c_in_the_turn_keeps_the_rest(self):
         self.turn.agent = mock.Mock(side_effect=KeyboardInterrupt)
         code, out = self.start(typed=["acme/widgets", TOKEN, "7"], env={})

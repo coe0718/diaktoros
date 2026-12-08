@@ -138,6 +138,7 @@ def _reviewer(args, answers: dict, settings: dict, redact, interactive: bool):
         args.reviewer_profile or "default", settings, redact, asking=asking)
     if args.reviewer_profile:
         answers[ask.key] = args.reviewer_profile
+        start_resume.keep(answers, interactive)      # a flag names it too: kept before a turn
     if reviewer or not asking:
         return reviewer
     for _attempt in range(TRIES):
