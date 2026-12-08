@@ -50,6 +50,7 @@ from diaktoros import merge_check  # noqa: E402
 from diaktoros import merge_only  # noqa: E402
 from diaktoros import push_settle  # noqa: E402
 from diaktoros import review_asks  # noqa: E402
+from diaktoros import ruled_round  # noqa: E402
 from diaktoros import ruling_issues  # noqa: E402
 from diaktoros import ruling_reconcile  # noqa: E402
 from diaktoros import pr_reply  # noqa: E402
@@ -204,12 +205,13 @@ def retry_pending_breaches(loop: dict, st: state_mod.LoopState, prs: list,
         if latest is not None and gh.review_state(latest) == "APPROVED":
             continue
         changes = gate.verdicts(reviews, loop)
-        if not gate.breach_holds(marker, head, len(changes), loop["cap"]):
+        cap = ruled_round.cap(loop, number, head)        # #2793: +1 after a ruled round
+        if not gate.breach_holds(marker, head, len(changes), cap):
             # A raised cap or a dismissed verdict: the head is no longer parked, so the stale
             # marker must not hide it from the stall scan. Clear it (#780).
             if st.breach_clear_pending(number, head):
                 log(f"#{number} @ {head[:7]}: pending breach no longer holds "
-                    f"({len(changes)}/{loop['cap']} verdicts) — cleared")
+                    f"({len(changes)}/{cap} verdicts) — cleared")
             continue
         gate.breach(loop, st, number, head, marker.get("rounds", len(changes)),
                     marker.get("reason", "review cap reached"),
@@ -596,6 +598,13 @@ def _judge_pr(c: _Sweep, pr: dict, number: int, head: str, author: str) -> None:
         c.breach[key] = shadow_retired.reconcile(loop, st, number, head, c.breach.get(key))
     except Exception as exc:
         log(f"#{number} shadow escalation retirement failed: {type(exc).__name__}: {exc}")
+    try:
+        # #2793: an unfinished-work REJECT's ruled round, if the ruling's own delivery did not
+        # queue it (same turn key, so never twice).
+        if ruled_round.queue(loop, number, head) in gate.SCHEDULED_OUTCOMES:
+            log(f"#{number} @ {head[:7]} ruled round granted: the fixer works the ruling's list")
+    except Exception as exc:
+        log(f"#{number} ruled round check failed: {type(exc).__name__}: {exc}")
     kind = _stall_kind(c, pr, number, head, author, reviews, latest, boundary)
     if kind and c.due(stall_key(number, head, kind)):
         c.alerts.append((number, kind, (pr.get("title") or "")[:60]))
@@ -669,7 +678,7 @@ def _stall_kind(c: _Sweep, pr: dict, number: int, head: str, author: str, review
     marker = c.breach.get(f"{loop['repo']}#{number}") or {}
     # A marker that no longer holds (#780) parks nothing, ruled or not. One that holds with
     # its delivery failed is not a silent stall either: the retry owns it.
-    holds = gate.breach_holds(marker, head, len(changes), loop["cap"])
+    holds = gate.breach_holds(marker, head, len(changes), cap := ruled_round.cap(loop, number, head))
     if holds and gate.breach_delivery_status(marker, head) == "delivery-pending":
         return ""
     observed_at = c.current_heads[str(number)]["observed_at"]
@@ -682,8 +691,9 @@ def _stall_kind(c: _Sweep, pr: dict, number: int, head: str, author: str, review
     # A review-only PR has no fixer and no adjudication: changes requested is back with its author (#191).
     # Its verdicts still have a cap (review_only_cap): at it, the next move is a maintainer's.
     review_only = author in config.review_only(loop)
-    if (review_only and len(changes) >= config.review_only_cap(loop)
-            and not st.review_cap_granted(number, head, len(changes))):
+    review_capped = (review_only and len(changes) >= config.review_only_cap(loop)
+                     and not st.review_cap_granted(number, head, len(changes)))
+    if review_capped:
         # #2620: a pending request makes a maintainer's re-request send nothing. Pushes and
         # strangers' requests leave one the gate never sees, so every sweep reconciles it.
         review_asks.clear_pending_request(loop, st, number, head, len(changes), pr)
@@ -693,10 +703,9 @@ def _stall_kind(c: _Sweep, pr: dict, number: int, head: str, author: str, review
         pass                                  # human_paths: a person's approval (#478)
     elif review_only and at_head:
         pass                                  # the author's move, not a stall
-    elif (review_only and len(changes) >= config.review_only_cap(loop)
-          and not st.review_cap_granted(number, head, len(changes))):
+    elif review_capped:
         pass                                  # review cap reached: a maintainer's move
-    elif len(changes) >= loop["cap"] and head_postdates_arming and not review_only:
+    elif len(changes) >= cap and head_postdates_arming and not review_only:
         kind = _cap_spent_kind(c, number, head, len(changes))
     elif at_head and not config.unattended_fixer_push_enabled(loop):
         mins = age_min(latest.get("submitted_at"))
@@ -791,7 +800,7 @@ def _cap_spent_kind(c: _Sweep, number: int, head: str, spent: int) -> str:
     if (loop.get("adjudicator") or {}).get("route"):
         try:
             handed = gate.breach(loop, c.st, number, head, spent,
-                                 f"review cap reached — {loop['cap']} verdicts, no "
+                                 f"review cap reached — {spent} verdicts, no "
                                  "approval (raised by the watchdog at this head)")
         except Exception as exc:
             log(f"#{number} @ {head[:7]}: cap spent, hand-off failed: "

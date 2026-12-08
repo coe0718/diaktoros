@@ -35,6 +35,7 @@ from diaktoros import (  # noqa: E402
     gh,
     issue_facts,
     observer,
+    ruled_round,
     transition,
 )
 from diaktoros.util import log, silence  # noqa: E402
@@ -349,10 +350,10 @@ def _adjudicated_instead(loop: dict, st, number: int, pr_head: str, prior: int) 
     if gate.escalated(shadow_retired.reconcile(loop, st, number, pr_head, st.breach_get(number)),
                       pr_head):
         silence(f"#{number} @ {pr_head[:7]} is escalated to adjudication — no fix turn")
-    if prior + 1 >= loop["cap"]:
+    if prior + 1 >= (cap := ruled_round.cap(loop, number, pr_head)):    # #2954 review F4
         outcome = gate.breach(loop, st, number, pr_head, prior + 1,
                               f"verdict {prior + 1} returned changes requested — loop exhausted "
-                              f"({loop['cap']} reviews / {loop['cap'] - 1} fixes)")
+                              f"({cap} reviews / {cap - 1} fixes)")
         if outcome not in PARKED:
             # Shadow on #1265: nothing was parked, so the log must not say it was handed over.
             silence(f"cap reached on #{number} — but the breach was {outcome}: nothing parked, "

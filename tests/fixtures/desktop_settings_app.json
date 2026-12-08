@@ -429,6 +429,12 @@
         "default": false,
         "description": "On: the findings the adjudicator rules valid but not blocking (every one it lets through on an ACCEPT; on a REJECT or RESPEC, those apart from what the next round must fix) are filed as issues (#1864): asked for in its ruling turn, filed after the ruling by the reader, labelled adjudicator-found, at most 3 a ruling and 25 a day. Off: its follow-ups stay in the ruling comment."
       },
+      "adjudicator_ruled_round": {
+        "label": "Grant a ruled round on unfinished work",
+        "type": "bool",
+        "default": true,
+        "description": "On: when the cap is spent and the adjudicator rules REJECT because the work is unfinished (not a disagreement), the host grants one more round on its own, once per PR: a fixer turn works from the ruling's must-do list, and its head gets one more review. A change request after that round goes to the adjudicator again; a second REJECT is yours. Only on a fixer's PR, with unattended fixer pushes on. Off: every REJECT waits for you."
+      },
       "main_flake_rerun": {
         "label": "Rerun a flaky red main once",
         "type": "bool",
@@ -538,6 +544,7 @@
       "bounce_before_review": true,
       "adjudicator_approves": false,
       "adjudicator_file_issues": false,
+      "adjudicator_ruled_round": true,
       "main_flake_rerun": false,
       "update_behind": false,
       "change_proof": false,
@@ -617,6 +624,7 @@
       "bounce_before_review": "default",
       "adjudicator_approves": "default",
       "adjudicator_file_issues": "default",
+      "adjudicator_ruled_round": "default",
       "main_flake_rerun": "default",
       "update_behind": "default",
       "change_proof": "default",

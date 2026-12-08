@@ -4,7 +4,7 @@ from __future__ import annotations
 # The on/off switches `set`, `init` and the settings form each move with ``--<key> on|off`` (or
 # the form's checkbox): one list, so a new switch is added once for all three (#323).
 SWITCHES = ("review_after_ci", "fix_ci", "ci_webhook", "comment_webhook", "protection_webhook",
-            "fixer_scope_lock", "bounce_before_review", "adjudicator_approves", "adjudicator_file_issues", "change_proof",
+            "fixer_scope_lock", "bounce_before_review", "adjudicator_approves", "adjudicator_file_issues", "adjudicator_ruled_round", "change_proof",
             "main_flake_rerun", "update_behind", "review_only_update", "review_only_rerequest_grants")
 
 # key -> what the message says after "must be a JSON boolean"
@@ -21,6 +21,8 @@ _BOOLEANS = {
     "adjudicator_approves": " (true lets an ACCEPT ruling approve as the adjudicator and "
                             "dismiss the change request it overruled)",
     "adjudicator_file_issues": " (true files the findings a ruling lets through as issues)",
+    "adjudicator_ruled_round": " (false leaves an unfinished-work REJECT to the operator instead "
+                               "of granting its ruled round)",
     "change_proof": " (true runs a reviewed head's changed tests on its merge base and at the head)",
     "main_flake_rerun": " (true reruns main's failed jobs once when they look like a flake)",
     "update_behind": " (true merges the base into a behind loop PR, keeping a clean merge's approval)",

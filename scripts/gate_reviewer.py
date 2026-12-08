@@ -27,6 +27,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
+from diaktoros import ruled_round  # noqa: E402
 from diaktoros import (  # noqa: E402
     app_ingress,
     bounce,
@@ -161,7 +162,7 @@ def breach_at_cap(loop: dict, st, number: int, head: str, rounds: int) -> None:
     Only a parked outcome is logged as a handover (#1273): a ``stale`` breach (the head moved
     under the breach lock) parked nothing, and the next cap event tries the breach again."""
     outcome = gate.breach(loop, st, number, head, rounds,
-                          f"review cap reached — {loop['cap']} verdicts, no approval; another "
+                          f"review cap reached — {rounds} verdicts, no approval; another "
                           f"review would loop forever")
     if outcome not in gate.BREACH_PARKED:
         silence(f"cap reached on #{number} — but the breach was {outcome}: nothing parked, "
@@ -359,7 +360,7 @@ def check_caps(loop: dict, st, number: int, head: str, reviews: list, action: st
     # answers each verdict by pushing and asking again, up to its own verdict cap (review_only_cap).
     if author in config.review_only(loop):
         review_only_cap(loop, st, number, head, rounds, reviews, action, sender, current)
-    elif rounds >= loop["cap"]:
+    elif rounds >= ruled_round.cap(loop, number, head):     # #2793: +1 after a ruled round
         breach_at_cap(loop, st, number, head, rounds)
     return rounds
 

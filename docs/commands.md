@@ -789,6 +789,7 @@ keeps an existing loop; it does not automatically repair every missing hook/rout
 | `--bounce-before-review` | `on` \| `off` |  | send a fixer head back to the fixer before its review when the PR changes code but no test or a finding is marked not fixed (default: the plugin setting, on) |
 | `--adjudicator-approves` | `on` \| `off` |  | on an ACCEPT ruling with green checks, approve as the adjudicator login and dismiss the change request it overruled (default: the plugin setting, off) |
 | `--adjudicator-file-issues` | `on` \| `off` |  | file the findings a ruling lets through as issues, by the reader, labelled adjudicator-found (default: the plugin setting, off) |
+| `--adjudicator-ruled-round` | `on` \| `off` |  | grant one more fixer round on an unfinished-work REJECT, from the ruling's must-do list, once per PR (default: the plugin setting, on) |
 | `--change-proof` | `on` \| `off` |  | run each reviewed head's changed tests on its merge base and at the head, and show the reviewer (default: the plugin setting, off) |
 | `--main-flake-rerun` | `on` \| `off` |  | rerun main's failed CI jobs once when they look like a flake, before a red-main notice (default: the plugin setting, off) |
 | `--update-behind` | `on` \| `off` |  | merge the base into a loop PR that fell behind, keeping its approval when the merge touches nothing the PR changed (default: the plugin setting, off) |
@@ -943,6 +944,7 @@ check sequence. New loops always start with unattended fixer pushes off.
 | `--bounce-before-review` | `on` \| `off` |  | send a fixer head back to the fixer before its review when the PR changes code but no test or a finding is marked not fixed (on by default); needs unattended fixer pushes (default on) |
 | `--adjudicator-approves` | `on` \| `off` |  | on an ACCEPT ruling with green checks, approve as the adjudicator login and dismiss the change request it overruled (default off) |
 | `--adjudicator-file-issues` | `on` \| `off` |  | file the findings a ruling lets through as issues, by the reader, labelled adjudicator-found (default off) |
+| `--adjudicator-ruled-round` | `on` \| `off` |  | grant one more fixer round on an unfinished-work REJECT, from the ruling's must-do list, once per PR (default on) |
 | `--change-proof` | `on` \| `off` |  | run each reviewed head's changed tests on its merge base and at the head, and show the reviewer (default off) |
 | `--main-flake-rerun` | `on` \| `off` |  | rerun main's failed CI jobs once when they look like a flake, before a red-main notice (default off) |
 | `--update-behind` | `on` \| `off` |  | merge the base into a loop PR that fell behind, keeping its approval when the merge touches nothing the PR changed (default off) |
@@ -1062,6 +1064,7 @@ accepts these combinations, and the handler applies flags in order (unmute wins 
 | `--bounce-before-review` | `on` \| `off` |  | send an untested or unfinished fixer head back before its review; needs unattended fixer pushes |
 | `--adjudicator-approves` | `on` \| `off` |  | on an ACCEPT ruling with green checks, approve as the adjudicator login and dismiss the change request it overruled; off stops it; needs the adjudicator comment login |
 | `--adjudicator-file-issues` | `on` \| `off` |  | file the findings a ruling lets through as issues, by the reader, labelled adjudicator-found; off stops it |
+| `--adjudicator-ruled-round` | `on` \| `off` |  | an unfinished-work REJECT gets one ruled fix round; off stops it |
 | `--change-proof` | `on` \| `off` |  | run each reviewed head's changed tests on its merge base and at the head, and show the reviewer; off stops it |
 | `--main-flake-rerun` | `on` \| `off` |  | rerun main's failed CI jobs once when they look like a flake, before a red-main notice; off stops it |
 | `--update-behind` | `on` \| `off` |  | merge the base into a loop PR that fell behind, keeping its approval when the merge touches nothing the PR changed; needs unattended fixer pushes; off stops it |

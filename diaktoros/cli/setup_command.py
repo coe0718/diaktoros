@@ -297,7 +297,8 @@ def _setup_setting_argv(args, d: dict, interactive: bool) -> list[str]:
     argv += _given(args, ("review_only_update", "ci_webhook", "comment_webhook", "protection_webhook",
                           "fixer_scope_lock", "bounce_before_review",
                           "adjudicator_approves",
-                          "adjudicator_file_issues", "change_proof", "main_flake_rerun",
+                          "adjudicator_file_issues", "adjudicator_ruled_round", "change_proof",
+                          "main_flake_rerun",
                           "update_behind", "review_only_rerequest_grants"))
     if getattr(args, "acknowledge_branch_push", False):
         argv.append("--acknowledge-branch-push")
