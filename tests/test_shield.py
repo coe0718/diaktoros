@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """``cli.shield``: Ctrl-C held off for a rollback, and never left ignored after it (#2920)."""
+import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import os
 import pathlib
 import signal
