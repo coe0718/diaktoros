@@ -6,11 +6,13 @@ a rollback step, and must hand it back with the time spent taken off: restarted 
 had left when the step began, every step would push that deadline later by its own length.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import os
 import pathlib
 import signal
 import sys
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from diaktoros.cli import shield  # noqa: E402
@@ -71,6 +73,66 @@ class Timers(unittest.TestCase):
         self.assertEqual((self.fired, signal.SIGALRM in signal.sigpending()), ([], True))
         signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
         self.assertEqual(len(self.fired), 1)
+
+    def test_a_repeating_deadline_whose_handler_raises_is_still_running_after_it(self):
+        """Round 4, F4: the missed alarm was delivered before the timer was set again, so a
+        handler that raises (as a deadline's does) left no timer at all."""
+        class Deadline(Exception):
+            pass
+
+        def raises(*_):
+            self.fired.append(time.monotonic())
+            raise Deadline
+        signal.signal(signal.SIGALRM, raises)
+        signal.setitimer(signal.ITIMER_REAL, 0.2, 0.2)
+        with self.assertRaises(Deadline), shield.bounded(30):
+            time.sleep(0.5)
+        due, every = signal.getitimer(signal.ITIMER_REAL)
+        self.assertEqual((len(self.fired), every), (1, 0.2))
+        self.assertTrue(0 < due < 0.17, due)
+        self.assertIs(signal.getsignal(signal.SIGALRM), raises)
+        with self.assertRaises(Deadline):
+            time.sleep(due + 0.1)                         # the next tick still comes
+        self.assertEqual(len(self.fired), 2)
+
+    def test_an_alarm_already_pending_behind_a_block_is_theirs_and_not_a_stall(self):
+        """Round 4, F5: unblocking delivered it to this timer's handler before the block
+        began. That raised a stall at once, and left the handler and the mask changed."""
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+        self.addCleanup(signal.pthread_sigmask, signal.SIG_UNBLOCK, {signal.SIGALRM})
+        signal.raise_signal(signal.SIGALRM)
+        self.assertIn(signal.SIGALRM, signal.sigpending())
+        ran = []
+        with shield.bounded(1):
+            ran.append(signal.getsignal(signal.SIGALRM))
+        self.assertEqual(len(ran), 1, "the block ran: nothing had stalled")
+        self.assertIs(signal.getsignal(signal.SIGALRM), self.theirs)
+        self.assertIn(signal.SIGALRM, signal.pthread_sigmask(signal.SIG_BLOCK, set()))
+        self.assertEqual((self.fired, signal.SIGALRM in signal.sigpending()), ([], True))
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+        self.assertEqual(len(self.fired), 1, "theirs, once they unblock it")
+
+    def test_an_alarm_sent_from_elsewhere_during_the_step_goes_to_their_handler_after(self):
+        with shield.bounded(30):
+            os.kill(os.getpid(), signal.SIGALRM)
+            time.sleep(0.01)
+            self.assertEqual(self.fired, [], "not while this timer has the handler")
+        self.assertEqual(len(self.fired), 1)
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
+
+    def test_this_timers_own_alarm_still_ends_a_step_that_stalls(self):
+        started = time.monotonic()
+        with self.assertRaisesRegex(shield.Stalled, "not finished after 0.2s"), \
+                shield.bounded(0.2):
+            time.sleep(5)
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual((self.fired, signal.getitimer(signal.ITIMER_REAL)), ([], (0.0, 0.0)))
+        self.assertIs(signal.getsignal(signal.SIGALRM), self.theirs)
+        with shield.bounded(30):
+            own = signal.getsignal(signal.SIGALRM)
+        with patch.object(shield.time, "monotonic", return_value=time.monotonic() + 100):
+            own(signal.SIGALRM, None)         # its alarm arriving late, in the cleanup: ignored
+        self.assertEqual(self.fired, [])
 
     def test_with_no_timer_running_none_is_left_running(self):
         self.spend(0.01)

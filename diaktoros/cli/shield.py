@@ -37,44 +37,64 @@ class Stalled(Exception):
     """A step under ``bounded`` did not finish in its time, and was ended."""
 
 
+SLACK = 0.05          # an alarm this much before the limit is not this timer's
+
+
 @contextlib.contextmanager
 def bounded(seconds: float):
     """End the block with ``Stalled`` if it is still running after ``seconds``: a timer
     (SIGALRM) raises it out of whatever the block is waiting in, a blocking lock included.
 
-    The alarm handler and the signal mask are put back. So is a timer that was already
-    running, with the time spent here taken off it: one that came due during the block fires
-    as the block ends, not late by the block's length, and a repeating one keeps its beat.
+    The process may have its own use for the alarm, and gets all of it back: the handler, the
+    signal mask, and a timer that was already running with the time spent here taken off it
+    (one that came due during the block fires as the block ends, not late by the block's
+    length, and a repeating one keeps its beat). An alarm that is not this timer's, one that
+    was pending behind a block or sent meanwhile, is not taken for a stall: it is handed to
+    their handler as the block ends, or left pending if they had it blocked.
     Off the main thread nothing can be bounded this way, and the block just runs."""
+    state = {"started": None, "over": False, "owed": False}
+
     def expired(_signum, _frame):
+        if state["over"]:
+            return                            # this timer's, after the block had finished
+        began = state["started"]
+        if began is None or time.monotonic() - began < seconds - SLACK:
+            state["owed"] = True              # too early to be this timer's: theirs
+            return
         raise Stalled(f"not finished after {seconds:g}s")
     try:
         previous = signal.signal(signal.SIGALRM, expired)
     except ValueError:
         yield
         return
-    mask = signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})   # an inherited block
-    theirs, started = signal.setitimer(signal.ITIMER_REAL, seconds), time.monotonic()
+    mask, theirs = signal.pthread_sigmask(signal.SIG_BLOCK, set()), (0.0, 0.0)
     try:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})   # an inherited block
+        theirs = signal.setitimer(signal.ITIMER_REAL, seconds)
+        state["started"] = time.monotonic()
         yield
     finally:
+        state["over"] = True
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, signal.SIG_DFL if previous is None else previous)
         signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-        _resume(theirs, time.monotonic() - started)
+        spent = time.monotonic() - (state["started"] or time.monotonic())
+        _resume(theirs, spent, state["owed"])
 
 
-def _resume(theirs: tuple, spent: float) -> None:
-    """Put back the timer ``(due in, every)`` that was running ``spent`` seconds ago."""
+def _resume(theirs: tuple, spent: float, owed: bool) -> None:
+    """Put back the timer ``(due in, every)`` that was running ``spent`` seconds ago, then
+    deliver the alarm they are ``owed``. Delivery is last: their handler may raise, and the
+    timer must already be running again when it does."""
     due, every = theirs
-    if not due:
-        return
-    if spent < due:
+    if due and spent < due:
         signal.setitimer(signal.ITIMER_REAL, due - spent, every)
-        return
-    signal.raise_signal(signal.SIGALRM)       # it came due meanwhile: now, to their handler
-    if every:
-        signal.setitimer(signal.ITIMER_REAL, every - (spent - due) % every, every)
+    elif due:
+        owed = True                           # it came due meanwhile
+        if every:
+            signal.setitimer(signal.ITIMER_REAL, every - (spent - due) % every, every)
+    if owed:
+        signal.raise_signal(signal.SIGALRM)
 
 
 @contextlib.contextmanager
