@@ -8,7 +8,7 @@ It reads only ``c``, so it decides nothing ``explain`` did not already read.
 from __future__ import annotations
 
 from . import (behind_declined, config, explain, explain_red_ci, gate, pr_hold, review_asks,
-               transition)
+               ruled_round, transition)
 
 
 def next_step(c) -> tuple[str, str]:
@@ -233,16 +233,31 @@ def _next_ruling(c) -> tuple[str, str] | None:
                   "after checking the current head and review cap — no ruling is underway yet")
     elif c.upheld_fix:         # #2269: ``shadow.escalate`` off; the fixer still answers it
         kind, action = _upheld_next(c)
+    elif getattr(c, "ruled_round", None) and c.ruled_round[0] == "fixer":
+        kind, action = _ruled_round_next(c)
     elif c.ruled:
         kind = "operator"
+        spent = ruled_round.SPENT if getattr(c, "ruled_round", None) else ""
         action = (f"your decision: the adjudicator ruled {c.ruled} at head {c.short} (its comment is "
-                  "on the PR) — merge, close, or push a new head, which starts a fresh review")
+                  f"on the PR); {spent}merge, close, or push a new head, which starts a fresh review")
     elif c.parked:
         kind = "adjudication"
         action = explain._adjudication_next(c.loop, c.head, escalated_by=_below_cap_escalation(c))
     else:
         return None
     return kind, action
+
+
+def _ruled_round_next(c) -> tuple[str, str]:
+    """Next event in a ruled round (#2793): the fixer's push, or, once its turn ended with no push,
+    retry's own plan (``fixer_retry``) or a person."""
+    if c.fixer_ended:
+        rearm = f"{c.fixer_rearm[0]} re-arms it, or " if c.fixer_rearm[0] else ""
+        return "operator", (f"the ruled-round fixer turn at head {c.short} is {c.fixer_turn} with "
+                            f"no fix pushed — {rearm}the decision is yours")
+    return "fixer-push", (f"the fixer's ruled-round turn at head {c.short} does the adjudicator's "
+                          "list and pushes; that head is reviewed, and a change request on it "
+                          "goes back to the adjudicator")
 
 
 def redelivery_outcome(c) -> tuple[str, str | None, str]:

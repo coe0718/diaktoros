@@ -340,9 +340,14 @@ def _escalation(loop: dict, number: int, head: str, marker,
             "`shadow.escalate` off, this ruling's line is the hold)"))]
     if ruled:
         link = explain.ruling_link(loop, number, head, marker)
-        return [(FAILURE, f"escalated: the adjudicator ruled {ruled} at head {head[:7]}; a person "
-                          "decides (merge, close, or push a new head)"
-                          + (f"{RULING_LINK}{link}" if link else ""))]
+        link = f"{RULING_LINK}{link}" if link else ""
+        owed = ruled_round.standing(loop, number, head) if ruled == "REJECT" else None
+        if owed and owed[0] == "fixer":      # #2793: the round is the fixer's, not a person's
+            return [(PENDING, _with_turn(loop, number, head, "fixer",
+                                         ruled_round.line(head, owed[1]["must"]) + link))]
+        return [(FAILURE, f"escalated: the adjudicator ruled {ruled} at head {head[:7]}; "
+                          + (ruled_round.SPENT if owed else "") + "a person "
+                          "decides (merge, close, or push a new head)" + link)]
     if not (loop.get("adjudicator") or {}).get("route"):
         return [(FAILURE, "escalated, and this loop has no adjudicator route: a person decides")]
     return [(PENDING, _with_turn(loop, number, head, "adjudicator",

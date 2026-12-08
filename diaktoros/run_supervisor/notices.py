@@ -19,6 +19,8 @@ from . import views
 
 FEED_YOU = "you — the adjudicator never merges"
 FEED_FIXER = "fixer — it answers the upheld shadow review; the adjudicator never merges"
+FEED_RULED = "fixer — its ruled round does the ruling's list; the adjudicator never merges"
+FEED_SPENT = "you — this PR's ruled round is spent; the adjudicator never merges"
 
 
 def feed_clause(row) -> str:
@@ -43,6 +45,9 @@ class OperatorNotices:
             rows = self.rulings(run_id=run_id)
         except Exception:
             rows = []
+        ruled = self._ruled_round(rows[0]) if rows else None     # #2793
+        if ruled:
+            return FEED_RULED if ruled == 'fixer' else FEED_SPENT
         return FEED_FIXER if rows and self._fixer_answers(rows[0]) else FEED_YOU
 
     def ruling_feed(self, loop: dict, run_id: str) -> bool:
@@ -146,9 +151,7 @@ class OperatorNotices:
                 f"https://github.com/{row['repo']}/pull/{row['pr']} head={row['head']} "
                 f"run={row['run_id']} ({row['turn_key']}). PR comment: {comment}. "
                 "The adjudicator never merges, pushes or reviews; "
-                + ("it upheld the shadow review, so the fixer answers its findings and the fixed "
-                   "head is reviewed fresh. " if self._fixer_answers(row) else
-                   "the decision is yours. ") +
+                + self._next_words(row) +
                 f"Reason as written by the adjudicator (model output, not verified by the loop):\n"
                 f"{body}" + self._terms(row))
 
@@ -163,6 +166,30 @@ class OperatorNotices:
             return ''
         text = ruling_terms.comment_text(kind, ruling_terms.loaded(row))
         return f"\n\n{text}" if text else ''
+
+    def _next_words(self, row) -> str:
+        """Who acts on the ruling, as the notice says it: the fixer on an upheld shadow review or
+        in a ruled round (#2793), otherwise you, saying so when the PR's ruled round is spent."""
+        ruled = self._ruled_round(row)
+        if ruled == 'fixer':
+            return ("it ruled the work unfinished, so the fixer does the list below in one extra "
+                    "round, once for this PR, and that head is reviewed. ")
+        if self._fixer_answers(row):
+            return ("it upheld the shadow review, so the fixer answers its findings and the fixed "
+                    "head is reviewed fresh. ")
+        return ("this PR's ruled round is spent, so " if ruled else "") + "the decision is yours. "
+
+    def _ruled_round(self, row) -> str | None:
+        """This ruling's ruled round (``ruled_round.standing``, #2793): ``fixer`` while it is the
+        fixer's, ``spent`` when the PR's went to an earlier ruling; None for any other ruling, one
+        no longer the newest, or when it cannot be read (the decision is then yours)."""
+        try:
+            from .. import config
+            loop = config.by_repo(row['repo'])
+            found = ruled_round.standing(loop, int(row['pr']), row['head'], db=self.db) if loop else None
+        except Exception:
+            return None
+        return found[0] if found and found[1]['run'] == str(row['run_id']) else None
 
     def _fixer_answers(self, row) -> bool:
         """Whether this ruling hands its findings to the fixer (#2258), by the rules ``ready`` and
