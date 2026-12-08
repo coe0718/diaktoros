@@ -837,13 +837,20 @@ writes no installed loop. A config, route, gate-shim or hook step that fails tak
 can leave a partial install. This is not one atomic transaction across
 GitHub, routes and cron. Follow the failure output before retrying.
 
-**Ctrl-C takes an install back.** Interrupted between its first write and its last, `init`
-undoes what it had written, in reverse: the hooks it created (once the hook step has begun),
-the gate shims, the routes, its own record of them, and the config. It says so, and the
-interrupt then ends the command as usual. A second Ctrl-C during that rollback is held off;
-it is short, since every GitHub call in it has a timeout. A step that cannot be undone is
-named after `ROLLBACK FAILED`, and the others still are. If the config is the one left, the
-loop stays marked, as below.
+**Ctrl-C takes an install back.** Interrupted between its first write and the removal of its
+marker, `init` puts back what it had written, in reverse: the hooks it created (once the hook
+step has begun), the gate shims, the routes, its own record of them, and the config. Each
+file is put back as it was before the install: one that was not there is removed, and one
+that was there (a gate shim another install left, say) is never removed. It says so, and the
+interrupt then ends the command as usual. A step that cannot be undone is named after
+`ROLLBACK FAILED`, and the others still are. If the config is the one left, the loop stays
+marked, as below. Once the marker is gone the install has finished, and Ctrl-C undoes
+nothing: the loop is installed.
+
+A second Ctrl-C during that rollback is held off, for ten seconds. The rollback is normally
+far shorter (every GitHub call in it has a timeout), but it can wait on a lock another
+process holds. After ten seconds Ctrl-C ends it, `NOT UNDONE` names what was left, and the
+loop stays marked.
 
 **An install that dies partway is marked.** `init` makes `~/.hermes/diaktoros.d/<id>.installing`
 before its first write and removes it once the hooks are in. If `init` dies between those points

@@ -5,31 +5,43 @@ Each of init's steps takes the earlier ones back when it fails. Ctrl-C is not a 
 then: a config with some of its routes, shims or hooks. Since #2923 that loop is marked
 unfinished and nothing runs it, but it still had to be taken back by hand or by ``setup``.
 
-``take_back`` is what ``init`` now does about it, once, around all of its steps: it undoes
+``take_back`` is what ``init`` now does about it, once, around all of its steps: it puts back
 everything an install writes, in the reverse of the order it is written, and the caller
-re-raises the interrupt. It needs no record of how far the install got, because each undo is
-written to be right for a step that never ran:
+re-raises the interrupt. It needs no record of how far the install got, because each undo
+restores what was there before the first write (``before``), which is right for a step that
+never ran:
 
     hooks         the repo hooks at this loop's route URLs. init refuses to start when any
                   exist (``_stale_hooks_refusal``, checked under the install lock), so any
                   there now are this install's. Only looked for once the hook step began.
-    gate shims    the ones no other loop needs.
+    gate shims    each file as it was: removed if it was not there, its bytes and mode put
+                  back if it was. One that was there is never removed, whoever wrote it.
     routes        each put back to what it was before (absent, on a first install).
-    route intent  the plugin's own copy of those routes: the record put back as it was
-                  (``intent_record``, read before the first write), or removed if it was not
-                  there. Only forgetting the routes would leave an empty record behind.
+    route intent  the plugin's own copy of those routes: the record as it was, or removed if
+                  it was not there. Only forgetting the routes would leave an empty record.
     config        removed: init never runs over an existing one.
 
 With the config gone, the marker goes too (``install_marker.marked``), and the next ``init``
 or ``setup`` starts from clean. A step that cannot be undone is named, and the rest still are;
 if the config is one of them the loop stays marked, and ``setup`` says how to take it back.
+
+Nothing is undone once the marker is gone: the install had finished, and undoing a finished
+install with no marker could leave an unmarked half of one. The interrupt then only stops the
+command. And the rollback can itself be ended: a lock it waits on may never be released, so
+after ``shield.GRACE`` seconds Ctrl-C works again. What was not undone by then is named, and
+the loop is still marked, as after a death.
 """
 from __future__ import annotations
 
+import os
+import pathlib
+import stat
+
 from .. import config, gh, route_intent, routes, util
+from ..config import install_marker
 from ..gate import shims as gate_shims
 from . import common as cli_common
-from .shield import shielded
+from .shield import GRACE, shielded
 
 
 def _remove_hooks(loop: dict, login: str | None) -> None:
@@ -54,51 +66,98 @@ def _remove_hooks(loop: dict, login: str | None) -> None:
                                  + ", ".join(str(hook["id"]) for hook in left))
 
 
-UNREAD = False        # a record that is there and could not be read: never replaced or removed
+ABSENT = None         # there was no such file
+UNREAD = False        # something was there that is not a readable regular file: left alone
 
 
-def intent_record(loop: dict) -> bytes | None | bool:
-    """The loop's route-intent record as it is now, for ``take_back`` to put back: its bytes,
-    ``None`` when there is none (a first install), ``UNREAD`` when it is there and unreadable."""
+def _was(path: pathlib.Path):
+    """``path`` before the install: ``(bytes, mode)``, ``ABSENT`` or ``UNREAD``."""
     try:
-        return route_intent.path(loop).read_bytes()
+        info = os.lstat(path)
     except FileNotFoundError:
-        return None
-    except (OSError, ValueError):
+        return ABSENT
+    except OSError:
+        return UNREAD
+    if not stat.S_ISREG(info.st_mode):
+        return UNREAD
+    try:
+        return path.read_bytes(), stat.S_IMODE(info.st_mode)
+    except OSError:
         return UNREAD
 
 
-def _restore_intent(loop: dict, before, names: list) -> None:
-    target = route_intent.path(loop)
-    if before is UNREAD:
+def _put_back(path: pathlib.Path, was) -> None:
+    """Make ``path`` what ``_was`` saw. Only a regular file is ever removed or replaced."""
+    now = _was(path)
+    if was is UNREAD or now is UNREAD or now == was:
+        return
+    if was is ABSENT:
+        path.unlink()
+    else:
+        util.atomic_write(path, was[0], mode=was[1])
+
+
+def before(loop: dict) -> dict:
+    """What ``take_back`` puts back, read before the install's first write: the loop's
+    route-intent record, and each gate shim file this install would write."""
+    shims = {}
+    for profile, script in gate_shims.wanted(loop):
+        try:
+            target = pathlib.Path(gate_shims.home_for(profile)) / "scripts" / script
+        except config.ConfigError:
+            continue                          # no home to write into: nothing to put back
+        shims[target] = _was(target)
+    return {"intent": _was(route_intent.path(loop)), "shims": shims}
+
+
+def _restore_intent(loop: dict, was, names: list) -> None:
+    if was is UNREAD:
         route_intent.forget(loop, names)     # what a failed step does: these routes, no more
-    elif before is None:
-        target.unlink(missing_ok=True)
-    elif not target.is_file() or target.read_bytes() != before:
-        util.atomic_write(target, before)
+    else:
+        _put_back(route_intent.path(loop), was)
 
 
-def take_back(loop: dict, previous_routes: dict, intent_before, *, hooks_as: str | None,
+def _restore_shims(shims: dict) -> None:
+    failed = []
+    for target, was in shims.items():
+        try:
+            _put_back(target, was)
+        except OSError as exc:
+            failed.append(f"{target} ({exc})")
+    if failed:
+        raise config.ConfigError("not put back: " + ", ".join(failed))
+
+
+def take_back(loop: dict, previous_routes: dict, was: dict, *, hooks_as: str | None,
               hooking: bool) -> None:
     """Undo an interrupted install of ``loop`` and say what happened. The interrupt is the
-    caller's to re-raise. ``hooking``: the hook step had begun (``hooks_as`` is its login)."""
+    caller's to re-raise. ``was`` is ``before(loop)``; ``hooking``: the hook step had begun
+    (``hooks_as`` is its login)."""
+    if not os.path.lexists(install_marker.path(loop["id"])):
+        print("\ninit interrupted after the install had finished: the loop is installed.")
+        return
     steps = [
-        ("gate shims", lambda: gate_shims.remove(loop, [
-            other for other in config.all_loops() if other["id"] != loop["id"]])),
+        ("gate shims", lambda: _restore_shims(was["shims"])),
         ("routes", lambda: routes.restore_entries(previous_routes)),
-        ("route intent", lambda: _restore_intent(loop, intent_before, list(previous_routes))),
+        ("route intent", lambda: _restore_intent(loop, was["intent"], list(previous_routes))),
         ("config", lambda: (config.config_dir() / f"{loop['id']}.json").unlink(missing_ok=True)),
     ]
     if hooking:
         steps.insert(0, ("hooks", lambda: _remove_hooks(loop, hooks_as)))
-    failed = []
-    with shielded():
-        for what, undo in steps:
-            try:
-                undo()
-            except Exception as exc:
-                failed.append(f"{what}: {exc}")
+    names, failed, at = [what for what, _ in steps], [], 0
+    try:
+        with shielded():
+            for at, (what, undo) in enumerate(steps):
+                try:
+                    undo()
+                except Exception as exc:
+                    failed.append(f"{what}: {exc}")
+    except KeyboardInterrupt:
+        print(f"\ninit interrupted, and its rollback was stopped by Ctrl-C after waiting more "
+              f"than {GRACE:g}s on {names[at]}. NOT UNDONE: {', '.join(names[at:])}"
+              + ("; FAILED: " + "; ".join(failed) if failed else "")
+              + ". The loop is still marked unfinished.")
+        raise
     print("\ninit interrupted. " + (
         "ROLLBACK FAILED — inspect before retrying: " + "; ".join(failed) if failed else
-        f"What it had written was taken back ({', '.join(what for what, _ in steps)}); "
-        "nothing is installed."))
+        f"What it had written was taken back ({', '.join(names)}); nothing is installed."))

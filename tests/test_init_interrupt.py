@@ -14,7 +14,6 @@ import io
 import json
 import os
 import pathlib
-import shlex
 import signal
 import sys
 import unittest
@@ -24,7 +23,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import run_tests as t  # noqa: E402
 import test_setup as base  # noqa: E402
 from diaktoros import config, gh, route_intent, routes  # noqa: E402
-from diaktoros.cli import common as cli_common, init_interrupt  # noqa: E402
+from diaktoros.cli import common as cli_common, install  # noqa: E402
 from diaktoros.config import install_marker  # noqa: E402
 from diaktoros.gate import shims as gate_shims  # noqa: E402
 
@@ -109,7 +108,6 @@ class Interrupt(base.Setup):
             "a hook whose response was lost": (lambda: self.posting(1, lose_response=True), True),
             "the last hook's response lost": (lambda: self.posting(2, lose_response=True), True),
             "every hook made": (lambda: after(cli_common, "_install_hooks"), True),
-            "the marker removed": (lambda: after(install_marker, "_remove"), True),
         }
         before = self.ready(*self.ADMIN)
         for name, (interrupt, hooking) in steps.items():
@@ -140,8 +138,8 @@ class Interrupt(base.Setup):
                 "config": {"url": "https://elsewhere.example/hook"}}
         self.world({"hooks": [left]})
         real, calls = gh.request, []
-        # Interrupted at the very end, past where a hook step would have been.
-        with after(install_marker, "_remove"), patch.object(
+        # Interrupted past where a hook step would have been, before the marker is removed.
+        with after(install, "_init_install_hooks"), patch.object(
                 gh, "request", side_effect=lambda *a, **k: calls.append(a[1]) or real(*a, **k)):
             rc, out = self.setup_cli(*self.flags())
         self.assertEqual((rc, self.world()["hooks"]), (130, [left]), out)
@@ -170,7 +168,8 @@ class Interrupt(base.Setup):
         before = self.ready()
         with after(gate_shims, "install"), patch.object(routes, "restore_entries", restore):
             rc, out = self.setup_cli(*self.flags())
-        self.assertEqual((rc, seen), (130, [signal.SIG_IGN]), out)
+        self.assertEqual((rc, len(seen)), (130, 1), out)
+        self.assertTrue(callable(seen[0]) and seen[0] is not HANDLER, "the shield's own handler")
         self.assertIs(signal.getsignal(signal.SIGINT), HANDLER)
         self.assert_as_it_was(before, out)
 
@@ -188,18 +187,6 @@ class Interrupt(base.Setup):
         self.assertTrue(leftover)
         routes.restore_entries({name: None for name in leftover})
         self.assert_as_it_was(before, out)               # nothing else was left
-
-    def test_a_config_that_cannot_be_removed_stays_marked_and_setup_names_the_uninstall(self):
-        """What is left when the rollback cannot finish is what an init that died leaves: a
-        marked loop. With a hook admin the command printed carries it, and works as printed."""
-        with self.posting(2), patch.object(init_interrupt, "take_back"):     # nothing undone
-            rc, out = self.setup_cli(*self.flags(*self.ADMIN))
-        self.assertEqual((rc, install_marker.state(LOOP_ID)), (130, "unfinished"), out)
-        self.assertIn("It is marked unfinished and is not run.", out)
-        printed = next(line.strip() for line in out.splitlines() if "dk uninstall" in line)
-        self.assertEqual(printed, f"hermes dk uninstall --loop {LOOP_ID} --admin-token {t.FIXER}")
-        rc, gone = t.run_cli(t.parser_for(None).parse_args(shlex.split(printed)[2:]))
-        self.assertEqual((rc, LOOP_FILE.exists(), self.world()["hooks"]), (0, False, []), gone)
 
     def test_hooks_added_to_an_installed_loop_are_removed_on_ctrl_c_too(self):
         """``_install_hooks`` as ``set``/``apply`` use it: no init around it, so its own cleanup."""

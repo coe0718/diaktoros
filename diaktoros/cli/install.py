@@ -893,7 +893,8 @@ def _init_install(args, raw: dict) -> tuple | int:
     watchdog job) reports its own failure and is redone by ``setup`` or by hand.
 
     Ctrl-C between those steps is not a death: everything written is taken back and the
-    interrupt goes on to the caller (``init_interrupt``, #2920)."""
+    interrupt goes on to the caller (``init_interrupt``, #2920). Once the marker is gone the
+    install has finished, and nothing is taken back."""
     if isinstance(verified := _init_verify(args, raw), int):
         return verified
     loop, _shim_lines = verified
@@ -901,7 +902,7 @@ def _init_install(args, raw: dict) -> tuple | int:
         return code
     previous_config = None
     previous_routes = {name: routes.route(name) for name in cli_common._routes_of(loop).values()}
-    hooking, intent_before = False, init_interrupt.intent_record(loop)
+    hooking, was = False, init_interrupt.before(loop)
     with install_marker.marked(loop["id"]) as finished:
         try:
             if isinstance(written := _init_write(loop, previous_config, previous_routes), int):
@@ -917,7 +918,7 @@ def _init_install(args, raw: dict) -> tuple | int:
                 return hook_lines
             still_marked = finished()
         except KeyboardInterrupt:
-            init_interrupt.take_back(loop, previous_routes, intent_before,
+            init_interrupt.take_back(loop, previous_routes, was,
                                      hooks_as=args.admin_token, hooking=hooking)
             raise
         if still_marked:
