@@ -286,29 +286,15 @@ def ruled_round_section(loop: dict, row) -> str:
 
 
 def ruled_scope_section(loop: dict, row, reviews) -> str:
-    """The scope of a review, or a ruling, after the PR's ruled round (#2793 part 2,
-    ``ruled_round.after``): what blocks is the adjudicator's list and the round's own changes;
-    any other finding is a follow-up. Empty for a fixer, a first look with no reviews (``try``,
-    ``corpus``), and a head no ruled round came before. Unreadable: ``RetryableError``, and the
-    launch waits."""
+    """The scope of a review, or a ruling, after the PR's ruled round, with the round's diff
+    (``ruled_scope``, #2793 part 2). Empty for a fixer, a first look with no reviews (``try``,
+    ``corpus``), and a head that is not the round's descendant. Unreadable: ``RetryableError``,
+    and the launch waits."""
+    from .. import ruled_scope
     if row['seat'] == 'fixer' or not reviews:
         return ''
-    found = ruled_round.after(loop, row['pr'], row['head'])
-    if found is None:
-        return ''
-    since = (f"The ruled round's changes are the commits after head {found['head']}, where the "
-             "adjudicator ruled REJECT because the work was unfinished and the host granted one "
-             "extra round, once for this PR, to do this list:\n\n" + ruled_round.items(found['must']))
-    if row['seat'] == 'reviewer':
-        return ("\n\n## A ruled round's review (#2793)\n\n" + since + "\n\nBlock only on an item of "
-                "this list that is not done, or on a defect in a line those commits changed. Any "
-                "other finding, new or carried over, is issue tier in this round: file it as a "
-                "follow-up issue and list it under **Issues filed**, never as a change request, so "
-                "the round can finish. A change request on this head goes back to the adjudicator.")
-    return ("\n\n## After the ruled round (#2793)\n\n" + since + "\n\nThis change request came on "
-            "the round's work. Findings outside this list and outside those commits do not block: "
-            "rule them follow-ups, never the reason for a REJECT. The round is spent: a REJECT "
-            "now goes to a person, and no further round is granted.")
+    found = ruled_scope.scope(loop, row['pr'], row['head'])
+    return ruled_scope.section(row['seat'], found) if found else ''
 
 
 def reviewer_sections(loop: dict, row) -> str:

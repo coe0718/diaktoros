@@ -182,14 +182,26 @@ class OperatorNotices:
     def _ruled_round(self, row) -> str | None:
         """This ruling's ruled round (``ruled_round.standing``, #2793): ``fixer`` while it is the
         fixer's, ``spent`` when the PR's went to an earlier ruling; None for any other ruling, one
-        no longer the newest, or when it cannot be read (the decision is then yours)."""
+        no longer the newest, or when it cannot be read (the decision is then yours). The fixer's
+        only while the PR is still open at the ruled head when the notice goes out (the outbox
+        may send late) and its turn has not ended unanswered (#2959 review F4), as
+        ``_fixer_answers`` reads an upheld review's fix."""
         try:
-            from .. import config
+            from .. import config, gh
             loop = config.by_repo(row['repo'])
             found = ruled_round.standing(loop, int(row['pr']), row['head'], db=self.db) if loop else None
+            if not found or found[1]['run'] != str(row['run_id']):
+                return None
+            if found[0] == 'spent':
+                return 'spent'
+            live = gh.pr(loop, int(row['pr']))
+            if (not isinstance(live, dict) or live.get('state') != 'open'
+                    or (live.get('head') or {}).get('sha') != row['head']):
+                return None
+            key = ruled_round.key_for(found[1]['run'])
+            return None if ruled_round.turn_ended(loop, int(row['pr']), key, db=self.db) else 'fixer'
         except Exception:
             return None
-        return found[0] if found and found[1]['run'] == str(row['run_id']) else None
 
     def _fixer_answers(self, row) -> bool:
         """Whether this ruling hands its findings to the fixer (#2258), by the rules ``ready`` and

@@ -5,6 +5,7 @@ The reviewer numbers each blocking finding in its review body, one per line::
     F1 [test]: path/to/file.py: what is wrong   (a new finding, with its category)
     F2: missed earlier: what is wrong           (new, but about code not changed this round)
     F1: fixed | open | withdrawn [reason]       (the state of an earlier finding)
+    F1: deferred #N                             (outside a ruled round's scope, filed as #N)
 
 From the second round on, the review must give a state to every finding still open, and a new
 finding must cite a file changed in that round or say ``missed earlier`` (the stats count those
@@ -17,7 +18,11 @@ import re
 import time
 import unicodedata
 
-STATES = ("fixed", "open", "withdrawn")
+STATES = ("fixed", "open", "withdrawn", "deferred")
+# #2793: ``deferred`` closes a still-valid finding outside a ruled round's scope, as a follow-up
+# issue filed from the PR; the broker accepts it only there (``ruled_scope.deferred_refusal``).
+CLOSED = ("fixed", "withdrawn", "deferred")
+_WORDS = "|".join(STATES)
 MISSED = "missed earlier"
 # What kind of defect a blocking finding is (#220): the reviewer tags it after the id,
 # `F1 [test]: …`. No tag, or one not listed, is `other`. The weekly report counts the findings a
@@ -27,13 +32,13 @@ _TAG = r"(?:\[[A-Za-z-]+\][\s:]*)?"
 _CATEGORY = re.compile(r"^\s*\[([A-Za-z-]+)\]")
 _LINE = re.compile(r"^\s*(?:[-*]\s*)?(?:\*\*)?(F\d+)\b(.*)$")
 _ID = re.compile(r"F\d+")                  # an id the parser makes, of any length
-_STATUS = re.compile(r"^[\s:*\-–—]*" + _TAG + r"(fixed|open|withdrawn)\b", re.IGNORECASE)
+_STATUS = re.compile(r"^[\s:*\-–—]*" + _TAG + rf"({_WORDS})\b", re.IGNORECASE)
 
 
 # For an id not yet known a state needs the word to be the whole line plus an optional reason:
 # 'F3: open file handle leaks' and 'F4: Fixed-size buffer' are new findings, not states.
 # check_citations parses without the known ids, so a tagged state line must read as one here too.
-_BARE_STATUS = re.compile(r"^[\s:*\-–—]*" + _TAG + r"(fixed|open|withdrawn)(?:\*\*)?(?:\s*$|\s*[:;,.(]|\s+[-–—]\s)",
+_BARE_STATUS = re.compile(r"^[\s:*\-–—]*" + _TAG + rf"({_WORDS})" + r"(?:\*\*)?(?:\s*$|\s*[:;,.(]|\s+[-–—]\s)",
                           re.IGNORECASE)
 
 
@@ -52,7 +57,7 @@ def parse(body: str, known=()) -> list[tuple[str, str, str]]:
     return out
 
 
-_REASON_LEAD = re.compile(r"^[\s:*\-–—]*" + _TAG + r"(?:fixed|open|withdrawn)\b(?:\*\*)?[\s:;,.(\-–—]*",
+_REASON_LEAD = re.compile(r"^[\s:*\-–—]*" + _TAG + rf"(?:{_WORDS})" + r"\b(?:\*\*)?[\s:;,.(\-–—]*",
                           re.IGNORECASE)
 
 
@@ -123,8 +128,10 @@ def cites(rest: str, name: str) -> bool:
     return re.search(_PATH_START + re.escape(name) + r"(?![\w-]|\.\w)", rest) is not None
 
 
-def check(loop: dict, entry: dict, number: int, head: str, body: str, verdict: str = "") -> str:
-    """The reason this review must be refused, or ''. Reads only; writes nothing."""
+def check(loop: dict, entry: dict, number: int, head: str, body: str, verdict: str = "",
+          db=None) -> str:
+    """The reason this review must be refused, or ''. Reads only; writes nothing. ``db``: the
+    run ledger a ``deferred`` state is checked against (the production one when None)."""
     known = entry.get("findings") if isinstance(entry.get("findings"), dict) else {}
     lines = parse(body, known)
     # #2199: a first-round body that gave states or repeated an id cost shadow turns their steps.
@@ -153,11 +160,17 @@ def check(loop: dict, entry: dict, number: int, head: str, body: str, verdict: s
         else:
             new.append((fid, rest))
     if verdict == "APPROVE":
-        still = [f for f in open_ids(entry) if stated.get(f) not in ("fixed", "withdrawn")]
+        still = [f for f in open_ids(entry) if stated.get(f) not in CLOSED]
         still += [fid for fid, _ in new]
         if still:
             return (f"cannot APPROVE with open finding(s) {', '.join(sorted(set(still)))}: mark each "
                     "one fixed or withdrawn, or request changes; nothing was written, resubmit")
+    deferred = {fid: rest for fid, kind, rest in lines if kind == "deferred" and fid in known}
+    if deferred:
+        from . import ruled_scope
+        reason = ruled_scope.deferred_refusal(loop, number, head, deferred, db=db)
+        if reason:
+            return reason
     if later:
         omitted = [f for f in open_ids(entry) if f not in stated]
         if omitted:

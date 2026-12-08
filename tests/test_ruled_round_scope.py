@@ -19,15 +19,28 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_fixer_gating as fg  # noqa: E402
 import test_ruled_round as rr  # noqa: E402
-from diaktoros import config, gate, gh, ruled_round, run_supervisor  # noqa: E402
+from diaktoros import config, gate, gh, ruled_round, ruled_scope, run_supervisor  # noqa: E402
 from diaktoros.run_supervisor import notices, turn_prompts  # noqa: E402
 
 NEXT, MUST = rr.NEXT, rr.MUST
 FIXER_PR = {**fg.LIVE, "user": {"login": "fixer"}}
 
 
+PATCH = "@@ -10,2 +10,3 @@\n context\n+added_by_the_round()\n"
+ROUND = [{"filename": "src/round.py", "status": "modified", "patch": PATCH},
+         {"filename": "assets/logo.png", "status": "modified"}]           # binary: no patch
+
+
 def fixer_pr():
     return mock.patch.object(gh, "pr", return_value=FIXER_PR)
+
+
+def compared(status="ahead", files=ROUND, answer=200):
+    """GitHub's compare from the ruled head to this one (``ruled_scope.scope``); ``answer`` an
+    HTTP status other than 200 is a failed read."""
+    data = {"status": status, "files": files} if answer == 200 else None
+    return mock.patch.multiple(gh, api=mock.Mock(return_value=data),
+                               last_status=mock.Mock(return_value=answer))
 
 
 class Standing(rr.Base):
@@ -44,6 +57,15 @@ class Standing(rr.Base):
         self.rejected()                                              # a second unfinished REJECT
         how, found = self.standing()
         self.assertEqual((how, found["must"]), ("spent", MUST))
+
+    def test_a_disagreement_after_the_round_finds_it_spent(self):
+        # #2959 review F6: every REJECT after the round is a person's, and says so.
+        self.grant(key=self.key(self.rejected()))
+        self.rejected(kind="disagreement")
+        how, found = self.standing()
+        self.assertEqual((how, found["must"], found["run"]), ("spent", [], f"r{self.n}"))
+        self.rejected(verdict="ACCEPT")
+        self.assertIsNone(self.standing())                           # not a REJECT
 
     def test_nothing_where_no_round_is_the_hosts_to_grant(self):
         self.rejected(kind="disagreement")
@@ -110,7 +132,7 @@ class Prompts(rr.Base):
                 mock.patch.object(gate, "verdicts", return_value=[]), \
                 mock.patch.object(ruled_round, "cap", return_value=4), \
                 mock.patch.object(turn_prompts.prompts, "render_isolated",
-                                  return_value="TEMPLATE"):
+                                  return_value="TEMPLATE"), compared():
             return str(turn_prompts.isolated_prompt(
                 self.loop, row, rr.changes(3) if reviews is None else reviews, change=change))
 
@@ -122,8 +144,12 @@ class Prompts(rr.Base):
         self.assertIn(f"the commits after head {fg.HEAD}", text)
         self.assertIn("Block only on an item of this list", text)
         self.assertIn("file it as a follow-up issue", text)
+        self.assertIn("`Fn: deferred #N`", text)
+        self.assertIn("`not met`, and a failing required check, still block", text)
         for n, item in enumerate(MUST, 1):
             self.assertIn(f"{n}. {item}", text)
+        self.assertIn("+added_by_the_round()", text)                 # F2: the round's own diff
+        self.assertIn("so every line counts as changed in the round: `assets/logo.png`", text)
         self.assertNotIn("ruled round", self.prompt("reviewer", reviews=[]))   # a first look
 
     def test_the_ruling_after_the_round_says_outside_findings_do_not_block(self):
@@ -133,12 +159,125 @@ class Prompts(rr.Base):
         self.assertIn("do not block", text)
         self.assertIn("a REJECT now goes to a person", text)
         self.assertIn(f"1. {MUST[0]}", text)
+        self.assertIn("+added_by_the_round()", text)                 # F2: the adjudicator too
         self.assertNotIn("After the ruled round", self.prompt("fixer"))
 
     def test_an_unreadable_ledger_waits_rather_than_run_unscoped(self):
         self.grant(key=self.key(self.rejected()))
         with rr.unreadable(), self.assertRaises(run_supervisor.RetryableError):
             self.prompt("reviewer")
+
+
+class Scope(rr.Base):
+    """#2959 review F2, F3: the round is read from GitHub's compare, for a descendant only."""
+
+    def scope(self, **kw):
+        with compared(**kw):
+            return ruled_scope.scope(self.loop, 7, NEXT, db=self.db)
+
+    def setUp(self):
+        super().setUp()
+        self.grant(key=self.key(self.rejected()))
+
+    def test_only_a_descendant_of_the_ruled_head_is_scoped(self):
+        found = self.scope()
+        self.assertEqual((found["head"], found["must"], found["files"], found["cut"]),
+                         (fg.HEAD, MUST, ROUND, False))
+        for status in ("behind", "diverged", "identical"):           # a force-push elsewhere
+            with self.subTest(status=status):
+                self.assertIsNone(self.scope(status=status))
+        many = [{"filename": f"f{i}.py", "patch": "+z"} for i in range(300)]
+        self.assertTrue(self.scope(files=many)["cut"])               # GitHub's cap: maybe cut
+        self.assertFalse(self.scope(files=many[:299])["cut"])
+        self.assertIsNone(self.scope(answer=404))                    # no shared history
+        self.assertIsNone(self.scope(answer=422))
+
+    def test_a_compare_that_cannot_be_read_waits(self):
+        for answer in (500, None):
+            with self.subTest(answer=answer), self.assertRaises(run_supervisor.RetryableError):
+                self.scope(answer=answer)
+
+    def test_the_diff_counts_more_as_changed_never_less(self):
+        def diff(files):
+            return ruled_scope.round_diff({"head": fg.HEAD, "files": files,
+                                           "cut": len(files) >= 300})
+        text = diff(ROUND)
+        self.assertIn("```diff\n" + PATCH.rstrip("\n") + "\n```", text)
+        self.assertNotIn("`src/round.py`, ", text.split("no patch shown")[1])
+        big = [{"filename": "a.py", "patch": "+x" * (ruled_scope.PATCH_MAX // 2 + 1)},
+               {"filename": "b.py", "patch": "+y\n"}]
+        text = diff(big)
+        self.assertIn("every line counts as changed in the round: `a.py`", text)   # past budget
+        self.assertIn("+y", text)
+        self.assertIn("any file of the PR counts as changed",
+                      diff([{"filename": f"f{i}.py", "patch": "+z"} for i in range(300)]))
+        self.assertNotIn("any file of the PR", text)
+
+
+class Deferred(rr.Base):
+    """#2959 review F1: a finding outside the round's scope closes as ``deferred #N``, an issue
+    filed from this PR, through the real broker's findings check."""
+
+    def setUp(self):
+        super().setUp()
+        from diaktoros import state as state_mod
+        self.state = state_mod.state_for(self.loop)
+        self.state.findings_put(7, {"last_head": fg.HEAD, "findings": {
+            "F1": {"state": "open", "text": "x", "head": fg.HEAD},
+            "F2": {"state": "open", "text": "y", "head": fg.HEAD}}})
+
+    def filed(self, number=41):
+        self.n += 1
+        with closing(sqlite3.connect(self.db)) as con, con:
+            con.execute("INSERT INTO filed_issues(run_id,seq,repo,pr,head,title,title_key,depth,"
+                        "state,created,updated,issue_number) VALUES(?,1,?,7,?,?,?,1,'posted',0,0,?)",
+                        (f"f{self.n}", fg.REPO, NEXT, f"t{self.n}", f"t{self.n}", number))
+
+    def check(self, body, verdict="APPROVE", requirements="", **kw):
+        from diaktoros import issue_facts
+        from diaktoros.broker import ipc as broker_ipc
+        scope = broker_ipc.RunScope(fg.REPO, 7, NEXT, "reviewer", "fix-7", ledger_db=self.db)
+        server = broker_ipc.RunBroker(self.loop, scope, self.st.dir)
+        with compared(**kw), mock.patch.object(issue_facts, "check", return_value=requirements):
+            try:
+                server._check_findings(verdict, body)
+            except broker_ipc.ProtocolError as exc:
+                return str(exc)
+        return ""
+
+    def test_an_approve_with_a_deferred_finding_in_a_ruled_round(self):
+        self.grant(key=self.key(self.rejected()))
+        self.filed(41)
+        self.assertEqual(self.check("F1: fixed\nF2: deferred #41"), "")
+        self.assertIn("cannot APPROVE with open finding(s) F2", self.check("F1: fixed\nF2: open"))
+        # An unmet requirement of the closing issue still refuses the APPROVE in a ruled round.
+        self.assertEqual(self.check("F1: fixed\nF2: deferred #41", requirements="not met"),
+                         "not met")
+
+    def test_deferred_only_in_a_ruled_round_and_only_to_an_issue_filed_here(self):
+        self.filed(41)
+        self.assertIn("only for the review of a ruled round's head",
+                      self.check("F1: fixed\nF2: deferred #41"))            # no round
+        self.grant(key=self.key(self.rejected()))
+        self.assertIn("only for the review of a ruled round's head",
+                      self.check("F1: fixed\nF2: deferred #41", status="diverged"))
+        for body in ("F1: fixed\nF2: deferred #99", "F1: fixed\nF2: deferred"):
+            with self.subTest(body=body):
+                self.assertIn("F2: deferred needs the number of an issue filed from this PR",
+                              self.check(body))
+        self.assertIn("retry shortly", self.check("F1: fixed\nF2: deferred #41", answer=500))
+
+    def test_it_is_closed_in_the_record_and_the_reports(self):
+        from diaktoros import findings, history_render, stats
+        entry = findings.apply(self.state.findings_get(7), NEXT, "F1: fixed\nF2: deferred #41")
+        self.assertEqual(findings.open_ids(entry), [])
+        self.assertEqual(entry["findings"]["F2"]["state"], "deferred")
+        item = {**entry["findings"]["F2"], "at": 1.0}
+        self.assertEqual(stats.finding_outcome(item, 7, [{"pr": 7, "created": 2.0,
+                                                          "verdict": "REJECT"}], []), "deferred")
+        self.assertIn("deferred", stats.FINDING_OUTCOMES)
+        self.assertIn("deferred to a follow-up issue", history_render._end(
+            {"outcome": "deferred", "ruling": "", "id": "F2", "settled": 4}))
 
 
 class Ready(rr.Base):
@@ -159,6 +298,14 @@ class Ready(rr.Base):
         self.assertIn(f"1) {MUST[0]}; 2) {MUST[1]}", said)
         self.grant(key=self.key(at))
         self.rejected()                                              # after the round
+        [(status, said)] = self.escalation()
+        self.assertEqual(status, ready.FAILURE)
+        self.assertIn("this PR's ruled round is spent, so a person decides", said)
+
+    def test_a_disagreement_after_the_round_says_it_is_spent(self):
+        from diaktoros import ready
+        self.grant(key=self.key(self.rejected()))
+        self.rejected(kind="disagreement")
         [(status, said)] = self.escalation()
         self.assertEqual(status, ready.FAILURE)
         self.assertIn("this PR's ruled round is spent, so a person decides", said)
@@ -192,6 +339,13 @@ class Explain(rr.Base):
         self.assertIn("this PR's ruled round is spent, so the decision is yours", text)
         self.assertIn("ruled round is spent, so merge, close", text)
 
+    def test_a_disagreement_after_the_round_says_it_is_spent(self):
+        self.grant(key=self.key(self.rejected()))
+        self.rejected(kind="disagreement")
+        text = self.report()
+        self.assertIn("this PR's ruled round is spent, so the decision is yours", text)
+        self.assertIn("ruled round is spent, so merge, close", text)
+
     def test_a_round_turn_that_ended_with_no_push_is_retry_or_yours(self):
         self.grant(key=self.key(self.rejected()))
         with closing(sqlite3.connect(self.db)) as con, con:
@@ -203,11 +357,12 @@ class Explain(rr.Base):
 
 
 class Notice(rr.Base):
-    def said(self):
+    def said(self, run=None):
+        run = run or f"r{self.n}"
         sup = run_supervisor.Supervisor(self.db)
-        [row] = sup.rulings(run_id=f"r{self.n}")
+        [row] = sup.rulings(run_id=run)
         with fixer_pr(), mock.patch.object(config, "by_repo", return_value=self.loop):
-            return sup._ruling_message(row), sup.ruling_next_turn(f"r{self.n}")
+            return sup._ruling_message(row), sup.ruling_next_turn(run)
 
     def test_the_notice_hands_the_round_to_the_fixer_then_says_it_is_spent(self):
         at = self.rejected()
@@ -233,6 +388,37 @@ class Notice(rr.Base):
         self.assertIn("the decision is yours", message)
         self.assertNotIn("ruled round", message)
         self.assertEqual(feed, notices.FEED_YOU)
+
+    def test_a_disagreement_after_the_round_says_it_is_spent(self):
+        self.grant(key=self.key(self.rejected()))
+        self.rejected(kind="disagreement")
+        message, feed = self.said()
+        self.assertIn("this PR's ruled round is spent, so the decision is yours", message)
+        self.assertEqual(feed, notices.FEED_SPENT)
+
+    def test_a_late_notice_hands_nothing_to_a_fixer_that_will_not_run(self):
+        # #2959 review F4: the outbox may send after the PR closed or moved, or the turn ended.
+        from diaktoros.run_supervisor import intake
+        at = self.rejected()
+        run = f"r{self.n}"
+        sup = run_supervisor.Supervisor(self.db)
+        [row] = sup.rulings(run_id=run)
+        for name, live in (("closed", {**FIXER_PR, "state": "closed"}),
+                           ("moved", {**FIXER_PR, "head": {"sha": NEXT}}), ("unread", None)):
+            with self.subTest(name), mock.patch.object(gh, "pr", return_value=live), \
+                    mock.patch.object(config, "by_repo", return_value=self.loop):
+                self.assertIn("the decision is yours", sup._ruling_message(row))
+                self.assertEqual(sup.ruling_next_turn(run), notices.FEED_YOU)
+        self.grant(key=self.key(at))
+        with closing(sqlite3.connect(self.db)) as con, con:
+            con.execute("UPDATE runs SET state='failed' WHERE seat='fixer'")
+        for refusal, feed in (("held", notices.FEED_YOU), (None, notices.FEED_RULED)):
+            with self.subTest(refusal=refusal), \
+                    mock.patch.object(intake, "redelivery_refusal", return_value=refusal):
+                self.assertEqual(self.said(run)[1], feed)            # ended, or re-armed
+        with closing(sqlite3.connect(self.db)) as con, con:
+            con.execute("UPDATE runs SET state='running' WHERE seat='fixer'")
+        self.assertEqual(self.said(run)[1], notices.FEED_RULED)
 
 
 if __name__ == "__main__":

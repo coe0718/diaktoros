@@ -54,7 +54,19 @@ def ruling(loop: dict, number: int, head: str, db=None) -> dict | None:
     ``{"run", "created", "must", "body"}``, else None. A ledger that cannot be read raises
     ``RetryableError`` (F2): the claim and the launch then wait, never take it for an overruled
     ruling."""
-    from .run_supervisor import RetryableError, pr_facts
+    from .run_supervisor import pr_facts
+    row = _reject(loop, number, head, db)
+    if (row is None or "kind" not in row.keys() or row["kind"] != "unfinished"
+            or pr_facts.breach_rounds(row["turn_key"]) < loop["cap"]):
+        return None
+    return {"run": str(row["run_id"]), "created": float(row["created"]), "must": ruling_terms.loaded(row),
+            "body": str(row["body"] or "")}
+
+
+def _reject(loop: dict, number: int, head: str, db=None):
+    """The PR's newest ruling, when it is a REJECT at ``head`` and not a shadow escalation's;
+    else None. Raises ``RetryableError`` when the ledger cannot be read."""
+    from .run_supervisor import RetryableError
     try:
         con = _connect(db)
         if con is None:
@@ -67,12 +79,9 @@ def ruling(loop: dict, number: int, head: str, db=None) -> dict | None:
     except (sqlite3.Error, OSError) as exc:
         raise RetryableError(f"the run ledger is unreadable: {type(exc).__name__}") from exc
     if (row is None or row["head"] != head or row["verdict"] != "REJECT"
-            or "kind" not in row.keys() or row["kind"] != "unfinished"
-            or ("shadow_run" in row.keys() and row["shadow_run"])
-            or pr_facts.breach_rounds(row["turn_key"]) < loop["cap"]):
+            or ("shadow_run" in row.keys() and row["shadow_run"])):
         return None
-    return {"run": str(row["run_id"]), "created": float(row["created"]), "must": ruling_terms.loaded(row),
-            "body": str(row["body"] or "")}
+    return row
 
 
 def key_for(run: str) -> str:
@@ -115,6 +124,25 @@ def granted(loop: dict, number: int, db=None) -> dict | None:
     finally:
         con.close()
     return dict(row) if row is not None else None
+
+
+def turn_ended(loop: dict, number: int, key: str, db=None) -> bool:
+    """Whether the ruled turn ``key`` ended with no push, and no watchdog sweep re-arms it (the
+    rule ``gate.shadows.shadow_fix_turn`` reads for an upheld review's fix): the fixer no longer
+    does the round, so a person decides. False while it is queued, running, re-armed or not in
+    the ledger yet. Raises when the ledger cannot be read."""
+    from .run_supervisor import NOT_ENDED, REARMABLE, RetryableError, intake
+    con = _connect(db)
+    if con is None:
+        raise RetryableError("the run ledger is unreadable")
+    try:
+        row = con.execute("SELECT * FROM runs WHERE repo=? AND pr=? AND seat='fixer' AND "
+                          "turn_key=?", (loop["repo"], number, key)).fetchone()
+        return row is not None and row["state"] not in NOT_ENDED and not (
+            row["state"] in REARMABLE and intake.redelivery_refusal(
+                con, row, admitted=True, production=True, seat="fixer") is None)
+    finally:
+        con.close()
 
 
 def cap(loop: dict, number: int, head: str, db=None) -> int:
@@ -173,7 +201,20 @@ def standing(loop: dict, number: int, head: str, db=None) -> tuple[str, dict] | 
     when the PR's round went to an earlier ruling, so this one is a person's. None for any other
     ruling, a PR or loop with no ruled round, or a ledger that cannot be read: a person decides."""
     why, found = _owed(loop, number, head, db=db)
-    return ("fixer" if not why else why, found) if found and why in ("", "spent") else None
+    if found and why in ("", "spent"):
+        return ("fixer" if not why else why, found)
+    if found or why:
+        return None
+    from .run_supervisor import RetryableError
+    try:        # #2959 review F6: a REJECT of any other kind after the round is spent too
+        row = _reject(loop, number, head, db)
+        before = granted(loop, number, db=db) if row is not None else None
+    except (sqlite3.Error, OSError, RetryableError):
+        return None
+    if before is None or before["turn_key"] == key_for(str(row["run_id"])):
+        return None
+    return "spent", {"run": str(row["run_id"]), "created": float(row["created"]), "must": [],
+                     "body": str(row["body"] or "")}
 
 
 def after(loop: dict, number: int, head: str, db=None) -> dict | None:
