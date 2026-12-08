@@ -6,9 +6,9 @@ Ctrl-C is held off, and the handler that was there is put back after it. The cal
 re-raises the interrupt it caught, so one Ctrl-C still stops the command.
 
 It cannot trap the operator, and a rollback under it ends on its own. What runs there is
-short when all is well (file writes, and GitHub calls that each have a timeout), but it can
-wait on a lock another process holds, and that wait has no end of its own. Two things give
-it one:
+short when all is well, but it can wait on something with no end of its own: a lock another
+process holds, or a read that never returns. A GitHub call's timeout does not cover that
+either, since it starts only once the request is sent. Two things give every wait an end:
 
     ``bounded``    a step that does not finish in its time is ended by a timer, with
                    ``Stalled``, whether or not anyone is at the keyboard. This is the bound.
@@ -42,7 +42,9 @@ def bounded(seconds: float):
     """End the block with ``Stalled`` if it is still running after ``seconds``: a timer
     (SIGALRM) raises it out of whatever the block is waiting in, a blocking lock included.
 
-    The alarm handler, the signal mask and a timer that was already running are put back.
+    The alarm handler and the signal mask are put back. So is a timer that was already
+    running, with the time spent here taken off it: one that came due during the block fires
+    as the block ends, not late by the block's length, and a repeating one keeps its beat.
     Off the main thread nothing can be bounded this way, and the block just runs."""
     def expired(_signum, _frame):
         raise Stalled(f"not finished after {seconds:g}s")
@@ -52,15 +54,27 @@ def bounded(seconds: float):
         yield
         return
     mask = signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})   # an inherited block
-    running = signal.setitimer(signal.ITIMER_REAL, seconds)
+    theirs, started = signal.setitimer(signal.ITIMER_REAL, seconds), time.monotonic()
     try:
         yield
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, signal.SIG_DFL if previous is None else previous)
         signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-        if running[0]:
-            signal.setitimer(signal.ITIMER_REAL, *running)
+        _resume(theirs, time.monotonic() - started)
+
+
+def _resume(theirs: tuple, spent: float) -> None:
+    """Put back the timer ``(due in, every)`` that was running ``spent`` seconds ago."""
+    due, every = theirs
+    if not due:
+        return
+    if spent < due:
+        signal.setitimer(signal.ITIMER_REAL, due - spent, every)
+        return
+    signal.raise_signal(signal.SIGALRM)       # it came due meanwhile: now, to their handler
+    if every:
+        signal.setitimer(signal.ITIMER_REAL, every - (spent - due) % every, every)
 
 
 @contextlib.contextmanager

@@ -847,9 +847,9 @@ interrupt then ends the command as usual. A step that cannot be undone is named 
 marked, as below. Once the marker is gone the install has finished, and Ctrl-C undoes
 nothing: the loop is installed.
 
-The rollback always ends. Every GitHub call in it has a timeout, and each step on this
-host (a file, the route registry) is ended if it has not finished in ten seconds, which
-happens when another process holds a lock it needs. A second Ctrl-C is held off for the
+The rollback always ends. Each step is ended if it has not finished in its time: ten
+seconds for one on this host (a file, the route registry), which happens when another
+process holds a lock it needs, and two minutes for removing the hooks. A second Ctrl-C is held off for the
 first ten seconds and ends the rollback after that. When it is ended either way,
 `NOT UNDONE` names the step it was on and the ones after it, and the loop stays marked.
 

@@ -29,17 +29,17 @@ Nothing is undone once the marker is gone: the install had finished, and undoing
 install with no marker could leave an unmarked half of one. The interrupt then only stops the
 command.
 
-The rollback always ends. Its GitHub calls each have a timeout. Its steps on this host can
-wait on a lock another process holds (the route registry's has no timeout), so each of them
-is given ``STEP_LIMIT`` seconds and then ended (``shield.bounded``); and past
-``shield.GRACE`` seconds Ctrl-C ends it too. Either way it stops there: the step it was on
+The rollback always ends. Every step is given a time and then ended (``shield.bounded``):
+``STEP_LIMIT`` seconds for one on this host, which can wait on a lock another process holds
+(the route registry's has no timeout), and ``HOOKS_LIMIT`` for the hooks, whose GitHub calls
+have timeouts that do not cover what comes before the request (a credential, a cache
+read). Past ``shield.GRACE`` seconds Ctrl-C ends it too. Either way it stops there: the step it was on
 and the ones after it are named as not undone, the config among them, so the loop is still
 marked, as after a death. The locks themselves are untouched: a normal install waits on
 them as it always did.
 """
 from __future__ import annotations
 
-import contextlib
 import os
 import pathlib
 import stat
@@ -51,6 +51,7 @@ from . import common as cli_common
 from .shield import GRACE, Stalled, bounded, shielded
 
 STEP_LIMIT = 10.0     # seconds for one step on this host (a file, a lock) before it is ended
+HOOKS_LIMIT = 120.0   # seconds for the hook step: a few GitHub calls, each with a timeout
 
 
 def _remove_hooks(loop: dict, login: str | None) -> None:
@@ -151,7 +152,6 @@ def take_back(loop: dict, previous_routes: dict, was: dict, *, hooks_as: str | N
         ("route intent", lambda: _restore_intent(loop, was["intent"], list(previous_routes))),
         ("config", lambda: (config.config_dir() / f"{loop['id']}.json").unlink(missing_ok=True)),
     ]
-    local = [what for what, _ in steps]       # GitHub's calls have their own timeouts
     if hooking:
         steps.insert(0, ("hooks", lambda: _remove_hooks(loop, hooks_as)))
     names, failed, at = [what for what, _ in steps], [], 0
@@ -159,7 +159,7 @@ def take_back(loop: dict, previous_routes: dict, was: dict, *, hooks_as: str | N
         with shielded():
             for at, (what, undo) in enumerate(steps):
                 try:
-                    with bounded(STEP_LIMIT) if what in local else contextlib.nullcontext():
+                    with bounded(HOOKS_LIMIT if what == "hooks" else STEP_LIMIT):
                         undo()
                 except Stalled:
                     raise

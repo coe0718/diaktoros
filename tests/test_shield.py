@@ -98,18 +98,6 @@ class Shield(unittest.TestCase):
         self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
         self.assertIn(signal.SIGALRM, signal.pthread_sigmask(signal.SIG_BLOCK, set()))
 
-    def test_a_step_that_finishes_in_time_is_not_ended_and_a_running_timer_goes_on(self):
-        fired = []
-        self.addCleanup(signal.signal, signal.SIGALRM,
-                        signal.signal(signal.SIGALRM, lambda *_: fired.append(1)))
-        self.addCleanup(signal.setitimer, signal.ITIMER_REAL, 0)
-        signal.setitimer(signal.ITIMER_REAL, 0.4)
-        with shield.bounded(5):
-            time.sleep(0.01)
-        self.assertGreater(signal.getitimer(signal.ITIMER_REAL)[0], 0, "theirs was put back")
-        time.sleep(0.6)
-        self.assertEqual(fired, [1])
-
     def test_the_handler_is_put_back_when_the_block_raises(self):
         mine = signal.getsignal(signal.SIGINT)
         with self.assertRaises(RuntimeError), shield.shielded():

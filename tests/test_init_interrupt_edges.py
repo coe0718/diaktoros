@@ -8,6 +8,9 @@ there before the install, the config cannot be removed, the rollback itself is e
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import contextlib
+import io
+import os
 import pathlib
 import shlex
 import signal
@@ -21,7 +24,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import run_tests as t  # noqa: E402
 import test_init_interrupt as base  # noqa: E402
 from diaktoros import config, routes  # noqa: E402
-from diaktoros.cli import common as cli_common, init_interrupt  # noqa: E402
+from diaktoros.cli import common as cli_common, hook_rollback, init_interrupt  # noqa: E402
 from test_shield import HOLD  # noqa: E402
 from diaktoros.config import install_marker  # noqa: E402
 from diaktoros.gate import shims as gate_shims  # noqa: E402
@@ -176,6 +179,59 @@ class Edges(base.Interrupt):
         holders[0].kill()
         holders[0].wait()
         self.uninstall_as_printed(out, "")
+
+    def never_returns(self):
+        """A read that waits for good, as a stalled credential or cache read would."""
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, reader)
+        self.addCleanup(os.close, writer)
+        os.read(reader, 1)
+
+    def test_a_hook_cleanup_stuck_before_any_request_is_ended_and_the_loop_stays_marked(self):
+        """Round 3, F3: the hook step was left out of the bound, on the grounds that GitHub
+        calls time out. That timeout starts when the request is sent; a read before it (the
+        credential, the cache) can wait for good, and held the install lock with it."""
+        real, real_hooks, armed = cli_common._install_hooks, cli_common._loop_hooks, []
+
+        def then_ctrl_c(*args, **kwargs):
+            real(*args, **kwargs)
+            armed.append(True)
+            raise KeyboardInterrupt
+        started = time.monotonic()
+        with patch.object(cli_common, "_install_hooks", then_ctrl_c), \
+                patch.object(cli_common, "_loop_hooks", lambda *a, **k: (
+                    self.never_returns() if armed else real_hooks(*a, **k))), \
+                patch.object(init_interrupt, "HOOKS_LIMIT", 0.4):
+            rc, out = self.setup_cli(*self.flags(*self.ADMIN))
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual((rc, install_marker.state(LOOP_ID)), (130, "unfinished"), out)
+        self.assertIn("\ninit interrupted, and its rollback was stopped: hooks was not finished "
+                      "after 0.4s. NOT UNDONE: hooks, gate shims, routes, route intent, config. "
+                      "The loop is still marked unfinished.\n", out)
+        self.assertEqual(len(self.world()["hooks"]), 2, "still there, with the loop that owns them")
+        self.assertGreaterEqual(init_interrupt.HOOKS_LIMIT, 60, "room for its GitHub calls")
+        self.uninstall_as_printed(out, f" --admin-token {t.FIXER}")
+
+    def test_the_hook_installers_own_cleanup_is_ended_too_and_says_hooks_may_remain(self):
+        self.assertEqual(self.setup_cli(*self.flags())[0], 0)
+        loop, real, calls = config.load_id(LOOP_ID), cli_common._hook_listing, []
+
+        def listing(*args, **kwargs):                    # the first is the baseline, before
+            calls.append(1)
+            return real(*args, **kwargs) if len(calls) == 1 else self.never_returns()
+        said, started = io.StringIO(), time.monotonic()
+        with self.posting(2), patch.object(cli_common, "_hook_listing", listing), \
+                patch.object(hook_rollback, "LIMIT", 0.4), \
+                self.assertRaises(KeyboardInterrupt), contextlib.redirect_stdout(said):
+            cli_common._install_hooks(loop, t.FIXER)
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual(said.getvalue(), "interrupted while creating hooks: ROLLBACK FAILED: the "
+                         "hook cleanup was not finished after 0.4s; hooks it created may still "
+                         "be there\n")
+        self.assertEqual(len(self.world()["hooks"]), 1)
+        self.assertIs(signal.getsignal(signal.SIGINT), base.HANDLER)
+        t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID, *self.ADMIN]))
+        self.assertEqual(self.world()["hooks"], [])
 
 
 for _name in dir(base.Interrupt):      # each module runs its own tests
