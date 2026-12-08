@@ -17,7 +17,7 @@ import test_try_command  # noqa: E402
 import test_try_turn  # noqa: E402
 from diaktoros import seat_model, wizard_steps  # noqa: E402
 from diaktoros.trusted_fetch import FetchDenied  # noqa: E402
-from diaktoros.cli import setup_command, start_command, start_profile  # noqa: E402
+from diaktoros.cli import setup_command, start_command, start_profile, start_resume  # noqa: E402
 
 TOKEN = test_try_command.TOKEN
 REPO_Q = "GitHub repository (owner/name), or a pull request's address:"
@@ -31,6 +31,7 @@ class Start(unittest.TestCase):
         self.c = test_try_command.Command("test_it_prints_the_review_what_it_looked_at_and_what_it_is_not")
         self.c.setUp()
         self.addCleanup(self.c.doCleanups)
+        self.addCleanup(start_resume.forget)      # what one test's wizard kept is not the next one's
         self.turn = self.c.turn
         self.prompts, self.setups = [], []
         self.terminal = True
@@ -65,9 +66,14 @@ class Start(unittest.TestCase):
             exc.close()        # as the transport does: it holds a response open
             raise FetchDenied("GitHub response unavailable") from exc
 
-    def start(self, *argv, typed=(), env=None):
-        """``(exit status, output)`` for ``hermes dk start ARGV`` with ``typed`` at the keyboard."""
+    def start(self, *argv, typed=(), env=None, again=False):
+        """``(exit status, output)`` for ``hermes dk start ARGV`` with ``typed`` at the keyboard.
+
+        Each run starts with nothing kept from the one before, as on a host that has not run
+        it, unless ``again``: then it is the same person coming back (``test_start_resume``)."""
         keys = list(typed)
+        if not again:
+            start_resume.forget()
 
         def ask(kind):
             def read(prompt=""):
