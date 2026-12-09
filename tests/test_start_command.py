@@ -543,17 +543,18 @@ sys.exit(status.get(verb, 0))
                                env=self.env)
         self.assertEqual(code, 2, out)
         self.assertEqual(self.ran(log), ["-p default profile create rev", "-p rev model"])
-        self.assertIn("   `hermes -p rev model` exited with status 3.\n   Then run `hermes dk "
+        self.assertIn("   `hermes -p rev model` exited with status 3.\n   Then run `hermes -p default dk "
                       "start` again. By hand: hermes -p rev model\n", out)
         self.assertIn("   Hermes can choose its model now: hermes -p rev model\n", out,
                       "asked again, the profile is there and only the picker is offered")
 
     def test_saying_no_runs_nothing_and_says_what_to_run_by_hand(self):
+        # #2947: the restart names the default profile; a bare one would launch a sticky other.
         log = self.hermes()
         code, out = self.start(typed=["acme/widgets", TOKEN, "7", "rev", "n", "rev", "no", "rev",
                                       "N", "left"], env=self.env)
         self.assertEqual((code, self.ran(log), self.left), (2, [], ["left"]), out)
-        self.assertEqual(out.count("   Then run `hermes dk start` again. By hand: hermes -p default "
+        self.assertEqual(out.count("   Then run `hermes -p default dk start` again. By hand: hermes -p default "
                                    "profile create rev; then hermes -p rev model\n"), 3)
         self.assertFalse("answer" in self.turn.seen)
 
@@ -564,7 +565,7 @@ sys.exit(status.get(verb, 0))
         self.assertEqual(code, 0, out)
         self.assertEqual(self.ran(log), ["-p default profile create rev", "-p vex model"],
                          "no model was chosen for a profile that was not made")
-        self.assertIn("   `hermes -p default profile create rev` exited with status 1.\n   Then run `hermes "
+        self.assertIn("   `hermes -p default profile create rev` exited with status 1.\n   Then run `hermes -p default "
                       "dk start` again. By hand: hermes -p default profile create rev; then hermes -p rev "
                       "model\n", out)
 
@@ -579,7 +580,7 @@ sys.exit(status.get(verb, 0))
                                    env={"DIAKTOROS_HERMES": str(path)})
             self.assertEqual(code, 2, out)
             self.assertIn(f"   `hermes -p default profile create rev` could not be started ({kind}).\n"
-                          "   Then run `hermes dk start` again. By hand:", out)
+                          "   Then run `hermes -p default dk start` again. By hand:", out)
             self.assertNotIn("Traceback", out)
         self.assertEqual(self.ran(log), [])
 
@@ -676,7 +677,7 @@ sys.exit(status.get(verb, 0))
         with mock.patch.object(start_profile.cli_common, "_hermes_bin", return_value=None):
             code, out = self.start(typed=["acme/widgets", TOKEN, "7", "rev", "rev", "rev", "left"])
         self.assertEqual((code, self.left), (2, ["left"]), out)
-        self.assertIn("   There is no `hermes` on PATH here to run that with.\n   Then run `hermes "
+        self.assertIn("   There is no `hermes` on PATH here to run that with.\n   Then run `hermes -p default "
                       "dk start` again. By hand: hermes -p default profile create rev; then hermes -p rev "
                       "model\n", out)
         self.assertNotIn("Run that now?", out)
