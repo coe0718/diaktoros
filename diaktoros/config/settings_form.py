@@ -426,7 +426,8 @@ SETTINGS_SCHEMA: dict = {
     "adjudicator_approves": {"label": "Approve on an adjudicator ACCEPT", "type": "bool",
                              "default": False,
                              "description": "On: once the adjudicator rules ACCEPT at a PR's "
-                                            "current head and its required checks are green, the "
+                                            "current head (a fixer's or a review-only author's) "
+                                            "and its required checks are green, the "
                                             "adjudicator's login approves that head and dismisses "
                                             "the change request it overruled, so the PR can "
                                             "merge. Never for a human_paths diff or a held PR. "
