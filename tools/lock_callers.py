@@ -1,0 +1,132 @@
+"""The lock-caller inventory that ``tests/test_lock_callers.py`` enforces (#2707).
+
+``LockInventory`` (``tests/test_backup.py``) reads the places that *build* a ``*.lock`` name, not
+the places that call a builder: ``observer.lock_path(st_dir / "new-ledger")`` from another module
+stayed green while backup archived the unregistered ``new-ledger.lock`` it made. So each helper
+that puts its lock beside a path its caller gives is listed in ``HELPERS``, and every reference to
+one (a call, or the helper passed on as a value) is a site in ``CALLERS``, keyed ``(module,
+qualified scope, helper, place argument)`` and covering one occurrence, as ``RUNTIME`` covers one
+builder (#2618). ``tools/lock_scopes.py`` resolves each name by lexical scope (review F2).
+
+It sits here, outside ``tests/``, so the host's base-failure proof (``change_proof``, which
+copies a PR's test paths onto the base) runs the regression tests against the base's inventory
+and not this one (#1973, #2536 review F1; review F1 on #2985). Standard library only.
+"""
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+from lock_scopes import bindings, frames, function_of, resolve
+
+# Functions whose first argument is the place their lock goes beside, keyed (module, qualname).
+# A function that passes its own first parameter on to one is a helper too (a wrapper).
+HELPERS = {
+    ("diaktoros.observer", "lock_path"): "builds <ledger>.lock beside the ledger it is given",
+    ("diaktoros.observer", "_lock"): "flocks lock_path(path)",
+    ("diaktoros.observer", "_record"): "takes _lock(path)",
+    ("diaktoros.routes", "_registry_lock"): "flocks <registry>.lock beside the registry",
+    ("diaktoros.routes", "_transact"): "takes _registry_lock(path)",
+    ("diaktoros.state.ledger", "claim_lock"): "flocks <db>.claims.lock beside the ledger",
+    ("diaktoros.run_supervisor.shadow_owing", "claim_lock"): "takes ledger.claim_lock(db)",
+}
+
+# ``LockInventory.RUNTIME`` builders that take an argument and are not helpers: the argument
+# never chooses the directory, so a new caller cannot put a lock anywhere new.
+PLACED = {
+    ("diaktoros.safe_push", "_before_attempt"): "a git ref-name rule, not a file",
+    ("diaktoros.safe_push", "update_branch"): "a git ref-name rule, not a file",
+    ("diaktoros.seat_model", "profile_lock"): "a hashed name in its own seat_locks directory",
+    ("diaktoros.app_tokens", "held"): "a name in its own app-token directory",
+}
+
+OBSERVED = "the loop's ledger, st.observations: registered by observer (lock_path(OBSERVATIONS_FILE))"
+SUBS = "the route registry, routes.subs_path(): beside it in the host directory, not a state dir"
+CLAIMS = "a reviewer ledger: its claim lock is registered in ledger.CLAIMS_LOCKS"
+
+CALLERS = {
+    **{("diaktoros.observer", scope, "observer._lock", "st.observations"): OBSERVED
+       for scope in ("unsettled", "owed", "owed_entries", "recorded", "settle", "_mark_posting",
+                     "_receipt", "_deliver", "report_claimed", "send_report", "retry", "resend")},
+    ("diaktoros.observer", "notify", "observer._record", "st.observations"): OBSERVED,
+    ("diaktoros.observer", "flush", "observer._lock", "path"): OBSERVED + " (path = st.observations)",
+    ("diaktoros.ci_fix", "_identity", "observer._lock", "st.observations"): OBSERVED,
+    ("diaktoros.observer", "<module>", "observer.lock_path",
+     "pathlib.Path(state.OBSERVATIONS_FILE)"): "the registration itself",
+    ("diaktoros.observer", "_lock", "observer.lock_path", "path"): "the wrapper _lock",
+    ("diaktoros.observer", "_record", "observer._lock", "path"): "the wrapper _record",
+    **{("diaktoros.routes", scope, "routes._transact", "subs_path()"): SUBS
+       for scope in ("remove_route", "restore_entries", "heal_entries")},
+    ("diaktoros.routes", "new_route", "routes._transact", "path"): SUBS + " (path = subs_path())",
+    ("diaktoros.routes", "_transact", "routes._registry_lock", "path"): "the wrapper _transact",
+    ("diaktoros.review_receipt", "ReceiptLedger.claim", "state.ledger.claim_lock", "self.db"):
+        CLAIMS,
+    ("diaktoros.run_supervisor.intake", "RunIntake.submit",
+     "run_supervisor.shadow_owing.claim_lock", "self.db"): CLAIMS,
+    ("diaktoros.run_supervisor.shadow_owing", "claim_lock", "state.ledger.claim_lock", "db"):
+        "the wrapper shadow_owing.claim_lock",
+}
+
+
+def _modules(roots):
+    """``(module, package, source, tree)`` for each ``.py`` file under ``roots``."""
+    for root in roots:
+        for path in sorted(Path(root).rglob("*.py")):
+            parts = path.relative_to(Path(root).parent).with_suffix("").parts
+            package = ".".join(parts[:-1])
+            source = path.read_text()
+            yield (package if parts[-1] == "__init__" else ".".join(parts), package, source,
+                   ast.parse(source))
+
+
+def _params(function):
+    return [a.arg for a in function.args.posonlyargs + function.args.args
+            if a.arg not in ("self", "cls")]
+
+
+def scan(roots, helpers=HELPERS):
+    """``(references, wrappers, functions)``: each helper reference's site with its line numbers;
+    each function passing its first parameter to a helper; every function defined, with its
+    parameters."""
+    names = {f"{module}.{name}" for module, name in helpers}
+    references, wrappers, functions = {}, set(), {}
+    for module, package, source, tree in _modules(roots):
+        table = bindings(tree, module, package)
+        parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+        for node, chain, scope in frames(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                functions[(module, f"{scope}.{node.name}".removeprefix("<module>."))] = _params(node)
+            if not (isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load)
+                    and not isinstance(parents.get(node), ast.Attribute)):
+                continue
+            head, _, rest = ast.unparse(node).partition(".")
+            if not head.isidentifier():
+                continue
+            found = sorted(full for full in (".".join(filter(None, (target, rest)))
+                                             for target in resolve(table, chain, head) if target)
+                           if full in names)
+            if not found:
+                continue
+            call = parents.get(node)
+            called = isinstance(call, ast.Call) and call.func is node and call.args
+            place = ast.get_source_segment(source, call.args[0]) if called else None
+            key = (module, scope, found[0].removeprefix("diaktoros."), place)
+            references.setdefault(key, []).append(node.lineno)
+            function = function_of(chain)
+            if called and function and isinstance(call.args[0], ast.Name) \
+                    and call.args[0].id in _params(function):
+                wrappers.add((module, scope))
+    return references, wrappers, functions
+
+
+def problems(roots, helpers=HELPERS, callers=CALLERS):
+    """What the enforcing test fails on, by kind: references not listed in ``callers`` (or listed
+    but made twice), wrappers not in ``helpers``, and stale entries in either."""
+    references, wrappers, functions = scan(roots, helpers)
+    return {
+        "unlisted": {site: lines for site, lines in references.items()
+                     if site not in callers or len(lines) > 1},
+        "wrappers": wrappers - set(helpers),
+        "stale callers": set(callers) - set(references),
+        "stale helpers": set(helpers) - set(functions),
+    }

@@ -2,11 +2,10 @@
 
 ``LockInventory`` (``test_backup``) reads the places that *build* a ``*.lock`` name, not the
 places that call a builder: ``observer.lock_path(st_dir / "new-ledger")`` from another module
-stayed green while backup archived the unregistered ``new-ledger.lock`` it made. So each such
-helper is listed in ``HELPERS``, and every reference to one (a call, or the helper passed on as a
-value) is a site in ``CALLERS``, keyed ``(module, qualified scope, helper, place argument)`` and
-covering one occurrence, as ``LockInventory.RUNTIME`` covers one builder (#2618). A new caller of
-an existing helper, from any module or with another place, fails until it is listed with why.
+stayed green while backup archived the unregistered ``new-ledger.lock`` it made. The inventory,
+``HELPERS`` and ``CALLERS`` with the scan that reads them, is ``tools/lock_callers.py`` (with
+``tools/lock_scopes.py``); see there why it is not in this file. A new caller of an existing
+helper, from any module or with another place, fails until it is listed with why.
 
 Registering each name when its lock is opened (the issue's first idea) does not close this: a
 backup is its own process and imports the writers' modules only (``backup._load_writers``), so a
@@ -15,194 +14,120 @@ callers it happens to drive, which a new caller is not. Hence a static inventory
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import ast
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 import test_backup
 
+# The inventory lives in tools/, outside tests/, so the host's base-failure proof runs the tests
+# below against the base's inventory, not this PR's (#1973, #2536 review F1; #2985 review F1).
+sys.path.insert(0, str(test_backup.LockInventory.PACKAGE_PARENT / "tools"))
+import lock_callers  # noqa: E402
+from lock_scopes import frames  # noqa: E402
+
 TEST = "test_every_reference_to_a_lock_helper_is_listed"
-OBSERVED = "the loop's ledger, st.observations: registered by observer (lock_path(OBSERVATIONS_FILE))"
-SUBS = "the route registry, routes.subs_path(): beside it in the host directory, not a state dir"
+WRITER = ("from diaktoros import observer as obs\n"
+          "def write(st_dir):\n    return obs.lock_path(st_dir / 'new-ledger')\n")
 
 
 class LockCallers(unittest.TestCase):
-    # Functions whose first argument is the place their lock goes beside, keyed (module, qualname).
-    # A function that passes its own first parameter on to one is a helper too (a wrapper).
-    HELPERS = {
-        ("diaktoros.observer", "lock_path"): "builds <ledger>.lock beside the ledger it is given",
-        ("diaktoros.observer", "_lock"): "flocks lock_path(path)",
-        ("diaktoros.observer", "_record"): "takes _lock(path)",
-        ("diaktoros.routes", "_registry_lock"): "flocks <registry>.lock beside the registry",
-        ("diaktoros.routes", "_transact"): "takes _registry_lock(path)",
-        ("diaktoros.state.ledger", "claim_lock"): "flocks <db>.claims.lock beside the ledger",
-        ("diaktoros.run_supervisor.shadow_owing", "claim_lock"): "takes ledger.claim_lock(db)",
-    }
-
-    # ``LockInventory.RUNTIME`` builders that take an argument and are not helpers: the argument
-    # never chooses the directory, so a new caller cannot put a lock anywhere new.
-    PLACED = {
-        ("diaktoros.safe_push", "_before_attempt"): "a git ref-name rule, not a file",
-        ("diaktoros.safe_push", "update_branch"): "a git ref-name rule, not a file",
-        ("diaktoros.seat_model", "profile_lock"): "a hashed name in its own seat_locks directory",
-        ("diaktoros.app_tokens", "held"): "a name in its own app-token directory",
-    }
-
-    CALLERS = {
-        **{("diaktoros.observer", scope, "observer._lock", "st.observations"): OBSERVED
-           for scope in ("unsettled", "owed", "owed_entries", "recorded", "settle", "_mark_posting",
-                         "_receipt", "_deliver", "report_claimed", "send_report", "retry", "resend")},
-        ("diaktoros.observer", "notify", "observer._record", "st.observations"): OBSERVED,
-        ("diaktoros.observer", "flush", "observer._lock", "path"): OBSERVED + " (path = st.observations)",
-        ("diaktoros.ci_fix", "_identity", "observer._lock", "st.observations"): OBSERVED,
-        ("diaktoros.observer", "<module>", "observer.lock_path",
-         "pathlib.Path(state.OBSERVATIONS_FILE)"): "the registration itself",
-        ("diaktoros.observer", "_lock", "observer.lock_path", "path"): "the wrapper _lock",
-        ("diaktoros.observer", "_record", "observer._lock", "path"): "the wrapper _record",
-        **{("diaktoros.routes", scope, "routes._transact", "subs_path()"): SUBS
-           for scope in ("remove_route", "restore_entries", "heal_entries")},
-        ("diaktoros.routes", "new_route", "routes._transact", "path"): SUBS + " (path = subs_path())",
-        ("diaktoros.routes", "_transact", "routes._registry_lock", "path"): "the wrapper _transact",
-        ("diaktoros.review_receipt", "ReceiptLedger.claim", "state.ledger.claim_lock", "self.db"):
-            "a reviewer ledger: its claim lock is registered in ledger.CLAIMS_LOCKS",
-        ("diaktoros.run_supervisor.intake", "RunIntake.submit",
-         "run_supervisor.shadow_owing.claim_lock", "self.db"):
-            "a reviewer ledger: its claim lock is registered in ledger.CLAIMS_LOCKS",
-        ("diaktoros.run_supervisor.shadow_owing", "claim_lock", "state.ledger.claim_lock", "db"):
-            "the wrapper shadow_owing.claim_lock",
-    }
-
     PACKAGE_PARENT = test_backup.LockInventory.PACKAGE_PARENT
     ROOTS = test_backup.LockInventory.ROOTS
     probed = test_backup.LockInventory.probed
 
-    @staticmethod
-    def scopes(tree):
-        """Each node with its qualified scope and the innermost function's ``(qualname, node)``."""
-        stack = [(tree, "<module>", None)]
-        while stack:
-            node, scope, function = stack.pop()
-            yield node, scope, function
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                scope = f"{scope}.{node.name}".removeprefix("<module>.")
-                function = None if isinstance(node, ast.ClassDef) else (scope, node)
-            stack.extend((child, scope, function) for child in ast.iter_child_nodes(node))
-
-    @staticmethod
-    def bindings(tree, module, package):
-        """Names in ``tree`` bound to a module or function: its own top-level ones, and imports
-        (``import a.b as c``, ``from ..x import y as z``, relative ones resolved)."""
-        bound = {node.name: f"{module}.{node.name}" for node in tree.body
-                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    bound[alias.asname or alias.name.partition(".")[0]] = (
-                        alias.name if alias.asname else alias.name.partition(".")[0])
-            elif isinstance(node, ast.ImportFrom):
-                base = package.split(".")[:len(package.split(".")) - node.level + 1]
-                source = ".".join((base if node.level else []) + [node.module or ""]).strip(".")
-                for alias in node.names:
-                    bound[alias.asname or alias.name] = f"{source}.{alias.name}"
-        return bound
-
-    def scan(self, roots=None):
-        """``(references, wrappers, functions)``: each helper reference's site with its line
-        numbers; each function passing its first parameter to a helper; every function defined."""
-        helpers = {f"{module}.{name}" for module, name in self.HELPERS}
-        references, wrappers, functions = {}, set(), set()
-        for root in roots or self.ROOTS:
-            for path in sorted(Path(root).rglob("*.py")):
-                parts = path.relative_to(Path(root).parent).with_suffix("").parts
-                package = ".".join(parts[:-1])
-                module = package if parts[-1] == "__init__" else ".".join(parts)
-                source = path.read_text()
-                tree = ast.parse(source)
-                bound = self.bindings(tree, module, package)
-                parents = {child: node for node in ast.walk(tree)
-                           for child in ast.iter_child_nodes(node)}
-                for node, scope, function in self.scopes(tree):
-                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        functions.add((module, f"{scope}.{node.name}".removeprefix("<module>.")))
-                    if not (isinstance(node, (ast.Name, ast.Attribute))
-                            and isinstance(node.ctx, ast.Load)
-                            and not isinstance(parents.get(node), ast.Attribute)):
-                        continue
-                    head, _, rest = ast.unparse(node).partition(".")
-                    target = ".".join(filter(None, (bound.get(head), rest)))
-                    if not head.isidentifier() or target not in helpers:
-                        continue
-                    call = parents.get(node)
-                    called = isinstance(call, ast.Call) and call.func is node and call.args
-                    place = ast.get_source_segment(source, call.args[0]) if called else None
-                    key = (module, scope, target.removeprefix("diaktoros."), place)
-                    references.setdefault(key, []).append(node.lineno)
-                    params = function and [a.arg for a in function[1].args.posonlyargs
-                                           + function[1].args.args if a.arg not in ("self", "cls")]
-                    if called and params and isinstance(call.args[0], ast.Name) \
-                            and call.args[0].id in params:
-                        wrappers.add((module, function[0]))
-        return references, wrappers, functions
-
     def test_every_reference_to_a_lock_helper_is_listed(self):
         """A reference to a helper not listed in ``CALLERS``, listed but made twice, or a wrapper
         not listed in ``HELPERS`` fails; so does a listed site or helper that no longer exists."""
-        references, wrappers, functions = self.scan()
-        unlisted = {site: lines for site, lines in references.items()
-                    if site not in self.CALLERS or len(lines) > 1}
-        self.assertEqual(unlisted, {}, "a lock helper is used where the inventory does not say "
-                                       "which lock: list each site once in CALLERS with why")
-        self.assertEqual(wrappers - set(self.HELPERS), set(), "wrappers: list them in HELPERS")
-        self.assertEqual(set(self.CALLERS) - set(references), set(), "stale CALLERS entries")
-        self.assertEqual(set(self.HELPERS) - functions, set(), "stale HELPERS entries")
+        found = lock_callers.problems(self.ROOTS)
+        self.assertEqual(found["unlisted"], {}, "a lock helper is used where the inventory does "
+                                                "not say which lock: list each site once in CALLERS")
+        self.assertEqual(found["wrappers"], set(), "wrappers: list them in HELPERS")
+        self.assertEqual(found["stale callers"], set(), "stale CALLERS entries")
+        self.assertEqual(found["stale helpers"], set(), "stale HELPERS entries")
 
     def test_every_runtime_builder_with_an_argument_is_a_helper(self):
         """A ``LockInventory.RUNTIME`` builder that takes an argument either has its callers
         inventoried (``HELPERS``) or is listed in ``PLACED`` with why the argument cannot move it."""
-        functions = {}
-        for root in self.ROOTS:
-            for path in sorted(Path(root).rglob("*.py")):
-                module = ".".join(path.relative_to(Path(root).parent).with_suffix("").parts)
-                for node, scope, _ in self.scopes(ast.parse(path.read_text())):
-                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        name = f"{scope}.{node.name}".removeprefix("<module>.")
-                        functions[(module, name)] = [a.arg for a in node.args.args + node.args
-                                                     .posonlyargs if a.arg not in ("self", "cls")]
+        functions = lock_callers.scan(self.ROOTS)[2]
         builders = {(module, scope) for module, scope, _ in test_backup.LockInventory.RUNTIME
                     if functions.get((module, scope))}
-        self.assertEqual(builders - set(self.HELPERS) - set(self.PLACED), set())
-        self.assertEqual(set(self.PLACED) - builders, set(), "stale PLACED entries")
+        self.assertEqual(builders - set(lock_callers.HELPERS) - set(lock_callers.PLACED), set())
+        self.assertEqual(set(lock_callers.PLACED) - builders, set(), "stale PLACED entries")
 
     def test_the_issue_probe_a_new_caller_from_another_module_fails(self):
         """#2707's probe, through the enforcing test on a copy of the package: a new caller of
-        ``observer.lock_path`` in ``ci_fix`` (which already calls ``observer._lock``) turns it red;
+        ``observer.lock_path`` in ``ci_fix`` (which imports ``observer`` in the functions that use it,
+        as the probe does, and already calls ``observer._lock``) turns it red;
         so does one in a script reaching ``ledger.claim_lock`` under another name."""
         self.assertTrue(self.probed("diaktoros/ci_fix.py", "\n\ndef review_probe(st_dir):\n"
+                                    "    from . import observer\n"
                                     "    return observer.lock_path(st_dir / 'new-ledger')\n", TEST))
         self.assertTrue(self.probed("scripts/lock_probe.py",
                                     "from diaktoros.state.ledger import claim_lock as beside\n"
                                     "LOCK = beside('/state/new.sqlite')\n", TEST))
+
+    def test_an_import_in_another_scope_does_not_hide_a_caller(self):
+        """Review F2's probe, through the enforcing test: ``import os as obs`` in an unrelated
+        function (or a class body, or a lambda's function) leaves the writer's module-level ``obs``
+        as it is, so the writer's new caller still turns it red."""
+        for elsewhere in ("def other():\n    import os as obs\n    return obs\n",
+                          "class Other:\n    import os as obs\n",
+                          "def other():\n    return lambda: obs\n    import os as obs\n"):
+            self.assertTrue(self.probed("scripts/lock_probe.py", WRITER + elsewhere, TEST), elsewhere)
 
     def test_a_second_caller_in_a_listed_scope_fails(self):
         """An entry covers one occurrence (as in #2618): a listed scope that calls the helper again
         fails, beside the same place or another (the place is in the key, so an edit to it fails)."""
         for place in ("st.observations", "st_dir / 'new-ledger'"):
             self.assertTrue(self.probed("diaktoros/ci_fix.py", "\n\ndef _identity(st, st_dir):\n"
+                                        "    from . import observer\n"
                                         f"    return observer._lock({place})\n", TEST), place)
 
-    def test_a_function_passing_its_place_on_is_a_wrapper(self):
+    def scanned(self, **files):
         with tempfile.TemporaryDirectory() as tmp:
             package = Path(tmp) / "diaktoros"
             package.mkdir()
             (package / "observer.py").write_text("def lock_path(path):\n    return path\n")
-            (package / "other.py").write_text(
-                "from . import observer\n"
-                "def mine(where, name):\n    return observer.lock_path(where)\n"
-                "def fixed(where):\n    return observer.lock_path('/x')\n")
-            references, wrappers, _ = self.scan((package,))
+            for name, text in files.items():
+                (package / f"{name}.py").write_text(text)
+            helpers = {("diaktoros.observer", "lock_path"): "test"}
+            return lock_callers.scan((package,), helpers)
+
+    def test_a_function_passing_its_place_on_is_a_wrapper(self):
+        references, wrappers, _ = self.scanned(other=(
+            "from . import observer\n"
+            "def mine(where, name):\n    return observer.lock_path(where)\n"
+            "def fixed(where):\n    return observer.lock_path('/x')\n"))
         self.assertEqual(wrappers, {("diaktoros.other", "mine")})
         self.assertEqual(set(references), {("diaktoros.other", "mine", "observer.lock_path", "where"),
                                            ("diaktoros.other", "fixed", "observer.lock_path", "'/x'")})
+
+    def test_names_resolve_by_lexical_scope(self):
+        """A local import binds its own function (and the functions inside it, and a ``global``
+        one the module); a local definition hides an import; a class body's import is not seen
+        by its methods; a name bound twice keeps both targets."""
+        references = self.scanned(other=(
+            "import os as obs\nfrom .observer import lock_path\n"
+            "def direct(p):\n    return lock_path(p)\n"
+            "def local(p):\n    from . import observer as obs\n"
+            "    def inner(q):\n        return obs.lock_path(q)\n    return obs.lock_path(p)\n"
+            "def unbound(p):\n    return obs.lock_path(p)\n"
+            "def hidden(p):\n    def lock_path(x):\n        return x\n    return lock_path(p)\n"
+            "def make():\n    global ob2\n    from . import observer as ob2\n"
+            "def later(p):\n    return ob2.lock_path(p)\n"
+            "class C:\n    from . import observer as ob3\n"
+            "    def m(self, p):\n        return ob3.lock_path(p)\n"
+            "try:\n    import json as ob4\nexcept ImportError:\n    from . import observer as ob4\n"
+            "def either(p):\n    return ob4.lock_path(p)\n"))[0]
+        self.assertEqual({scope for _module, scope, _helper, _place in references},
+                         {"direct", "local", "local.inner", "later", "either"})
+
+    def test_frames_name_each_scope(self):
+        tree = ast.parse("class A:\n    def f(self):\n        def g():\n            x\n")
+        scopes = {node.id: scope for node, _chain, scope in frames(tree) if isinstance(node, ast.Name)}
+        self.assertEqual(scopes, {"x": "A.f.g"})
 
 
 if __name__ == "__main__":
