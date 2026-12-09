@@ -85,17 +85,18 @@ class Record(unittest.TestCase):
         sup, scope = self.adjudicator_run()
         with mock.patch.object(config, "by_repo", return_value=self.loop), \
                 mock.patch.object(broker_ipc, "_deliver_ruling"), \
-                mock.patch("diaktoros.merge_check.refresh_quietly"):
+                mock.patch("diaktoros.ruling_lands.act"):  # #2951 files it on landing: tested there
             server = self.start(scope)
             answer = self.ask(server)
             self.assertEqual((answer["ok"], answer.get("result")), (True, {"accepted": True}),
                              answer)
             self.assertFalse(self.ask(server, title="Other", labels=("agent-fix",))["ok"])
             self.assertFalse(self.ask(server, title="Priority only", labels=("P3",))["ok"])
+            self.assertEqual(self.posts, [])                   # the seat posts nothing
             ruled = self.send(server, {"operation": "ruling", "verdict": "ACCEPT",
                                        "body": "the rest does not block"})
             self.assertTrue(ruled["ok"], ruled)                # filing spent nothing
-        self.assertEqual(self.posts, [])                       # nothing reached GitHub
+        self.assertEqual(self.posts, [])                       # nor does the ruling itself
         [row] = sup.shadow_issues_waiting(REPO, seat="adjudicator")
         self.assertEqual((row["title"], json.loads(row["labels"]), row["verdict"]),
                          ("Retry never ends", ["bug"], "ACCEPT"))
