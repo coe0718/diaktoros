@@ -4,7 +4,8 @@ Bindings are read per lexical scope, as Python resolves them (review F2 on #2985
 one function binds that function's name only, so ``import os as obs`` in an unrelated function
 cannot hide ``obs.lock_path(...)`` in a writer whose ``obs`` is the module-level
 ``from diaktoros import observer as obs``. A class body's names are seen by the class body only,
-not by its methods; ``global`` and ``nonlocal`` imports bind in the scope they name.
+not by its methods; ``global`` and ``nonlocal`` imports bind in the scope they name, a
+``nonlocal`` one in the nearest enclosing function where the name is local (review F5).
 
 Imports, definitions and parameters are bindings here. A parameter is bound to nothing known
 (``None``): what it holds was passed in, and a module passed in (or assigned, or kept in a
@@ -67,6 +68,38 @@ def _imports(node, package):
             yield alias.asname or alias.name, f"{source}.{alias.name}"
 
 
+def _locals(frame):
+    """Every name ``frame`` binds by any means (assignment, import, definition, parameter,
+    ``except ... as``, a match capture), less those it declares ``global`` or ``nonlocal``: what
+    a ``nonlocal`` in a function inside it may name. A comprehension's own targets are not."""
+    names, declared, inner = set(), set(), set()
+    if isinstance(frame, DEFS + (ast.Lambda,)):
+        spec = frame.args
+        names.update(a.arg for a in spec.posonlyargs + spec.args + spec.kwonlyargs
+                     + [a for a in (spec.vararg, spec.kwarg) if a])
+    for node in _own(frame):
+        if isinstance(node, ast.comprehension):
+            inner.update(id(n) for n in ast.walk(node.target))
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            names.update([node.id] if id(node) not in inner else [])
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            declared.update(node.names)
+        elif isinstance(node, SCOPES) and not isinstance(node, ast.Lambda):
+            names.add(node.name)
+        names.update(n for n in (getattr(node, "name", None), getattr(node, "rest", None))
+                     if isinstance(n, str) and isinstance(node, (ast.ExceptHandler, ast.MatchAs,
+                                                                 ast.MatchStar, ast.MatchMapping)))
+        names.update(name for name, _ in _imports(node, "_"))
+    return names - declared
+
+
+def _nonlocal(chain, name, tree):
+    """The scope a ``nonlocal name`` binds in: the nearest enclosing function where ``name`` is
+    local, else (Python would refuse it) the nearest enclosing function."""
+    functions = [f for f in reversed(chain) if isinstance(f, DEFS + (ast.Lambda,))]
+    return next((f for f in functions if name in _locals(f)), functions[0] if functions else tree)
+
+
 def bindings(tree, module, package):
     """``{scope node: {name: {targets}}}``. A definition binds its qualified name in the module
     and a local name (``None``, no helper) in a function, as a parameter does; an import binds
@@ -83,10 +116,10 @@ def bindings(tree, module, package):
                 own.setdefault(arg.arg, set()).add(None)
         moved = {}
         for child in _own(node):
-            if isinstance(child, (ast.Global, ast.Nonlocal)):
-                where = tree if isinstance(child, ast.Global) else (
-                    next((f for f in reversed(chain) if isinstance(f, DEFS + (ast.Lambda,))), tree))
-                moved.update(dict.fromkeys(child.names, where))
+            if isinstance(child, ast.Global):
+                moved.update(dict.fromkeys(child.names, tree))
+            elif isinstance(child, ast.Nonlocal):
+                moved.update((name, _nonlocal(chain, name, tree)) for name in child.names)
         for child in _own(node):
             pairs = list(_imports(child, package))
             if isinstance(child, SCOPES) and not isinstance(child, ast.Lambda):

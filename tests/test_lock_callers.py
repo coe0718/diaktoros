@@ -110,12 +110,29 @@ class LockCallers(unittest.TestCase):
                       "    return obs.lock_path(st_dir / 'new-ledger')\n",
                       "from diaktoros import observer\nmake = getattr(observer, 'lock_path')\n",
                       "from diaktoros.state import ledger\nfrom os import path\nuse(ledger)\n",
-                      "import diaktoros.run_supervisor\nuse(diaktoros.run_supervisor)\n"):
+                      "import diaktoros.run_supervisor\nuse(diaktoros.run_supervisor)\n",
+                      "from diaktoros import observer as obs\ndef writer(st_dir):\n"
+                      "    return obs.__dict__['lock_path'](st_dir / 'new-ledger')\n",
+                      "from diaktoros import observer\nmake = observer.lock_path.__wrapped__\n",
+                      "import diaktoros\nuse(diaktoros.observer.__loader__)\n"):
             self.assertTrue(self.probed("scripts/lock_probe.py", probe, TEST), probe)
         self.assertFalse(self.probed("scripts/lock_probe.py",
                                      "import os\nfrom diaktoros import gh, observer\nobs = os\n"
                                      "g = gh\ndef writer(observer):\n    return observer.path\n"
-                                     "def other():\n    return observer.notify\n", TEST))
+                                     "def other():\n    return observer.notify, os.__dict__, "
+                                     "gh.__name__\n", TEST))
+
+    def test_a_nonlocal_import_binds_where_the_name_is_local(self):
+        """Review F5: ``nonlocal obs`` two functions in binds ``obs`` in the function where it is
+        local, so the observer import there reaches ``outer``'s call; the same shape importing an
+        unrelated module stays green."""
+        shape = ("def outer(st_dir):\n    import os as obs\n    def middle():\n"
+                 "        def bind():\n            nonlocal obs\n            {import}\n"
+                 "        bind()\n    middle()\n    return obs.lock_path(st_dir / 'new-ledger')\n")
+        self.assertTrue(self.probed("scripts/lock_probe.py", shape.replace(
+            "{import}", "from diaktoros import observer as obs"), TEST))
+        self.assertFalse(self.probed("scripts/lock_probe.py", shape.replace(
+            "{import}", "import json as obs"), TEST))
 
     def test_a_second_caller_in_a_listed_scope_fails(self):
         """An entry covers one occurrence (as in #2618): a listed scope that calls the helper again

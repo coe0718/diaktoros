@@ -86,6 +86,15 @@ def _modules(roots):
                    ast.parse(source))
 
 
+def _exposed(full, names, holders):
+    """Whether ``full`` reaches past a helper (``lock_path.__wrapped__``) or into a module holding
+    one by a dunder (``observer.__dict__``): either hands the helper on as a value (review F6)."""
+    parts = full.split(".")
+    return any(".".join(parts[:depth]) in names
+               or (".".join(parts[:depth]) in holders and parts[depth].startswith("__"))
+               for depth in range(1, len(parts)))
+
+
 def _params(function):
     return [a.arg for a in function.args.posonlyargs + function.args.args
             if a.arg not in ("self", "cls")]
@@ -113,7 +122,7 @@ def scan(roots, helpers=HELPERS):
                 continue
             fulls = {".".join(filter(None, (target, rest)))
                      for target in resolve(table, chain, head) if target}
-            if fulls & holders:
+            if any(full in holders or _exposed(full, names, holders) for full in fulls):
                 escapes.setdefault((module, scope, ast.unparse(node)), []).append(node.lineno)
             found = sorted(fulls & names)
             if not found:
