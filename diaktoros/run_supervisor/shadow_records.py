@@ -118,22 +118,32 @@ class ShadowIssueRecords(ShadowFilingRecords):
 
     def shadow_issues_posted_since(self, repo: str, since: float, seat: str = 'shadow') -> int:
         with self._connect() as con:
-            return con.execute("SELECT COUNT(*) FROM shadow_issues i JOIN runs r ON "
-                               "r.id=i.run_id WHERE i.repo=? AND r.seat=? AND i.state IN "
-                               "('posting','posted','unlabelled','uncertain') AND i.updated>=?",
-                               (repo, seat, since)).fetchone()[0]
+            return con.execute(f"SELECT COUNT(*) {_SPENT}", (repo, seat, since)).fetchone()[0]
 
     def shadow_issue_status(self, run_id: str, seq: int, state: str, *, expect: str | None = None,
                             issue_number: int | None = None, error: str | None = None,
-                            attempts: int | None = None) -> bool:
+                            attempts: int | None = None,
+                            cap: tuple[str, float, int] | None = None) -> bool:
         """Move one shadow issue to ``state``; with ``expect``, only from that state (a claim), and
-        with ``attempts``, only while it has that many (the claim ``record_shadow_filing`` fences)."""
-        fence = [(sql, arg) for sql, arg in ((' AND state=?', expect), (' AND attempts=?', attempts))
-                 if arg is not None]
+        with ``attempts``, only while it has that many (the claim ``record_shadow_filing`` fences).
+        With ``cap`` (seat, since, limit), only while fewer than ``limit`` of that seat's issues in
+        the repo were spent since then: counted in the same statement as the claim, so two
+        callers claiming at once never both take the last slot (review of #2951, F1)."""
+        fence = [(sql, (arg,)) for sql, arg in ((' AND state=?', expect),
+                                                (' AND attempts=?', attempts)) if arg is not None]
+        if cap is not None:
+            spent = _SPENT.replace("i.repo=?", "i.repo=o.repo")    # the claimed row's repo
+            fence.append((f' AND (SELECT COUNT(*) {spent}) < ?', cap))
         with self._connect() as con:
-            cur = con.execute('UPDATE shadow_issues SET state=?,issue_number=COALESCE(?,issue_number),'
+            cur = con.execute('UPDATE shadow_issues AS o SET state=?,'
+                              'issue_number=COALESCE(?,issue_number),'
                               'error=COALESCE(?,error),updated=? WHERE run_id=? AND seq=?'
                               + ''.join(sql for sql, _ in fence),
                               (state, issue_number, error, time.time(), run_id, seq,
-                               *(arg for _, arg in fence)))
+                               *(arg for _, args in fence for arg in args)))
         return cur.rowcount == 1
+
+
+# A seat's issues that took a slot of its daily cap: claimed, filed, or maybe filed.
+_SPENT = ("FROM shadow_issues i JOIN runs r ON r.id=i.run_id WHERE i.repo=? AND r.seat=? AND "
+          "i.state IN ('posting','posted','unlabelled','uncertain') AND i.updated>=?")

@@ -21,6 +21,7 @@ import test_ruled_approval_sweep as trs  # noqa: E402
 import test_ruling_issues as tri  # noqa: E402
 from diaktoros import broker, ci, config, gh, ruled_approval, ruling_issues, ruling_lands  # noqa: E402
 from diaktoros import util  # noqa: E402
+from diaktoros.run_supervisor import Supervisor  # noqa: E402
 
 
 class Broker(tai.Ruling):
@@ -147,18 +148,18 @@ class FollowUps(unittest.TestCase):
     """The real filing, for the ruled PR's follow-ups only."""
     setUp, recorded, file = tri.FilePending.setUp, tri.FilePending.recorded, tri.FilePending.file
 
-    def land(self, **by_repo):
+    def land(self, number=7, pr_read=None, **by_repo):
         posts = []
 
         def write(loop, path, method, body, login):
             posts.append(body["title"])
             return {"number": 200 + len(posts), "labels": [{"name": x} for x in body["labels"]]}, ""
         pr = {"number": 7, "head": {"sha": tri.HEAD, "ref": "fix-7"}}
-        with mock.patch.object(gh, "pr", return_value=pr), \
+        with mock.patch.object(gh, "pr", return_value=pr, side_effect=pr_read), \
                 mock.patch.object(broker, "_write", side_effect=write), \
                 mock.patch.object(broker, "_audit"), mock.patch.object(util, "log"), \
                 mock.patch.object(config, "by_repo", **(by_repo or {"return_value": self.loop})):
-            ruling_lands.act(self.loop, 7, tri.HEAD, "ACCEPT", None, db=self.db)
+            ruling_lands.act(self.loop, number, tri.HEAD, "ACCEPT", None, db=self.db)
         return posts
 
     def other_pr(self, title):
@@ -176,6 +177,33 @@ class FollowUps(unittest.TestCase):
         filed, posts = self.file()                               # the sweep: the other PR's
         self.assertEqual([p[1]["title"] for p in posts], ["Another PR's follow-up"])
         self.assertEqual(self.land(), [])
+
+    def test_a_filing_that_fails_here_is_the_sweeps_and_it_files_once(self):
+        # Review of #2951, F2: the filing step itself fails (the PR read for its lineage), before
+        # any claim or POST; the sweep then files it, once.
+        self.recorded("Retry never ends")
+        self.assertEqual(self.land(pr_read=OSError("GitHub unreachable")), [])
+        filed, posts = self.file()
+        self.assertEqual(([p[1]["title"] for p in posts], len(filed)), (["Retry never ends"], 1))
+        self.assertEqual(self.file(), ([], []))
+        self.assertEqual(self.land(), [])
+
+    def test_the_daily_cap_holds_when_a_landing_overlaps_the_sweep_or_another_landing(self):
+        # Review of #2951, F1: both read the day's count before either claims, so only the
+        # claim's own count keeps the cap. One slot: one filed; two: both.
+        for second, limit in (("sweep", 1), ("landing", 1), ("landing", 2)):
+            with self.subTest(second=second, limit=limit):
+                self.setUp()
+                self.recorded("Retry never ends")
+                self.other_pr("Another PR's follow-up")
+                with mock.patch.object(config, "ADJUDICATOR_ISSUES_DAILY", limit), \
+                        mock.patch.object(Supervisor, "shadow_issues_posted_since",
+                                          return_value=0):
+                    first = self.land()
+                    then = ([p[1]["title"] for p in self.file()[1]] if second == "sweep"
+                            else self.land(number=8))
+                self.assertEqual(first, ["Retry never ends"])
+                self.assertEqual(then, [] if limit == 1 else ["Another PR's follow-up"])
 
     def test_a_failure_here_is_the_sweeps_and_it_files_once(self):
         self.recorded("Retry never ends")

@@ -153,9 +153,13 @@ def file_pending(loop: dict, db=None, now: float | None = None,
         if depth is None:
             continue                                  # an unreadable PR files nothing this sweep
         # Rechecked as the claim is written (#2603 review F1): a shadow copy claimed since holds it.
+        # The daily cap too (review of #2951, F1): a ruling landing while the sweep runs, or another
+        # landing, reads ``room`` at the same time, so only the claim's own count is the cap.
         filing = shadow_issues._claim(sup, row, number, head, depth, log, "adjudicator-found",
                                       copy=lambda con: _AS_CLAIM.get(_shadow_asked(loop, sup, row,
-                                                                                   con=con)))
+                                                                                   con=con)),
+                                      cap=("adjudicator", now - 86400,
+                                           config.ADJUDICATOR_ISSUES_DAILY))
         if filing is None:
             continue
         issue, sent = shadow_issues._post(loop, sup, row, filing, depth, log, send=_send,
