@@ -64,6 +64,8 @@ class Explain(Ruled):
         for comment, cid, error, want in (
                 ("posted", 991, None, f"(its comment is on the PR: {link})"),
                 ("denied", None, "HTTP 403", f"not posted on the PR (HTTP 403); {READ_IT}"),
+                ("pending", None, None, "not posted on the PR (not attempted: delivery "
+                                        f"interrupted); {READ_IT}"),
                 ("none", None, None, f"not posted on the PR; {READ_IT}"),
                 ("uncertain", 994, None, "the comment's POST outcome is unknown; check the PR"),
                 ("posting", None, None, "the comment's POST outcome is unknown; check the PR")):
