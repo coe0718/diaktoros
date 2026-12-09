@@ -158,6 +158,15 @@ hermes dk start
 | `--yes` |  |  | ask nothing: take the flags as the answers, and stop after the review |
 <!-- /flags -->
 
+- **Step 0 separates what blocks a review from what only matters later.** A missing Hermes
+  checkout, venv or sandbox stops it, with the fix. Rust, Node and Go do not: each is listed
+  as mounted, with where; as already on a seat's PATH, with where; or as none, with what
+  that means for a seat, in the words `setup` uses, and what it means for a review: the
+  reviewer checks for itself, and if the command does not answer, that part of a repository
+  is judged by reading, not by building or testing it. They matter only for a repository that
+  uses them, and step 1 says so for the one you chose (see `try`, below). On macOS a Rust
+  toolchain is needed for every turn: a missing one stops step 0, and one that is there is
+  listed as needed, apart from the optional ones.
 - **A pull request's address answers two questions.** At the repository question, paste the
   address (`https://github.com/owner/name/pull/7`) or write `owner/name#7`, and the number is
   not asked for. The number may be written `7` or `#7`.
@@ -277,6 +286,21 @@ What it does and does not do:
   check can be the whole review; the line says so when a check has failed. It is the same
   reading of the CI the reviewer's prompt was written from, costs no model tokens, and the turn
   still runs.
+- **A runtime the repository uses is said before the sandbox starts.** Once the head is
+  staged, its root is read for the files that mean a repository uses Rust, Node or Go
+  (`Cargo.toml`, `package.json`, `go.mod`; a regular file at the root, as for a loop). One
+  mounted for the reviewer is named with where. So is one that is not mounted but is already
+  on a seat's PATH (the venv's `bin`, the `bin` of another mounted runtime, `/usr/bin`,
+  `/bin`): a Node under `/usr` is never mounted, because the sandbox sees it. That is
+  answered for the sandbox, not for this host: a link is followed the way the sandbox would
+  follow it, so a command that points outside what a seat can see does not count. On macOS,
+  where a seat runs on the host's own paths, a command counts only when the file it really is
+  lies inside what the sandbox lets a seat read. Only when
+  neither is found does the line start
+  `  ! `: the review still runs, the reviewer checks for itself, and if the command does not
+  answer that part is judged by reading, not by building or testing it. The reviewer is told
+  the same at the start of its turn. It costs no GitHub call and no model tokens. A
+  repository that uses none of them gets no line.
 - It spends one reviewer turn of the profile's model. The token counts are printed.
 - **The review is printed behind a bar.** Each line of the review body, and of the sandbox's
   last output when a turn gives no review, starts with `  | `. Nothing else the command prints

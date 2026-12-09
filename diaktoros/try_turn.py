@@ -106,8 +106,8 @@ class TryBroker(broker_ipc.RunBroker):
 class _Sample:
     """``trusted_turn.run_turn``'s ``sample``: this turn's checkout and broker."""
 
-    def __init__(self, token_file: pathlib.Path):
-        self._token_file = token_file
+    def __init__(self, token_file: pathlib.Path, on_staged=None):
+        self._token_file, self._on_staged = token_file, on_staged
         self.staged: try_stage.Staged | None = None
 
     def checkout(self, _loop, scope, sandbox_root, not_exported: list) -> pathlib.Path:
@@ -117,6 +117,8 @@ class _Sample:
             raise FetchDenied("stale PR head")
         not_exported.extend(staged.not_exported)
         self.staged = staged
+        if self._on_staged is not None:
+            self._on_staged(staged)
         return staged.checkout
 
     def broker(self, scope, directory) -> TryBroker:
@@ -185,7 +187,7 @@ def _prompt(loop: dict, repo: str, number: int, head: str):
 
 
 def review(token_file, *, repo: str, number: int, settings: dict, reviewer,
-           timeout: int, before_turn=None) -> Review:
+           timeout: int, before_turn=None, on_staged=None) -> Review:
     """Run one reviewer turn on pull request ``number`` of ``repo`` and return its review.
 
     ``token_file`` holds a GitHub token that can read the repository; nothing needs it to write.
@@ -194,7 +196,9 @@ def review(token_file, *, repo: str, number: int, settings: dict, reviewer,
 
     ``before_turn``, when given, is called once with the head's CI state as the reviewer's
     prompt has it (``ci.read``'s answer, for ``ci_note``), after the prompt is built and before
-    the sandbox starts: the last moment nothing has been spent.
+    the sandbox starts: the last moment nothing has been spent. ``on_staged``, when given, is
+    called once with the ``try_stage.Staged`` checkout, after the head is on disk and still
+    before the sandbox starts: the first moment the repository's own files can be read.
 
     Raises ``FetchDenied`` when the pull request cannot be staged, ``TryFailed`` when it cannot be
     read for the prompt, the turn ends without a review or runs past ``timeout``, and whatever
@@ -219,7 +223,7 @@ def review(token_file, *, repo: str, number: int, settings: dict, reviewer,
             # The very state the prompt was written from, not a second read: a check can finish
             # between two reads, and the person would be told the opposite of the reviewer (#2906).
             before_turn(ci_state)
-        sample, observed = _Sample(token_file), {}
+        sample, observed = _Sample(token_file, on_staged), {}
         try:
             code = trusted_turn.run_turn(
                 loop, scope, **runtime_detect.turn_paths(settings), upstream=reviewer.upstream,

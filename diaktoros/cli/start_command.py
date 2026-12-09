@@ -17,7 +17,7 @@ import tempfile
 import warnings
 
 from .. import wizard_steps
-from . import start_profile, start_resume, start_target, try_command
+from . import start_profile, start_resume, start_target, try_command, try_runtimes
 
 
 _STEP = wizard_steps.step("try")
@@ -203,7 +203,8 @@ def _start(args, interactive: bool) -> int:
             print(f"Fix the above and run `{start_resume.again()}` again; nothing was asked or "
                   "changed.")
             return 2
-        print("  this host can run a sandboxed turn")
+        print("\n".join(["  this host can run a sandboxed turn",
+                         *try_runtimes.host(settings, redact)]))
         answers = start_resume.offer(args, redact, interactive)
         if args.reviewer_profile:        # in the answers before anything is asked or kept
             answers["reviewer_profile"] = args.reviewer_profile
