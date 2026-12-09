@@ -2,7 +2,8 @@
 ``ipc``, which keeps ``main`` as its entry point). It sends through ``ipc.request``, read
 through the module so a patch there reaches it, and refuses locally what the broker would
 refuse, as ``broker_client`` does: ``--kind`` and ``--must`` off a ruling (#2939), and a ruling's
-terms that ``ruling_terms.check`` refuses, by that same check (#2979)."""
+terms that ``ruling_terms.check`` refuses, by that same check (#2979), and a ruling whose body
+is blank (#2983)."""
 from __future__ import annotations
 
 import argparse
@@ -48,6 +49,8 @@ def main() -> None:
         body = Path(args.body_file).read_text() if args.body_file else ""
         if len(body.encode()) > ipc.MAX_BODY:
             parser.error("review body too large")
+        if args.operation == "ruling" and not body.strip():     # #2983: the broker refuses it
+            parser.error("a ruling needs a body, and this one is blank (your ruling is unspent)")
         terms = {k: v for k, v in (("kind", args.kind), ("must", args.must)) if v is not None}
         result = ipc.request(args.operation, verdict=args.verdict, body=body, terms=terms)
     print(json.dumps(result))

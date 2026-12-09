@@ -98,6 +98,22 @@ class Refused(unittest.TestCase):
             self.assertIn("your ruling is unspent", err.getvalue())
             request.assert_not_called()
 
+    def test_a_ruling_with_a_blank_body_is_refused_before_anything_is_sent(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        body = Path(tmp.name) / "ruling.txt"
+        for blank in ("", "   \n", "\t\n\n"):
+            body.write_text(blank)
+            argv = ["ipc", "ruling", "--verdict", "ACCEPT", "--body-file", str(body)]
+            with self.subTest(body=blank), mock.patch.object(sys, "argv", argv), \
+                    mock.patch.object(broker_ipc, "request") as request, \
+                    contextlib.redirect_stderr(io.StringIO()) as err, \
+                    self.assertRaises(SystemExit) as end:
+                broker_ipc.main()
+            self.assertEqual(end.exception.code, 2)
+            self.assertIn("this one is blank (your ruling is unspent)", err.getvalue())
+            request.assert_not_called()
+
     def test_terms_the_broker_takes_are_sent(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

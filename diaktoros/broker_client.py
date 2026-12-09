@@ -578,6 +578,8 @@ def main() -> None:
         body = Path(args.body_file).read_text() if args.body_file else ''
         if len(body.encode()) > 12 * 1024:
             parser.error('body too large')
+        if args.operation == 'ruling' and not body.strip():     # #2983: the broker refuses it
+            parser.error('a ruling needs a body, and this one is blank (your ruling is unspent)')
 
         def operation():
             return call(args.operation, verdict=args.verdict, body=body,
