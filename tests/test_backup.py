@@ -1209,7 +1209,7 @@ class LockInventory(unittest.TestCase):
             for text in ("", probe_text):
                 target = Path(tmp) / probe_module
                 target.write_text((target.read_text() if target.exists() else "") + text)
-                inner = LockInventory(test_name)
+                inner = type(self)(test_name)      # a class reusing this, too (#2707)
                 inner.PACKAGE_PARENT = Path(tmp)
                 inner.ROOTS = tuple(Path(tmp) / root.name for root in self.ROOTS)
                 try:
