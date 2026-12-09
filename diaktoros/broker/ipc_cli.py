@@ -1,14 +1,15 @@
 """The broker's in-sandbox command line, ``python -m diaktoros.broker.ipc`` (moved here from
 ``ipc``, which keeps ``main`` as its entry point). It sends through ``ipc.request``, read
 through the module so a patch there reaches it, and refuses locally what the broker would
-refuse, as ``broker_client`` does: ``--kind`` and ``--must`` off a ruling (#2939)."""
+refuse, as ``broker_client`` does: ``--kind`` and ``--must`` off a ruling (#2939), and a ruling's
+terms that ``ruling_terms.check`` refuses, by that same check (#2979)."""
 from __future__ import annotations
 
 import argparse
 import json
 from pathlib import Path
 
-from .. import broker
+from .. import broker, ruling_terms
 from . import ipc
 
 
@@ -35,6 +36,11 @@ def main() -> None:
         if args.operation == "ruling" and (args.verdict not in ("ACCEPT", "REJECT", "RESPEC")
                                            or not args.body_file):
             parser.error("ruling requires --verdict ACCEPT|REJECT|RESPEC and --body-file")
+        if args.operation == "ruling":
+            try:
+                ruling_terms.check(args.verdict, args.kind, args.must)
+            except ValueError as refused:
+                parser.error(f"{refused} (your ruling is unspent)")
         if args.manifest_file or (args.operation == "review" and not args.body_file):
             parser.error("invalid review arguments")
         if args.operation == "review" and args.verdict not in broker.REVIEW_VERDICTS:
