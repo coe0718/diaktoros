@@ -61,7 +61,8 @@ class Refused(unittest.TestCase):
         for operation, extra in (("review", ("--verdict", "APPROVE", "--body-file", str(body))),
                                  ("request_review", ()),
                                  ("push", ("--manifest-file", str(body)))):
-            for terms in (("--kind", "unfinished"), ("--must", "F7")):
+            for terms in (("--kind", "unfinished"), ("--must", "F7"),
+                          ("--kind", ""), ("--must", "")):     # given empty, still given
                 argv = ["ipc", operation, *extra, *terms]
                 with self.subTest(argv=argv), mock.patch.object(sys, "argv", argv), \
                         mock.patch.object(broker_ipc, "request") as request, \

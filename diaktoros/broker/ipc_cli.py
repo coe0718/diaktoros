@@ -22,7 +22,7 @@ def main() -> None:
     parser.add_argument("--kind")                       # #2793: ruling_terms.check judges both
     parser.add_argument("--must", action="append")
     args = parser.parse_args()
-    if (args.kind or args.must) and args.operation != "ruling":
+    if (args.kind is not None or args.must is not None) and args.operation != "ruling":
         parser.error("--kind and --must are ruling options")
     if args.operation == "push":
         if args.body_file or not args.manifest_file:
