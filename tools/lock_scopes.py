@@ -23,16 +23,21 @@ SCOPES = DEFS + (ast.ClassDef, ast.Lambda)
 
 def frames(tree):
     """Each node with its chain of enclosing scopes (the module, then each class, function or
-    lambda around it) and its qualified scope (``Class.method``, ``outer.inner``, ``<module>``)."""
+    lambda around it) and its qualified scope (``Class.method``, ``outer.inner``, ``<module>``).
+    Only a scope's body is inside it: its decorators, defaults, annotations and a class's bases
+    are evaluated where it is defined, so they stay in the enclosing scope (review F3)."""
     stack = [(tree, (tree,), "<module>")]
     while stack:
         node, chain, scope = stack.pop()
         yield node, chain, scope
+        children = list(ast.iter_child_nodes(node))
         if isinstance(node, SCOPES):
-            if not isinstance(node, ast.Lambda):
-                scope = f"{scope}.{node.name}".removeprefix("<module>.")
-            chain = chain + (node,)
-        stack.extend((child, chain, scope) for child in ast.iter_child_nodes(node))
+            body = node.body if isinstance(node.body, list) else [node.body]
+            inner = scope if isinstance(node, ast.Lambda) else \
+                f"{scope}.{node.name}".removeprefix("<module>.")
+            stack.extend((child, chain + (node,), inner) for child in body)
+            children = [child for child in children if not any(child is b for b in body)]
+        stack.extend((child, chain, scope) for child in children)
 
 
 def _own(frame):

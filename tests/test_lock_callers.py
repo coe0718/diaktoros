@@ -77,6 +77,22 @@ class LockCallers(unittest.TestCase):
                           "def other():\n    return lambda: obs\n    import os as obs\n"):
             self.assertTrue(self.probed("scripts/lock_probe.py", WRITER + elsewhere, TEST), elsewhere)
 
+    def test_a_functions_header_is_read_where_it_is_defined(self):
+        """Review F3's probe, through the enforcing test: a default or a decorator is evaluated
+        in the enclosing scope, so ``import os as obs`` in the body does not hide its
+        ``obs.lock_path(...)``; the same import does decide what ``obs`` is in the body."""
+        imports = "from diaktoros import observer as obs\nfrom pathlib import Path\n"
+        made = "obs.lock_path(Path('/state/new-ledger'))"
+        for header in (f"def writer(path={made}):\n", f"@{made}\ndef writer(path):\n",
+                       f"def writer(path) -> {made}:\n",
+                       f"class Writer(Path, base={made}):\n    def writer(self):\n"):
+            body = "        import os as obs\n        return obs\n" if "class" in header else \
+                "    import os as obs\n    return path\n"
+            self.assertTrue(self.probed("scripts/lock_probe.py", imports + header + body, TEST),
+                            header)
+        self.assertFalse(self.probed("scripts/lock_probe.py", imports + "def writer(path=None):\n"
+                                     "    import os as obs\n    return obs.lock_path\n", TEST))
+
     def test_a_second_caller_in_a_listed_scope_fails(self):
         """An entry covers one occurrence (as in #2618): a listed scope that calls the helper again
         fails, beside the same place or another (the place is in the key, so an edit to it fails)."""
@@ -125,9 +141,11 @@ class LockCallers(unittest.TestCase):
                          {"direct", "local", "local.inner", "later", "either"})
 
     def test_frames_name_each_scope(self):
-        tree = ast.parse("class A:\n    def f(self):\n        def g():\n            x\n")
+        tree = ast.parse("class A(b):\n    @d\n    def f(self, a=e) -> r:\n"
+                         "        def g(c=lambda v=w: y):\n            x\n")
         scopes = {node.id: scope for node, _chain, scope in frames(tree) if isinstance(node, ast.Name)}
-        self.assertEqual(scopes, {"x": "A.f.g"})
+        self.assertEqual(scopes, {"b": "<module>", "d": "A", "e": "A", "r": "A", "w": "A.f",
+                                  "y": "A.f", "x": "A.f.g"})
 
 
 if __name__ == "__main__":
