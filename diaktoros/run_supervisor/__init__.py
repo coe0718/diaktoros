@@ -35,6 +35,7 @@ from . import workers   # Supervisor's worker lifecycle and recovery: workers.Wo
 from . import views
 from . import waits   # one worker-log line per wait, read back by `history` (#2080)
 from . import ledger_schema   # the ledger's tables and migrations, as ledger_schema.<name>
+from . import issue_stop   # an issue-fix turn its issue's close stopped (#2248)
 from .turns import _ClaimRead, _Launch, _Turn  # noqa: F401 - the state classes, re-exported (#758)
 
 SILENT = "[SILENT]"
@@ -617,7 +618,8 @@ def write_records(con, run_id: str) -> str | None:
       'posting' precedes the POST, 'uncertain' is an unknown outcome (reconcile, never replay,
       #1052). It is an answers-only run's (a dispute, a partial view) only write-ahead record
     - ``triage_results``: a triage result (triage; its labels and comment follow it)
-    - ``issue_fixes``: a recorded issue fix
+    - ``issue_fixes``: a recorded issue fix, but not one denied because its issue closed
+      (the broker's pre-write read, #2248: ``issue_stop.recorded``)
     - ``filed_issues``: a reviewer-filed issue whose outcome is ambiguous ('recorded' or
       'uncertain'; 'posted' and 'denied' are known outcomes and do not count)
 
@@ -643,7 +645,7 @@ def write_records(con, run_id: str) -> str | None:
         return f"fixer answers {answers['state']}"
     if con.execute('SELECT 1 FROM triage_results WHERE run_id=?', (run_id,)).fetchone():
         return 'triage recorded'
-    if con.execute('SELECT 1 FROM issue_fixes WHERE run_id=?', (run_id,)).fetchone():
+    if issue_stop.recorded(con, run_id):
         return 'issue fix recorded'
     # A reviewer-filed issue whose POST outcome is ambiguous ('recorded' = written ahead of the
     # call, 'uncertain' = response lost) may exist on GitHub: reconcile, never replay (#773).

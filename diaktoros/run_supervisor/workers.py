@@ -422,11 +422,12 @@ class WorkerLifecycle:
             con.execute("BEGIN IMMEDIATE")
             # A stop (#1148) on a run whose worker is gone is never read by a heartbeat: end it
             # here as the worker would have (#1461), cancelled before any write-ahead record
-            # (keeping a stop's cause for the shadow its turn owes, #2634), uncertain after one.
+            # (keeping a stop's cause for the shadow its turn owes, #2634, or its issue's close,
+            # #2248), uncertain after one.
             # A push intent keeps the push quarantine below. An expired lease is not proof the
             # turn stopped: only a run whose recorded process is provably gone is ended here;
             # a live or unprovable one stays quarantined below until an operator reconciles it.
-            ended = []      # cancelled with no write record: the worker's cleanup is owed
+            ended = []      # cancelled, nothing written: the worker's cleanup is owed
             for lost in con.execute("SELECT id,pid,launch_intent,repo,pr,head,seat,turn_key,"
                                     "error FROM runs WHERE state IN "
                                     "('launching','running') AND lease<? AND cancel_requested "
@@ -443,13 +444,12 @@ class WorkerLifecycle:
                     continue
                 wrote = run_supervisor.write_records(con, lost['id'])
                 if wrote is None:
-                    state, error = 'cancelled', (lost['error'] if run_supervisor.intake.shadow_owed_stop(
+                    state, error = 'cancelled', (lost['error'] if run_supervisor.issue_stop.kept(
                         lost['error']) else run_supervisor.OPERATOR_CANCEL)
+                else:   # uncertain, named for its issue's close where that stopped it (#2248)
+                    state, error = run_supervisor.issue_stop.after_write(con, lost['id'], lost, wrote)
+                if state == 'cancelled':
                     ended.append(lost)
-                else:
-                    state = 'uncertain'
-                    error = (f"{run_supervisor.OPERATOR_CANCEL} after it may have written ({wrote}) — "
-                             "never replayed; inspect and reconcile")
                 con.execute("UPDATE runs SET state=?, error=?, lease=NULL, retry_at=NULL, "
                             "updated=?, finished=? WHERE id=?", (state, error, now, now, lost['id']))
             # Never retry an attempt whose child may have been launched.
@@ -574,13 +574,10 @@ class WorkerLifecycle:
                 retry_at = None
                 if wrote is None:
                     state, error = 'cancelled', run_supervisor.OPERATOR_STOPPED
-                else:
-                    state = 'uncertain'
-                    error = (f"{run_supervisor.OPERATOR_CANCEL} after it may have written ({wrote}) — never "
-                             "replayed; inspect and reconcile")
-            if state == 'cancelled' and run_supervisor.intake.shadow_owed_stop(
-                    current['error'] if current is not None else None):
-                error = current['error']
+                else:   # named for its issue's close where that stopped it (#2248)
+                    state, error = run_supervisor.issue_stop.after_write(con, run_id, current, wrote)
+            state, error, retry_at = run_supervisor.issue_stop.ending(con, run_id, current, state,
+                                                                      error, retry_at)
             changed = retry_terms.end(con, run_id, owner, state, rc, error, detail, retries,
                                       retry_at)
             con.execute("COMMIT")

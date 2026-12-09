@@ -107,16 +107,21 @@ def _resolve_declined(loop: dict, payload: dict) -> None:
 
 
 def _drop_closed_ask(loop: dict, payload: dict) -> None:
-    """A closed issue's held question or plan is dropped (#2051). Only the number is taken from
-    the payload: the live issue decides (#679), and the watchdog sweep is the backstop."""
+    """A closed issue's held question or plan is dropped (#2051), and its running fix turn is
+    stopped (#2248). Only the number is taken from the payload: the live issue decides (#679),
+    and the watchdog sweep is the backstop."""
     issue = payload.get("issue")
     if isinstance(issue, dict) and type(issue.get("number")) is int \
             and payload.get("action") == "closed":
-        from diaktoros import fix_hold, state as state_mod
+        from diaktoros import fix_hold, fix_settle, state as state_mod
         try:
             fix_hold.drop_closed_ask(loop, state_mod.state_for(loop), issue["number"])
         except Exception as exc:  # noqa: BLE001 - the watchdog sweep is the backstop
             log(f"held ask of #{issue['number']} not checked: {type(exc).__name__}: {exc}")
+        try:
+            fix_settle.stop_closed(loop, issue["number"])
+        except Exception as exc:  # noqa: BLE001 - likewise
+            log(f"fix turn of #{issue['number']} not checked: {type(exc).__name__}: {exc}")
 
 
 def main() -> None:

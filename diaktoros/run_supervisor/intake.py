@@ -14,7 +14,7 @@ import uuid
 from contextlib import nullcontext
 
 from .. import run_supervisor
-from . import retry_terms, shadow_owing
+from . import issue_inputs, issue_stop, retry_terms, shadow_owing  # noqa: F401
 
 
 def redelivery_refusal(con, prior, *, admitted: bool, production: bool, seat: str) -> str | None:
@@ -281,6 +281,7 @@ class RunIntake:
                      1 if held else 0, run_supervisor.SETTLE_HOLD, 1 if reset else 0,
                      1 if reset else 0, now, run_id))
         con.execute("DELETE FROM operator_notices WHERE run_id=?", (run_id,))
+        issue_stop.clear_denial(con, run_id)       # #2248 review F1: it wrote nothing
 
     def retry(self, run_id: str, budget: float | None = None) -> str:
         """Operator re-arm of a failed or waiting run that never wrote, of a fixer run the
@@ -363,12 +364,13 @@ class RunIntake:
             elif was in run_supervisor.CANCEL_BY_WORKER:
                 state = 'stopping'
                 # An operator's stop is never one an event re-arms, even one asked first for
-                # the shadow the turn owes (#2634 review F5): its cause becomes the operator's.
+                # the shadow the turn owes (#2634 review F5) or its issue's close (#2248 review
+                # F4): its cause becomes the operator's.
                 con.execute("UPDATE runs SET cancel_requested=COALESCE(cancel_requested, ?), "
-                            "error=CASE WHEN substr(error, 1, ?)=? THEN ? ELSE error END, "
-                            "updated=? WHERE id=? AND state=?",
-                            (now, len(SHADOW_OWED), SHADOW_OWED, run_supervisor.OPERATOR_CANCEL,
-                             now, run_id, was))
+                            "error=CASE WHEN substr(error, 1, ?)=? OR error=? THEN ? ELSE error "
+                            "END, updated=? WHERE id=? AND state=?",
+                            (now, len(SHADOW_OWED), SHADOW_OWED, issue_inputs.ISSUE_CLOSED,
+                             run_supervisor.OPERATOR_CANCEL, now, run_id, was))
             else:
                 con.execute('COMMIT')
                 raise ValueError(f"refused: run is {was} — it has already finished")
