@@ -12,7 +12,7 @@ from . import base_merge, bounce, config, gate, gh, pr_hold, review_kick, ruled_
 from .gate import decisions as gate_decisions
 from .gate import failures as gate_failures
 from . import run_supervisor
-from . import drain, explain_next, explain_red_ci, situation, transition
+from . import drain, explain_next, explain_red_ci, explain_ruling, situation, transition
 from . import state as state_mod
 from .util import iso_at
 
@@ -225,6 +225,8 @@ def _escalation(c) -> None:
         f"{c.marker.get('status') or 'recorded'} at head {str(c.marker.get('head') or '?')[:7]} since "
         f"{c.marker.get('at') or 'an unrecorded time'} — {c.marker.get('reason') or 'no reason recorded'}"
         if c.marker else "none")
+    # #2868: a ruling at the marker's head ended its adjudication; the line names the ruling.
+    c.escalation_line = explain_ruling.escalation_line(c) or c.escalation_line
     standing = bool(c.marker) and c.marker.get("head") == c.head and c.marker.get("status") in gate.STANDING
     if not standing:
         from . import escalate_pending      # #1246: asked for while a run was in flight

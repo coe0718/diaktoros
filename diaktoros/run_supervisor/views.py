@@ -509,10 +509,21 @@ def ruling_comment_id(db: str | Path, repo: str, pr: int, head: str,
     """The id of the PR comment posted for a ruling at this head (#2889): the ruling recorded at
     ``created``, or the newest there. None when that ruling's comment was not posted, or the
     ledger is absent or unreadable."""
-    row = _one(db, "SELECT comment, comment_id FROM rulings WHERE repo=? AND pr=? AND head=? "
+    row = ruling_comment(db, repo, pr, head, created)
+    return row["comment_id"] if row and row["comment"] == 'posted' and type(
+        row["comment_id"]) is int else None
+
+
+def ruling_comment(db: str | Path, repo: str, pr: int, head: str,
+                   created: float | None = None) -> dict | None:
+    """``{created, comment, comment_id, comment_error}`` of the ruling ``ruling_comment_id``
+    reads, its PR comment's state as the ledger stores it (#2868); None when there is none or the
+    ledger is absent or unreadable."""
+    keys = ("created", "comment", "comment_id", "comment_error")
+    row = _one(db, f"SELECT {', '.join(keys)} FROM rulings WHERE repo=? AND pr=? AND head=? "
                + ("AND created=? " if created is not None else "") + "ORDER BY created DESC LIMIT 1",
                (repo, pr, head, *(() if created is None else (created,))))
-    return row[1] if row and row[0] == 'posted' and type(row[1]) is int else None
+    return dict(zip(keys, row)) if row else None
 
 
 def ruling_row(db: str | Path, repo: str, pr: int) -> dict | None:

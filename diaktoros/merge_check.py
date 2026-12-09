@@ -50,6 +50,7 @@ def decide(kinds: list[tuple[str, str]], required: bool = True) -> tuple[str | N
     counted = [(ready.PENDING if kind == ready.GITHUB else kind, text) for kind, text in kinds
                if kind != ready.GITHUB or not required]
     failing = [text for kind, text in counted if kind == ready.FAILURE]
+    failing.sort(key=lambda text: not text.startswith(ready.RULED))    # #2868: the ruling first
     waiting = [text for kind, text in counted if kind != ready.FAILURE]
     if failing:
         state = FAILURE
