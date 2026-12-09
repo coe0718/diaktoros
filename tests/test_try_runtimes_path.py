@@ -141,6 +141,52 @@ class SeatPath(unittest.TestCase):
         self.assertIn(f"reviewer's PATH has {elsewhere}/bin/go",
                       try_runtimes.staged(self.root, self.settings, redactor())[0])
 
+    def test_on_macos_a_command_counts_only_if_the_seat_may_read_what_it_really_is(self):
+        """Round 4, F4: a native seat runs on the host's own paths, and the lookup was the
+        host's. But Seatbelt denies by default: ``venv/bin/go`` linking to an executable
+        outside the roots a turn is given was reported as there, and hid the warning."""
+        (self.root / "go.mod").write_text("module x\n")
+        system = self.base / "system"
+        node, outside = self.base / "node-root", command(self.base / "elsewhere" / "go")
+        command(node / "bin" / "node")
+        link = self.root / "bin" / "go"
+        link.parent.mkdir()
+        plain = self.root / "lib" / "notes"
+        plain.parent.mkdir()
+        plain.write_text("not a command\n")
+        cases = (                                         # what venv/bin/go is, and whether it runs
+            (str(outside), False),                        # a file outside every readable root
+            (str(command(self.root / "lib" / "go")), True),          # inside the venv
+            (str(command(self.code / "tools" / "go")), True),        # inside the source
+            (str(command(self.base / "runtime" / "go")), True),      # inside the runtime dir
+            (str(command(node / "libexec" / "go")), True),           # inside a mounted runtime
+            (str(command(system / "usr" / "bin" / "go")), True),     # a system tree seats read
+            (str(command(self.base / "venv-other" / "go")), False),  # a sibling named alike
+            (str(plain), False),                          # readable, and not a command
+            (str(self.base / "nothing"), False),          # dangling
+            ("go", False))                                # a loop
+        with mock.patch.object(try_runtimes.sys, "platform", "darwin"), \
+                mock.patch.object(try_runtimes, "NATIVE_READS", (str(system / "usr" / "bin"),)), \
+                mock.patch.object(try_runtimes, "NATIVE_PATH", (str(system / "usr" / "bin"),)), \
+                mock.patch.object(try_runtimes.runtime_detect, "turn_paths",
+                                  return_value={"rust": None, "node": node, "go": None}):
+            for target, runs in cases:
+                link.unlink(missing_ok=True)
+                link.symlink_to(target)
+                (system / "usr" / "bin" / "go").unlink(missing_ok=True)   # only through the link
+                if target.startswith(str(system)):
+                    command(pathlib.Path(target))
+                line = try_runtimes.staged(self.root, self.settings, redactor())[0]
+                self.assertEqual(line.startswith("  ! "), not runs, (target, line))
+                self.assertEqual(f"reviewer's PATH has {link}" in line, runs, (target, line))
+            link.unlink()                                 # and with no link: the system's own
+            command(system / "usr" / "bin" / "go")
+            self.assertIn(f"reviewer's PATH has {system}/usr/bin/go",
+                          try_runtimes.staged(self.root, self.settings, redactor())[0])
+            command(node / "bin" / "go")                  # a mounted runtime's bin comes first
+            self.assertIn(f"    ✓ Go: {node}/bin/go (on a seat's PATH; nothing extra is mounted)",
+                          try_runtimes.host(self.settings, redactor()))
+
 
 if __name__ == "__main__":
     unittest.main()

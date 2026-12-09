@@ -291,7 +291,9 @@ What it does and does not do:
   on a seat's PATH (the venv's `bin`, the `bin` of another mounted runtime, `/usr/bin`,
   `/bin`): a Node under `/usr` is never mounted, because the sandbox sees it. That is
   answered for the sandbox, not for this host: a link is followed the way the sandbox would
-  follow it, so a command that points outside what a seat can see does not count. Only when
+  follow it, so a command that points outside what a seat can see does not count. On macOS,
+  where a seat runs on the host's own paths, a command counts only when the file it really is
+  lies inside what the sandbox lets a seat read. Only when
   neither is found does the line start
   `  ! `: the review still runs, the reviewer checks for itself, and if the command does not
   answer that part is judged by reading, not by building or testing it. The reviewer is told

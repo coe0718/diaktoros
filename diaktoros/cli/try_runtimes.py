@@ -27,8 +27,12 @@ own (``contained._sandbox_path``), each directory on it is a mount of a host dir
 link is followed the way the sandbox would follow it: an absolute target is a path inside the
 sandbox, so one that points outside every mount is a command the reviewer cannot run, however
 well it resolves here. Anything this cannot place counts as not found, which only means the
-qualified warning is printed. On macOS a seat runs on the host's own paths, so there the
-lookup is the host's.
+qualified warning is printed.
+
+On macOS a seat runs on the host's own paths, but not on all of them: Seatbelt denies by
+default and lets a seat read the roots the turn is given and a few system trees
+(``native_backend``, ``seatbelt.profile``). So there the host's lookup finds the command, and
+it counts only when the file it finally is lies inside what a seat may read.
 
 Where a runtime is needed for every turn (Rust on macOS, ``runtime_detect.rust_required``) it
 is not optional and is not listed as such: it is said as needed, and there. In an installed loop the
@@ -41,7 +45,6 @@ from __future__ import annotations
 
 import os
 import pathlib
-import shutil
 import sys
 
 from .. import contained, runtime_detect, toolchain_notes, toolchains
@@ -110,15 +113,34 @@ def _runs(path: str, mounts: dict) -> pathlib.Path | None:
     return real if real is not None and real.is_file() and os.access(real, os.X_OK) else None
 
 
+# macOS: the system trees every native seat may read, and the part of them on its PATH
+# (``seatbelt.profile``, ``native_backend._layout``).
+NATIVE_READS = ("/System", "/usr/lib", "/usr/share", "/usr/bin", "/bin")
+NATIVE_PATH = ("/usr/bin", "/bin")
+
+
+def _native(binary: str, mounted: dict, settings: dict) -> str:
+    """macOS: the first ``binary`` on a native seat's PATH whose real file the seat may read."""
+    given = [root for root in (mounted.get("go"), mounted.get("node"), settings["venv"],
+                               mounted.get("rust")) if root]          # the PATH's own order
+    reads = [os.path.realpath(root) for root in
+             (*given, settings["source"], settings["runtime"], *NATIVE_READS)]
+    for directory in (*(f"{root}/bin" for root in given), *NATIVE_PATH):
+        found = os.path.join(directory, binary)
+        real = os.path.realpath(found)
+        if (os.path.isfile(real) and os.access(real, os.X_OK)
+                and any(real == root or real.startswith(root + os.sep) for root in reads)):
+            return found
+    return ""
+
+
 def on_path(key: str, mounted: dict, settings: dict) -> str:
     """Where a seat would find this runtime's command with nothing mounted for it: the host
     path of the first one on its PATH that it can run, or ``""``."""
     binary = toolchains.REGISTRY[key].binary
-    if sys.platform == "darwin":          # native paths: the seat's lookup is this host's
-        dirs = [str(pathlib.Path(settings["venv"]) / "bin"),
-                *(f"{root}/bin" for root in mounted.values() if root), "/usr/bin", "/bin"]
-        return shutil.which(binary, path=":".join(dirs)) or ""
     try:
+        if sys.platform == "darwin":
+            return _native(binary, mounted, settings)
         mounts = _mounts(mounted, settings)
         for directory in contained._sandbox_path(mounted.get("rust"), mounted.get("node"),
                                                  mounted.get("go")).split(":"):
