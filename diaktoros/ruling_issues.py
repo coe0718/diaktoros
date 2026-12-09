@@ -110,8 +110,9 @@ def _send(loop: dict, sup, row, depth: int, filing: int) -> tuple[int, str]:
 
 
 def file_pending(loop: dict, db=None, now: float | None = None,
-                 log=lambda _msg: None) -> list[int]:
-    """File what is due; the numbers of the issues filed this call."""
+                 log=lambda _msg: None, number: int | None = None) -> list[int]:
+    """File what is due (only PR ``number``'s, when given: a ruling as it lands, #2951); the
+    numbers of the issues filed this call."""
     from . import run_supervisor
     if not config.adjudicator_file_issues(loop):
         return []
@@ -120,7 +121,8 @@ def file_pending(loop: dict, db=None, now: float | None = None,
     # Here too, not only in the shadow's sweep: a shadow claim stopped mid-POST must end even
     # while the loop no longer files a shadow's requests, or a ruling's copy waits on it for ever.
     shadow_issues.settle_stale(sup, loop["repo"], now, log)
-    waiting = sup.shadow_issues_waiting(loop["repo"], seat="adjudicator")
+    waiting = [row for row in sup.shadow_issues_waiting(loop["repo"], seat="adjudicator")
+               if number is None or int(row["pr"]) == number]
     if not waiting:
         return []
     room = (config.ADJUDICATOR_ISSUES_DAILY
@@ -151,9 +153,13 @@ def file_pending(loop: dict, db=None, now: float | None = None,
         if depth is None:
             continue                                  # an unreadable PR files nothing this sweep
         # Rechecked as the claim is written (#2603 review F1): a shadow copy claimed since holds it.
+        # The daily cap too (review of #2951, F1): a ruling landing while the sweep runs, or another
+        # landing, reads ``room`` at the same time, so only the claim's own count is the cap.
         filing = shadow_issues._claim(sup, row, number, head, depth, log, "adjudicator-found",
                                       copy=lambda con: _AS_CLAIM.get(_shadow_asked(loop, sup, row,
-                                                                                   con=con)))
+                                                                                   con=con)),
+                                      cap=("adjudicator", now - 86400,
+                                           config.ADJUDICATOR_ISSUES_DAILY))
         if filing is None:
             continue
         issue, sent = shadow_issues._post(loop, sup, row, filing, depth, log, send=_send,
