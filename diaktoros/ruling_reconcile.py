@@ -8,8 +8,9 @@ that PR carrying that run id is the ruling's and nothing else's.
 
 The watchdog's sweep reads each such PR's issue comments once and never posts:
 - **found:** a comment by the login the POST went out as (``comment_login``) that names the run:
-  the ruling is recorded ``posted`` with that comment's id, so ``explain``, the merge check and
-  the notices link it;
+  the ruling is recorded ``posted`` with that comment's id, so ``explain`` and the merge check
+  link it from then on (a feed or operator notice already sent keeps the unknown outcome: each
+  is sent once and never changed, #2977);
 - **not found** once ``SETTLE_S`` has passed since the outcome became unknown (GitHub's listing
   can lag a POST): recorded ``denied``, as not posted, so nothing reads it as on the PR;
 - **unreadable**: left as it is for the next sweep.

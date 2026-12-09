@@ -184,6 +184,17 @@ class Reconcile(unittest.TestCase):
         self.assertEqual(self.sweep(), 1)
         self.assertEqual(self.row("r1")[0], "denied")
 
+    def test_a_read_that_settles_nothing_leaves_the_rulings_feed_order_alone(self):
+        # #2928: the requeue records when the PR was read (`comment_checked`), never `updated`,
+        # which orders the outbox's recovery of pending feed notices by when each was last tried.
+        self.ruling("r1", at=NOW - 60)
+        self.ruling("r2", at=NOW - 60, pr=8)
+        self.listing[8] = None                                       # unreadable
+        self.assertEqual(self.sweep(), 0)
+        for run_id in ("r1", "r2"):
+            [row] = Supervisor(self.db).rulings(run_id=run_id)
+            self.assertEqual((row["comment_checked"], row["updated"]), (NOW, NOW - 60))
+
     def test_a_lost_runs_posting_comment_waits_for_the_worker(self):
         # #2925 review F4: 'uncertain' quarantines a lost lease without proving the worker gone,
         # so its broker may still record the POST's outcome; the sweep leaves it alone.

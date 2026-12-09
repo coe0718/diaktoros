@@ -1064,23 +1064,9 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
         except Exception:
             # Already durable, and the operator outbox reports it regardless.
             pass
-        from .. import merge_check
-        merge_check.refresh_quietly(self._loop, self.scope.number)       # #1163: a ruling
-        if verdict == "REJECT" and self.scope.shadow_run:
-            # #1004 part 3: an upheld shadow review's findings go to the fixer now; the watchdog
-            # sweep queues the same turn (same key) if this does not.
-            try:
-                from .. import gate
-                gate.shadows.queue_shadow_fix(self._loop, self.scope.number, self.scope.head,
-                                      db=self.scope.ledger_db)
-            except Exception:
-                pass
-        elif verdict == "REJECT" and kind == "unfinished":
-            try:    # #2793: its ruled round (the sweep queues it if this does not)
-                from .. import ruled_round
-                ruled_round.queue(self._loop, self.scope.number, self.scope.head, db=self.scope.ledger_db)
-            except Exception:
-                pass
+        from .. import ruling_lands     # #2951: follow-ups, an ACCEPT's approval, the check, a turn
+        ruling_lands.act(self._loop, self.scope.number, self.scope.head, verdict, kind,
+                         db=self.scope.ledger_db, shadow_run=self.scope.shadow_run)
         return {"accepted": True}
 
 
@@ -1388,39 +1374,9 @@ def request(operation: str, *, verdict: str = "", body: str = "",
 
 
 def main() -> None:
-    """Small CLI for a sandboxed Hermes terminal tool call."""
-    import argparse
-    parser = argparse.ArgumentParser()
-    parser.add_argument("operation", choices=("review", "request_review", "push", "ruling"))
-    parser.add_argument("--verdict", default="")
-    parser.add_argument("--body-file")
-    parser.add_argument("--manifest-file")
-    parser.add_argument("--kind")                       # #2793: ruling_terms.check judges both
-    parser.add_argument("--must", action="append")
-    args = parser.parse_args()
-    if args.operation == "push":
-        if args.body_file or not args.manifest_file:
-            parser.error("push requires --manifest-file only")
-        path = Path(args.manifest_file)
-        if path.stat().st_size > MAX_PUSH_REQUEST:
-            parser.error("manifest too large")
-        result = request("push", manifest=json.loads(path.read_text()))
-    else:
-        if args.operation == "ruling" and (args.verdict not in ("ACCEPT", "REJECT", "RESPEC")
-                                           or not args.body_file):
-            parser.error("ruling requires --verdict ACCEPT|REJECT|RESPEC and --body-file")
-        if args.manifest_file or (args.operation == "review" and not args.body_file):
-            parser.error("invalid review arguments")
-        if args.operation == "review" and args.verdict not in broker.REVIEW_VERDICTS:
-            parser.error("review requires --verdict APPROVE|REQUEST_CHANGES (COMMENT is not a verdict)")
-        body = Path(args.body_file).read_text() if args.body_file else ""
-        if len(body.encode()) > MAX_BODY:
-            parser.error("review body too large")
-        terms = {k: v for k, v in (("kind", args.kind), ("must", args.must)) if v is not None}
-        result = request(args.operation, verdict=args.verdict, body=body, terms=terms)
-    print(json.dumps(result))
-    if not result["ok"]:
-        raise SystemExit(1)
+    """Small CLI for a sandboxed Hermes terminal tool call (``ipc_cli``)."""
+    from . import ipc_cli
+    ipc_cli.main()
 
 
 if __name__ == "__main__":
