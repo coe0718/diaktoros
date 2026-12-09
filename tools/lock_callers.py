@@ -15,6 +15,7 @@ and not this one (#1973, #2536 review F1; review F1 on #2985). Standard library 
 from __future__ import annotations
 
 import ast
+from functools import lru_cache
 from pathlib import Path
 
 from lock_scopes import bindings, frames, function_of, resolve
@@ -77,14 +78,12 @@ ESCAPES: dict = {}
 
 
 def _modules(roots):
-    """``(module, package, source, tree)`` for each ``.py`` file under ``roots``."""
+    """``(module, package, source)`` for each ``.py`` file under ``roots``."""
     for root in roots:
         for path in sorted(Path(root).rglob("*.py")):
             parts = path.relative_to(Path(root).parent).with_suffix("").parts
             package = ".".join(parts[:-1])
-            source = path.read_text()
-            yield (package if parts[-1] == "__init__" else ".".join(parts), package, source,
-                   ast.parse(source))
+            yield package if parts[-1] == "__init__" else ".".join(parts), package, path.read_text()
 
 
 def _exposed(full, names, holders):
@@ -105,51 +104,66 @@ def scan(roots, helpers=HELPERS):
     """``(references, wrappers, functions, escapes)``: each helper reference's site with its line
     numbers; each function passing its first parameter to a helper; every function defined, with
     its parameters; each bare reference to a module holding a helper, or a package above one."""
-    names = {f"{module}.{name}" for module, name in helpers}
-    holders = {".".join(module.split(".")[:depth]) for module, _ in helpers
-               for depth in range(1, module.count(".") + 2)}
     references, wrappers, functions, escapes = {}, set(), {}, {}
-    for module, package, source, tree in _modules(roots):
-        table = bindings(tree, module, package)
-        parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
-        for node, chain, scope in frames(tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                functions[(module, f"{scope}.{node.name}".removeprefix("<module>."))] = _params(node)
-            if isinstance(node, ast.ClassDef):    # an import there is a class attribute, which
-                for name, targets in table.get(node, {}).items():   # ``self.obs`` reaches
-                    if any(t and (t in names | holders or _exposed(t, names, holders))
-                           for t in targets):
-                        site = (module, f"{scope}.{node.name}".removeprefix("<module>."), name)
-                        escapes.setdefault(site, []).append(node.lineno)
-            if not (isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load)
-                    and not isinstance(parents.get(node), ast.Attribute)):
-                continue
-            head, _, rest = ast.unparse(node).partition(".")
-            if not head.isidentifier():
-                continue
-            fulls = {".".join(filter(None, (target, rest)))
-                     for target in resolve(table, chain, head) if target}
-            if any(full in holders or _exposed(full, names, holders) for full in fulls):
-                escapes.setdefault((module, scope, ast.unparse(node)), []).append(node.lineno)
-            found = sorted(fulls & names)
-            if not found:
-                continue
-            call = parents.get(node)
-            called = isinstance(call, ast.Call) and call.func is node and (call.args or call.keywords)
-            # The place is the first argument, by position or else by keyword (``path=...``,
-            # review F8). A function passing a parameter of its own there is a wrapper; with no
-            # positional argument, in any keyword (a false red, never a false green).
-            first = (call.args or call.keywords)[0] if called else None
-            place = ast.get_source_segment(source, first) if called else None
-            key = (module, scope, found[0].removeprefix("diaktoros."), place)
-            references.setdefault(key, []).append(node.lineno)
-            function = function_of(chain)
-            passed = ([] if not called else [k.value for k in call.keywords] if not call.args
-                      else [call.args[0].value if isinstance(call.args[0], ast.Starred)
-                            else call.args[0]])
-            if function and any(isinstance(a, ast.Name) and a.id in _params(function)
-                                for a in passed):
-                wrappers.add((module, scope))
+    for module, package, source in _modules(roots):
+        found, wrapping, defined, escaping = _scan_file(module, package, source, frozenset(helpers))
+        for whole, part in ((references, found), (escapes, escaping)):
+            for key, lines in part.items():
+                whole.setdefault(key, []).extend(lines)
+        wrappers |= wrapping
+        functions.update(defined)
+    return references, wrappers, functions, escapes
+
+
+@lru_cache(maxsize=4096)
+def _scan_file(module, package, source, helpers):
+    """``scan`` for one module, cached by its text: the probes copy the whole tree and change one
+    file, so the rest are read once per run, not twice per probe (CI's job time limit)."""
+    names = {f"{owner}.{name}" for owner, name in helpers}
+    holders = {".".join(owner.split(".")[:depth]) for owner, _ in helpers
+               for depth in range(1, owner.count(".") + 2)}
+    references, wrappers, functions, escapes = {}, set(), {}, {}
+    tree = ast.parse(source)
+    table = bindings(tree, module, package)
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    for node, chain, scope in frames(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            functions[(module, f"{scope}.{node.name}".removeprefix("<module>."))] = _params(node)
+        if isinstance(node, ast.ClassDef):    # an import there is a class attribute, which
+            for name, targets in table.get(node, {}).items():   # ``self.obs`` reaches
+                if any(t and (t in names | holders or _exposed(t, names, holders))
+                       for t in targets):
+                    site = (module, f"{scope}.{node.name}".removeprefix("<module>."), name)
+                    escapes.setdefault(site, []).append(node.lineno)
+        if not (isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load)
+                and not isinstance(parents.get(node), ast.Attribute)):
+            continue
+        head, _, rest = ast.unparse(node).partition(".")
+        if not head.isidentifier():
+            continue
+        fulls = {".".join(filter(None, (target, rest)))
+                 for target in resolve(table, chain, head) if target}
+        if any(full in holders or _exposed(full, names, holders) for full in fulls):
+            escapes.setdefault((module, scope, ast.unparse(node)), []).append(node.lineno)
+        found = sorted(fulls & names)
+        if not found:
+            continue
+        call = parents.get(node)
+        called = isinstance(call, ast.Call) and call.func is node and (call.args or call.keywords)
+        # The place is the first argument, by position or else by keyword (``path=...``,
+        # review F8). A function passing a parameter of its own there is a wrapper; with no
+        # positional argument, in any keyword (a false red, never a false green).
+        first = (call.args or call.keywords)[0] if called else None
+        place = ast.get_source_segment(source, first) if called else None
+        key = (module, scope, found[0].removeprefix("diaktoros."), place)
+        references.setdefault(key, []).append(node.lineno)
+        function = function_of(chain)
+        passed = ([] if not called else [k.value for k in call.keywords] if not call.args
+                  else [call.args[0].value if isinstance(call.args[0], ast.Starred)
+                        else call.args[0]])
+        if function and any(isinstance(a, ast.Name) and a.id in _params(function)
+                            for a in passed):
+            wrappers.add((module, scope))
     return references, wrappers, functions, escapes
 
 
