@@ -321,9 +321,15 @@ def _drop_comment(loop: dict, number: int, pr: int, declared: bool = False) -> N
 
 
 def sweep(loop: dict, st) -> list[str]:
-    """Re-check held hand-offs; queue the fix of those whose PR merged. Best effort."""
+    """Re-check held hand-offs; queue the fix of those whose PR merged; stop a running fix turn
+    whose issue closed (#2248). Best effort."""
     lines: list[str] = []
     fix_declined.reconcile(loop, st)
+    from . import fix_settle
+    try:
+        fix_settle.stop_closed(loop)            # #2248: a running fix turn whose issue closed
+    except Exception as exc:  # noqa: BLE001 - the next sweep tries again; the rest still runs
+        log(f"running fix turns not checked: {type(exc).__name__}: {exc}")
     if not config.issue_fixes_enabled(loop):
         return lines
     sweep_asks(loop, st, lines)

@@ -14,7 +14,7 @@ import uuid
 from contextlib import nullcontext
 
 from .. import run_supervisor
-from . import retry_terms, shadow_owing
+from . import issue_stop, retry_terms, shadow_owing  # noqa: F401  issue_stop: #2248
 
 
 def redelivery_refusal(con, prior, *, admitted: bool, production: bool, seat: str) -> str | None:

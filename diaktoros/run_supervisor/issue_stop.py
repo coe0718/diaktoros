@@ -1,0 +1,64 @@
+"""An issue-fix turn stopped because its issue closed while it ran (#2248).
+
+``fix_settle.stop_closed`` finds the running issue-fix rows of an issue that reads closed live and
+asks their workers to stop them (``request``): ``cancel_requested`` as an operator's cancel sets
+it, with ``issue_inputs.ISSUE_CLOSED`` as the row's error. The worker's heartbeat stops the turn,
+and ``complete_uncertain`` keeps that cause (``kept``), so the run ends ``cancelled`` as one the
+pre-launch read dropped does: no notice, and an event may re-arm it, unlike an operator's stop.
+
+A stopped turn with a write-ahead record may have written, so it ends ``uncertain`` and is never
+replayed (``after_write``), named for the close, not an operator. One exception: its only record
+is its issue-fix write, denied because the issue closed (the broker's pre-write read), which wrote
+nothing, so it ends ``cancelled`` with that cause. Review and fix turns on PRs are never touched.
+"""
+from __future__ import annotations
+
+import time
+
+from .. import run_supervisor
+from . import issue_inputs
+
+# The issue-fix row states a close stops through the worker (``CANCEL_BY_WORKER``).
+RUNNING = ('launching', 'running')
+
+
+def kept(error: object) -> bool:
+    """Whether a stopped run keeps its stored cause instead of the operator's: the shadow its
+    turn owes (#2634, ``intake.shadow_owed_stop``) or its issue's close (#2248)."""
+    return run_supervisor.intake.shadow_owed_stop(error) or error == issue_inputs.ISSUE_CLOSED
+
+
+def after_write(con, run_id: str, current, wrote: str) -> tuple[str, str]:
+    """``(state, error)`` for a run asked to stop that holds the write-ahead record ``wrote``
+    (``complete_uncertain``; ``current`` is its row as it was, with ``error``, or None)."""
+    if current is None or current['error'] != issue_inputs.ISSUE_CLOSED:
+        return 'uncertain', (f"{run_supervisor.OPERATOR_CANCEL} after it may have written "
+                             f"({wrote}) — never replayed; inspect and reconcile")
+    fix = con.execute("SELECT state,error FROM issue_fixes WHERE run_id=?", (run_id,)).fetchone()
+    if (wrote == 'issue fix recorded' and fix is not None and fix['state'] == 'denied'
+            and fix['error'] == issue_inputs.ISSUE_CLOSED):
+        return 'cancelled', issue_inputs.ISSUE_CLOSED      # denied before any write
+    return 'uncertain', (f"{issue_inputs.ISSUE_CLOSED}: the turn was stopped after it may have "
+                         f"written ({wrote}) — never replayed; inspect and reconcile")
+
+
+def running(sup, repo: str) -> list[int]:
+    """The issues of ``repo`` with an issue-fix turn launching or running and not yet asked to
+    stop: the only ones whose issue the watchdog reads (one read each)."""
+    with sup._connect() as con:
+        rows = con.execute("SELECT DISTINCT pr FROM runs WHERE repo=? AND seat='issue_fixer' AND "
+                           "state IN (?,?) AND cancel_requested IS NULL ORDER BY pr",
+                           (repo, *RUNNING)).fetchall()
+    return [row['pr'] for row in rows]
+
+
+def request(sup, repo: str, number: int) -> int:
+    """Ask the workers of issue ``number``'s launching or running issue-fix turns to stop them,
+    the issue being closed: how many rows were asked. A row already asked (an operator's cancel)
+    keeps its request and cause."""
+    with sup._connect() as con:
+        now = time.time()
+        return con.execute("UPDATE runs SET cancel_requested=?, error=?, updated=? WHERE repo=? "
+                           "AND pr=? AND seat='issue_fixer' AND state IN (?,?) AND "
+                           "cancel_requested IS NULL",
+                           (now, issue_inputs.ISSUE_CLOSED, now, repo, number, *RUNNING)).rowcount

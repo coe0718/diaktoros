@@ -250,6 +250,14 @@ shows the run as held, settling after a maintainer's reply. A turn that ends bec
 was closed, before launch or at its write, is logged, never sent as an observer notice; any other
 denial still is. A turn a fix label queues starts at once, as before.
 
+An issue that closes while its fix turn runs stops that turn, so spend stops at the close: the
+triage gate's `closed` delivery and the watchdog sweep read the live issue and, once it reads
+closed, ask the turn's worker to stop it, as `hermes dk cancel` does. The run ends `cancelled`
+with the close as its cause, logged and never noticed, and unlike an operator's cancel a later
+event may queue it again. One that may already have written stays `uncertain`, named for the
+close, for an operator to reconcile; one whose write was denied for the close wrote nothing and
+ends `cancelled`. Review and fix turns on PRs are never stopped this way.
+
 An issue is **plan-first** when it carries the `plan-first` label or its body is longer than
 4,000 characters. It must have an approved plan before any PR: the broker refuses `open_pr` until
 a maintainer posts `/loop approve`, and the fixer's prompt says so. `hermes dk continue` applies

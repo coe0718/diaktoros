@@ -12,8 +12,15 @@ worker's pre-launch read (``issue_inputs.issue_fix_issue``) ends a closed issue'
 at the broker's write, is logged here, never sent to the observer: the close is not news.
 Other denials still notify. A turn queued any other way (a fix label, a held hand-off released)
 starts at once, as before.
+
+A close that lands while the turn runs stops it (``stop_closed``): the triage gate's ``closed``
+delivery and the watchdog's ``fix_hold.sweep`` ask its worker to stop it, so spend stops at the
+close, and the run ends ``cancelled`` with that cause, logged, not noticed
+(``run_supervisor.issue_stop``). Only issue-fix turns: a PR's review or fix turn is never stopped.
 """
 from __future__ import annotations
+
+import os
 
 from . import config
 from .run_supervisor import issue_inputs
@@ -49,3 +56,26 @@ def dropped_before_launch(row, error: object) -> None:
     if row is not None and row["seat"] == "issue_fixer" and closed(error):
         log(f"issue #{row['pr']}: fix turn ended before launch, the issue was closed; no model "
             "ran and no notice was sent")
+
+
+def stop_closed(loop: dict, number: int | None = None) -> list[int]:
+    """Ask the workers of the loop's launching or running issue-fix turns whose issue reads
+    closed live to stop them (``issue_stop.request``), with one log line each; ``number``: that
+    issue's alone (the triage gate's ``closed`` delivery, only the cue, #679). One read per issue
+    with such a turn and none otherwise; an unreadable issue is left to the next sweep. Returns
+    the issues whose turns were asked to stop."""
+    from . import fix_hold, run_supervisor
+    from .run_supervisor import issue_stop
+    db = run_supervisor.production_ledger()
+    if not os.path.exists(db):                  # no ledger yet: no turn runs
+        return []
+    sup = run_supervisor.Supervisor(db, create=False)
+    stopped = []
+    for issue in issue_stop.running(sup, loop["repo"]):
+        if (number is not None and issue != number) or fix_hold.issue_closed(loop, issue) is not True:
+            continue
+        if issue_stop.request(sup, loop["repo"], issue):
+            log(f"issue #{issue}: fix turn stopped, the issue was closed while it ran; no notice "
+                "is sent")
+            stopped.append(issue)
+    return stopped
