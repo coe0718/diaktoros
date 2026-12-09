@@ -70,7 +70,8 @@ CALLERS = {
 
 # A module that holds a helper (or a package above one) used as a value, not to reach a name in
 # it: passed on, assigned, kept in a default or read with ``getattr``, its helpers are reached
-# under a name the scan cannot follow (review F4). Each such reference is listed here, keyed
+# under a name the scan cannot follow (review F4). So is one, or a helper, imported into a class
+# body, where it becomes an attribute (``self.obs.lock_path``), keyed by the name it binds. Each such reference is listed here, keyed
 # ``(module, qualified scope, expression)``, with why it reaches no helper; none is needed today.
 ESCAPES: dict = {}
 
@@ -114,6 +115,12 @@ def scan(roots, helpers=HELPERS):
         for node, chain, scope in frames(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 functions[(module, f"{scope}.{node.name}".removeprefix("<module>."))] = _params(node)
+            if isinstance(node, ast.ClassDef):    # an import there is a class attribute, which
+                for name, targets in table.get(node, {}).items():   # ``self.obs`` reaches
+                    if any(t and (t in names | holders or _exposed(t, names, holders))
+                           for t in targets):
+                        site = (module, f"{scope}.{node.name}".removeprefix("<module>."), name)
+                        escapes.setdefault(site, []).append(node.lineno)
             if not (isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load)
                     and not isinstance(parents.get(node), ast.Attribute)):
                 continue

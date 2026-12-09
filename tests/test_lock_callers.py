@@ -122,6 +122,30 @@ class LockCallers(unittest.TestCase):
                                      "def other():\n    return observer.notify, os.__dict__, "
                                      "gh.__name__\n", TEST))
 
+    def test_a_wildcard_import_of_a_helper_fails(self):
+        """Review F7: ``from diaktoros.observer import *`` binds ``lock_path``, so the writer's call
+        fails, whether or not another binding of the name sits beside it; a wildcard import of an
+        unrelated module stays green."""
+        writer = "def writer(st_dir):\n    return lock_path(st_dir / 'new-ledger')\n"
+        for imports in ("from diaktoros.observer import *\n",
+                        "from os.path import join as lock_path\nfrom diaktoros.observer import *\n"):
+            self.assertTrue(self.probed("scripts/lock_probe.py", imports + writer, TEST), imports)
+        self.assertFalse(self.probed("scripts/lock_probe.py", "from os.path import *\n"
+                                     "def writer(st_dir):\n    return join(st_dir, 'x')\n", TEST))
+
+    def test_a_helper_or_its_module_imported_into_a_class_fails(self):
+        """An import in a class body is a class attribute, which ``self`` reaches where the scan
+        cannot follow, so it fails for a module holding a helper or a helper; an unrelated
+        module imported there, and a helper module's other names, stay green."""
+        for body in ("    from diaktoros import observer as obs\n",
+                     "    from diaktoros.observer import lock_path\n",
+                     "    import diaktoros\n"):
+            probe = ("class Writer:\n" + body + "    def write(self, st_dir):\n"
+                     "        return self.obs.lock_path(st_dir / 'new-ledger')\n")
+            self.assertTrue(self.probed("scripts/lock_probe.py", probe, TEST), body)
+        self.assertFalse(self.probed("scripts/lock_probe.py", "class Writer:\n    import os as obs\n"
+                                     "    from diaktoros.observer import notify\n", TEST))
+
     def test_a_nonlocal_import_binds_where_the_name_is_local(self):
         """Review F5: ``nonlocal obs`` two functions in binds ``obs`` in the function where it is
         local, so the observer import there reaches ``outer``'s call; the same shape importing an

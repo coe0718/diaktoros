@@ -55,7 +55,8 @@ def _own(frame):
 
 
 def _imports(node, package):
-    """``(name, target)`` for each name an import binds (relative ones resolved)."""
+    """``(name, target)`` for each name an import binds (relative ones resolved); a wildcard
+    import binds ``*`` to its module."""
     if isinstance(node, ast.Import):
         for alias in node.names:
             top = alias.name.partition(".")[0]
@@ -65,7 +66,7 @@ def _imports(node, package):
         base = parts[:len(parts) - node.level + 1] if node.level else []
         source = ".".join(base + [node.module or ""]).strip(".")
         for alias in node.names:
-            yield alias.asname or alias.name, f"{source}.{alias.name}"
+            yield alias.asname or alias.name, source if alias.name == "*" else f"{source}.{alias.name}"
 
 
 def _locals(frame):
@@ -133,12 +134,16 @@ def bindings(tree, module, package):
 
 def resolve(table, chain, name):
     """The targets ``name`` is bound to from a node in ``chain``: the innermost scope that binds
-    it, skipping a class body around a function (Python does not look there)."""
+    it, skipping a class body around a function (Python does not look there). A wildcard import
+    may bind any name, so its module's ``name`` is a target too, beside any other binding of it
+    in that scope (review F7)."""
     for depth, frame in enumerate(reversed(chain)):
         if isinstance(frame, ast.ClassDef) and depth:
             continue
-        if name in table.get(frame, {}):
-            return table[frame][name]
+        own = table.get(frame, {})
+        found = set(own.get(name, ())) | {f"{source}.{name}" for source in own.get("*", ())}
+        if found:
+            return found
     return set()
 
 
