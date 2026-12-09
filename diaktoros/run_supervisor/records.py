@@ -195,6 +195,10 @@ class LedgerRecords(ShadowIssueRecords):
         it is not (``ruling_reconcile``, #2909). ``comment_login`` is the login the POST goes out
         as, recorded with 'posting'; ``checked`` is when the reconcile last read the PR for it.
         A change of ``comment`` records when it changed (``comment_since``; ``since``, or now).
+        A write of ``checked`` alone (the reconcile's requeue) leaves ``updated`` as it was:
+        ``updated`` is when the ruling's feed notice was last tried, the order the outbox drain
+        recovers pending feeds in (``_recover_ruling_feeds``), and a read of the PR is not a try
+        (#2928).
         """
         if comment is not None and comment not in run_supervisor.COMMENT_STATES:
             raise ValueError('invalid comment state')
