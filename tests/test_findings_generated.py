@@ -54,7 +54,9 @@ def new_line(rng, fid, later):
 
 
 def state_line(rng, fid):
-    word = rng.choice(findings.STATES)
+    # ``deferred`` needs a ruled round's review (#2793, test_ruled_round_scope), which these
+    # sequences never are: the three states any review may give, in their original order.
+    word = rng.choice(tuple(state for state in findings.STATES if state != "deferred"))
     shown = word.upper() if rng.random() < 0.1 else word
     return f"{_id(rng, fid)}: {shown}{rng.choice(REASONS)}", ("state", fid, word)
 

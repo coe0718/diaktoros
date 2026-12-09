@@ -31,7 +31,8 @@ def _life(item: dict) -> str:
 
 
 def _end(item: dict) -> str:
-    words = {"fixed": "fixed", "withdrawn": "withdrawn", "overruled": "overruled by a ruling",
+    words = {"fixed": "fixed", "withdrawn": "withdrawn", "deferred": "deferred to a follow-up issue",
+             "overruled": "overruled by a ruling",
              "upheld": "upheld by a ruling", "respecified": "sent back for respecification",
              "disputed": "disputed by the fixer, no ruling yet", "open": "still open"}
     end = words.get(item["outcome"], item["outcome"])

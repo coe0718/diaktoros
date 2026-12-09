@@ -512,7 +512,8 @@ recorded from this version on, so the line says when the first was; earlier work
 bound. Human overrides (#220) are not among them.
 
 Findings: the reviewer's numbered findings (`F1`, `F2`…) raised in the window, each counted
-once however many rounds restate it. `fixed` or `withdrawn` is the reviewer's own latest state,
+once however many rounds restate it. `fixed`, `withdrawn` or `deferred` (to a follow-up issue,
+in a ruled round, #2793) is the reviewer's own latest state,
 and a ruling never claims such a finding: a ruling decides the findings still open. A finding
 still open is `upheld` (a REJECT ruling on its PR after it was raised, at that head or a later
 one), `overruled` (an ACCEPT ruling after it), `respecified` (a RESPEC ruling after it),

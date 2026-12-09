@@ -418,10 +418,8 @@ class Launch(Base):
         prompt = str(self.launch(self.key(at)).prompt)
         self.assertIn("Your work order: a ruled round", prompt)
         self.assertIn("Work from this list alone", prompt)
-        # #2956: it promises no reviewer scope this part does not give (the reviewer is told
-        # nothing about the round yet).
-        self.assertIn("The head you push is reviewed as usual", prompt)
-        self.assertNotIn("held to this list", prompt)
+        # #2956, then #2793 part 2: it promises the reviewer scope the review is given.
+        self.assertIn("reviewed against this list and the lines you change", prompt)
         for n, item in enumerate(MUST, 1):
             self.assertIn(f"{n}. {item}", prompt)
 

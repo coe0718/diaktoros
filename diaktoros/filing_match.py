@@ -136,21 +136,22 @@ def related(con, repo: str, number: int, title: str, body, skip=None, since=None
 
 
 def earlier(con, repo: str, number: int, title: str, body, run=None) -> str | None:
-    """For the reviewer's own filing (``record_filed_issue``): ``"#N"`` (``""`` when its number
-    is not known yet) for an issue already filed from this PR that this finding duplicates, None
-    when there is none. A shadow's or an adjudicator's filing whose outcome is unknown does not
+    """For the reviewer's own filing (``record_filed_issue``): ``"#N"`` (its title in double quotes
+    when its number is not known, so a ruled round's review can name it, #2959 review F9) for an
+    issue already filed from this PR that this finding duplicates, None when there is none. A shadow's or an adjudicator's filing whose outcome is unknown does not
     hold the reviewer's out (#1360), as with an exact title; nor does one whose POST is still under
     way under another title: it may yet be refused, and the reviewer's would then be lost (review
     of #2812, F4), so both may be filed, as before #2809. Its own ``run``'s: by title (F5)."""
     keep = duplicate_of(title, body, run)
-    rows = con.execute("SELECT f.title_key, f.place, f.run_id, f.issue_number FROM filed_issues f "
+    rows = con.execute("SELECT f.title_key, f.place, f.run_id, f.issue_number, f.title "
+                       "FROM filed_issues f "
                        "LEFT JOIN runs r ON r.id=f.run_id WHERE f.repo=? AND f.pr=? AND NOT ("
                        "COALESCE(r.seat,'') IN ('shadow','adjudicator') AND (f.state='uncertain' "
                        "OR f.state='recorded' AND f.title_key!=?)) ORDER BY f.created, f.seq",
                        (repo, number, key(title))).fetchall()
-    found = [issue for other_key, other_place, other_run, issue in rows
+    found = [(issue, named) for other_key, other_place, other_run, issue, named in rows
              if keep(other_key, other_place, other_run)]
-    return None if not found else next((f"#{n}" for n in found if n), "")
+    return None if not found else next((f"#{n}" for n, _ in found if n), f'"{found[0][1]}"')
 
 
 def late(sup, repo: str, number: int, title: str, body, skip) -> str:

@@ -472,7 +472,7 @@ class Ledger(unittest.TestCase):
                             tracked=tracked)
         found = data["findings"]
         self.assertEqual({k: found[k] for k in stats.FINDING_OUTCOMES},
-                         {"fixed": 4, "withdrawn": 1, "overruled": 2, "upheld": 1,
+                         {"fixed": 4, "withdrawn": 1, "deferred": 0, "overruled": 2, "upheld": 1,
                           "respecified": 1, "disputed": 1, "open": 2})
         self.assertEqual((found["raised"], found["undated"]), (12, 1))
         self.assertEqual(found["false_positives"], {"overruled": 2, "ruled": 3})
@@ -481,7 +481,7 @@ class Ledger(unittest.TestCase):
                           found["models"]["model-b"]["fixed"]), (1, 1))
         self.assertEqual(found["models"]["unknown"]["raised"], 6)    # no reviewer run on 42-46
         out = stats.report_text(data)
-        self.assertIn("findings: 12 raised · fixed 4, withdrawn 1, overruled 2, upheld 1, "
+        self.assertIn("findings: 12 raised · fixed 4, withdrawn 1, deferred 0, overruled 2, upheld 1, "
                       "respecified 1, disputed 1, open 2 · adjudicated false positives: 2 of 3 "
                       "ruled · 1 undated, in no window", out)
         self.assertIn("Findings by model", out)
