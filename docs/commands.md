@@ -838,10 +838,26 @@ writes no installed loop. A config, route, gate-shim or hook step that fails tak
 can leave a partial install. This is not one atomic transaction across
 GitHub, routes and cron. Follow the failure output before retrying.
 
-**An install that stops partway is marked.** `init` makes `~/.hermes/diaktoros.d/<id>.installing`
+**Ctrl-C takes an install back.** Interrupted between its first write and the removal of its
+marker, `init` puts back what it had written, in reverse: the hooks it created (once the hook
+step has begun), the gate shims, the routes, its own record of them, and the config. Each
+file is put back as it was before the install: one that was not there is removed, and one
+that was there (a gate shim another install left, say) is never removed. It says so, and the
+interrupt then ends the command as usual. A step that cannot be undone is named after
+`ROLLBACK FAILED`, and the others still are. If the config is the one left, the loop stays
+marked, as below. Once the marker is gone the install has finished, and Ctrl-C undoes
+nothing: the loop is installed.
+
+The rollback always ends. Each step is ended if it has not finished in its time: ten
+seconds for one on this host (a file, the route registry), which happens when another
+process holds a lock it needs, and two minutes for removing the hooks. A second Ctrl-C is held off for the
+first ten seconds and ends the rollback after that. When it is ended either way,
+`NOT UNDONE` names the step it was on and the ones after it, and the loop stays marked.
+
+**An install that dies partway is marked.** `init` makes `~/.hermes/diaktoros.d/<id>.installing`
 before its first write and removes it once the hooks are in. If `init` dies between those points
-(Ctrl-C, a closed terminal, a kill, a crash, a power cut), the marker stays, and that loop is not
-run: asked for by name or for its repository, every command and every gate says its install did
+with no chance to undo anything (a closed terminal, a kill, a crash, a power cut), the marker
+stays, and that loop is not run: asked for by name or for its repository, every command and every gate says its install did
 not finish, and `doctor` and `arm` across all loops stop on it. Your other loops are not
 affected. Take it back with [`uninstall`](#uninstall) and install it again, or run
 [`setup`](#setup), which offers both. Nothing finishes a half-made install in place. A

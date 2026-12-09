@@ -179,6 +179,10 @@ class Detection(unittest.TestCase):
         self.assertEqual(set(runtime_detect.problems({})), set(runtime_detect.HOST_KEYS))
 
 
+class Died(BaseException):
+    """Stands in for a process that died: nothing catches it, so no rollback runs."""
+
+
 @patch.object(sys, "platform", "linux")
 class Setup(unittest.TestCase):
     @classmethod
@@ -242,22 +246,28 @@ class Setup(unittest.TestCase):
                 "--read-token", t.READ_LOGIN, "--read-token-file", str(t.READ_PAT),
                 *[f"--{key}={value}" for key, value in self.paths.items()], *extra]
 
-    def interrupted(self, module=None, step: str = "_install_routes"):
-        """Setup with Ctrl-C at ``module.<step>`` of the real init (default: the route step):
-        ``(rc, out, route names)``."""
+    def died(self, module=None, step: str = "_install_routes", how=None):
+        """Setup whose process dies at ``module.<step>`` of the real init (default: the route
+        step), as on a kill, a crash or a power cut: no handler runs, so nothing is taken back
+        and the loop is left marked. ``(None, "", route names)``.
+
+        Ctrl-C is not that any more: init takes its writes back (#2920,
+        ``test_init_interrupt``). ``how`` is the exception to stop with instead."""
         from diaktoros.cli import common as cli_common
+        how = how or Died
         def stop(*_args, dry_run=False, **_kw):          # init's dry run comes first: let it by
             if dry_run:
                 return []
-            raise KeyboardInterrupt
-        with patch.object(module or cli_common, step, side_effect=stop):
-            rc, out = self.setup_cli(*self.flags())
+            raise how
+        with patch.object(module or cli_common, step, side_effect=stop), \
+                self.assertRaises(how):
+            self.setup_cli(*self.flags())
         raw = json.loads(LOOP_FILE.read_text())
-        return rc, out, [seat["route"] for seat in raw["seats"].values() if seat.get("route")]
+        return None, "", [seat["route"] for seat in raw["seats"].values() if seat.get("route")]
 
-    def test_init_interrupted_after_its_config_is_written_leaves_a_loop_nothing_runs(self):
-        """Ctrl-C partway through init leaves the config on disk. It is marked unfinished
-        (#2923): every reader refuses it, and what setup prints says how it is taken back."""
+    def test_init_that_died_after_its_config_was_written_leaves_a_loop_nothing_runs(self):
+        """An init that died partway leaves the config on disk. It is marked unfinished
+        (#2923): every reader refuses it, and uninstall takes it back."""
         from diaktoros import routes
         from diaktoros.config import install_marker
         from diaktoros.cli import common as cli_common
@@ -266,14 +276,10 @@ class Setup(unittest.TestCase):
                  "shims": (gate_shims, "install", True)}
         for step, (module, name, routed) in steps.items():
             with self.subTest(step):
-                rc, out, names = self.interrupted(module, name)
-                self.assertEqual(rc, 130, out)
+                _rc, _out, names = self.died(module, name)
                 self.assertTrue(names)
                 self.assertEqual([bool(routes.route(name)) for name in names], [routed] * len(names))
                 self.assertEqual(install_marker.state(LOOP_ID), "unfinished")
-                self.assertIn("It is marked unfinished and is not run.", out)
-                self.assertIn(f"\n  hermes dk uninstall --loop {LOOP_ID}\nthen run setup again.", out)
-                self.assertNotIn("Traceback", out)
                 # Every reader goes through the loader, and the loader refuses it.
                 with self.assertRaisesRegex(config.ConfigError, "its install did not finish"):
                     config.load_id(LOOP_ID)
@@ -292,7 +298,7 @@ class Setup(unittest.TestCase):
     def test_a_rerun_offers_to_take_an_unfinished_install_back_and_never_does_it_unasked(self):
         from diaktoros import routes
         from diaktoros.config import install_marker
-        rc, out, names = self.interrupted()
+        rc, out, names = self.died()
         # --yes answers an install's questions, not whether to remove one.
         rc, out = self.setup_cli(*self.flags())
         self.assertEqual(rc, 2, out)
@@ -332,7 +338,7 @@ class Setup(unittest.TestCase):
         from diaktoros.cli import setup_command
         from diaktoros.config import install_marker
         from diaktoros.gate import shims as gate_shims
-        rc, out, names = self.interrupted(gate_shims, "install")       # routes are written
+        rc, out, names = self.died(gate_shims, "install")       # routes are written
         before = (LOOP_FILE.read_text(), [routes.route(name) for name in names])
         self.assertTrue(all(before[1]))
         real, ran, asked = setup_command._verb, [], []
@@ -354,7 +360,7 @@ class Setup(unittest.TestCase):
         repository's, so the same id with another --repo offered to remove someone else's."""
         from diaktoros.cli import setup_command
         from diaktoros.config import install_marker
-        self.interrupted()
+        self.died()
         before = LOOP_FILE.read_text()
         elsewhere = ["acme/elsewhere" if flag == t.REPO else flag for flag in self.flags()
                      if flag != "--yes"]
@@ -378,7 +384,7 @@ class Setup(unittest.TestCase):
         import tempfile
         from diaktoros.config import install_marker
         from diaktoros.state import backup
-        self.interrupted()
+        self.died()
         marker = install_marker.path(LOOP_ID)
         with tempfile.TemporaryDirectory() as temp:
             out = pathlib.Path(temp) / "backup.tar.gz"
@@ -423,7 +429,7 @@ class Setup(unittest.TestCase):
         import tempfile
         from diaktoros.config import install_marker
         from diaktoros.state import backup
-        self.interrupted()
+        self.died()
         marker = install_marker.path(LOOP_ID)
         with tempfile.TemporaryDirectory() as temp:
             elsewhere = pathlib.Path(temp) / "elsewhere"
@@ -444,7 +450,7 @@ class Setup(unittest.TestCase):
         import tempfile
         from diaktoros.config import install_marker
         from diaktoros.state import backup
-        self.interrupted()
+        self.died()
         real = backup._listed_files
 
         def listed_then_finished(loops):
@@ -468,7 +474,7 @@ class Setup(unittest.TestCase):
         from diaktoros.gate import shims as gate_shims
         for via in ("uninstall", "setup"):
             with self.subTest(via), tempfile.TemporaryDirectory() as temp:
-                rc, out, names = self.interrupted(gate_shims, "install")
+                rc, out, names = self.died(gate_shims, "install")
                 marker = install_marker.path(LOOP_ID)
                 elsewhere = pathlib.Path(temp) / "elsewhere"
                 elsewhere.write_text("not ours")
@@ -547,7 +553,7 @@ class Setup(unittest.TestCase):
         unfinished loop raised instead of saying what init and uninstall say."""
         from diaktoros.config import install_marker
         lock = t.LOOPS_DIR / install_marker.LOCK
-        self.interrupted()
+        self.died()
         kept = lock.read_bytes()
         lock.unlink()
         os.mkfifo(lock)
@@ -774,7 +780,7 @@ class Setup(unittest.TestCase):
         self.assertEqual(rc, 2, out)
         self.assertIn(said, out)
         self.assertEqual((LOOP_FILE.exists(), install_marker.state(LOOP_ID)), (False, ""))
-        self.interrupted()
+        self.died()
         with a_pipe_where_the_lock_goes():
             rc, out = t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
         self.assertEqual(rc, 2, out)
@@ -785,7 +791,7 @@ class Setup(unittest.TestCase):
 
     def test_while_an_install_or_removal_is_running_setup_does_not_offer_the_take_back(self):
         from diaktoros.config import install_marker
-        self.interrupted()
+        self.died()
         held = install_marker._lock()
         at_terminal = [flag for flag in self.flags() if flag != "--yes"]
         try:
@@ -811,7 +817,7 @@ class Setup(unittest.TestCase):
         verified for a loop nothing is allowed to run."""
         import tempfile
         from diaktoros.state import backup, migrate
-        self.interrupted()
+        self.died()
         lines = migrate.doctor_step(config.all_loops())
         mine = [line for line in lines if line.startswith(f"doctor: {LOOP_ID}:")]
         self.assertEqual(len(mine), 1, lines)
@@ -863,7 +869,7 @@ class Setup(unittest.TestCase):
         the yes removed the replacement, routes and all."""
         from diaktoros import routes
         from diaktoros.config import install_marker
-        self.interrupted()
+        self.died()
         replaced = {}
 
         def another_operator():
@@ -888,13 +894,13 @@ class Setup(unittest.TestCase):
     def test_yes_to_one_unfinished_install_does_not_remove_another_unfinished_one(self):
         from diaktoros.config import install_marker
         from diaktoros.gate import shims as gate_shims
-        self.interrupted()
+        self.died()
         later = {}
 
         def another_operator():                     # taken back, and a new install stops partway
             rc, out = t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
             self.assertEqual(rc, 0, out)
-            self.interrupted(gate_shims, "install")
+            self.died(gate_shims, "install")
             later["seen"] = install_marker.seen(LOOP_ID)
         rc, out = self.at_the_take_back_prompt(another_operator)
         self.assertEqual(rc, 2, out)
@@ -909,7 +915,7 @@ class Setup(unittest.TestCase):
     def test_yes_while_another_removal_holds_the_lock_removes_nothing(self):
         import subprocess
         from diaktoros.config import install_marker
-        self.interrupted()
+        self.died()
         before = install_marker.seen(LOOP_ID)
         holders = []
 
@@ -982,7 +988,7 @@ print(json.dumps({{"uninstall": removed, "init": installed[0], "said": said + in
         removed is the one it asked about."""
         from diaktoros.cli import setup_command
         from diaktoros.config import install_marker
-        self.interrupted()
+        self.died()
         asked = install_marker.seen(LOOP_ID)
         self.assertIsNotNone(asked)
         real_check, real_verb, seen = setup_command._asked_about, setup_command._verb, {}
@@ -1017,7 +1023,7 @@ print(json.dumps({{"uninstall": removed, "init": installed[0], "said": said + in
     def test_an_unfinished_install_that_cannot_be_taken_back_stops_setup(self):
         from diaktoros.cli import setup_command
         from diaktoros.config import install_marker
-        self.interrupted()
+        self.died()
         at_terminal = [flag for flag in self.flags() if flag != "--yes"]
         real = setup_command._verb
         with patch("builtins.input", return_value="y"), \
@@ -1116,7 +1122,7 @@ print(json.dumps({{"uninstall": removed, "init": installed[0], "said": said + in
         self.assertEqual((rc, other.exists(), marker.exists()), (0, False, False), out)
 
     def test_init_refuses_a_loop_whose_install_did_not_finish_with_what_to_do(self):
-        self.interrupted()
+        self.died()
         rc, out = t.run_cli(t.parser_for(None).parse_args(
             ["init", "--repo", t.REPO, "--id", LOOP_ID, "--host", t.HOST, "--reviewer", t.REVIEWER,
              "--fixer", t.FIXER, "--reviewer-profile", "reviewer-profile",
@@ -1127,45 +1133,6 @@ print(json.dumps({{"uninstall": removed, "init": installed[0], "said": said + in
         self.assertIn(f"`hermes dk uninstall --loop {LOOP_ID}`", out)
         self.assertNotIn("use `hermes dk set`", out)
         t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
-
-    def test_init_interrupted_while_creating_hooks_names_the_admin_uninstall_needs(self):
-        """With a hook admin, init was creating hooks: the command setup prints must carry that
-        login, since uninstall removes the hooks with it. The command is run as printed."""
-        import shlex
-        from diaktoros import gh
-        world = lambda: json.loads(t.WORLD_FILE.read_text())  # noqa: E731
-        t.WORLD_FILE.write_text(json.dumps({**world(), "hooks": []}))
-        real, posts = gh.api, []
-
-        def api(loop, path, *args, **kwargs):
-            if kwargs.get("method") == "POST" and path.endswith("/hooks"):
-                posts.append(kwargs.get("login"))
-                if len(posts) == 2:
-                    raise KeyboardInterrupt
-            return real(loop, path, *args, **kwargs)
-        admin = ("--admin-token", t.FIXER)
-        with patch.object(gh, "api", api):
-            rc, out = self.setup_cli(*self.flags(*admin))
-        self.assertEqual((rc, posts), (130, [t.FIXER, t.FIXER]), out)
-        self.assertEqual(len(world()["hooks"]), 1, "one hook was created before the interrupt")
-        self.assertTrue(LOOP_FILE.exists())
-        printed = next(line.strip() for line in out.splitlines() if "dk uninstall" in line)
-        self.assertEqual(printed, f"hermes dk uninstall --loop {LOOP_ID} --admin-token {t.FIXER}")
-        rc, gone = t.run_cli(t.parser_for(None).parse_args(shlex.split(printed)[2:]))
-        self.assertEqual((rc, LOOP_FILE.exists(), world()["hooks"]), (0, False, []), gone)
-        rc, out = self.setup_cli(*self.flags(*admin))
-        self.assertEqual((rc, len(world()["hooks"])), (0, 2), out)
-        t.run_cli(t.parser_for(None).parse_args(shlex.split(printed)[2:]))
-
-    def test_init_interrupted_before_it_writes_anything_is_safe_to_run_again(self):
-        from diaktoros.cli import common as cli_common
-        with patch.object(cli_common, "_write_config", side_effect=KeyboardInterrupt):
-            rc, out = self.setup_cli(*self.flags())
-        self.assertEqual((rc, LOOP_FILE.exists()), (130, False), out)
-        self.assertIn("Run it again to go on", out)
-        self.assertNotIn("uninstall", out)
-        rc, out = self.setup_cli(*self.flags())
-        self.assertEqual(rc, 0, out)
 
     def shim_jobs(self):
         return [job for job in self.hermes.jobs if job.get("name") == cli.SHARED_JOB_NAME]

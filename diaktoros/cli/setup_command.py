@@ -510,8 +510,8 @@ def _setup_loop(args, repo: str, loop_id: str,
         try:
             installed = _verb(*argv)
         except KeyboardInterrupt:
-            if not (config.config_dir() / f"{loop_id}.json").exists():
-                raise           # stopped before init wrote anything
+            if install_marker.state(loop_id) != "unfinished":
+                raise           # init took its writes back, or had finished: nothing half-made
             print(HALF_INSTALLED.format(loop=loop_id, admin=f" --admin-token {admin}" * bool(admin)))
             return 130, admin
         if installed == 2:

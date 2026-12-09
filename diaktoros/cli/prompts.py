@@ -7,9 +7,10 @@ from __future__ import annotations
 
 STOPPED = ("\nStopped: setup did not finish. Run it again to go on; what is already in place is "
            "kept.")
-# init takes its config back when a step fails, not when one is interrupted. The loop stays
-# marked as unfinished (config.install_marker), which every reader refuses and setup offers to
-# take back; this says so, and names the command that does it by hand.
+# init takes its writes back when a step fails, and when it is interrupted (#2920). This is for
+# the interrupt whose rollback could not remove the config: the loop stays marked as unfinished
+# (config.install_marker), which every reader refuses and setup offers to take back; this says
+# so, and names the command that does it by hand.
 HALF_INSTALLED = ("\nStopped while init was installing loop {loop!r}: its config is written, its "
                   "routes, shims or hooks may not be.\nIt is marked unfinished and is not run. "
                   "Run setup again and it offers to take it back and install it again; or by "
