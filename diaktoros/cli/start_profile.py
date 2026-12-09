@@ -82,7 +82,7 @@ def set_up(name: str) -> bool:
     shown = [f"hermes {' '.join(step)}" for step in steps]
 
     def later(left: list[str]) -> str:      # what is still to run: not what already has
-        return f"   Then run `hermes dk start` again. By hand: {'; then '.join(left)}"
+        return f"   Then run `hermes -p default dk start` again. By hand: {'; then '.join(left)}"
     hermes = cli_common._hermes_bin()
     if hermes is None:
         print("   There is no `hermes` on PATH here to run that with.\n" + later(shown))

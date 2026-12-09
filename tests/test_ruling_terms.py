@@ -185,11 +185,13 @@ class BrokerCli(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         body = Path(tmp.name) / "ruling.txt"
         body.write_text("F7 stands.")
-        for extra, terms in ((("--kind", "unfinished", "--must", "F7", "--must", "a test"),
-                              {"kind": "unfinished", "must": ["F7", "a test"]}),
-                             ((), {})):
+        # A REJECT with no terms is refused before sending (#2979), so the empty case is an ACCEPT.
+        for verdict, extra, terms in (("REJECT", ("--kind", "unfinished", "--must", "F7",
+                                                  "--must", "a test"),
+                                       {"kind": "unfinished", "must": ["F7", "a test"]}),
+                                      ("ACCEPT", (), {})):
             with self.subTest(extra=extra), \
-                    mock.patch.object(sys, "argv", ["ipc", "ruling", "--verdict", "REJECT",
+                    mock.patch.object(sys, "argv", ["ipc", "ruling", "--verdict", verdict,
                                                     "--body-file", str(body), *extra]), \
                     mock.patch.object(broker_ipc, "request",
                                       return_value={"ok": True, "result": {}}) as request, \

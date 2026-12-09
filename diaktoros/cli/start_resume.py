@@ -166,8 +166,16 @@ def gone(answers: dict, key: str) -> bool:
     return True
 
 
+def again() -> str:
+    """The command that runs this launch's wizard again: its own Hermes profile, named, since a
+    bare ``hermes dk start`` launches whichever profile is sticky, and what is kept is under this
+    launch's home (``path``; #2975, #2978)."""
+    home = config.home()
+    return f"hermes -p {home.name if home.parent.name == 'profiles' else 'default'} dk start"
+
+
 def note() -> None:
     """Say what is kept, when a run stops with the file there."""
     if load() is not None:
-        print("   Kept for a day so `hermes dk start` can pick up here: the repository, the "
+        print(f"   Kept for a day so `{again()}` can pick up here: the repository, the "
               "pull request's number and a profile's name. Not the token.")

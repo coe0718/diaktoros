@@ -200,7 +200,8 @@ def _start(args, interactive: bool) -> int:
         print(f"\nStep 0. {wizard_steps.step('preflight').title}")
         settings = try_command.host_ready(scratch, redact)
         if settings is None:
-            print("Fix the above and run `hermes dk start` again; nothing was asked or changed.")
+            print(f"Fix the above and run `{start_resume.again()}` again; nothing was asked or "
+                  "changed.")
             return 2
         print("\n".join(["  this host can run a sandboxed turn",
                          *try_runtimes.host(settings, redact)]))
