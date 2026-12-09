@@ -65,6 +65,9 @@ BEHIND = GITHUB_REPORTS + "behind"
 # How a ruled reason ends when the ruling's PR comment was posted (#2889): the merge check's commit
 # status takes the link as its target_url (``merge_check.ruling_target``); a check run shows it.
 RULING_LINK = "; the ruling: "
+# How a ruling a person still decides starts (#2868): the merge check leads with it, ahead of the
+# change request it ruled on (``merge_check.decide``).
+RULED = "escalated: the adjudicator ruled "
 
 
 # A required check that has not reported yet is pending this long after its head is first seen:
@@ -345,7 +348,7 @@ def _escalation(loop: dict, number: int, head: str, marker,
         if owed and owed[0] == "fixer":      # #2793: the round is the fixer's, not a person's
             return _ruled_ended(loop, number, head, owed[1]) or [(PENDING, _with_turn(
                 loop, number, head, "fixer", ruled_round.line(head, owed[1]["must"]) + link))]
-        return [(FAILURE, f"escalated: the adjudicator ruled {ruled} at head {head[:7]}; "
+        return [(FAILURE, f"{RULED}{ruled} at head {head[:7]}; "
                           + (ruled_round.SPENT if owed else "") + "a person "
                           "decides (merge, close, or push a new head)" + link)]
     if not (loop.get("adjudicator") or {}).get("route"):
