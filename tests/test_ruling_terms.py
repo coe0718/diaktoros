@@ -144,6 +144,18 @@ class Client(unittest.TestCase):
         self.assertEqual(self.run_client("review", "--verdict", "APPROVE", "--body-file", "BODY",
                                          "--kind", "unfinished"), (2, []))
 
+    def test_a_blank_body_is_refused_before_sending(self):
+        # #2983 and #2988: the broker refuses a ruling or review whose body is blank; the client
+        # does first.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        blank = Path(tmp.name) / "blank.txt"
+        blank.write_text("  \n\t\n")
+        for op, verdict in (("ruling", "ACCEPT"), ("review", "APPROVE")):
+            with self.subTest(op=op):
+                self.assertEqual(self.run_client(op, "--verdict", verdict, "--body-file",
+                                                 str(blank)), (2, []))
+
     def test_an_item_at_the_bound_once_its_whitespace_collapses_is_sent(self):
         # The broker measures an item with its whitespace collapsed; so does the client (#2935).
         item = "x" * (ruling_terms.ITEM_MAX - 2) + "\n   y"

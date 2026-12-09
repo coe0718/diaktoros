@@ -98,6 +98,26 @@ class Refused(unittest.TestCase):
             self.assertIn("your ruling is unspent", err.getvalue())
             request.assert_not_called()
 
+    def test_a_review_or_ruling_with_a_blank_body_is_refused_before_anything_is_sent(self):
+        # #2983 (a ruling) and #2988 (a review): the broker refuses both before the capability.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        body = Path(tmp.name) / "body.txt"
+        for op, verdict in (("ruling", "ACCEPT"), ("review", "APPROVE"),
+                            ("review", "REQUEST_CHANGES")):
+            for blank in ("", "   \n", "\t\n\n"):
+                body.write_text(blank)
+                argv = ["ipc", op, "--verdict", verdict, "--body-file", str(body)]
+                with self.subTest(op=op, verdict=verdict, body=blank), \
+                        mock.patch.object(sys, "argv", argv), \
+                        mock.patch.object(broker_ipc, "request") as request, \
+                        contextlib.redirect_stderr(io.StringIO()) as err, \
+                        self.assertRaises(SystemExit) as end:
+                    broker_ipc.main()
+                self.assertEqual(end.exception.code, 2)
+                self.assertIn(f"this one is blank (your {op} is unspent)", err.getvalue())
+                request.assert_not_called()
+
     def test_terms_the_broker_takes_are_sent(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
