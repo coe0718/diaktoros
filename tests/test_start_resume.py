@@ -4,6 +4,8 @@ The same wizard, keyboard and stand-ins as ``test_start_command``; here the same
 back, so a run starts with what the one before kept (``again=True``).
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import contextlib
+import io
 import json
 import os
 import pathlib
@@ -19,7 +21,7 @@ from diaktoros.cli import start_resume  # noqa: E402
 
 TOKEN, REPO_Q, TOKEN_Q, PR_Q = base.TOKEN, base.REPO_Q, base.TOKEN_Q, base.PR_Q
 PICK, GO = "Pick up there? [Y/n]:", "Continue? [y/N]:"
-KEPT = "Kept for a day so `hermes dk start` can pick up here"
+KEPT = "Kept for a day so `hermes -p default dk start` can pick up here"
 FRESH = ["acme/widgets", TOKEN, "7", "n"]
 
 
@@ -181,6 +183,16 @@ class Resume(base.Start):
         self.assertEqual((code, self.asked(), self.left), (2, [PICK, TOKEN_Q], ["7"]), out)
         self.assertIn("GitHub did not accept this token", out)
         self.assertEqual(self.file.read_bytes(), kept)
+
+    def test_the_notice_names_the_profile_it_is_kept_under(self):           # #2975
+        launch = pathlib.Path(os.environ["HERMES_HOME"]) / "profiles" / "vex"
+        for env, name in (({}, "default"), ({"HERMES_HOME": str(launch)}, "vex")):
+            with self.subTest(name=name), mock.patch.dict(os.environ, env), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                start_resume.keep({"repo": "acme/widgets", "pr": "7"}, True)
+                start_resume.note()
+                start_resume.forget()
+            self.assertIn(f"Kept for a day so `hermes -p {name} dk start` can pick up", out.getvalue())
 
 
 for _name in dir(base.Start):          # the wizard's own tests are run by their own module

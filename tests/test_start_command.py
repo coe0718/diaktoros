@@ -141,7 +141,8 @@ class Start(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(self.prompts, [])
         self.assertIn("  ✗ bwrap:installed: bwrap is not in /usr/bin:/bin\n", out)
-        self.assertIn("nothing was asked or changed", out)
+        self.assertIn("Fix the above and run `hermes -p default dk start` again; nothing was "
+                      "asked or changed.", out)          # #2978: a sticky other profile aside
         self.assertNotIn("Step 1.", out)
         self.assertEqual(self.c.asked, [a for a in self.c.asked if a[0] == "runtime"])
 
