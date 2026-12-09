@@ -13,7 +13,7 @@ import pathlib
 import shlex
 import sys
 
-from .. import config, onboarding, util
+from .. import config, onboarding, toolchains, util
 from . import checks as cli_checks
 from . import common as cli_common
 from . import install as cli_install
@@ -58,12 +58,9 @@ def _chosen_node(args, current: dict | None, detected: dict) -> tuple[str | None
 
 
 # The optional runtimes setup chooses the same way (``toolchains.REGISTRY``; ``node`` has its own
-# rules, ``_chosen_node``): what recording none means for a seat, said on the "none" line. It
-# claims only what the host does: /usr/bin stays on a seat's PATH (#2836 review, F2).
-_OPTIONAL = {"rust": "nothing is mounted at /opt/rust; seats run only a cargo already on their "
-                     "PATH (the venv, a recorded Node or /usr)",
-             "go": "nothing is mounted at /opt/go; seats run only a go already on their PATH "
-                   "(the venv, a recorded Node or /usr)"}
+# rules, ``_chosen_node``): what recording none means for a seat, said on the "none" line. The
+# wording is ``toolchains.WITHOUT``, which ``try`` and the wizard print too (#2964).
+_OPTIONAL = {key: toolchains.WITHOUT[key] for key in ("rust", "go")}
 
 
 def _chosen_optional(args, key: str, have: dict, broken: dict,
@@ -149,7 +146,7 @@ def _setup_runtime(args, interactive: bool) -> bool:
         print(f"   ✅ node     {node} ({origin['node']})")
     else:
         how = f" ({origin['node']})" if origin["node"] else ""
-        print(f"   ➖ node     none{how}: no extra Node runtime")
+        print(f"   ➖ node     none{how}: {toolchains.WITHOUT['node']}")
     if left:
         print("   not written: every path must check out first (the file is all or nothing)")
         return False

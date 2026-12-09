@@ -34,6 +34,17 @@ REGISTRY = {
 }
 
 
+# What recording none of a runtime means for a seat, as ``setup`` and ``try`` both say it. It
+# claims only what the host does: /usr/bin stays on a seat's PATH (#2836 review, F2).
+WITHOUT = {
+    "rust": "nothing is mounted at /opt/rust; seats run only a cargo already on their PATH "
+            "(the venv, a recorded Node or /usr)",
+    "node": "no extra Node runtime",
+    "go": "nothing is mounted at /opt/go; seats run only a go already on their PATH "
+          "(the venv, a recorded Node or /usr)",
+}
+
+
 def needed(names) -> list[str]:
     """The registry keys whose marker is among ``names`` (a repository root's file names)."""
     have = set(names)

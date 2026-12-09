@@ -26,6 +26,7 @@ import sys
 import tempfile
 
 from .. import config, wizard_steps
+from . import try_runtimes
 from .try_output import BAR, _barred, _line, _shown, redactor  # noqa: F401  (start uses them)
 
 REPO = wizard_steps.REPO
@@ -175,9 +176,14 @@ def run(redact, *, repo: str, number: int, token: pathlib.Path, settings: dict, 
         # Check names are GitHub's text: each is cleaned whole, before ci_note shortens it.
         print("  " + try_turn.ci_note(state, clean=lambda name: _line(redact, name)))
         print(f"  running in the sandbox (up to {timeout}s)...", flush=True)
+
+    def on_staged(found) -> None:        # the repository's runtimes against this host's (#2964)
+        for line in try_runtimes.staged(found.checkout, settings, redact):
+            print(line, flush=True)
     try:
         got = try_turn.review(token, repo=repo, number=number, settings=settings,
-                              reviewer=reviewer, timeout=timeout, before_turn=before_turn)
+                              reviewer=reviewer, timeout=timeout, before_turn=before_turn,
+                              on_staged=on_staged)
     except (FetchDenied, try_turn.TryFailed) as exc:
         print(f"no review: {_line(redact, exc)}")
         _barred(redact, getattr(exc, "output", ""))
