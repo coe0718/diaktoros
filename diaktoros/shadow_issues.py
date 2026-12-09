@@ -60,7 +60,7 @@ def _drop(sup, row, number: int, asked=None) -> None:
 
 
 def _claim(sup, row, number: int, head: str, depth: int, log, what: str,
-           copy=None) -> int | None:
+           copy=None, cap=None) -> int | None:
     """Claim one recorded issue (``posting``) and commit its ``filed_issues`` row before the
     POST, so a second sweep never files it twice and the origin-PR hold (#324) and lineage bound
     (#487) see it. Both fenced by the attempts the row was read with (review of #2585, F7): a
@@ -69,7 +69,8 @@ def _claim(sup, row, number: int, head: str, depth: int, log, what: str,
     decided in the transaction that writes the row (F1): taken only by a POST under way, the claim
     goes back to ``recorded``. The row's sequence, or None: not claimed, lost, waiting, a copy."""
     run_id, seq, attempts = row["run_id"], row["seq"], int(row["attempts"])
-    if not sup.shadow_issue_status(run_id, seq, "posting", expect="recorded", attempts=attempts):
+    if not sup.shadow_issue_status(run_id, seq, "posting", expect="recorded", attempts=attempts,
+                                   cap=cap):           # cap: (seat, since, limit), counted with it
         return None
     same = filing_match.duplicate_of(row["title"], row["body"], run_id)
     try:
