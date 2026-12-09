@@ -446,7 +446,7 @@ class WorkerLifecycle:
                 if wrote is None:
                     state, error = 'cancelled', (lost['error'] if run_supervisor.issue_stop.kept(
                         lost['error']) else run_supervisor.OPERATOR_CANCEL)
-                else:   # uncertain, or cancelled for its issue's close with nothing written (#2248)
+                else:   # uncertain, named for its issue's close where that stopped it (#2248)
                     state, error = run_supervisor.issue_stop.after_write(con, lost['id'], lost, wrote)
                 if state == 'cancelled':
                     ended.append(lost)
@@ -574,11 +574,10 @@ class WorkerLifecycle:
                 retry_at = None
                 if wrote is None:
                     state, error = 'cancelled', run_supervisor.OPERATOR_STOPPED
-                else:   # its issue's close may still have written nothing (#2248)
+                else:   # named for its issue's close where that stopped it (#2248)
                     state, error = run_supervisor.issue_stop.after_write(con, run_id, current, wrote)
-            if state == 'cancelled' and run_supervisor.issue_stop.kept(
-                    current['error'] if current is not None else None):
-                error = current['error']
+            state, error, retry_at = run_supervisor.issue_stop.ending(con, run_id, current, state,
+                                                                      error, retry_at)
             changed = retry_terms.end(con, run_id, owner, state, rc, error, detail, retries,
                                       retry_at)
             con.execute("COMMIT")

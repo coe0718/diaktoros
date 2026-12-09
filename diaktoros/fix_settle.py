@@ -75,7 +75,7 @@ def stop_closed(loop: dict, number: int | None = None) -> list[int]:
         if (number is not None and issue != number) or fix_hold.issue_closed(loop, issue) is not True:
             continue
         if issue_stop.request(sup, loop["repo"], issue):
-            log(f"issue #{issue}: fix turn stopped, the issue was closed while it ran; no notice "
-                "is sent")
+            log(f"issue #{issue}: fix turn asked to stop, the issue was closed while it ran; it "
+                "ends quietly unless it may have written (then uncertain, noticed: #2989)")
             stopped.append(issue)
     return stopped

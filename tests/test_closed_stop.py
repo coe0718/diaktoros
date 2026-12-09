@@ -67,7 +67,8 @@ class Requests(base.Gate):
         self.live = base.issue(state="closed")
         logged = self.run_gate(self.closed())
         self.assertEqual(self.asked(), {(12, "issue_fixer"): (True, CLOSED)})
-        self.assertIn("issue #12: fix turn stopped, the issue was closed", logged)
+        self.assertIn("issue #12: fix turn asked to stop, the issue was closed", logged)
+        self.assertNotIn("no notice", logged)        # #2989: an uncertain ending has one
 
     def test_only_an_issue_that_reads_closed_live_is_stopped(self):
         """Review F2: a closed delivery whose issue reads open live (#12) stops nothing, and the
@@ -123,10 +124,10 @@ class Ending(unittest.TestCase):
                         "created,updated) VALUES(?,?,?,?,?,?,?,?,0,0)",
                         (self.run_id, REPO, 12, BASE, "comment", "b", state, CLOSED))
 
-    def end(self) -> dict:
+    def end(self, rc=None, error=OPERATOR_STOPPED) -> dict:
         notices = []
         with mock.patch.object(observer, "notify", lambda *a, **k: notices.append(a)):
-            state = self.sup.complete_uncertain(self.run_id, "w", None, OPERATOR_STOPPED)
+            state = self.sup.complete_uncertain(self.run_id, "w", rc, error)
             self.sup.failure_notice(self.run_id, state)      # as the production turn does
         row = self.sup.get("d")
         return {"state": row["state"], "error": row["error"], "notices": notices}
@@ -157,6 +158,27 @@ class Ending(unittest.TestCase):
         self.record("uncertain")
         self.assertTrue(self.sup.submit("d3", REPO, 12, BASE, "issue_fixer", turn_key="issue-fix")
                         .startswith("duplicate cancelled: issue fix recorded"))
+
+    def test_a_clean_exit_after_the_close_denied_its_write_ends_cancelled_not_succeeded(self):
+        """Review F3: the agent exits 0 once the broker denied its write for the close, before
+        the heartbeat stops it or before any stop was asked (the denial won the race): nothing
+        was written, so the run ends cancelled for the close, and a later event re-arms it. A
+        clean exit with a record that may have written still succeeds, as before."""
+        self.sup.production_config = Path(self.tmp.name)      # re-arming is a production rule
+        self.record("denied")
+        for asked in (True, False):
+            with self.subTest(asked=asked), ledger.connect(self.db) as con:
+                con.execute("UPDATE runs SET state='running', owner='w', cancel_requested=? "
+                            "WHERE id=?", (time.time() if asked else None, self.run_id))
+            with self.subTest(asked=asked):
+                self.assertEqual(self.end(rc=0, error=None),
+                                 {"state": "cancelled", "error": CLOSED, "notices": []})
+        self.assertEqual(self.sup.submit("d2", REPO, 12, BASE, "issue_fixer",
+                                         turn_key="issue-fix"), "rearmed")
+        with ledger.connect(self.db) as con:
+            con.execute("UPDATE runs SET state='running', owner='w' WHERE id=?", (self.run_id,))
+        self.record("requested")
+        self.assertEqual(self.end(rc=0, error=None)["state"], "succeeded")
 
     def test_a_turn_that_may_have_written_is_quarantined_named_for_the_close(self):
         self.record("requested")
