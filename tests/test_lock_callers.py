@@ -185,6 +185,34 @@ class LockCallers(unittest.TestCase):
         self.assertEqual(set(references), {("diaktoros.other", "mine", "observer.lock_path", "where"),
                                            ("diaktoros.other", "fixed", "observer.lock_path", "'/x'")})
 
+    def test_a_function_passing_its_place_on_by_keyword_is_a_wrapper(self):
+        """Review F8: ``observer.lock_path(path=path)`` (or ``*paths``) passes the wrapper's own
+        parameter on, so the wrapper fails even once its own call is listed, and with it a new
+        caller of the wrapper elsewhere; a fixed place by keyword is listed by that keyword and
+        is no wrapper."""
+        references, wrappers, _, _ = self.scanned(other=(
+            "from . import observer\n"
+            "def wrap(path):\n    return observer.lock_path(path=path)\n"
+            "def spread(paths):\n    return observer.lock_path(*paths)\n"
+            "def fixed(where):\n    return observer.lock_path(path='/x')\n"))
+        self.assertEqual(wrappers, {("diaktoros.other", "wrap"), ("diaktoros.other", "spread")})
+        self.assertEqual(set(references), {
+            ("diaktoros.other", "wrap", "observer.lock_path", "path=path"),
+            ("diaktoros.other", "spread", "observer.lock_path", "*paths"),
+            ("diaktoros.other", "fixed", "observer.lock_path", "path='/x'")})
+        with tempfile.TemporaryDirectory() as tmp:
+            package = Path(tmp) / "diaktoros"
+            package.mkdir()
+            (package / "observer.py").write_text("def lock_path(path):\n    return path\n")
+            (package / "wrapper.py").write_text("from . import observer\ndef wrap(path):\n"
+                                                "    return observer.lock_path(path=path)\n")
+            (package / "writer.py").write_text("from .wrapper import wrap\n"
+                                               "LOCK = wrap('/state/new-ledger')\n")
+            helpers = {("diaktoros.observer", "lock_path"): "test"}
+            listed = {("diaktoros.wrapper", "wrap", "observer.lock_path", "path=path"): "test"}
+            found = lock_callers.problems((package,), helpers, listed, {})
+        self.assertEqual(found["wrappers"], {("diaktoros.wrapper", "wrap")})
+
     def test_names_resolve_by_lexical_scope(self):
         """A local import binds its own function (and the functions inside it, and a ``global``
         one the module); a local definition hides an import; a class body's import is not seen

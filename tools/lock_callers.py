@@ -135,13 +135,20 @@ def scan(roots, helpers=HELPERS):
             if not found:
                 continue
             call = parents.get(node)
-            called = isinstance(call, ast.Call) and call.func is node and call.args
-            place = ast.get_source_segment(source, call.args[0]) if called else None
+            called = isinstance(call, ast.Call) and call.func is node and (call.args or call.keywords)
+            # The place is the first argument, by position or else by keyword (``path=...``,
+            # review F8). A function passing a parameter of its own there is a wrapper; with no
+            # positional argument, in any keyword (a false red, never a false green).
+            first = (call.args or call.keywords)[0] if called else None
+            place = ast.get_source_segment(source, first) if called else None
             key = (module, scope, found[0].removeprefix("diaktoros."), place)
             references.setdefault(key, []).append(node.lineno)
             function = function_of(chain)
-            if called and function and isinstance(call.args[0], ast.Name) \
-                    and call.args[0].id in _params(function):
+            passed = ([] if not called else [k.value for k in call.keywords] if not call.args
+                      else [call.args[0].value if isinstance(call.args[0], ast.Starred)
+                            else call.args[0]])
+            if function and any(isinstance(a, ast.Name) and a.id in _params(function)
+                                for a in passed):
                 wrappers.add((module, scope))
     return references, wrappers, functions, escapes
 
