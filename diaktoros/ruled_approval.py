@@ -2,7 +2,8 @@
 
 An ACCEPT says the reviewer's remaining change request does not block. Left alone it changes
 nothing on GitHub: the change request still blocks a base that requires a review, and ``ready``
-waits for a person. With ``adjudicator_approves`` on, the watchdog sweep acts on it, as the
+waits for a person. With ``adjudicator_approves`` on, the host acts on it as the ruling lands
+(``ruling_lands``, #2951) and the watchdog sweep again as the backstop, as the
 adjudicator's own login (``seats.adjudicator.login``), once all of these hold, re-read live
 before **each** write:
 

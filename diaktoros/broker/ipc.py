@@ -1064,23 +1064,9 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
         except Exception:
             # Already durable, and the operator outbox reports it regardless.
             pass
-        from .. import merge_check
-        merge_check.refresh_quietly(self._loop, self.scope.number)       # #1163: a ruling
-        if verdict == "REJECT" and self.scope.shadow_run:
-            # #1004 part 3: an upheld shadow review's findings go to the fixer now; the watchdog
-            # sweep queues the same turn (same key) if this does not.
-            try:
-                from .. import gate
-                gate.shadows.queue_shadow_fix(self._loop, self.scope.number, self.scope.head,
-                                      db=self.scope.ledger_db)
-            except Exception:
-                pass
-        elif verdict == "REJECT" and kind == "unfinished":
-            try:    # #2793: its ruled round (the sweep queues it if this does not)
-                from .. import ruled_round
-                ruled_round.queue(self._loop, self.scope.number, self.scope.head, db=self.scope.ledger_db)
-            except Exception:
-                pass
+        from .. import ruling_lands     # #2951: follow-ups, an ACCEPT's approval, the check, a turn
+        ruling_lands.act(self._loop, self.scope.number, self.scope.head, verdict, kind,
+                         db=self.scope.ledger_db, shadow_run=self.scope.shadow_run)
         return {"accepted": True}
 
 
