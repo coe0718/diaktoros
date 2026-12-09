@@ -44,13 +44,18 @@ def ending(con, run_id: str, current, state: str, error, retry_at):
     """``complete_uncertain``'s last word, ``(state, error, retry_at)``: a turn whose one write
     the broker denied for the close wrote nothing, so however it exited (a clean exit, before or
     after a stop was asked: review F3) it ends ``cancelled`` with that cause, which an event after
-    the issue reopens re-arms, never retried or ``succeeded``; and a stopped run keeps a ``kept``
-    cause (``current`` is its row as it was, or None)."""
+    the issue reopens re-arms, never retried or ``succeeded``, unless an operator asked it to
+    stop: then it ends as the operator's stop, which no event re-arms (review F4); and a stopped
+    run keeps a ``kept`` cause (``current`` is its row as it was, or None)."""
     if (state in ('succeeded', 'waiting', 'failed') and run_supervisor.write_records(con, run_id)
             is None and con.execute(
                 "SELECT 1 FROM issue_fixes WHERE run_id=? AND state='denied' AND error=?",
                 (run_id, issue_inputs.ISSUE_CLOSED)).fetchone()):
-        return 'cancelled', issue_inputs.ISSUE_CLOSED, None
+        asked = con.execute("SELECT cancel_requested FROM runs WHERE id=?", (run_id,)).fetchone()
+        operator = (asked is not None and asked['cancel_requested'] is not None
+                    and (current is None or current['error'] != issue_inputs.ISSUE_CLOSED))
+        return ('cancelled', run_supervisor.OPERATOR_STOPPED if operator
+                else issue_inputs.ISSUE_CLOSED, None)
     if state == 'cancelled' and kept(current['error'] if current is not None else None):
         error = current['error']
     return state, error, retry_at

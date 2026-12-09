@@ -180,6 +180,24 @@ class Ending(unittest.TestCase):
         self.record("requested")
         self.assertEqual(self.end(rc=0, error=None)["state"], "succeeded")
 
+    def test_an_operators_stop_outlives_the_close_denial_and_a_later_event(self):
+        """Review F4: an operator stops the turn (before or after the close asked it to), the
+        broker denies its write for the close, and the agent exits 0: it ends as the operator's
+        stop, and a later event does not re-arm it."""
+        self.sup.production_config = Path(self.tmp.name)      # re-arming is a production rule
+        self.record("denied")
+        for close_first in (False, True):
+            with self.subTest(close_first=close_first):
+                with ledger.connect(self.db) as con:
+                    con.execute("UPDATE runs SET state='running', owner='w', cancel_requested=?, "
+                                "error=? WHERE id=?", (time.time(), CLOSED, self.run_id)
+                                if close_first else (None, None, self.run_id))
+                self.assertEqual(self.sup.cancel(self.run_id)["state"], "stopping")
+                self.assertEqual(self.end(rc=0, error=None)["error"], OPERATOR_STOPPED)
+                self.assertEqual(self.sup.get("d")["state"], "cancelled")
+                self.assertNotEqual(self.sup.submit("d2", REPO, 12, BASE, "issue_fixer",
+                                                    turn_key="issue-fix"), "rearmed")
+
     def test_a_turn_that_may_have_written_is_quarantined_named_for_the_close(self):
         self.record("requested")
         with mock.patch("diaktoros.config.by_repo", return_value=None):
