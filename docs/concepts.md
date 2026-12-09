@@ -226,7 +226,13 @@ F3: missed earlier: src/b.py:40: the same leak here
 The broker enforces these rules before it spends the review write (#475):
 
 - From the second review on, every finding still open must be given `fixed`, `open` or
-  `withdrawn`. Leaving one out refuses the review.
+  `withdrawn`. Leaving one out refuses the review. In the review of a ruled round's head
+  (#2793), a finding outside the round's scope that still stands may be given `deferred #N`
+  instead, where #N is an issue filed from the PR (one issue may carry several). Only when
+  filing can give no number (the review reached its issue limit, or one of its own filings has
+  an unknown outcome) is a bare `deferred` accepted. A finding an earlier review already filed,
+  whose outcome is unknown, can't be filed again; the broker names that filing's title, and the
+  review gives `deferred "<title>"`. Anywhere else `deferred` is refused.
 - At a later head, a new finding must cite a file changed in that round (the host compares the
   previous head with this one), or say `missed earlier`; the report counts those against the
   reviewer. GitHub cuts a compare's file list at 300 files without saying so, so a list that
@@ -235,7 +241,7 @@ The broker enforces these rules before it spends the review write (#475):
   3,000, so a new finding citing a file beyond them is refused too). A file the round
   reverted to base is not among them, so a new finding citing it is still refused (it can
   say `missed earlier`).
-- An `APPROVE` is refused while any finding is open (not `fixed`/`withdrawn`) and while the
+- An `APPROVE` is refused while any finding is open (not `fixed`/`withdrawn`/`deferred`) and while the
   review raises a new one. Mark them fixed or withdrawn, or request changes.
 - A finding that was **answered** since the review that last stated it cannot be restated as a
   bare `F1: open` (#703). An answer is a fixer-answers comment on the PR that names the finding

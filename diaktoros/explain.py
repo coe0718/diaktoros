@@ -643,6 +643,8 @@ def _local_state(c) -> None:
                      if c.shadow_fix or c.upheld_fix else ("", "", ""))
     if c.shadow_fix:
         c.parked, c.ruled = False, None
+    # #2793: an unfinished-work REJECT's ruled round is the fixer's, or spent: a person's.
+    c.ruled_round = ruled_round.standing(c.loop, c.number, c.head) if c.ruled == "REJECT" else None
 
 
 def _seat_needs(c) -> None:
@@ -786,9 +788,11 @@ def _gate_blockers(c) -> None:
                           f"{c.shadow_turn[0]} with no fix pushed, and no watchdog sweep re-arms it")
     if c.upheld_fix:                 # #2269: with the shadow hold off, the ruling's line holds it
         c.blockers.append("ruled: " + gate.shadows.upheld_fix_line(c.short, *c.shadow_turn[:2]))
+    elif c.ruled_round and c.ruled_round[0] == "fixer":
+        c.blockers.append(ruled_round.line(c.head, c.ruled_round[1]["must"]))
     elif c.ruled:
-        c.blockers.append(f"ruled: the adjudicator ruled {c.ruled} at head {c.short}; the "
-                          "decision is yours")
+        c.blockers.append(f"ruled: the adjudicator ruled {c.ruled} at head {c.short}; "
+                          + (ruled_round.SPENT if c.ruled_round else "") + "the decision is yours")
     elif c.parked:
         c.blockers.append(f"escalated: the PR is parked awaiting adjudication at head "
                           f"{str(c.marker.get('head') or '?')[:7]} since "

@@ -256,7 +256,7 @@ def _findings(tracked: dict, number: int, rounds: list, reviews: list,
     for review in sorted(reviews, key=lambda r: str(r.get("submitted_at") or "")):
         for fid, kind, _ in findings_mod.parse(str(review.get("body") or ""), known):
             known.add(fid)
-            if kind in ("fixed", "withdrawn"):
+            if kind in findings_mod.CLOSED:
                 settled.setdefault(fid, at_round.get(str(review.get("commit_id") or "")))
     out = []
     for fid, item in sorted(tracked.items(), key=lambda kv: findings_mod.order(kv[0])):

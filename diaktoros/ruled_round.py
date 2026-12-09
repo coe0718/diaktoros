@@ -54,7 +54,19 @@ def ruling(loop: dict, number: int, head: str, db=None) -> dict | None:
     ``{"run", "created", "must", "body"}``, else None. A ledger that cannot be read raises
     ``RetryableError`` (F2): the claim and the launch then wait, never take it for an overruled
     ruling."""
-    from .run_supervisor import RetryableError, pr_facts
+    from .run_supervisor import pr_facts
+    row = _reject(loop, number, head, db)
+    if (row is None or "kind" not in row.keys() or row["kind"] != "unfinished"
+            or pr_facts.breach_rounds(row["turn_key"]) < loop["cap"]):
+        return None
+    return {"run": str(row["run_id"]), "created": float(row["created"]), "must": ruling_terms.loaded(row),
+            "body": str(row["body"] or "")}
+
+
+def _reject(loop: dict, number: int, head: str, db=None):
+    """The PR's newest ruling, when it is a REJECT at ``head`` and not a shadow escalation's;
+    else None. Raises ``RetryableError`` when the ledger cannot be read."""
+    from .run_supervisor import RetryableError
     try:
         con = _connect(db)
         if con is None:
@@ -67,12 +79,9 @@ def ruling(loop: dict, number: int, head: str, db=None) -> dict | None:
     except (sqlite3.Error, OSError) as exc:
         raise RetryableError(f"the run ledger is unreadable: {type(exc).__name__}") from exc
     if (row is None or row["head"] != head or row["verdict"] != "REJECT"
-            or "kind" not in row.keys() or row["kind"] != "unfinished"
-            or ("shadow_run" in row.keys() and row["shadow_run"])
-            or pr_facts.breach_rounds(row["turn_key"]) < loop["cap"]):
+            or ("shadow_run" in row.keys() and row["shadow_run"])):
         return None
-    return {"run": str(row["run_id"]), "created": float(row["created"]), "must": ruling_terms.loaded(row),
-            "body": str(row["body"] or "")}
+    return row
 
 
 def key_for(run: str) -> str:
@@ -117,6 +126,25 @@ def granted(loop: dict, number: int, db=None) -> dict | None:
     return dict(row) if row is not None else None
 
 
+def turn_ended(loop: dict, number: int, key: str, db=None) -> bool:
+    """Whether the ruled turn ``key`` ended with no push, and no watchdog sweep re-arms it (the
+    rule ``gate.shadows.shadow_fix_turn`` reads for an upheld review's fix): the fixer no longer
+    does the round, so a person decides. False while it is queued, running, re-armed or not in
+    the ledger yet. Raises when the ledger cannot be read."""
+    from .run_supervisor import NOT_ENDED, REARMABLE, RetryableError, intake
+    con = _connect(db)
+    if con is None:
+        raise RetryableError("the run ledger is unreadable")
+    try:
+        row = con.execute("SELECT * FROM runs WHERE repo=? AND pr=? AND seat='fixer' AND "
+                          "turn_key=?", (loop["repo"], number, key)).fetchone()
+        return row is not None and row["state"] not in NOT_ENDED and not (
+            row["state"] in REARMABLE and intake.redelivery_refusal(
+                con, row, admitted=True, production=True, seat="fixer") is None)
+    finally:
+        con.close()
+
+
 def cap(loop: dict, number: int, head: str, db=None) -> int:
     """The PR's verdict cap at ``head``: the loop's, plus one at a head after its ruled round's
     (``granted``). The ruled head keeps the loop's cap. An unreadable ledger reads the loop's."""
@@ -129,30 +157,106 @@ def cap(loop: dict, number: int, head: str, db=None) -> int:
     return base + 1 if found is not None and found["head"] != head else base
 
 
+def _owed(loop: dict, number: int, head: str, db=None) -> tuple[str, dict | None]:
+    """``("", ruling)`` when the ruled round ``ruling`` owes at ``head`` is the fixer's to take
+    (``queue`` grants it, or already did), else why not, as ``queue`` reports it."""
+    from . import gate
+    from .run_supervisor import RetryableError
+    try:
+        found = ruling(loop, number, head, db=db)
+    except RetryableError:
+        return "unreadable", None
+    if found is None:
+        return "", None
+    if not enabled(loop):
+        return "off", found
+    if not config.unattended_fixer_push_enabled(loop):
+        return "push off", found     # the ruling stays the operator's: no turn that could not publish
+    if not gate.shadows.fixer_answers_upheld(loop, number):
+        return "not a fixer PR", found     # a review-only author answers their own PR
+    try:
+        before = granted(loop, number, db=db)
+    except (sqlite3.Error, OSError, RetryableError):
+        return "unreadable", found
+    if before is not None and before["turn_key"] != key_for(found["run"]):
+        return "spent", found        # once per PR: a second unfinished REJECT is the operator's
+    return "", found
+
+
 def queue(loop: dict, number: int, head: str, db=None) -> str:
     """Grant the ruled round ``ruling`` owes at ``head``: queue its fixer turn. What happened:
     ``""`` (no unfinished REJECT stands here), ``off`` (``adjudicator_ruled_round``), ``push
     off``, ``not a fixer PR``, ``spent`` (this PR's round was already granted, on another
     ruling), ``unreadable``, or the ledger's enqueue outcome (a redelivery dedups on the key)."""
     from . import gate
+    why, found = _owed(loop, number, head, db=db)
+    if why or found is None:
+        return why
+    return gate.enqueue_isolated(loop, "fixer", number, head, turn_key=key_for(found["run"]))
+
+
+def standing(loop: dict, number: int, head: str, db=None) -> tuple[str, dict] | None:
+    """What a REJECT at ``head`` leaves, for ``explain``, ``ready`` and the ruling notice (#2793
+    part 2): ``("fixer", ruling)`` while its ruled round is the fixer's, ``("spent", ruling)``
+    when the PR's round went to an earlier ruling, so this one is a person's. None for any other
+    ruling, a PR or loop with no ruled round, or a ledger that cannot be read: a person decides."""
+    why, found = _owed(loop, number, head, db=db)
+    if found and why in ("", "spent"):
+        return ("fixer" if not why else why, found)
+    if found or why:
+        return None
     from .run_supervisor import RetryableError
-    try:
-        found = ruling(loop, number, head, db=db)
-    except RetryableError:
-        return "unreadable"
-    if found is None:
-        return ""
-    if not enabled(loop):
-        return "off"
-    if not config.unattended_fixer_push_enabled(loop):
-        return "push off"        # the ruling stays the operator's: no turn that could not publish
-    if not gate.shadows.fixer_answers_upheld(loop, number):
-        return "not a fixer PR"  # a review-only author answers their own PR
-    key = key_for(found["run"])
+    try:        # #2959 review F6: a REJECT of any other kind after the round is spent too
+        row = _reject(loop, number, head, db)
+        before = granted(loop, number, db=db) if row is not None else None
+    except (sqlite3.Error, OSError, RetryableError):
+        return None
+    if before is None or before["turn_key"] == key_for(str(row["run_id"])):
+        return None
+    return "spent", {"run": str(row["run_id"]), "created": float(row["created"]), "must": [],
+                     "body": str(row["body"] or "")}
+
+
+def after(loop: dict, number: int, head: str, db=None) -> dict | None:
+    """The ruled round ``head`` comes after (#2793 part 2): ``{"head": the ruled head, "must":
+    its list}`` when the PR's round was granted at another head and its ruling is still the PR's
+    newest (no one has ruled since). The review of that head and the adjudicator's ruling on it
+    are scoped to the list. None otherwise, and with no ledger file (no round was ever granted);
+    ``RetryableError`` when one cannot be read, so the turn waits rather than run unscoped."""
+    from pathlib import Path
+    from .run_supervisor import RetryableError, production_ledger
+    if not Path(db or production_ledger()).is_file():
+        return None
     try:
         before = granted(loop, number, db=db)
-    except (sqlite3.Error, OSError, RetryableError):
-        return "unreadable"
-    if before is not None and before["turn_key"] != key:
-        return "spent"           # once per PR: a second unfinished REJECT is the operator's
-    return gate.enqueue_isolated(loop, "fixer", number, head, turn_key=key)
+        if before is None or before["head"] == head:
+            return None
+        con = _connect(db)
+        if con is None:
+            raise RetryableError("the run ledger is unreadable")
+        try:
+            row = con.execute("SELECT run_id, must FROM rulings WHERE repo=? AND pr=? ORDER BY "
+                              "created DESC LIMIT 1", (loop["repo"], number)).fetchone()
+        finally:
+            con.close()
+    except (sqlite3.Error, OSError) as exc:
+        raise RetryableError(f"the run ledger is unreadable: {type(exc).__name__}") from exc
+    if row is None or key_for(str(row["run_id"])) != before["turn_key"]:
+        return None
+    return {"head": before["head"], "must": ruling_terms.loaded(row)}
+
+
+SPENT = "this PR's ruled round is spent, so "
+
+
+def line(head: str, must: list[str]) -> str:
+    """How ``explain`` and ``ready`` name a ruled round the fixer has at ``head``, items and all."""
+    listed = "; ".join(f"{n}) {item}" for n, item in enumerate(must, 1))
+    return (f"ruled round: the adjudicator ruled the work unfinished at head {head[:7]}, and the "
+            f"fixer does its {len(must)} must-do item{'' if len(must) == 1 else 's'} in one extra "
+            f"round, once for this PR: {listed}")
+
+
+def items(must: list[str]) -> str:
+    """A must-do list as numbered lines, as the prompts show it."""
+    return "\n".join(f"{n}. {item}" for n, item in enumerate(must, 1))

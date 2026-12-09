@@ -340,13 +340,36 @@ def _escalation(loop: dict, number: int, head: str, marker,
             "`shadow.escalate` off, this ruling's line is the hold)"))]
     if ruled:
         link = explain.ruling_link(loop, number, head, marker)
-        return [(FAILURE, f"escalated: the adjudicator ruled {ruled} at head {head[:7]}; a person "
-                          "decides (merge, close, or push a new head)"
-                          + (f"{RULING_LINK}{link}" if link else ""))]
+        link = f"{RULING_LINK}{link}" if link else ""
+        owed = ruled_round.standing(loop, number, head) if ruled == "REJECT" else None
+        if owed and owed[0] == "fixer":      # #2793: the round is the fixer's, not a person's
+            return _ruled_ended(loop, number, head, owed[1]) or [(PENDING, _with_turn(
+                loop, number, head, "fixer", ruled_round.line(head, owed[1]["must"]) + link))]
+        return [(FAILURE, f"escalated: the adjudicator ruled {ruled} at head {head[:7]}; "
+                          + (ruled_round.SPENT if owed else "") + "a person "
+                          "decides (merge, close, or push a new head)" + link)]
     if not (loop.get("adjudicator") or {}).get("route"):
         return [(FAILURE, "escalated, and this loop has no adjudicator route: a person decides")]
     return [(PENDING, _with_turn(loop, number, head, "adjudicator",
                                  "escalated: parked awaiting adjudication"))]
+
+
+def _ruled_ended(loop: dict, number: int, head: str, ruling: dict) -> list[tuple[str, str]]:
+    """A ruled round's fixer turn that ended with no push and that no sweep re-arms
+    (``ruled_round.turn_ended``, as the ruling's notice reads it): a person decides, not the
+    fixer (#2959 review F7). Nothing while it is queued, running or re-armed, or when the ledger
+    cannot be read (the round then still reads as the fixer's, which is never green)."""
+    import sqlite3
+    from .run_supervisor import RetryableError
+    try:
+        if not ruled_round.turn_ended(loop, number, ruled_round.key_for(ruling["run"])):
+            return []
+    except (sqlite3.Error, OSError, RetryableError):
+        return []
+    return [(FAILURE, f"ruled round: the fixer's ruled-round turn at head {head[:7]} ended with no "
+                      "fix pushed, and no watchdog sweep re-arms it: a person decides (retry it, "
+                      f"or fix it by hand and push; `hermes dk explain --loop {loop['id']} --pr "
+                      f"{number}` names the step)")]
 
 
 def _shadow_fix_ended(number: int, head: str, loop: dict) -> list[tuple[str, str]]:

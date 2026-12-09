@@ -18,7 +18,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import config, gate, run_supervisor
+from . import config, findings as findings_mod, gate, run_supervisor
 from .config import prices
 from .state.ledger import read_only
 from .util import plain_number
@@ -619,7 +619,8 @@ def escalations(db: Path, repo: str, since: float, until: float,
             "by": {kind: counts[kind] for kind in ("cap", *ESCALATION_KINDS, "unknown")}}
 
 
-FINDING_OUTCOMES = ("fixed", "withdrawn", "overruled", "upheld", "respecified", "disputed", "open")
+FINDING_OUTCOMES = ("fixed", "withdrawn", "deferred", "overruled", "upheld", "respecified", "disputed",
+                    "open")
 
 
 def finding_outcomes(db: Path, repo: str, since: float, until: float,
@@ -699,10 +700,10 @@ def deciding_ruling(item: dict, pr: int, rulings) -> dict | None:
     """The ruling that decided finding ``item`` of PR ``pr`` (#660), or None: the first ruling on
     that PR at or after the finding was raised, while the finding is still open. A ruling decides
     the findings still open when it runs, whatever head it judged; the record keeps each finding's
-    latest state, so only one still open now was open at every ruling since it was raised, and a
-    fixed or withdrawn one keeps its own outcome. ``rulings`` are rows in creation order."""
+    latest state, so only one open now was open at every ruling since it was raised, and a
+    closed one keeps its outcome. ``rulings`` are rows in creation order."""
     at = item.get("at")
-    if item.get("state") in ("fixed", "withdrawn") or not isinstance(at, (int, float)):
+    if item.get("state") in findings_mod.CLOSED or not isinstance(at, (int, float)):
         return None
     return next((r for r in rulings if r["pr"] == pr and r["created"] >= at), None)
 
@@ -715,7 +716,7 @@ def finding_outcome(item: dict, pr: int, rulings, disputes) -> str:
     if verdict in _RULED:
         return _RULED[verdict]
     state, at = item.get("state"), item.get("at")
-    if state in ("fixed", "withdrawn"):
+    if state in findings_mod.CLOSED:
         return state
     if isinstance(at, (int, float)) and any(d["pr"] == pr and d["created"] >= at
                                             for d in disputes):
