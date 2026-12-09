@@ -46,6 +46,10 @@ class LockCallers(unittest.TestCase):
         self.assertEqual(found["wrappers"], set(), "wrappers: list them in HELPERS")
         self.assertEqual(found["stale callers"], set(), "stale CALLERS entries")
         self.assertEqual(found["stale helpers"], set(), "stale HELPERS entries")
+        self.assertEqual(found["escapes"], {}, "a module holding a lock helper is used as a value, "
+                                               "where its helpers are out of sight: list it once "
+                                               "in ESCAPES with why")
+        self.assertEqual(found["stale escapes"], set(), "stale ESCAPES entries")
 
     def test_every_runtime_builder_with_an_argument_is_a_helper(self):
         """A ``LockInventory.RUNTIME`` builder that takes an argument either has its callers
@@ -93,6 +97,26 @@ class LockCallers(unittest.TestCase):
         self.assertFalse(self.probed("scripts/lock_probe.py", imports + "def writer(path=None):\n"
                                      "    import os as obs\n    return obs.lock_path\n", TEST))
 
+    def test_a_module_holding_a_helper_used_as_a_value_fails(self):
+        """Review F4's probe, through the enforcing test: ``obs = observer`` at module level or in
+        the writer, a default, ``getattr`` or a package above the helper's module passed on hides
+        the helper's name, so the bare reference fails; an alias of an unrelated module, a
+        parameter that shadows the module's name, and the helper reached by name do not."""
+        writer = "def writer(st_dir):\n    return obs.lock_path(st_dir / 'new-ledger')\n"
+        for probe in ("from diaktoros import observer\nobs = observer\n" + writer,
+                      "from diaktoros import observer\ndef writer(st_dir):\n    obs = observer\n"
+                      "    return obs.lock_path(st_dir / 'new-ledger')\n",
+                      "from diaktoros import observer\ndef writer(st_dir, obs=observer):\n"
+                      "    return obs.lock_path(st_dir / 'new-ledger')\n",
+                      "from diaktoros import observer\nmake = getattr(observer, 'lock_path')\n",
+                      "from diaktoros.state import ledger\nfrom os import path\nuse(ledger)\n",
+                      "import diaktoros.run_supervisor\nuse(diaktoros.run_supervisor)\n"):
+            self.assertTrue(self.probed("scripts/lock_probe.py", probe, TEST), probe)
+        self.assertFalse(self.probed("scripts/lock_probe.py",
+                                     "import os\nfrom diaktoros import gh, observer\nobs = os\n"
+                                     "g = gh\ndef writer(observer):\n    return observer.path\n"
+                                     "def other():\n    return observer.notify\n", TEST))
+
     def test_a_second_caller_in_a_listed_scope_fails(self):
         """An entry covers one occurrence (as in #2618): a listed scope that calls the helper again
         fails, beside the same place or another (the place is in the key, so an edit to it fails)."""
@@ -112,7 +136,7 @@ class LockCallers(unittest.TestCase):
             return lock_callers.scan((package,), helpers)
 
     def test_a_function_passing_its_place_on_is_a_wrapper(self):
-        references, wrappers, _ = self.scanned(other=(
+        references, wrappers, _, _ = self.scanned(other=(
             "from . import observer\n"
             "def mine(where, name):\n    return observer.lock_path(where)\n"
             "def fixed(where):\n    return observer.lock_path('/x')\n"))

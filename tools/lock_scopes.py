@@ -6,10 +6,13 @@ cannot hide ``obs.lock_path(...)`` in a writer whose ``obs`` is the module-level
 ``from diaktoros import observer as obs``. A class body's names are seen by the class body only,
 not by its methods; ``global`` and ``nonlocal`` imports bind in the scope they name.
 
-Only imports and definitions are bindings here. A parameter or an assignment that reuses an
-imported name is not one, so the name falls through to the import (a false red, never a false
-green). A name a scope binds more than once (``try: import a as x`` / ``except: import b as x``)
-keeps every target, and a reference matches if any of them is a helper.
+Imports, definitions and parameters are bindings here. A parameter is bound to nothing known
+(``None``): what it holds was passed in, and a module passed in (or assigned, or kept in a
+default) is first a bare reference to that module, which the scan fails on unless it is listed
+(``lock_callers.ESCAPES``, review F4). An assignment is not a binding, so an assigned name falls
+through to an import of it (a false red, never a false green). A name a scope binds more than
+once (``try: import a as x`` / ``except: import b as x``) keeps every target, and a reference
+matches if any of them does.
 
 It sits here, outside ``tests/``, with the scan (see there why). Standard library only.
 """
@@ -66,12 +69,18 @@ def _imports(node, package):
 
 def bindings(tree, module, package):
     """``{scope node: {name: {targets}}}``. A definition binds its qualified name in the module
-    and a local name (``None``, no helper) in a function; an import binds its target."""
+    and a local name (``None``, no helper) in a function, as a parameter does; an import binds
+    its target."""
     table = {}
     for node, chain, scope in frames(tree):
         if node is not tree and not isinstance(node, SCOPES):
             continue
-        table.setdefault(node, {})
+        own = table.setdefault(node, {})
+        if isinstance(node, DEFS + (ast.Lambda,)):
+            spec = node.args
+            for arg in (spec.posonlyargs + spec.args + spec.kwonlyargs
+                        + [a for a in (spec.vararg, spec.kwarg) if a]):
+                own.setdefault(arg.arg, set()).add(None)
         moved = {}
         for child in _own(node):
             if isinstance(child, (ast.Global, ast.Nonlocal)):

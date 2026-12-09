@@ -68,6 +68,13 @@ CALLERS = {
 }
 
 
+# A module that holds a helper (or a package above one) used as a value, not to reach a name in
+# it: passed on, assigned, kept in a default or read with ``getattr``, its helpers are reached
+# under a name the scan cannot follow (review F4). Each such reference is listed here, keyed
+# ``(module, qualified scope, expression)``, with why it reaches no helper; none is needed today.
+ESCAPES: dict = {}
+
+
 def _modules(roots):
     """``(module, package, source, tree)`` for each ``.py`` file under ``roots``."""
     for root in roots:
@@ -85,11 +92,13 @@ def _params(function):
 
 
 def scan(roots, helpers=HELPERS):
-    """``(references, wrappers, functions)``: each helper reference's site with its line numbers;
-    each function passing its first parameter to a helper; every function defined, with its
-    parameters."""
+    """``(references, wrappers, functions, escapes)``: each helper reference's site with its line
+    numbers; each function passing its first parameter to a helper; every function defined, with
+    its parameters; each bare reference to a module holding a helper, or a package above one."""
     names = {f"{module}.{name}" for module, name in helpers}
-    references, wrappers, functions = {}, set(), {}
+    holders = {".".join(module.split(".")[:depth]) for module, _ in helpers
+               for depth in range(1, module.count(".") + 2)}
+    references, wrappers, functions, escapes = {}, set(), {}, {}
     for module, package, source, tree in _modules(roots):
         table = bindings(tree, module, package)
         parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
@@ -102,9 +111,11 @@ def scan(roots, helpers=HELPERS):
             head, _, rest = ast.unparse(node).partition(".")
             if not head.isidentifier():
                 continue
-            found = sorted(full for full in (".".join(filter(None, (target, rest)))
-                                             for target in resolve(table, chain, head) if target)
-                           if full in names)
+            fulls = {".".join(filter(None, (target, rest)))
+                     for target in resolve(table, chain, head) if target}
+            if fulls & holders:
+                escapes.setdefault((module, scope, ast.unparse(node)), []).append(node.lineno)
+            found = sorted(fulls & names)
             if not found:
                 continue
             call = parents.get(node)
@@ -116,14 +127,19 @@ def scan(roots, helpers=HELPERS):
             if called and function and isinstance(call.args[0], ast.Name) \
                     and call.args[0].id in _params(function):
                 wrappers.add((module, scope))
-    return references, wrappers, functions
+    return references, wrappers, functions, escapes
 
 
-def problems(roots, helpers=HELPERS, callers=CALLERS):
+def problems(roots, helpers=HELPERS, callers=CALLERS, escapes=None):
     """What the enforcing test fails on, by kind: references not listed in ``callers`` (or listed
-    but made twice), wrappers not in ``helpers``, and stale entries in either."""
-    references, wrappers, functions = scan(roots, helpers)
+    but made twice), wrappers not in ``helpers``, module escapes not in ``ESCAPES``, and stale
+    entries in any of them."""
+    listed = ESCAPES if escapes is None else escapes
+    references, wrappers, functions, found = scan(roots, helpers)
     return {
+        "escapes": {site: lines for site, lines in found.items()
+                    if site not in listed or len(lines) > 1},
+        "stale escapes": set(listed) - set(found),
         "unlisted": {site: lines for site, lines in references.items()
                      if site not in callers or len(lines) > 1},
         "wrappers": wrappers - set(helpers),
