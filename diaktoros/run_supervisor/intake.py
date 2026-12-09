@@ -14,7 +14,7 @@ import uuid
 from contextlib import nullcontext
 
 from .. import run_supervisor
-from . import issue_stop, retry_terms, shadow_owing  # noqa: F401  issue_stop: #2248
+from . import issue_stop, retry_terms, shadow_owing  # noqa: F401
 
 
 def redelivery_refusal(con, prior, *, admitted: bool, production: bool, seat: str) -> str | None:
@@ -281,6 +281,7 @@ class RunIntake:
                      1 if held else 0, run_supervisor.SETTLE_HOLD, 1 if reset else 0,
                      1 if reset else 0, now, run_id))
         con.execute("DELETE FROM operator_notices WHERE run_id=?", (run_id,))
+        issue_stop.clear_denial(con, run_id)       # #2248 review F1: it wrote nothing
 
     def retry(self, run_id: str, budget: float | None = None) -> str:
         """Operator re-arm of a failed or waiting run that never wrote, of a fixer run the

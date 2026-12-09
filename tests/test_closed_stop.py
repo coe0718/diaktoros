@@ -69,9 +69,14 @@ class Requests(base.Gate):
         self.assertEqual(self.asked(), {(12, "issue_fixer"): (True, CLOSED)})
         self.assertIn("issue #12: fix turn stopped, the issue was closed", logged)
 
-    def test_a_closed_delivery_for_a_live_open_issue_stops_nothing(self):
+    def test_only_an_issue_that_reads_closed_live_is_stopped(self):
+        """Review F2: a closed delivery whose issue reads open live (#12) stops nothing, and the
+        sweep that finds #13 closed beside #12 still open stops #13's turn alone."""
         self.run_gate(self.closed())                  # the payload says closed; GitHub says open
         self.assertEqual(self.asked(), {})
+        with mock.patch.object(fix_hold, "issue_closed", lambda loop, n: n == 13):
+            self.assertEqual(fix_settle.stop_closed(self.loop), [13])
+        self.assertEqual(self.asked(), {(13, "issue_fixer"): (True, CLOSED)})
 
     def test_the_watchdog_sweep_stops_every_running_fix_turn_whose_issue_reads_closed(self):
         with contextlib.redirect_stderr(io.StringIO()), \
@@ -132,6 +137,26 @@ class Ending(unittest.TestCase):
     def test_a_turn_whose_write_was_denied_for_the_close_ends_the_same_way(self):
         self.record("denied")
         self.assertEqual(self.end(), {"state": "cancelled", "error": CLOSED, "notices": []})
+
+    def test_a_turn_whose_write_was_denied_for_the_close_is_rearmed_by_a_later_event(self):
+        """Review F1: the denial wrote nothing, so once the issue reopens an event re-arms the same
+        run (not a duplicate), dropping the denial so its next attempt records its own write.
+        A record that may have written still blocks it."""
+        self.sup.production_config = Path(self.tmp.name)      # re-arming is a production rule
+        self.record("denied")
+        self.end()
+        self.assertEqual(self.sup.submit("d2", REPO, 12, BASE, "issue_fixer",
+                                         turn_key="issue-fix"), "rearmed")
+        with ledger.connect(self.db) as con:
+            self.assertIsNone(con.execute("SELECT 1 FROM issue_fixes WHERE run_id=?",
+                                          (self.run_id,)).fetchone())
+        self.assertEqual(self.sup.get("d")["state"], "pending")
+        with ledger.connect(self.db) as con:
+            con.execute("UPDATE runs SET state='cancelled', error=? WHERE id=?",
+                        (CLOSED, self.run_id))
+        self.record("uncertain")
+        self.assertTrue(self.sup.submit("d3", REPO, 12, BASE, "issue_fixer", turn_key="issue-fix")
+                        .startswith("duplicate cancelled: issue fix recorded"))
 
     def test_a_turn_that_may_have_written_is_quarantined_named_for_the_close(self):
         self.record("requested")

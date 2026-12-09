@@ -255,8 +255,8 @@ triage gate's `closed` delivery and the watchdog sweep read the live issue and, 
 closed, ask the turn's worker to stop it, as `hermes dk cancel` does. The run ends `cancelled`
 with the close as its cause, logged and never noticed, and unlike an operator's cancel a later
 event may queue it again. One that may already have written stays `uncertain`, named for the
-close, for an operator to reconcile; one whose write was denied for the close wrote nothing and
-ends `cancelled`. Review and fix turns on PRs are never stopped this way.
+close, for an operator to reconcile; one whose write was denied for the close wrote nothing, so it
+ends `cancelled` and an event after the issue reopens re-arms it like any run that never wrote. Review and fix turns on PRs are never stopped this way.
 
 An issue is **plan-first** when it carries the `plan-first` label or its body is longer than
 4,000 characters. It must have an approved plan before any PR: the broker refuses `open_pr` until

@@ -7,9 +7,11 @@ and ``complete_uncertain`` keeps that cause (``kept``), so the run ends ``cancel
 pre-launch read dropped does: no notice, and an event may re-arm it, unlike an operator's stop.
 
 A stopped turn with a write-ahead record may have written, so it ends ``uncertain`` and is never
-replayed (``after_write``), named for the close, not an operator. One exception: its only record
-is its issue-fix write, denied because the issue closed (the broker's pre-write read), which wrote
-nothing, so it ends ``cancelled`` with that cause. Review and fix turns on PRs are never touched.
+replayed (``after_write``), named for the close, not an operator. An issue-fix write the broker
+denied because the issue closed (its pre-write read) wrote nothing, so it is not such a record
+(``recorded``): the run ends ``cancelled`` with that cause, and a later event (the issue reopened)
+re-arms it like any pre-write run, dropping the denial (``clear_denial``) so the next attempt
+records its own write (review F1). Review and fix turns on PRs are never touched.
 """
 from __future__ import annotations
 
@@ -34,12 +36,23 @@ def after_write(con, run_id: str, current, wrote: str) -> tuple[str, str]:
     if current is None or current['error'] != issue_inputs.ISSUE_CLOSED:
         return 'uncertain', (f"{run_supervisor.OPERATOR_CANCEL} after it may have written "
                              f"({wrote}) — never replayed; inspect and reconcile")
-    fix = con.execute("SELECT state,error FROM issue_fixes WHERE run_id=?", (run_id,)).fetchone()
-    if (wrote == 'issue fix recorded' and fix is not None and fix['state'] == 'denied'
-            and fix['error'] == issue_inputs.ISSUE_CLOSED):
-        return 'cancelled', issue_inputs.ISSUE_CLOSED      # denied before any write
     return 'uncertain', (f"{issue_inputs.ISSUE_CLOSED}: the turn was stopped after it may have "
                          f"written ({wrote}) — never replayed; inspect and reconcile")
+
+
+def recorded(con, run_id: str) -> bool:
+    """Whether the run holds an issue-fix write-ahead record (``write_records``): any but one
+    the broker denied because the issue closed, before any write."""
+    return con.execute("SELECT 1 FROM issue_fixes WHERE run_id=? AND NOT (state='denied' AND "
+                       "error IS ?)", (run_id, issue_inputs.ISSUE_CLOSED)).fetchone() is not None
+
+
+def clear_denial(con, run_id: str) -> None:
+    """Drop that close-denied record (and its proof) as the run is re-armed (``_rearm``), so its
+    next attempt records its own write, as ``withdraw_issue_fix`` does for a refused push."""
+    if con.execute("DELETE FROM issue_fixes WHERE run_id=? AND state='denied' AND error=?",
+                   (run_id, issue_inputs.ISSUE_CLOSED)).rowcount:
+        con.execute("DELETE FROM repro_proofs WHERE run_id=?", (run_id,))
 
 
 def running(sup, repo: str) -> list[int]:
