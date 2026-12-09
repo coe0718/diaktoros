@@ -15,7 +15,7 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import test_start_command  # noqa: E402
 import test_try_command  # noqa: E402
-from diaktoros import toolchains  # noqa: E402
+from diaktoros import toolchain_notes, toolchains  # noqa: E402
 from diaktoros.cli import setup_command, try_runtimes  # noqa: E402
 from diaktoros.cli.try_output import redactor  # noqa: E402
 
@@ -81,11 +81,40 @@ class Lines(unittest.TestCase):
             "  optional runtimes (none is needed to run a turn; each matters only for a "
             "repository that uses it):",
             f"    ✓ Rust: {self.root}/toolchain-[REDACTED]",
-            "    – Node: none. no extra Node runtime; no `node` was found on a seat's PATH either",
+            "    – Node: none. no extra Node runtime; no `node` was found on a seat's PATH "
+            "either. For a repository that uses Node, the reviewer checks for itself (`node "
+            "--version`); if that does not answer, the Node part is judged by reading, not by "
+            "building or testing it.",
             "    – Go: none. nothing is mounted at /opt/go; seats run only a go already on "
             "their PATH (the venv, a recorded Node or /usr); no `go` was found on a seat's PATH "
-            "either"])
+            "either. For a repository that uses Go, the reviewer checks for itself (`go "
+            "version`); if that does not answer, the Go part is judged by reading, not by "
+            "building or testing it."])
         self.assertEqual(len(lines) - 1, len(toolchains.REGISTRY), "a new runtime gets a line")
+
+    def test_every_missing_runtime_says_what_that_means_for_a_review_and_a_found_one_does_not(self):
+        """Review F5 on #2968: step 0 said what was mounted and that no command was found, and
+        not the consequence, which #2964 asks for on each line: read, not built or tested.
+        It is said before a repository is chosen, in the words the staged warning uses."""
+        missing = try_runtimes.host(self.settings, redactor())[1:]
+        self.assertEqual(len(missing), len(toolchains.REGISTRY))
+        for line, (key, entry) in zip(missing, toolchains.REGISTRY.items()):
+            self.assertTrue(line.startswith(f"    – {entry.label}: none. {toolchains.WITHOUT[key]}"),
+                            "setup's wording, first")
+            self.assertTrue(line.endswith(
+                f"For a repository that uses {entry.label}, the reviewer checks for itself "
+                f"(`{toolchain_notes._ASK[key]}`); if that does not answer, the {entry.label} "
+                "part is judged by reading, not by building or testing it."), line)
+            (self.root / entry.markers[0]).write_text("x\n")
+        warned = try_runtimes.staged(self.root, self.settings, redactor())
+        for line, key in zip(warned, toolchains.REGISTRY):
+            self.assertIn(try_runtimes._means(key), line, "the same consequence, once staged")
+        for name in ("cargo", "node", "go"):
+            (self.root / "bin").mkdir(exist_ok=True)
+            (self.root / "bin" / name).write_text("#!/bin/sh\n")
+            (self.root / "bin" / name).chmod(0o755)
+        for line in try_runtimes.host(self.settings, redactor())[1:]:
+            self.assertNotIn("judged by reading", line)
 
     def test_a_runtime_every_turn_needs_here_is_not_listed_as_optional(self):
         """Review F2: on macOS Rust is needed for every turn, and a host that passed step 0

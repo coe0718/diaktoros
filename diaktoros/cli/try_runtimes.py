@@ -4,7 +4,9 @@ Two different questions, asked at the two moments each can be answered:
 
     step 0, before a repository is named    which runtimes this host gives a reviewer. None of
         them blocks a turn (what does is ``host_ready``'s to say, and stops there), so each is
-        one line of information: found and where, or not there and what that means.
+        one line of information: found and where, or not there and what that means for a
+        review of a repository that uses it (``_means``: judged by reading, not built or
+        tested, unless the reviewer's own check finds one).
     after staging, before the sandbox       which runtimes *this* repository uses, read from
         the staged tree's root, against what the turn will mount. One it uses and the host has
         none of is said before the model is spent, not found out from a thinner review.
@@ -164,6 +166,15 @@ def _none(key: str) -> str:
             "seat's PATH either")
 
 
+def _means(key: str) -> str:
+    """What having none of a runtime means for a review, said the same way before a repository
+    is chosen and after one is staged. It is conditional on the reviewer's own check: this
+    host's look at a seat's PATH is a model, and the reviewer's is the real thing."""
+    entry = toolchains.REGISTRY[key]
+    return (f"reviewer checks for itself (`{toolchain_notes._ASK[key]}`); if that does not "
+            f"answer, the {entry.label} part is judged by reading, not by building or testing it")
+
+
 def host(settings: dict, redact) -> list[str]:
     """Step 0's lines: each runtime the registry knows, as a turn here would have it. One that
     every turn needs on this platform is said first, apart from the optional ones."""
@@ -182,7 +193,8 @@ def host(settings: dict, redact) -> list[str]:
             "mounted": f"    ✓ {entry.label}: {_line(redact, where)}",
             "path": f"    ✓ {entry.label}: {_line(redact, where)} (on a seat's PATH; nothing "
                     "extra is mounted)",
-            "none": f"    – {entry.label}: none. {_none(key)}"}[state])
+            "none": f"    – {entry.label}: none. {_none(key)}. For a repository that uses "
+                    f"{entry.label}, the {_means(key)}."}[state])
     return lines
 
 
@@ -200,7 +212,6 @@ def staged(checkout: pathlib.Path, settings: dict, redact) -> list[str]:
             "path": f"  {uses}: nothing extra is mounted, and the reviewer's PATH has "
                     f"{_line(redact, where)}",
             "none": f"  ! {uses} and none was found for the reviewer: {_none(key)}. The review "
-                    f"still runs. The reviewer checks for itself (`{toolchain_notes._ASK[key]}`); "
-                    f"if that does not answer, the {entry.label} part is judged by reading, not "
-                    f"by building or testing it. `hermes dk setup --{key} PATH` records one."}[state])
+                    f"still runs. The {_means(key)}. `hermes dk setup --{key} PATH` records "
+                    "one."}[state])
     return lines

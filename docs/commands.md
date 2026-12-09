@@ -161,7 +161,9 @@ hermes dk start
 - **Step 0 separates what blocks a review from what only matters later.** A missing Hermes
   checkout, venv or sandbox stops it, with the fix. Rust, Node and Go do not: each is listed
   as mounted, with where; as already on a seat's PATH, with where; or as none, with what
-  that means for a seat, in the words `setup` uses. They matter only for a repository that
+  that means for a seat, in the words `setup` uses, and what it means for a review: the
+  reviewer checks for itself, and if the command does not answer, that part of a repository
+  is judged by reading, not by building or testing it. They matter only for a repository that
   uses them, and step 1 says so for the one you chose (see `try`, below). On macOS a Rust
   toolchain is needed for every turn: a missing one stops step 0, and one that is there is
   listed as needed, apart from the optional ones.

@@ -38,7 +38,9 @@ class SeatPath(unittest.TestCase):
         self.assertEqual(try_runtimes.host(self.settings, redact)[1:], [
             "    – Rust: none. nothing is mounted at /opt/rust; seats run only a cargo already "
             "on their PATH (the venv, a recorded Node or /usr); no `cargo` was found on a "
-            "seat's PATH either",
+            "seat's PATH either. For a repository that uses Rust, the reviewer checks for "
+            "itself (`cargo --version`); if that does not answer, the Rust part is judged by "
+            "reading, not by building or testing it.",
             f"    ✓ Node: {self.system}/usr/bin/node (on a seat's PATH; nothing extra is "
             "mounted)",
             f"    ✓ Go: {self.root}/bin/go (on a seat's PATH; nothing extra is mounted)"])
