@@ -1,6 +1,7 @@
 """The broker's own command line (``broker/ipc_cli``, #2939): the frame ``ipc.request`` sends for a
 ruling carries its terms, and ``--kind``/``--must`` off a ruling are refused before anything is
-sent, as the sandbox client refuses them (``broker_client._ruling_terms``)."""
+sent, as the sandbox client refuses them (``broker_client._ruling_terms``), and so are a ruling's
+terms that ``ruling_terms.check`` refuses (#2979)."""
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
@@ -72,6 +73,48 @@ class Refused(unittest.TestCase):
                 self.assertEqual(end.exception.code, 2)
                 self.assertIn("--kind and --must are ruling options", err.getvalue())
                 request.assert_not_called()
+
+    def test_terms_the_broker_refuses_on_a_ruling_are_refused_before_anything_is_sent(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        body = Path(tmp.name) / "ruling.txt"
+        body.write_text("F7 stands.")
+        for terms in (("--verdict", "ACCEPT", "--kind", "unfinished"),
+                      ("--verdict", "RESPEC", "--must", "F7"),
+                      ("--verdict", "REJECT"),
+                      ("--verdict", "REJECT", "--kind", "other"),
+                      ("--verdict", "REJECT", "--kind", "disagreement", "--must", "F7"),
+                      ("--verdict", "REJECT", "--kind", "unfinished"),
+                      ("--verdict", "REJECT", "--kind", "unfinished", "--must", " "),
+                      ("--verdict", "REJECT", "--kind", "unfinished", "--must", "x" * 401),
+                      ("--verdict", "REJECT", "--kind", "unfinished", *("--must", "F7") * 11)):
+            argv = ["ipc", "ruling", "--body-file", str(body), *terms]
+            with self.subTest(terms=terms[:6]), mock.patch.object(sys, "argv", argv), \
+                    mock.patch.object(broker_ipc, "request") as request, \
+                    contextlib.redirect_stderr(io.StringIO()) as err, \
+                    self.assertRaises(SystemExit) as end:
+                broker_ipc.main()
+            self.assertEqual(end.exception.code, 2)
+            self.assertIn("your ruling is unspent", err.getvalue())
+            request.assert_not_called()
+
+    def test_terms_the_broker_takes_are_sent(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        body = Path(tmp.name) / "ruling.txt"
+        body.write_text("F7 stands.")
+        for terms, sent in ((("--verdict", "ACCEPT"), {}),
+                            (("--verdict", "REJECT", "--kind", "disagreement"),
+                             {"kind": "disagreement"}),
+                            (("--verdict", "REJECT", "--kind", "unfinished", "--must", "F7"),
+                             {"kind": "unfinished", "must": ["F7"]})):
+            argv = ["ipc", "ruling", "--body-file", str(body), *terms]
+            with self.subTest(terms=terms), mock.patch.object(sys, "argv", argv), \
+                    mock.patch.object(broker_ipc, "request", return_value={"ok": True}) as request, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                broker_ipc.main()
+            request.assert_called_once_with("ruling", verdict=terms[1], body="F7 stands.",
+                                            terms=sent)
 
 
 if __name__ == "__main__":

@@ -185,8 +185,9 @@ class Reconcile(unittest.TestCase):
         self.assertEqual(self.row("r1")[0], "denied")
 
     def test_a_read_that_settles_nothing_leaves_the_rulings_feed_order_alone(self):
-        # #2928: the requeue records when the PR was read (`comment_checked`), never `updated`,
-        # which orders the outbox's recovery of pending feed notices by when each was last tried.
+        # #2928: the requeue records when the PR was read (`comment_checked`), never `updated`.
+        # `updated` is the row's last change (a feed try, a notice claim, a comment state) and
+        # orders the outbox's recovery of pending feed notices; a read is none of those (#2981).
         self.ruling("r1", at=NOW - 60)
         self.ruling("r2", at=NOW - 60, pr=8)
         self.listing[8] = None                                       # unreadable
