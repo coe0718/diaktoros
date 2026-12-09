@@ -14,12 +14,21 @@ Both read what the turn itself goes by: ``runtime_detect.turn_paths`` for what i
 start of its turn. So the person and the reviewer are told the same thing. Neither is a
 refusal: a reviewer without the runtime judges that part by reading.
 
-Not mounted is not the same as not there. A seat's PATH also holds the venv's ``bin`` and the
-system's (``contained``), and a Node installed under ``/usr`` is deliberately not mounted
-because the sandbox already sees it (``runtime_detect.recorded_node``). So each runtime is in
-one of three states: mounted, found on a seat's PATH (``on_path``), or neither. Only the last
-is called none, and even then the reviewer is told to check for itself, so the warning says
-that and does not promise the part goes unbuilt.
+Not mounted is not the same as not there. A seat's PATH also holds the venv's ``bin``, the
+``bin`` of every other runtime that is mounted, and the system's, and a Node installed under
+``/usr`` is deliberately not mounted because the sandbox already sees it
+(``runtime_detect.recorded_node``). So each runtime is in one of three states: mounted, found
+on a seat's PATH (``on_path``), or neither. Only the last is called none, and even then the
+reviewer is told to check for itself, so the warning says that and does not promise the part
+goes unbuilt.
+
+"On a seat's PATH" is answered for the sandbox, not for this host. The PATH is the sandbox's
+own (``contained._sandbox_path``), each directory on it is a mount of a host directory, and a
+link is followed the way the sandbox would follow it: an absolute target is a path inside the
+sandbox, so one that points outside every mount is a command the reviewer cannot run, however
+well it resolves here. Anything this cannot place counts as not found, which only means the
+qualified warning is printed. On macOS a seat runs on the host's own paths, so there the
+lookup is the host's.
 
 Where a runtime is needed for every turn (Rust on macOS, ``runtime_detect.rust_required``) it
 is not optional and is not listed as such: it is said as needed, and there. In an installed loop the
@@ -30,32 +39,76 @@ too. Nothing here calls GitHub or writes anything.
 """
 from __future__ import annotations
 
+import os
 import pathlib
 import shutil
+import sys
 
-from .. import runtime_detect, toolchain_notes, toolchains
+from .. import contained, runtime_detect, toolchain_notes, toolchains
 from .try_output import _line
 
-SYSTEM = ("/usr/bin", "/bin")         # on every seat's PATH, mounted or not (``contained``)
+# The system directories a sandbox binds at their own paths (``contained``): sandbox path -> host.
+SYSTEM = {"/usr": "/usr", "/bin": "/bin", "/lib": "/lib", "/lib64": "/lib64",
+          "/etc/alternatives": "/etc/alternatives"}
+HOPS = 40             # links followed for one command before it counts as not found
 
 
-def _seat_dirs(settings: dict) -> list[str]:
-    """The directories on a seat's PATH that are not a mounted runtime: the venv's and the
-    system's."""
-    return [str(pathlib.Path(settings["venv"]) / "bin"), *SYSTEM]
+def _mounts(mounted: dict, settings: dict) -> dict[str, str]:
+    """Sandbox path -> host directory, for everything a command on a seat's PATH can live in."""
+    runtime = str(settings["runtime"])        # bound at its own path, so host paths into it hold
+    roots = {"/opt/venv": settings["venv"], "/opt/code": settings["source"], runtime: runtime,
+             **SYSTEM}
+    for (root, mount) in contained._toolchains(mounted.get("rust"), mounted.get("node"),
+                                               mounted.get("go")):
+        roots[mount] = root
+    return roots
 
 
-def on_path(key: str, settings: dict) -> str:
-    """Where a seat would find this runtime's command with nothing mounted for it, or ``""``."""
-    return shutil.which(toolchains.REGISTRY[key].binary,
-                        path=":".join(_seat_dirs(settings))) or ""
+def _host(path: str, mounts: dict) -> pathlib.Path | None:
+    """The host file behind sandbox ``path``, or ``None`` when no mount holds it."""
+    for mount in sorted(mounts, key=len, reverse=True):
+        if path == mount or path.startswith(mount + "/"):
+            return pathlib.Path(mounts[mount] + path[len(mount):])
+    return None
+
+
+def _runs(path: str, mounts: dict) -> pathlib.Path | None:
+    """The host file a seat would execute for sandbox ``path``, following links as the sandbox
+    does; ``None`` when it is not there, not executable, or leads outside the mounts."""
+    for _hop in range(HOPS):
+        real = _host(path, mounts)
+        if real is None:
+            return None
+        if not real.is_symlink():
+            inside = any(real.resolve().is_relative_to(pathlib.Path(root).resolve())
+                         for root in mounts.values())      # no directory on the way leaves them
+            return real if inside and real.is_file() and os.access(real, os.X_OK) else None
+        path = os.path.normpath(os.path.join(os.path.dirname(path), os.readlink(real)))
+    return None
+
+
+def on_path(key: str, mounted: dict, settings: dict) -> str:
+    """Where a seat would find this runtime's command with nothing mounted for it: the host
+    path of the first one on its PATH that it can run, or ``""``."""
+    binary = toolchains.REGISTRY[key].binary
+    if sys.platform == "darwin":          # native paths: the seat's lookup is this host's
+        dirs = [str(pathlib.Path(settings["venv"]) / "bin"),
+                *(f"{root}/bin" for root in mounted.values() if root), "/usr/bin", "/bin"]
+        return shutil.which(binary, path=":".join(dirs)) or ""
+    mounts = _mounts(mounted, settings)
+    for directory in contained._sandbox_path(mounted.get("rust"), mounted.get("node"),
+                                             mounted.get("go")).split(":"):
+        found = _runs(f"{directory}/{binary}", mounts)
+        if found is not None:
+            return str(_host(f"{directory}/{binary}", mounts))
+    return ""
 
 
 def _state(key: str, mounted: dict, settings: dict) -> tuple[str, str]:
     """``("mounted", root)``, ``("path", command)`` or ``("none", "")``."""
     if mounted.get(key):
         return "mounted", str(mounted[key])
-    found = on_path(key, settings)
+    found = on_path(key, mounted, settings)
     return ("path", found) if found else ("none", "")
 
 

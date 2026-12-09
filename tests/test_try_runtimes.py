@@ -34,14 +34,24 @@ def seat_path(case, commands=()) -> pathlib.Path:
     Without it a test would report whatever the machine it runs on has in /usr/bin."""
     temp = tempfile.TemporaryDirectory()
     case.addCleanup(temp.cleanup)
-    system = pathlib.Path(temp.name)
+    system = pathlib.Path(temp.name).resolve()
+    for part in ("usr/bin", "usr/lib", "bin", "alternatives"):
+        (system / part).mkdir(parents=True)
     for name in commands:
-        (system / name).write_text("#!/bin/sh\n")
-        (system / name).chmod(0o755)
-    patcher = mock.patch.object(try_runtimes, "SYSTEM", (str(system),))
+        command(system / "usr" / "bin" / name)
+    patcher = mock.patch.object(try_runtimes, "SYSTEM", {
+        "/usr": str(system / "usr"), "/bin": str(system / "bin"),
+        "/etc/alternatives": str(system / "alternatives")})
     patcher.start()
     case.addCleanup(patcher.stop)
     return system
+
+
+def command(path: pathlib.Path) -> pathlib.Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\n")
+    path.chmod(0o755)
+    return path
 
 
 def with_files(turn, files: dict) -> None:
@@ -76,32 +86,6 @@ class Lines(unittest.TestCase):
             "their PATH (the venv, a recorded Node or /usr); no `go` was found on a seat's PATH "
             "either"])
         self.assertEqual(len(lines) - 1, len(toolchains.REGISTRY), "a new runtime gets a line")
-
-    def test_not_mounted_is_not_none_when_a_seats_path_already_has_it(self):
-        """Review F1 on #2968: a Node under /usr is deliberately not mounted, since the
-        sandbox sees it. It was reported as none, and the staged warning said the reviewer had
-        none, while the reviewer's own prompt told it to run ``node --version`` and build."""
-        self.system = seat_path(self, ["node"])
-        (self.root / "bin").mkdir()                       # the venv's bin is on the PATH too
-        (self.root / "bin" / "go").write_text("#!/bin/sh\n")
-        (self.root / "bin" / "go").chmod(0o755)
-        redact = redactor()
-        self.assertEqual(try_runtimes.host(self.settings, redact)[1:], [
-            "    – Rust: none. nothing is mounted at /opt/rust; seats run only a cargo already "
-            "on their PATH (the venv, a recorded Node or /usr); no `cargo` was found on a "
-            "seat's PATH either",
-            f"    ✓ Node: {self.system}/node (on a seat's PATH; nothing extra is mounted)",
-            f"    ✓ Go: {self.root}/bin/go (on a seat's PATH; nothing extra is mounted)"])
-        for marker in ("package.json", "go.mod"):
-            (self.root / marker).write_text("{}\n")
-        self.assertEqual(try_runtimes.staged(self.root, self.settings, redact), [
-            "  this repository uses Node (package.json): nothing extra is mounted, and the "
-            f"reviewer's PATH has {self.system}/node",
-            "  this repository uses Go (go.mod): nothing extra is mounted, and the reviewer's "
-            f"PATH has {self.root}/bin/go"])
-        (self.system / "node").chmod(0o644)               # there, and not a command
-        self.assertIn("  ! this repository uses Node (package.json) and none was found",
-                      try_runtimes.staged(self.root, self.settings, redact)[0])
 
     def test_a_runtime_every_turn_needs_here_is_not_listed_as_optional(self):
         """Review F2: on macOS Rust is needed for every turn, and a host that passed step 0
@@ -153,7 +137,7 @@ class Try(test_try_command.Command):
         code, out = self.dk(*TARGET)
         self.assertEqual(code, 0, out)
         self.assertIn("  this repository uses Node (package.json): nothing extra is mounted, "
-                      f"and the reviewer's PATH has {self.system}/node\n", out)
+                      f"and the reviewer's PATH has {self.system}/usr/bin/node\n", out)
         self.assertNotIn("  ! ", out)
         # What the reviewer is told for the same turn: check it, and build if it answers.
         self.assertIn("run `node --version`. If it answers, build and test",

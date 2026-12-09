@@ -288,8 +288,11 @@ What it does and does not do:
   staged, its root is read for the files that mean a repository uses Rust, Node or Go
   (`Cargo.toml`, `package.json`, `go.mod`; a regular file at the root, as for a loop). One
   mounted for the reviewer is named with where. So is one that is not mounted but is already
-  on a seat's PATH (the venv's `bin`, `/usr/bin`, `/bin`): a Node under `/usr` is never
-  mounted, because the sandbox sees it. Only when neither is found does the line start
+  on a seat's PATH (the venv's `bin`, the `bin` of another mounted runtime, `/usr/bin`,
+  `/bin`): a Node under `/usr` is never mounted, because the sandbox sees it. That is
+  answered for the sandbox, not for this host: a link is followed the way the sandbox would
+  follow it, so a command that points outside what a seat can see does not count. Only when
+  neither is found does the line start
   `  ! `: the review still runs, the reviewer checks for itself, and if the command does not
   answer that part is judged by reading, not by building or testing it. The reviewer is told
   the same at the start of its turn. It costs no GitHub call and no model tokens. A
