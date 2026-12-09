@@ -21,9 +21,11 @@ class SeatPath(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = pathlib.Path(temp.name).resolve()
-        self.settings = {"venv": str(self.root), "source": str(self.root / "code"),
-                         "runtime": str(self.root / "runtime")}
+        self.base = pathlib.Path(temp.name).resolve()
+        self.root, self.code = self.base / "venv", self.base / "code"     # the venv, the source
+        self.root.mkdir()
+        self.settings = {"venv": str(self.root), "source": str(self.code),
+                         "runtime": str(self.base / "runtime")}
         self.system = seat_path(self)
 
     def test_not_mounted_is_not_none_when_a_seats_path_already_has_it(self):
@@ -87,10 +89,10 @@ class SeatPath(unittest.TestCase):
             ("../tools/go", False),                       # through a directory that leaves
             (str(self.root / "lib" / "go"), False),       # this host's path into the venv: a
                                                           # seat has the venv at /opt/venv only
-            (str(self.root / "runtime" / "go"), True),    # the runtime directory keeps its path
+            (str(self.base / "runtime" / "go"), True),    # the runtime directory keeps its path
             ("/usr/lib/go/bin", False))                   # a directory, not a command
         command(self.root / "lib" / "go")
-        command(self.root / "runtime" / "go")
+        command(self.base / "runtime" / "go")
         (self.root / "tools").symlink_to(outside.name)    # a directory link out of the venv
         for target, runs in cases:
             link.unlink(missing_ok=True)
@@ -99,6 +101,45 @@ class SeatPath(unittest.TestCase):
             self.assertEqual(line.startswith("  ! "), not runs, (target, line))
             self.assertEqual(f"reviewer's PATH has {link}" in line, runs, (target, line))
         self.assertTrue(usr_go.exists() and real.exists())
+
+    def test_a_directory_on_the_way_is_followed_inside_the_sandbox_too(self):
+        """Round 3, F3: only the command's own link was followed the sandbox's way. With
+        ``venv/bin`` itself a link to this host's path of the source checkout, the host found
+        the command there and it counted, because that file sits inside a mount's source.
+        The sandbox has the source at /opt/code only, so for a seat the link leads nowhere.
+        A loop in that directory raised out of the lookup."""
+        (self.root / "go.mod").write_text("module x\n")
+        command(self.code / "bin" / "go")
+        command(self.root / "tools" / "go")
+        elsewhere = self.base / "venv-real"
+        cases = (                                         # what venv/bin is, and whether it runs
+            (str(self.code / "bin"), False),              # this host's path of the source
+            ("/opt/code/bin", True),                      # the same directory, where a seat has it
+            ("tools", True),                              # relative, inside the venv
+            ("../code/bin", True),                        # /opt/venv/../code/bin: siblings there too
+            ("../../code/bin", False),                    # /code/bin: nothing is mounted there
+            ("bin", False),                               # a loop: not found, and no exception
+            ("/opt/venv/bin", False))                     # a loop through the mount
+        link = self.root / "bin"
+        for target, runs in cases:
+            link.unlink(missing_ok=True)
+            link.symlink_to(target)
+            line = try_runtimes.staged(self.root, self.settings, redactor())[0]
+            self.assertEqual(line.startswith("  ! "), not runs, (target, line))
+            self.assertEqual("reviewer's PATH has" in line, runs, (target, line))
+            self.assertEqual(try_runtimes.host(self.settings, redactor())[-1].startswith(
+                "    ✓ Go: "), runs, target)
+        # A tree that cannot be read is "not found": the warning, never an exception.
+        with mock.patch.object(try_runtimes.os, "readlink", side_effect=PermissionError(13, "no")):
+            self.assertTrue(try_runtimes.staged(self.root, self.settings, redactor())[0]
+                            .startswith("  ! "))
+        # A venv that is itself reached through a link: bubblewrap binds what it resolves to.
+        link.unlink()
+        self.root.rename(elsewhere)
+        self.root.symlink_to(elsewhere)
+        command(elsewhere / "bin" / "go")
+        self.assertIn(f"reviewer's PATH has {elsewhere}/bin/go",
+                      try_runtimes.staged(self.root, self.settings, redactor())[0])
 
 
 if __name__ == "__main__":

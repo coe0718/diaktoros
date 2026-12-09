@@ -54,14 +54,15 @@ HOPS = 40             # links followed for one command before it counts as not f
 
 
 def _mounts(mounted: dict, settings: dict) -> dict[str, str]:
-    """Sandbox path -> host directory, for everything a command on a seat's PATH can live in."""
+    """Sandbox path -> host directory, for everything a command on a seat's PATH can live in.
+    A mount's source is taken resolved, as bubblewrap binds it."""
     runtime = str(settings["runtime"])        # bound at its own path, so host paths into it hold
     roots = {"/opt/venv": settings["venv"], "/opt/code": settings["source"], runtime: runtime,
              **SYSTEM}
     for (root, mount) in contained._toolchains(mounted.get("rust"), mounted.get("node"),
                                                mounted.get("go")):
         roots[mount] = root
-    return roots
+    return {mount: os.path.realpath(root) for mount, root in roots.items()}
 
 
 def _host(path: str, mounts: dict) -> pathlib.Path | None:
@@ -73,18 +74,40 @@ def _host(path: str, mounts: dict) -> pathlib.Path | None:
 
 
 def _runs(path: str, mounts: dict) -> pathlib.Path | None:
-    """The host file a seat would execute for sandbox ``path``, following links as the sandbox
-    does; ``None`` when it is not there, not executable, or leads outside the mounts."""
-    for _hop in range(HOPS):
-        real = _host(path, mounts)
+    """The host file a seat would execute for sandbox ``path``; ``None`` when it is not there,
+    not executable, or the sandbox could not reach it.
+
+    The path is resolved one component at a time, in the sandbox's namespace: each is looked
+    at through the mount that holds it, and a link there, a directory's as much as the
+    command's own, is followed to where it points *inside the sandbox*. So a link to a host
+    path the sandbox does not have at that path leads nowhere, even when the host file sits
+    inside some mount's source."""
+    todo, done, hops = [part for part in path.split("/") if part], "", 0
+    while todo:
+        part = todo.pop(0)
+        if part == ".":
+            continue
+        if part == "..":
+            done = done.rsplit("/", 1)[0]
+            continue
+        real = _host(f"{done}/{part}", mounts)
         if real is None:
+            if any(mount.startswith(f"{done}/{part}/") for mount in mounts):
+                done = f"{done}/{part}"       # a directory the sandbox makes above a mount
+                continue
             return None
         if not real.is_symlink():
-            inside = any(real.resolve().is_relative_to(pathlib.Path(root).resolve())
-                         for root in mounts.values())      # no directory on the way leaves them
-            return real if inside and real.is_file() and os.access(real, os.X_OK) else None
-        path = os.path.normpath(os.path.join(os.path.dirname(path), os.readlink(real)))
-    return None
+            done = f"{done}/{part}"
+            continue
+        hops += 1
+        if hops > HOPS:
+            return None
+        target = os.readlink(real)
+        if target.startswith("/"):
+            done = ""
+        todo = [piece for piece in target.split("/") if piece] + todo
+    real = _host(done, mounts)
+    return real if real is not None and real.is_file() and os.access(real, os.X_OK) else None
 
 
 def on_path(key: str, mounted: dict, settings: dict) -> str:
@@ -95,12 +118,14 @@ def on_path(key: str, mounted: dict, settings: dict) -> str:
         dirs = [str(pathlib.Path(settings["venv"]) / "bin"),
                 *(f"{root}/bin" for root in mounted.values() if root), "/usr/bin", "/bin"]
         return shutil.which(binary, path=":".join(dirs)) or ""
-    mounts = _mounts(mounted, settings)
-    for directory in contained._sandbox_path(mounted.get("rust"), mounted.get("node"),
-                                             mounted.get("go")).split(":"):
-        found = _runs(f"{directory}/{binary}", mounts)
-        if found is not None:
-            return str(_host(f"{directory}/{binary}", mounts))
+    try:
+        mounts = _mounts(mounted, settings)
+        for directory in contained._sandbox_path(mounted.get("rust"), mounted.get("node"),
+                                                 mounted.get("go")).split(":"):
+            if _runs(f"{directory}/{binary}", mounts) is not None:
+                return str(_host(f"{directory}/{binary}", mounts))
+    except (OSError, RuntimeError, ValueError):   # a tree this cannot read: not found, and the
+        pass                                      # qualified warning is what is printed
     return ""
 
 
