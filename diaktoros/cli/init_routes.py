@@ -63,7 +63,8 @@ def write(loop: dict, receipt: Receipt, install, undo) -> list:
             registry = _registry()      # unread: ``undo`` below, not "init wrote nothing"
             receipt.ours = {name: registry[name] for name in names
                             if isinstance(registry.get(name), dict)}
-            route_intent.record_live(loop, names, replace=True, written=receipt.records)
+            # what was just read strictly: ``record_live`` reads it again, best-effort (round 4)
+            route_intent.record(loop, receipt.ours, replace=True, written=receipt.records)
         except Exception:
             undo()
             raise

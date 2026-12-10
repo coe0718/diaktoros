@@ -137,12 +137,15 @@ class InterruptedRouteStep(unittest.TestCase):
         self.assertEqual(self.live()["events"], NEW)
 
 
-    def fail_next_registry_read(self) -> list:
-        """The next read of the registry fails, either way it is read. Empty once it has."""
-        subs, armed = routes.subs_path(), [True]
+    def fail_next_registry_read(self, skip=0) -> list:
+        """The read of the registry after the next ``skip`` fails, either way it is read.
+        Holds the reads left to skip; empty once one has failed."""
+        subs, armed = routes.subs_path(), [skip]
         for method in ("read_text", "read_bytes"):
             def read(path, *args, _real=getattr(pathlib.Path, method), **kwargs):
-                if armed and path == subs:
+                if armed and path == subs and armed[0]:
+                    armed[0] -= 1
+                elif armed and path == subs:
                     armed.clear()
                     raise OSError(5, "Input/output error")
                 return _real(path, *args, **kwargs)
@@ -187,12 +190,30 @@ class InterruptedRouteStep(unittest.TestCase):
 
         def install():
             self.write(NEW)
-            armed.append(True)
+            armed.append(0)
             return [APP]
 
         with self.assertRaises(OSError):
             init_routes.write(self.a, init_routes.Receipt([APP]), install, lambda: undone.append(1))
         self.assertEqual((armed, undone), ([], [1]))
+
+
+    def test_the_step_records_what_it_read_strictly(self):
+        """#3001 round 4: recording read the registry a third time, best-effort, so a failure on
+        that read alone recorded and shared nothing while the step succeeded, for a sharing
+        loop's heal to undo the install."""
+        def install():
+            self.write(NEW)
+            self.armed = self.fail_next_registry_read(skip=1)    # the read after the strict one
+            return [APP]
+
+        init_routes.write(self.a, init_routes.Receipt([APP]), install, self.fail)
+        self.armed.clear()
+        for loop in (self.a, self.b, self.c):
+            self.assertEqual(route_intent.load(loop)[APP]["events"], NEW, loop["id"])
+        for loop in (self.b, self.c):
+            self.assertEqual(route_intent.heal(loop), [], loop["id"])
+        self.assertEqual(self.live()["events"], NEW)
 
 
 if __name__ == "__main__":
