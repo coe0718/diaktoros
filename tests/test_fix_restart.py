@@ -1,7 +1,7 @@
 """#2794: restart an issue's fix from a closed PR whose ruled round failed.
 
 ``hermes dk fix --issue N --from-pr M`` checks M (closed, unmerged, the issue's own fix by the
-fixer, the ledger's, its newest ruling a REJECT) and that ``diaktoros/issue-N`` is gone, then
+fixer, the ledger's, its ruled round failed) and that ``diaktoros/issue-N`` is gone, then
 queues an issue-fix turn at M's head with turn key ``from-pr:M``. That turn stays at M's head, its
 prompt carries M's REJECT rulings, it is staged only while M is still closed there, its push
 builds on ``refs/pull/M/head``, and its PR says it restarts M.
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import io
+import json
 import sys
 import time
 import unittest
@@ -61,13 +62,29 @@ class Ledger(tif.Base):
                         "pr_number,created,updated) VALUES('f',?,?,?,'pr',?,'requested',?,1,1)",
                         (tif.REPO, issue, tif.BASE, BRANCH, pr))
 
-    def ruled(self, verdict, body="Must do: fix the parser.", pr=PR):
+    def ruled(self, verdict, body="The work is unfinished.", pr=PR, must=None, head=OLD,
+              kind="unfinished", shadow=None):
+        """One ruling on ``pr``, newer than the last; ``must`` its stored must-do list."""
         self.n += 1
         with ledger.connect(self.db) as con:
             con.execute("INSERT INTO rulings(run_id,repo,pr,head,turn_key,verdict,body,created,"
-                        "updated) VALUES(?,?,?,?,?,?,?,?,?)",
-                        (f"a{self.n}", tif.REPO, pr, OLD, f"t{self.n}", verdict, body,
-                         time.time() + self.n, time.time() + self.n))
+                        "updated,kind,must,shadow_run) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (f"a{self.n}", tif.REPO, pr, head, "breach:3", verdict, body,
+                         time.time() + self.n, time.time() + self.n, kind,
+                         None if must is None else json.dumps(must), shadow))
+        return f"a{self.n}"
+
+    def granted(self, ruling, pr=PR):
+        """The PR's ruled round, granted on ``ruling``: its fixer turn (#2793)."""
+        run_supervisor.Supervisor(self.db).enqueue(
+            f"{tif.REPO}:{pr}:{OLD}:fixer:ruled:{ruling}", tif.REPO, pr, OLD, "fixer",
+            turn_key=f"ruled:{ruling}")
+
+    def failed_round(self, first_must=("F1: repair the parser",),
+                     second_must=("F2: add the missing test",)):
+        """A ruled round that failed: an unfinished REJECT granted it, a second REJECT followed."""
+        self.granted(self.ruled("REJECT", must=list(first_must)))
+        self.ruled("REJECT", must=list(second_must))
 
 
 class Check(Ledger):
@@ -85,13 +102,12 @@ class Check(Ledger):
 
     def test_a_closed_fix_whose_ruled_round_failed_restarts_from_its_head(self):
         self.fixed()
-        self.ruled("REJECT")
-        self.ruled("REJECT")
+        self.failed_round()
         self.assertEqual(self.check(), OLD)
 
     def test_each_check_refuses_with_its_reason(self):
         self.fixed()
-        self.ruled("REJECT")
+        self.failed_round()
         for case, kw, says in (
                 ("open", {"pr": closed_pr(state="open")}, "is open: close it first"),
                 ("merged", {"pr": closed_pr(merged=True)}, "is merged"),
@@ -115,13 +131,26 @@ class Check(Ledger):
                     continue
                 self.assertIn(says, self.refused(**kw))
 
-    def test_only_after_a_reject_and_only_the_ledgers_own_fix(self):
+    def test_only_the_ledgers_own_fix(self):
+        self.failed_round()
         self.assertIn("no issue fix of #12 that opened PR #9", self.refused())
+
+    def test_only_after_its_ruled_round_failed(self):
+        # Review of #3002, F3: the ruled round's own reads, not "the newest ruling is a REJECT".
         self.fixed()
-        self.assertIn("newest ruling is none", self.refused())
-        self.ruled("REJECT")
-        self.ruled("ACCEPT")                        # the newest decides
-        self.assertIn("newest ruling is ACCEPT", self.refused())
+        self.assertIn("newest ruling is not a REJECT at its last head", self.refused())
+        first = self.ruled("REJECT", must=["F1"])
+        self.assertIn("never had one granted", self.refused())     # an early escalation's
+        self.granted(first)
+        self.assertIn("granted the round, which is the fixer's", self.refused())
+        for case, kw in (("an ACCEPT", {"verdict": "ACCEPT"}),
+                         ("a REJECT at another head", {"verdict": "REJECT", "head": "f" * 40}),
+                         ("a shadow escalation's", {"verdict": "REJECT", "shadow": "s1"})):
+            with self.subTest(newest=case):
+                self.ruled(**kw)
+                self.assertIn("not a REJECT at its last head", self.refused())
+        self.ruled("REJECT", kind="disagreement")      # a second REJECT, of any kind: failed
+        self.assertEqual(self.check(), OLD)
 
 
 class Command(Ledger):
@@ -137,7 +166,7 @@ class Command(Ledger):
 
     def test_it_queues_one_issue_fix_at_the_closed_prs_head_and_only_once(self):
         self.fixed()
-        self.ruled("REJECT")
+        self.failed_round()
         def enqueue(loop, seat, number, head, turn_key=""):   # the ledger's own dedup
             return run_supervisor.Supervisor(self.db).submit(
                 f"{loop['repo']}:{number}:{head}:{seat}:{turn_key}", loop["repo"], number, head,
@@ -147,7 +176,8 @@ class Command(Ledger):
             self.assertEqual(code, 0, said)
             again, said_again = self.run_cli()
         with ledger.connect(self.db) as con:
-            rows = con.execute("SELECT pr, head, seat, turn_key FROM runs").fetchall()
+            rows = con.execute("SELECT pr, head, seat, turn_key FROM runs "
+                               "WHERE seat='issue_fixer'").fetchall()
         self.assertEqual([tuple(r) for r in rows], [(ISSUE, OLD, "issue_fixer", "from-pr:9")])
         self.assertIn("fix queued from #9's head eeeeeee", said)
         self.assertEqual(again, 0)
@@ -179,9 +209,13 @@ class Launch(refresh.StagesAtCurrentBase):
         with ledger.connect(self.db) as con:
             con.execute("UPDATE runs SET state=?, launch_intent=? WHERE seat='issue_fixer'",
                         (state, time.time()))
-            con.execute("INSERT INTO rulings(run_id,repo,pr,head,turn_key,verdict,body,created,"
-                        "updated) VALUES('a1',?,?,?,'t1','REJECT','Must do: fix the parser.',1,1)",
-                        (tif.REPO, PR, OLD))
+            # Two REJECTs whose bodies don't repeat their stored must-do lists (#3002 review F1).
+            for run, at, must in (("a1", 1, ["F1: repair the parser"]),
+                                  ("a2", 2, ["F2: add the missing test"])):
+                con.execute("INSERT INTO rulings(run_id,repo,pr,head,turn_key,verdict,body,"
+                            "created,updated,kind,must) VALUES(?,?,?,?,'breach:3','REJECT',"
+                            "'The work is unfinished.',?,?,'unfinished',?)",
+                            (run, tif.REPO, PR, OLD, at, at, json.dumps(must)))
             return sup, con.execute("SELECT id FROM runs WHERE seat='issue_fixer'").fetchone()[0]
 
     def test_it_stays_at_the_closed_prs_head_with_its_rulings_and_turn_key(self):
@@ -190,7 +224,11 @@ class Launch(refresh.StagesAtCurrentBase):
         head, prompt = launched[0]
         self.assertEqual((head, row["head"]), (OLD, OLD))       # not moved to the base's tip
         self.assertIn("## Restarted from PR #9", prompt)
-        self.assertIn("> Must do: fix the parser.", prompt)
+        # Both rulings' stored must-do lists, numbered as the ruled round shows them (F1).
+        self.assertIn("Must do (the ruling's list):\n1. F1: repair the parser", prompt)
+        self.assertIn("Must do (the ruling's list):\n1. F2: add the missing test", prompt)
+        self.assertLess(prompt.index("F1: repair"), prompt.index("F2: add"))   # oldest first
+        self.assertIn("> The work is unfinished.", prompt)
 
     def test_an_ordinary_fix_still_moves_to_the_tip(self):
         # The same launch for an ``issue-fix`` row (the borrowed fixture's): unchanged.

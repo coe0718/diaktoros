@@ -2278,14 +2278,16 @@ hermes dk fix --loop "<loop-id>" --issue 2025 --from-pr 2738
 ```
 
 The issue's next fix starts from that PR's last head, not from the base. Its prompt shows the PR's
-REJECT rulings (the newest three) as the list of what's still required.
+REJECT rulings (the newest three), each with its must-do list, as the list of what's still
+required.
 
 Before it queues anything, it checks:
 - the issue can still be fixed (open, by an allowed author, with the fix label);
 - the PR is closed, not merged, and is that issue's fix: the loop's `diaktoros/issue-N` branch in
   this repository, against the loop's base, opened by the fixer;
 - the run ledger holds the issue fix that opened it;
-- its newest ruling is a REJECT;
+- its ruled round failed: the PR's newest ruling is a REJECT at its last head, made after its ruled
+  round was granted on an earlier REJECT. A first REJECT, or an early escalation's, isn't one;
 - the branch `diaktoros/issue-N` is gone.
 
 The command never deletes the branch. A fix never overwrites one, so the command refuses while it
