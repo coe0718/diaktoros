@@ -95,12 +95,23 @@ def _exposed(full, names, holders):
                for depth in range(1, len(parts)))
 
 
-def _params(function):
+def _params(function, parents):
     """Every parameter a caller can fill, of any kind: positional, keyword-only, ``*args`` and
-    ``**kwargs`` (#2990), so a function handing any of them to a helper is a wrapper."""
+    ``**kwargs`` (#2990), so a function handing any of them to a helper is a wrapper. A method's
+    receiver is not one: the first positional parameter of a ``def`` in a class body, unless it
+    is a ``staticmethod``. Its position says so, not its name (#2993 review F1)."""
     args = function.args
-    return [a.arg for a in (args.posonlyargs + args.args + [args.vararg] + args.kwonlyargs
-                            + [args.kwarg]) if a and a.arg not in ("self", "cls")]
+    positional = args.posonlyargs + args.args
+    if (isinstance(parents.get(function), ast.ClassDef) and positional
+            and not any(ast.unparse(d) == "staticmethod" for d in function.decorator_list)):
+        positional = positional[1:]
+    return [a.arg for a in (positional + [args.vararg] + args.kwonlyargs + [args.kwarg]) if a]
+
+
+def taking(functions, builders):
+    """The ``LockInventory.RUNTIME`` builders that take an argument (``scan``'s ``functions``):
+    each must be a helper or ``PLACED`` (#2993 review F2)."""
+    return {builder for builder in builders if functions.get(builder)}
 
 
 def scan(roots, helpers=HELPERS):
@@ -131,7 +142,8 @@ def _scan_file(module, package, source, helpers):
     parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
     for node, chain, scope in frames(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            functions[(module, f"{scope}.{node.name}".removeprefix("<module>."))] = _params(node)
+            functions[(module, f"{scope}.{node.name}".removeprefix("<module>."))] = _params(
+                node, parents)
         if isinstance(node, ast.ClassDef):    # an import there is a class attribute, which
             for name, targets in table.get(node, {}).items():   # ``self.obs`` reaches
                 if any(t and (t in names | holders or _exposed(t, names, holders))
@@ -164,7 +176,7 @@ def _scan_file(module, package, source, helpers):
         passed = ([] if not called else [k.value for k in call.keywords] if not call.args
                   else [call.args[0].value if isinstance(call.args[0], ast.Starred)
                         else call.args[0]])
-        if function and any(isinstance(a, ast.Name) and a.id in _params(function)
+        if function and any(isinstance(a, ast.Name) and a.id in _params(function, parents)
                             for a in passed):
             wrappers.add((module, scope))
     return references, wrappers, functions, escapes

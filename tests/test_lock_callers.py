@@ -55,8 +55,8 @@ class LockCallers(unittest.TestCase):
         """A ``LockInventory.RUNTIME`` builder that takes an argument either has its callers
         inventoried (``HELPERS``) or is listed in ``PLACED`` with why the argument cannot move it."""
         functions = lock_callers.scan(self.ROOTS)[2]
-        builders = {(module, scope) for module, scope, _ in test_backup.LockInventory.RUNTIME
-                    if functions.get((module, scope))}
+        builders = lock_callers.taking(functions, {(module, scope) for module, scope, _
+                                                   in test_backup.LockInventory.RUNTIME})
         self.assertEqual(builders - set(lock_callers.HELPERS) - set(lock_callers.PLACED), set())
         self.assertEqual(set(lock_callers.PLACED) - builders, set(), "stale PLACED entries")
 
@@ -189,8 +189,8 @@ class LockCallers(unittest.TestCase):
 
     def test_a_function_passing_its_place_on_by_keyword_is_a_wrapper(self):
         """Review F8: ``observer.lock_path(path=path)`` (or ``*paths``) passes the wrapper's own
-        parameter on, so it is a wrapper (and fails listed, below); a fixed place by keyword is
-        listed by that keyword and is no wrapper."""
+        parameter on, so it is a wrapper (it fails listed: test_lock_wrapper_params); a fixed place
+        by keyword is listed by that keyword and is no wrapper."""
         references, wrappers, _, _ = self.scanned(other=(
             "from . import observer\n"
             "def wrap(path):\n    return observer.lock_path(path=path)\n"
@@ -201,22 +201,6 @@ class LockCallers(unittest.TestCase):
             ("diaktoros.other", "wrap", "observer.lock_path", "path=path"),
             ("diaktoros.other", "spread", "observer.lock_path", "*paths"),
             ("diaktoros.other", "fixed", "observer.lock_path", "path='/x'")})
-
-    def wrapping(self, params, place):
-        """Unlisted wrappers for ``def wrap(<params>)`` handing on ``place``, its call listed."""
-        found = self.scanned(
-            {("diaktoros.wrapper", "wrap", "observer.lock_path", place): "test"},
-            wrapper=f"from . import observer\ndef wrap({params}):\n    return observer.lock_path({place})\n",
-            writer="from .wrapper import wrap\nLOCK = wrap(path='/state/new-ledger')\n")
-        self.assertEqual(found["unlisted"], {})
-        return found["wrappers"]
-
-    def test_a_wrapper_passing_on_a_parameter_of_any_kind_fails(self):
-        """Review F8 and #2990: a positional, keyword-only, ``*args`` or ``**kwargs`` parameter
-        handed to the helper fails, its call listed; a fixed place in the same shape does not."""
-        for params, place in (("path", "path=path"), ("*, path", "path=path"), ("*a", "*a"), ("**kw", "**kw")):
-            self.assertEqual(self.wrapping(params, place), {("diaktoros.wrapper", "wrap")}, params)
-            self.assertEqual(self.wrapping(params, "path='/x'"), set(), params)
 
     def test_names_resolve_by_lexical_scope(self):
         """A local import binds its own function (and the functions inside it, and a ``global``
