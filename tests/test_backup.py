@@ -1049,6 +1049,8 @@ class LockInventory(unittest.TestCase):
             "a git ref-name rule, not a file",
         ("diaktoros.routes", "_registry_lock", 'path.name + ".lock"'):
             "the route registry's lock, beside it in the host directory",
+        ("diaktoros.route_rebind", "_lock_path", 'subs.name + ".rebind.lock"'):
+            "the host's route rebind lock (#1419), beside the route registry",
         ("diaktoros.pacing", "_locked", 'f".{file.stem}.lock"'):
             "the pacing file's lock, in the host's pacing directory",
         ("diaktoros.app_tokens", "held", 'f".{_file(key).name}.lock"'):

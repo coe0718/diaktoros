@@ -33,7 +33,7 @@ import json
 import os
 import pathlib
 
-from . import config, prompts, routes
+from . import config, prompts, route_rebind, routes
 from .util import atomic_write, register_lock
 
 INTENT_FILE = "route-intent.json"
@@ -205,25 +205,90 @@ def load(loop: dict) -> dict | None:
     return entries
 
 
-def _write(target: pathlib.Path, loop: dict, entries: dict) -> None:
+def _write(target: pathlib.Path, loop: dict, entries: dict, written=None) -> None:
+    """Write the record; with ``written``, first note its bytes before (``record``'s undo)."""
     body = json.dumps({"version": VERSION, "loop": loop.get("id"), "repo": loop.get("repo"),
                        "routes": entries}, indent=2, sort_keys=True)
+    if written is not None:
+        try:
+            before = target.read_bytes()
+        except FileNotFoundError:
+            before = None
+        written.append((loop, target, before))
     atomic_write(target, body)
 
 
-def record(loop: dict, entries: dict, *, replace: bool = False) -> None:
+def record(loop: dict, entries: dict, *, replace: bool = False, written=None) -> None:
     """Remember routes the plugin just wrote (name → entry). ``replace`` drops every other name.
 
     A malformed existing record is replaced only with ``replace``: a merge into bytes nobody can
-    read would silently forget the routes it held.
+    read would silently forget the routes it held. A record of an App's route is every sharing
+    loop's (``_share``): all are written, or on a failure each one written is put back before
+    this raises, so the caller's rollback of the registry leaves no record ahead of it (#2996
+    review F4). ``written``, when given, is filled with each record written, so a caller that
+    takes its step back later can put them back too (``cli.init_routes``, #2996 review F6).
     """
+    written = [] if written is None else written
+    try:
+        _record(loop, entries, replace, written)
+        _share(loop, entries, written)
+    except Exception as exc:
+        unrestored = _put_back(written)
+        if unrestored:
+            raise IntentError(f"{exc}; and could NOT put back the intent record(s) "
+                              f"{', '.join(unrestored)}: restore them by hand") from exc
+        raise
+
+
+def _record(loop: dict, entries: dict, replace: bool = False, written=None) -> None:
     for name, entry in entries.items():
         if not isinstance(entry, dict) or not entry.get("secret"):
             raise IntentError(f"route {name!r} has no readable entry to record")
     with _lock(loop) as target:
         current = {} if replace else (load(loop) or {})
         current.update({name: dict(entry) for name, entry in entries.items()})
-        _write(target, loop, current)
+        _write(target, loop, current, written)
+
+
+def _share(loop: dict, entries: dict, written: list) -> None:
+    """A rebind of an App's route (#1239) is every sharing loop's too: each other loop whose
+    record holds that route records the new entry, or its heal would put the old one back
+    (#2996 review F1). A record it cannot read fails the rebind (F10). Only a rebinder's record
+    shares; a heal's adoption records for itself."""
+    app = routes_of(loop).get("app")
+    if app not in entries:
+        return
+    try:
+        others = [other for other in config.all_loops() if other.get("state_dir")
+                  and routes_of(other).get("app") == app and path(other) != path(loop)]
+    except config.ConfigError as exc:
+        raise IntentError(f"cannot read the loops sharing route {app!r}: {exc}") from exc
+    for other in others:
+        with _lock(other) as target:
+            try:
+                current = load(other)
+            except IntentError as exc:  # may hold the old entry, and read again by its next heal:
+                raise IntentError(      # fail the rebind, never skip the record (#2996 review F10)
+                    f"cannot bring loop {other.get('id')!r}'s record of route {app!r} up to "
+                    f"this rebind: {exc}") from exc
+            if isinstance(current, dict) and app in current:
+                _write(target, other, {**current, app: dict(entries[app])}, written)
+
+
+def _put_back(written: list) -> list[str]:
+    """Each record ``record`` wrote, back to its bytes before (none: removed); the paths that
+    could not be."""
+    unrestored = []
+    for owner, target, before in reversed(written):
+        try:
+            with _lock(owner):
+                if before is None:
+                    target.unlink(missing_ok=True)
+                else:
+                    atomic_write(target, before)
+        except OSError:
+            unrestored.append(str(target))
+    return unrestored
 
 
 def forget(loop: dict, names) -> None:
@@ -239,11 +304,11 @@ def forget(loop: dict, names) -> None:
         _write(target, loop, {k: v for k, v in current.items() if k not in names})
 
 
-def record_live(loop: dict, names, *, replace: bool = False) -> None:
+def record_live(loop: dict, names, *, replace: bool = False, written=None) -> None:
     """Record the registry's current entries for ``names`` (read back after a plugin write)."""
     registry = routes.all_routes()
     record(loop, {name: registry[name] for name in names
-                  if isinstance(registry.get(name), dict)}, replace=replace)
+                  if isinstance(registry.get(name), dict)}, replace=replace, written=written)
 
 
 def _adoptable(loop: dict, registry: dict, known: dict) -> dict:
@@ -414,10 +479,46 @@ def heal(loop: dict, *, adopt: bool = True) -> list[str]:
 
     Never raises for a registry or record problem: the watchdog must keep sweeping. Every
     failure is an alert line instead, and nothing is written over bytes that cannot be parsed.
+    It reads, adopts and restores only while no rebind is under way (``route_rebind``, #1419):
+    a rebind's registry write and its record are one step to it. Finding one, it writes nothing,
+    and says so when this loop's routes drifted (#2996 review F3).
     """
     if not loop.get("state_dir"):
         return []                       # nowhere to keep a record: nothing to heal from
     label = f"[{loop.get('id', '?')}] {loop.get('repo', '')}".rstrip()
+    try:
+        with route_rebind.quiet() as free:
+            if free:
+                return _heal(loop, label, adopt)
+    except OSError as exc:
+        return [f"⚠️ Diaktoros {label} — route rebind lock unavailable, routes NOT self-healed: "
+                f"{exc}"]
+    return _busy(loop, label)
+
+
+def _busy(loop: dict, label: str) -> list[str]:
+    """A heal that found a rebind under way: one line naming the drifted routes it left alone, or
+    saying it could not tell (#2996 review F3); [] only when the routes match the record."""
+    held = ("a route rebind is under way: NOT restored this sweep. The next sweep restores "
+            "whatever the rebind did not record; if this repeats, a `hermes dk` command is stuck "
+            "mid-rebind.")
+    try:
+        try:
+            registry = json.loads(routes.subs_path().read_bytes())
+        except FileNotFoundError:
+            registry = {}
+        if not isinstance(registry, dict):
+            raise ValueError(f"route registry {routes.subs_path()} is malformed")
+        found = drift(loop, registry, load(loop) or {})
+    except (OSError, ValueError) as exc:     # IntentError is a ValueError
+        return [f"⏳ Diaktoros {label} — routes NOT checked or restored ({exc}), and {held}"]
+    if not found:
+        return []
+    return [f"⏳ Diaktoros {label} — route(s) {', '.join(sorted(found))} differ from the intent "
+            f"record, but {held}"]
+
+
+def _heal(loop: dict, label: str, adopt: bool) -> list[str]:
     try:
         intent = load(loop)
     except IntentError as exc:
@@ -445,7 +546,7 @@ def heal(loop: dict, *, adopt: bool = True) -> list[str]:
         found = _adoptable(loop, registry, intent)
         if found:
             try:
-                record(loop, found)
+                _record(loop, found)
                 intent.update(found)
             except (OSError, IntentError) as exc:
                 lines.append(f"⚠️ Diaktoros {label} — could not record route intent: {exc}")

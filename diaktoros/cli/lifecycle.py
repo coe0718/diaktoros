@@ -22,6 +22,7 @@ from .. import (
     doctor,
     gh,
     route_intent,
+    route_rebind,
     routes,
 )
 from ..gate import shims as gate_shims
@@ -317,6 +318,17 @@ def _in_flight(base: dict) -> str:
     return ""
 
 
+def _rebind_renamed(target: dict, renames: dict, *, write: bool) -> None:
+    """Write the renamed loop's config (when it has none yet) and record its renamed routes, under
+    its rebind lock: the config names the routes the heal guards, the record says what they hold
+    (#1419)."""
+    with route_rebind.rebinding(target):
+        if write:
+            cli_common._write_config(target)
+        route_intent.record_live(target, list(renames.values()))
+        route_intent.forget(target, list(renames))
+
+
 def _rename_loop(spec: str, *, dry_run: bool, admin: str | None) -> tuple[list[str], bool]:
     """``migrate --rename-loop OLD=NEW`` (#425 stage 3): ``(lines, refused)``.
 
@@ -415,11 +427,9 @@ def _rename_loop(spec: str, *, dry_run: bool, admin: str | None) -> tuple[list[s
         lines.append(f"{tag}: " + migrate.move_state_dir(old_loop, target, dry_run=False))
     if pacing.rename_loop(old_id, new_id):
         lines.append(f"{tag}: today's turn and token counts moved to {new_id}")
+    _rebind_renamed(target, renames, write=new_loop is None)
     if new_loop is None:
-        cli_common._write_config(target)
         lines.append(f"{tag}: loop file written as {new_id}.json")
-    route_intent.record_live(target, list(renames.values()))
-    route_intent.forget(target, list(renames))
     (directory / f"{old_id}.json").unlink(missing_ok=True)
     live = routes.all_routes()
     gone = [old for old, new in renames.items() if old in live and new not in unproven]
