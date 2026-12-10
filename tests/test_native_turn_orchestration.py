@@ -191,7 +191,7 @@ class NativeOrchestration(unittest.TestCase):
             thread.is_alive.return_value = False
             stack.enter_context(mock.patch.object(trusted_turn.broker_ipc, 'serve_in_thread', return_value=thread))
             scope = SimpleNamespace(repo='owner/repo', role=role, head='a' * 40, number=1,
-                                    branch='fixture', merge=None)
+                                    branch='fixture', merge=None, turn_key='')
             observed = {}
             args = dict(source=root, venv=root / 'venv', runtime=Path(sys.base_prefix) if real else root / 'runtime', rust=root / 'rust',
                         upstream='https://fixture.invalid', key='host-only-secret', model='fixture',

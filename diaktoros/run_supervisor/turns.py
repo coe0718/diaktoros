@@ -460,12 +460,8 @@ class ClaimAndLaunch(ClaimReads, TurnHolds):
             # PR's head, and its prompt carries the PR's REJECT rulings.
             from .. import fix_restart
             issue = turn_prompts.issue_fix_ready(loop, row)
-            restart = fix_restart.from_pr(row['turn_key'])
-            row = row if restart else self._issue_fix_base(turn)
-            prompt = turn_prompts.issue_fix_prompt(loop, row, issue)
-            if restart:
-                prompt += fix_restart.rulings_section(loop, row["pr"], restart)
-            return _Launch(prompt, broker_ipc.RunScope(
+            row = row if fix_restart.of_row(row) else self._issue_fix_base(turn)
+            return _Launch(turn_prompts.issue_fix_prompt(loop, row, issue), broker_ipc.RunScope(
                 row["repo"], row["pr"], row["head"], "issue_fixer",
                 config.ISSUE_FIX_BRANCH.format(number=row["pr"]), row['id'], str(self.db),
                 turn_key=str(row['turn_key'] or '')))

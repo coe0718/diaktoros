@@ -35,6 +35,11 @@ def from_pr(key) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def of_row(row) -> int | None:
+    """``from_pr`` of a run row (a ledger row or a dict); None for a row with no turn key."""
+    return from_pr(row["turn_key"]) if "turn_key" in row.keys() else None
+
+
 class Refused(Exception):
     """The restart is refused, with the reason the operator is told."""
 
