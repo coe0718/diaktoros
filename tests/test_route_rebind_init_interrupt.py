@@ -6,7 +6,9 @@ go, and read the unset receipt as "all of it is init's": it put the snapshot fro
 unconditionally, over a rebind another loop sharing the App route had completed in between. The
 route step now notes what it had written before the interrupt leaves the lock, from a strict read
 of the registry (#3001 review F1). If it cannot read it just then, the rollback judges the App
-route by the sharing records, and reports it when they cannot say (#3001 review F3, F4).
+route by the sharing records, and reports it when they cannot say (#3001 review F3, F4). The
+rollback reads the registry strictly too: one it cannot read fails it, rather than reading as a
+route missing before init (#3001 round 3).
 """
 from __future__ import annotations
 
@@ -133,6 +135,64 @@ class InterruptedRouteStep(unittest.TestCase):
         self.assertIn("ROLLBACK FAILED", out)
         self.assertIn(f"could NOT tell whether route {APP} is still init's", out)
         self.assertEqual(self.live()["events"], NEW)
+
+
+    def fail_next_registry_read(self) -> list:
+        """The next read of the registry fails, either way it is read. Empty once it has."""
+        subs, armed = routes.subs_path(), [True]
+        for method in ("read_text", "read_bytes"):
+            def read(path, *args, _real=getattr(pathlib.Path, method), **kwargs):
+                if armed and path == subs:
+                    armed.clear()
+                    raise OSError(5, "Input/output error")
+                return _real(path, *args, **kwargs)
+            patcher = mock.patch.object(pathlib.Path, method, read)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return armed
+
+    def test_an_unreadable_rollback_read_is_not_a_route_missing_before_init(self):
+        """#3001 round 3: with no route before init, an unread interrupt, a rebind since and the
+        rollback's own read failing, ``routes.route`` read the live route as missing, the same as
+        before init, and the rollback deleted the rebind, reporting success."""
+        routes.restore_entries({APP: None})             # no App route before init
+        self.interrupt_unreadable()
+        self.assertIsNone(self.receipt.held[APP])
+        self.rebind_through_b()
+        armed = self.fail_next_registry_read()
+        out = self.interrupted()
+        self.assertEqual(armed, [])
+        self.assertIn("ROLLBACK FAILED", out)
+        self.assertIn("could NOT read the route registry", out)
+        self.assert_settled(NEWER)
+
+    def test_an_unreadable_rollback_read_leaves_the_routes_and_says_so(self):
+        """The same failure with the step's writes noted: nothing is put back, and it is said."""
+        self.interrupt_route_step()
+        armed = self.fail_next_registry_read()
+        out = self.interrupted()
+        self.assertEqual(armed, [])
+        self.assertIn("could NOT read the route registry", out)
+        self.assertEqual(self.live()["events"], NEW)
+
+
+    def test_the_step_reads_the_registry_strictly_too(self):
+        """Unread at the step's start, a live route was held as missing; unread after its
+        writes, as "init wrote nothing". Either now fails the step, undone under the lock."""
+        armed = self.fail_next_registry_read()
+        with self.assertRaises(OSError):
+            init_routes.write(self.a, init_routes.Receipt([APP]), self.fail, self.fail)
+        self.assertEqual(armed, [])
+        undone = []
+
+        def install():
+            self.write(NEW)
+            armed.append(True)
+            return [APP]
+
+        with self.assertRaises(OSError):
+            init_routes.write(self.a, init_routes.Receipt([APP]), install, lambda: undone.append(1))
+        self.assertEqual((armed, undone), ([], [1]))
 
 
 if __name__ == "__main__":

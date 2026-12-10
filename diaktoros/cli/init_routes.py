@@ -28,7 +28,9 @@ here: the loop is going away, and each caller already removes or restores it.
 A route step interrupted while the registry could not be read does not know what it wrote. Its
 App route is then judged by the sharing records, since a sharing loop's rebind records itself in
 all of them: still at ``held``, the live entry is init's; all at the live entry, rebound since;
-anything else is reported and the route left as it is (#3001 review F3).
+anything else is reported and the route left as it is (#3001 review F3). Every registry read
+here is strict: ``routes.all_routes`` reads an unreadable registry as empty, which would read as
+"nothing of init's live" or "no route before init" (#3001 review F1, F3).
 """
 from __future__ import annotations
 
@@ -53,10 +55,12 @@ def write(loop: dict, receipt: Receipt, install, undo) -> list:
     and record what it wrote. On a failure ``undo()`` runs under the same lock, with
     ``receipt.held`` read, and the failure is raised again (or ``undo``'s own, if it fails)."""
     with route_rebind.rebinding(loop):
-        receipt.held = {name: routes.route(name) for name in receipt.names}
+        registry = _registry()          # strict: unread, a live route would be held as missing
+        receipt.held = {name: registry[name] if isinstance(registry.get(name), dict) else None
+                        for name in receipt.names}
         try:
             names = list(install())
-            registry = routes.all_routes()
+            registry = _registry()      # unread: ``undo`` below, not "init wrote nothing"
             receipt.ours = {name: registry[name] for name in names
                             if isinstance(registry.get(name), dict)}
             route_intent.record_live(loop, names, replace=True, written=receipt.records)
@@ -70,16 +74,22 @@ def write(loop: dict, receipt: Receipt, install, undo) -> list:
         return names
 
 
+def _registry() -> dict:
+    """The route registry, read strictly: ``{}`` if there is none, any other failure raised."""
+    path = routes.subs_path()
+    try:
+        return routes._parse_for_write(path, path.read_bytes())
+    except FileNotFoundError:
+        return {}
+
+
 def _written_so_far(receipt: Receipt) -> dict | None:
     """The routes init's interrupted route step had written: each one now live that differs
     from what it held, read under the lock. ``None`` (unknown: see ``_unread_app``) if the
     registry can't be read just then: ``routes.all_routes`` reads an unreadable registry as empty, which would
     say init wrote nothing and leave its routes live (#3001 review F1)."""
-    path = routes.subs_path()
     try:
-        registry = routes._parse_for_write(path, path.read_bytes())
-    except FileNotFoundError:
-        registry = {}                   # no registry: nothing of init's is live
+        registry = _registry()
     except Exception:                   # an interrupt is on its way out: keep it
         return None
     return {name: registry[name] for name in receipt.names
@@ -94,16 +104,23 @@ def take_back(loop: dict, receipt: Receipt) -> None:
         return                          # the route step never ran: nothing of init's to take back
     app = route_intent.routes_of(loop).get("app")
     with route_rebind.rebinding(loop):
+        try:
+            registry = _registry()
+        except Exception as exc:        # unread, a live route would look missing: init's to put back
+            raise route_intent.IntentError(
+                f"could NOT read the route registry to take init's routes back ({exc}): "
+                "left as they are now, check them by hand") from exc
+        live = {name: entry for name, entry in registry.items() if isinstance(entry, dict)}
         put, kept, unread = {}, [], "init"
         if receipt.ours is None and app in receipt.held:
-            unread = _unread_app(loop, receipt, app)
+            unread = _unread_app(loop, receipt, app, live.get(app))
         for name, before in receipt.held.items():
             if receipt.ours is None:    # interrupted, registry unread: only the App route can be
                 if name != app or unread == "init":     # another loop's since (#3001 review F3)
                     put[name] = before
                 elif unread == "rebound":
                     kept.append(name)
-            elif name in receipt.ours and routes.route(name) == receipt.ours[name]:
+            elif name in receipt.ours and live.get(name) == receipt.ours[name]:
                 put[name] = before
             elif name in receipt.ours:
                 kept.append(name)
@@ -130,12 +147,12 @@ def take_back(loop: dict, receipt: Receipt) -> None:
                if left else ""))
 
 
-def _unread_app(loop: dict, receipt: Receipt, app: str) -> str:
+def _unread_app(loop: dict, receipt: Receipt, app: str, live) -> str:
     """Whose the live App route is, when the interrupted route step could not read what it wrote
     (#3001 review F3): ``"init"`` (put it back), ``"rebound"`` (a sharing loop's since: keep it),
     or why it cannot tell. Read under the rebind lock, so no rebind is half done. A sharing loop's
     rebind records the new entry in every record holding the route (``route_intent._share``)."""
-    live, before = routes.route(app), receipt.held.get(app)
+    before = receipt.held.get(app)
     if live == before:
         return "init"                   # nothing of init's is live: putting it back is a no-op
     if any(target != route_intent.path(loop) for _, target, _ in receipt.records):
