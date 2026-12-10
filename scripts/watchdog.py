@@ -48,6 +48,7 @@ from diaktoros import fix_rescue  # noqa: E402
 from diaktoros import fix_retry  # noqa: E402
 from diaktoros import merge_check  # noqa: E402
 from diaktoros import merge_only  # noqa: E402
+from diaktoros import watch_quiet  # noqa: E402
 from diaktoros import watch_sweep_ingress  # noqa: E402
 from diaktoros import push_settle  # noqa: E402
 from diaktoros import review_asks  # noqa: E402
@@ -258,6 +259,13 @@ def _sweep_loop_locked(loop: dict, st: state_mod.LoopState, lines: list[str]) ->
     _heal_and_redrive(c)
     if not isinstance(c.prs, list):
         _no_listing(c)
+        return lines
+    if watch_quiet.quiet(c):              # #2991: nothing a sweep acts on has changed
+        c.watch["last_run"] = now_iso()
+        c.watch["open_prs"] = {"at": c.now, "numbers": sorted(p["number"] for p in c.prs)}
+        c.finish_reads()
+        st.watch_save(c.watch)
+        log(f"{loop['id']}: quiet pass ({len(c.prs)} open PRs unchanged)")
         return lines
     _recover(c)
     _observe_heads(c)
@@ -1067,6 +1075,7 @@ def _finish(c: _Sweep) -> None:
     # ``watch["alerts"]`` and ``last_run`` were saved above, before the best-effort work; here only
     # the health settlement (which rewrites ``watch``) is committed, on the same read-modify-write.
     c.finish_reads()
+    watch_quiet.remember(c)
     st.watch_save(c.watch)
     st.note(f"run: {len(c.alerts)} alert(s), {len(c.reported)} stuck, {len(c.prs)} open PRs")
 

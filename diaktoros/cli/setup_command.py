@@ -14,6 +14,7 @@ import shlex
 import sys
 
 from .. import config, onboarding, toolchains, util
+from ..doctor import sweep_wait
 from . import checks as cli_checks
 from . import common as cli_common
 from . import install as cli_install
@@ -521,7 +522,9 @@ def _setup_watchdog(args, loop_id: str, interactive: bool) -> tuple[int | None, 
     """Step 3: the shared watchdog job, created only if missing. ``(rc, scheduled)``: rc is
     where setup stops (None: go on)."""
     print("\n3. The watchdog")
-    schedule = args.schedule or _ask("how often the watchdog sweeps", "15m", interactive)
+    # A loop on the sweep waits for the job (#2991): it is offered the short interval.
+    often = sweep_wait.EVERY if getattr(args, "ingress", None) == "sweep" else "15m"
+    schedule = args.schedule or _ask("how often the watchdog sweeps", often, interactive)
     deliver = args.watchdog_deliver or _ask("where its alerts go (local, telegram, …)", "local",
                                             interactive)
     if args.dry_run:
