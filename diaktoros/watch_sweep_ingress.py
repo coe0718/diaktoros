@@ -28,11 +28,22 @@ the ledger, not by a webhook delivery, so a head delivered here and also announc
 hook is reviewed once.
 
 "Armed" is when the operator armed it: ``arm``, ``init`` and a ``set`` onto this mode each
-record the moment in the loop's state (``mark_armed``). It is not the first sweep. A pull
-request opened after ``arm`` and before the watchdog next ran would otherwise count as old
-for good, and its author, who cannot request themselves, would never be reviewed. Only a
-loop with no such record (a config edited by hand) falls back to the first sweep that listed
-the repository (``watch["armed_since"]``).
+record the moment in the loop's state. It is not the first sweep. A pull request opened after
+``arm`` and before the watchdog next ran would otherwise count as old for good, and its
+author, who cannot request themselves, would never be reviewed. Only a loop with no such
+record (a config edited by hand) falls back to the first sweep that listed the repository
+(``watch["armed_since"]``).
+
+The record is a key of the pause flag's own file (``app_ingress.FILE``), and ``arm`` writes the
+cleared flag and the new time in one atomic publish (``arm``). So no reader can see the loop
+armed with the boundary of before its pause, and a write that fails leaves it paused. The
+sweep reads the two together again when it decides (``snapshot``): a pause that lands while a
+sweep is running stops that sweep's deliveries.
+
+GitHub gives a pull request's opening to the second and the arming is finer, so "after" is
+"in the same second or later" (``opened_since``): one opened in the second of the arming may
+be either side of it, and its author cannot ask, so it is reviewed. That is at most the pull
+requests opened in one second; anything older stays old.
 
 The first armed sweep delivers too (``watchdog._sweep_loop_locked``): a webhook loop's first
 sweep only records what is there, which here would be a whole interval of nothing.
@@ -45,44 +56,63 @@ it moved onto this mode, not a re-drive of a delivery taken before the pause
 from __future__ import annotations
 
 import json
+import math
 import time
 
-from . import config, review_kick, util, watch_mode
+from . import app_ingress, config, review_kick, watch_mode
 from .util import iso_epoch
 
-ARMED = "sweep-armed.json"        # in the loop's state: {"at": <epoch seconds>}
+KEY = "sweep_armed_at"            # in the pause flag's file: epoch seconds of the arming
 
 
-def mark_armed(loop: dict, now: float | None = None) -> None:
-    """Record that the loop was armed now: the boundary ``opened_since`` measures from."""
-    from . import state as state_mod      # here: state imports much more than this module needs
-    target = state_mod.state_for(loop).dir / ARMED
-    target.parent.mkdir(parents=True, exist_ok=True)
-    util.atomic_write(target, json.dumps({"at": time.time() if now is None else now}) + "\n")
-
-
-def rearmed(loop: dict, flag_before) -> None:
-    """``arm`` armed the loop, whose pause flag read ``flag_before``. A loop that was armed
-    already, with its arming on record, keeps that boundary: a second ``arm`` must not make a
-    pull request opened since the first one old. Out of a pause, or with no record, it is now."""
-    from . import state as state_mod
-    if flag_before is not False or _recorded(state_mod.state_for(loop).dir) is None:
-        mark_armed(loop)
-
-
-def _recorded(state_dir):
-    """The recorded arming time, or None (no record, or not a time that has been)."""
+def snapshot(st) -> tuple[bool | None, float | None]:
+    """``(pause flag, recorded arming time)`` from one read of the flag's file, so the two are
+    of the same moment. The flag as ``app_ingress.pause_flag`` reads it (a missing file is
+    armed, a damaged one unknown); the time is None with no record or one that is no time."""
+    path = st.dir / app_ingress.FILE
     try:
-        at = json.loads((state_dir / ARMED).read_text()).get("at")
-    except (OSError, ValueError, AttributeError):
-        return None
-    return at if watch_mode.valid_clock(at, watch_mode.now()) is not None else None
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return False, None
+        data = json.loads(path.read_text())
+    except Exception:
+        return None, None
+    if not isinstance(data, dict) or type(data.get("paused")) is not bool:
+        return None, None
+    at = data.get(KEY)
+    return data["paused"], (at if watch_mode.valid_clock(at, watch_mode.now()) is not None else None)
 
 
-def armed_at(sweep):
-    """The arming boundary for this sweep: the recorded one, else the first sweep's clock."""
-    recorded = _recorded(sweep.st.dir)
-    return recorded if recorded is not None else sweep.watch.get("armed_since")
+def arm(st, now: float | None = None) -> None:
+    """``arm``'s write: the flag cleared, and with it, in the same publish, the arming time when
+    this arming starts a new boundary. It does out of a pause, out of a flag nobody can read,
+    and with no time on record. A loop armed already keeps its boundary: a second ``arm`` must
+    not make a pull request opened since the first one old. Raises ``OSError`` with nothing
+    changed: the loop is as paused, and its boundary as old, as it was."""
+    flag, at = snapshot(st)
+    fresh = flag is not False or at is None
+    app_ingress.set_paused(st, False, **({KEY: time.time() if now is None else now} if fresh else {}))
+
+
+def mark_armed(loop: dict, now: float | None = None) -> bool:
+    """A loop that has just become a sweep loop (``init``, ``set``): record now as its boundary
+    and leave its flag as it reads. False when that could not be done (the flag is unreadable,
+    or the write failed): the first sweep is then the boundary, and ``arm`` writes a new one."""
+    from . import state as state_mod      # here: state imports much more than this module needs
+    st = state_mod.state_for(loop)
+    flag, _at = snapshot(st)
+    if flag is None:
+        return False
+    try:
+        app_ingress.set_paused(st, flag, **{KEY: time.time() if now is None else now})
+    except OSError:
+        return False
+    return True
+
+
+UNMARKED = ("the arming time could not be recorded: pull requests open at the first sweep count "
+            "as old (`hermes dk arm --loop {lid}` records it)")
 
 
 def switched(before: dict, after: dict) -> list[str]:
@@ -90,9 +120,10 @@ def switched(before: dict, after: dict) -> list[str]:
     was the hooks' to announce), and what ``set`` says about what stands and what it needs."""
     if not config.sweep_ingress(after) or config.sweep_ingress(before):
         return []
-    mark_armed(after)
     lid = after["id"]
-    return [f"  note: [{lid}] now hears from the watchdog's sweep. Repo hooks it had stay until "
+    marked = mark_armed(after)
+    return ([] if marked else [f"  ⚠️ [{lid}] " + UNMARKED.format(lid=lid)]) + [
+            f"  note: [{lid}] now hears from the watchdog's sweep. Repo hooks it had stay until "
             "you delete them: a head a hook and the sweep both deliver is reviewed once, and a "
             "paused loop acts on neither.",
             f"  next: it hears nothing without the watchdog job; `hermes dk doctor --loop {lid}` "
@@ -100,10 +131,13 @@ def switched(before: dict, after: dict) -> list[str]:
 
 
 def opened_since(pr: dict, armed_since) -> bool:
-    """Whether ``pr`` was opened after the loop was armed. Unknown on either side is no."""
+    """Whether ``pr`` was opened in the second the loop was armed or later. Unknown on either
+    side is no. GitHub's ``created_at`` is the second the pull request was opened in, with the
+    fraction dropped, so one opened right after an arming in the same second reads as earlier
+    than it. The arming is therefore compared by its second too."""
     armed = watch_mode.valid_clock(armed_since, watch_mode.now())
     opened = iso_epoch(str(pr.get("created_at") or ""))     # None when unreadable: not opened since
-    return armed is not None and opened is not None and opened > armed
+    return armed is not None and opened is not None and opened >= math.floor(armed)
 
 
 def asked(sweep, pr: dict, number: int, fresh: bool, head_postdates_arming: bool,
@@ -122,13 +156,15 @@ def due(loop: dict, pr: dict, number: int, fresh: bool, head_postdates_arming: b
         sweep) -> bool:
     """Whether the sweep delivers this head's review to the gate now. ``fresh``: a delivery is
     owed and no hold stands in its way (``watchdog._reviewer_kind``). ``sweep`` is the
-    watchdog's own record of this run: its state and watch (``armed_at``), and ``sweep.kicks``,
+    watchdog's own record of this run: its state and watch (``snapshot``), and ``sweep.kicks``,
     the pull requests a head of has been delivered, which is what makes ``opened`` fire once."""
-    if not fresh:
+    flag, recorded = snapshot(sweep.st)
+    if not fresh or flag is not False:    # paused since this sweep began: it delivers nothing
         return False
+    armed_at = recorded if recorded is not None else sweep.watch.get("armed_since")
     return (review_kick.already_requested(loop, pr)
             # Delivered already, and the gate decided nothing (it was paused in between,
             # ``app_ingress.redrive_held``): still owed, whichever rule first asked for it.
             or review_kick.owed(loop, number, str((pr.get("head") or {}).get("sha") or ""))
-            or (opened_since(pr, armed_at(sweep)) and str(number) not in sweep.kicks)
+            or (opened_since(pr, armed_at) and str(number) not in sweep.kicks)
             or (config.reviewer_is_app(loop) and head_postdates_arming))

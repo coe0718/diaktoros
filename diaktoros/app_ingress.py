@@ -163,10 +163,13 @@ def pause_flag(st) -> bool | None:
     return data["paused"]
 
 
-def set_paused(st, value: bool) -> None:
+def set_paused(st, value: bool, **also) -> None:
+    """Write the flag, and ``also`` beside it, in the one atomic publish: a reader sees the flag
+    and what was written with it together, or neither (a sweep loop's arming time, #2991)."""
     with st.locked():
         memory = st.kv_get(st.dir / FILE, {})
         memory = memory if isinstance(memory, dict) else {}
+        memory.update(also)
         memory["paused"] = bool(value)
         st.kv_set_strict(st.dir / FILE, memory)
 

@@ -40,15 +40,16 @@ class Cli(app_cli.Base):
                        "repo hooks not created"):
             self.assertNotIn(absent, out)
         self.assertEqual(gate.hooks_read(loop), (True, ""), "armed by its own flag, with no hook")
-        armed = json.loads((state_mod.state_for(loop).dir / watch_sweep_ingress.ARMED).read_text())
-        self.assertLessEqual(abs(time.time() - armed["at"]), 120, "armed at birth, on record")
+        flag, at = watch_sweep_ingress.snapshot(state_mod.state_for(loop))
+        self.assertIs(flag, False)
+        self.assertLessEqual(abs(time.time() - at), 120, "armed at birth, on record")
 
     def test_set_switches_a_loop_to_the_sweep_and_back(self):
         rc, out = self.install()
         self.assertEqual(rc, 0, out)
         self.assertEqual(config.load_id("widgets").get("ingress"), "repo-hooks")
-        self.assertFalse((state_mod.state_for(config.load_id("widgets")).dir
-                          / watch_sweep_ingress.ARMED).exists(), "a webhook loop keeps none")
+        self.assertEqual(watch_sweep_ingress.snapshot(state_mod.state_for(
+            config.load_id("widgets"))), (False, None), "a webhook loop keeps none")
         rc, out = self.run_cli(["set", "--loop", "widgets", "--ingress", "sweep"])
         self.assertEqual(rc, 0, out)
         self.assertIn("  note: [widgets] now hears from the watchdog's sweep. Repo hooks it had "
@@ -56,8 +57,10 @@ class Cli(app_cli.Base):
         self.assertIn("  next: it hears nothing without the watchdog job", out)
         loop = config.load_id("widgets")
         self.assertTrue(config.sweep_ingress(loop))
-        record = state_mod.state_for(loop).dir / watch_sweep_ingress.ARMED
-        self.assertLessEqual(abs(time.time() - json.loads(record.read_text())["at"]), 120)
+        flag, at = watch_sweep_ingress.snapshot(state_mod.state_for(loop))
+        self.assertIs(flag, False)
+        self.assertLessEqual(abs(time.time() - at), 120)
+        self.assertNotIn("could not be recorded", out)
         raw = json.loads((config.config_dir() / "widgets.json").read_text())
         self.assertEqual(raw["ingress"], "sweep")
         rc, out = self.run_cli(["set", "--loop", "widgets", "--ingress", "repo-hooks"])

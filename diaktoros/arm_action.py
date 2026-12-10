@@ -182,15 +182,15 @@ def perform(loop: dict, active: bool, token_login: str | None = None, *,
         # #2991: no repo hooks and no webhook. The sweep reads this flag before it delivers.
         from . import app_ingress, state as state_mod
         st = state_mod.state_for(loop)
-        before = app_ingress.pause_flag(st)
         try:
-            app_ingress.set_paused(st, not active)
+            if active:                    # the flag and the arming time, in one publish
+                from . import watch_sweep_ingress
+                watch_sweep_ingress.arm(st)
+            else:
+                app_ingress.set_paused(st, True)
         except OSError as exc:
             return [f"the pause flag could not be written ({exc}): nothing changed"], False
         done = app_ingress.pause_flag(st) is (not active)
-        if done and active:               # the boundary "opened since arming" measures from
-            from . import watch_sweep_ingress
-            watch_sweep_ingress.rearmed(loop, before)
         return [(f"{'armed' if active else 'paused'}: this loop hears from the watchdog's sweep, "
                  f"which {'delivers its pull requests' if active else 'delivers nothing for it'} "
                  "(read back)") if done else "the pause flag did not read back: state unknown"], done

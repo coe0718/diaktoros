@@ -132,8 +132,10 @@ What it reviews is what a webhook loop would, and no more:
 - a pull request opened after the loop was armed, once, at the first sweep that sees it.
   "Armed" is the moment you armed it: `init`, `arm`, or the `set` that moved it onto the sweep.
   The loop's state keeps that moment, so a pull request opened before the watchdog's first run,
-  or before its first run that could list the repository, is still new. Later pushes to it wait
-  for a request, as they do with webhooks: a push is not a review trigger.
+  or before its first run that could list the repository, is still new. GitHub records an
+  opening to the second, so "after" means in the second of the arming or later: a pull request
+  opened in that very second is reviewed whichever side of the arming it fell. Later pushes to
+  it wait for a request, as they do with webhooks: a push is not a review trigger.
 
 The first sweep of an armed loop delivers, like every later one.
 
@@ -153,7 +155,10 @@ Three things differ from a webhook loop:
   sweep made just before the pause, one from a repo hook the loop still has, and a re-drive of
   either. Your own `hermes dk review` still runs. A delivery dropped that way is made again
   once the loop is armed. Arming starts "opened after" afresh: a pull request opened while the
-  loop was paused is reviewed when someone asks, as with a webhook loop's paused hooks.
+  loop was paused is reviewed when someone asks, as with a webhook loop's paused hooks. `arm`
+  writes the cleared flag and the new arming time as one file, so the loop is never armed with
+  the time of before its pause; if that write fails it says so and the loop stays paused. A
+  pause that lands while a sweep is running stops that sweep's remaining deliveries.
 - **The fixer is not woken yet.** A posted review still reaches the fixer only through a
   webhook, so today this mode suits a review-only loop. Delivering the rest from the sweep is
   tracked with the wizard's next steps (#2966).

@@ -797,7 +797,8 @@ def _init_ingress_and_schedule(args, loop: dict) -> int | None:
         print(f"  {_hook_editor_line(loop, args.admin_token, getattr(args, 'arm', False), False)}")
     if config.sweep_ingress(loop):
         # #2991: nothing to create on GitHub. The sweep is the loop's ears, so it needs the job.
-        watch_sweep_ingress.mark_armed(loop)      # armed at birth: what is opened from now on
+        if not watch_sweep_ingress.mark_armed(loop):      # armed at birth: opened from now on
+            print(f"  ⚠️ {watch_sweep_ingress.UNMARKED.format(lid=loop['id'])}")
         print("  (no repo hooks: the watchdog's sweep delivers this loop's pull requests)"
               + ("" if args.schedule else
                  "\n  ⚠️ no --schedule was given: this loop hears nothing until a watchdog job "
