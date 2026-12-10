@@ -6,6 +6,7 @@ from __future__ import annotations
 from .. import (
     config,
     route_intent,
+    route_rebind,
     routes,
 )
 from ..gate import shims as gate_shims
@@ -78,22 +79,22 @@ def _commit(plan) -> int:
         return plan or 0    # None: no adjudication flag
     loop, updated, old_route = plan["loop"], plan["updated"], plan["old_route"]
     path = config.config_dir() / f"{loop['id']}.json"
-    previous_config = path.read_bytes()
     if plan["off"]:
-        previous_route = routes.route(old_route)
-        try:
-            cli_common._write_config(updated)
-            routes.remove_route(old_route)
-            route_intent.forget(loop, [old_route])
-        except Exception as exc:
+        with route_rebind.rebinding(loop):      # what a rollback restores, read under it (#2996 F5)
+            previous_config, previous_route = path.read_bytes(), routes.route(old_route)
             try:
-                routes.restore_entries({old_route: previous_route})
-                cli_common._restore_config(path, previous_config)
-            except Exception as rollback_exc:
-                print(f"ROLLBACK FAILED: {rollback_exc} — inspect {path} and route {old_route}")
+                cli_common._write_config(updated)
+                routes.remove_route(old_route)
+                route_intent.forget(loop, [old_route])
+            except Exception as exc:
+                try:
+                    routes.restore_entries({old_route: previous_route})
+                    cli_common._restore_config(path, previous_config)
+                except Exception as rollback_exc:
+                    print(f"ROLLBACK FAILED: {rollback_exc} — inspect {path} and route {old_route}")
+                    return 2
+                print(f"adjudication off FAILED: {exc}; config and route restored")
                 return 2
-            print(f"adjudication off FAILED: {exc}; config and route restored")
-            return 2
         shims = gate_shims.remove({**loop, "seats": {}, "triage": {}, "observer": {}},
                                   [updated, *[other for other in config.all_loops()
                                               if other["id"] != loop["id"]]])
@@ -105,20 +106,22 @@ def _commit(plan) -> int:
 
     route, profile = plan["route"], plan["profile"]
     names = {route, *([old_route] if old_route else [])}
-    previous_routes = {name: routes.route(name) for name in names}
-    try:
-        cli_common._write_config(updated)
-        cli_common._install_routes(updated, roles=("adjudicator",))
-        route_intent.record_live(updated, [route])
-    except Exception as exc:
+    with route_rebind.rebinding(updated):
+        previous_config = path.read_bytes()
+        previous_routes = {name: routes.route(name) for name in names}
         try:
-            routes.restore_entries(previous_routes)
-            cli_common._restore_config(path, previous_config)
-        except Exception as rollback_exc:
-            print(f"ROLLBACK FAILED: {rollback_exc} — inspect {path} and route {route}")
+            cli_common._write_config(updated)
+            cli_common._install_routes(updated, roles=("adjudicator",))
+            route_intent.record_live(updated, [route])
+        except Exception as exc:
+            try:
+                routes.restore_entries(previous_routes)
+                cli_common._restore_config(path, previous_config)
+            except Exception as rollback_exc:
+                print(f"ROLLBACK FAILED: {rollback_exc} — inspect {path} and route {route}")
+                return 2
+            print(f"adjudication install FAILED: {exc}; config and route restored")
             return 2
-        print(f"adjudication install FAILED: {exc}; config and route restored")
-        return 2
     print(f"[{loop['id']}] adjudication on: profile {profile}, route {route} written")
     if old_route and old_route != route:
         try:

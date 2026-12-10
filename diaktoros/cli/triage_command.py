@@ -9,6 +9,7 @@ from .. import (
     config,
     gh,
     route_intent,
+    route_rebind,
     routes,
     util,
 )
@@ -142,6 +143,28 @@ def _off_refusal(loop: dict, given: list[str]) -> str:
                "LOGIN` (#1222)" if "--maintainer" in given else ""))
 
 
+def _install_route(updated: dict, name: str, path) -> bool:
+    """Write the config and the triage route, and record the route, under the loop's rebind lock
+    (#1419); on any failure put the config and the route back, as read under that lock (#2996
+    F5). False when it failed (said)."""
+    with route_rebind.rebinding(updated):
+        previous_config, previous_route = path.read_bytes(), routes.route(name)
+        try:
+            cli_common._write_config(updated)
+            cli_common._install_routes(updated, roles=("triage",))
+            route_intent.record_live(updated, [name])
+        except Exception as exc:
+            try:
+                routes.restore_entries({name: previous_route})
+                cli_common._restore_config(path, previous_config)
+            except Exception as rollback_exc:
+                print(f"ROLLBACK FAILED: {rollback_exc} — inspect {path} and route {name}")
+                return False
+            print(f"triage install FAILED: {exc}; config and route restored")
+            return False
+    return True
+
+
 def cmd_triage(args) -> int:
     """Turn issue triage (#213) on or off for one loop, or show it.
 
@@ -172,7 +195,6 @@ def cmd_triage(args) -> int:
         print(f"refused: {refusal}")
         return 2
     path = config.config_dir() / f"{loop['id']}.json"
-    previous_config = path.read_bytes()
     old_name = (loop.get("triage") or {}).get("route") or ""
     if args.disable:
         if not old_name:
@@ -203,9 +225,10 @@ def cmd_triage(args) -> int:
         shims = gate_shims.remove({**loop, "seats": {}, "adjudicator": {}, "observer": {}},
                                   [updated, *[other for other in config.all_loops()
                                               if other["id"] != loop["id"]]])
-        cli_common._write_config(updated)
-        routes.restore_entries({old_name: None})
-        route_intent.forget(loop, [old_name])
+        with route_rebind.rebinding(loop):
+            cli_common._write_config(updated)
+            routes.restore_entries({old_name: None})
+            route_intent.forget(loop, [old_name])
         print(f"[{loop['id']}] issue triage off: route {old_name} removed")
         for line in hook_lines + [f"  {line}" for line in shims]:
             print(line)
@@ -298,19 +321,7 @@ def cmd_triage(args) -> int:
               "shim" + hook_note + "; nothing written")
         return 0
     name = updated["triage"]["route"]
-    previous_route = routes.route(name)
-    try:
-        cli_common._write_config(updated)
-        cli_common._install_routes(updated, roles=("triage",))
-        route_intent.record_live(updated, [name])
-    except Exception as exc:
-        try:
-            routes.restore_entries({name: previous_route})
-            cli_common._restore_config(path, previous_config)
-        except Exception as rollback_exc:
-            print(f"ROLLBACK FAILED: {rollback_exc} — inspect {path} and route {name}")
-            return 2
-        print(f"triage install FAILED: {exc}; config and route restored")
+    if not _install_route(updated, name, path):
         return 2
     print(f"  route written: {name}")
     shims_ok = cli_common._install_shims(updated)
