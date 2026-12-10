@@ -28,7 +28,6 @@ from .broker.filing import FILED_ISSUES_MAX
 
 PATCH_MAX = 40_000           # characters of the round's patches shown to a seat
 _ISSUE = re.compile(r"#(\d+)\b")
-_TITLE = re.compile(r'"([^"]+)"')      # an earlier filing named by title, its number unknown (F9)
 _GONE = (404, 422)           # GitHub's answer when the two commits share no history (or one is gone)
 
 
@@ -156,11 +155,23 @@ def deferred_refusal(loop: dict, number: int, head: str, deferred: dict, db=None
                 "`deferred` finding cannot be checked; nothing was written, retry shortly")
     for fid, rest in sorted(deferred.items()):
         reason = findings.state_reason(rest)
-        named, title = _ISSUE.search(reason), _TITLE.search(reason)
-        if named is None and (unnumbered or title and filing_match.key(title.group(1)) in unknown):
+        title = quoted_title(reason)
+        named = None if title is not None else _ISSUE.search(reason)
+        if named is None and (unnumbered or title is not None
+                              and filing_match.key(title) in unknown):
             continue
         if named is None or int(named.group(1)) not in filed:
             return (f"{fid}: deferred needs the number of an issue filed from this PR (`{fid}: "
                     "deferred #N`, after filing it with `file_issue`; one issue may carry several "
                     "findings); nothing was written, resubmit")
     return ""
+
+
+def quoted_title(reason: str) -> str | None:
+    """The title a ``deferred "<title>"`` reason names, or None: from its first double quote to its
+    last, so a quote or a ``#N`` inside the title stays the title's, as ``filing_match.earlier``
+    gives it (#2962). A ``#N`` before the first quote names an issue instead (``deferred #N``)."""
+    start, end = reason.find('"'), reason.rfind('"')
+    if start < 0 or end <= start or _ISSUE.search(reason[:start]):
+        return None
+    return reason[start + 1:end]

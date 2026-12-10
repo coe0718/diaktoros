@@ -17,6 +17,7 @@ from .. import (
     route_intent,
     routes,
     util,
+    watch_sweep_ingress,
 )
 from ..gate import shims as gate_shims
 from . import common as cli_common
@@ -24,6 +25,7 @@ from . import init_interrupt
 from . import init_routes
 from . import seat_flags
 from ..config import credentials
+from ..config.ingress import INGRESS_HELP
 from ..config import install_marker
 from ..config import lists
 from ..config import prices
@@ -347,7 +349,9 @@ def _init_hooks_preview(loop: dict, args) -> list[str]:
     GitHub App's webhook."""
     hooked = config.hook_roles(loop)
     if not hooked:
-        return ["would create no repo hooks: events arrive through the GitHub App's webhook"]
+        return ["would create no repo hooks: " + (
+            "the watchdog's sweep delivers this loop's pull requests" if config.sweep_ingress(loop)
+            else "events arrive through the GitHub App's webhook")]
     armed = getattr(args, "arm", False)
     kinds = ", ".join(f"{role}: {' + '.join(config.hook_events(loop, role))}" for role in hooked)
     state = "armed (--arm)" if armed else "paused until `arm`"
@@ -801,9 +805,18 @@ def _init_install_hooks(args, loop: dict, path, previous_config, receipt,
 
 def _init_ingress_and_schedule(args, loop: dict) -> int | None:
     """Ingress lines, the arming ping and the watchdog job; 1 when the ping or the job failed."""
-    if args.hooks and not config.app_ingress(loop):
+    if args.hooks and not config.hookless(loop):
         print(f"  {_hook_editor_line(loop, args.admin_token, getattr(args, 'arm', False), False)}")
-    if config.app_ingress(loop):
+    if config.sweep_ingress(loop):
+        # #2991: nothing to create on GitHub. The sweep is the loop's ears, so it needs the job.
+        if not watch_sweep_ingress.mark_armed(loop):      # armed at birth: opened from now on
+            print(f"  ⚠️ {watch_sweep_ingress.UNMARKED.format(lid=loop['id'])}")
+        print("  (no repo hooks: the watchdog's sweep delivers this loop's pull requests)"
+              + ("" if args.schedule else
+                 "\n  ⚠️ no --schedule was given: this loop hears nothing until a watchdog job "
+                 f"runs (`hermes dk init --schedule 5m ...` or `hermes dk setup`, then `hermes dk "
+                 f"doctor --loop {loop['id']}`)"))
+    elif config.app_ingress(loop):
         # #1239: no repo hooks; the App's webhook is pointed at its route instead.
         print(f"  next: hermes dk app-webhook --loop {loop['id']} --set   (points "
               f"{loop.get('ingress_app')}'s webhook at route {config.app_route(loop)})")
@@ -845,8 +858,8 @@ def _init_next_steps(args, loop: dict) -> None:
                      "verdict is held for you and no fixer turn starts. To let the fixer answer "
                      f"verdicts: {config.fixer_push_enable_command(loop)} "
                      "(read docs/operations.md on the PR-metadata race first)")
-    if config.app_ingress(loop):
-        pass                          # no repo hooks: the app-webhook step above is the next one
+    if config.hookless(loop):
+        pass                          # no repo hooks: the line above says what delivers instead
     elif args.hooks and not getattr(args, "arm", False):
         admin = f" --admin-token {args.admin_token}" if args.admin_token else ""
         steps.append(f"hermes dk arm --loop {lid}{admin}   (the hooks were created "
@@ -1220,8 +1233,8 @@ def _init_review_flags(init) -> None:  # noqa: ANN001
 
 def _init_ingress_flags(init) -> None:  # noqa: ANN001
     """``init``: where events arrive, the merge check, and the fixer's always-run check."""
-    init.add_argument("--ingress", choices=("repo-hooks", "app-webhook"), default=None,
-                      help="where events arrive: repo-hooks (the default: per-loop repo hooks) or app-webhook (a GitHub App's own webhook, --ingress-app; the loop then needs no repo hooks)")
+    init.add_argument("--ingress", choices=("repo-hooks", "app-webhook", "sweep"), default=None,
+                      help=INGRESS_HELP)
     init.add_argument("--ingress-app", default=None, help="with --ingress app-webhook: the bot login of the GitHub App whose webhook delivers (mapped with --app)")
     init.add_argument("--merge-check", choices=("auto", "on", "off"), default=None,
                       help="post the diaktoros/review merge check: auto (on when the reviewer is a GitHub App), on (a PAT loop gets a commit status) or off")

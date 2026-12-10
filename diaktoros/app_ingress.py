@@ -75,7 +75,12 @@ def redriven() -> bool:
 def paused_reason(loop: dict) -> str:
     """Why a paused loop's App delivery is dropped, as both the dispatcher (``gate_app.py``) and a
     watchdog re-drive of a delivery it took before the pause (``gate.context``, #1297) say it."""
-    return f"{loop['id']} is paused: the App's delivery is dropped (`hermes dk arm` resumes)"
+    return f"{loop['id']} is paused: {_whose(loop)} delivery is dropped (`hermes dk arm` resumes)"
+
+
+def _whose(loop: dict) -> str:
+    from . import config
+    return "the" if config.sweep_ingress(loop) else "the App's"
 
 
 def drop_reason(loop: dict, flag: bool | None) -> str:
@@ -84,9 +89,9 @@ def drop_reason(loop: dict, flag: bool | None) -> str:
     paused, by the dispatcher and a held re-drive alike (#1975, #1976)."""
     if flag:
         return paused_reason(loop)
-    return (f"⚠️ {loop['id']}'s pause flag ({FILE}) cannot be read or is malformed: the App's "
-            f"delivery is dropped, not guessed armed (`hermes dk arm --loop {loop['id']}` "
-            "rewrites it)")
+    return (f"⚠️ {loop['id']}'s pause flag ({FILE}) cannot be read or is malformed: "
+            f"{_whose(loop)} delivery is dropped, not guessed armed (`hermes dk arm --loop "
+            f"{loop['id']}` rewrites it)")
 
 
 def redrive_held(loop: dict, st) -> str:
@@ -98,7 +103,11 @@ def redrive_held(loop: dict, st) -> str:
     (``hermes dk review``) are not re-drives and still act. The flag is read once: the reason is
     the one that read gave (#1975)."""
     from . import config
-    if not (config.app_ingress(loop) and redriven()):
+    # A loop on the sweep (#2991) has no dispatcher at all: every wake of its gates by a route
+    # (the sweep's own delivery, a hook left from before it moved onto the sweep) and every
+    # re-drive is read against the flag here, so "paused" holds on each path.
+    woken = redriven() or (config.sweep_ingress(loop) and woken_by_repo_hook())
+    if not (config.hookless(loop) and woken):
         return ""
     flag = pause_flag(st)
     return "" if flag is False else drop_reason(loop, flag)
@@ -154,10 +163,13 @@ def pause_flag(st) -> bool | None:
     return data["paused"]
 
 
-def set_paused(st, value: bool) -> None:
+def set_paused(st, value: bool, **also) -> None:
+    """Write the flag, and ``also`` beside it, in the one atomic publish: a reader sees the flag
+    and what was written with it together, or neither (a sweep loop's arming time, #2991)."""
     with st.locked():
         memory = st.kv_get(st.dir / FILE, {})
         memory = memory if isinstance(memory, dict) else {}
+        memory.update(also)
         memory["paused"] = bool(value)
         st.kv_set_strict(st.dir / FILE, memory)
 

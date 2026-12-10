@@ -364,7 +364,7 @@ SETTINGS_SCHEMA: dict = {
                                    "checks CI always runs (chain several with &&). At most "
                                    "500 characters, one line. Blank = not set here"},
     "ingress": {"label": "Where events arrive", "type": "str", "default": "",
-                "description": "repo-hooks or app-webhook. Where the loop's GitHub events arrive: repo-hooks (the default) installs a repo hook per seat; app-webhook takes them from a GitHub App's own webhook (Ingress App below), so the loop needs no repo hooks and no PAT for them. Blank = not set here"},
+                "description": "repo-hooks, app-webhook or sweep. Where the loop's GitHub events arrive: repo-hooks (the default) installs a repo hook per seat; app-webhook takes them from a GitHub App's own webhook (Ingress App below), so the loop needs no repo hooks and no PAT for them; sweep has the watchdog's sweep deliver pull requests itself, so nothing has to reach this host from GitHub. Blank = not set here"},
     "ingress_app": {"label": "Ingress App", "type": "str", "default": "",
                     "description": "With app-webhook: the bot login (slug[bot]) of the GitHub App whose webhook delivers this loop's events, mapped as an App on the loop. Blank = not set here"},
     "merge_check": {"label": "Post the diaktoros/review merge check", "type": "str", "default": "",
@@ -426,7 +426,8 @@ SETTINGS_SCHEMA: dict = {
     "adjudicator_approves": {"label": "Approve on an adjudicator ACCEPT", "type": "bool",
                              "default": False,
                              "description": "On: once the adjudicator rules ACCEPT at a PR's "
-                                            "current head and its required checks are green, the "
+                                            "current head (a fixer's or a review-only author's) "
+                                            "and its required checks are green, the "
                                             "adjudicator's login approves that head and dismisses "
                                             "the change request it overruled, so the PR can "
                                             "merge. Never for a human_paths diff or a held PR. "

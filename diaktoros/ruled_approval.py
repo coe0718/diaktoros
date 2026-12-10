@@ -15,7 +15,8 @@ before **each** write:
   merge, so lifting the overruled request on a red head strands nothing; waiting would hold the
   base merge (``base_merge``) that may be what turns the head green;
 * the diff touches no ``human_paths`` path (those approvals are a person's, #478);
-* no maintainer hold (#477), and the PR is open, not a draft, by an authorized fixer.
+* no maintainer hold (#477), and the PR is open, not a draft, by an authorized fixer or a
+  review-only author (#2952).
 
 Then it **approves** the head and **dismisses** that one overruled review, both citing the ruling
 (a link to its PR comment, or where to read it when it has none). The dismissal follows in the

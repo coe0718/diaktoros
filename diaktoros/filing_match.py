@@ -137,7 +137,8 @@ def related(con, repo: str, number: int, title: str, body, skip=None, since=None
 
 def earlier(con, repo: str, number: int, title: str, body, run=None) -> str | None:
     """For the reviewer's own filing (``record_filed_issue``): ``"#N"`` (its title in double quotes
-    when its number is not known, so a ruled round's review can name it, #2959 review F9) for an
+    when its number is not known, so a ruled round's review can name it, #2959 review F9; read
+    back from the first quote to the last, ``ruled_scope.quoted_title``, #2962) for an
     issue already filed from this PR that this finding duplicates, None when there is none. A shadow's or an adjudicator's filing whose outcome is unknown does not
     hold the reviewer's out (#1360), as with an exact title; nor does one whose POST is still under
     way under another title: it may yet be refused, and the reviewer's would then be lost (review
@@ -151,7 +152,10 @@ def earlier(con, repo: str, number: int, title: str, body, run=None) -> str | No
                        (repo, number, key(title))).fetchall()
     found = [(issue, named) for other_key, other_place, other_run, issue, named in rows
              if keep(other_key, other_place, other_run)]
-    return None if not found else next((f"#{n}" for n, _ in found if n), f'"{found[0][1]}"')
+    # Its whitespace collapsed, as ``key`` compares it: a line or paragraph separator the broker
+    # accepts in a title (U+2028) would split the finding line it is copied into (#2994 F1).
+    named = " ".join(str(found[0][1] or "").split()) if found else ""
+    return None if not found else next((f"#{n}" for n, _ in found if n), f'"{named}"')
 
 
 def late(sup, repo: str, number: int, title: str, body, skip) -> str:

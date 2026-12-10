@@ -62,6 +62,7 @@ from urllib.request import Request
 
 from .. import envnames, util
 from . import flags, marked_loops
+from .ingress import INGRESS_MODES, hookless, sweep_ingress  # noqa: F401
 
 # Seat identity: *who* a seat is. A profile decides the model, the budget and the credentials the
 # run happens with; a login decides the GitHub attribution. Both are per loop — two repositories can
@@ -854,8 +855,8 @@ def hook_events(loop: dict, role: str) -> list[str]:
 
 def hook_roles(loop: dict) -> tuple[str, ...]:
     """The roles with a repo hook on this loop: both seats, and triage when it is on. None when
-    its events arrive through a GitHub App's webhook (#1239): the App's route wakes them all."""
-    if app_ingress(loop):
+    its events arrive through a GitHub App's webhook (#1239) or from the sweep (#2991)."""
+    if hookless(loop):
         return ()
     return ("reviewer", "fixer") + (("triage",) if triage_enabled(loop) else ())
 
@@ -1463,7 +1464,6 @@ def review_only_update(loop: dict) -> bool:
 
 
 MERGE_CHECK_MODES = ("auto", "on", "off")
-INGRESS_MODES = ("repo-hooks", "app-webhook")
 
 
 def app_ingress(loop: dict) -> bool:

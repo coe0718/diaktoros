@@ -64,13 +64,13 @@ def _read_waits(path) -> dict:
 
 def adjudicator_or_wait(loop: dict, *, number: int, head: str, branch: str, run: str, step: str,
               log) -> str | None:
-    """``broker.authorize_adjudicator`` for ``step`` of acting on ruling ``run`` at ``head``: the
-    login, once the check passes; None while a check it could not make waits (logged, and
+    """``broker.authorize_adjudicator`` for ``step`` of acting on ruling ``run`` at ``head``, on a
+    fixer's or a review-only author's PR (#2952, as the ruling comment, #2755): the login, once the check passes; None while a check it could not make waits (logged, and
     remembered for ``waiting_lines``); ``BrokerDenied`` for a refusal, and for that wait past
     ``WAIT_MAX_S``, naming the reason and how long it lasted."""
     try:
         login = broker.authorize_adjudicator(loop, repo=loop["repo"], number=number, head=head,
-                                             branch=branch)
+                                             branch=branch, review_only=True)  # #2952
     except broker.BrokerUnchecked as exc:
         since = _note(loop, number, {"head": head, "ruling": run, "step": step}, str(exc))
         if time.time() - since < WAIT_MAX_S:

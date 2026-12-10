@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 
 from .. import config, doctor, observer, route_intent, routes
+from ..config import ingress
 
 
 def _route_entry(data: dict, name: str) -> dict | None:
@@ -30,7 +31,7 @@ def check_routes(loop: dict) -> list[doctor.Check]:
     if not isinstance(data, dict):
         return [doctor.Check("routes", doctor.MISMATCH, f"{path} must hold a JSON object of routes",
                              "repair the subscription file: the gateway can route nothing out of it")]
-    checks = [check_route(loop, data, seat) for seat in config.hook_roles(loop)]
+    checks = [check_route(loop, data, seat) for seat in ingress.delivery_roles(loop)]
     adjudicator = check_adjudicator_route(loop, data)
     if adjudicator:
         checks.append(adjudicator)
