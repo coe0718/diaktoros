@@ -21,12 +21,12 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import test_route_rebind_app as shared  # noqa: E402
-from diaktoros import route_intent, route_rebind  # noqa: E402
+from diaktoros import prompts, route_intent, route_rebind, routes  # noqa: E402
 from diaktoros.cli import common as cli_common, init_interrupt, init_routes, install  # noqa: E402
 from diaktoros.config import install_marker  # noqa: E402
 from diaktoros.gate import shims as gate_shims  # noqa: E402
 
-APP, OLD = shared.APP, ["pull_request"]
+APP, OLD, OTHER = shared.APP, ["pull_request"], "dk-gadgets-extra"
 NEW, NEWER = ["pull_request", "issues"], ["pull_request", "issues", "push"]
 
 
@@ -130,18 +130,40 @@ class LaterStep(unittest.TestCase):
         self.assert_rebind_kept(self.interrupted())
 
     def test_a_take_back_that_cannot_write_a_record_says_so(self):
-        real = route_intent.atomic_write
-
-        def atomic(target, data, **kwargs):
-            if isinstance(data, bytes):                  # only a put-back writes bytes
-                raise OSError("read-only")
-            return real(target, data, **kwargs)
-
-        with mock.patch.object(route_intent, "atomic_write", atomic), \
+        with mock.patch.object(route_intent, "atomic_write", side_effect=OSError("read-only")), \
                 self.assertRaisesRegex(route_intent.IntentError, "could NOT put back .*gadgets"):
             init_routes.take_back(self.a, self.receipt)
         self.assertEqual(self.live()["events"], OLD)    # the registry was still put back
 
+    def other_route(self) -> dict:
+        return routes.new_route(OTHER, profile="default", prompt=prompts.APP_EVENTS,
+                                events=["push"], script="gate_app.py", deliver="telegram",
+                                host=shared.HOST)
+
+    def test_a_later_rebind_of_another_route_in_a_sharing_record_is_kept(self):
+        """Round 5, F7: the take-back put the sharing record's whole bytes back, so a rebind of
+        another of that loop's routes after init's route step lost its record."""
+        with route_rebind.rebinding(self.b):
+            route_intent.record(self.b, {OTHER: self.other_route()})
+        code, out = self.failed_shims()
+        self.assertEqual(code, 2, out)
+        record = route_intent.load(self.b)
+        self.assertEqual(record[APP]["events"], OLD)    # init's entry is taken back
+        self.assertEqual(record[OTHER]["deliver"], "telegram")   # the later rebind is kept
+        self.assertEqual(self.live()["events"], OLD)
+
+    def test_a_later_forget_of_another_route_in_a_sharing_record_is_kept(self):
+        with route_rebind.rebinding(self.b):
+            route_intent.record(self.b, {OTHER: self.other_route()})
+        self.receipt = init_routes.Receipt([APP])        # init's route step, after that record
+        init_routes.write(self.a, self.receipt, lambda: (self.write(NEWER), [APP])[1],
+                          self.route_step_failed)
+        route_intent.forget(self.b, [OTHER])             # the operator retires it since
+        code, out = self.failed_hooks()
+        self.assertEqual(code, 2, out)
+        record = route_intent.load(self.b)
+        self.assertNotIn(OTHER, record)
+        self.assertEqual(record[APP]["events"], NEW)     # back to what it was before this init
 
 if __name__ == "__main__":
     unittest.main()

@@ -272,15 +272,13 @@ def _share(loop: dict, entries: dict, written: list) -> None:
                 _write(target, other, {**current, app: dict(entries[app])}, written)
 
 
-def _put_back(written: list, keep=None) -> list[str]:
+def _put_back(written: list) -> list[str]:
     """Each record ``record`` wrote, back to its bytes before (none: removed); the paths that
-    could not be. ``keep(owner)``, asked under the record's lock, leaves one as it is."""
+    could not be."""
     unrestored = []
     for owner, target, before in reversed(written):
         try:
             with _lock(owner):
-                if keep is not None and keep(owner):
-                    continue
                 if before is None:
                     target.unlink(missing_ok=True)
                 else:

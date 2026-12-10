@@ -15,11 +15,14 @@ A ``Receipt`` keeps what the route step saw and wrote, all of it under the lock:
 they were (``held``), the entries it wrote (``ours``) and each intent record it wrote, with its
 bytes before (``records``). ``take_back`` then works under the lock too, and takes back only
 what is still init's: a route still holding init's entry is put back to ``held``, and a sharing
-loop's record still holding it is put back to its bytes before. A route or record that holds
+loop's record still holding it has that one entry put back to what it was, the rest of the
+record left as it now is (#2996 review F7). A route or record that holds
 anything else was rebound since, and is left as it is. This loop's own record is not touched
 here: the loop is going away, and each caller already removes or restores it.
 """
 from __future__ import annotations
+
+import json
 
 from .. import route_intent, route_rebind, routes
 
@@ -69,21 +72,33 @@ def take_back(loop: dict, receipt: Receipt) -> None:
                 kept.append(name)
         if put:
             routes.restore_entries(put)
-        mine = route_intent.path(loop)
-        shared = [entry for entry in receipt.records if entry[1] != mine]
-        unrestored = route_intent._put_back(shared, keep=lambda owner: _moved(loop, owner, receipt.ours))
+        unrestored = _put_back_shared(loop, receipt)
     for name in kept:
         print(f"  route {name}: rebound since init wrote it, so left as it is")
     if unrestored:
         raise route_intent.IntentError("could NOT put back the intent record(s) " + ", ".join(unrestored))
 
 
-def _moved(loop: dict, owner: dict, ours: dict) -> bool:
-    """True when ``owner``'s record no longer holds the App route entry init shared into it
-    (read under its lock): a rebind or a forget since wrote it, so it is not init's to put back."""
-    app = route_intent.routes_of(loop).get("app")
-    try:
-        current = route_intent.load(owner)
-    except route_intent.IntentError:
-        return True                     # unreadable: not init's bytes any more, leave it
-    return not isinstance(current, dict) or current.get(app) != ours.get(app)
+def _put_back_shared(loop: dict, receipt: Receipt) -> list[str]:
+    """Each sharing loop's record init wrote, with its App entry put back to what it was, if it
+    still holds init's (read under its lock). Only that one entry: a later rebind or forget of
+    another route in the same record is that record's now, and is kept (#2996 review F7). The
+    paths that could not be put back."""
+    app, mine, unrestored = route_intent.routes_of(loop).get("app"), route_intent.path(loop), []
+    for owner, target, before in reversed(receipt.records):
+        if target == mine or app not in (receipt.ours or {}):
+            continue                    # this loop's own record is each caller's to take back
+        try:
+            old = json.loads(before)["routes"].get(app) if before is not None else None
+            with route_intent._lock(owner) as locked:
+                try:
+                    current = route_intent.load(owner)
+                except route_intent.IntentError:
+                    continue            # unreadable: not what init wrote any more, left alone
+                if not isinstance(current, dict) or current.get(app) != receipt.ours[app]:
+                    continue            # rebound or forgotten since: that is the record's now
+                rest = {name: entry for name, entry in current.items() if name != app}
+                route_intent._write(locked, owner, rest if old is None else {**rest, app: old})
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            unrestored.append(str(target))
+    return unrestored
