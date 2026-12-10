@@ -33,7 +33,7 @@ hook is reviewed once.
 from __future__ import annotations
 
 from . import config, review_kick, watch_mode
-from .util import epoch
+from .util import iso_epoch
 
 
 def switched(before: dict, after: dict) -> list[str]:
@@ -51,7 +51,7 @@ def switched(before: dict, after: dict) -> list[str]:
 def opened_since(pr: dict, armed_since) -> bool:
     """Whether ``pr`` was opened after the loop was armed. Unknown on either side is no."""
     armed = watch_mode.valid_clock(armed_since, watch_mode.now())
-    opened = epoch(str(pr.get("created_at") or ""))
+    opened = iso_epoch(str(pr.get("created_at") or ""))     # None when unreadable: not opened since
     return armed is not None and opened is not None and opened > armed
 
 
