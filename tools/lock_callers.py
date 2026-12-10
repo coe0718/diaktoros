@@ -96,8 +96,21 @@ def _exposed(full, names, holders):
 
 
 def _params(function):
-    return [a.arg for a in function.args.posonlyargs + function.args.args
-            if a.arg not in ("self", "cls")]
+    """Every parameter a caller can fill, of any kind: positional, keyword-only, ``*args`` and
+    ``**kwargs`` (#2990), so a function handing any of them to a helper is a wrapper. A method's
+    receiver counts too: called through its class (``W.wrap(path)``), or under a decorator the
+    scan cannot resolve (``@builtins.staticmethod``), the first parameter is the caller's, and a
+    receiver handed on whole is caller-chosen anyway (#2993 review F4). A false red, never a
+    false green: a method passing ``self.db`` passes an attribute, not the parameter."""
+    args = function.args
+    return [a.arg for a in (args.posonlyargs + args.args + [args.vararg] + args.kwonlyargs
+                            + [args.kwarg]) if a]
+
+
+def taking(functions, builders):
+    """The ``LockInventory.RUNTIME`` builders that take an argument (``scan``'s ``functions``):
+    each must be a helper or ``PLACED`` (#2993 review F2)."""
+    return {builder for builder in builders if functions.get(builder)}
 
 
 def scan(roots, helpers=HELPERS):
