@@ -137,7 +137,8 @@ def related(con, repo: str, number: int, title: str, body, skip=None, since=None
 
 def earlier(con, repo: str, number: int, title: str, body, run=None) -> str | None:
     """For the reviewer's own filing (``record_filed_issue``): ``"#N"`` (its title in double quotes
-    when its number is not known, so a ruled round's review can name it, #2959 review F9) for an
+    when its number is not known, so a ruled round's review can name it, #2959 review F9; read
+    back from the first quote to the last, ``ruled_scope.quoted_title``, #2962) for an
     issue already filed from this PR that this finding duplicates, None when there is none. A shadow's or an adjudicator's filing whose outcome is unknown does not
     hold the reviewer's out (#1360), as with an exact title; nor does one whose POST is still under
     way under another title: it may yet be refused, and the reviewer's would then be lost (review
