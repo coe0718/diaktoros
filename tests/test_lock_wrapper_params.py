@@ -4,7 +4,9 @@
 its place as keyword-only, ``*args`` or ``**kwargs`` was not one, and a new caller of it elsewhere
 stayed green. Each shape below is a real wrapper with a runnable caller in another module: it
 fails once its own call is listed, and the same shape with a fixed place does not. A method's
-receiver is skipped by its position, not its name (#2993 review F1).
+receiver is a parameter like any other: a call through the class, or a staticmethod under a
+decorator the scan cannot resolve, fills it, and a receiver handed on whole is the caller's
+(#2993 review F4).
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import types
@@ -24,6 +26,10 @@ WRAPPERS = (    # (definition, its place argument, a caller of it, the wrapper's
     ("class W:\n    def wrap(self, path):", "path", "W().wrap('/state/new-ledger')", "W.wrap"),
     ("class W:\n    @staticmethod\n    def wrap(self):", "self", "W.wrap('/state/new-ledger')",
      "W.wrap"),
+    ("import builtins\nclass W:\n    @builtins.staticmethod\n    def wrap(path):", "path",
+     "W.wrap('/state/new-ledger')", "W.wrap"),
+    ("class W:\n    def wrap(path):", "path", "W.wrap('/state/new-ledger')", "W.wrap"),
+    ("class W(str):\n    def wrap(self):", "self", "W('/state/new-ledger').wrap()", "W.wrap"),
 )
 
 
@@ -54,7 +60,9 @@ class WrapperParams(unittest.TestCase):
                                  {("diaktoros.wrapper", scope)})
                 self.assertEqual(self.wrappers(definition, FIXED, call, scope), set())
 
-    def test_a_methods_receiver_is_not_a_parameter_a_caller_fills(self):
+    def test_a_methods_receiver_is_a_parameter_too(self):
+        """Review F4: skipping the first parameter of a class-body ``def`` missed a staticmethod
+        under ``@builtins.staticmethod`` and a function called through its class."""
         functions = self.scanned(other=(
             "class W:\n    def m(self):\n        pass\n"
             "    @classmethod\n    def c(cls):\n        pass\n"
@@ -62,18 +70,18 @@ class WrapperParams(unittest.TestCase):
             "def f(self, /, cls):\n    pass\n"))[2]
         self.assertEqual({scope: params for (module, scope), params in functions.items()
                           if module == "diaktoros.other"},
-                         {"W.m": [], "W.c": [], "W.s": ["self"], "f": ["self", "cls"]})
+                         {"W.m": ["self"], "W.c": ["cls"], "W.s": ["self"], "f": ["self", "cls"]})
 
     def test_a_runtime_builder_taking_any_kind_of_argument_must_be_listed(self):
         """Review F2: a ``LockInventory.RUNTIME`` builder with only a keyword-only, ``*args`` or
-        ``**kwargs`` parameter takes an argument, so it must be a helper or ``PLACED``; one
-        taking none (or only its receiver) need not."""
+        ``**kwargs`` parameter, or only a receiver (review F4), takes an argument, so it must be a
+        helper or ``PLACED``; one taking none need not."""
         functions = self.scanned(other=(
             "def kw(*, where): pass\ndef star(*a): pass\ndef double(**k): pass\n"
             "def none(): pass\nclass B:\n    def only(self): pass\n"))[2]
         builders = {("diaktoros.other", name) for name in ("kw", "star", "double", "none", "B.only")}
         self.assertEqual(self.lock_callers.taking(functions, builders),
-                         {("diaktoros.other", name) for name in ("kw", "star", "double")})
+                         {("diaktoros.other", name) for name in ("kw", "star", "double", "B.only")})
 
 
 if __name__ == "__main__":
