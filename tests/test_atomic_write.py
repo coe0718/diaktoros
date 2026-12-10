@@ -62,6 +62,7 @@ CALLERS = {
     "diaktoros/state/backup_fresh.py::record_future_dated",
     "diaktoros/ci_cache.py::save", "diaktoros/cli/common.py::_write_config_locked",
     "diaktoros/cli/start_resume.py::keep",    # where the wizard stopped (#2857)
+    "diaktoros/watch_sweep_ingress.py::mark_armed",    # when a sweep loop was armed (#2991)
     "diaktoros/cli/init_interrupt.py::_put_back",    # an interrupted init's rollback (#2920)
     "diaktoros/cli/common.py::_restore_config_locked",
     "diaktoros/gate/shims.py::_write", "diaktoros/gate/shims.py::heal_watchdog_shim",

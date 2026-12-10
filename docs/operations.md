@@ -130,8 +130,12 @@ What it reviews is what a webhook loop would, and no more:
 
 - a pull request the reviewer is a requested reviewer on, whenever that request is seen;
 - a pull request opened after the loop was armed, once, at the first sweep that sees it.
-  "Armed" here is the first sweep that listed the repository while the loop was armed. Later
-  pushes to it wait for a request, as they do with webhooks: a push is not a review trigger.
+  "Armed" is the moment you armed it: `init`, `arm`, or the `set` that moved it onto the sweep.
+  The loop's state keeps that moment, so a pull request opened before the watchdog's first run,
+  or before its first run that could list the repository, is still new. Later pushes to it wait
+  for a request, as they do with webhooks: a push is not a review trigger.
+
+The first sweep of an armed loop delivers, like every later one.
 
 So a loop armed on a repository with open pull requests reviews none of them until someone
 asks. GitHub does not let a pull request's author be requested as its reviewer; for a pull
@@ -144,15 +148,20 @@ Three things differ from a webhook loop:
 - **It is as fast as the watchdog job.** A pull request is reviewed at the next sweep, with no
   further wait. The loop hears nothing at all without the job, and `doctor` fails without one.
 - **Pausing is a flag, not a hook.** `hermes dk arm --pause --loop <id>` sets it in the loop's
-  state and the sweep delivers nothing; `hermes dk arm --loop <id>` clears it. `explain` and
-  `show` say which it is.
+  state; `hermes dk arm --loop <id>` clears it. `explain` and `show` say which it is. While it
+  is set nothing wakes a seat: the sweep delivers nothing, and the gate drops a delivery the
+  sweep made just before the pause, one from a repo hook the loop still has, and a re-drive of
+  either. Your own `hermes dk review` still runs. A delivery dropped that way is made again
+  once the loop is armed. Arming starts "opened after" afresh: a pull request opened while the
+  loop was paused is reviewed when someone asks, as with a webhook loop's paused hooks.
 - **The fixer is not woken yet.** A posted review still reaches the fixer only through a
   webhook, so today this mode suits a review-only loop. Delivering the rest from the sweep is
   tracked with the wizard's next steps (#2966).
 
-Moving a loop onto the sweep with `set --ingress sweep` leaves any repo hooks it had. They do no
-harm (a head a hook and the sweep both deliver is reviewed once); delete them to rely on the
-sweep alone.
+Moving a loop onto the sweep with `set --ingress sweep` leaves any repo hooks it had. A head a
+hook and the sweep both deliver is reviewed once, and a paused loop acts on neither; delete
+them to rely on the sweep alone. `doctor` checks the seats' routes for this loop as for any
+other, since the sweep posts to them, and `selftest` has no hook secret to check and says so.
 
 ## Reviewing your own PRs
 

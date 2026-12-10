@@ -25,6 +25,18 @@ def sweep_ingress(loop: dict) -> bool:
     return loop.get("ingress") == "sweep"
 
 
+def delivery_roles(loop: dict) -> tuple[str, ...]:
+    """The seats whose routes a delivery is posted to, which ``doctor`` must find installed.
+
+    For a loop on repo hooks they are the hooked roles. A loop on the sweep has no hooks and
+    needs the same routes all the same: the sweep posts its deliveries to them. (A loop on its
+    App's webhook is woken through the App's own route, which has its own check.)"""
+    from . import hook_roles, triage_enabled
+    if sweep_ingress(loop):
+        return ("reviewer", "fixer") + (("triage",) if triage_enabled(loop) else ())
+    return hook_roles(loop)
+
+
 def hookless(loop: dict) -> bool:
     """A loop with no repo hooks on purpose: its armed state is its own pause flag."""
     from . import app_ingress

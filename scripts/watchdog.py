@@ -262,9 +262,11 @@ def _sweep_loop_locked(loop: dict, st: state_mod.LoopState, lines: list[str]) ->
     _recover(c)
     _observe_heads(c)
     retry_pending_breaches(loop, st, c.prs, c.pr_failures)
-    if c.first_sweep:
+    if c.first_sweep and not config.sweep_ingress(loop):
         _first_sweep_done(c)
         return lines
+    if c.first_sweep:                     # #2991: this sweep is its ears: it delivers at once
+        st.note("loop observed armed — head snapshot set; a sweep loop is delivered to now")
     _scan_stalls(c)
     _stuck_states(c)
     _report_stalls(c)

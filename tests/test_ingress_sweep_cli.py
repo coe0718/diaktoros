@@ -7,6 +7,7 @@ to and from the other modes.
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import json
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -14,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import test_app_cli as app_cli  # noqa: E402
 import test_app_ingress as tai  # noqa: E402
-from diaktoros import config, gate  # noqa: E402
+from diaktoros import config, gate, state as state_mod, watch_sweep_ingress  # noqa: E402
 
 NO_HOOKS = "  (no repo hooks: the watchdog's sweep delivers this loop's pull requests)\n"
 
@@ -39,11 +40,15 @@ class Cli(app_cli.Base):
                        "repo hooks not created"):
             self.assertNotIn(absent, out)
         self.assertEqual(gate.hooks_read(loop), (True, ""), "armed by its own flag, with no hook")
+        armed = json.loads((state_mod.state_for(loop).dir / watch_sweep_ingress.ARMED).read_text())
+        self.assertLessEqual(abs(time.time() - armed["at"]), 120, "armed at birth, on record")
 
     def test_set_switches_a_loop_to_the_sweep_and_back(self):
         rc, out = self.install()
         self.assertEqual(rc, 0, out)
         self.assertEqual(config.load_id("widgets").get("ingress"), "repo-hooks")
+        self.assertFalse((state_mod.state_for(config.load_id("widgets")).dir
+                          / watch_sweep_ingress.ARMED).exists(), "a webhook loop keeps none")
         rc, out = self.run_cli(["set", "--loop", "widgets", "--ingress", "sweep"])
         self.assertEqual(rc, 0, out)
         self.assertIn("  note: [widgets] now hears from the watchdog's sweep. Repo hooks it had "
@@ -51,6 +56,8 @@ class Cli(app_cli.Base):
         self.assertIn("  next: it hears nothing without the watchdog job", out)
         loop = config.load_id("widgets")
         self.assertTrue(config.sweep_ingress(loop))
+        record = state_mod.state_for(loop).dir / watch_sweep_ingress.ARMED
+        self.assertLessEqual(abs(time.time() - json.loads(record.read_text())["at"]), 120)
         raw = json.loads((config.config_dir() / "widgets.json").read_text())
         self.assertEqual(raw["ingress"], "sweep")
         rc, out = self.run_cli(["set", "--loop", "widgets", "--ingress", "repo-hooks"])

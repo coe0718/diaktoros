@@ -49,9 +49,11 @@ class Sweep(base.SweepDeliversIt):
         self.st = state_mod.state_for(self.loop)
         self.assertEqual(config.sweep_ingress(self.loop), mode == "sweep")
 
-    def sweep(self, prs, reviews=(), armed=True):
+    def sweep(self, prs, reviews=(), armed=True, fire=None):
         """One real sweep over ``prs``, outside test mode (so a wait is a wait). ``armed``:
-        what the hook read says, or ``None`` for the loop's real armed state."""
+        what the hook read says, or ``None`` for the loop's real armed state. ``prs`` of ``None``:
+        GitHub refused the listing. ``fire``, when
+        given, stands in for the gateway and the real ``review_kick.kick`` runs."""
         def kick(_loop, found, head, sender, tag, recovered=False):
             self.kicks.append((found["number"], head))
             return True
@@ -60,13 +62,15 @@ class Sweep(base.SweepDeliversIt):
                     mock.patch.object(watch_mode, "TEST", False),
                     mock.patch.object(watchdog.config, "stall_grace_s", return_value=HOUR),
                     mock.patch.object(watchdog.route_intent, "heal", return_value=[]),
-                    mock.patch.object(gh, "open_prs", return_value=list(prs)),
+                    mock.patch.object(gh, "open_prs",
+                                      return_value=None if prs is None else list(prs)),
                     mock.patch.object(gh, "pr", side_effect=lambda _l, n: next(
                         p for p in prs if p["number"] == n)),
                     mock.patch.object(gh, "reviews", return_value=list(reviews)),
                     mock.patch.object(views, "turn_state", return_value=None),
                     mock.patch.object(views, "moved_review", return_value=None),
-                    mock.patch.object(watchdog.review_kick, "kick", side_effect=kick),
+                    (mock.patch.object(watchdog.routes, "fire", side_effect=fire) if fire else
+                     mock.patch.object(watchdog.review_kick, "kick", side_effect=kick)),
                     mock.patch.object(watchdog, "retry_pending_breaches"),
                     mock.patch.object(watchdog.observer, "notify"),
                     mock.patch.object(watchdog.observer, "retry", return_value=0),
@@ -144,9 +148,10 @@ class Sweep(base.SweepDeliversIt):
             "(read back)"]))
         self.assertEqual(arm_action.plan(self.loop)["state"], "armed")
         asked = [pr(7, requested=True)]
-        self.sweep(asked, armed=None)         # the first armed sweep records what is there
-        self.sweep(asked, armed=None)
+        self.sweep(asked, armed=None)         # the first armed sweep delivers: it is the ears
         self.assertEqual(self.kicks, [(7, fg.HEAD)])
+        self.sweep(asked, armed=None)
+        self.assertEqual(len(self.kicks), 1)
 
     def test_a_flag_that_cannot_be_read_is_unknown_and_starts_nothing(self):
         from diaktoros import app_ingress

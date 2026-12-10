@@ -17,6 +17,7 @@ from .. import (
     route_intent,
     routes,
     util,
+    watch_sweep_ingress,
 )
 from ..gate import shims as gate_shims
 from . import common as cli_common
@@ -347,7 +348,9 @@ def _init_hooks_preview(loop: dict, args) -> list[str]:
     GitHub App's webhook."""
     hooked = config.hook_roles(loop)
     if not hooked:
-        return ["would create no repo hooks: events arrive through the GitHub App's webhook"]
+        return ["would create no repo hooks: " + (
+            "the watchdog's sweep delivers this loop's pull requests" if config.sweep_ingress(loop)
+            else "events arrive through the GitHub App's webhook")]
     armed = getattr(args, "arm", False)
     kinds = ", ".join(f"{role}: {' + '.join(config.hook_events(loop, role))}" for role in hooked)
     state = "armed (--arm)" if armed else "paused until `arm`"
@@ -794,6 +797,7 @@ def _init_ingress_and_schedule(args, loop: dict) -> int | None:
         print(f"  {_hook_editor_line(loop, args.admin_token, getattr(args, 'arm', False), False)}")
     if config.sweep_ingress(loop):
         # #2991: nothing to create on GitHub. The sweep is the loop's ears, so it needs the job.
+        watch_sweep_ingress.mark_armed(loop)      # armed at birth: what is opened from now on
         print("  (no repo hooks: the watchdog's sweep delivers this loop's pull requests)"
               + ("" if args.schedule else
                  "\n  ⚠️ no --schedule was given: this loop hears nothing until a watchdog job "
