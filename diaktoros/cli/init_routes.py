@@ -17,7 +17,9 @@ bytes before (``records``). ``take_back`` then works under the lock too, and tak
 what is still init's: a route still holding init's entry is put back to ``held``, and a sharing
 loop's record still holding it has that one entry put back to what it was, the rest of the
 record left as it now is (#2996 review F7). A route or record that holds
-anything else was rebound since, and is left as it is. This loop's own record is not touched
+anything else was rebound since, and is left as it is. A sharing record that cannot be read or
+written fails the take-back, named, and the App route is then left as init wrote it too, so the
+two still agree and no heal puts init's entry back unreported (#2996 review F8). This loop's own record is not touched
 here: the loop is going away, and each caller already removes or restores it.
 """
 from __future__ import annotations
@@ -70,20 +72,30 @@ def take_back(loop: dict, receipt: Receipt) -> None:
                 put[name] = before
             elif name in receipt.ours:
                 kept.append(name)
+        unrestored = _put_back_shared(loop, receipt)
+        app = route_intent.routes_of(loop).get("app")
+        # A sharing record still holding init's entry (#2996 review F8) keeps the App route with
+        # it: put back alone, that loop's next heal would put init's entry back live, unreported.
+        left = app if unrestored and app in put else None
+        if left:
+            del put[app]
         if put:
             routes.restore_entries(put)
-        unrestored = _put_back_shared(loop, receipt)
     for name in kept:
         print(f"  route {name}: rebound since init wrote it, so left as it is")
     if unrestored:
-        raise route_intent.IntentError("could NOT put back the intent record(s) " + ", ".join(unrestored))
+        raise route_intent.IntentError(
+            "could NOT put back the intent record(s) " + ", ".join(unrestored)
+            + (f"; route {left} left as init wrote it, to match them: restore both by hand"
+               if left else ""))
 
 
 def _put_back_shared(loop: dict, receipt: Receipt) -> list[str]:
     """Each sharing loop's record init wrote, with its App entry put back to what it was, if it
     still holds init's (read under its lock). Only that one entry: a later rebind or forget of
     another route in the same record is that record's now, and is kept (#2996 review F7). The
-    paths that could not be put back."""
+    records that could not be read or put back, each with why: one that cannot be read may still
+    hold init's entry (#2996 review F8)."""
     app, mine, unrestored = route_intent.routes_of(loop).get("app"), route_intent.path(loop), []
     for owner, target, before in reversed(receipt.records):
         if target == mine or app not in (receipt.ours or {}):
@@ -91,14 +103,12 @@ def _put_back_shared(loop: dict, receipt: Receipt) -> list[str]:
         try:
             old = json.loads(before)["routes"].get(app) if before is not None else None
             with route_intent._lock(owner) as locked:
-                try:
-                    current = route_intent.load(owner)
-                except route_intent.IntentError:
-                    continue            # unreadable: not what init wrote any more, left alone
+                current = route_intent.load(owner)   # unreadable: may still hold init's entry
                 if not isinstance(current, dict) or current.get(app) != receipt.ours[app]:
                     continue            # rebound or forgotten since: that is the record's now
                 rest = {name: entry for name, entry in current.items() if name != app}
                 route_intent._write(locked, owner, rest if old is None else {**rest, app: old})
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            unrestored.append(str(target))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError,
+                route_intent.IntentError) as exc:
+            unrestored.append(f"{target} ({exc})")
     return unrestored

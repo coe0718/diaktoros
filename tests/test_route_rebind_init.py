@@ -129,11 +129,36 @@ class LaterStep(unittest.TestCase):
         self.rebind_through_b()
         self.assert_rebind_kept(self.interrupted())
 
+    def assert_left_together(self, out: str):
+        """A sharing record not put back keeps the App route with it, and says so: the two
+        agree, so the next heal (the read back) puts nothing of init's back unreported."""
+        self.assertIn("ROLLBACK FAILED", out)
+        self.assertRegex(out, f"could NOT put back .*gadgets.*route {APP} left as init wrote it")
+        self.assertEqual(route_intent.load(self.b)[APP]["events"], NEW)
+        self.assertEqual(self.live()["events"], NEW)
+        self.assertEqual(route_intent.heal(self.b), [])
+        self.assertEqual(self.live()["events"], NEW)
+
     def test_a_take_back_that_cannot_write_a_record_says_so(self):
-        with mock.patch.object(route_intent, "atomic_write", side_effect=OSError("read-only")), \
-                self.assertRaisesRegex(route_intent.IntentError, "could NOT put back .*gadgets"):
-            init_routes.take_back(self.a, self.receipt)
-        self.assertEqual(self.live()["events"], OLD)    # the registry was still put back
+        with mock.patch.object(route_intent, "atomic_write", side_effect=OSError("read-only")):
+            code, out = self.failed_shims()
+        self.assertEqual(code, 2, out)
+        self.assert_left_together(out)
+
+    def test_a_sharing_record_that_cannot_be_read_just_then_fails_the_take_back(self):
+        """Round 6, F8: an unreadable sharing record was skipped as if moved, after the registry
+        was put back; once it read again, that loop's heal put init's entry back live."""
+        real = route_intent.load
+
+        def load(loop):
+            if loop["id"] == "gadgets":
+                raise route_intent.IntentError("gadgets record is unreadable (EIO)")
+            return real(loop)
+
+        with mock.patch.object(route_intent, "load", load):
+            code, out = self.failed_shims()             # the read fails only during the rollback
+        self.assertEqual(code, 2, out)
+        self.assert_left_together(out)
 
     def other_route(self) -> dict:
         return routes.new_route(OTHER, profile="default", prompt=prompts.APP_EVENTS,
