@@ -152,7 +152,10 @@ def earlier(con, repo: str, number: int, title: str, body, run=None) -> str | No
                        (repo, number, key(title))).fetchall()
     found = [(issue, named) for other_key, other_place, other_run, issue, named in rows
              if keep(other_key, other_place, other_run)]
-    return None if not found else next((f"#{n}" for n, _ in found if n), f'"{found[0][1]}"')
+    # Its whitespace collapsed, as ``key`` compares it: a line or paragraph separator the broker
+    # accepts in a title (U+2028) would split the finding line it is copied into (#2994 F1).
+    named = " ".join(str(found[0][1] or "").split()) if found else ""
+    return None if not found else next((f"#{n}" for n, _ in found if n), f'"{named}"')
 
 
 def late(sup, repo: str, number: int, title: str, body, skip) -> str:

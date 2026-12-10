@@ -4,7 +4,9 @@ When an earlier review's filing from the PR has an unknown outcome, the duplicat
 the finding again and names that filing by its title in double quotes; the review closes the
 finding with that text. The broker read the reason with ``#N`` first and the title up to its first
 inner quote, so a title holding ``#123`` or a double quote was refused, leaving the reviewer no
-APPROVE. It now reads the title from the first quote to the last (``ruled_scope.quoted_title``).
+APPROVE. It now reads the title from the first quote to the last (``ruled_scope.quoted_title``),
+and the broker names it with its whitespace collapsed, so a line separator in it cannot split the
+finding line it is copied into (#2994 review F1).
 These run through the real filing and findings checks (``record_filed_issue``, ``_check_findings``).
 """
 from __future__ import annotations
@@ -24,7 +26,8 @@ import test_ruled_round_scope as trs  # noqa: E402
 from diaktoros import run_supervisor  # noqa: E402
 
 TITLES = ("Retry loop never backs off", "Fix #123 regression", 'Handle "unknown" response',
-          'Fix #123 "unknown" again', '"quoted" whole', "#9 first")
+          'Fix #123 "unknown" again', '"quoted" whole', "#9 first",
+          "Fix\u2028#123 regression", "split\u2029here\x85too")     # #2994 F1: line separators
 
 
 class Titles(rr.Base):
@@ -68,7 +71,7 @@ class Titles(rr.Base):
                 self.assertEqual(self.check(f"F1: fixed\nF2: deferred {given}"), "")
                 self.assertEqual(self.check(f"F1: fixed\nF2: deferred {given.upper()}"), "")
                 self.assertIn("needs the number",            # another title is still refused
-                              self.check(f'F1: fixed\nF2: deferred "{title} too"'))
+                              self.check(f'F1: fixed\nF2: deferred "{" ".join(title.split())} too"'))
                 self.assertIn("needs the number", self.check("F1: fixed\nF2: deferred #123"))
 
     def test_the_reason_is_read_from_the_first_quote_to_the_last(self):
