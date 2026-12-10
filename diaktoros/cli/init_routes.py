@@ -19,11 +19,14 @@ loop's record still holding it has that one entry put back to what it was, the r
 record left as it now is (#2996 review F7). A route or record that holds
 anything else was rebound since, and is left as it is. A sharing record that cannot be read or
 written fails the take-back, named, and the App route is then left as init wrote it too, so the
-two still agree and no heal puts init's entry back unreported (#2996 review F8). This loop's own record is not touched
+two still agree and no heal puts init's entry back unreported (#2996 review F8). The sharing
+records are put back all or none, so one that fails leaves none of the others holding the old
+entry for its heal to put back over the route (#2996 review F9). This loop's own record is not touched
 here: the loop is going away, and each caller already removes or restores it.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 
 from .. import route_intent, route_rebind, routes
@@ -72,10 +75,10 @@ def take_back(loop: dict, receipt: Receipt) -> None:
                 put[name] = before
             elif name in receipt.ours:
                 kept.append(name)
-        unrestored = _put_back_shared(loop, receipt)
+        unrestored, split = _put_back_shared(loop, receipt)
         app = route_intent.routes_of(loop).get("app")
-        # A sharing record still holding init's entry (#2996 review F8) keeps the App route with
-        # it: put back alone, that loop's next heal would put init's entry back live, unreported.
+        # The sharing records still holding init's entry (#2996 review F8, F9) keep the App route
+        # with them: put back alone, their next heal would put init's entry back live, unreported.
         left = app if unrestored and app in put else None
         if left:
             del put[app]
@@ -86,29 +89,62 @@ def take_back(loop: dict, receipt: Receipt) -> None:
     if unrestored:
         raise route_intent.IntentError(
             "could NOT put back the intent record(s) " + ", ".join(unrestored)
-            + (f"; route {left} left as init wrote it, to match them: restore both by hand"
+            + (f"; route {left} left as init wrote it, but the records disagree on it: "
+               "restore them and it by hand" if left and split else
+               f"; route {left} left as init wrote it, to match them: restore both by hand"
                if left else ""))
 
 
-def _put_back_shared(loop: dict, receipt: Receipt) -> list[str]:
+def _put_back_shared(loop: dict, receipt: Receipt) -> tuple[list[str], bool]:
     """Each sharing loop's record init wrote, with its App entry put back to what it was, if it
-    still holds init's (read under its lock). Only that one entry: a later rebind or forget of
-    another route in the same record is that record's now, and is kept (#2996 review F7). The
-    records that could not be read or put back, each with why: one that cannot be read may still
-    hold init's entry (#2996 review F8)."""
-    app, mine, unrestored = route_intent.routes_of(loop).get("app"), route_intent.path(loop), []
-    for owner, target, before in reversed(receipt.records):
-        if target == mine or app not in (receipt.ours or {}):
-            continue                    # this loop's own record is each caller's to take back
-        try:
-            old = json.loads(before)["routes"].get(app) if before is not None else None
-            with route_intent._lock(owner) as locked:
+    still holds init's. Only that one entry: a later rebind or forget of another route in the same
+    record is that record's now, and is kept (#2996 review F7).
+
+    All of them or none (#2996 review F9): every record is locked and read first, and if one
+    cannot be read (it may still hold init's entry, F8) none is written, so all still agree with
+    the App route that ``take_back`` then leaves as init wrote it. A write that fails midway sets
+    the ones already written back to init's entry. Returns the records that failed, each with
+    why, and whether the records were left disagreeing (a failed write whose undo failed too)."""
+    app, mine = route_intent.routes_of(loop).get("app"), route_intent.path(loop)
+    if app not in (receipt.ours or {}):
+        return [], False
+    first = {}                          # target → (loop, bytes before init's first write)
+    for owner, target, before in receipt.records:
+        if target != mine:
+            first.setdefault(str(target), (owner, target, before))
+    unrestored, staged = [], []
+    with contextlib.ExitStack() as held:
+        for key in sorted(first):       # one order, so two take-backs cannot deadlock
+            owner, target, before = first[key]
+            try:
+                old = json.loads(before)["routes"].get(app) if before is not None else None
+                locked = held.enter_context(route_intent._lock(owner))
                 current = route_intent.load(owner)   # unreadable: may still hold init's entry
-                if not isinstance(current, dict) or current.get(app) != receipt.ours[app]:
-                    continue            # rebound or forgotten since: that is the record's now
+            except _FAILED as exc:
+                unrestored.append(f"{target} ({exc})")
+                continue
+            if isinstance(current, dict) and current.get(app) == receipt.ours[app]:
                 rest = {name: entry for name, entry in current.items() if name != app}
-                route_intent._write(locked, owner, rest if old is None else {**rest, app: old})
-        except (OSError, ValueError, KeyError, TypeError, AttributeError,
-                route_intent.IntentError) as exc:
-            unrestored.append(f"{target} ({exc})")
-    return unrestored
+                staged.append((owner, locked, current, rest if old is None else {**rest, app: old}))
+            # else rebound or forgotten since: that is the record's now
+        if unrestored:
+            return unrestored, False    # none written: each still holds init's entry
+        done = []
+        for owner, locked, current, restored in staged:
+            try:
+                route_intent._write(locked, owner, restored)
+            except _FAILED as exc:
+                unrestored.append(f"{locked} ({exc})")
+                break
+            done.append((owner, locked, current))
+        split = False
+        for owner, locked, current in done if unrestored else ():
+            try:
+                route_intent._write(locked, owner, current)   # back to init's, with the rest
+            except _FAILED as exc:
+                unrestored.append(f"{locked} (put back, and could not be set to init's again: {exc})")
+                split = True
+    return unrestored, split
+
+
+_FAILED = (OSError, ValueError, KeyError, TypeError, AttributeError, route_intent.IntentError)
