@@ -33,7 +33,11 @@ def pr(number=7, at="2026-12-10T10:00:00Z", **more):
 class Quiet(tis.Sweep):
     def run_once(self, prs, probe=READS):
         """One watchdog run over ``prs`` with GitHub answering; whether it was a full sweep."""
+        # The fixture's seats have no token, so a sweep's own reads fail. A test module earlier
+        # in the process may have left gate-failure recording on, and a recorded failure is an
+        # alert the next run rightly makes a full sweep for; these tests are not about that.
         with mock.patch.object(gh, "auth_probe", return_value=probe), \
+                mock.patch.object(gh, "_RECORD_FAILURES", False), \
                 mock.patch.object(watchdog, "_recover", wraps=watchdog._recover) as full:
             self.out = self.sweep(prs, armed=None)
         return bool(full.call_count)
