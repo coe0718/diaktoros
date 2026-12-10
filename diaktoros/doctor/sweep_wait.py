@@ -5,6 +5,12 @@ the shared job's interval is the loop's latency, and the places that describe th
 (``init``, ``set``, ``doctor``). The job is the scheduler's: nothing here changes it. A slow
 one gets the scheduler's own two commands to replace it, as ``doctor``'s cron remedies do.
 
+Nothing is said about a wait unless the job can be counted on to run: ``doctor``'s own checks
+of the job and of its shim (``cron_checks``) both verify it. A job that is paused, disabled,
+completed, runs something else or has no valid schedule bounds nothing, and saying its interval
+would tell the operator a pull request waits two minutes on a loop that will never hear of one.
+``trouble`` is what those checks found instead, for the same readers to say.
+
 ``EVERY`` is what ``setup`` offers such a loop. A run that finds nothing changed reads no pull
 request (``watch_quiet``), and a full sweep still runs about every quarter of an hour, so a
 short interval costs a listing a run.
@@ -12,16 +18,27 @@ short interval costs a listing a run.
 from __future__ import annotations
 
 from .. import config, doctor
-from .cron_checks import _watchdog_schedule_minutes, watchdog_job
+from .cron_checks import _watchdog_schedule_minutes, check_cron_job, check_shim, watchdog_job
 
 EVERY = "2m"
 SLOW_MIN = 5                      # a job slower than this is told how to be replaced
 
 
+def trouble(loop: dict) -> str:
+    """Why the watchdog job cannot be counted on to sweep, in ``doctor``'s words, or ``""``.
+    A check that is only unsure (one hand-made job on a one-loop install) is not trouble."""
+    for check in (check_cron_job(loop), check_shim(loop)):
+        if check.status in (doctor.MISMATCH, doctor.ABSENT):
+            return f"{check.name}: {check.detail}"
+    return ""
+
+
 def line(loop: dict) -> str:
-    """One sentence on the wait, or ``""`` for a loop not on the sweep or a job that cannot be
-    read (``doctor``'s ``cron:job`` check says what is wrong with that)."""
+    """One sentence on the wait, or ``""`` for a loop not on the sweep, and for a job that is
+    not verified to run or cannot be read (``trouble`` and ``doctor`` say what is wrong)."""
     if not config.sweep_ingress(loop):
+        return ""
+    if any(check.status != doctor.VERIFIED for check in (check_cron_job(loop), check_shim(loop))):
         return ""
     job = watchdog_job(loop)
     if job is None:

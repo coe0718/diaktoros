@@ -804,6 +804,19 @@ def _init_install_hooks(args, loop: dict, path, previous_config, receipt,
         return 2
 
 
+def _sweep_job_lines(loop: dict, scheduled: bool) -> list[str]:
+    """For a loop on the sweep: how long a pull request waits when the job is verified to run;
+    and, where ``init`` has just been told the job is scheduled, what is wrong with it when it
+    is not (a shared job that exists and is paused is "already scheduled" to ``init``)."""
+    if not config.sweep_ingress(loop):
+        return []
+    waits, broken = sweep_wait.line(loop), sweep_wait.trouble(loop)
+    if scheduled and broken:
+        return [f"⚠️ the watchdog job will not sweep this loop ({broken}): `hermes dk doctor "
+                f"--loop {loop['id']}` has the fix"]
+    return [waits] * bool(waits)
+
+
 def _init_ingress_and_schedule(args, loop: dict) -> int | None:
     """Ingress lines, the arming ping and the watchdog job; 1 when the ping or the job failed."""
     if args.hooks and not config.hookless(loop):
@@ -812,12 +825,13 @@ def _init_ingress_and_schedule(args, loop: dict) -> int | None:
         # #2991: nothing to create on GitHub. The sweep is the loop's ears, so it needs the job.
         if not watch_sweep_ingress.mark_armed(loop):      # armed at birth: opened from now on
             print(f"  ⚠️ {watch_sweep_ingress.UNMARKED.format(lid=loop['id'])}")
+        broken = sweep_wait.trouble(loop)             # no job at all is trouble too
         print("  (no repo hooks: the watchdog's sweep delivers this loop's pull requests)"
-              + ("" if args.schedule or sweep_wait.line(loop) else      # a job that is there
+              + ("" if args.schedule or not broken else         # a job that is there, and runs
                  "\n  ⚠️ no --schedule was given: this loop hears nothing until a watchdog job "
                  f"runs (`hermes dk init --schedule {sweep_wait.EVERY} ...` or `hermes dk setup`, "
                  "then `hermes dk "
-                 f"doctor --loop {loop['id']}`)"))
+                 f"doctor --loop {loop['id']}`). Found: {broken}"))
     elif config.app_ingress(loop):
         # #1239: no repo hooks; the App's webhook is pointed at its route instead.
         print(f"  next: hermes dk app-webhook --loop {loop['id']} --set   (points "
@@ -829,8 +843,7 @@ def _init_ingress_and_schedule(args, loop: dict) -> int | None:
               if args.hooks and getattr(args, "arm", False) else True)
     schedule_lines, scheduled = (_install_schedule(loop, args.schedule, args.watchdog_deliver)
                                  if args.schedule else ([], True))
-    waits = sweep_wait.line(loop) if scheduled else ""
-    for line in schedule_lines + [waits] * bool(waits):
+    for line in schedule_lines + _sweep_job_lines(loop, bool(args.schedule and scheduled)):
         print(f"  {line}")
     if not scheduled:
         # Config, routes and hooks are in place; only the job is missing. Say so and fail, so an
