@@ -1,0 +1,345 @@
+"""#2794: restart an issue's fix from a closed PR whose ruled round failed.
+
+``hermes dk fix --issue N --from-pr M`` checks M (closed, unmerged, the issue's own fix by the
+fixer, the ledger's, its newest ruling a REJECT) and that ``diaktoros/issue-N`` is gone, then
+queues an issue-fix turn at M's head with turn key ``from-pr:M``. That turn stays at M's head, its
+prompt carries M's REJECT rulings, it is staged only while M is still closed there, its push
+builds on ``refs/pull/M/head``, and its PR says it restarts M.
+"""
+from __future__ import annotations
+
+import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import io
+import sys
+import time
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_issue_fix as tif  # noqa: E402
+import test_issue_fix_base_refresh as refresh  # noqa: E402
+import test_issue_fix_catch_up as catch_up  # noqa: E402
+from diaktoros import broker, fix_restart, gate, gh, run_supervisor, safe_push  # noqa: E402
+from diaktoros import trusted_fetch, trusted_turn  # noqa: E402
+from diaktoros.broker import ipc as broker_ipc  # noqa: E402
+from diaktoros.cli import fix_command  # noqa: E402
+from diaktoros.run_supervisor import issue_inputs  # noqa: E402
+from diaktoros.state import ledger  # noqa: E402
+
+OLD = "e" * 40                    # PR 9's last head, on no branch of the base
+PR, ISSUE = 9, 12
+BRANCH = f"diaktoros/issue-{ISSUE}"
+
+
+def closed_pr(**changes) -> dict:
+    pr = {"number": PR, "state": "closed", "merged": False, "merged_at": None,
+          "user": {"login": "fix"}, "base": {"ref": "main"},
+          "head": {"sha": OLD, "ref": BRANCH, "repo": {"full_name": tif.REPO}}}
+    for key, value in changes.items():
+        pr[key] = {**pr[key], **value} if isinstance(value, dict) and key in pr else value
+    return pr
+
+
+class Ledger(tif.Base):
+    """A loop with issue fixes on, and a run ledger holding PR 9's fix and its rulings."""
+
+    def setUp(self):
+        super().setUp()
+        self.loop = {**self.loop, "base": "main"}
+        run_supervisor.Supervisor(self.db)
+        patch = mock.patch.object(run_supervisor, "production_ledger", return_value=self.db)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.n = 0
+
+    def fixed(self, pr=PR, issue=ISSUE):
+        with ledger.connect(self.db) as con:
+            con.execute("INSERT INTO issue_fixes(run_id,repo,number,base,kind,branch,state,"
+                        "pr_number,created,updated) VALUES('f',?,?,?,'pr',?,'requested',?,1,1)",
+                        (tif.REPO, issue, tif.BASE, BRANCH, pr))
+
+    def ruled(self, verdict, body="Must do: fix the parser.", pr=PR):
+        self.n += 1
+        with ledger.connect(self.db) as con:
+            con.execute("INSERT INTO rulings(run_id,repo,pr,head,turn_key,verdict,body,created,"
+                        "updated) VALUES(?,?,?,?,?,?,?,?,?)",
+                        (f"a{self.n}", tif.REPO, pr, OLD, f"t{self.n}", verdict, body,
+                         time.time() + self.n, time.time() + self.n))
+
+
+class Check(Ledger):
+    def check(self, pr=None, branch=(None, "HTTP 404"), issue_error=None):
+        with mock.patch.object(gh, "api", return_value=closed_pr() if pr is None else pr), \
+                mock.patch.object(gh, "fetch", return_value=branch), \
+                mock.patch.object(issue_inputs, "issue_fix_issue",
+                                  side_effect=issue_error, return_value=tif.issue()):
+            return fix_restart.check(self.loop, ISSUE, PR)
+
+    def refused(self, **kw):
+        with self.assertRaises(fix_restart.Refused) as caught:
+            self.check(**kw)
+        return str(caught.exception)
+
+    def test_a_closed_fix_whose_ruled_round_failed_restarts_from_its_head(self):
+        self.fixed()
+        self.ruled("REJECT")
+        self.ruled("REJECT")
+        self.assertEqual(self.check(), OLD)
+
+    def test_each_check_refuses_with_its_reason(self):
+        self.fixed()
+        self.ruled("REJECT")
+        for case, kw, says in (
+                ("open", {"pr": closed_pr(state="open")}, "is open: close it first"),
+                ("merged", {"pr": closed_pr(merged=True)}, "is merged"),
+                ("another branch", {"pr": closed_pr(head={"ref": "feature"})}, "is not issue #12's fix"),
+                ("a fork", {"pr": closed_pr(head={"repo": {"full_name": "eve/widgets"}})},
+                 "is not issue #12's fix"),
+                ("another base", {"pr": closed_pr(base={"ref": "dev"})}, "is not issue #12's fix"),
+                ("not the fixer's", {"pr": closed_pr(user={"login": "eve"})}, "not opened by the fixer"),
+                ("unreadable PR", {"pr": None}, None),
+                ("branch still there", {"branch": ({"ref": BRANCH}, "")},
+                 f"gh api -X DELETE repos/{tif.REPO}/git/refs/heads/{BRANCH}"),
+                ("branch unreadable", {"branch": (None, "HTTP 502")}, "could not be read"),
+                ("issue not fixable", {"issue_error": run_supervisor.IssueIneligible("closed")},
+                 "issue #12 can't be fixed now")):
+            with self.subTest(case=case):
+                if kw.get("pr", "") is None:
+                    with mock.patch.object(gh, "api", return_value=None), \
+                            mock.patch.object(issue_inputs, "issue_fix_issue"):
+                        with self.assertRaisesRegex(fix_restart.Refused, "could not be read"):
+                            fix_restart.check(self.loop, ISSUE, PR)
+                    continue
+                self.assertIn(says, self.refused(**kw))
+
+    def test_only_after_a_reject_and_only_the_ledgers_own_fix(self):
+        self.assertIn("no issue fix of #12 that opened PR #9", self.refused())
+        self.fixed()
+        self.assertIn("newest ruling is none", self.refused())
+        self.ruled("REJECT")
+        self.ruled("ACCEPT")                        # the newest decides
+        self.assertIn("newest ruling is ACCEPT", self.refused())
+
+
+class Command(Ledger):
+    def run_cli(self):
+        out = io.StringIO()
+        args = SimpleNamespace(loop=None, issue=ISSUE, from_pr=PR)
+        with mock.patch("diaktoros.cli.operations._one_loop", return_value=self.loop), \
+                mock.patch.object(gh, "api", return_value=closed_pr()), \
+                mock.patch.object(gh, "fetch", return_value=(None, "HTTP 404")), \
+                mock.patch.object(issue_inputs, "issue_fix_issue", return_value=tif.issue()), \
+                redirect_stdout(out):
+            return fix_command.cmd_fix(args), out.getvalue()
+
+    def test_it_queues_one_issue_fix_at_the_closed_prs_head_and_only_once(self):
+        self.fixed()
+        self.ruled("REJECT")
+        def enqueue(loop, seat, number, head, turn_key=""):   # the ledger's own dedup
+            return run_supervisor.Supervisor(self.db).submit(
+                f"{loop['repo']}:{number}:{head}:{seat}:{turn_key}", loop["repo"], number, head,
+                seat, turn_key=turn_key)
+        with mock.patch.object(gate, "enqueue_isolated", side_effect=enqueue):
+            code, said = self.run_cli()
+            self.assertEqual(code, 0, said)
+            again, said_again = self.run_cli()
+        with ledger.connect(self.db) as con:
+            rows = con.execute("SELECT pr, head, seat, turn_key FROM runs").fetchall()
+        self.assertEqual([tuple(r) for r in rows], [(ISSUE, OLD, "issue_fixer", "from-pr:9")])
+        self.assertIn("fix queued from #9's head eeeeeee", said)
+        self.assertEqual(again, 0)
+        self.assertIn("already queued", said_again)
+
+    def test_a_refusal_queues_nothing_and_exits_1(self):
+        code, said = self.run_cli()
+        self.assertEqual(code, 1)
+        self.assertIn("not restarted from #9", said)
+        with ledger.connect(self.db) as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM runs").fetchone()[0], 0)
+
+
+class Launch(refresh.StagesAtCurrentBase):
+    """The real ``_run_production`` for a restarted fix's row."""
+    for _name in [n for n in vars(refresh.StagesAtCurrentBase) if n.startswith("test")]:
+        locals()[_name] = None
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(run_supervisor, "production_ledger", return_value=self.db)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def fix_row(self, state="running", number=ISSUE):
+        sup = run_supervisor.Supervisor(self.db)
+        sup.enqueue(f"{tif.REPO}:{number}:{OLD}:issue_fixer:from-pr:{PR}", tif.REPO, number, OLD,
+                    "issue_fixer", turn_key=f"from-pr:{PR}")
+        with ledger.connect(self.db) as con:
+            con.execute("UPDATE runs SET state=?, launch_intent=? WHERE seat='issue_fixer'",
+                        (state, time.time()))
+            con.execute("INSERT INTO rulings(run_id,repo,pr,head,turn_key,verdict,body,created,"
+                        "updated) VALUES('a1',?,?,?,'t1','REJECT','Must do: fix the parser.',1,1)",
+                        (tif.REPO, PR, OLD))
+            return sup, con.execute("SELECT id FROM runs WHERE seat='issue_fixer'").fetchone()[0]
+
+    def test_it_stays_at_the_closed_prs_head_with_its_rulings_and_turn_key(self):
+        _sup, launched, row = self.launch(refresh.TIP)
+        self.assertEqual(len(launched), 1)
+        head, prompt = launched[0]
+        self.assertEqual((head, row["head"]), (OLD, OLD))       # not moved to the base's tip
+        self.assertIn("## Restarted from PR #9", prompt)
+        self.assertIn("> Must do: fix the parser.", prompt)
+
+    def test_an_ordinary_fix_still_moves_to_the_tip(self):
+        # The same launch for an ``issue-fix`` row (the borrowed fixture's): unchanged.
+        self.fix_row = lambda state="running", number=ISSUE: tif.Base.fix_row(self, state, number)
+        _sup, launched, row = self.launch(refresh.TIP)
+        self.assertEqual((launched[0][0], row["head"]), (refresh.TIP, refresh.TIP))
+        self.assertNotIn("Restarted from PR", launched[0][1])
+
+
+class Staging(Ledger):
+    def scope(self, turn_key):
+        return broker_ipc.RunScope(tif.REPO, ISSUE, OLD, "issue_fixer", BRANCH, "r", str(self.db),
+                                   turn_key=turn_key)
+
+    def staged_live(self, turn_key):
+        with mock.patch.object(trusted_fetch, "stage") as stage:
+            trusted_turn._stage_pr(self.loop, self.scope(turn_key), Path("/x"), [])
+        return stage.call_args.kwargs["live"]
+
+    def test_a_restart_is_staged_only_while_the_pr_is_closed_at_that_head(self):
+        live = self.staged_live(f"from-pr:{PR}")
+        for case, pr, ok in (("closed at the head", closed_pr(), True),
+                             ("reopened", closed_pr(state="open"), False),
+                             ("head moved", closed_pr(head={"sha": "f" * 40}), False),
+                             ("merged", closed_pr(merged=True), False),
+                             ("unreadable", None, False)):
+            with self.subTest(case=case), mock.patch.object(gh, "api", return_value=pr):
+                if ok:
+                    live(self.loop, tif.REPO, ISSUE, OLD, BRANCH, "read")
+                else:
+                    with self.assertRaises(trusted_fetch.FetchDenied):
+                        live(self.loop, tif.REPO, ISSUE, OLD, BRANCH, "read")
+
+    def test_an_ordinary_fix_keeps_the_base_branch_check(self):
+        self.assertIsNone(self.staged_live("issue-fix"))
+
+
+class Push(catch_up.Fixture):
+    """The push builds on the closed PR's head, which only ``refs/pull/M/head`` holds."""
+
+    def setUp(self):
+        super().setUp()
+        self.old = self.commit({"a.txt": "half fixed\n", "b.txt": "b\n",
+                                ".github/workflows/ci.yml": "on: push\n"}, self.base)
+        self.git("--git-dir", self.local, "push", self.remote, f"{self.old}:refs/pull/{PR}/head")
+
+    def push(self, head, source):
+        return safe_push._git_cas(self.loop, catch_up.REPO, catch_up.BRANCH, head,
+                                  [("a.txt", b"fixed\n")], "Finish the fix", "fix",
+                                  {"name": "fix", "email": "fix@example.org"},
+                                  remote=self.remote, from_branch=source)
+
+    def test_the_fix_is_built_on_the_closed_prs_head(self):
+        self.move_main({"b.txt": "b moved\n"})        # the base moved: no catch-up from it here
+        head = self.push(self.old, f"refs/pull/{PR}/head")
+        self.assertEqual(self.parents(head), [self.old])
+        self.assertEqual(self.git("--git-dir", self.remote, "rev-parse",
+                                  f"refs/heads/{catch_up.BRANCH}"), head)
+
+    def test_a_head_the_pr_ref_does_not_hold_is_refused(self):
+        stray = self.commit({"a.txt": "other\n"}, self.base)
+        self.git("--git-dir", self.local, "push", self.remote, f"{stray}:refs/heads/stray")
+        with self.assertRaisesRegex(broker.BrokerDenied, "not on the base branch"):
+            self.push(stray, f"refs/pull/{PR}/head")
+
+    def test_open_branch_names_the_pr_ref_only_for_a_restart(self):
+        for restart, source in ((PR, f"refs/pull/{PR}/head"), (None, "main")):
+            with self.subTest(restart=restart), \
+                    mock.patch.object(safe_push, "_manifest", return_value=(OLD, [], None)), \
+                    mock.patch.object(safe_push.config, "issue_fixes_enabled", return_value=True), \
+                    mock.patch.object(safe_push, "_issue_fix_reads",
+                                      return_value=("fix", {"name": "f", "email": "e"})), \
+                    mock.patch.object(safe_push, "_audit"), \
+                    mock.patch.object(broker, "authorize_issue_fix", return_value="fix"), \
+                    mock.patch.object(safe_push, "_git_cas", side_effect=lambda *_a, **kw: (
+                        kw["before_push"]("1" * 40), "1" * 40)[1]) as cas, \
+                    mock.patch.object(safe_push, "_confirm_ref", return_value="1" * 40):
+                pushed = safe_push.open_branch({**self.loop, "repo": catch_up.REPO},
+                                               repo=catch_up.REPO, number=ISSUE, base=OLD,
+                                               branch=BRANCH, manifest={"message": "m"},
+                                               restart_from=restart)
+                self.assertEqual((pushed["outcome"], cas.call_args.kwargs["from_branch"]),
+                                 ("published", source))
+
+
+class PullRequest(unittest.TestCase):
+    def opened(self, restarts):
+        bodies = []
+
+        def write(loop, path, method, body, login):
+            bodies.append(body["body"])
+            return {"number": 30, "head": {"ref": BRANCH}}, ""
+        loop = {"repo": tif.REPO, "base": "main"}
+        with mock.patch.object(broker, "_write", side_effect=write), \
+                mock.patch.object(broker, "_audit"), mock.patch.object(broker, "label_issue_pr"), \
+                mock.patch.object(broker, "_signed", side_effect=lambda _l, text, *_a: text):
+            broker.open_issue_pr(loop, repo=tif.REPO, number=ISSUE, branch=BRANCH, title="t",
+                                 body="What changed.", login="fix", restarts=restarts)
+        return bodies[0]
+
+    def test_the_new_pr_names_the_one_it_restarts(self):
+        self.assertEqual(self.opened(PR), "What changed.\n\nRestarts #9, closed after its ruled "
+                                          "round: this fix starts from its last head.\n\nFixes #12")
+        self.assertEqual(self.opened(None), "What changed.\n\nFixes #12")
+
+
+class BrokerOpensIt(tif.BrokerWrite):
+    """The broker's real ``open_pr`` for a restarted fix's scope: the push builds on the closed
+    PR, and the PR says which one it restarts."""
+    for _name in [n for n in vars(tif.BrokerWrite) if n.startswith("test")]:
+        locals()[_name] = None
+
+    def opened(self, turn_key):
+        # The fixture's run row is at BASE: the ledger's identity check reads the scope's head.
+        scope = broker_ipc.RunScope(tif.REPO, ISSUE, tif.BASE, "issue_fixer", BRANCH, self.run_id,
+                                    str(self.db), turn_key=turn_key)
+        broker_ipc.RunBroker(self.loop, scope, self.root)._dispatch(self.open_pr())
+        [(_path, pr)] = [post for post in self.posts() if post[0].endswith("/pulls")]
+        return self.pushed[-1]["restart_from"], pr["body"]
+
+    def test_a_restart_pushes_on_the_closed_pr_and_names_it(self):
+        restart, body = self.opened(f"from-pr:{PR}")
+        self.assertEqual(restart, PR)
+        self.assertIn("Restarts #9, closed after its ruled round", body)
+
+    def test_an_ordinary_fix_does_neither(self):
+        restart, body = self.opened("issue-fix")
+        self.assertIsNone(restart)
+        self.assertNotIn("Restarts #", body)
+
+
+class StagePassesTheCheck(unittest.TestCase):
+    def test_stage_hands_its_live_check_to_the_staging(self):
+        check = object()
+        with mock.patch.object(trusted_fetch, "_stage") as stage:
+            trusted_fetch.stage({}, repo=tif.REPO, number=ISSUE, head=OLD, ref=BRANCH,
+                                role="issue_fixer", sandbox_root=Path("/x"), live=check)
+        self.assertIs(stage.call_args.kwargs["live"], check)
+
+
+class BrokerScope(unittest.TestCase):
+    def test_the_broker_reads_the_restart_from_the_host_set_turn_key(self):
+        from diaktoros.broker import issues
+        for key, expected in ((f"from-pr:{PR}", PR), ("issue-fix", None), ("", None),
+                              ("from-pr:0", None), ("from-pr:9x", None)):
+            with self.subTest(key=key):
+                fake = SimpleNamespace(scope=SimpleNamespace(turn_key=key))
+                self.assertEqual(issues.IssueWrites._restart_from(fake), expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

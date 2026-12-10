@@ -118,7 +118,8 @@ class IssueWrites:
             try:
                 pushed = safe_push.open_branch(current, repo=repo, number=number,
                                                base=self.scope.head, branch=self.scope.branch,
-                                               manifest=request["manifest"])
+                                               manifest=request["manifest"],
+                                               restart_from=self._restart_from())
             except safe_push.PushFailure as exc:
                 supervisor.issue_fix_status(run_id, "uncertain", error=f"push {exc.outcome}")
                 if exc.outcome == "published":
@@ -133,9 +134,16 @@ class IssueWrites:
                 self._issue_fix_denied(supervisor, exc)
                 raise
         self._pushed(current, supervisor, pushed["new_head"])
+        return self._open_issue_pr(current, supervisor, title.strip(), body, pushed)
+
+    def _open_issue_pr(self, loop: dict, supervisor, title: str, body: str, pushed: dict) -> dict:
+        """Open the pushed fix's PR as the fixer, then ask for its review. A PR whose outcome is
+        unknown holds the run, never retried."""
+        run_id = self.scope.run_id
         try:
-            pr = broker.open_issue_pr(current, repo=repo, number=number, branch=self.scope.branch,
-                                      title=title.strip(), body=body, login=pushed["login"])
+            pr = broker.open_issue_pr(loop, repo=self.scope.repo, number=self.scope.number,
+                                      branch=self.scope.branch, title=title, body=body,
+                                      login=pushed["login"], restarts=self._restart_from())
         except Exception as exc:
             supervisor.issue_fix_status(run_id, "uncertain",
                                         error=f"PR create outcome unknown: {broker_ipc._why(exc)}")
@@ -143,7 +151,12 @@ class IssueWrites:
             raise broker_ipc.ProtocolError("the branch was pushed but the PR could not be "
                                            "confirmed: do not retry; say so")
         supervisor.issue_fix_status(run_id, "opened", pr_number=pr)
-        return self._request_issue_review(current, supervisor, pr, pushed)
+        return self._request_issue_review(loop, supervisor, pr, pushed)
+
+    def _restart_from(self) -> int | None:
+        """The closed PR this fix restarts from (#2794), host-set through the turn key."""
+        from .. import fix_restart
+        return fix_restart.from_pr(self.scope.turn_key)
 
     def _pushed(self, loop: dict, supervisor, head: str) -> None:
         """The fix branch is pushed at ``head``. That is the fixer's handoff, recorded before the

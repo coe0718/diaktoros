@@ -805,10 +805,15 @@ def _stage_pr(loop: dict, scope: broker_ipc.RunScope, sandbox_root: Path,
     """The PR's exact head, staged for the sandbox (``trusted_fetch.stage``). A review whose
     head moved while it staged ends as the move #2468 cancels and delivers to the new head
     (``ReviewHeadMoved``), not as a failure: nothing ran (#2610)."""
+    from . import fix_restart
+    restart = fix_restart.from_pr(scope.turn_key) if scope.role == 'issue_fixer' else None
+    live = None if restart is None else (           # #2794: the closed PR, not the base branch
+        lambda lp, _repo, number, head, _ref, reader:
+        fix_restart.live_check(lp, number, restart, head, reader))
     try:
         return trusted_fetch.stage(loop, repo=scope.repo, number=scope.number, head=scope.head,
                                    ref=scope.branch, role=scope.role, sandbox_root=sandbox_root,
-                                   not_exported=not_exported)
+                                   not_exported=not_exported, live=live)
     except trusted_fetch.FetchDenied as exc:
         if scope.role == 'reviewer' and str(exc) == 'stale PR head':
             from . import run_supervisor

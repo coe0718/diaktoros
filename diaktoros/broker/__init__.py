@@ -574,9 +574,12 @@ ISSUE_PR_TITLE_MAX = 120
 
 
 def open_issue_pr(loop: dict, *, repo: str, number: int, branch: str, title: str, body: str,
-                  login: str) -> int:
-    """Open the issue fix's PR as the fixer, against the loop's base; its number, or raise."""
-    text = f"{body.strip()}\n\nFixes #{number}"
+                  login: str, restarts: int | None = None) -> int:
+    """Open the issue fix's PR as the fixer, against the loop's base; its number, or raise.
+    ``restarts``: the closed PR a restarted fix builds on (#2794), named host-side."""
+    again = (f"\n\nRestarts #{restarts}, closed after its ruled round: this fix starts from its "
+             "last head.") if restarts else ""
+    text = f"{body.strip()}{again}\n\nFixes #{number}"
     result, why = _write(loop, f"/repos/{repo}/pulls", method="POST", login=login,
                     body={"title": title, "head": branch, "base": loop["base"],
                           "body": _signed(loop, text, "fixer", ""), "draft": False})

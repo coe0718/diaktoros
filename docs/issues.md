@@ -464,6 +464,12 @@ turn), or use `retry` for an eligible pre-write run. No branch is automatically 
 or overwritten. Deleting a branch cannot make a recorded/uncertain run retryable;
 never delete receipts or safety history to bypass this boundary.
 
+A fix PR whose ruled round failed (its newest ruling a second `REJECT`) comes back to you. To keep
+the work that was already right, close it, delete its branch, and restart the issue's fix from it:
+`hermes dk fix --issue N --from-pr M` (#2794, [commands](commands.md#fix)). The next fix starts
+from that PR's last head, with its `REJECT` rulings in the prompt, and opens a new PR with a fresh
+verdict cap.
+
 ## A burst of issues over the gateway's rate limit
 
 The Hermes webhook gateway answers HTTP 429 to the deliveries over its `rate_limit` per route
