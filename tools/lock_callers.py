@@ -96,8 +96,11 @@ def _exposed(full, names, holders):
 
 
 def _params(function):
-    return [a.arg for a in function.args.posonlyargs + function.args.args
-            if a.arg not in ("self", "cls")]
+    """Every parameter a caller can fill, of any kind: positional, keyword-only, ``*args`` and
+    ``**kwargs`` (#2990), so a function handing any of them to a helper is a wrapper."""
+    args = function.args
+    return [a.arg for a in (args.posonlyargs + args.args + [args.vararg] + args.kwonlyargs
+                            + [args.kwarg]) if a and a.arg not in ("self", "cls")]
 
 
 def scan(roots, helpers=HELPERS):
