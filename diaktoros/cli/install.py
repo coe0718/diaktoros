@@ -15,6 +15,7 @@ import subprocess
 from .. import (
     config,
     route_intent,
+    route_rebind,
     routes,
     util,
 )
@@ -739,21 +740,22 @@ def _init_write(loop: dict, previous_config, previous_routes: dict) -> tuple | i
     # A route that fails to land must not leave a loop installed with half its seats woken: the
     # config `init` just wrote and any route it just added are taken back out again, so a second
     # `init` starts from clean rather than from a loop nobody can see.
-    try:
-        written_routes = list(cli_common._install_routes(loop).values())
-        # The plugin's private copy of what it just wrote (secret included) is part of the same
-        # transaction: self-heal restores from it, so it must never describe routes that failed.
-        route_intent.record_live(loop, written_routes, replace=True)
-    except Exception as exc:
+    with route_rebind.rebinding(loop):
         try:
-            routes.restore_entries(previous_routes)
-            _init_take_back_config(path, previous_config)
-        except Exception as rollback_exc:
-            print(f"ROLLBACK FAILED: {rollback_exc} — inspect config and routes manually")
+            written_routes = list(cli_common._install_routes(loop).values())
+            # The plugin's private copy of what it just wrote (secret included) is part of the same
+            # transaction: self-heal restores from it, so it must never describe routes that failed.
+            route_intent.record_live(loop, written_routes, replace=True)
+        except Exception as exc:
+            try:
+                routes.restore_entries(previous_routes)
+                _init_take_back_config(path, previous_config)
+            except Exception as rollback_exc:
+                print(f"ROLLBACK FAILED: {rollback_exc} — inspect config and routes manually")
+                return 2
+            print(f"route install FAILED: {exc}")
+            print("  previous config and routes restored; fix the registry and re-run init")
             return 2
-        print(f"route install FAILED: {exc}")
-        print("  previous config and routes restored; fix the registry and re-run init")
-        return 2
     for name in written_routes:
         print(f"route written: {name}")
     return path, written_routes

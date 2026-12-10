@@ -8,6 +8,7 @@ from .. import (
     config,
     gh,
     route_intent,
+    route_rebind,
     routes,
 )
 from ..gate import shims as gate_shims
@@ -387,27 +388,28 @@ def _recreate_routes(loop: dict, missing: dict, *, dry_run: bool,
     if dry_run:
         return 0, len(redundant)
     written: list[str] = []
-    try:
-        written = list(cli_common._install_routes(loop, roles=tuple(roles)).values())
-        for hook, name in rekey:
-            # A hook that already reaches the route keeps its own URL (a query string, say);
-            # one left elsewhere is moved to the route's URL.
-            url = (hook["config"]["url"] if routes.serves_route_url(hook["config"]["url"], urls[name])
-                   else urls[name])
-            cli_common._patch_hook_url(loop, hook["id"], url, token_login, require_secret=True,
-                            insecure_ssl=hook["config"].get("insecure_ssl"))
-            print(f"  hook {hook['id']} re-keyed for {name}")
-        route_intent.record_live(loop, written)
-    except Exception as exc:
+    with route_rebind.rebinding(loop):
         try:
-            routes.restore_entries({name: None for name in written})
-            route_intent.forget(loop, written)
-        except Exception as rollback_exc:
-            print(f"ROLLBACK FAILED: {rollback_exc} — inspect routes {names} manually")
-        print(f"route recreation FAILED: {exc}; the recreated routes were taken back out — a hook "
-              "already re-keyed now signs with a secret no route holds: re-run this command")
-        print(f"  fix: {cli_common._hook_fix(loop, exc, token_login)}")
-        return 2, 0
+            written = list(cli_common._install_routes(loop, roles=tuple(roles)).values())
+            for hook, name in rekey:
+                # A hook that already reaches the route keeps its own URL (a query string, say);
+                # one left elsewhere is moved to the route's URL.
+                url = (hook["config"]["url"] if routes.serves_route_url(hook["config"]["url"], urls[name])
+                       else urls[name])
+                cli_common._patch_hook_url(loop, hook["id"], url, token_login, require_secret=True,
+                                insecure_ssl=hook["config"].get("insecure_ssl"))
+                print(f"  hook {hook['id']} re-keyed for {name}")
+            route_intent.record_live(loop, written)
+        except Exception as exc:
+            try:
+                routes.restore_entries({name: None for name in written})
+                route_intent.forget(loop, written)
+            except Exception as rollback_exc:
+                print(f"ROLLBACK FAILED: {rollback_exc} — inspect routes {names} manually")
+            print(f"route recreation FAILED: {exc}; the recreated routes were taken back out — a hook "
+                  "already re-keyed now signs with a secret no route holds: re-run this command")
+            print(f"  fix: {cli_common._hook_fix(loop, exc, token_login)}")
+            return 2, 0
     for name in written:
         print(f"  route {name} recreated")
     return (0 if cli_common._install_shims(loop, report=False) else 2), len(redundant)

@@ -33,7 +33,7 @@ import json
 import os
 import pathlib
 
-from . import config, prompts, routes
+from . import config, prompts, route_rebind, routes
 from .util import atomic_write, register_lock
 
 INTENT_FILE = "route-intent.json"
@@ -466,9 +466,12 @@ def heal(loop: dict, *, adopt: bool = True) -> list[str]:
             # is what is restored, never the older snapshot.
             fresh = load(loop) or {}
             return {name: entry for name, entry in fresh.items() if name in names}
-        restored, conflicts, refreshed = routes.heal_entries(
-            current, {name: watched(role_of[name]) for name in expected}, owned,
-            profiles=configured_profiles(loop))
+        with route_rebind.quiet(loop) as free:     # #1419: a rebind between its registry write
+            if not free:                            # and its record decides; the next sweep heals
+                return lines
+            restored, conflicts, refreshed = routes.heal_entries(
+                current, {name: watched(role_of[name]) for name in expected}, owned,
+                profiles=configured_profiles(loop))
     except (OSError, ValueError) as exc:
         return lines + [f"⚠️ Diaktoros {label} — route registry changed by another writer and "
                         f"could NOT be restored (fail closed): {exc}"]

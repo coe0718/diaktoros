@@ -12,6 +12,7 @@ from .. import (
     observer,
     protection,
     route_intent,
+    route_rebind,
     routes,
     state as state_mod,
     util,
@@ -153,6 +154,14 @@ def _merge_check_note(loop: dict, updated: dict, dry_run: bool) -> bool:
     return True
 
 
+def _move_hooks(args, loop: dict, hook_moves: list, attempted: list) -> None:
+    """Point each moved repo hook at its new URL, noting each attempt for ``_rollback``."""
+    for hook_id, old, new, ssl in hook_moves:
+        attempted.append((hook_id, old, ssl))
+        cli_common._patch_hook_url(loop, hook_id, new, getattr(args, "admin_token", "") or None,
+                                   insecure_ssl=ssl)
+
+
 def _apply(args) -> int:
     """Make a loop match the plugin settings — one push, with the diff printed.
 
@@ -249,20 +258,18 @@ def _apply(args) -> int:
     config_path = config.config_dir() / f"{loop['id']}.json"
     previous_config = config_path.read_bytes()
     attempted_hooks = []
-    try:
-        rewrite = tuple(set(binds) | set(repairs) | set(drifted))
-        rebound = list(cli_common._install_routes(updated, roles=rewrite).items()) if rewrite else []
-        _check_readback(updated, rebound)
-        for hook_id, old, new, ssl in hook_moves:
-            attempted_hooks.append((hook_id, old, ssl))
-            cli_common._patch_hook_url(loop, hook_id, new, getattr(args, "admin_token", "") or None,
-                            insecure_ssl=ssl)
-        path = cli_common._write_config(updated) if changes or identity else config_path
-        if rebound:
-            route_intent.record_live(updated, [name for _, name in rebound])
-    except Exception as exc:
-        return _rollback(args, loop, exc, attempted_hooks, previous, config_path,
-                         previous_config)
+    with route_rebind.rebinding(updated):
+        try:
+            rewrite = tuple(set(binds) | set(repairs) | set(drifted))
+            rebound = list(cli_common._install_routes(updated, roles=rewrite).items()) if rewrite else []
+            _check_readback(updated, rebound)
+            _move_hooks(args, loop, hook_moves, attempted_hooks)
+            path = cli_common._write_config(updated) if changes or identity else config_path
+            if rebound:
+                route_intent.record_live(updated, [name for _, name in rebound])
+        except Exception as exc:
+            return _rollback(args, loop, exc, attempted_hooks, previous, config_path,
+                             previous_config)
     _report_written(loop, updated, path, rebound, repairs, drifted, hook_moves, redundant_hooks)
     return 1 if route_sync._diverged(updated) or redundant_hooks or leftover_hooks else 0
 
