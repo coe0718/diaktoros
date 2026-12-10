@@ -11,7 +11,8 @@ things went wrong:
 * between the route step and the rollback another loop can complete a rebind of the same
   route. Putting the old snapshot back undid it until some later heal happened to repair it.
 
-A ``Receipt`` keeps what the route step saw and wrote, all of it under the lock: the routes as
+A ``Receipt`` keeps what the route step saw and wrote, all of it under the lock (an interrupted
+route step too, #2999): the routes as
 they were (``held``), the entries it wrote (``ours``) and each intent record it wrote, with its
 bytes before (``records``). ``take_back`` then works under the lock too, and takes back only
 what is still init's: a route still holding init's entry is put back to ``held``, and a sharing
@@ -57,7 +58,23 @@ def write(loop: dict, receipt: Receipt, install, undo) -> list:
         except Exception:
             undo()
             raise
+        except BaseException:           # Ctrl-C: the interrupt rollback runs after the lock is let go
+            if receipt.ours is None:    # so it needs what init wrote, to take back only that (#2999)
+                receipt.ours = _written_so_far(receipt)
+            raise
         return names
+
+
+def _written_so_far(receipt: Receipt) -> dict | None:
+    """The routes init's interrupted route step had written: each one now live that differs
+    from what it held, read under the lock. ``None`` (all of it init's) if the registry can't be
+    read just then."""
+    try:
+        registry = routes.all_routes()
+    except Exception:                   # an interrupt is on its way out: keep it
+        return None
+    return {name: registry[name] for name in receipt.names
+            if isinstance(registry.get(name), dict) and registry[name] != receipt.held.get(name)}
 
 
 def take_back(loop: dict, receipt: Receipt) -> None:
