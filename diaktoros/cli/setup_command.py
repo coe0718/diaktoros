@@ -518,12 +518,22 @@ def _setup_loop(args, repo: str, loop_id: str,
     return None, admin
 
 
+def _on_the_sweep(args, loop_id: str) -> bool:
+    """Whether the loop this setup is for hears from the sweep: the loop as step 2 left it, which
+    a rerun does not have to be told again (#3003); the flag where there is no loop yet (a dry
+    run) or it cannot be read."""
+    try:
+        return config.sweep_ingress(config.load_id(loop_id))
+    except Exception:
+        return getattr(args, "ingress", None) == "sweep"
+
+
 def _setup_watchdog(args, loop_id: str, interactive: bool) -> tuple[int | None, bool]:
     """Step 3: the shared watchdog job, created only if missing. ``(rc, scheduled)``: rc is
     where setup stops (None: go on)."""
     print("\n3. The watchdog")
     # A loop on the sweep waits for the job (#2991): it is offered the short interval.
-    often = sweep_wait.EVERY if getattr(args, "ingress", None) == "sweep" else "15m"
+    often = sweep_wait.EVERY if _on_the_sweep(args, loop_id) else "15m"
     schedule = args.schedule or _ask("how often the watchdog sweeps", often, interactive)
     deliver = args.watchdog_deliver or _ask("where its alerts go (local, telegram, …)", "local",
                                             interactive)

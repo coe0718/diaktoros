@@ -11,6 +11,12 @@ completed, runs something else or has no valid schedule bounds nothing, and sayi
 would tell the operator a pull request waits two minutes on a loop that will never hear of one.
 ``trouble`` is what those checks found instead, for the same readers to say.
 
+A stored schedule is still only what the job is set to do. Where this loop's own record proves
+the scheduler has stopped firing it (``check_watchdog_last_run``: the last run is older than
+twice the interval), that is trouble too and nothing is said about a wait. A loop the watchdog
+has not swept yet has no such record either way, so the sentence says what it rests on: the
+job running.
+
 ``EVERY`` is what ``setup`` offers such a loop. A run that finds nothing changed reads no pull
 request (``watch_quiet``), and a full sweep still runs about every quarter of an hour, so a
 short interval costs a listing a run.
@@ -18,7 +24,13 @@ short interval costs a listing a run.
 from __future__ import annotations
 
 from .. import config, doctor
-from .cron_checks import _watchdog_schedule_minutes, check_cron_job, check_shim, watchdog_job
+from .cron_checks import (
+    _watchdog_schedule_minutes,
+    check_cron_job,
+    check_shim,
+    check_watchdog_last_run,
+    watchdog_job,
+)
 
 EVERY = "2m"
 SLOW_MIN = 5                      # a job slower than this is told how to be replaced
@@ -27,7 +39,7 @@ SLOW_MIN = 5                      # a job slower than this is told how to be rep
 def trouble(loop: dict) -> str:
     """Why the watchdog job cannot be counted on to sweep, in ``doctor``'s words, or ``""``.
     A check that is only unsure (one hand-made job on a one-loop install) is not trouble."""
-    for check in (check_cron_job(loop), check_shim(loop)):
+    for check in (check_cron_job(loop), check_shim(loop), check_watchdog_last_run(loop)):
         if check.status in (doctor.MISMATCH, doctor.ABSENT):
             return f"{check.name}: {check.detail}"
     return ""
@@ -40,15 +52,17 @@ def line(loop: dict) -> str:
         return ""
     if any(check.status != doctor.VERIFIED for check in (check_cron_job(loop), check_shim(loop))):
         return ""
+    if check_watchdog_last_run(loop).status == doctor.MISMATCH:    # set to run, and it has not
+        return ""
     job = watchdog_job(loop)
     if job is None:
         return ""
     minutes = _watchdog_schedule_minutes(loop)
     if minutes is None:
-        return (f"the watchdog job runs on its own schedule ({doctor._schedule_label(job)}): a "
-                "pull request waits for its next run")
-    said = (f"the watchdog job runs every {minutes}m: that is the longest a pull request waits "
-            "for this loop")
+        return (f"the watchdog job is set to run on its own schedule "
+                f"({doctor._schedule_label(job)}): a pull request waits for its next run")
+    said = (f"the watchdog job is set to run every {minutes}m: while it does, that is the longest "
+            "a pull request waits for this loop")
     if minutes <= SLOW_MIN:
         return said
     # ``hermes cron create`` only appends, so the old job goes first (``doctor.cron_replace_fix``).

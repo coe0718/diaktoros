@@ -149,12 +149,15 @@ Three things differ from a webhook loop:
 
 - **It is as fast as the watchdog job.** A pull request is reviewed at the job's next run, with
   no further wait, so the job's interval is the longest it waits. `setup` offers such a loop
-  `2m` where it offers a webhook loop `15m`; `init --schedule 2m` does the same. One job sweeps
+  `2m` where it offers a webhook loop `15m` (it reads the loop, so a rerun need not repeat
+  `--ingress sweep`); `init --schedule 2m` does the same. One job sweeps
   every loop: where it already exists and `doctor`'s checks of the job and its shim pass,
   `init`, `set` and `doctor` say its interval, and for one slower than five minutes the two
   `hermes cron` commands that replace it. A job that is paused, disabled, completed or set up
-  wrong promises nothing: they say it will not sweep this loop and why, and `init` keeps its
-  warning. The loop hears nothing at all without a running job, and `doctor` fails without one.
+  wrong promises nothing, and neither does one this loop's record shows has stopped firing
+  (its last sweep is older than twice the interval): they say it will not sweep this loop and
+  why, and `init` keeps its warning. The interval is what the job is set to do; it holds
+  while the scheduler runs it. The loop hears nothing at all without a running job, and `doctor` fails without one.
 - **A run with nothing to do is cheap.** Running the job that often would read every open pull
   request every couple of minutes to learn nothing. So a run for this loop stops after listing
   the open pull requests when nothing a sweep acts on has changed since the last full one: the
