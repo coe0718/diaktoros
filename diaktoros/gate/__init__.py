@@ -686,16 +686,18 @@ def hooks_read(loop: dict) -> tuple[bool | None, str]:
     A loop whose events arrive through a GitHub App's webhook (#1239) has no repo hooks: it is
     armed unless its own pause flag is set (``app_ingress``), which is what its dispatcher reads;
     an unreadable or malformed flag is ``None`` (unknown) here: the dispatcher drops on it and the
-    watchdog's sweep starts nothing for it (#1295).
+    watchdog's sweep starts nothing for it (#1295). A loop that hears from the sweep (#2991) has
+    none either, and the same flag is its armed state: paused, the sweep delivers nothing.
     """
-    if config.app_ingress(loop):
+    if config.hookless(loop):
         from .. import app_ingress
+        whose = "the sweep delivers nothing" if config.sweep_ingress(loop) else \
+            "the App's deliveries for this loop are dropped"
         flag = app_ingress.pause_flag(state_mod.state_for(loop))
         if flag is None:    # #1295: the dispatcher drops on it, but "paused" is not claimed
             return None, (f"the pause flag ({app_ingress.FILE}) cannot be read or is malformed; "
-                          "the App's deliveries for this loop are dropped until `arm` rewrites it")
-        return not flag, ("paused (the App's deliveries for this loop are dropped)"
-                          if flag else "")
+                          f"{whose} until `arm` rewrites it")
+        return not flag, (f"paused ({whose})" if flag else "")
     hooks, error = gh.hooks_read(loop)      # every page: a full first page is not the whole list
     if error or not isinstance(hooks, list):
         return None, error or "GitHub returned no hook list"

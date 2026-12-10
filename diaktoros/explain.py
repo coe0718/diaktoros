@@ -296,7 +296,19 @@ def _state_report(c) -> dict:
 
 
 def _explain_app_ingress(loop: dict, armed) -> str:
-    """The armed/paused line for a loop whose events come through its App's webhook (#1239)."""
+    """The armed/paused line for a loop whose events come through its App's webhook (#1239), or
+    from the watchdog's sweep (#2991): either way the loop's own pause flag is its armed state."""
+    if config.sweep_ingress(loop):
+        via = "pull requests are delivered by the watchdog's sweep, not by a webhook"
+        if armed is False:
+            return (f"PAUSED — {via}, and while paused it delivers nothing "
+                    f"(`hermes dk arm --loop {loop['id']}` resumes)")
+        if armed is None:
+            return (f"unknown — {via}, but the loop's pause flag cannot be read or is "
+                    f"malformed, so it delivers nothing (`hermes dk arm --loop {loop['id']}` "
+                    "rewrites it)")
+        return (f"armed — {via}: a pull request opened since arming, or one the reviewer is "
+                "requested on, is reviewed at the next sweep")
     via = f"events arrive through {loop.get('ingress_app')}'s webhook"
     if armed is False:
         return (f"PAUSED — {via}, and the loop's pause flag drops them "
@@ -695,7 +707,7 @@ def _seat_needs(c) -> None:
     c.used, c.limit = c.local["capacity"].get(c.needed_seat, (0, 0))
     c.full_seat = bool(c.needed_seat and c.used >= c.limit and c.needed_seat not in c.held
                        and not (c.inflight_fix if c.needed_seat == "fixer" else c.inflight_review))
-    c.hooks_line = (_explain_app_ingress(c.loop, c.armed) if config.app_ingress(c.loop)
+    c.hooks_line = (_explain_app_ingress(c.loop, c.armed) if config.hookless(c.loop)
                     else _explain_hooks(c.armed, c.armed_error))
     _push_and_queue(c)
 

@@ -799,7 +799,7 @@ keeps an existing loop; it does not automatically repair every missing hook/rout
 | `--generated` | `PATH[,PATH]=COMMAND` (repeatable) |  | generated files the host regenerates when a PR's only merge conflicts are in them: PATH[,PATH...]=COMMAND, run in the sandbox on the merged tree (repeat it; none = off) (default: the plugin setting) |
 | `--ci-covers` | `CHECK=COVERS` (repeatable) |  | what a CI check covers, told to the reviewer (#756): CHECK=COVERS, e.g. 'tests (3.14)=full unit suite and harness' (repeat it; none = the reviewer is told nothing) (default: the plugin setting) |
 | `--price` | `MODEL=IN/CACHED/OUT` (repeatable) |  | what a model costs, for stats' cost estimate (#1790): MODEL=INPUT/CACHED/OUTPUT in US dollars per million tokens, the model as stats names it, e.g. 'deepseek-flash=0.14/0.014/0.28'; a subscription model is MODEL=subscription, or MODEL=subscription:INPUT/CACHED/OUTPUT with its API list prices for an API-equivalent figure (#2241) (repeat it; none = every model unpriced) (default: the plugin setting) |
-| `--ingress` | `repo-hooks` \| `app-webhook` |  | where events arrive: repo-hooks (the default: per-loop repo hooks) or app-webhook (a GitHub App's own webhook, --ingress-app; the loop then needs no repo hooks) |
+| `--ingress` | `repo-hooks` \| `app-webhook` \| `sweep` |  | where events arrive: repo-hooks (the default: per-loop repo hooks), app-webhook (a GitHub App's own webhook, --ingress-app; the loop then needs no repo hooks), or sweep (the watchdog's sweep delivers pull requests itself: no repo hooks and nothing GitHub has to reach; the loop needs the watchdog job) |
 | `--ingress-app` | `INGRESS_APP` |  | with --ingress app-webhook: the bot login of the GitHub App whose webhook delivers (mapped with --app) |
 | `--merge-check` | `auto` \| `on` \| `off` |  | post the diaktoros/review merge check: auto (on when the reviewer is a GitHub App), on (a PAT loop gets a commit status) or off |
 | `--fixer-check` | `FIXER_CHECK` |  | one command the fixer runs before every push or issue-fix PR, besides its touched tests (chain several with &&; '' for none) (default: the plugin setting) |
@@ -851,7 +851,9 @@ Installs a new loop for one repository. Through a staged installation it writes:
    when a route is called;
 4. with `--hooks`, the two GitHub repo hooks, created **paused** (nothing happens until
    [`arm`](#arm)). A loop with `--ingress app-webhook` gets no repo hooks: its events arrive on the
-   App's own route, and `init` names the [`app-webhook --set`](#app-webhook) command to run next;
+   App's own route, and `init` names the [`app-webhook --set`](#app-webhook) command to run next.
+   A loop with `--ingress sweep` gets none either, and needs nothing GitHub can reach: see
+   [A loop with no webhook](operations.md#a-loop-with-no-webhook-ingress-sweep);
 5. with `--schedule`, the shared watchdog cron job, created only if it does not exist yet.
 
 Everything is checked before the first file is written: the profiles exist, the logins are in
@@ -1011,7 +1013,7 @@ check sequence. New loops always start with unattended fixer pushes off.
 | `--generated` | `PATH[,PATH]=COMMAND` (repeatable) |  | generated files the host regenerates when a PR's only merge conflicts are in them: PATH[,PATH...]=COMMAND, run in the sandbox on the merged tree (repeat it; none = off) (default: the plugin setting) |
 | `--ci-covers` | `CHECK=COVERS` (repeatable) |  | what a CI check covers, told to the reviewer (#756): CHECK=COVERS, e.g. 'tests (3.14)=full unit suite and harness' (repeat it; none = the reviewer is told nothing) (default: the plugin setting) |
 | `--price` | `MODEL=IN/CACHED/OUT` (repeatable) |  | what a model costs, for stats' cost estimate (#1790): MODEL=INPUT/CACHED/OUTPUT in US dollars per million tokens, the model as stats names it, e.g. 'deepseek-flash=0.14/0.014/0.28'; a subscription model is MODEL=subscription, or MODEL=subscription:INPUT/CACHED/OUTPUT with its API list prices for an API-equivalent figure (#2241) (repeat it; none = every model unpriced) (default: the plugin setting) |
-| `--ingress` | `repo-hooks` \| `app-webhook` |  | where events arrive: repo-hooks (the default: per-loop repo hooks) or app-webhook (a GitHub App's own webhook, --ingress-app; the loop then needs no repo hooks) |
+| `--ingress` | `repo-hooks` \| `app-webhook` \| `sweep` |  | where events arrive: repo-hooks (the default: per-loop repo hooks), app-webhook (a GitHub App's own webhook, --ingress-app; the loop then needs no repo hooks), or sweep (the watchdog's sweep delivers pull requests itself: no repo hooks and nothing GitHub has to reach; the loop needs the watchdog job) |
 | `--ingress-app` | `INGRESS_APP` |  | with --ingress app-webhook: the bot login of the GitHub App whose webhook delivers (mapped with --app) |
 | `--merge-check` | `auto` \| `on` \| `off` |  | post the diaktoros/review merge check: auto (on when the reviewer is a GitHub App), on (a PAT loop gets a commit status) or off |
 | `--fixer-check` | `FIXER_CHECK` |  | one command the fixer runs before every push or issue-fix PR, besides its touched tests (chain several with &&; '' for none) (default: the plugin setting) |
@@ -1144,7 +1146,7 @@ accepts these combinations, and the handler applies flags in order (unmute wins 
 | `--no-prices` |  |  | clear the table: every model unpriced (one of `--price`, `--no-prices`) |
 | `--generated` | `PATH[,PATH]=COMMAND` (repeatable) |  | generated files the host regenerates when a PR's only merge conflicts are in them: PATH[,PATH...]=COMMAND, run in the sandbox (repeat it); replaces the list (one of `--generated`, `--no-generated`) |
 | `--no-generated` |  |  | clear the list: the conflict shortcut is off (one of `--generated`, `--no-generated`) |
-| `--ingress` | `repo-hooks` \| `app-webhook` |  | where events arrive: repo-hooks (the default: per-loop repo hooks) or app-webhook (a GitHub App's own webhook, --ingress-app; the loop then needs no repo hooks) |
+| `--ingress` | `repo-hooks` \| `app-webhook` \| `sweep` |  | where events arrive: repo-hooks (the default: per-loop repo hooks), app-webhook (a GitHub App's own webhook, --ingress-app; the loop then needs no repo hooks), or sweep (the watchdog's sweep delivers pull requests itself: no repo hooks and nothing GitHub has to reach; the loop needs the watchdog job) |
 | `--ingress-app` | `INGRESS_APP` |  | with --ingress app-webhook: the bot login of the GitHub App whose webhook delivers (mapped with --app) |
 | `--merge-check` | `auto` \| `on` \| `off` |  | post the diaktoros/review merge check: auto (on when the reviewer is a GitHub App), on (a PAT loop gets a commit status) or off |
 | `--fixer-check` | `FIXER_CHECK` |  | one command the fixer runs before every push or issue-fix PR, besides its touched tests (chain several with &&; '' for none) |
