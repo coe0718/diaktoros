@@ -34,7 +34,7 @@
     "diaktoros/cli/operations.py::cmd_explain": 99,
     "diaktoros/cli/operations.py::cmd_status": 115,
     "diaktoros/cli/setup_command.py::_setup_init_argv": 85,
-    "diaktoros/cli/triage_command.py::cmd_triage": 167,
+    "diaktoros/cli/triage_command.py::cmd_triage": 166,
     "diaktoros/config/blocks.py::normalize_triage": 119,
     "diaktoros/config/credentials.py::verify_seats": 86,
     "diaktoros/contained.py::command": 173,

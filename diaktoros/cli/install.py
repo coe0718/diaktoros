@@ -741,6 +741,8 @@ def _init_write(loop: dict, previous_config, previous_routes: dict) -> tuple | i
     # config `init` just wrote and any route it just added are taken back out again, so a second
     # `init` starts from clean rather than from a loop nobody can see.
     with route_rebind.rebinding(loop):
+        # This step's rollback restores the routes as read under the lock (#2996 review F5).
+        held = {name: routes.route(name) for name in previous_routes}
         try:
             written_routes = list(cli_common._install_routes(loop).values())
             # The plugin's private copy of what it just wrote (secret included) is part of the same
@@ -748,7 +750,7 @@ def _init_write(loop: dict, previous_config, previous_routes: dict) -> tuple | i
             route_intent.record_live(loop, written_routes, replace=True)
         except Exception as exc:
             try:
-                routes.restore_entries(previous_routes)
+                routes.restore_entries(held)
                 _init_take_back_config(path, previous_config)
             except Exception as rollback_exc:
                 print(f"ROLLBACK FAILED: {rollback_exc} — inspect config and routes manually")

@@ -26,8 +26,8 @@ def observer_route(loop: dict, updated: dict, before: dict, after: dict,
     shims_ok = True
     if destination_changed and after:
         name = after["route"]
-        existing = routes.route(name)
         with route_rebind.rebinding(updated):
+            existing = routes.route(name)       # under the lock: what a rollback restores (#2996 F5)
             try:
                 host = config.webhook_host(updated.get("host"), required=True)
                 written = routes.new_route(name, profile=config.seat_profile(updated, "observer"),
@@ -80,9 +80,9 @@ def app_route(loop: dict, updated: dict, app_route: str) -> list:
     shim_lines = []
     if app_route and app_route != config.app_route(loop):
         loop_file = config.config_dir() / f"{updated['id']}.json"
-        previous_config = loop_file.read_bytes()
-        previous_route = routes.route(app_route)
         with route_rebind.rebinding(updated):
+            previous_config = loop_file.read_bytes()
+            previous_route = routes.route(app_route)
             try:
                 cli_common._write_config(updated)
                 cli_common._install_routes(updated, roles=("app",))

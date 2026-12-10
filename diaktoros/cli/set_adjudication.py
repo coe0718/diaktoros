@@ -79,10 +79,9 @@ def _commit(plan) -> int:
         return plan or 0    # None: no adjudication flag
     loop, updated, old_route = plan["loop"], plan["updated"], plan["old_route"]
     path = config.config_dir() / f"{loop['id']}.json"
-    previous_config = path.read_bytes()
     if plan["off"]:
-        previous_route = routes.route(old_route)
-        with route_rebind.rebinding(loop):
+        with route_rebind.rebinding(loop):      # what a rollback restores, read under it (#2996 F5)
+            previous_config, previous_route = path.read_bytes(), routes.route(old_route)
             try:
                 cli_common._write_config(updated)
                 routes.remove_route(old_route)
@@ -107,8 +106,9 @@ def _commit(plan) -> int:
 
     route, profile = plan["route"], plan["profile"]
     names = {route, *([old_route] if old_route else [])}
-    previous_routes = {name: routes.route(name) for name in names}
     with route_rebind.rebinding(updated):
+        previous_config = path.read_bytes()
+        previous_routes = {name: routes.route(name) for name in names}
         try:
             cli_common._write_config(updated)
             cli_common._install_routes(updated, roles=("adjudicator",))

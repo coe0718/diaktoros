@@ -252,13 +252,13 @@ def _apply(args) -> int:
     except config.ConfigError as exc:
         print(f"refused: {exc}")
         return 2
-    previous = {name: routes.route(name)
-                for name in ({bind[0] for bind in binds.values()} | {n for n, _ in repairs.values()}
-                             | {n for n, _ in drifted.values()})}
     config_path = config.config_dir() / f"{loop['id']}.json"
-    previous_config = config_path.read_bytes()
     attempted_hooks = []
     with route_rebind.rebinding(updated):
+        previous = {name: routes.route(name)       # under the lock (#2996 F5)
+                    for name in ({bind[0] for bind in binds.values()}
+                                 | {n for n, _ in repairs.values()} | {n for n, _ in drifted.values()})}
+        previous_config = config_path.read_bytes()
         try:
             rewrite = tuple(set(binds) | set(repairs) | set(drifted))
             rebound = list(cli_common._install_routes(updated, roles=rewrite).items()) if rewrite else []

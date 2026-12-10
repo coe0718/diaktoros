@@ -143,11 +143,12 @@ def _off_refusal(loop: dict, given: list[str]) -> str:
                "LOGIN` (#1222)" if "--maintainer" in given else ""))
 
 
-def _install_route(updated: dict, name: str, path, previous_config: bytes) -> bool:
+def _install_route(updated: dict, name: str, path) -> bool:
     """Write the config and the triage route, and record the route, under the loop's rebind lock
-    (#1419); on any failure put the config and the route back. False when it failed (said)."""
-    previous_route = routes.route(name)
+    (#1419); on any failure put the config and the route back, as read under that lock (#2996
+    F5). False when it failed (said)."""
     with route_rebind.rebinding(updated):
+        previous_config, previous_route = path.read_bytes(), routes.route(name)
         try:
             cli_common._write_config(updated)
             cli_common._install_routes(updated, roles=("triage",))
@@ -194,7 +195,6 @@ def cmd_triage(args) -> int:
         print(f"refused: {refusal}")
         return 2
     path = config.config_dir() / f"{loop['id']}.json"
-    previous_config = path.read_bytes()
     old_name = (loop.get("triage") or {}).get("route") or ""
     if args.disable:
         if not old_name:
@@ -321,7 +321,7 @@ def cmd_triage(args) -> int:
               "shim" + hook_note + "; nothing written")
         return 0
     name = updated["triage"]["route"]
-    if not _install_route(updated, name, path, previous_config):
+    if not _install_route(updated, name, path):
         return 2
     print(f"  route written: {name}")
     shims_ok = cli_common._install_shims(updated)

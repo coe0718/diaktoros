@@ -345,6 +345,17 @@ def _redundant_hook_line(loop: dict, hook: dict, keep: dict) -> str:
             f"`gh api -X DELETE repos/{loop['repo']}/hooks/{hook['id']}`")
 
 
+def _take_back(loop: dict, written: list, previous: dict, names) -> None:
+    """Undo a failed recreation: each route back to what it held under the rebind lock, so one a
+    heal put back since ``missing`` was read stays (and keeps its record); the rest removed and
+    forgotten (#2996 review F5)."""
+    try:
+        routes.restore_entries({name: previous.get(name) for name in written})
+        route_intent.forget(loop, [name for name in written if previous.get(name) is None])
+    except Exception as rollback_exc:
+        print(f"ROLLBACK FAILED: {rollback_exc} — inspect routes {names} manually")
+
+
 def _recreate_routes(loop: dict, missing: dict, *, dry_run: bool,
                      token_login: str | None = None) -> tuple[int, int]:
     """``apply --recreate-routes``: write routes the registry lost when no intent record can
@@ -389,6 +400,7 @@ def _recreate_routes(loop: dict, missing: dict, *, dry_run: bool,
         return 0, len(redundant)
     written: list[str] = []
     with route_rebind.rebinding(loop):
+        previous = {name: routes.route(name) for name in missing.values()}   # #2996 F5
         try:
             written = list(cli_common._install_routes(loop, roles=tuple(roles)).values())
             for hook, name in rekey:
@@ -401,11 +413,7 @@ def _recreate_routes(loop: dict, missing: dict, *, dry_run: bool,
                 print(f"  hook {hook['id']} re-keyed for {name}")
             route_intent.record_live(loop, written)
         except Exception as exc:
-            try:
-                routes.restore_entries({name: None for name in written})
-                route_intent.forget(loop, written)
-            except Exception as rollback_exc:
-                print(f"ROLLBACK FAILED: {rollback_exc} — inspect routes {names} manually")
+            _take_back(loop, written, previous, names)
             print(f"route recreation FAILED: {exc}; the recreated routes were taken back out — a hook "
                   "already re-keyed now signs with a secret no route holds: re-run this command")
             print(f"  fix: {cli_common._hook_fix(loop, exc, token_login)}")
