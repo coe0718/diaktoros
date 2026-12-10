@@ -146,6 +146,27 @@ class Race(unittest.TestCase):
             checks.cmd_doctor(args)
         self.assertEqual(self.live("widgets-obs")["deliver"], "discord")
 
+    def test_doctor_repair_held_up_with_an_unreadable_file_does_not_say_clean(self):
+        """#2996 round 2, F3: a held-up sweep that cannot read the registry or the record says so,
+        never "routes match ... nothing restored"."""
+        from diaktoros.cli import checks
+        args = mock.Mock(loop="widgets", repair=True, offline=True, strict=False)
+        record = route_intent.path(self.loop)
+        for target, broken in ((self.subs, "[]"), (self.subs, "{"), (record, "{")):
+            with self.subTest(target=target.name, broken=broken):
+                good, out = target.read_text(), io.StringIO()
+                with mock.patch.object(checks.marked_loops, "loops_to_run", return_value=[self.loop]), \
+                        mock.patch.object(checks.gate_shims, "heal", return_value=[]), \
+                        mock.patch.object(checks.doctor, "check_loop", return_value=[]), \
+                        mock.patch.object(checks.doctor, "report", return_value=0), \
+                        contextlib.redirect_stdout(out), route_rebind.rebinding(self.loop):
+                    target.write_text(broken)
+                    checks.cmd_doctor(args)
+                target.write_text(good)
+                self.assertIn("NOT checked or restored", out.getvalue())
+                self.assertIn("rebind is under way", out.getvalue())
+                self.assertNotIn("nothing restored", out.getvalue())
+
 
 def _enclosing(tree):
     parents = {}

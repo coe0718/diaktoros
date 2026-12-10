@@ -69,6 +69,51 @@ class SharedAppRoute(unittest.TestCase):
             self.assertEqual(route_intent.heal(loop), [])
         self.assertEqual(self.live()["events"], events)
 
+    def test_a_failed_share_is_rolled_back_with_the_registry(self):
+        """Round 2, F4: the rebinder's own record was written before a sharing loop's failed, and
+        the caller's rollback restored only the registry, so the rebinder's heal put the failed
+        rebind back. Every record written is now put back before ``record`` raises."""
+        old = ["pull_request"]
+        real = route_intent._write
+
+        def write(target, loop, entries, written=None):
+            if loop["id"] == "gadgets":
+                raise OSError("disk full")
+            return real(target, loop, entries, written)
+
+        with route_rebind.rebinding(self.a), \
+                mock.patch.object(route_intent, "_write", write):
+            previous = routes.route(APP)
+            self.write(["pull_request", "issues"])
+            with self.assertRaisesRegex(OSError, "disk full"):
+                route_intent.record_live(self.a, [APP])
+            routes.restore_entries({APP: previous})   # the caller's rollback (set, apply)
+        for loop in (self.a, self.b):
+            self.assertEqual(route_intent.load(loop)[APP]["events"], old)
+        for loop in (self.a, self.b):
+            self.assertEqual(route_intent.heal(loop), [])
+        self.assertEqual(self.live()["events"], old)
+
+    def test_a_put_back_that_fails_names_the_record_left_ahead(self):
+        real_write, real_atomic = route_intent._write, route_intent.atomic_write
+
+        def write(target, loop, entries, written=None):
+            if loop["id"] == "gadgets":
+                raise OSError("disk full")
+            return real_write(target, loop, entries, written)
+
+        def atomic(target, data, **kwargs):
+            if isinstance(data, bytes):                 # only the put-back writes bytes
+                raise OSError("read-only")
+            return real_atomic(target, data, **kwargs)
+
+        with mock.patch.object(route_intent, "_write", write), \
+                mock.patch.object(route_intent, "atomic_write", atomic), \
+                self.assertRaisesRegex(route_intent.IntentError,
+                                       "could NOT put back .*widgets.*restore them by hand"):
+            self.write(["pull_request", "issues"])
+            route_intent.record_live(self.a, [APP])
+
     def test_a_loop_whose_record_lacks_the_route_is_not_given_it(self):
         """Sharing brings a record up to the rebind; it never adds a route the record lacks
         (that loop's own heal adopts it, or the operator moved it off the App)."""
