@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from . import seat_flags
 from . import setup_command
+from ..config.ingress import INGRESS_HELP
 from ..config import prices
 
 
@@ -121,8 +122,8 @@ def _setup_review_flags(first) -> None:  # noqa: ANN001
 
 def _setup_switch_flags(first) -> None:  # noqa: ANN001
     """``setup``: where events arrive, the merge check, the always-run check, and the on/off switches."""
-    first.add_argument("--ingress", choices=("repo-hooks", "app-webhook"), default=None,
-                       help="where events arrive: repo-hooks (the default: per-loop repo hooks) or app-webhook (a GitHub App's own webhook, --ingress-app; the loop then needs no repo hooks)")
+    first.add_argument("--ingress", choices=("repo-hooks", "app-webhook", "sweep"), default=None,
+                       help=INGRESS_HELP)
     first.add_argument("--ingress-app", default=None, help="with --ingress app-webhook: the bot login of the GitHub App whose webhook delivers (mapped with --app)")
     first.add_argument("--merge-check", choices=("auto", "on", "off"), default=None,
                        help="post the diaktoros/review merge check: auto (on when the reviewer is a GitHub App), on (a PAT loop gets a commit status) or off")

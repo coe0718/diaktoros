@@ -1265,6 +1265,12 @@ def check_hook_signatures(report: Report, loop: dict, *, ping: bool = False,
     """
     from . import hook_ping
     step = "hooks"
+    if config.sweep_ingress(loop):
+        # #2991: nothing signs a delivery, because GitHub sends none: the sweep posts to the
+        # seat's route on this host.
+        report.add(step, "hooks:signature", SKIP, "this loop hears from the watchdog's sweep "
+                   "(ingress sweep): it has no repo hooks whose secret could be checked")
+        return
     if config.app_ingress(loop):
         # #1239: no repo hooks on purpose (doctor's hooks line names any left from before the
         # switch); the App's own webhook log is the evidence instead.
@@ -1347,6 +1353,15 @@ def check_app_signature(report: Report, loop: dict, *, ping: bool = False) -> No
         report.add(step, name, PASS, f"{app}: {found} — signature accepted")
 
 
+def _hooks_step(loop: dict) -> str:
+    """Step 8's title: what delivers this loop's events decides what there is to verify."""
+    if config.sweep_ingress(loop):
+        return "8. Repo hooks: none, this loop hears from the watchdog's sweep"
+    return ("8. The App's webhook: does its secret verify at the gateway?"
+            if config.app_ingress(loop) else
+            "8. Repo hooks: does each secret verify at the gateway?")
+
+
 def run(loop: dict, *, pr: int | None = None, model: bool = True, live_turn: bool = False,
         timeout: int | None = DEFAULT_TIMEOUT, out=None, runtime_file: Path | None = None,
         resolver=None, ping: bool = False, ping_login: str | None = None) -> int:
@@ -1401,9 +1416,7 @@ def run(loop: dict, *, pr: int | None = None, model: bool = True, live_turn: boo
             run_live_turn(report, loop, settings, live_pr, timeout, seats.get("reviewer"))
         else:
             report.add("live-turn", "turn:reviewer", SKIP, "pass --live-turn --pr N to run one")
-        report.step(("8. The App's webhook: does its secret verify at the gateway?"
-                     if config.app_ingress(loop) else
-                     "8. Repo hooks: does each secret verify at the gateway?")
+        report.step(_hooks_step(loop)
                     + ("" if ping else " (recorded deliveries; --ping to test now)"))
         if not ping:
             check_hook_signatures(report, loop)

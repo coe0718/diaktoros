@@ -48,6 +48,7 @@ from diaktoros import fix_rescue  # noqa: E402
 from diaktoros import fix_retry  # noqa: E402
 from diaktoros import merge_check  # noqa: E402
 from diaktoros import merge_only  # noqa: E402
+from diaktoros import watch_sweep_ingress  # noqa: E402
 from diaktoros import push_settle  # noqa: E402
 from diaktoros import review_asks  # noqa: E402
 from diaktoros import ruled_round  # noqa: E402
@@ -322,7 +323,7 @@ def _hooks_armed(c: _Sweep) -> bool:
                 held="not re-driven while the loop's hooks are paused; `hermes dk arm "
                      f"--loop {loop['id']}` resumes it, or re-deliver it from GitHub"))
         return False
-    if c.armed is None and config.app_ingress(loop):
+    if c.armed is None and config.hookless(loop):
         return _app_flag_unknown(c)
     # Armed, or unknown because the hook list could not be read. Unknown is not paused: sweep
     # normally and warn once per cooldown — never silence.
@@ -875,7 +876,7 @@ def _reviewer_kind(c: _Sweep, pr: dict, number: int, head: str, author: str, bou
     mark, owed = _undelivered(c, number, head)
     fresh = owed and not boundary
     due = fresh and head_postdates_arming and (watch_mode.TEST or mins >= KICK_AFTER_MIN)
-    requested = review_kick.already_requested(loop, pr) or config.reviewer_is_app(loop)
+    due, requested = watch_sweep_ingress.asked(c, pr, number, fresh, head_postdates_arming, due)
     # #2468: a review queued at an earlier head and cancelled because the head moved before it
     # started (a review-only author's push, a base merge by the host or by "Update branch") is
     # asked for again by nobody: the gate ignores pushes, and only a fixer's push requests the
@@ -1227,7 +1228,7 @@ def not_drained(loop: dict, armed, error: str) -> str:
     """``--drain --loop``'s line for a loop that is not armed (``gate.hooks_read``). An App loop
     has no repo hook list: its armed state is its own pause flag (#1969)."""
     what = ("hooks are paused" if armed is False else
-            f"{'pause flag' if config.app_ingress(loop) else 'hook list'} unreadable ({error})")
+            f"{'pause flag' if config.hookless(loop) else 'hook list'} unreadable ({error})")
     return f"{loop['id']}: {what} — nothing drained"
 
 

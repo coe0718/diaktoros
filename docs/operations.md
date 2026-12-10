@@ -11,7 +11,7 @@ incident recovery, and the decision to merge.
 - [Install](#first-install-setup) and [generated files](#what-init-writes)
 - [First run and push policy](#first-run)
 - [Upgrading from hermes-review-loop](#upgrading-from-hermes-review-loop)
-- [Everyday commands](#everyday-commands) and [reviewing your own PRs](#reviewing-your-own-prs)
+- [Everyday commands](#everyday-commands), [a loop with no webhook](#a-loop-with-no-webhook-ingress-sweep) and [reviewing your own PRs](#reviewing-your-own-prs)
 - [Signing](#what-the-loop-signs) and [review findings](#how-the-reviewer-grades-findings)
 - [Automatic CI repair](#automatic-repair-for-failed-required-checks)
 - [Credential files](#credential-files-one-per-account) and [permissions](#token-scopes-by-role)
@@ -117,6 +117,42 @@ For drain, `--seat reviewer` is the default; `--seat fixer` chooses the fixer qu
 still respects push policy. `--admin-token` names a mapped login with hook-management
 permission, never a token value. For a deliberate hook pause use the workflow in
 [commands](commands.md), confirm GitHub hook state, and inspect existing runs separately.
+
+## A loop with no webhook: `ingress sweep`
+
+A loop normally hears about a pull request from a GitHub webhook, which needs your gateway to
+be reachable from GitHub. With `--ingress sweep` (on `init`, `setup` or `set`) it needs nothing
+of the kind: the watchdog's sweep, which already reads GitHub on every run, delivers the loop's
+pull requests to the reviewer gate itself. There are no repo hooks, and `--host` can be the
+gateway's own local address (`http://127.0.0.1:<port>`).
+
+What it reviews is what a webhook loop would, and no more:
+
+- a pull request the reviewer is a requested reviewer on, whenever that request is seen;
+- a pull request opened after the loop was armed, once, at the first sweep that sees it.
+  "Armed" here is the first sweep that listed the repository while the loop was armed. Later
+  pushes to it wait for a request, as they do with webhooks: a push is not a review trigger.
+
+So a loop armed on a repository with open pull requests reviews none of them until someone
+asks. GitHub does not let a pull request's author be requested as its reviewer; for a pull
+request that was already open, `hermes dk review --loop <id> --pr N` asks for the review.
+After a delivery everything is the gate's, unchanged: which authors it reviews, the cap, holds,
+and the ledger that keeps a head from being reviewed twice.
+
+Three things differ from a webhook loop:
+
+- **It is as fast as the watchdog job.** A pull request is reviewed at the next sweep, with no
+  further wait. The loop hears nothing at all without the job, and `doctor` fails without one.
+- **Pausing is a flag, not a hook.** `hermes dk arm --pause --loop <id>` sets it in the loop's
+  state and the sweep delivers nothing; `hermes dk arm --loop <id>` clears it. `explain` and
+  `show` say which it is.
+- **The fixer is not woken yet.** A posted review still reaches the fixer only through a
+  webhook, so today this mode suits a review-only loop. Delivering the rest from the sweep is
+  tracked with the wizard's next steps (#2966).
+
+Moving a loop onto the sweep with `set --ingress sweep` leaves any repo hooks it had. They do no
+harm (a head a hook and the sweep both deliver is reviewed once); delete them to rely on the
+sweep alone.
 
 ## Reviewing your own PRs
 

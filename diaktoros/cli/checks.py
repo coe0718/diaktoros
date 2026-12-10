@@ -266,7 +266,9 @@ def cmd_app_webhook(args) -> int:
         return 2
     lid = loop["id"]
     if not config.app_ingress(loop):
-        print(f"[{lid}] events arrive through repo hooks (ingress repo-hooks): no App webhook to "
+        via = ("come from the watchdog's sweep (ingress sweep)" if config.sweep_ingress(loop)
+               else "arrive through repo hooks (ingress repo-hooks)")
+        print(f"[{lid}] events {via}: no App webhook to "
               f"set. Switch with `hermes dk set --loop {lid} --ingress app-webhook --ingress-app "
               "<slug>[bot]`")
         return 2

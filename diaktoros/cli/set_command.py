@@ -14,6 +14,8 @@ from .. import (
     state as state_mod,
     toolchains,
     util,
+
+    watch_sweep_ingress,
 )
 from ..gate import shims as gate_shims
 from . import common as cli_common
@@ -697,6 +699,8 @@ def _print_summary(loop: dict, updated: dict, path, changes: dict, seat_changes:
               f"{observer.describe(updated.get('observer') or {})}")
     print(f"loop config updated: {path}")
     merge_check_off.note(loop, updated, dry_run=False)      # #1987
+    for line in watch_sweep_ingress.switched(loop, updated):   # #2991
+        print(line)
     if app_route and app_route != config.app_route(loop):
         print(f"  route written: {app_route} ({updated.get('ingress_app')}'s events)")
         for line in shim_lines:

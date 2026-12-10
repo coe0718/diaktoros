@@ -178,6 +178,18 @@ def perform(loop: dict, active: bool, token_login: str | None = None, *,
             hooks: list[dict] | None = None) -> tuple[list[str], bool]:
     """The CLI's complete host action: switch, verify, and ping only a confirmed resume."""
     from . import config
+    if config.sweep_ingress(loop):
+        # #2991: no repo hooks and no webhook. The sweep reads this flag before it delivers.
+        from . import app_ingress, state as state_mod
+        st = state_mod.state_for(loop)
+        try:
+            app_ingress.set_paused(st, not active)
+        except OSError as exc:
+            return [f"the pause flag could not be written ({exc}): nothing changed"], False
+        done = app_ingress.pause_flag(st) is (not active)
+        return [(f"{'armed' if active else 'paused'}: this loop hears from the watchdog's sweep, "
+                 f"which {'delivers its pull requests' if active else 'delivers nothing for it'} "
+                 "(read back)") if done else "the pause flag did not read back: state unknown"], done
     if config.app_ingress(loop):
         # #1239: no repo hooks; the App's webhook cannot be paused per repository, so the loop's
         # own flag is what the App's dispatcher reads before any gate runs.
@@ -249,7 +261,7 @@ def plan(loop: dict, token_login: str | None = None) -> dict:
               'eligible': False, 'confirmation': None,
               'reason': 'Hook state could not be verified.', 'read_at': time.time()}
     from . import config
-    if config.app_ingress(loop):
+    if config.hookless(loop):
         return _app_ingress_plan(loop, result)
     try:
         hooks = _common()._hook_listing(loop, token_login, require_active=False)
@@ -306,10 +318,12 @@ def _app_ingress_plan(loop: dict, result: dict) -> dict:
     from . import app_ingress, state as state_mod
     paused = app_ingress.pause_flag(state_mod.state_for(loop))
     if paused is None:
-        result['reason'] = 'The App-ingress pause flag could not be read.'
+        result['reason'] = 'The pause flag could not be read.'
         return result
+    from . import config
+    how = "the watchdog's sweep" if config.sweep_ingress(loop) else "the App's webhook"
     result.update(state='paused' if paused else 'armed',
-                  reason=("Events arrive through the App's webhook; pause or resume it on the "
+                  reason=(f"Events arrive through {how}; pause or resume it on the "
                           f"host: `hermes dk arm --loop {loop['id']}{'' if paused else ' --pause'}`."))
     return result
 

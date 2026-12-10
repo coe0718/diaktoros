@@ -230,7 +230,9 @@ def _rows_settings(schema, rows, enable, loop) -> None:  # noqa: ANN001
     app_in = config.app_ingress(loop)
     schema("ingress", ("ingress",), loop.get("ingress") or "repo-hooks",
            note=(f"events arrive through {loop.get('ingress_app')}'s webhook (route "
-                 f"{config.app_route(loop)}); no repo hooks" if app_in else ""))
+                 f"{config.app_route(loop)}); no repo hooks" if app_in else
+                 "the watchdog's sweep delivers pull requests; no repo hooks, no public address"
+                 if config.sweep_ingress(loop) else ""))
     schema("ingress_app", ("ingress_app",), loop.get("ingress_app") or _UNSET)
     posting = config.merge_check_on(loop)
     schema("merge_check", ("merge_check",), loop.get("merge_check") or "auto", on=posting,
