@@ -2,23 +2,28 @@
 
 A heal that ran between a rebind's registry write and its record saw a registry newer than the
 record and put the old entry back. These tests run a real heal at that point and check it leaves
-the rebind alone, and that every rebinder in the package holds the rebind lock across the two.
+the rebind alone and says so (also through ``doctor --repair``), that a heal's adoption cannot
+land over a rebind that ran beside it, and that every rebinder in the package holds the rebind
+lock across the two. A rebind of an App's route shared by two loops: test_route_rebind_app.
 """
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import ast
+import contextlib
+import io
 import json
 import os
 import pathlib
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from diaktoros import prompts, route_intent, routes  # noqa: E402
+from diaktoros import prompts, route_intent, route_rebind, routes  # noqa: E402
 from diaktoros.cli import set_routes  # noqa: E402
 
 HOST = "https://gateway.example"
@@ -48,7 +53,7 @@ class Race(unittest.TestCase):
     def live(self, name):
         return json.loads(self.subs.read_text())[name]
 
-    def rebind(self, heal_with):
+    def rebind(self, heal_with=None):
         """Rebind the observer route to a new profile through `set`'s own writer, with a heal
         (as the watchdog would run it, from the loop config on disk) just before its record."""
         self.updated = updated = {**self.loop, "observer": {**self.loop["observer"], "profile": "lookout",
@@ -57,8 +62,9 @@ class Race(unittest.TestCase):
         real = route_intent.record
 
         def record(loop, entries, **kwargs):
-            seen["heal"] = route_intent.heal(heal_with)
-            seen["live"] = self.live("widgets-obs")
+            if heal_with is not None:
+                seen["heal"] = route_intent.heal(heal_with)
+                seen["live"] = self.live("widgets-obs")
             return real(loop, entries, **kwargs)
 
         after = {"route": "widgets-obs", "deliver": "telegram"}
@@ -69,7 +75,9 @@ class Race(unittest.TestCase):
 
     def test_a_heal_during_a_rebind_leaves_the_new_route_in_place(self):
         seen = self.rebind(self.loop)
-        self.assertEqual(seen["heal"], [])
+        [line] = seen["heal"]                           # left alone, and said so (#2996 F3)
+        self.assertIn("widgets-obs", line)
+        self.assertIn("rebind is under way: NOT restored", line)
         self.assertEqual(seen["live"]["deliver"], "telegram")
         self.assertEqual(seen["live"]["profile"], "lookout")
         # Recorded as rebound, so the next sweep (from the config ``set`` then writes) has
@@ -87,8 +95,56 @@ class Race(unittest.TestCase):
         self.assertEqual(self.live("widgets-obs")["deliver"], "discord")
         with route_rebind.rebinding(self.loop), route_rebind.rebinding(self.loop):
             pass                                        # re-entrant within one thread
-        with route_rebind.quiet(self.loop) as free:
+        with route_rebind.quiet() as free:
             self.assertTrue(free)                       # and released on the way out
+
+    def test_an_adoption_cannot_land_over_a_rebind_beside_it(self):
+        """#2996 F2: a heal adopts the routes its record lacks from its registry snapshot. A rebind
+        that ran between that read and the adoption's write had its record overwritten with the
+        snapshot, and the next sweep put the old route back. The heal now holds the lock from its
+        first read, so the rebind waits for it and is recorded after."""
+        route_intent.path(self.loop).unlink()           # no record: widgets-obs is adoptable
+        real, ran = route_intent._adoptable, {}
+
+        def adoptable(loop, registry, known):
+            found = real(loop, registry, known)
+            ran["thread"] = worker = threading.Thread(target=self.rebind)
+            worker.start()
+            worker.join(0.5)
+            ran["waited"] = worker.is_alive()           # the rebind waits for the heal
+            return found
+
+        with mock.patch.object(route_intent, "_adoptable", adoptable):
+            route_intent.heal(self.loop)
+        ran["thread"].join(10)
+        self.assertTrue(ran["waited"])
+        self.assertFalse(ran["thread"].is_alive())
+        recorded = route_intent.load(self.loop)["widgets-obs"]
+        self.assertEqual((recorded["profile"], recorded["deliver"]), ("lookout", "telegram"))
+        self.assertEqual(route_intent.heal(self.updated), [])
+        self.assertEqual(self.live("widgets-obs")["deliver"], "telegram")
+
+    def test_doctor_repair_names_a_sweep_a_rebind_held_up(self):
+        """#2996 F3: a repair that found a rebind under way says so, not "nothing restored"; once
+        the rebind lets go, the next one restores what it left unrecorded."""
+        from diaktoros.cli import checks
+        args = mock.Mock(loop="widgets", repair=True, offline=True, strict=False)
+        out = io.StringIO()
+        with mock.patch.object(checks.marked_loops, "loops_to_run", return_value=[self.loop]), \
+                mock.patch.object(checks.gate_shims, "heal", return_value=[]), \
+                mock.patch.object(checks.doctor, "check_loop", return_value=[]), \
+                mock.patch.object(checks.doctor, "report", return_value=0), \
+                contextlib.redirect_stdout(out):
+            with route_rebind.rebinding(self.loop):     # a rebind that wrote and has not recorded
+                data = json.loads(self.subs.read_text())
+                data["widgets-obs"]["deliver"] = "telegram"
+                self.subs.write_text(json.dumps(data))
+                checks.cmd_doctor(args)
+            self.assertIn("rebind is under way: NOT restored", out.getvalue())
+            self.assertNotIn("nothing restored", out.getvalue())
+            self.assertEqual(self.live("widgets-obs")["deliver"], "telegram")
+            checks.cmd_doctor(args)
+        self.assertEqual(self.live("widgets-obs")["deliver"], "discord")
 
 
 def _enclosing(tree):

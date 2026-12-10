@@ -217,6 +217,11 @@ def record(loop: dict, entries: dict, *, replace: bool = False) -> None:
     A malformed existing record is replaced only with ``replace``: a merge into bytes nobody can
     read would silently forget the routes it held.
     """
+    _record(loop, entries, replace)
+    _share(loop, entries)
+
+
+def _record(loop: dict, entries: dict, replace: bool = False) -> None:
     for name, entry in entries.items():
         if not isinstance(entry, dict) or not entry.get("secret"):
             raise IntentError(f"route {name!r} has no readable entry to record")
@@ -224,6 +229,28 @@ def record(loop: dict, entries: dict, *, replace: bool = False) -> None:
         current = {} if replace else (load(loop) or {})
         current.update({name: dict(entry) for name, entry in entries.items()})
         _write(target, loop, current)
+
+
+def _share(loop: dict, entries: dict) -> None:
+    """A rebind of an App's route (#1239) is every sharing loop's too: each other loop whose
+    record holds that route records the new entry, or its heal would put the old one back
+    (#2996 review F1). Only a rebinder's record shares; a heal's adoption records for itself."""
+    app = routes_of(loop).get("app")
+    if app not in entries:
+        return
+    try:
+        others = [other for other in config.all_loops() if other.get("state_dir")
+                  and routes_of(other).get("app") == app and path(other) != path(loop)]
+    except config.ConfigError as exc:
+        raise IntentError(f"cannot read the loops sharing route {app!r}: {exc}") from exc
+    for other in others:
+        with _lock(other) as target:
+            try:
+                current = load(other)
+            except IntentError:
+                continue                # its own heal reports an unreadable record and heals nothing
+            if isinstance(current, dict) and app in current:
+                _write(target, other, {**current, app: dict(entries[app])})
 
 
 def forget(loop: dict, names) -> None:
@@ -414,10 +441,40 @@ def heal(loop: dict, *, adopt: bool = True) -> list[str]:
 
     Never raises for a registry or record problem: the watchdog must keep sweeping. Every
     failure is an alert line instead, and nothing is written over bytes that cannot be parsed.
+    It reads, adopts and restores only while no rebind is under way (``route_rebind``, #1419):
+    a rebind's registry write and its record are one step to it. Finding one, it writes nothing,
+    and says so when this loop's routes drifted (#2996 review F3).
     """
     if not loop.get("state_dir"):
         return []                       # nowhere to keep a record: nothing to heal from
     label = f"[{loop.get('id', '?')}] {loop.get('repo', '')}".rstrip()
+    try:
+        with route_rebind.quiet() as free:
+            if free:
+                return _heal(loop, label, adopt)
+    except OSError as exc:
+        return [f"⚠️ Diaktoros {label} — route rebind lock unavailable, routes NOT self-healed: "
+                f"{exc}"]
+    return _busy(loop, label)
+
+
+def _busy(loop: dict, label: str) -> list[str]:
+    """A heal that found a rebind under way: one line naming the drifted routes it left alone
+    ([] when none drifted, or the record or registry cannot be read: the next sweep says why)."""
+    try:
+        registry = json.loads(routes.subs_path().read_bytes())
+        found = drift(loop, registry, load(loop) or {}) if isinstance(registry, dict) else {}
+    except (OSError, ValueError):
+        return []
+    if not found:
+        return []
+    return [f"⏳ Diaktoros {label} — route(s) {', '.join(sorted(found))} differ from the intent "
+            "record, but a route rebind is under way: NOT restored this sweep. The next sweep "
+            "restores whatever the rebind did not record; if this repeats, a `hermes dk` command "
+            "is stuck mid-rebind."]
+
+
+def _heal(loop: dict, label: str, adopt: bool) -> list[str]:
     try:
         intent = load(loop)
     except IntentError as exc:
@@ -445,7 +502,7 @@ def heal(loop: dict, *, adopt: bool = True) -> list[str]:
         found = _adoptable(loop, registry, intent)
         if found:
             try:
-                record(loop, found)
+                _record(loop, found)
                 intent.update(found)
             except (OSError, IntentError) as exc:
                 lines.append(f"⚠️ Diaktoros {label} — could not record route intent: {exc}")
@@ -466,12 +523,9 @@ def heal(loop: dict, *, adopt: bool = True) -> list[str]:
             # is what is restored, never the older snapshot.
             fresh = load(loop) or {}
             return {name: entry for name, entry in fresh.items() if name in names}
-        with route_rebind.quiet(loop) as free:     # #1419: a rebind between its registry write
-            if not free:                            # and its record decides; the next sweep heals
-                return lines
-            restored, conflicts, refreshed = routes.heal_entries(
-                current, {name: watched(role_of[name]) for name in expected}, owned,
-                profiles=configured_profiles(loop))
+        restored, conflicts, refreshed = routes.heal_entries(
+            current, {name: watched(role_of[name]) for name in expected}, owned,
+            profiles=configured_profiles(loop))
     except (OSError, ValueError) as exc:
         return lines + [f"⚠️ Diaktoros {label} — route registry changed by another writer and "
                         f"could NOT be restored (fail closed): {exc}"]
