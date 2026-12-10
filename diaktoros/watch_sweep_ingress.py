@@ -90,9 +90,11 @@ def arm(st, now: float | None = None) -> None:
     and with no time on record. A loop armed already keeps its boundary: a second ``arm`` must
     not make a pull request opened since the first one old. Raises ``OSError`` with nothing
     changed: the loop is as paused, and its boundary as old, as it was."""
-    flag, at = snapshot(st)
-    fresh = flag is not False or at is None
-    app_ingress.set_paused(st, False, **({KEY: time.time() if now is None else now} if fresh else {}))
+    with st.locked():                     # the read and the write are one step to `arm --pause`
+        flag, at = snapshot(st)
+        fresh = flag is not False or at is None
+        app_ingress.set_paused(
+            st, False, **({KEY: time.time() if now is None else now} if fresh else {}))
 
 
 def mark_armed(loop: dict, now: float | None = None) -> bool:
@@ -101,11 +103,14 @@ def mark_armed(loop: dict, now: float | None = None) -> bool:
     or the write failed): the first sweep is then the boundary, and ``arm`` writes a new one."""
     from . import state as state_mod      # here: state imports much more than this module needs
     st = state_mod.state_for(loop)
-    flag, _at = snapshot(st)
-    if flag is None:
-        return False
     try:
-        app_ingress.set_paused(st, flag, **{KEY: time.time() if now is None else now})
+        # Under the state lock every flag write takes: the flag written back is the one read
+        # here, so a pause that lands meanwhile waits and is not undone by this write.
+        with st.locked():
+            flag, _at = snapshot(st)
+            if flag is None:
+                return False
+            app_ingress.set_paused(st, flag, **{KEY: time.time() if now is None else now})
     except OSError:
         return False
     return True

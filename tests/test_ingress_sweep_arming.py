@@ -198,6 +198,35 @@ class Arming(tis.Sweep):
         self.sweep([pr(7, requested=True)], armed=True)
         self.assertEqual(self.kicks, [(7, fg.HEAD)])
 
+    def test_a_pause_that_races_the_record_of_an_arming_is_not_undone(self):
+        """Vex's F8: ``init``/``set`` read the flag to write it back beside the time. An
+        ``arm --pause`` that starts right after that read must wait for the write and then stand:
+        it is never reported done and then cleared. The same for ``arm``'s own read and write."""
+        import threading
+        real = watch_sweep_ingress.snapshot
+        for name, write in (("init/set", lambda: watch_sweep_ingress.mark_armed(self.loop)),
+                            ("arm", lambda: watch_sweep_ingress.arm(self.st))):
+            with self.subTest(writer=name):
+                app_ingress.set_paused(self.st, False)
+                pauses, waited = [], []
+
+                def read(st, real=real, pauses=pauses, waited=waited):
+                    seen = real(st)
+                    if not pauses:        # the writer has read the flag: now someone pauses
+                        pauses.append(threading.Thread(
+                            target=lambda: arm_action.perform(self.loop, False)))
+                        pauses[0].start()
+                        pauses[0].join(0.5)
+                        waited.append(pauses[0].is_alive())
+                    return seen
+                with mock.patch.object(watch_sweep_ingress, "snapshot", read):
+                    write()
+                pauses[0].join(10)
+                self.assertEqual(waited, [True], "the pause waited for the write it raced")
+                self.assertIs(real(self.st)[0], True, "and it stands")
+                self.sweep([pr(7, requested=True)], armed=None)
+                self.assertEqual(self.kicks, [])
+
     def test_init_and_set_say_so_when_the_arming_cannot_be_recorded(self):
         with mock.patch.object(type(self.st), "kv_set_strict", side_effect=OSError("disk full")):
             self.assertFalse(watch_sweep_ingress.mark_armed(self.loop))
