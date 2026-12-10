@@ -68,9 +68,13 @@ def write(loop: dict, receipt: Receipt, install, undo) -> list:
 def _written_so_far(receipt: Receipt) -> dict | None:
     """The routes init's interrupted route step had written: each one now live that differs
     from what it held, read under the lock. ``None`` (all of it init's) if the registry can't be
-    read just then."""
+    read just then: ``routes.all_routes`` reads an unreadable registry as empty, which would
+    say init wrote nothing and leave its routes live (#3001 review F1)."""
+    path = routes.subs_path()
     try:
-        registry = routes.all_routes()
+        registry = routes._parse_for_write(path, path.read_bytes())
+    except FileNotFoundError:
+        registry = {}                   # no registry: nothing of init's is live
     except Exception:                   # an interrupt is on its way out: keep it
         return None
     return {name: registry[name] for name in receipt.names
