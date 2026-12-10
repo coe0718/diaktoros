@@ -67,7 +67,8 @@ CALLERS = {
     "diaktoros/gate/shims.py::_write", "diaktoros/gate/shims.py::heal_watchdog_shim",
     "diaktoros/gh_cache.py::store", "diaktoros/gh_calls.py::flush",
     "diaktoros/observer.py::_save", "diaktoros/onboarding.py::_store", "diaktoros/pacing.py::_save",
-    "diaktoros/route_intent.py::_write", "diaktoros/run_supervisor/__init__.py::Supervisor.__init__",
+    "diaktoros/route_intent.py::_put_back", "diaktoros/route_intent.py::_write",
+    "diaktoros/run_supervisor/__init__.py::Supervisor.__init__",
     "diaktoros/runtime_detect.py::write", "diaktoros/state/__init__.py::_atomic_publish",
     "diaktoros/state/migrate.py::hold",       # an interrupted run's marker, kept by copy (#2630)
     "diaktoros/state/__init__.py::LoopState._transition_write",
