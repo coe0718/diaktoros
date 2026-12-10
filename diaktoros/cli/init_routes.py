@@ -1,0 +1,89 @@
+"""``hermes dk init``'s routes as one undoable write (#1419, #2996 review F6).
+
+init writes its routes under the host's rebind lock, and a later step (the gate shims, the repo
+hooks, Ctrl-C) can still take the whole install back. That rollback used to put back a snapshot
+of the routes read before the lock, outside it, and forget only this loop's intent record. Two
+things went wrong:
+
+* an App's route is shared (#1239): writing it also records it in every other loop that holds
+  it (``route_intent._share``). The rollback put the registry back but left those records
+  holding the failed install's entry, so the other loop's next heal put that entry back live;
+* between the route step and the rollback another loop can complete a rebind of the same
+  route. Putting the old snapshot back undid it until some later heal happened to repair it.
+
+A ``Receipt`` keeps what the route step saw and wrote, all of it under the lock: the routes as
+they were (``held``), the entries it wrote (``ours``) and each intent record it wrote, with its
+bytes before (``records``). ``take_back`` then works under the lock too, and takes back only
+what is still init's: a route still holding init's entry is put back to ``held``, and a sharing
+loop's record still holding it is put back to its bytes before. A route or record that holds
+anything else was rebound since, and is left as it is. This loop's own record is not touched
+here: the loop is going away, and each caller already removes or restores it.
+"""
+from __future__ import annotations
+
+from .. import route_intent, route_rebind, routes
+
+
+class Receipt:
+    """What init's route step saw and wrote; filled in by ``write``, read by ``take_back``."""
+
+    def __init__(self, names):
+        self.names = list(names)       # the loop's routes, as its config names them
+        self.held = None               # name → entry before init (None: never locked, nothing written)
+        self.ours = None               # name → the entry init wrote (None: not written yet)
+        self.records = []              # (loop, record path, bytes before or None), as written
+
+
+def write(loop: dict, receipt: Receipt, install, undo) -> list:
+    """Under the rebind lock: run ``install()`` (the route writes, returning the names written)
+    and record what it wrote. On a failure ``undo()`` runs under the same lock, with
+    ``receipt.held`` read, and the failure is raised again (or ``undo``'s own, if it fails)."""
+    with route_rebind.rebinding(loop):
+        receipt.held = {name: routes.route(name) for name in receipt.names}
+        try:
+            names = list(install())
+            registry = routes.all_routes()
+            receipt.ours = {name: registry[name] for name in names
+                            if isinstance(registry.get(name), dict)}
+            route_intent.record_live(loop, names, replace=True, written=receipt.records)
+        except Exception:
+            undo()
+            raise
+        return names
+
+
+def take_back(loop: dict, receipt: Receipt) -> None:
+    """Put back the routes and the sharing loops' records init wrote that are still init's.
+
+    Raises ``IntentError`` naming what could not be put back, after trying all of it."""
+    if receipt.held is None:
+        return                          # the route step never ran: nothing of init's to take back
+    with route_rebind.rebinding(loop):
+        put, kept = {}, []
+        for name, before in receipt.held.items():
+            if receipt.ours is None:    # interrupted inside the route step: all of it is init's
+                put[name] = before
+            elif name in receipt.ours and routes.route(name) == receipt.ours[name]:
+                put[name] = before
+            elif name in receipt.ours:
+                kept.append(name)
+        if put:
+            routes.restore_entries(put)
+        mine = route_intent.path(loop)
+        shared = [entry for entry in receipt.records if entry[1] != mine]
+        unrestored = route_intent._put_back(shared, keep=lambda owner: _moved(loop, owner, receipt.ours))
+    for name in kept:
+        print(f"  route {name}: rebound since init wrote it, so left as it is")
+    if unrestored:
+        raise route_intent.IntentError("could NOT put back the intent record(s) " + ", ".join(unrestored))
+
+
+def _moved(loop: dict, owner: dict, ours: dict) -> bool:
+    """True when ``owner``'s record no longer holds the App route entry init shared into it
+    (read under its lock): a rebind or a forget since wrote it, so it is not init's to put back."""
+    app = route_intent.routes_of(loop).get("app")
+    try:
+        current = route_intent.load(owner)
+    except route_intent.IntentError:
+        return True                     # unreadable: not init's bytes any more, leave it
+    return not isinstance(current, dict) or current.get(app) != ours.get(app)

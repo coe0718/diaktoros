@@ -15,13 +15,13 @@ import subprocess
 from .. import (
     config,
     route_intent,
-    route_rebind,
     routes,
     util,
 )
 from ..gate import shims as gate_shims
 from . import common as cli_common
 from . import init_interrupt
+from . import init_routes
 from . import seat_flags
 from ..config import credentials
 from ..config import install_marker
@@ -724,7 +724,7 @@ def _init_take_back_config(path, previous_config) -> None:
         cli_common._restore_config(path, previous_config)
 
 
-def _init_write(loop: dict, previous_config, previous_routes: dict) -> tuple | int:
+def _init_write(loop: dict, previous_config, receipt) -> tuple | int:
     """``(path, written_routes)``, or 2 with both taken back."""
     try:
         path = cli_common._write_config(loop)
@@ -739,31 +739,39 @@ def _init_write(loop: dict, previous_config, previous_routes: dict) -> tuple | i
     print("  credentials: " + " · ".join(cli_common._credential_lines(loop)))
     # A route that fails to land must not leave a loop installed with half its seats woken: the
     # config `init` just wrote and any route it just added are taken back out again, so a second
-    # `init` starts from clean rather than from a loop nobody can see.
-    with route_rebind.rebinding(loop):
-        # This step's rollback restores the routes as read under the lock (#2996 review F5).
-        held = {name: routes.route(name) for name in previous_routes}
+    # `init` starts from clean rather than from a loop nobody can see. The plugin's private copy
+    # of what it wrote (secret included) is part of the same transaction: self-heal restores
+    # from it, so it must never describe routes that failed. The receipt is what a later step's
+    # rollback takes back (#2996 review F5, F6).
+    undone = []
+
+    def undo():
+        if receipt.held is not None:        # None: the lock was never taken, no route written
+            routes.restore_entries(receipt.held)
+        _init_take_back_config(path, previous_config)
+        undone.append(True)
+    try:
+        written_routes = init_routes.write(
+            loop, receipt, lambda: cli_common._install_routes(loop).values(), undo)
+    except Exception as exc:
+        failure = exc
         try:
-            written_routes = list(cli_common._install_routes(loop).values())
-            # The plugin's private copy of what it just wrote (secret included) is part of the same
-            # transaction: self-heal restores from it, so it must never describe routes that failed.
-            route_intent.record_live(loop, written_routes, replace=True)
-        except Exception as exc:
-            try:
-                routes.restore_entries(held)
-                _init_take_back_config(path, previous_config)
-            except Exception as rollback_exc:
-                print(f"ROLLBACK FAILED: {rollback_exc} — inspect config and routes manually")
-                return 2
-            print(f"route install FAILED: {exc}")
-            print("  previous config and routes restored; fix the registry and re-run init")
+            if not undone and receipt.held is None:
+                undo()
+        except Exception as rollback_exc:
+            failure = rollback_exc
+        if not undone:
+            print(f"ROLLBACK FAILED: {failure} — inspect config and routes manually")
             return 2
+        print(f"route install FAILED: {exc}")
+        print("  previous config and routes restored; fix the registry and re-run init")
+        return 2
     for name in written_routes:
         print(f"route written: {name}")
     return path, written_routes
 
 
-def _init_install_hooks(args, loop: dict, path, previous_config, previous_routes: dict,
+def _init_install_hooks(args, loop: dict, path, previous_config, receipt,
                         written_routes: list) -> list[str] | int:
     """The hooks' lines (none without ``--hooks``), or 2 with everything taken back."""
     try:
@@ -772,7 +780,7 @@ def _init_install_hooks(args, loop: dict, path, previous_config, previous_routes
     except Exception as exc:
         failed = []
         try:
-            routes.restore_entries(previous_routes)
+            init_routes.take_back(loop, receipt)
         except Exception as rollback_exc:
             failed.append(f"routes: {rollback_exc}")
         try:
@@ -852,7 +860,7 @@ def _init_next_steps(args, loop: dict) -> None:
           "GH_TOKEN.")
 
 
-def _init_install_shims(loop: dict, path, previous_config, previous_routes: dict,
+def _init_install_shims(loop: dict, path, previous_config, receipt,
                         written_routes: list) -> int | None:
     """The gate shims; 2 with the shims, routes and config taken back when one cannot be written.
 
@@ -868,7 +876,7 @@ def _init_install_shims(loop: dict, path, previous_config, previous_routes: dict
         for what, undo in (
                 ("gate shims", lambda: gate_shims.remove(loop, [
                     other for other in config.all_loops() if other["id"] != loop["id"]])),
-                ("routes", lambda: routes.restore_entries(previous_routes)),
+                ("routes", lambda: init_routes.take_back(loop, receipt)),
                 ("route intent", lambda: route_intent.forget(loop, written_routes)),
                 ("config", lambda: _init_take_back_config(path, previous_config))):
             try:
@@ -905,24 +913,24 @@ def _init_install(args, raw: dict) -> tuple | int:
     if (code := _init_preflight(args, loop)) is not None:
         return code
     previous_config = None
-    previous_routes = {name: routes.route(name) for name in cli_common._routes_of(loop).values()}
+    receipt = init_routes.Receipt(cli_common._routes_of(loop).values())
     hooking, was = False, init_interrupt.before(loop)
     with install_marker.marked(loop["id"]) as finished:
         try:
-            if isinstance(written := _init_write(loop, previous_config, previous_routes), int):
+            if isinstance(written := _init_write(loop, previous_config, receipt), int):
                 return written
             path, written_routes = written
-            if (code := _init_install_shims(loop, path, previous_config, previous_routes,
+            if (code := _init_install_shims(loop, path, previous_config, receipt,
                                             written_routes)) is not None:
                 return code
             hooking = bool(args.hooks)   # set before the step: no hook is made without it
-            hook_lines = _init_install_hooks(args, loop, path, previous_config, previous_routes,
+            hook_lines = _init_install_hooks(args, loop, path, previous_config, receipt,
                                              written_routes)
             if isinstance(hook_lines, int):
                 return hook_lines
             still_marked = finished()
         except KeyboardInterrupt:
-            init_interrupt.take_back(loop, previous_routes, was,
+            init_interrupt.take_back(loop, receipt, was,
                                      hooks_as=args.admin_token, hooking=hooking)
             raise
         if still_marked:

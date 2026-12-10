@@ -218,16 +218,17 @@ def _write(target: pathlib.Path, loop: dict, entries: dict, written=None) -> Non
     atomic_write(target, body)
 
 
-def record(loop: dict, entries: dict, *, replace: bool = False) -> None:
+def record(loop: dict, entries: dict, *, replace: bool = False, written=None) -> None:
     """Remember routes the plugin just wrote (name → entry). ``replace`` drops every other name.
 
     A malformed existing record is replaced only with ``replace``: a merge into bytes nobody can
     read would silently forget the routes it held. A record of an App's route is every sharing
     loop's (``_share``): all are written, or on a failure each one written is put back before
     this raises, so the caller's rollback of the registry leaves no record ahead of it (#2996
-    review F4).
+    review F4). ``written``, when given, is filled with each record written, so a caller that
+    takes its step back later can put them back too (``cli.init_routes``, #2996 review F6).
     """
-    written: list = []
+    written = [] if written is None else written
     try:
         _record(loop, entries, replace, written)
         _share(loop, entries, written)
@@ -271,13 +272,15 @@ def _share(loop: dict, entries: dict, written: list) -> None:
                 _write(target, other, {**current, app: dict(entries[app])}, written)
 
 
-def _put_back(written: list) -> list[str]:
+def _put_back(written: list, keep=None) -> list[str]:
     """Each record ``record`` wrote, back to its bytes before (none: removed); the paths that
-    could not be."""
+    could not be. ``keep(owner)``, asked under the record's lock, leaves one as it is."""
     unrestored = []
     for owner, target, before in reversed(written):
         try:
             with _lock(owner):
+                if keep is not None and keep(owner):
+                    continue
                 if before is None:
                     target.unlink(missing_ok=True)
                 else:
@@ -300,11 +303,11 @@ def forget(loop: dict, names) -> None:
         _write(target, loop, {k: v for k, v in current.items() if k not in names})
 
 
-def record_live(loop: dict, names, *, replace: bool = False) -> None:
+def record_live(loop: dict, names, *, replace: bool = False, written=None) -> None:
     """Record the registry's current entries for ``names`` (read back after a plugin write)."""
     registry = routes.all_routes()
     record(loop, {name: registry[name] for name in names
-                  if isinstance(registry.get(name), dict)}, replace=replace)
+                  if isinstance(registry.get(name), dict)}, replace=replace, written=written)
 
 
 def _adoptable(loop: dict, registry: dict, known: dict) -> dict:
