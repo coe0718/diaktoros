@@ -8,8 +8,6 @@ import pathlib
 from .. import (
     config,
     observer,
-    prompts,
-    route_intent,
     routes,
     state as state_mod,
     toolchains,
@@ -17,10 +15,9 @@ from .. import (
 
     watch_sweep_ingress,
 )
-from ..gate import shims as gate_shims
 from . import common as cli_common
 from . import identity_command, merge_check_off
-from . import set_adjudication
+from . import set_adjudication, set_routes
 from . import triage_command
 from ..config import credentials
 from ..config import lists
@@ -28,8 +25,7 @@ from ..config import prices
 from .common import BRANCH_PUSH_REFUSAL
 
 
-class _Refused(Exception):
-    """A ``set`` step refused and has said why; ``cmd_set`` returns 2 (#1349)."""
+_Refused = set_routes.Refused
 
 
 def _load_loop(args) -> dict:
@@ -567,103 +563,6 @@ def _observer_move(loop: dict, updated: dict, freed: str = "") -> tuple:
     return before, after, destination_changed, urgent_changed
 
 
-def _observer_route(loop: dict, updated: dict, before: dict, after: dict,
-                    destination_changed: bool) -> bool:
-    """Write the observer's route and its intent when its destination moves; False when a
-    shim could not be written."""
-    shims_ok = True
-    if destination_changed and after:
-        name = after["route"]
-        existing = routes.route(name)
-        try:
-            host = config.webhook_host(updated.get("host"), required=True)
-            written = routes.new_route(name, profile=config.seat_profile(updated, "observer"),
-                                       prompt=prompts.OBSERVER,
-                                       events=["pull_request"], script="observe.py",
-                                       deliver=after["deliver"], deliver_only=True, host=host,
-                                       description=f"{updated['repo']} — read-only observer feed")
-        except (OSError, ValueError, config.ConfigError) as exc:
-            print(f"observer route could not be reconciled; loop config unchanged: {exc}")
-            raise _Refused
-        try:
-            route_intent.record(updated, {name: written})
-        except (OSError, ValueError) as exc:
-            # Without the record, self-heal would put the *old* route back: undo the route too.
-            try:
-                routes.restore_entries({name: existing})
-            except (OSError, ValueError) as rollback_exc:
-                print(f"ROLLBACK FAILED: {rollback_exc} — inspect route {name!r} manually")
-            print(f"observer route intent could not be recorded; loop config unchanged: {exc}")
-            raise _Refused
-        shims_ok = cli_common._install_shims(updated)
-    return shims_ok
-
-
-def _urgent_route(loop: dict, updated: dict, before: dict, after: dict, urgent_changed: bool,
-                  shims_ok: bool) -> bool:
-    """Write the observer's urgent route when it changes."""
-    if urgent_changed and after.get("urgent_route"):
-        urgent = after["urgent_route"]
-        try:
-            host = config.webhook_host(updated.get("host"), required=True)
-            written = routes.new_route(
-                urgent, profile=config.seat_profile(updated, "observer_urgent"),
-                prompt=prompts.OBSERVER, events=["pull_request"], script="observe.py",
-                deliver=after.get("urgent_deliver") or after["deliver"], deliver_only=True,
-                host=host, description=f"{updated['repo']} — read-only observer feed: urgent "
-                                       "notices only")
-            route_intent.record(updated, {urgent: written})
-        except (OSError, ValueError, config.ConfigError) as exc:
-            print(f"observer urgent route could not be reconciled; loop config unchanged: {exc}")
-            raise _Refused
-        shims_ok = cli_common._install_shims(updated) and shims_ok
-    return shims_ok
-
-
-def _app_route(loop: dict, updated: dict, app_route: str) -> list:
-    """Install the App's route with the config (#1239), both restored on failure; returns the
-    shim lines to print."""
-    shim_lines = []
-    if app_route and app_route != config.app_route(loop):
-        loop_file = config.config_dir() / f"{updated['id']}.json"
-        previous_config = loop_file.read_bytes()
-        previous_route = routes.route(app_route)
-        try:
-            cli_common._write_config(updated)
-            cli_common._install_routes(updated, roles=("app",))
-            # The route runs gate_app.py from the default profile's scripts: without its shim
-            # the gateway resolves no script and drops every delivery.
-            shim_lines = gate_shims.install(updated, report=True)
-            route_intent.record_live(updated, [app_route])
-        except Exception as exc:
-            try:
-                routes.restore_entries({app_route: previous_route})
-                cli_common._restore_config(loop_file, previous_config)
-            except Exception as rollback_exc:
-                print(f"ROLLBACK FAILED: {rollback_exc} — inspect {loop_file} and route {app_route}")
-                raise _Refused
-            print(f"App route install FAILED: {exc}; config and route restored")
-            raise _Refused
-    return shim_lines
-
-
-def _retire_routes(updated: dict, before: dict, after: dict, destination_changed: bool) -> None:
-    """Remove the observer routes this change replaced; a failure only warns."""
-    if before.get("urgent_route") and before["urgent_route"] != after.get("urgent_route"):
-        try:
-            route_intent.forget(updated, [before["urgent_route"]])
-            routes.remove_route(before["urgent_route"])
-        except (OSError, ValueError) as exc:
-            print(f"warning: old urgent route {before['urgent_route']!r} remains; "
-                  f"remove it manually: {exc}")
-    if destination_changed and before.get("route") and before["route"] != after.get("route"):
-        try:
-            route_intent.forget(updated, [before["route"]])
-            routes.remove_route(before["route"])
-        except (OSError, ValueError) as exc:
-            print(f"warning: old observer route {before['route']!r} remains; remove it manually: {exc}")
-
-
 def _print_summary(loop: dict, updated: dict, path, changes: dict, seat_changes: dict,
                    budget_changes: dict, read_before: str, read_after: str, adj_before: str,
                    adj_after: str, app_route: str, shim_lines: list) -> None:
@@ -788,15 +687,15 @@ def _set(args) -> int:
     if (rc := set_adjudication._commit(adj)):
         return rc
     try:
-        shims_ok = _observer_route(loop, updated, before, after, destination_changed)
-        shims_ok = _urgent_route(loop, updated, before, after, urgent_changed, shims_ok)
-        shim_lines = _app_route(loop, updated, app_route)
+        shims_ok = set_routes.observer_route(loop, updated, before, after, destination_changed)
+        shims_ok = set_routes.urgent_route(loop, updated, before, after, urgent_changed, shims_ok)
+        shim_lines = set_routes.app_route(loop, updated, app_route)
     except _Refused:
         if adj:     # #2212
             print("  but the adjudication change above stays written")
         raise
     path = cli_common._write_config(updated)
-    _retire_routes(updated, before, after, destination_changed)
+    set_routes.retire_routes(updated, before, after, destination_changed)
     _print_summary(loop, updated, path, changes, seat_changes, budget_changes, read_before,
                    read_after, adj_before, adj_after, app_route, shim_lines)
     for line in cli_common._parallel_lines(updated):

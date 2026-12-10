@@ -16,7 +16,9 @@ never ran:
                   there now are this install's. Only looked for once the hook step began.
     gate shims    each file as it was: removed if it was not there, its bytes and mode put
                   back if it was. One that was there is never removed, whoever wrote it.
-    routes        each put back to what it was before (absent, on a first install).
+    routes        each put back to what it was before (absent, on a first install), with each
+                  sharing loop's record of it, under the rebind lock, unless a rebind has
+                  changed it since (``init_routes.take_back``, #2996 review F6).
     route intent  the plugin's own copy of those routes: the record as it was, or removed if
                   it was not there. Only forgetting the routes would leave an empty record.
     config        removed: init never runs over an existing one.
@@ -44,10 +46,11 @@ import os
 import pathlib
 import stat
 
-from .. import config, gh, route_intent, routes, util
+from .. import config, gh, route_intent, util
 from ..config import install_marker
 from ..gate import shims as gate_shims
 from . import common as cli_common
+from . import init_routes
 from .shield import GRACE, Stalled, bounded, shielded
 
 STEP_LIMIT = 10.0     # seconds for one step on this host (a file, a lock) before it is ended
@@ -138,18 +141,19 @@ def _restore_shims(shims: dict) -> None:
         raise config.ConfigError("not put back: " + ", ".join(failed))
 
 
-def take_back(loop: dict, previous_routes: dict, was: dict, *, hooks_as: str | None,
+def take_back(loop: dict, receipt, was: dict, *, hooks_as: str | None,
               hooking: bool) -> None:
     """Undo an interrupted install of ``loop`` and say what happened. The interrupt is the
-    caller's to re-raise. ``was`` is ``before(loop)``; ``hooking``: the hook step had begun
+    caller's to re-raise. ``receipt`` is init's ``init_routes.Receipt``; ``was`` is
+    ``before(loop)``; ``hooking``: the hook step had begun
     (``hooks_as`` is its login)."""
     if not os.path.lexists(install_marker.path(loop["id"])):
         print("\ninit interrupted after the install had finished: the loop is installed.")
         return
     steps = [
         ("gate shims", lambda: _restore_shims(was["shims"])),
-        ("routes", lambda: routes.restore_entries(previous_routes)),
-        ("route intent", lambda: _restore_intent(loop, was["intent"], list(previous_routes))),
+        ("routes", lambda: init_routes.take_back(loop, receipt)),
+        ("route intent", lambda: _restore_intent(loop, was["intent"], receipt.names)),
         ("config", lambda: (config.config_dir() / f"{loop['id']}.json").unlink(missing_ok=True)),
     ]
     if hooking:
