@@ -253,7 +253,8 @@ def _record(loop: dict, entries: dict, replace: bool = False, written=None) -> N
 def _share(loop: dict, entries: dict, written: list) -> None:
     """A rebind of an App's route (#1239) is every sharing loop's too: each other loop whose
     record holds that route records the new entry, or its heal would put the old one back
-    (#2996 review F1). Only a rebinder's record shares; a heal's adoption records for itself."""
+    (#2996 review F1). A record it cannot read fails the rebind (F10). Only a rebinder's record
+    shares; a heal's adoption records for itself."""
     app = routes_of(loop).get("app")
     if app not in entries:
         return
@@ -266,8 +267,10 @@ def _share(loop: dict, entries: dict, written: list) -> None:
         with _lock(other) as target:
             try:
                 current = load(other)
-            except IntentError:
-                continue                # its own heal reports an unreadable record and heals nothing
+            except IntentError as exc:  # may hold the old entry, and read again by its next heal:
+                raise IntentError(      # fail the rebind, never skip the record (#2996 review F10)
+                    f"cannot bring loop {other.get('id')!r}'s record of route {app!r} up to "
+                    f"this rebind: {exc}") from exc
             if isinstance(current, dict) and app in current:
                 _write(target, other, {**current, app: dict(entries[app])}, written)
 

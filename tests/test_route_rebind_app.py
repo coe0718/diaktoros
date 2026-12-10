@@ -114,6 +114,30 @@ class SharedAppRoute(unittest.TestCase):
             self.write(["pull_request", "issues"])
             route_intent.record_live(self.a, [APP])
 
+    def test_a_sharing_record_unreadable_just_then_fails_the_rebind(self):
+        """Round 8, F10: a sharing record that could not be read was skipped, so the rebind went
+        through with that record still holding the old entry; once it read again, that loop's
+        heal put the old entry back over the rebind. Now ``record`` fails, and the caller rolls
+        the registry back with the records."""
+        old, real = ["pull_request"], route_intent.load
+
+        def load(loop):
+            if loop["id"] == "gadgets":
+                raise route_intent.IntentError("gadgets record is unreadable (EIO)")
+            return real(loop)
+
+        with route_rebind.rebinding(self.a), mock.patch.object(route_intent, "load", load):
+            previous = routes.route(APP)
+            self.write(["pull_request", "issues"])
+            with self.assertRaisesRegex(route_intent.IntentError, "gadgets.*unreadable"):
+                route_intent.record_live(self.a, [APP])
+            routes.restore_entries({APP: previous})   # the caller's rollback (set, apply)
+        for loop in (self.a, self.b):                   # the read works again from here
+            self.assertEqual(route_intent.load(loop)[APP]["events"], old)
+        for loop in (self.b, self.a, self.b):
+            self.assertEqual(route_intent.heal(loop), [], loop["id"])
+        self.assertEqual(self.live()["events"], old)
+
     def test_a_loop_whose_record_lacks_the_route_is_not_given_it(self):
         """Sharing brings a record up to the rebind; it never adds a route the record lacks
         (that loop's own heal adopts it, or the operator moved it off the App)."""
