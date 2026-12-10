@@ -24,13 +24,18 @@ two still agree and no heal puts init's entry back unreported (#2996 review F8).
 records are put back all or none, so one that fails leaves none of the others holding the old
 entry for its heal to put back over the route (#2996 review F9). This loop's own record is not touched
 here: the loop is going away, and each caller already removes or restores it.
+
+A route step interrupted while the registry could not be read does not know what it wrote. Its
+App route is then judged by the sharing records, since a sharing loop's rebind records itself in
+all of them: still at ``held``, the live entry is init's; all at the live entry, rebound since;
+anything else is reported and the route left as it is (#3001 review F3).
 """
 from __future__ import annotations
 
 import contextlib
 import json
 
-from .. import route_intent, route_rebind, routes
+from .. import config, route_intent, route_rebind, routes
 
 
 class Receipt:
@@ -67,8 +72,8 @@ def write(loop: dict, receipt: Receipt, install, undo) -> list:
 
 def _written_so_far(receipt: Receipt) -> dict | None:
     """The routes init's interrupted route step had written: each one now live that differs
-    from what it held, read under the lock. ``None`` (all of it init's) if the registry can't be
-    read just then: ``routes.all_routes`` reads an unreadable registry as empty, which would
+    from what it held, read under the lock. ``None`` (unknown: see ``_unread_app``) if the
+    registry can't be read just then: ``routes.all_routes`` reads an unreadable registry as empty, which would
     say init wrote nothing and leave its routes live (#3001 review F1)."""
     path = routes.subs_path()
     try:
@@ -87,17 +92,22 @@ def take_back(loop: dict, receipt: Receipt) -> None:
     Raises ``IntentError`` naming what could not be put back, after trying all of it."""
     if receipt.held is None:
         return                          # the route step never ran: nothing of init's to take back
+    app = route_intent.routes_of(loop).get("app")
     with route_rebind.rebinding(loop):
-        put, kept = {}, []
+        put, kept, unread = {}, [], "init"
+        if receipt.ours is None and app in receipt.held:
+            unread = _unread_app(loop, receipt, app)
         for name, before in receipt.held.items():
-            if receipt.ours is None:    # interrupted inside the route step: all of it is init's
-                put[name] = before
+            if receipt.ours is None:    # interrupted, registry unread: only the App route can be
+                if name != app or unread == "init":     # another loop's since (#3001 review F3)
+                    put[name] = before
+                elif unread == "rebound":
+                    kept.append(name)
             elif name in receipt.ours and routes.route(name) == receipt.ours[name]:
                 put[name] = before
             elif name in receipt.ours:
                 kept.append(name)
         unrestored, split = _put_back_shared(loop, receipt)
-        app = route_intent.routes_of(loop).get("app")
         # The sharing records still holding init's entry (#2996 review F8, F9) keep the App route
         # with them: put back alone, their next heal would put init's entry back live, unreported.
         left = app if unrestored and app in put else None
@@ -107,6 +117,10 @@ def take_back(loop: dict, receipt: Receipt) -> None:
             routes.restore_entries(put)
     for name in kept:
         print(f"  route {name}: rebound since init wrote it, so left as it is")
+    if unread not in ("init", "rebound"):       # only an interrupt leaves ours unset: no records
+        raise route_intent.IntentError(
+            f"could NOT tell whether route {app} is still init's (its interrupted route step "
+            f"could not read the registry, and {unread}): left as it is now, check it by hand")
     if unrestored:
         raise route_intent.IntentError(
             "could NOT put back the intent record(s) " + ", ".join(unrestored)
@@ -114,6 +128,30 @@ def take_back(loop: dict, receipt: Receipt) -> None:
                "restore them and it by hand" if left and split else
                f"; route {left} left as init wrote it, to match them: restore both by hand"
                if left else ""))
+
+
+def _unread_app(loop: dict, receipt: Receipt, app: str) -> str:
+    """Whose the live App route is, when the interrupted route step could not read what it wrote
+    (#3001 review F3): ``"init"`` (put it back), ``"rebound"`` (a sharing loop's since: keep it),
+    or why it cannot tell. Read under the rebind lock, so no rebind is half done. A sharing loop's
+    rebind records the new entry in every record holding the route (``route_intent._share``)."""
+    live, before = routes.route(app), receipt.held.get(app)
+    if live == before:
+        return "init"                   # nothing of init's is live: putting it back is a no-op
+    if any(target != route_intent.path(loop) for _, target, _ in receipt.records):
+        return "it had begun recording it in the sharing loops"
+    try:
+        held = [record.get(app) for other in config.all_loops()
+                if other.get("state_dir") and route_intent.routes_of(other).get("app") == app
+                and route_intent.path(other) != route_intent.path(loop)
+                for record in [route_intent.load(other)] if isinstance(record, dict) and app in record]
+    except (config.ConfigError, route_intent.IntentError) as exc:
+        return f"a sharing loop's record could not be read ({exc})"
+    if all(entry == before for entry in held):
+        return "init"                   # no sharing loop rebound it: the live entry is init's
+    if all(entry == live for entry in held):
+        return "rebound"
+    return "the sharing loops' records disagree on it"
 
 
 def _put_back_shared(loop: dict, receipt: Receipt) -> tuple[list[str], bool]:

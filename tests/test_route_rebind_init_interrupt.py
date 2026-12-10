@@ -5,7 +5,8 @@ rebind lock with ``receipt.ours`` unset. The interrupt rollback runs later, afte
 go, and read the unset receipt as "all of it is init's": it put the snapshot from before init back
 unconditionally, over a rebind another loop sharing the App route had completed in between. The
 route step now notes what it had written before the interrupt leaves the lock, from a strict read
-of the registry: one it cannot read just then leaves everything counted as init's (#3001 review F1).
+of the registry (#3001 review F1). If it cannot read it just then, the rollback judges the App
+route by the sharing records, and reports it when they cannot say (#3001 review F3, F4).
 """
 from __future__ import annotations
 
@@ -49,8 +50,9 @@ class InterruptedRouteStep(unittest.TestCase):
         self.config = pathlib.Path(tmp.name) / "widgets.json"
         self.config.write_text("{}")
 
-    def interrupt_route_step(self, after_write=None):
-        """init's route step, with Ctrl-C after its App registry write (and ``after_write``)."""
+    def interrupt_route_step(self, after_write=None, mend=None):
+        """init's route step, with Ctrl-C after its App registry write (and ``after_write``);
+        ``mend`` runs once the interrupt has left the step."""
         self.receipt = init_routes.Receipt([APP])
 
         def install():
@@ -61,6 +63,8 @@ class InterruptedRouteStep(unittest.TestCase):
 
         with self.assertRaises(KeyboardInterrupt):
             init_routes.write(self.a, self.receipt, install, self.fail)
+        if mend:
+            mend()
         self.assertEqual(self.live()["events"], NEW)
 
     def assert_settled(self, events):
@@ -87,22 +91,48 @@ class InterruptedRouteStep(unittest.TestCase):
         self.assertNotIn("ROLLBACK FAILED", self.interrupted())
         self.assert_settled(OLD)
 
+    def interrupt_unreadable(self):
+        """The registry unreadable from the App route's write until the interrupt has left the
+        step (a directory in its place), for every way of reading it (#3001 review F4)."""
+        subs, aside = routes.subs_path(), routes.subs_path().with_name("aside")
+
+        def broken():
+            subs.rename(aside)
+            subs.mkdir()
+            self.assertEqual(routes.all_routes(), {})        # the old read: "nothing written"
+            with self.assertRaises(OSError):
+                routes._parse_for_write(subs, subs.read_bytes())
+
+        self.interrupt_route_step(after_write=broken, mend=lambda: (subs.rmdir(), aside.rename(subs)))
+        self.assertIsNone(self.receipt.ours)
+
     def test_a_registry_unreadable_at_the_interrupt_is_not_read_as_empty(self):
         """#3001 review F1: ``routes.all_routes`` reads an unreadable registry as empty, so the
         step noted nothing written and the rollback left init's route live, ahead of the sharing
-        records, for their next heal to put back. Unread, all of it counts as init's."""
-        real, broken = pathlib.Path.read_bytes, []
-
-        def read_bytes(path):
-            if broken and path == routes.subs_path():
-                raise OSError(5, "Input/output error")
-            return real(path)
-
-        with mock.patch.object(pathlib.Path, "read_bytes", read_bytes):
-            self.interrupt_route_step(after_write=lambda: broken.append(True))
-        self.assertIsNone(self.receipt.ours)
+        records, for their next heal to put back. Unread, the sharing records still at the route
+        from before init say the live one is init's."""
+        self.interrupt_unreadable()
         self.assertNotIn("ROLLBACK FAILED", self.interrupted())
         self.assert_settled(OLD)
+
+    def test_a_rebind_after_an_unread_interrupt_is_kept(self):
+        """#3001 review F3: unread, the rollback put the route from before init back over a
+        rebind completed since. Both sharing records hold the live route: it was rebound."""
+        self.interrupt_unreadable()
+        self.rebind_through_b()
+        out = self.interrupted()
+        self.assertNotIn("ROLLBACK FAILED", out)
+        self.assertIn(f"route {APP}: rebound since init wrote it, so left as it is", out)
+        self.assert_settled(NEWER)
+
+    def test_an_unread_interrupt_the_records_cannot_settle_is_reported(self):
+        """Unread, with the sharing records disagreeing, the route is left as it is, and said."""
+        self.interrupt_unreadable()
+        route_intent.record(self.c, {APP: dict(self.live(), events=NEWER)})
+        out = self.interrupted()
+        self.assertIn("ROLLBACK FAILED", out)
+        self.assertIn(f"could NOT tell whether route {APP} is still init's", out)
+        self.assertEqual(self.live()["events"], NEW)
 
 
 if __name__ == "__main__":
