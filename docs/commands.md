@@ -2282,8 +2282,9 @@ ruled round's two REJECTs, the one that granted the round and the one that ended
 must-do list, as the list of what's still required. When the restarted fixer asks a question or
 posts a plan, or comments and a maintainer replies, the resumed turn is still a restart: the
 checks below run again, and it starts from the same head. If it pushed its branch but stopped before
-opening its PR, `hermes dk continue` opens that PR, saying which one it restarts; the closed PR,
-which GitHub lists for the same branch name, isn't taken for it.
+opening its PR, `hermes dk continue` opens that PR, saying which one it restarts. The closed PRs
+GitHub lists for the same branch name, the one it restarts and any earlier fix of the issue the
+ledger records, aren't taken for it.
 
 Before it queues anything, it checks:
 - the issue can still be fixed (open, by an allowed author, with the fix label);

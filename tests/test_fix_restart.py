@@ -548,7 +548,7 @@ class Continue(tcr.Continue):
         self.assertTrue(ok, lines)
         self.assertEqual(self.writes, ["open_pr", "request_review"])
         self.assertEqual(self.opened[0]["restarts"], PR)
-        self.assertIn("PR #9 is the closed PR this fix restarts from: not this run's", lines)
+        self.assertIn("PR #9 closed: the PR this fix restarts from, not this run's", lines)
         self.assertEqual((self.fix()["state"], self.fix()["pr_number"]), ("requested", 77))
 
     def test_its_own_pr_is_found_past_the_closed_one(self):
@@ -558,6 +558,49 @@ class Continue(tcr.Continue):
         ok, lines = continue_run.run(self.loop, self.sup, self.run_id)
         self.assertTrue(ok, lines)
         self.assertEqual(self.writes, ["request_review"])
+
+    def earlier_fix(self, pr):
+        """An earlier issue fix of #12 that opened ``pr``, in the ledger."""
+        with ledger.connect(self.db) as con:
+            con.execute("INSERT INTO issue_fixes(run_id,repo,number,base,kind,branch,state,"
+                        "pr_number,created,updated) VALUES(?,?,12,?,'pr',?,'requested',?,1,1)",
+                        (f"f{pr}", tif.REPO, tif.BASE, BRANCH, pr))
+
+    def test_successive_restarts_leave_every_earlier_closed_fix_pr_out(self):
+        # Review of #3002, round 4, F5: #8 was the first fix, #9 restarted it, this run
+        # restarts #9. GitHub lists both for the one branch name.
+        self.earlier_fix(8)
+        self.earlier_fix(PR)
+        self.prs = [self.pr(8, state="closed", head={"sha": "8" * 40}), self.old_pr()]
+        ok, lines = continue_run.run(self.loop, self.sup, self.run_id)
+        self.assertTrue(ok, lines)
+        self.assertEqual(self.writes, ["open_pr", "request_review"])
+        self.assertEqual(self.opened[0]["restarts"], PR)
+        self.assertIn("PR #8, PR #9 closed: the PRs this fix restarts from, not this run's", lines)
+        self.prs = [self.pr(8, state="closed", head={"sha": "8" * 40}), self.old_pr(), self.pr(5)]
+        with ledger.connect(self.db) as con:
+            con.execute("UPDATE issue_fixes SET state='opened', pr_number=5 WHERE run_id=?",
+                        (self.run_id,))
+        self.writes = []
+        ok, lines = continue_run.run(self.loop, self.sup, self.run_id)   # its own PR is found
+        self.assertTrue(ok, lines)
+        self.assertEqual(self.writes, ["request_review"])
+
+    def test_an_earlier_pr_is_left_out_only_when_the_ledger_has_it_closed_and_unmerged(self):
+        self.earlier_fix(PR)
+        for case, earlier, pr in (
+                ("not in the ledger", False, self.pr(8, state="closed")),
+                ("reopened", True, self.pr(8, head={"sha": "8" * 40})),
+                ("merged", True, self.pr(8, state="closed", merged_at="2026-12-01T00:00:00Z"))):
+            with self.subTest(case=case):
+                with ledger.connect(self.db) as con:
+                    con.execute("DELETE FROM issue_fixes WHERE run_id='f8'")
+                if earlier:
+                    self.earlier_fix(8)
+                self.prs, self.writes = [pr, self.old_pr()], []
+                ok, lines = continue_run.run(self.loop, self.sup, self.run_id)
+                self.assertFalse(ok)
+                self.assertEqual(self.writes, [])
 
     def test_only_the_closed_pr_at_the_runs_own_head_is_left_out(self):
         for case, pr in (("reopened", self.old_pr(state="open")),

@@ -91,7 +91,7 @@ def inspect(loop: dict, sup, run_id: str) -> dict:
         elif sha != fix["new_head"]:
             conflicts.append(f"{branch} is at {str(sha)[:7]}, the ledger recorded "
                              f"{fix['new_head'][:7]}")
-    pr = _branch_pr(loop, plan, sha)
+    pr = _branch_pr(loop, sup, plan, sha)
     if conflicts:
         return plan
     if sha is None:
@@ -105,7 +105,7 @@ def inspect(loop: dict, sup, run_id: str) -> dict:
     return plan
 
 
-def _branch_pr(loop: dict, plan: dict, sha: str | None) -> dict | None:
+def _branch_pr(loop: dict, sup, plan: dict, sha: str | None) -> dict | None:
     """GitHub's one PR for the fix branch (``_check_pr`` says how it disagrees with the records),
     or None; more than one, or a listing that can't be read, is a conflict in ``plan``."""
     fix, conflicts = plan["fix"], plan["conflicts"]
@@ -114,7 +114,7 @@ def _branch_pr(loop: dict, plan: dict, sha: str | None) -> dict | None:
                               f"{quote(repo.split('/')[0] + ':' + branch, safe='')}")
     if not isinstance(prs, list) or err:
         conflicts.append(f"could not list PRs for {branch}: {err or 'unreadable'}")
-    elif len(prs := _without_restarted(plan, prs)) > 1:
+    elif len(prs := _without_restarted(sup, plan, prs)) > 1:
         conflicts.append("more than one PR has this branch: "
                          + ", ".join(f"#{p.get('number')}" for p in prs if isinstance(p, dict)))
     elif prs and isinstance(prs[0], dict):
@@ -126,19 +126,33 @@ def _branch_pr(loop: dict, plan: dict, sha: str | None) -> dict | None:
     return None
 
 
-def _without_restarted(plan: dict, prs: list) -> list:
-    """The branch's PRs, less the closed one a restarted fix (#2794) started from: that fix
-    reuses its branch name, so GitHub lists the old PR for it too, and it is never this run's
-    (#3002 review F5). Only that PR, closed, at the head the run started from, is left out."""
-    run = plan["run"]
+def _without_restarted(sup, plan: dict, prs: list) -> list:
+    """The branch's PRs, less the closed ones a restarted fix (#2794) leaves behind: it reuses
+    the issue's branch name, so GitHub lists the PR it restarts from too, and after successive
+    restarts every earlier one (#3002 review F5, rounds 3 and 4). None is ever this run's. Left
+    out, for a restart run only: the PR it restarts from, closed, unmerged, at the head the run
+    started from; and any other closed, unmerged PR the ledger records as an earlier issue fix of
+    this issue. A reopened one, a merged one, or one the ledger doesn't know stays a conflict."""
+    run, fix = plan["run"], plan["fix"]
     restart = fix_restart.from_pr(run.get("turn_key"))
     if restart is None:
         return prs
-    old = [p for p in prs if isinstance(p, dict) and p.get("number") == restart
-           and p.get("state") == "closed" and (p.get("head") or {}).get("sha") == run["head"]]
+    with sup._connect() as con:
+        earlier = {n for (n,) in con.execute(
+            "SELECT pr_number FROM issue_fixes WHERE repo=? AND number=? AND run_id!=? AND "
+            "pr_number IS NOT NULL", (fix["repo"], fix["number"], run["id"]))}
+
+    def left_out(p) -> bool:
+        if not isinstance(p, dict) or p.get("state") != "closed" or p.get("merged_at"):
+            return False
+        if p.get("number") == restart:
+            return (p.get("head") or {}).get("sha") == run["head"]
+        return p.get("number") in earlier
+    old = [p for p in prs if left_out(p)]
     if old:
-        plan["facts"].append(f"PR #{restart} is the closed PR this fix restarts from: not this "
-                             "run's")
+        plan["facts"].append(", ".join(f"PR #{p.get('number')}" for p in old) + " closed: "
+                             f"the PR{'s' if len(old) > 1 else ''} this fix restarts from, "
+                             "not this run's")
     return [p for p in prs if not any(p is o for o in old)]
 
 
