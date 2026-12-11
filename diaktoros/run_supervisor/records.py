@@ -513,12 +513,17 @@ class LedgerRecords(ShadowIssueRecords):
             util.log(f"operator action {action} on {repo}#{pr} not recorded: {exc}")
 
     def issue_fix_prs(self, repo: str, number: int) -> list[int]:
-        """The PRs issue-fix runs opened for issue ``number``, newest first (#671)."""
+        """The PRs issue-fix runs opened for issue ``number``, newest first (#671): its own, and
+        a batch's whose turn key names it as a member (#2565)."""
+        from .. import fix_batch
         with self._connect() as con:
-            rows = con.execute("SELECT pr_number FROM issue_fixes WHERE repo=? AND number=? "
-                               "AND kind='pr' AND pr_number IS NOT NULL ORDER BY created DESC",
+            rows = con.execute("SELECT f.pr_number, f.number, r.turn_key FROM issue_fixes f "
+                               "LEFT JOIN runs r ON r.id=f.run_id WHERE f.repo=? AND "
+                               "(f.number=? OR r.turn_key LIKE 'batch:%') AND f.kind='pr' AND "
+                               "f.pr_number IS NOT NULL ORDER BY f.created DESC",
                                (repo, number)).fetchall()
-        return [row[0] for row in rows]
+        return [pr for pr, primary, key in rows
+                if primary == number or number in fix_batch.members(key)]
 
     def issue_fix_comment_waits(self, repo: str, since: float) -> list[dict]:
         """The issues whose latest issue-fix write is a comment posted since ``since`` (#663):

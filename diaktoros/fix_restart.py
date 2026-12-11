@@ -55,6 +55,12 @@ def resumes(loop: dict, issue: int) -> int | None:
     fix (or there is none, or no ledger at all: no run is on record): a resumed turn carries on
     as that run did. A ledger that is there but can't be read raises (``sqlite3.Error``), so the
     resume waits rather than restarting from the base."""
+    return from_pr(last_key(loop, issue))
+
+
+def last_key(loop: dict, issue: int) -> str | None:
+    """The turn key of the issue's newest fix run (``resumes``; a batch's too, #2565); None when
+    there is none or no ledger. A ledger that is there but can't be read raises."""
     from .run_supervisor import production_ledger
     from .run_supervisor.views import read_only_connect
     con = read_only_connect(production_ledger())
@@ -66,7 +72,7 @@ def resumes(loop: dict, issue: int) -> int | None:
                           (loop["repo"], issue)).fetchone()
     finally:
         con.close()
-    return from_pr(row[0]) if row is not None else None
+    return row[0] if row is not None else None
 
 
 def of_row(row) -> int | None:

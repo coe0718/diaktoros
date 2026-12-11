@@ -49,19 +49,28 @@ def queue_fix(loop: dict, number: int, turn_key: str = "issue-fix",
     before it may start, so a close in that window ends it before launch (``fix_settle``).
     With ``resume`` (an answered ask or reply carries on the issue's last fix run), a run that
     restarted from a closed PR resumes as one (#2794, #3002 review F4): the restart's checks run
-    again and the turn is queued at that PR's head (``fix_restart.resumes``).
+    again and the turn is queued at that PR's head (``fix_restart.resumes``). A batch (#2565)
+    resumes as the same batch, its members checked again (``fix_batch.check``).
 
-    Raises ``RuntimeError`` when the base is unreadable, the ledger is, or the restart no longer
-    passes its checks; or whatever the enqueue raises.
+    Raises ``RuntimeError`` when the base is unreadable, the ledger is, or the restart or batch
+    no longer passes its checks; or whatever the enqueue raises.
     """
-    from . import fix_restart, fix_settle
-    restart = fix_restart.resumes(loop, number) if resume else None
+    from . import fix_batch, fix_restart, fix_settle
+    last = fix_restart.last_key(loop, number) if resume else None
+    restart, batch = fix_restart.from_pr(last), fix_batch.members(last)
     if restart is not None:
         try:
             base = fix_restart.check(loop, number, restart)
         except fix_restart.Refused as exc:
             raise RuntimeError(f"the fix restarted from #{restart} can't resume: {exc}") from None
         turn_key = fix_restart.resumed_key(restart, turn_key)
+    elif batch:
+        try:
+            base = fix_batch.check(loop, number, batch, resumed=True)
+        except fix_batch.Refused as exc:
+            raise RuntimeError(f"the batch with {', '.join(f'#{n}' for n in batch)} can't "
+                               f"resume: {exc}") from None
+        turn_key = fix_batch.resumed_key(batch, turn_key)
     else:
         base = _base_tip(loop)
     try:
@@ -175,9 +184,11 @@ def explain_lines(st, number: int, loop_id: str = "<loop>") -> list[str]:
 def explain_rows(loop: dict, st, number: int) -> list[tuple[str, str]]:
     """``explain``'s ``(label, line)`` rows when ``number`` may be an issue: ``held:`` for an ask
     or reply it waits on (``explain_lines``), then ``depends:`` for its declared dependencies and
-    waivers, the same sentences ``hermes dk depends --issue N`` prints (#1301)."""
-    from . import issue_deps
+    waivers, the same sentences ``hermes dk depends --issue N`` prints (#1301); ``batch:`` between
+    them for a batch fix it is in (#2565)."""
+    from . import fix_batch, issue_deps
     return ([("held:", line) for line in explain_lines(st, number, loop["id"])]
+            + [("batch:", line) for line in fix_batch.explain_lines(loop, number)]
             + [("depends:", line) for line in issue_deps.explain_lines(loop, st, number)])
 
 
@@ -410,6 +421,9 @@ def _release(loop: dict, st, number: int, lines: list[str], drop, pr: int, why: 
         drop(number)
         log(f"issue #{number}: open PR #{existing} already fixes it; held hand-off dropped")
         return
+    if _batched(loop, number) is not None:        # its PR drops this wait once it opens
+        log(f"issue #{number}: an unfinished batch fix covers it; release waits")
+        return
     present = {str((x or {}).get("name") or "").casefold()
                for x in live.get("labels") or [] if isinstance(x, dict)}
     auto = loop["triage"]["fix_label"].casefold() not in present   # no maintainer's label
@@ -431,6 +445,16 @@ def _release(loop: dict, st, number: int, lines: list[str], drop, pr: int, why: 
 
 
 AUTO_FIX_SEAT = "auto_fix"      # pacing counter key for automatic hand-offs (#232)
+
+
+def _batched(loop: dict, number: int) -> int | None:
+    """The primary of an unfinished batch fix (#2565) that ``number`` is a member of: a second
+    fix run of it would race the batch's. Raises ``RuntimeError`` when the ledger can't be read."""
+    from . import fix_batch
+    try:
+        return fix_batch.covering(loop, number)
+    except fix_batch.Refused as exc:
+        raise RuntimeError(str(exc)) from None
 
 
 def _capped(loop: dict) -> bool:
@@ -501,6 +525,9 @@ def hand_off(loop: dict, number: int, issue: dict, auto: bool) -> tuple[str, str
     if existing is not None:
         _skip_comment(loop, number, existing)
         return "skipped", f"open PR #{existing} already fixes it", "", ""
+    batched = _batched(loop, number)
+    if batched is not None:
+        return "skipped", f"the batch fix of #{batched} already covers it", "", ""
     try:
         origin = origin_pr(loop, number)             # a seat's finding (#324) ...
     except Exception as exc:

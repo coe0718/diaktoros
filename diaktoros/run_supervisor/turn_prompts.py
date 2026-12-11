@@ -608,16 +608,19 @@ def issue_fix_ready(loop: dict, row) -> dict:
 
     Read before anything else the launch does (#2248): a closed issue ends the turn here, with
     no base-tip read and no log line but its one cancellation line."""
+    from .. import fix_batch
     issue = issue_inputs.issue_fix_issue(loop, row['pr'])
     issue_inputs.issue_fix_dependencies(loop, row['pr'])
+    fix_batch.launch_check(loop, fix_batch.of_row(row))     # a batch's members too (#2565)
     return issue
 
 
 def issue_fix_prompt(loop: dict, row, issue: dict | None = None) -> str:
     """The issue-fix turn's prompt: host facts, then the issue's title and body as bounded data;
-    for a fix restarted from a closed PR (#2794), that PR's REJECT rulings last.
-    ``issue`` is ``issue_fix_ready``'s read when the caller already made it."""
-    from .. import fix_restart, issue_facts, prompts
+    for a fix restarted from a closed PR (#2794), that PR's REJECT rulings last; for a batch
+    (#2565), its other issues. ``issue`` is ``issue_fix_ready``'s read when the caller already
+    made it."""
+    from .. import fix_batch, fix_restart, issue_facts, prompts
     from ..config import ISSUE_FIX_BRANCH
     if issue is None:
         issue = issue_fix_ready(loop, row)
@@ -637,4 +640,6 @@ def issue_fix_prompt(loop: dict, row, issue: dict | None = None) -> str:
             + (f'\n\n(The body was clipped at {issue_inputs.TRIAGE_BODY_MAX} characters.)' if clipped else '')
             + issue_facts.comments_section(loop, row['pr'])
             + (fix_restart.rulings_section(loop, row['pr'], restart, row['head'])
-               if (restart := fix_restart.of_row(row)) else ''))
+               if (restart := fix_restart.of_row(row)) else '')
+            + (fix_batch.prompt_section(loop, row['pr'], batch)
+               if (batch := fix_batch.of_row(row)) else ''))

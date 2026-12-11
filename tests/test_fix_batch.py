@@ -1,0 +1,397 @@
+"""#2565: fix several related issues in one issue-fix turn and one PR.
+
+``hermes dk fix --issue A --with B [--with C]`` checks every issue as a single fix is checked, plus
+that none is already in an unfinished fix run or fixed by an open PR, then queues one turn for A
+with turn key ``batch:B,C``. The launch and the publication check the members again; the prompt
+shows them; the PR has a ``Fixes`` line for each and their labels; the ledger counts the PR for
+every member; and a member's own hand-off waits while the batch's run is unfinished.
+"""
+from __future__ import annotations
+
+import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import io
+import json
+import sys
+import time
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_issue_fix as tif  # noqa: E402
+from diaktoros import broker, continue_run, fix_batch, fix_hold, gate, gh  # noqa: E402
+from diaktoros import issue_facts, run_supervisor, safe_push, state as state_mod  # noqa: E402
+from diaktoros.broker import ipc as broker_ipc  # noqa: E402
+from diaktoros.cli import fix_command  # noqa: E402
+from diaktoros.run_supervisor import issue_inputs, turn_prompts  # noqa: E402
+from diaktoros.state import ledger  # noqa: E402
+
+A, B, C = 12, 13, 14
+
+
+def batch_issue(number, **changes):
+    found = tif.issue(number=number, **changes)
+    found["title"] = f"Issue {number}"
+    found["body"] = changes.get("body", f"Body of {number}.")
+    return found
+
+
+class Ledger(tif.Base):
+    """The run ledger ``self.db`` is the production one; GitHub answers each issue by number."""
+
+    def setUp(self):
+        super().setUp()
+        run_supervisor.Supervisor(self.db)
+        patch = mock.patch.object(run_supervisor, "production_ledger", return_value=self.db)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.issues = {n: batch_issue(n) for n in (A, B, C, 15)}
+        self.open_prs = []
+
+    def api(self, loop, path, method="GET", body=None, login=None):
+        if path == f"/repos/{tif.REPO}/git/ref/heads/main":
+            return {"ref": "refs/heads/main", "object": {"sha": tif.BASE}}
+        if path.startswith(f"/repos/{tif.REPO}/issues/") and path.count("/") == 5:
+            return self.issues.get(int(path.rsplit("/", 1)[1]))
+        return None
+
+    def github(self):
+        """GitHub as ``api`` and the open PR listing ``self.open_prs``, for the test's body."""
+        stack = mock.patch.multiple(gh, api=mock.Mock(side_effect=self.api),
+                                    open_prs_read=mock.Mock(side_effect=lambda loop:
+                                                            (self.open_prs, "")))
+        return stack
+
+    def fix_run(self, number, state="running", key="issue-fix"):
+        """An issue-fix run of ``number`` in ``state``, turn key ``key``."""
+        sup = run_supervisor.Supervisor(self.db)
+        sup.enqueue(f"{tif.REPO}:{number}:{tif.BASE}:issue_fixer:{key}", tif.REPO, number,
+                    tif.BASE, "issue_fixer", turn_key=key)
+        with ledger.connect(self.db) as con:
+            con.execute("UPDATE runs SET state=? WHERE pr=? AND turn_key=?", (state, number, key))
+            return con.execute("SELECT id FROM runs WHERE pr=? AND turn_key=?",
+                               (number, key)).fetchone()[0]
+
+    def runs(self):
+        with ledger.connect(self.db) as con:
+            return [tuple(r) for r in con.execute("SELECT pr, head, turn_key FROM runs WHERE "
+                                                  "seat='issue_fixer' ORDER BY rowid")]
+
+
+class Keys(unittest.TestCase):
+    def test_the_turn_key_carries_the_members_and_only_a_batch_has_them(self):
+        self.assertEqual(fix_batch.turn_key([B, C]), "batch:13,14")
+        for key, found in (("batch:13,14", (B, C)), ("batch:13", (B,)),
+                           ("batch:13,14:ask2", (B, C)), ("batch:13:reply99", (B,)),
+                           ("batch:13,13", ()), ("batch:13,14,15", ()), ("batch:", ()),
+                           ("batch:013", ()), ("batch:13:other1", ()), ("from-pr:9", ()),
+                           ("issue-fix", ()), (None, ())):
+            with self.subTest(key):
+                self.assertEqual(fix_batch.members(key), found)
+        self.assertEqual(fix_batch.resumed_key((B, C), "issue-fix:ask3"), "batch:13,14:ask3")
+        self.assertEqual(fix_batch.MAX_MEMBERS + 1, issue_facts.MAX_ISSUES)
+
+    def test_the_prs_labels_are_the_union_with_only_the_most_urgent_priority(self):
+        self.assertEqual(fix_batch.pr_labels([["bug", "P2", "webhooks"], ["Bug", "P1", "docs"],
+                                              ["P3"]]),
+                         ["bug", "webhooks", "P1", "docs"])
+        self.assertEqual(fix_batch.pr_labels([["bug"], ["docs"]]), ["bug", "docs"])
+
+
+class Command(Ledger):
+    def cli(self, *batch, from_pr=None):
+        out = io.StringIO()
+        args = SimpleNamespace(loop=None, issue=A, with_=list(batch), from_pr=from_pr)
+
+        def enqueue(loop, seat, number, head, turn_key=""):   # the ledger's own dedup
+            return run_supervisor.Supervisor(self.db).submit(
+                f"{loop['repo']}:{number}:{head}:{seat}:{turn_key}", loop["repo"], number, head,
+                seat, turn_key=turn_key)
+        with mock.patch("diaktoros.cli.operations._one_loop", return_value=self.loop), \
+                self.github(), mock.patch.object(gate, "enqueue_isolated", side_effect=enqueue), \
+                redirect_stdout(out):
+            return fix_command.cmd_fix(args), out.getvalue()
+
+    def test_it_queues_one_turn_for_the_primary_with_the_members_and_only_once(self):
+        code, said = self.cli(B, C)
+        self.assertEqual(code, 0, said)
+        self.assertIn("#12 with #13, #14: one fix queued from main at ccccccc", said)
+        again, said_again = self.cli(B, C)
+        self.assertEqual(again, 1)                 # its own unfinished run holds them now
+        self.assertIn("#12 is already in an unfinished fix run (the batch fix of #12)", said_again)
+        self.assertEqual(self.runs(), [(A, tif.BASE, "batch:13,14")])
+
+    def refused(self, *batch, why, **kw):
+        before = self.runs()
+        code, said = self.cli(*batch, **kw)
+        self.assertEqual(code, 1, said)
+        self.assertIn(why, said)
+        self.assertEqual(self.runs(), before)
+
+    def test_each_refusal_names_the_issue_and_the_check_that_failed(self):
+        cases = {
+            "closed": (lambda: self.issues[B].update(state="closed"),
+                       "#13 can't be fixed now: no longer eligible: the issue is no longer open"),
+            "no fix label": (lambda: self.issues[C].update(labels=[{"name": "bug"}]),
+                             "#14 can't be fixed now: no longer eligible"),
+            "plan-first": (lambda: self.issues[C].update(labels=[{"name": tif.LABEL},
+                                                                  {"name": "plan-first"}]),
+                           "#14 is plan-first and has no approved plan: fix it on its own"),
+            "open ask": (lambda: state_mod.state_for(self.loop).fix_ask_set(B, "question", 5,
+                                                                             "Which file?"),
+                         "#13 has an open question or plan from the fixer: answer it first"),
+            "open PR": (lambda: self.open_prs.append({"number": 40, "body": "Fixes #14"}),
+                        "#14 is already fixed by open PR #40"),
+            "own run": (lambda: self.fix_run(C, "pending"),
+                        "#14 is already in an unfinished fix run (the fix of #14)"),
+            "blocked run": (lambda: self.fix_run(C, "blocked"),
+                            "#14 is already in an unfinished fix run (the fix of #14)"),
+            "uncertain run": (lambda: self.fix_run(B, "uncertain", "batch:14"),
+                              "#13 is already in an unfinished fix run (the batch fix of #13)"),
+            "another batch": (lambda: self.fix_run(15, "running", "batch:13"),
+                              "#13 is already in an unfinished fix run (the batch fix of #15)"),
+        }
+        for name, (arrange, why) in cases.items():
+            with self.subTest(name):
+                self.issues = {n: batch_issue(n) for n in (A, B, C, 15)}
+                self.open_prs = []
+                state_mod.state_for(self.loop).fix_ask_drop(B)
+                with ledger.connect(self.db) as con:
+                    con.execute("DELETE FROM runs")
+                arrange()
+                self.refused(B, C, why=why)
+
+    def test_an_unmet_dependency_of_a_member_refuses_it(self):
+        def deps(loop, number):
+            if number == C:
+                raise run_supervisor.RetryableError("issue #14 waiting for #3 (still open)")
+        with mock.patch.object(issue_inputs, "issue_fix_dependencies", side_effect=deps):
+            self.refused(B, C, why="#14 waits on its dependencies: issue #14 waiting for #3")
+
+    def test_an_ended_run_of_an_issue_does_not_hold_it(self):
+        self.fix_run(B, "succeeded")
+        self.assertEqual(self.cli(B)[0], 0)
+
+    def test_the_shape_is_checked_first(self):
+        for batch, why in (((B, B), "an issue is named twice"), ((A,), "an issue is named twice"),
+                           ((B, C, 15), "a batch is 2 to 3 issues"),
+                           ((-1,), "positive numbers")):
+            with self.subTest(batch):
+                self.refused(*batch, why=why)
+        self.refused(B, from_pr=9, why="give exactly one of --from-pr and --with")
+
+
+class Launch(Ledger):
+    def row(self):
+        return {"repo": tif.REPO, "pr": A, "head": tif.BASE, "turn_key": "batch:13,14"}
+
+    def test_a_closed_member_ends_the_turn_before_it_launches_naming_it(self):
+        self.issues[C]["state"] = "closed"
+        with self.github(), self.assertRaisesRegex(run_supervisor.IssueIneligible,
+                                                   "batch member #14: no longer eligible"):
+            turn_prompts.issue_fix_ready(self.loop, self.row())
+
+    def test_an_unmet_member_dependency_holds_it_as_retryable(self):
+        def deps(loop, number):
+            if number == B:
+                raise run_supervisor.RetryableError("issue #13 waiting for #3")
+        with self.github(), mock.patch.object(issue_inputs, "issue_fix_dependencies",
+                                              side_effect=deps), \
+                self.assertRaisesRegex(run_supervisor.RetryableError, "batch member #13"):
+            turn_prompts.issue_fix_ready(self.loop, self.row())
+
+    def test_the_prompt_shows_every_member_and_what_to_do_with_one_it_cant_fix(self):
+        with self.github(), mock.patch.object(issue_facts, "maintainer_comments",
+                                              return_value=([], "")):
+            text = turn_prompts.issue_fix_prompt(self.loop, self.row())
+        self.assertIn("## A batch: one fix for 3 issues", text)
+        for number in (B, C):
+            self.assertIn(f"## Issue #{number} (read by the host", text)
+            self.assertIn(f"Body of {number}.", text)
+            self.assertIn(f"Maintainers' comments on issue #{number}", text)
+        self.assertIn("never drop one silently", text)
+        single = turn_prompts.issue_fix_prompt
+        with self.github(), mock.patch.object(issue_facts, "maintainer_comments",
+                                              return_value=([], "")):
+            alone = single(self.loop, {**self.row(), "turn_key": "issue-fix"})
+        self.assertNotIn("A batch", alone)
+
+
+class Publish(tif.BrokerWrite):
+    """The broker's write for a batch run: the members' checks, the PR's lines and labels."""
+    for _name in [n for n in dir(tif.BrokerWrite) if n.startswith("test")]:
+        locals()[_name] = None
+
+    def setUp(self):
+        super().setUp()
+        self.issues = {n: batch_issue(n, labels=(tif.LABEL, "bug", f"P{n - 10}"))
+                       for n in (A, B, C)}
+        real = gh.api.side_effect
+
+        def api(loop, path, method="GET", body=None, login=None):
+            tail = path.rsplit("/", 1)[1]
+            if method == "GET" and "/issues/" in path and tail.isdigit():
+                self.calls.append((path, method, body, login))
+                return self.issues[int(tail)]
+            if path == f"/repos/{tif.REPO}/issues/40/labels" and method == "POST":
+                self.calls.append((path, method, body, login))
+                return [{"name": name} for name in body["labels"]]
+            return real(loop, path, method, body, login)
+        gh.api.side_effect = api
+        scope = broker_ipc.RunScope(tif.REPO, A, tif.BASE, "issue_fixer", "diaktoros/issue-12",
+                                    self.run_id, str(self.db), turn_key="batch:13,14")
+        self.server = broker_ipc.RunBroker(self.loop, scope, self.root)
+
+    def test_one_pr_with_a_fixes_line_for_each_issue_and_their_labels(self):
+        self.issues[B]["labels"] = [{"name": n} for n in (tif.LABEL, "docs", "P1")]
+        self.server._dispatch(self.open_pr())
+        self.assertEqual(self.pushed[0]["batch"], (B, C))
+        pr, labels, _request = self.posts()
+        self.assertTrue(pr[1]["body"].rstrip().split("\n\n")[-2].endswith(
+            "Fixes #12\nFixes #13\nFixes #14"), pr[1]["body"])
+        self.assertEqual(issue_facts.closing_references(tif.REPO, pr[1]["body"]), [A, B, C])
+        self.assertEqual(labels[1], {"labels": ["bug", "docs", "P1"]})   # P2, P1, P4: P1 wins
+
+    def test_a_single_issues_pr_keeps_its_labels_as_they_are(self):
+        self.issues[A]["labels"] = [{"name": n} for n in (tif.LABEL, "bug", "P1", "P2")]
+        scope = broker_ipc.RunScope(tif.REPO, A, tif.BASE, "issue_fixer", "diaktoros/issue-12",
+                                    self.run_id, str(self.db), turn_key="issue-fix")
+        broker_ipc.RunBroker(self.loop, scope, self.root)._dispatch(self.open_pr())
+        pr, labels, _request = self.posts()
+        self.assertEqual(labels[1], {"labels": ["bug", "P1", "P2"]})
+        self.assertTrue(pr[1]["body"].rstrip().split("\n\n")[-2].endswith("Fixes #12"))
+        self.assertNotIn("Fixes #13", pr[1]["body"])
+
+    def test_a_plan_first_member_refuses_the_pr_with_nothing_written(self):
+        self.issues[C]["labels"].append({"name": "plan-first"})
+        with self.assertRaisesRegex(broker_ipc.ProtocolError,
+                                    "batch member #14 needs a plan first"):
+            self.server._dispatch(self.open_pr())
+        self.assertEqual((self.pushed, self.posts()), ([], []))
+        self.assertIsNone(self.sup.issue_fix_result(self.run_id))
+
+    def test_the_push_authorizes_each_member_and_names_the_one_refused(self):
+        def authorize(loop, *, repo, number, plan_first=False):
+            if number == C:
+                raise broker.BrokerDenied("no longer eligible: the issue is no longer open")
+            return "fix"
+        with mock.patch.object(broker, "authorize_issue_fix", side_effect=authorize), \
+                self.assertRaisesRegex(safe_push.PreWrite, "batch member #14: no longer"):
+            safe_push._issue_fix_reads(self.loop, tif.REPO, A, "/ref", "diaktoros/issue-12",
+                                       (B, C))
+        with mock.patch.object(broker, "authorize_issue_fix", side_effect=authorize), \
+                mock.patch.object(safe_push, "_fixer_identity", return_value={}), \
+                mock.patch.object(safe_push, "_absent_branch"):
+            self.assertEqual(safe_push._issue_fix_reads(self.loop, tif.REPO, A, "/ref",
+                                                        "diaktoros/issue-12", (B,))[0], "fix")
+
+    def test_a_members_plan_first_refusal_is_not_a_plan_to_post(self):
+        def authorize(loop, *, repo, number, plan_first=False):
+            raise broker.PlanRequired(f"issue #{number} needs a plan first")
+        with mock.patch.object(broker, "authorize_issue_fix", side_effect=authorize), \
+                self.assertRaises(broker.BrokerDenied) as caught:
+            fix_batch.authorize(self.loop, tif.REPO, (B,), plan_first=True)
+        self.assertNotIsInstance(caught.exception, broker.PlanRequired)
+        self.assertIn("batch member #13", str(caught.exception))
+
+    def test_continue_re_authorizes_the_members_too(self):
+        plan = {"stages": ["open_pr"], "conflicts": [], "fix": {"repo": tif.REPO, "number": A},
+                "run": {"id": self.run_id, "turn_key": "batch:13,14"}}
+
+        def authorize(loop, *, repo, number, plan_first=False):
+            if number == B:
+                raise broker.BrokerDenied("not eligible")
+            return "fix"
+        with mock.patch.object(broker, "authorize_issue_fix", side_effect=authorize):
+            continue_run._authorize(self.loop, plan)
+        self.assertEqual(plan["conflicts"],
+                         ["the issue fix is not authorized now: batch member #13: not eligible"])
+        self.assertEqual(plan["stages"], [])
+
+
+class After(Ledger):
+    """Once the batch's PR is open, and while its run is unfinished."""
+
+    def opened(self, pr=40, key="batch:13,14"):
+        run_id = self.fix_run(A, "succeeded", key)
+        with ledger.connect(self.db) as con:
+            con.execute("INSERT INTO issue_fixes(run_id,repo,number,base,kind,branch,state,"
+                        "pr_number,created,updated) VALUES(?,?,?,?,'pr',?,'requested',?,?,?)",
+                        (run_id, tif.REPO, A, tif.BASE, "diaktoros/issue-12", pr, time.time(),
+                         time.time()))
+
+    def test_the_ledger_counts_the_batch_pr_for_every_member(self):
+        self.opened()
+        self.opened(41, "issue-fix")
+        sup = run_supervisor.Supervisor(self.db)
+        self.assertEqual(sup.issue_fix_prs(tif.REPO, A), [41, 40])
+        self.assertEqual(sup.issue_fix_prs(tif.REPO, B), [40])
+        self.assertEqual(sup.issue_fix_prs(tif.REPO, C), [40])
+        self.assertEqual(sup.issue_fix_prs(tif.REPO, 15), [])
+
+    def hand_off(self, number):
+        with self.github(), mock.patch.object(fix_hold, "origin_pr", return_value=None), \
+                mock.patch.object(gate, "enqueue_isolated", return_value="enqueued") as queued:
+            kind, text, _base, _outcome = fix_hold.hand_off(self.loop, number,
+                                                            self.issues[number], auto=False)
+        return kind, text, queued.call_count
+
+    def test_a_members_hand_off_is_skipped_while_its_batch_runs(self):
+        self.fix_run(A, "running", "batch:13,14")
+        self.assertEqual(self.hand_off(C), ("skipped", "the batch fix of #12 already covers it", 0))
+        self.assertEqual(self.hand_off(15)[0], "queued")
+
+    def test_a_members_hand_off_goes_on_once_the_batch_run_ended(self):
+        self.fix_run(A, "failed", "batch:13,14")
+        self.assertEqual(self.hand_off(C)[0], "queued")
+
+    def test_a_held_members_release_waits_while_its_batch_runs(self):
+        self.fix_run(A, "running", "batch:13,14")
+        dropped = []
+        with self.github(), mock.patch.object(gate, "enqueue_isolated") as queued:
+            fix_hold._release(self.loop, state_mod.state_for(self.loop), B, [], dropped.append,
+                              7, "PR #7 merged")
+        self.assertEqual((queued.call_count, dropped), (0, []))
+
+    def test_explain_names_the_batch_for_the_primary_and_each_member(self):
+        run_id = self.fix_run(A, "running", "batch:13,14")
+        rows = {n: fix_hold.explain_rows(self.loop, state_mod.state_for(self.loop), n)
+                for n in (A, B, 15)}
+        self.assertIn(("batch:", f"#12's fix is a batch with #13, #14: one turn and one PR "
+                                 f"(run {run_id[:8]}, running)"), rows[A])
+        self.assertIn(("batch:", f"#13 is fixed in #12's batch with #14: one turn and one PR "
+                                 f"(run {run_id[:8]}, running)"), rows[B])
+        self.assertFalse([r for r in rows[15] if r[0] == "batch:"])
+
+
+class Resume(Ledger):
+    """An answered ask on a batch's primary resumes the batch."""
+
+    def resume(self):
+        with self.github(), mock.patch.object(gate, "enqueue_isolated",
+                                              return_value="enqueued") as queued:
+            base, _ = fix_hold.queue_fix(self.loop, A, "issue-fix:ask1", resume=True)
+        return base, queued.call_args
+
+    def test_it_is_queued_as_the_same_batch(self):
+        self.fix_run(A, "succeeded", "batch:13,14")
+        base, call = self.resume()
+        self.assertEqual((base, call.kwargs["turn_key"]), (tif.BASE, "batch:13,14:ask1"))
+
+    def test_the_primarys_own_ask_does_not_hold_it_but_a_closed_member_does(self):
+        self.fix_run(A, "succeeded", "batch:13,14")
+        state_mod.state_for(self.loop).fix_ask_set(A, "question", 5, "Which file?")
+        self.assertEqual(self.resume()[1].kwargs["turn_key"], "batch:13,14:ask1")
+        self.issues[C]["state"] = "closed"
+        with self.assertRaisesRegex(RuntimeError, "the batch with #13, #14 can't resume: #14"):
+            self.resume()
+
+    def test_an_ordinary_fix_resumes_as_one(self):
+        self.fix_run(A, "succeeded", "issue-fix")
+        self.assertEqual(self.resume()[1].kwargs["turn_key"], "issue-fix:ask1")
+
+
+if __name__ == "__main__":
+    unittest.main()

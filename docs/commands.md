@@ -2269,6 +2269,41 @@ read and never starts another one; when the ledger names no issue, it says so an
 
 ### fix
 
+Two operator commands for issue fixes: restart one from a closed PR (`--from-pr`), or fix related
+issues together in one PR (`--with`). Give one of them.
+
+#### Fix related issues in one PR (`--with`)
+
+Fixes up to 3 related issues in one fixer turn and one PR (#2565), so one merge closes all of them:
+
+```bash
+hermes dk fix --loop "<loop-id>" --issue 41 --with 42
+hermes dk fix --loop "<loop-id>" --issue 41 --with 42 --with 43
+```
+
+The first issue (`--issue`) is the primary: its number names the run, the branch
+(`diaktoros/issue-N`) and what `explain --pr N` follows. The other issues are its members.
+
+Before it queues anything, it checks every issue, and says which one failed which check:
+- it can be fixed now: open, by an allowed author, with the fix label;
+- its declared dependencies are met;
+- it isn't plan-first, and has no open question or plan from the fixer (fix that one on its own);
+- it isn't in an unfinished fix run of its own or of another batch;
+- no open PR already says it fixes it.
+
+The turn's prompt shows each member's title, body and maintainers' comments, and asks for one
+change that fixes all of them. An issue the fixer can't fix in this PR is named in the PR's
+description, not dropped silently. The launch and the push check each member again, as they check
+the primary: a member that was closed or lost its fix label holds the whole batch, saying which.
+
+The PR has one `Fixes #N` line per issue. Its labels are the issues' labels together, with only
+the most urgent priority (`P1` over `P2`). Once it is open, every member counts it as its fix
+(dependencies on a member read it), a member's own hand-off is skipped while the batch's run is
+unfinished, and `explain --pr N` on any of them names the batch. A question or plan the fixer posts
+goes on the primary; the answer resumes the same batch, its members checked again.
+
+#### Restart from a closed PR (`--from-pr`)
+
 Restarts an issue's fix from a closed PR whose ruled round failed (#2794), so the work that was
 already right isn't lost. When a PR's ruled round ends in a second REJECT, it comes back to you.
 Close it, then run:
@@ -2312,8 +2347,9 @@ PR queues nothing new.
 | flag | value | default | what it does |
 | --- | --- | --- | --- |
 | `--loop` | `LOOP` |  | loop id (default: the only configured loop) |
-| `--issue` | `ISSUE` | **required** | the issue to fix again |
-| `--from-pr` | `FROM_PR` | **required** | the closed PR to start from: its last head, with its REJECT rulings as the must-do list |
+| `--issue` | `ISSUE` | **required** | the issue to fix (a batch's primary: its number names the branch) |
+| `--from-pr` | `FROM_PR` |  | the closed PR to start from: its last head, with its REJECT rulings as the must-do list |
+| `--with` | `ISSUE` (repeatable) |  | another issue the same PR fixes (repeat; at most 3 issues in all) |
 <!-- /flags -->
 
 ### escalate
