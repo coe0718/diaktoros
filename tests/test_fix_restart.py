@@ -20,12 +20,14 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_continue_run as tcr  # noqa: E402
 import test_fix_asks as asks  # noqa: E402
 import test_fix_reply as replies  # noqa: E402
 import test_issue_fix as tif  # noqa: E402
 import test_issue_fix_base_refresh as refresh  # noqa: E402
 import test_issue_fix_catch_up as catch_up  # noqa: E402
-from diaktoros import broker, fix_hold, fix_restart, gate, gh, run_supervisor, safe_push  # noqa: E402
+from diaktoros import broker, continue_run, fix_hold, fix_restart, gate, gh  # noqa: E402
+from diaktoros import run_supervisor, safe_push  # noqa: E402
 from diaktoros import trusted_fetch, trusted_turn  # noqa: E402
 from diaktoros.broker import ipc as broker_ipc  # noqa: E402
 from diaktoros.cli import fix_command  # noqa: E402
@@ -511,3 +513,65 @@ class ResumedLaunch(Launch):
     KEY = "from-pr:9:ask1"
 
     test_an_ordinary_fix_still_moves_to_the_tip = None
+
+
+class Continue(tcr.Continue):
+    """Review of #3002, F5: ``continue`` recovers a restarted fix that pushed its branch but
+    stopped before its PR. GitHub lists the closed PR it restarted from for the same branch name;
+    that one is never this run's, and a PR ``continue`` opens says what it restarts."""
+    for _name in [n for n in dir(tcr.Continue) if n.startswith("test")]:   # its bases' too
+        locals()[_name] = None
+
+    def setUp(self):
+        super().setUp()
+        self.restart(fix_restart.turn_key(PR))
+        self.opened = []
+
+    def restart(self, key):
+        with ledger.connect(self.db) as con:
+            con.execute("UPDATE runs SET turn_key=?, head=? WHERE id=?", (key, OLD, self.run_id))
+
+    def old_pr(self, **over):
+        return self.pr(PR, **{"state": "closed", "head": {"sha": OLD}, **over})
+
+    def open_pr(self, loop, **kw):
+        self.opened.append(kw)
+        return super().open_pr(loop, **kw)
+
+    def request(self, loop, **kw):
+        self.writes.append("request_review")
+        self.prs[-1]["requested_reviewers"] = [{"login": "review"}]
+
+    def test_a_pushed_restart_opens_its_pr_past_the_closed_one_and_names_it(self):
+        self.prs = [self.old_pr()]
+        ok, lines = continue_run.run(self.loop, self.sup, self.run_id)
+        self.assertTrue(ok, lines)
+        self.assertEqual(self.writes, ["open_pr", "request_review"])
+        self.assertEqual(self.opened[0]["restarts"], PR)
+        self.assertIn("PR #9 is the closed PR this fix restarts from: not this run's", lines)
+        self.assertEqual((self.fix()["state"], self.fix()["pr_number"]), ("requested", 77))
+
+    def test_its_own_pr_is_found_past_the_closed_one(self):
+        self.prs = [self.old_pr(), self.pr(5)]
+        with ledger.connect(self.db) as con:
+            con.execute("UPDATE issue_fixes SET state='opened', pr_number=5")
+        ok, lines = continue_run.run(self.loop, self.sup, self.run_id)
+        self.assertTrue(ok, lines)
+        self.assertEqual(self.writes, ["request_review"])
+
+    def test_only_the_closed_pr_at_the_runs_own_head_is_left_out(self):
+        for case, pr in (("reopened", self.old_pr(state="open")),
+                         ("at another head", self.old_pr(head={"sha": "f" * 40}))):
+            with self.subTest(case=case):
+                self.prs, self.writes = [pr], []
+                ok, lines = continue_run.run(self.loop, self.sup, self.run_id)
+                self.assertFalse(ok)
+                self.assertEqual(self.writes, [])
+
+    def test_an_ordinary_fixs_closed_pr_is_still_a_conflict(self):
+        self.restart("issue-fix")
+        self.prs = [self.old_pr()]
+        ok, lines = continue_run.run(self.loop, self.sup, self.run_id)
+        self.assertFalse(ok)
+        self.assertEqual(self.writes, [])
+        self.assertIn("PR #9 is closed", "\n".join(lines))

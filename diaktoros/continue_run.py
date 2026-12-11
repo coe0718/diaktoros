@@ -22,7 +22,7 @@ import re
 import time
 from urllib.parse import quote
 
-from . import broker, config, gate, gh, review_kick
+from . import broker, config, fix_restart, gate, gh, review_kick
 from .util import log
 
 # What the ledger may say when a continue is meaningful (the row's state, not the run's).
@@ -43,7 +43,7 @@ def inspect(loop: dict, sup, run_id: str) -> dict:
     plan = {"stages": [], "conflicts": conflicts, "facts": facts, "fix": None, "run": None,
             "plan_needed": None}
     with sup._connect() as con:
-        row = con.execute("SELECT id,repo,pr,head,seat,state FROM runs WHERE id=?",
+        row = con.execute("SELECT id,repo,pr,head,seat,state,turn_key FROM runs WHERE id=?",
                           (run_id,)).fetchone()
     if row is None or row["seat"] != "issue_fixer" or row["repo"] != loop["repo"]:
         conflicts.append(f"run {run_id} is not an issue-fix run of {loop['repo']}")
@@ -91,21 +91,7 @@ def inspect(loop: dict, sup, run_id: str) -> dict:
         elif sha != fix["new_head"]:
             conflicts.append(f"{branch} is at {str(sha)[:7]}, the ledger recorded "
                              f"{fix['new_head'][:7]}")
-    owner = repo.split("/")[0]
-    prs, err = gh.fetch(loop, f"/repos/{repo}/pulls?state=all&per_page=100&head="
-                              f"{quote(owner + ':' + branch, safe='')}")
-    pr = None
-    if not isinstance(prs, list) or err:
-        conflicts.append(f"could not list PRs for {branch}: {err or 'unreadable'}")
-    elif len(prs) > 1:
-        conflicts.append("more than one PR has this branch: "
-                         + ", ".join(f"#{p.get('number')}" for p in prs if isinstance(p, dict)))
-    elif prs and isinstance(prs[0], dict):
-        pr = prs[0]
-        _check_pr(loop, plan, pr, sha)
-    elif fix["pr_number"]:
-        conflicts.append(f"the ledger recorded PR #{fix['pr_number']}, GitHub has no PR "
-                         "for the branch")
+    pr = _branch_pr(loop, plan, sha)
     if conflicts:
         return plan
     if sha is None:
@@ -117,6 +103,43 @@ def inspect(loop: dict, sup, run_id: str) -> dict:
         _review_stage(loop, plan, pr)
     _authorize(loop, plan)
     return plan
+
+
+def _branch_pr(loop: dict, plan: dict, sha: str | None) -> dict | None:
+    """GitHub's one PR for the fix branch (``_check_pr`` says how it disagrees with the records),
+    or None; more than one, or a listing that can't be read, is a conflict in ``plan``."""
+    fix, conflicts = plan["fix"], plan["conflicts"]
+    repo, branch = fix["repo"], fix["branch"]
+    prs, err = gh.fetch(loop, f"/repos/{repo}/pulls?state=all&per_page=100&head="
+                              f"{quote(repo.split('/')[0] + ':' + branch, safe='')}")
+    if not isinstance(prs, list) or err:
+        conflicts.append(f"could not list PRs for {branch}: {err or 'unreadable'}")
+    elif len(prs := _without_restarted(plan, prs)) > 1:
+        conflicts.append("more than one PR has this branch: "
+                         + ", ".join(f"#{p.get('number')}" for p in prs if isinstance(p, dict)))
+    elif prs and isinstance(prs[0], dict):
+        _check_pr(loop, plan, prs[0], sha)
+        return prs[0]
+    elif fix["pr_number"]:
+        conflicts.append(f"the ledger recorded PR #{fix['pr_number']}, GitHub has no PR "
+                         "for the branch")
+    return None
+
+
+def _without_restarted(plan: dict, prs: list) -> list:
+    """The branch's PRs, less the closed one a restarted fix (#2794) started from: that fix
+    reuses its branch name, so GitHub lists the old PR for it too, and it is never this run's
+    (#3002 review F5). Only that PR, closed, at the head the run started from, is left out."""
+    run = plan["run"]
+    restart = fix_restart.from_pr(run.get("turn_key"))
+    if restart is None:
+        return prs
+    old = [p for p in prs if isinstance(p, dict) and p.get("number") == restart
+           and p.get("state") == "closed" and (p.get("head") or {}).get("sha") == run["head"]]
+    if old:
+        plan["facts"].append(f"PR #{restart} is the closed PR this fix restarts from: not this "
+                             "run's")
+    return [p for p in prs if not any(p is o for o in old)]
 
 
 def _plan_needed(loop: dict, number: int, issue, err: str) -> bool | None:
@@ -453,7 +476,8 @@ def run(loop: dict, sup, run_id: str) -> tuple[bool, list[str]]:
                     "and the run stopped before this PR was created.")
             try:
                 pr = broker.open_issue_pr(loop, repo=repo, number=number, branch=branch,
-                                          title=title, body=body, login=login)
+                                          title=title, body=body, login=login,
+                                          restarts=fix_restart.from_pr(plan["run"].get("turn_key")))
             except Exception as exc:
                 sup.issue_fix_status(run_id, "uncertain", error=f"continue: PR create unknown: {exc}"[:300])
                 return False, lines + [f"PR create failed or unconfirmed ({exc}); quarantined again"]

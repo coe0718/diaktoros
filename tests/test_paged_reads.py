@@ -49,7 +49,7 @@ from paged_reads import SCANNED, scan, sites  # noqa: E402
 # one string, not every read in its function; a second identical string in one function is
 # "...#2" and needs its own entry (#2299 review F1).
 SINGLE_PAGE = {
-    "diaktoros/continue_run.py::inspect::/repos/{}/pulls?state=all&per_page=100&head={}":
+    "diaktoros/continue_run.py::_branch_pr::/repos/{}/pulls?state=all&per_page=100&head={}":
         "filtered to one head branch: the run needs exactly one PR, and more than one on the "
         "first page is already reported as a conflict",
     "diaktoros/cli/common.py::_hook_listing::/repos/{}/hooks?per_page=100":
@@ -330,13 +330,13 @@ class Scan(unittest.TestCase):
         rel = "diaktoros/continue_run.py"
         source = (ROOT / rel).read_text(encoding="utf-8")
         self.assertEqual(_one(source, rel), [])
-        anchor = "    pr = None\n"
+        anchor = '    repo, branch = fix["repo"], fix["branch"]\n'
         self.assertEqual(source.count(anchor), 1)
         for extra, key in (
                 ('gh.fetch(loop, f"/repos/{repo}/issues?per_page=100")',
-                 f"{rel}::inspect::/repos/{{}}/issues?per_page=100"),
+                 f"{rel}::_branch_pr::/repos/{{}}/issues?per_page=100"),
                 ('gh.fetch(loop, f"/repos/{repo}/pulls?state=all&per_page=100&head={branch}")',
-                 f"{rel}::inspect::/repos/{{}}/pulls?state=all&per_page=100&head={{}}#2")):
+                 f"{rel}::_branch_pr::/repos/{{}}/pulls?state=all&per_page=100&head={{}}#2")):
             with self.subTest(extra=extra):
                 added = source.replace(anchor, f"{anchor}    {extra}\n")
                 self.assertEqual(_one(added, rel), [key])
