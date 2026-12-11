@@ -94,6 +94,32 @@ class TheForm(Base):
         self.assertNotIn(tfs.FIX, raw["tokens"])
         self.assertNotIn(tfs.FIX, json.dumps(raw))
 
+    def test_a_fixer_only_switch_in_the_form_does_not_refuse_the_install(self):
+        """#3010: the form's switches are another loop's too, and are named as not taken."""
+        out = self.install(settings={"fix_ci": True, "update_behind": True,
+                                     "review_only_update": True, "fixer_check": "make test",
+                                     "fixer_scope_lock": True, "cap": 5})
+        self.assertIn("--no-fixer installs a loop with no fixer seat, so these plugin settings "
+                      "are not taken: fix_ci, update_behind, review_only_update, fixer_check, "
+                      "fixer_scope_lock\n", out)
+        loop = config.load_id("widgets")
+        self.assertEqual((loop["fix_ci"], loop["update_behind"], loop["review_only_update"],
+                          loop["fixer_check"], loop["fixer_scope_lock"], loop["cap"]),
+                         (False, False, False, "", False, 5))
+
+    def test_a_form_with_no_fixer_field_is_not_mentioned(self):
+        self.assertNotIn("are not taken", self.install(settings={"cap": 5}))
+
+    def test_a_loop_with_a_fixer_still_takes_the_forms_fixer(self):
+        argv = self.argv("--token", f"{tfs.FIX}={self.pats['fix']}", no_fixer=False)
+        rc, out = self.run_cli(argv, settings={"fixer_login": tfs.FIX, "fixer_profile": "coder",
+                                               "fix_ci": True})
+        self.assertEqual(rc, 0, out)
+        loop = config.load_id("widgets")
+        self.assertEqual((loop["fixers"], loop["seats"]["fixer"]["profile"], loop["fix_ci"]),
+                         ([tfs.FIX], "coder", True))
+        self.assertNotIn("are not taken", out)
+
     def test_the_forms_reviewer_fields_still_are(self):
         self.install(settings={**self.FORM, "reviewer_max_steps": "45"})
         self.assertEqual(self.loop_json()["seats"]["reviewer"]["max_steps"], 45)
@@ -101,7 +127,8 @@ class TheForm(Base):
 
 class Refused(Base):
     def refused(self, *extra, **kwargs) -> str:
-        rc, out = self.run_cli(self.argv(*extra, **kwargs))
+        settings = kwargs.pop("settings", None)
+        rc, out = self.run_cli(self.argv(*extra, **kwargs), settings=settings)
         self.assertEqual(rc, 2, out)
         self.assertFalse(self.loop_file().exists(), "a refused init wrote the loop file")
         return out
@@ -121,16 +148,28 @@ class Refused(Base):
                               f"{named} {verb} about a fixer: drop one or the other",
                               self.refused(*flags))
 
+    def test_a_fixer_profile_that_is_also_the_forms_is_still_a_flag_that_was_passed(self):
+        """#3009 review F1: the form's value is no longer the flag's default, so a passed
+        --fixer-profile is refused whatever the form holds, and writes nothing."""
+        for form in ({"fixer_profile": "coder"}, {"fixer_profile": "other"}, {}):
+            with self.subTest(form=form):
+                out = self.refused("--fixer-profile", "coder", settings=form)
+                self.assertIn("and --fixer-profile is about a fixer: drop one or the other", out)
+                self.assertNotIn("route written", out)
+
     def test_it_needs_somebodys_pull_requests_to_review(self):
         out = self.refused(review_only=())
         self.assertIn("a loop with no fixer seat reviews its 'review_only' authors' pull "
                       "requests; list at least one", out)
 
     def test_what_only_a_fixer_could_do_cannot_be_asked_of_it(self):
-        for flag, key in (("--fix-ci", "fix_ci"), ("--update-behind", "update_behind")):
+        for flag, value, key in (("--fix-ci", "on", "fix_ci"),
+                                 ("--update-behind", "on", "update_behind"),
+                                 ("--fixer-scope-lock", "on", "fixer_scope_lock"),
+                                 ("--fixer-check", "make test", "fixer_check")):
             with self.subTest(flag=flag):
                 self.assertIn(f"{key} needs a fixer seat, and this loop has none",
-                              self.refused(flag, "on"))
+                              self.refused(flag, value, settings={key: False}))
 
     def test_without_the_flag_a_loop_with_no_fixer_is_told_about_it(self):
         out = self.refused(no_fixer=False)

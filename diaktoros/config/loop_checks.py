@@ -76,7 +76,8 @@ def _check_only_reviews(loop: dict, where: str) -> None:
         raise config.ConfigError(f"{where}: a loop with no fixer seat reviews its 'review_only' "
                                  "authors' pull requests; list at least one")
     asked = [key for key in ("unattended_fixer_push", "fix_ci", "update_behind",
-                             "review_only_update") if loop.get(key)]
+                             "review_only_update", "fixer_check", "fixer_scope_lock")
+             if loop.get(key)]
     if asked:
         raise config.ConfigError(f"{where}: {', '.join(asked)} need{'s' * (len(asked) == 1)} a "
                                  "fixer seat, and this loop has none (no 'fixers', no seats.fixer)")

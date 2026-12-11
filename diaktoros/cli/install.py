@@ -26,7 +26,7 @@ from . import init_interrupt
 from . import init_routes
 from . import seat_flags
 from ..config import credentials
-from ..config.ingress import INGRESS_HELP
+from ..config.ingress import INGRESS_HELP, loop_form
 from ..config import install_marker
 from ..config import lists
 from ..config import prices
@@ -474,12 +474,24 @@ def _init_seats(args) -> tuple[str, ...]:
     return ("reviewer",) if getattr(args, "no_fixer", False) else ("reviewer", "fixer")
 
 
-def _no_fixer_refusal(args, d: dict) -> str:
+def _init_form(args) -> dict:
+    """The plugin settings as this install takes them. ``--no-fixer`` takes none of the form's
+    fixer fields (``ingress.loop_form``): they are another loop's, and a switch among them
+    would refuse the install (#3010). It names the ones it left out, as ``apply`` does."""
+    if not getattr(args, "no_fixer", False):
+        return cli_common._SETTINGS
+    form, skipped = loop_form({"fixers": [], "seats": {}}, cli_common._SETTINGS)
+    if skipped:
+        print("--no-fixer installs a loop with no fixer seat, so these plugin settings are not "
+              f"taken: {', '.join(skipped)}")
+    return form
+
+
+def _no_fixer_refusal(args) -> str:
     """Why ``--no-fixer`` cannot stand with what else was passed, or ``""``. The settings form's
-    fixer fields are not asked: they describe other loops, and the flag is about this one. So
-    a ``--fixer-profile`` that is only the form's (the flag's default) was not passed."""
-    given = [name for name in NO_FIXER_FLAGS if getattr(args, name, None) not in (None, "", [])
-             and not (name == "fixer_profile" and args.fixer_profile == d["fixer_profile"])]
+    fixer fields are not asked: they describe other loops, and the flag is about this one. No
+    flag's default is the form's (``seat_flags.add``), so one that has a value was passed."""
+    given = [name for name in NO_FIXER_FLAGS if getattr(args, name, None) not in (None, "", [])]
     if given:
         flags = ", ".join("--" + name.replace("_", "-") for name in given)
         return (f"--no-fixer installs a loop with no fixer seat, and {flags} "
@@ -490,8 +502,8 @@ def _no_fixer_refusal(args, d: dict) -> str:
 def _init_people(args, d: dict) -> dict | int:
     """Who serves the loop (profiles, allowlists, seat logins), flags over the form; or 2."""
     only_reviews = getattr(args, "no_fixer", False)
-    if only_reviews and _no_fixer_refusal(args, d):
-        print(f"refused: {_no_fixer_refusal(args, d)}")
+    if only_reviews and _no_fixer_refusal(args):
+        print(f"refused: {_no_fixer_refusal(args)}")
         return 2
     reviewer_profile = args.reviewer_profile or d["reviewer_profile"]
     fixer_profile = "" if only_reviews else args.fixer_profile or d["fixer_profile"]
@@ -1020,7 +1032,7 @@ def cmd_init(args) -> int:
     """
     if (code := _init_refuse_args(args)) is not None:
         return code
-    d = settings_form.settings_defaults(cli_common._SETTINGS)
+    d = settings_form.settings_defaults(_init_form(args))
     if isinstance(cli := _init_cli_credentials(args), int):
         return cli
     if isinstance(people := _init_people(args, d), int):

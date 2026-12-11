@@ -136,6 +136,8 @@ class Refuses(Base):
         self.assertIn("a loop with no fixer seat reviews its 'review_only' authors' pull "
                       "requests; list at least one", out)
         for flags, key in ((["--update-behind", "on"], "update_behind"),
+                           (["--fixer-check", "echo other"], "fixer_check"),          # #3011
+                           (["--fixer-scope-lock", "on"], "fixer_scope_lock"),
                            (["--review-only-update", "on", "--acknowledge-branch-push"],
                             "review_only_update")):
             out = self.cli("set", "--loop", "widgets", *flags, rc=2)
@@ -157,16 +159,18 @@ class Applies(Base):
     """The plugin settings are one form for every loop: a fixer there is another loop's."""
 
     FIXERS = {"fixer_login": tfs.FIX, "fixer_profile": "coder", "fixer_concurrency": 2,
-              "fixer_max_steps": "50", "fixer_daily_tokens": "1000", "fix_ci": True}
+              "fixer_max_steps": "50", "fixer_daily_tokens": "1000", "fix_ci": True,
+              "fixer_check": "echo check", "fixer_scope_lock": True}
 
     def test_the_forms_fixer_fields_are_left_out_and_named(self):
         out = self.cli("apply", "--loop", "widgets", settings={**self.FIXERS, "cap": 5})
         self.assertIn(f"{NO_SEAT}, so these settings were not applied to it: fixer_login, "
                       "fixer_profile, fixer_concurrency, fixer_max_steps, fixer_daily_tokens, "
-                      "fix_ci\n", out)
+                      "fix_ci, fixer_check, fixer_scope_lock\n", out)
         loop = config.load_id("widgets")
-        self.assertEqual((loop["cap"], config.loop_seats(loop), loop["fixers"], loop["fix_ci"]),
-                         (5, ("reviewer",), [], False))
+        self.assertEqual((loop["cap"], config.loop_seats(loop), loop["fixers"], loop["fix_ci"],
+                          loop["fixer_check"], loop["fixer_scope_lock"]),
+                         (5, ("reviewer",), [], False, "", False))        # #3011
 
     def test_a_form_that_names_no_fixer_says_nothing_of_one(self):
         out = self.cli("apply", "--loop", "widgets",

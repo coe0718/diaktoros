@@ -258,13 +258,14 @@ App). `--ingress sweep` suits it: nothing GitHub has to reach, and no hooks at a
 - **It must have somebody's pull requests to review.** At least one `--review-only` login;
   `set --no-review-only` is refused on it.
 - **What only a fixer could do is refused by name, with nothing written:** unattended fixer
-  pushes (`fixer-push --enable`), `--fix-ci`, `--update-behind`, `--review-only-update`, a
-  fixer's own limit (`set --fixer-max-steps` and the like), and `identity --seat fixer`.
+  pushes (`fixer-push --enable`), `--fix-ci`, `--update-behind`, `--review-only-update`,
+  `--fixer-check`, `--fixer-scope-lock`, a fixer's own limit (`set --fixer-max-steps` and the like), and `identity --seat fixer`.
   Issue fixes need unattended pushes, so they stay off. An adjudicator is allowed: a ruling is
   between the reviewer and the author.
 - **The plugin settings are one form for every loop.** `apply` leaves the form's fixer fields
   out for this loop and names the ones it left out; the rest of the form is applied. `init
-  --no-fixer` likewise takes no fixer from the form, and refuses a fixer flag passed beside it.
+  --no-fixer` likewise takes none of them from the form and names the ones it left out, and
+  refuses a fixer flag passed beside it, whether or not its value is also the form's.
 - **`status`, `list`, `show`, `doctor` and `explain` say it has no fixer seat** and run no
   fixer check.
 - **A fixer cannot be added to an installed loop yet.** Install a loop with one (`init --fixer

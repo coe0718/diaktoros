@@ -64,7 +64,8 @@ def hookless(loop: dict) -> bool:
 # The plugin settings' fields that are a fixer's own, or that only a fixer could carry out.
 FIXER_FORM_KEYS = ("fixer_login", "fixer_profile", "fixer_concurrency", "fixer_max_steps",
                    "fixer_daily_tokens", "fixer_token_file", "fixer_app_id", "fixer_app_key_file",
-                   "fix_ci", "update_behind", "review_only_update")
+                   "fix_ci", "update_behind", "review_only_update", "fixer_check",
+                   "fixer_scope_lock")
 
 
 def loop_form(loop: dict, settings: dict | None) -> tuple[dict, list[str]]:
