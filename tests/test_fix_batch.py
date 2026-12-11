@@ -292,7 +292,7 @@ class Publish(tif.BrokerWrite):
             raise broker.PlanRequired(f"issue #{number} needs a plan first")
         with mock.patch.object(broker, "authorize_issue_fix", side_effect=authorize), \
                 self.assertRaises(broker.BrokerDenied) as caught:
-            fix_batch.authorize(self.loop, tif.REPO, (B,), plan_first=True)
+            fix_batch.authorize_members(self.loop, tif.REPO, (B,), plan_first=True)
         self.assertNotIsInstance(caught.exception, broker.PlanRequired)
         self.assertIn("batch member #13", str(caught.exception))
 

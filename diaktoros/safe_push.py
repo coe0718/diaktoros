@@ -883,7 +883,7 @@ def _authorize_fix(loop: dict, repo: str, number: int, batch) -> str:
     fixer's login."""
     from . import fix_batch
     login = broker.authorize_issue_fix(loop, repo=repo, number=number)
-    fix_batch.authorize(loop, repo, batch)
+    fix_batch.authorize_members(loop, repo, batch)
     return login
 
 

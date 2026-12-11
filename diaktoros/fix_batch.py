@@ -81,7 +81,7 @@ def launch_check(loop: dict, batch) -> None:
             raise _named(number, exc) from None
 
 
-def authorize(loop: dict, repo: str, batch, plan_first: bool = False) -> None:
+def authorize_members(loop: dict, repo: str, batch, plan_first: bool = False) -> None:
     """``broker.authorize_issue_fix`` for each member, at the broker's publication boundary;
     raises as it does, naming the member. A member's plan-first refusal is a plain denial: a
     plan is posted on one issue, the primary, so ``continue --post-plan`` never offers one."""

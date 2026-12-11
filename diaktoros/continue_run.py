@@ -212,8 +212,9 @@ def _authorize(loop: dict, plan: dict) -> None:
     try:
         broker.authorize_issue_fix(loop, repo=fix["repo"], number=fix["number"],
                                    plan_first="open_pr" in plan["stages"])
-        fix_batch.authorize(loop, fix["repo"], fix_batch.members(plan["run"].get("turn_key")),
-                            plan_first="open_pr" in plan["stages"])      # #2565
+        fix_batch.authorize_members(loop, fix["repo"],                  # #2565
+                                    fix_batch.members(plan["run"].get("turn_key")),
+                                    plan_first="open_pr" in plan["stages"])
     except broker.PlanRequired as exc:
         plan["conflicts"].append(f"{exc}; post the pushed fix as its plan with `hermes dk "
                                  f"continue --loop {loop['id']} --run {plan['run']['id']} "
