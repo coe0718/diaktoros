@@ -23,7 +23,8 @@ from diaktoros import broker, gh, github_app, selftest_denials  # noqa: E402
 UNREACHABLE = {"wrong repository", "unsupported role or operation",
                "operation not permitted for role", "#{number} now conflicts with {loop.get('base')}",
                "PR author is not an authorized fixer", "cannot verify latest fixer verdict",
-               "fixer verdict no longer current"}
+               "fixer verdict no longer current",
+               "this loop has no fixer seat"}        # raised for role "fixer" alone (#2965)
 
 
 def _denials() -> set[str]:
