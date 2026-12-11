@@ -933,6 +933,7 @@ check sequence. New loops always start with unattended fixer pushes off.
 | `--repo` | `REPO` | **required** | owner/name |
 | `--id` | `ID` |  | loop id (default: the repository name) |
 | `--fixer` | `FIXER` (repeatable) |  | GitHub login that pushes (repeatable; default: the plugin setting) |
+| `--no-fixer` |  |  | install a loop that only reviews: no fixer seat, login or profile. It reviews the pull requests of its --review-only authors and nothing is ever pushed. A fixer cannot be added to it yet |
 | `--reviewer` | `REVIEWER` (repeatable) |  | GitHub login that may review (repeatable; default: the plugin setting) |
 | `--reviewer-seat` | `REVIEWER_SEAT` |  | the login the reviewer route serves |
 | `--reviewer-agent` | `REVIEWER_AGENT` |  | display name for the reviewer (default: profile) |

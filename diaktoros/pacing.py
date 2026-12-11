@@ -528,7 +528,7 @@ def seats(loop: dict, now: float | None = None) -> dict:
     counted under that seat (``run_supervisor``) and held by ``seats.shadow``'s caps.
     """
     now = time.time() if now is None else now
-    names = ["reviewer", "fixer"]
+    names = list(config.loop_seats(loop))
     if config.review_only(loop):
         names.append(REVIEW_ONLY_SEAT)
     if config.shadow_profile(loop):

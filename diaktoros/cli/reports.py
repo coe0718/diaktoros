@@ -256,6 +256,9 @@ def cmd_models(args) -> int:
         except config.ConfigError as exc:
             print(f"cannot read loop: {hook_checks._safe_report_text(str(exc))}")
             return 2
+        if seat == "fixer" and not config.has_fixer(loop):
+            print(f"❌ [{loop['id']}] has no fixer seat (it only reviews), so no model runs as one")
+            return 1
         profile = config.seat_profile(loop, seat)
     problem = seat_model.profile_problem(profile, seat or "requested")
     if problem:
