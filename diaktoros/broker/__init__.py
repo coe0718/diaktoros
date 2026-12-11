@@ -573,10 +573,10 @@ def authorize_issue_fix(loop: dict, *, repo: str, number: int, plan_first: bool 
         raise BrokerDenied("wrong repository")
     if type(number) is not int or number <= 0:
         raise BrokerDenied("invalid issue number")
+    if not config.has_fixer(loop):        # first: such a loop can never have them enabled,
+        raise BrokerDenied(NO_FIXER)      # and "not enabled" would send the operator to enable it
     if not config.issue_fixes_enabled(loop):
         raise BrokerDenied("issue fixes are not enabled by the host operator")
-    if not config.has_fixer(loop):
-        raise BrokerDenied(NO_FIXER)
     fixer = config.seat_login(loop, "fixer")
     _verify_identities(loop, *loop_identities(loop))
     try:

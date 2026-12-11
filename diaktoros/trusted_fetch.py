@@ -520,8 +520,8 @@ def _stage(loop: dict, *, repo: str, number: int, head: str, ref: str,
     else:
         live = _live_head
     root = pathlib.Path(sandbox_root).absolute()
-    if logins is None:
-        logins = (reader, loop["seats"]["reviewer"]["login"], loop["seats"]["fixer"]["login"])
+    if logins is None:                    # the reader, then each seat the loop has (#2965)
+        logins = (reader, *broker.loop_identities(loop)[0][1:])
     token_paths = [path.resolve() for login in logins
                    if (path := gh.credential_path(loop, login)) is not None]
     if (root.exists() or root.is_symlink() or root.parent.resolve() != root.parent
