@@ -31,6 +31,8 @@ def pr(number=7, at="2026-12-10T10:00:00Z", **more):
 
 
 class Quiet(tis.Sweep):
+    ARMED = None                          # the loop's own flag; a subclass on hooks says True
+
     def run_once(self, prs, probe=READS):
         """One watchdog run over ``prs`` with GitHub answering; whether it was a full sweep."""
         # The fixture's seats have no token, so a sweep's own reads fail. A test module earlier
@@ -39,7 +41,7 @@ class Quiet(tis.Sweep):
         with mock.patch.object(gh, "auth_probe", return_value=probe), \
                 mock.patch.object(gh, "_RECORD_FAILURES", False), \
                 mock.patch.object(watchdog, "_recover", wraps=watchdog._recover) as full:
-            self.out = self.sweep(prs, armed=None)
+            self.out = self.sweep(prs, armed=self.ARMED)
         return bool(full.call_count)
 
     def full_then(self, prs, after=None):
@@ -175,13 +177,6 @@ class Quiet(tis.Sweep):
             self.assertTrue(self.run_once(unsure))
             self.assertTrue(self.run_once(unsure))
         self.assertNotIn(watch_quiet.KEY, self.st.watch())
-
-    def test_a_webhook_loop_is_never_given_a_quiet_pass(self):
-        self.ingress("repo-hooks")
-        for _run in range(3):
-            self.assertTrue(self.run_once([pr(7)]))
-        self.assertNotIn(watch_quiet.KEY, self.st.watch())
-
 
 for _name in dir(tis.Sweep):              # that module runs its own tests
     if _name.startswith("test_") and _name not in vars(Quiet):

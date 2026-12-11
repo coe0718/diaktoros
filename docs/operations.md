@@ -170,9 +170,19 @@ Three things differ from a webhook loop:
   also runs once the last one is 12 minutes old, however often the job fires, so stall alerts,
   conflicts caused by the base branch moving, and every other time-based check keep the
   cadence a 15-minute job gives them. A quiet run still records that it ran, heals routes and
-  re-drives failed gates. A webhook loop gets no quiet runs: every run of its job is a full
-  sweep, as before, so on an install with both kinds a shorter job sweeps the webhook loops
-  that much more often.
+  re-drives failed gates. Every loop gets quiet runs, webhook loops too, since one job sweeps
+  them all: a job shortened for a sweep loop does not make the others read every pull request
+  each time. Two things a pull-request listing cannot show count as change. With triage on,
+  the newest activity among the repository's issues is read each run (one request) and any
+  difference is a full sweep. And on a webhook loop a pending request for its reviewer keeps
+  every run full, because the sweep delivers a request whose webhook was lost after a wait.
+  GitHub stamps changes to the second, so a pull request or newest issue updated within the
+  last minute gives no fingerprint yet: runs are full until it is older than that, and a
+  timestamp that does not parse is never a fingerprint.
+  And no run is quiet while the last sweep left something unresolved in its own record: a
+  standing stall alert, a GitHub read alert, a stacked pull request waiting on its parent.
+  What a webhook loop gives up, only where its job runs faster than 12 minutes: its
+  clock-driven checks come at the full sweep's cadence instead of the job's.
 - **Pausing is a flag, not a hook.** `hermes dk arm --pause --loop <id>` sets it in the loop's
   state; `hermes dk arm --loop <id>` clears it. `explain` and `show` say which it is. While it
   is set nothing wakes a seat: the sweep delivers nothing, and the gate drops a delivery the
