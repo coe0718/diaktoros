@@ -32,6 +32,15 @@ minutes every run is a full sweep and nothing here applies.
 Anything unknown is not quiet. A listing entry without ``updated_at`` cannot be fingerprinted,
 an issues read that fails is no fingerprint, and the sweep is a full one.
 
+A timestamp must also have settled (``SETTLE_S``). GitHub's ``updated_at`` is a whole second, so
+a second change in the second of the first leaves it as it was: two comments, or, for the one
+newest issue the issues read returns, another issue changing in that same second. A fingerprint
+taken while that second could still be the current one would call the later change no change.
+So a pull request or a newest issue updated in the last minute gives no fingerprint: runs are
+full until it is older than that, and from then on any change carries a later second. The
+minute is also the margin for this host's clock running ahead of GitHub's. A timestamp that
+does not parse, or lies in the future, is no fingerprint either.
+
 What a webhook loop gives up: on an install that runs the job faster than 12 minutes on
 purpose, its clock-driven checks (stall alerts, a finished CI run whose webhook was lost) come
 at the full sweep's cadence, not the job's. Anything that changes a pull request or, with
@@ -43,8 +52,10 @@ import hashlib
 import json
 
 from . import config, gh, review_kick, watch_mode, watch_sweep_ingress
+from .util import iso_epoch
 
 FULL_EVERY_S = 12 * 60            # under a 15-minute job's interval, so each of its runs is full
+SETTLE_S = 60                     # an ``updated_at`` this recent may still gain a change unseen
 KEY = "quiet"                     # in the watch state: {"at": <full sweep's clock>, "print": <hex>}
 SEATS = ("reviewer", "fixer", "triage")
 # What a sweep keeps in the watch state while something is unresolved, and re-reads each run:
@@ -69,14 +80,21 @@ def _issues(loop: dict):
         return []
     number, updated = (newest[0].get("number"), newest[0].get("updated_at")) \
         if isinstance(newest[0], dict) else (None, None)
-    return [number, updated] if type(number) is int and isinstance(updated, str) and updated \
-        else None
+    return [number, updated] if type(number) is int and isinstance(updated, str) else None
 
 
-def fingerprint(loop_state, prs, issues=()) -> str | None:
+def _settled(stamp, now: float) -> bool:
+    """Whether ``stamp`` is a time, and one old enough that no change still to come can share
+    its second (``SETTLE_S``, the module's note)."""
+    at = iso_epoch(stamp) if isinstance(stamp, str) else None
+    return at is not None and at <= now - SETTLE_S
+
+
+def fingerprint(loop_state, prs, issues=(), now: float | None = None) -> str | None:
     """What a sweep acts on in ``prs`` (and ``issues``, from ``_issues``), as one hash, or None
-    when an entry cannot be read for it (then nothing is called unchanged)."""
-    if issues is None:
+    when an entry cannot be read for it or has not settled (then nothing is called unchanged)."""
+    now = watch_mode.now() if now is None else now
+    if issues is None or (issues and not _settled(issues[1], now)):
         return None
     rows = []
     for pr in prs:
@@ -84,7 +102,7 @@ def fingerprint(loop_state, prs, issues=()) -> str | None:
             return None
         number, head, updated = pr.get("number"), (pr.get("head") or {}).get("sha"), pr.get("updated_at")
         if type(number) is not int or not (isinstance(head, str) and head) \
-                or not (isinstance(updated, str) and updated):
+                or not _settled(updated, now):
             return None
         rows.append([number, head, updated, bool(pr.get("draft")), _asked(pr)])
     flag, armed_at = watch_sweep_ingress.snapshot(loop_state)
@@ -109,7 +127,7 @@ def quiet(sweep) -> bool:
         watch.pop(KEY, None)
         sweep.listing_print = None
         return False
-    sweep.listing_print = fingerprint(sweep.st, sweep.prs, _issues(loop))
+    sweep.listing_print = fingerprint(sweep.st, sweep.prs, _issues(loop), sweep.now)
     last = watch.pop(KEY, None)
     if sweep.listing_print is None or not isinstance(last, dict) or sweep.lines:
         return False

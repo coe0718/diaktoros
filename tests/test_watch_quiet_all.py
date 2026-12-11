@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -17,10 +18,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import test_ingress_sweep as tis  # noqa: E402
 import test_watch_quiet as twq  # noqa: E402
-from diaktoros import config, gh, watch_quiet  # noqa: E402
+from diaktoros import config, gh, watch_mode, watch_quiet  # noqa: E402
 from scripts import watchdog  # noqa: E402
 
 pr, NEW_HEAD = twq.pr, tis.NEW_HEAD
+
+
+def stamp(seconds_ago: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - seconds_ago))
 ISSUES = "/issues?state=all&sort=updated&direction=desc&per_page=1"
 
 
@@ -89,11 +94,15 @@ class Every(twq.Quiet):
     def test_issues_that_cannot_be_read_are_not_called_unchanged(self):
         for unread in (None, {"message": "Bad credentials"}, ["not an issue"],
                        [{"number": "40", "updated_at": "2026-12-10T09:00:00Z"}],
-                       [{"number": 40, "updated_at": None}], [{"number": 40}]):
+                       [{"number": 40, "updated_at": None}], [{"number": 40}],
+                       [{"number": 40, "updated_at": "not-a-timestamp"}],      # Vex's F3
+                       [{"number": 40, "updated_at": ""}],
+                       [{"number": 40, "updated_at": "2999-01-01T00:00:00Z"}]):
             with self.subTest(answer=unread):
                 a, b, c = self.triaging(unread)
                 with a, b, c:
-                    self.assertIsNone(watch_quiet._issues(self.loop))
+                    self.assertIsNone(watch_quiet.fingerprint(
+                        self.st, [pr(7)], watch_quiet._issues(self.loop)))
                     self.assertTrue(self.run_once([pr(7)]))
                     self.assertTrue(self.run_once([pr(7)]))
                     self.assertNotIn(watch_quiet.KEY, self.st.watch())
@@ -114,7 +123,62 @@ class Every(twq.Quiet):
             self.assertEqual(watch_quiet._issues(self.loop), [])
         plain = watch_quiet.fingerprint(self.st, [pr(7)])
         self.assertEqual(plain, watch_quiet.fingerprint(self.st, [pr(7)], []))
-        self.assertNotEqual(plain, watch_quiet.fingerprint(self.st, [pr(7)], [40, "2026"]))
+        with_issue = watch_quiet.fingerprint(self.st, [pr(7)], [40, "2026-12-01T00:00:00Z"])
+        self.assertTrue(with_issue and with_issue != plain)
+
+    # -- a second is not a moment: timestamps must settle (Vex's F1) -----------------------------
+
+    def test_an_issue_updated_in_the_last_minute_keeps_runs_full_so_a_tie_cannot_hide(self):
+        """GitHub returns one newest issue, stamped to the second. Another issue changing in
+        that same second would leave the answer as it was. So while that second could still be
+        the current one there is no fingerprint: every run is full, through the watchdog."""
+        state = {"newest": [{"number": 40, "updated_at": stamp(30)}]}
+        a, b, c = self.triaging(lambda: state["newest"])
+        with a, b, c:
+            for _run in range(3):         # #41 may change in #40's second during any of these
+                self.assertTrue(self.run_once([pr(7)]))
+            self.assertNotIn(watch_quiet.KEY, self.st.watch())
+            state["newest"] = [{"number": 40, "updated_at": stamp(watch_quiet.SETTLE_S + 30)}]
+            self.assertFalse(self.full_then([pr(7)]), "settled: a later change has a later second")
+            state["newest"] = [{"number": 41, "updated_at": stamp(watch_quiet.SETTLE_S + 30)}]
+            self.assertTrue(self.run_once([pr(7)]), "and the same second on another issue is seen")
+
+    def test_a_pull_request_updated_in_the_last_minute_keeps_runs_full_too(self):
+        fresh = [pr(7, at=stamp(30))]
+        for _run in range(3):
+            self.assertTrue(self.run_once(fresh))
+        self.assertNotIn(watch_quiet.KEY, self.st.watch())
+        self.assertFalse(self.full_then([pr(7, at=stamp(watch_quiet.SETTLE_S + 30))]))
+        now = 1_800_000_000.0
+        for age, settled in ((0, False), (watch_quiet.SETTLE_S - 1, False),
+                             (watch_quiet.SETTLE_S, True), (-5, False)):
+            at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - age))
+            self.assertIs(watch_quiet._settled(at, now), settled, age)
+        for junk in ("not-a-timestamp", "", None, 7):
+            self.assertIs(watch_quiet._settled(junk, now), False)
+            self.assertIsNone(watch_quiet.fingerprint(self.st, [pr(7, at=junk)]))
+
+    # -- test mode (Vex's F2) -------------------------------------------------------------------
+
+    def test_in_test_mode_no_run_is_quiet_and_nothing_is_kept_to_measure_from(self):
+        """Test mode zeroes every wait and cooldown: each sweep acts now. An unchanged listing
+        that would be a quiet pass is a full sweep there, and leaves no quiet record."""
+        prs = [pr(7)]
+        self.assertFalse(self.full_then(prs))
+        self.assertIn(watch_quiet.KEY, self.st.watch())
+        with mock.patch.object(watch_mode, "TEST", True), \
+                mock.patch.object(gh, "_RECORD_FAILURES", False), \
+                mock.patch.object(gh, "open_prs", return_value=prs), \
+                mock.patch.object(gh, "pr", side_effect=lambda loop, number: prs[0]), \
+                mock.patch.object(gh, "reviews", return_value=[]), \
+                mock.patch.object(watchdog.route_intent, "heal", return_value=[]), \
+                mock.patch.object(watchdog, "_recover", wraps=watchdog._recover) as full:
+            watchdog.sweep_loop(self.loop, self.st)
+            self.assertEqual(full.call_count, 1, "a full sweep")
+            self.assertNotIn(watch_quiet.KEY, self.st.watch())
+            watchdog.sweep_loop(self.loop, self.st)
+            self.assertEqual(full.call_count, 2)
+        self.assertNotIn(watch_quiet.KEY, self.st.watch())
 
 
 for _name in dir(twq.Quiet):              # that module runs its own tests

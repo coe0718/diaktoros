@@ -176,6 +176,9 @@ Three things differ from a webhook loop:
   the newest activity among the repository's issues is read each run (one request) and any
   difference is a full sweep. And on a webhook loop a pending request for its reviewer keeps
   every run full, because the sweep delivers a request whose webhook was lost after a wait.
+  GitHub stamps changes to the second, so a pull request or newest issue updated within the
+  last minute gives no fingerprint yet: runs are full until it is older than that, and a
+  timestamp that does not parse is never a fingerprint.
   And no run is quiet while the last sweep left something unresolved in its own record: a
   standing stall alert, a GitHub read alert, a stacked pull request waiting on its parent.
   What a webhook loop gives up, only where its job runs faster than 12 minutes: its
