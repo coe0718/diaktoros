@@ -132,7 +132,15 @@ def switched(before: dict, after: dict) -> list[str]:
             "you delete them: a head a hook and the sweep both deliver is reviewed once, and a "
             "paused loop acts on neither.",
             f"  next: it hears nothing without the watchdog job; `hermes dk doctor --loop {lid}` "
-            "checks it is scheduled"]
+            "checks it is scheduled"] + _job_lines(after)
+
+
+def _job_lines(loop: dict) -> list[str]:
+    from .doctor import sweep_wait        # here: doctor imports far more than a sweep needs
+    waits, caveat = sweep_wait.line(loop), sweep_wait.caveat(loop)
+    if caveat:
+        return [f"  ⚠️ [{loop['id']}] {caveat}"]
+    return [f"  note: {waits}"] * bool(waits)
 
 
 def opened_since(pr: dict, armed_since) -> bool:

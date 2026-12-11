@@ -22,7 +22,7 @@ from unittest import mock
 
 import test_escalate as escalate_fx
 import test_shadow as shadow_fx
-from diaktoros import config, findings, stale_approval, state, stats, transition
+from diaktoros import config, findings, stale_approval, state, stats, transition, watch_quiet
 from diaktoros import one_shot_action as actions
 from diaktoros.cli import operations
 import _state_walk as walk
@@ -105,7 +105,7 @@ class Callers(unittest.TestCase):
 
     def test_every_watchdog_key_the_code_uses_is_kept(self):
         # A key missing from WATCH_KEYS would be dropped on its first read, so check the code.
-        used = {stale_approval.KEY}
+        used = {stale_approval.KEY, watch_quiet.KEY}
         for path in [*(ROOT / "diaktoros").rglob("*.py"), *(ROOT / "scripts").rglob("*.py")]:
             used |= set(re.findall(r"\bwatch(?:\[|\.get\(|\.setdefault\(|\.pop\()[\"'](\w+)[\"']",
                                    path.read_text(encoding="utf-8")))

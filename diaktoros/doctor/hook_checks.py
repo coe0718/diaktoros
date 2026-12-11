@@ -172,9 +172,11 @@ def check_hooks(loop: dict, offline: bool) -> list[doctor.Check]:
     if config.sweep_ingress(loop):
         # #2991: no hooks to find. A leftover one is harmless here: the gate dedups by its
         # ledger, so a head the sweep and a hook both deliver is reviewed once.
+        from .sweep_wait import line as wait_line
+        wait = wait_line(loop)
         return [doctor.Check("hooks", doctor.VERIFIED, "none needed: the watchdog's sweep delivers this "
                              "loop's pull requests (ingress sweep), so nothing has to reach this "
-                             "host from GitHub")]
+                             "host from GitHub" + (f"; {wait}" if wait else ""))]
     if config.app_ingress(loop):
         return [check_leftover_hooks(loop, offline), check_app_webhook(loop, offline)]
     expected = []

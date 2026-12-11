@@ -222,8 +222,8 @@ WATCH_KEYS = {"last_run": str, "armed_since": float, "gate_failure_seen": float,
               # ``gate_failure_covered``: the failed gate read a live reviewer turn covered, kept
               # so a later sweep can tell that turn succeeding from it failing (#1959).
               **dict.fromkeys(("alerts", "gate_failure_covered", "github_alerts", "github_read",
-                               "head_history", "heads", "open_prs", "review_kicks",
-                               "stacked_wait", "stale_approvals"),
+                               "head_history", "heads", "open_prs", "quiet",
+                               "review_kicks", "stacked_wait", "stale_approvals"),
                               dict)}
 
 
