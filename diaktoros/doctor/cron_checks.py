@@ -69,6 +69,18 @@ def check_watchdog_last_run(loop: dict) -> doctor.Check:
 
 def _watchdog_schedule_minutes(loop: dict) -> int | None:
     """The watchdog job's schedule interval in minutes, or None if it cannot be read."""
+    job = watchdog_job(loop)
+    schedule = job.get("schedule") if job is not None else None
+    if isinstance(schedule, dict) and schedule.get("kind") == "interval":
+        minutes = schedule.get("minutes")
+        if type(minutes) is int and minutes > 0:
+            return minutes
+    return None
+
+
+def watchdog_job(loop: dict) -> dict | None:
+    """The shared watchdog job's entry in the scheduler's store, or None (no store, no such
+    job, or a store that cannot be read)."""
     path = doctor.cron_store()
     if not path.exists():
         return None
@@ -80,16 +92,8 @@ def _watchdog_schedule_minutes(loop: dict) -> int | None:
     if not isinstance(jobs, list):
         return None
     wanted = doctor.watchdog_job_name(loop)
-    job = next((entry for entry in jobs if isinstance(entry, dict)
-                and str(entry.get("name") or "").strip() == wanted), None)
-    if job is None:
-        return None
-    schedule = job.get("schedule")
-    if isinstance(schedule, dict) and schedule.get("kind") == "interval":
-        minutes = schedule.get("minutes")
-        if type(minutes) is int and minutes > 0:
-            return minutes
-    return None
+    return next((entry for entry in jobs if isinstance(entry, dict)
+                 and str(entry.get("name") or "").strip() == wanted), None)
 
 
 _WATCHDOG_LINE = re.compile(r"WATCHDOG\s*=\s*pathlib\.Path\((['\"])(?P<path>.+?)\1\)")
