@@ -157,7 +157,9 @@ Three things differ from a webhook loop:
   wrong promises nothing, and neither does one this loop's record shows has stopped firing
   (its last sweep is older than twice the interval): they say it will not sweep this loop and
   why, and `init` keeps its warning. The interval is what the job is set to do; it holds
-  while the scheduler runs it. The loop hears nothing at all without a running job, and `doctor` fails without one.
+  while the scheduler runs it. A job these checks cannot vouch for either way (a cron
+  expression with nothing on this host to validate it) is reported as unverified by the same
+  readers, and `init` warns for it too: none of them is silent about the job. The loop hears nothing at all without a running job, and `doctor` fails without one.
 - **A run with nothing to do is cheap.** Running the job that often would read every open pull
   request every couple of minutes to learn nothing. So a run for this loop stops after listing
   the open pull requests when nothing a sweep acts on has changed since the last full one: the

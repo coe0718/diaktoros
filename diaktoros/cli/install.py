@@ -810,10 +810,9 @@ def _sweep_job_lines(loop: dict, scheduled: bool) -> list[str]:
     is not (a shared job that exists and is paused is "already scheduled" to ``init``)."""
     if not config.sweep_ingress(loop):
         return []
-    waits, broken = sweep_wait.line(loop), sweep_wait.trouble(loop)
-    if scheduled and broken:
-        return [f"⚠️ the watchdog job will not sweep this loop ({broken}): `hermes dk doctor "
-                f"--loop {loop['id']}` has the fix"]
+    waits, caveat = sweep_wait.line(loop), sweep_wait.caveat(loop)
+    if scheduled and caveat:
+        return [f"⚠️ {caveat}: `hermes dk doctor --loop {loop['id']}` has the rest"]
     return [waits] * bool(waits)
 
 
@@ -825,13 +824,15 @@ def _init_ingress_and_schedule(args, loop: dict) -> int | None:
         # #2991: nothing to create on GitHub. The sweep is the loop's ears, so it needs the job.
         if not watch_sweep_ingress.mark_armed(loop):      # armed at birth: opened from now on
             print(f"  ⚠️ {watch_sweep_ingress.UNMARKED.format(lid=loop['id'])}")
-        broken = sweep_wait.trouble(loop)             # no job at all is trouble too
+        # Warned unless a job is there and verified to run: one that is broken, absent, or
+        # that nothing here can vouch for leaves the loop hearing nothing, and says which.
+        caveat = sweep_wait.caveat(loop)
         print("  (no repo hooks: the watchdog's sweep delivers this loop's pull requests)"
-              + ("" if args.schedule or not broken else         # a job that is there, and runs
+              + ("" if args.schedule or not caveat else
                  "\n  ⚠️ no --schedule was given: this loop hears nothing until a watchdog job "
                  f"runs (`hermes dk init --schedule {sweep_wait.EVERY} ...` or `hermes dk setup`, "
                  "then `hermes dk "
-                 f"doctor --loop {loop['id']}`). Found: {broken}"))
+                 f"doctor --loop {loop['id']}`). Found: {caveat}"))
     elif config.app_ingress(loop):
         # #1239: no repo hooks; the App's webhook is pointed at its route instead.
         print(f"  next: hermes dk app-webhook --loop {loop['id']} --set   (points "

@@ -53,7 +53,7 @@ class Job(tsw.Wait):
                 self.assertFalse([line for line in lines if "the watchdog job is set to run" in line])
                 self.assertEqual(cli_install._sweep_job_lines(loop, True), [
                     f"⚠️ the watchdog job will not sweep this loop ({sweep_wait.trouble(loop)}): "
-                    "`hermes dk doctor --loop widgets` has the fix"])
+                    "`hermes dk doctor --loop widgets` has the rest"])
                 self.assertEqual(cli_install._sweep_job_lines(loop, False), [])
 
     def test_init_keeps_its_warning_when_the_job_that_is_there_will_not_run(self):
@@ -62,7 +62,8 @@ class Job(tsw.Wait):
         self.assertEqual(rc, 0, out)
         self.assertIn("⚠️ no --schedule was given: this loop hears nothing until a watchdog job "
                       "runs", out)
-        self.assertIn("Found: cron:job: j1 (diaktoros watchdog) is paused or disabled", out)
+        self.assertIn("Found: the watchdog job will not sweep this loop (cron:job: j1 (diaktoros "
+                      "watchdog) is paused or disabled)", out)
         self.assertNotIn("the watchdog job is set to run", out)
 
     def test_init_with_a_schedule_says_so_when_the_shared_job_it_found_will_not_run(self):
@@ -73,7 +74,7 @@ class Job(tsw.Wait):
         self.assertEqual(rc, 0, out)
         self.assertIn("  watchdog already scheduled\n  ⚠️ the watchdog job will not sweep this "
                       "loop (cron:job: j1 (diaktoros watchdog) is paused or disabled): `hermes dk "
-                      "doctor --loop widgets` has the fix", out)
+                      "doctor --loop widgets` has the rest", out)
         self.assertNotIn("the watchdog job is set to run", out)
 
     def test_a_shim_that_is_gone_or_changed_bounds_nothing_either(self):
@@ -87,12 +88,49 @@ class Job(tsw.Wait):
         self.assertEqual(sweep_wait.line(loop), "")
         self.assertIn("cron:shim: no ", sweep_wait.trouble(loop))
 
-    def test_a_job_doctor_is_only_unsure_of_is_neither_promised_nor_called_broken(self):
+    UNSURE = ("cron:job: j1 cron schedule could not be validated here (croniter unavailable); the "
+              "stored job may be valid — check on the scheduler host")
+
+    def test_a_job_doctor_is_only_unsure_of_is_not_promised_not_called_broken_and_not_passed_over(self):
+        """Vex's F4. A cron expression with no parser here to validate it may never fire. It is
+        not trouble and not a wait, and no reader may say nothing: silence reads as "it runs"."""
         loop = self.sweep_loop()
-        self.job({"kind": "cron", "expr": "*/7 * * * *"})
+        self.job({"kind": "cron", "expr": "not a cron expression"})
+        said = f"the watchdog job could not be verified to run ({self.UNSURE})"
         with mock.patch.dict(sys.modules, {"croniter": None}):       # not installed here
             self.assertEqual((sweep_wait.line(loop), sweep_wait.trouble(loop)), ("", ""))
-            self.assertEqual(cli_install._sweep_job_lines(loop, True), [])
+            self.assertEqual(sweep_wait.doubt(loop), self.UNSURE)
+            self.assertEqual(sweep_wait.caveat(loop), said)
+            self.assertEqual(cli_install._sweep_job_lines(loop, True),
+                             [f"⚠️ {said}: `hermes dk doctor --loop widgets` has the rest"])
+            lines = watch_sweep_ingress.switched({**loop, "ingress": "repo-hooks"}, loop)
+            self.assertIn(f"  ⚠️ [widgets] {said}", lines)
+            check, = hook_checks.check_hooks(loop, offline=True)
+            self.assertNotIn("is set to run", check.detail)
+            (config.config_dir() / "widgets.json").unlink()
+            rc, out = self.install("--ingress", "sweep")           # init, with no --schedule
+        self.assertEqual(rc, 0, out)
+        self.assertIn("⚠️ no --schedule was given: this loop hears nothing until a watchdog job "
+                      "runs", out)
+        self.assertIn(f"Found: {said}", out)
+        self.assertNotIn("is set to run", out)
+
+    def test_each_reader_says_exactly_one_of_the_wait_the_trouble_and_the_doubt(self):
+        loop = self.sweep_loop()
+        for name, job in (("runs", {}), ("broken", {"enabled": False}),
+                          ("unsure", {"schedule": {"kind": "cron", "expr": "* * * * *"}})):
+            with self.subTest(job=name), mock.patch.dict(sys.modules, {"croniter": None}):
+                self.job(**{"schedule": {"kind": "interval", "minutes": 2}, **job})
+                three = (sweep_wait.line(loop), sweep_wait.trouble(loop), sweep_wait.doubt(loop))
+                self.assertEqual([bool(part) for part in three],
+                                 [name == "runs", name == "broken", name == "unsure"], three)
+                self.assertEqual(bool(sweep_wait.caveat(loop)), name != "runs")
+        self.job({"kind": "interval", "minutes": 2})
+        with mock.patch.object(sweep_wait, "watchdog_job", return_value=None):
+            self.assertEqual(sweep_wait.line(loop), "")
+            self.assertEqual(sweep_wait.doubt(loop),
+                             "cron:job: its entry in the scheduler's store cannot be read")
+        self.assertEqual(sweep_wait.doubt(config.load_id("widgets") | {"ingress": "repo-hooks"}), "")
 
     # -- Vex's F2: a job that is set to run and has stopped ---------------------------------------
 
@@ -121,7 +159,7 @@ class Job(tsw.Wait):
         self.assertFalse([line for line in lines if "is set to run" in line])
         self.assertEqual(cli_install._sweep_job_lines(loop, True), [
             f"⚠️ the watchdog job will not sweep this loop ({stopped}): `hermes dk doctor --loop "
-            "widgets` has the fix"])
+            "widgets` has the rest"])
         self.assertEqual(cli_install._sweep_job_lines(loop, False), [])
 
     def test_init_keeps_its_warning_over_state_that_proves_the_watchdog_stopped(self):
@@ -135,7 +173,8 @@ class Job(tsw.Wait):
         self.assertEqual(rc, 0, out)
         self.assertIn("⚠️ no --schedule was given: this loop hears nothing until a watchdog job "
                       "runs", out)
-        self.assertIn("Found: watchdog:run: last run 2020-01-01T00:00:00Z", out)
+        self.assertIn("Found: the watchdog job will not sweep this loop (watchdog:run: last run "
+                      "2020-01-01T00:00:00Z", out)
         self.assertNotIn("is set to run", out)
 
 

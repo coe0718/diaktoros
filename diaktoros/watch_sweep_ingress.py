@@ -137,9 +137,9 @@ def switched(before: dict, after: dict) -> list[str]:
 
 def _job_lines(loop: dict) -> list[str]:
     from .doctor import sweep_wait        # here: doctor imports far more than a sweep needs
-    waits, broken = sweep_wait.line(loop), sweep_wait.trouble(loop)
-    if broken:
-        return [f"  ⚠️ [{loop['id']}] the watchdog job will not sweep this loop ({broken})"]
+    waits, caveat = sweep_wait.line(loop), sweep_wait.caveat(loop)
+    if caveat:
+        return [f"  ⚠️ [{loop['id']}] {caveat}"]
     return [f"  note: {waits}"] * bool(waits)
 
 
