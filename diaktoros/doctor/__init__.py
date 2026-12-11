@@ -116,10 +116,10 @@ def watchdog_job_name(loop: dict) -> str:
     return config.watchdog_job_name()
 
 
-def cron_fix(loop: dict, deliver: str = "local") -> str:
+def cron_fix(loop: dict, deliver: str = "local", schedule: str = "15m") -> str:
     """The scheduler's own command for the watchdog job. Never ``init``: it refuses a loop that
     already exists, and the job is the scheduler's to create. ``deliver`` keeps a known target."""
-    return (f"`hermes cron create 15m --name \"{watchdog_job_name(loop)}\" --no-agent "
+    return (f"`hermes cron create {schedule} --name \"{watchdog_job_name(loop)}\" --no-agent "
             f"--script {shim_path().name} --deliver {shlex.quote(deliver or 'local')}`")
 
 

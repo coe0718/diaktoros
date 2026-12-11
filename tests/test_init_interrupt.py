@@ -102,7 +102,7 @@ class Interrupt(base.Setup):
         steps = {                      # the step, and whether the hook step had begun by then
             "config": (lambda: after(cli_common, "_write_config"), False),
             "routes": (lambda: after(cli_common, "_install_routes"), False),
-            "route intent": (lambda: after(route_intent, "record_live"), False),
+            "route intent": (lambda: after(route_intent, "record"), False),
             "gate shims": (lambda: after(gate_shims, "install"), False),
             "one hook made": (lambda: self.posting(2), True),
             "a hook whose response was lost": (lambda: self.posting(1, lose_response=True), True),
