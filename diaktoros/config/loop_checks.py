@@ -48,23 +48,54 @@ def _check_identity(loop: dict, where: str) -> None:
     loop["repo"] = repo.lower()
     loop["fixers"] = lists._check_logins(loop.get("fixers"), "fixers", where)
     loop["reviewers"] = lists._check_logins(loop.get("reviewers"), "reviewers", where)
-    if not loop["fixers"]:
+    if not loop["fixers"] and not _only_reviews(loop):
         raise config.ConfigError(f"{where}: 'fixers' must list at least one GitHub login")
     if not loop["reviewers"]:
         raise config.ConfigError(f"{where}: 'reviewers' must list at least one GitHub login")
     loop["review_only"] = lists.check_review_only(loop.get("review_only"), loop, where)
+    if not loop["fixers"]:
+        _check_only_reviews(loop, where)
     # A plugin skill is qualified by the plugin's name, and the plugin was renamed (#425): a loop
     # written before still names the old one, which no longer exists. Read it as the new name.
     if isinstance(loop.get("skill"), str) and loop["skill"].startswith(config.OLD_SKILL_PREFIX):
         loop["skill"] = config.SKILL_PREFIX + loop["skill"][len(config.OLD_SKILL_PREFIX):]
 
 
+# A loop with no fixer seat (#2965): it only reviews. Staged: the config, the identity rule and
+# the write and fetch boundary read such a loop here; the operator's commands are taught it
+# next, and until then no loop file may be one. A test turns this on to load one.
+ONE_SEAT = False
+
+
+def _only_reviews(loop: dict) -> bool:
+    """Whether the loop file asks for a loop with no fixer seat: no ``fixers`` (the caller's
+    half) and no ``seats.fixer``. One with a fixer seat and no fixers is still refused."""
+    seats = loop.get("seats")
+    return ONE_SEAT and isinstance(seats, dict) and not seats.get("fixer")
+
+
+def _check_only_reviews(loop: dict, where: str) -> None:
+    """A loop with no fixer seat: somebody's pull requests to review, and nothing set that only
+    a fixer could do. Each is refused by name here, so none loads and quietly never happens."""
+    if not loop["review_only"]:
+        raise config.ConfigError(f"{where}: a loop with no fixer seat reviews its 'review_only' "
+                                 "authors' pull requests; list at least one")
+    asked = [key for key in ("unattended_fixer_push", "fix_ci", "update_behind",
+                             "review_only_update") if loop.get(key)]
+    if isinstance(loop.get("adjudicator"), dict) and loop["adjudicator"].get("route"):
+        asked.append("adjudicator")       # it rules on a fixer's dispute
+    if asked:
+        raise config.ConfigError(f"{where}: {', '.join(asked)} need{'s' * (len(asked) == 1)} a "
+                                 "fixer seat, and this loop has none (no 'fixers', no seats.fixer)")
+
+
 def _check_seats(loop: dict, where: str) -> dict:
-    """The reviewer and fixer seats, each with its own route; returns them (``loop['seats']``)."""
+    """The reviewer and fixer seats, each with its own route; returns them (``loop['seats']``).
+    A loop that only reviews (``_only_reviews``) has the reviewer's alone."""
     seats = {}
     if not isinstance(loop.get("seats"), dict):
         raise config.ConfigError(f"{where}: 'seats' must be an object with reviewer and fixer")
-    for seat in config.SEAT_KEYS:
+    for seat in config.loop_seats(loop):
         if not isinstance(loop["seats"].get(seat) or {}, dict):
             raise config.ConfigError(f"{where}: seats.{seat} must be an object")
         seat_cfg = dict(loop["seats"].get(seat) or {})
@@ -77,7 +108,7 @@ def _check_seats(loop: dict, where: str) -> dict:
         seat_cfg.setdefault("agent", seat_cfg["profile"].capitalize())
         seats[seat] = seat_cfg
     loop["seats"] = seats
-    if str(seats["reviewer"]["route"]) == str(seats["fixer"]["route"]):
+    if "fixer" in seats and str(seats["reviewer"]["route"]) == str(seats["fixer"]["route"]):
         # One route for two seats: one hook would wake (and "arm") both, and the gate script
         # bound to it can only be one of the two. Refused on load, not only at init/apply.
         raise config.ConfigError(f"{where}: seats.reviewer.route and seats.fixer.route are both "
@@ -209,7 +240,7 @@ def _check_run_concurrency(loop: dict, seats: dict, where: str) -> None:
     if loop["concurrency"] < 1:
         raise config.ConfigError(f"{where}: 'concurrency' must be >= 1 (1 = serialized)")
 
-    for seat in config.SEAT_KEYS:
+    for seat in config.loop_seats(loop):
         raw = seats[seat].get("concurrency")
         if raw is None or raw == "":
             continue
@@ -223,7 +254,7 @@ def _check_turn_limits(loop: dict, seats: dict, where: str) -> None:
     loop["turn_budget_s"] = config.validate_budget(
         config.DEFAULT_TURN_BUDGET_S if loop.get("turn_budget_s") in (None, "") else loop["turn_budget_s"],
         "'turn_budget_s'", where)
-    for seat in config.SEAT_KEYS:
+    for seat in config.loop_seats(loop):
         if seats[seat].get("turn_budget_s") not in (None, ""):
             seats[seat]["turn_budget_s"] = config.validate_budget(
                 seats[seat]["turn_budget_s"], f"seats.{seat}.turn_budget_s", where)

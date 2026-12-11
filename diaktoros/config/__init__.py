@@ -62,7 +62,7 @@ from urllib.request import Request
 
 from .. import envnames, util
 from . import flags, marked_loops
-from .ingress import INGRESS_MODES, hookless, sweep_ingress  # noqa: F401
+from .ingress import INGRESS_MODES, has_fixer, hookless, loop_seats, sweep_ingress  # noqa: F401
 
 # Seat identity: *who* a seat is. A profile decides the model, the budget and the credentials the
 # run happens with; a login decides the GitHub attribution. Both are per loop — two repositories can
@@ -854,11 +854,11 @@ def hook_events(loop: dict, role: str) -> list[str]:
 
 
 def hook_roles(loop: dict) -> tuple[str, ...]:
-    """The roles with a repo hook on this loop: both seats, and triage when it is on. None when
-    its events arrive through a GitHub App's webhook (#1239) or from the sweep (#2991)."""
+    """The roles with a repo hook: the loop's seats, and triage when on. None when its events
+    arrive through an App's webhook (#1239) or the sweep (#2991)."""
     if hookless(loop):
         return ()
-    return ("reviewer", "fixer") + (("triage",) if triage_enabled(loop) else ())
+    return loop_seats(loop) + (("triage",) if triage_enabled(loop) else ())
 
 
 # Shadow reviews (#218): one in this many reviewer turns also gets a no-write review by the

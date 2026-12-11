@@ -106,6 +106,37 @@ def _verify_identities(loop: dict, identities: tuple, names: str, *,
         raise denied(f"{names} tokens resolve to the same principal")
 
 
+NO_FIXER = "this loop has no fixer seat"
+
+
+def has_fixer(loop: dict) -> bool:
+    """``config.has_fixer``, for ``trusted_fetch`` (which imports this module, not ``config``)."""
+    from .. import config
+    return config.has_fixer(loop)
+
+
+def loop_identities(loop: dict, *more: str | None, the: str = "") -> tuple[tuple, str]:
+    """The accounts every write and every code fetch on ``loop`` verifies together, and their
+    names for a denial: the reader, the reviewer, the fixer when the loop has one
+    (``config.has_fixer``), then ``more`` (the adjudicator's comment login).
+
+    The rule is the same for every loop: each identity it has, all distinct, each with its own
+    credential and principal. A loop that only reviews (#2965) has two, and nothing it could
+    write as a fixer is authorized at all (``NO_FIXER``). A loop that lists fixers and has no
+    fixer seat still has a fixer to verify, and fails on the missing login as before."""
+    from .. import config
+    seats = loop.get("seats") or {}
+    names = [f"{the}read{'er' if the else ''}", "reviewer"]
+    found = [loop.get("read_token"), (seats.get("reviewer") or {}).get("login")]
+    if config.has_fixer(loop):
+        names.append("fixer")
+        found.append((seats.get("fixer") or {}).get("login"))
+    for name, login in zip(("adjudicator",), more):
+        names.append(name)
+        found.append(login)
+    return tuple(found), f"{', '.join(names[:-1])} and {names[-1]}"
+
+
 def _live_pr(loop: dict, repo: str, number: int, head: str, branch: str) -> dict:
     """The PR re-read as the reader right before a write: still this open, non-draft PR on the
     loop's base, at ``head``, on ``branch`` in this repository (no fork). It, or a denial; a PR
@@ -152,14 +183,15 @@ def authorize(loop: dict, *, repo: str, number: int, head: str, role: str,
     if (role, operation) not in (("reviewer", "review"), ("fixer", "request_review"), ("fixer", "push"),
                                  ("fixer", "answers"), ("reviewer", "file_issue")):
         raise BrokerDenied("operation not permitted for role")
+    from .. import config
+    if role == "fixer" and not config.has_fixer(loop):
+        raise BrokerDenied("this loop has no fixer seat")   # NO_FIXER, a literal for the
+        #                                                     selftest's denial inventory
     login = ((loop.get("seats") or {}).get(role) or {}).get("login")
     reader = loop.get("read_token")
     if not login or not reader or not gh.credential_path(loop, login) or not gh.credential_path(loop, reader):
         raise BrokerDenied("explicit seat and read credential mappings required")
-    seats = loop.get("seats") or {}
-    _verify_identities(loop, (reader, (seats.get("reviewer") or {}).get("login"),
-                              (seats.get("fixer") or {}).get("login")),
-                       "read, reviewer and fixer")
+    _verify_identities(loop, *loop_identities(loop))
     current = _live_pr(loop, repo, number, head, branch)
     if approve and (current.get("mergeable") is False or current.get("mergeable_state") == "dirty"):
         # #1243: on the read made right before the write, so a base that moved during the turn
@@ -430,10 +462,7 @@ def authorize_adjudicator(loop: dict, *, repo: str, number: int, head: str, bran
     login = config.adjudicator_login(loop)
     if not login:
         raise BrokerDenied("no adjudicator identity configured")
-    seats = loop.get("seats") or {}
-    _verify_identities(loop, (loop.get("read_token"), (seats.get("reviewer") or {}).get("login"),
-                              (seats.get("fixer") or {}).get("login"), login),
-                       "read, reviewer, fixer and adjudicator")
+    _verify_identities(loop, *loop_identities(loop, login))
     current = _live_pr(loop, repo, number, head, branch)
     user = current.get("user")
     author = user.get("login") if isinstance(user, dict) else None
@@ -546,9 +575,10 @@ def authorize_issue_fix(loop: dict, *, repo: str, number: int, plan_first: bool 
         raise BrokerDenied("invalid issue number")
     if not config.issue_fixes_enabled(loop):
         raise BrokerDenied("issue fixes are not enabled by the host operator")
+    if not config.has_fixer(loop):
+        raise BrokerDenied(NO_FIXER)
     fixer = config.seat_login(loop, "fixer")
-    _verify_identities(loop, (str(loop.get("read_token") or ""), config.seat_login(loop, "reviewer"),
-                              fixer), "read, reviewer and fixer")
+    _verify_identities(loop, *loop_identities(loop))
     try:
         live = issue_inputs.issue_fix_issue(loop, number)
     except run_supervisor.RetryableError as exc:      # the issue read failed, not the policy

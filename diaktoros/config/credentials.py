@@ -308,7 +308,7 @@ def verify_seats(loop: dict, roles: set[str] | None = None) -> None:
     """
     roles = set(roles or ())
     where = loop.get("id") or loop.get("repo") or "<inline>"
-    for seat in config.SEAT_KEYS:
+    for seat in config.loop_seats(loop):
         if seat not in roles:
             continue
         profile = config.seat_profile(loop, seat).strip()

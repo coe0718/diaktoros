@@ -128,14 +128,14 @@ def _identity(loop: dict, repo: str, number: int, head: str, ref: str, role: str
     if (role not in ("reviewer", "fixer", "adjudicator", "issue_fixer") or not isinstance(ref, str)
             or not ref or ref.startswith("-")):
         raise FetchDenied("invalid role or ref")
-    seats = loop.get("seats") or {}
     reader = loop.get("read_token")
-    reviewer = (seats.get("reviewer") or {}).get("login")
-    fixer = (seats.get("fixer") or {}).get("login")
-    # The broker's one four-identity rule (#1498), each principal read through this module's
-    # bounded transport, so an oversized or failed read is still this module's FetchDenied.
+    if role in ("fixer", "issue_fixer") and not broker.has_fixer(loop):
+        raise FetchDenied(broker.NO_FIXER)
+    # The broker's one four-identity rule (#1498) over the identities this loop has
+    # (``broker.loop_identities``), each principal read through this module's bounded
+    # transport, so an oversized or failed read is still this module's FetchDenied.
     broker._verify_identities(
-        loop, (reader, reviewer, fixer), "the reader, reviewer and fixer", denied=FetchDenied,
+        loop, *broker.loop_identities(loop, the="the "), denied=FetchDenied,
         fetch=lambda login: (lambda path: _json(loop, path, login)))
     assert isinstance(reader, str)
     return reader
