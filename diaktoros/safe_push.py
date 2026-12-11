@@ -567,7 +567,7 @@ def _git_cas(loop: dict, repo: str, branch: str, head: str,
         else:
             # Fetch an ADVERTISED ref, never a dangling object ID. Verify the exact
             # snapshot before constructing anything or attempting a ref mutation.
-            source = f"refs/heads/{from_branch}" if from_branch else ref
+            source = _fetch_source(from_branch) if from_branch else ref
             run("--git-dir", str(bare), "fetch", "--no-tags", "--no-recurse-submodules",
                 url, f"{source}:refs/heads/snapshot")
             snapshot = _sha(run("--git-dir", str(bare), "rev-parse", "refs/heads/snapshot").decode())
@@ -659,6 +659,18 @@ def _check_resolution(run, bare: str, conflicted: list[str], start: str) -> None
     if not set(conflicted) <= touched:
         raise broker.BrokerDenied(
             f"{len(set(conflicted) - touched)} conflicted file(s) left unresolved")
+
+
+def _fetch_source(from_branch: str) -> str:
+    """The advertised ref ``_git_cas`` fetches an issue fix's start from: a branch by name, or a
+    full ref as given (a closed PR's ``refs/pull/M/head``, #2794)."""
+    return from_branch if from_branch.startswith("refs/") else f"refs/heads/{from_branch}"
+
+
+def _fix_source(loop: dict, restart_from: int | None) -> str:
+    """Where an issue fix's base commit is fetched from: the loop's base branch, or for a fix
+    restarted from a closed PR (#2794) that PR's ref, the only one that still holds its head."""
+    return f"refs/pull/{restart_from}/head" if restart_from else loop["base"]
 
 
 def _catch_up(git: "_Isolated", loop: dict, fix: str, tip: str, base_ref: str, branch: str) -> str:
@@ -881,7 +893,7 @@ def _issue_fix_reads(loop: dict, repo: str, number: int, ref_path: str,
 
 
 def open_branch(loop: dict, *, repo: str, number: int, base: str, branch: str,
-                manifest: object) -> dict:
+                manifest: object, restart_from: int | None = None) -> dict:
     """Push an issue fix (#214) to the new branch ``branch``: one commit on ``base``, topped by
     ``_catch_up``'s clean, workflow-free merge of the base's tip only if the base moved (#2606, #2686).
 
@@ -927,7 +939,8 @@ def open_branch(loop: dict, *, repo: str, number: int, base: str, branch: str,
     error = None
     try:
         _git_cas(loop, repo, branch, base, files, attribution.sign_commit(loop, manifest["message"]),
-                 login, identity, before_push=before_push, from_branch=loop["base"], **extra)
+                 login, identity, before_push=before_push,
+                 from_branch=_fix_source(loop, restart_from), **extra)
     except Exception as exc:
         error = exc
     outcome = "unknown"

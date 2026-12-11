@@ -15,6 +15,7 @@ from . import lifecycle as cli_lifecycle
 from . import operations as cli_operations
 from . import reports as cli_reports
 from . import apply_command
+from . import fix_command
 from . import identity_command
 from . import set_parser
 from . import settings as cli_settings
@@ -95,6 +96,7 @@ from .set_command import cmd_set  # noqa: F401
 from .triage_command import cmd_triage  # noqa: F401
 from .try_command import cmd_try  # noqa: F401
 from .start_command import cmd_start  # noqa: F401
+from .fix_command import cmd_fix  # noqa: F401
 
 # -- verbs ----------------------------------------------------------------------
 
@@ -105,6 +107,7 @@ _COMMANDS = (
     start_command.add_start, try_command.add_try, setup_parser.add_setup, cli_operations.add_status, cli_reports.add_stats, cli_reports.add_calls,
     cli_reports.add_report,
     cli_operations.add_review, cli_operations.add_escalate, cli_operations.add_depends,
+    fix_command.add_fix,
     cli_operations.add_regression, cli_operations.add_explain, cli_reports.add_history,
     cli_operations.add_ready,
     cli_reports.add_trace, cli_lifecycle.add_migrate, cli_lifecycle.add_backup,

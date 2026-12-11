@@ -583,11 +583,12 @@ def stage_merge_base(loop: dict, *, repo: str, number: int, head: str, ref: str,
 
 def stage(loop: dict, *, repo: str, number: int, head: str, ref: str,
           role: str, sandbox_root: pathlib.Path,
-          not_exported: list | None = None) -> pathlib.Path:
+          not_exported: list | None = None, live=None) -> pathlib.Path:
     """Stage an exact same-repository PR head; return a credentialless checkout path.
 
     Symlinks, submodules and ``.gitmodules`` are skipped; their paths are appended to
-    ``not_exported`` when given.
+    ``not_exported`` when given. ``live``: the check that the head is still the one to stage,
+    in place of the role's (a restarted issue fix's, #2794).
     """
     return _stage(loop, repo=repo, number=number, head=head, ref=ref, role=role,
-                  sandbox_root=sandbox_root, not_exported=not_exported)
+                  sandbox_root=sandbox_root, not_exported=not_exported, live=live)

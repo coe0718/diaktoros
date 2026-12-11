@@ -27,7 +27,7 @@
   },
   "functions": {
     "diaktoros/arm_action.py::set_hooks": 157,
-    "diaktoros/broker/issues.py::IssueWrites._issue_fix_write": 113,
+    "diaktoros/broker/issues.py::IssueWrites._issue_fix_write": 102,
     "diaktoros/cli/apply_command.py::_apply": 111,
     "diaktoros/cli/identity_command.py::cmd_identity": 120,
     "diaktoros/cli/lifecycle.py::_rename_loop": 122,

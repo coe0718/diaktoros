@@ -24,7 +24,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "diaktoros" / "cli"
 MODULES = ("reports", "operations", "lifecycle", "install", "setup_command", "checks", "settings",
            "set_command", "apply_command", "triage_command", "identity_command", "update",
-           "try_command", "start_command")
+           "try_command", "start_command", "fix_command")
 SHARED = ("common", "route_sync", "set_adjudication", "set_routes", "seat_flags", "merge_check_off",
           "try_output", "prompts", "start_target",
           "start_profile", "start_resume", "shield", "init_interrupt", "init_routes", "hook_rollback", "try_runtimes")  # helpers: no commands, never import cli

@@ -112,6 +112,7 @@ shared rules. Tables inside `flags:` markers are generated; implementation cavea
 | ask for a fresh review of a PR | [`review`](#review) |
 | send a PR to the adjudicator now | [`escalate`](#escalate) |
 | make one issue's fix wait for another issue | [`depends`](#depends) |
+| restart an issue's fix from a closed PR whose ruled round failed | [`fix`](#fix) |
 | link a later bug to the approved PR that shipped it | [`regression`](#regression) |
 | find out why a webhook started nothing | [`trace`](#trace) |
 | run a failed turn again | [`retry`](#retry) |
@@ -2264,6 +2265,55 @@ read and never starts another one; when the ledger names no issue, it says so an
 | `--issue` | `ISSUE` |  | the issue that waits (with --on/--waive; alone: its list) |
 | `--on` | `ON` |  | the prerequisite issue whose implementation must merge (one of `--on`, `--waive`) |
 | `--waive` | `WAIVE` |  | remove this prerequisite from --issue (one of `--on`, `--waive`) |
+<!-- /flags -->
+
+### fix
+
+Restarts an issue's fix from a closed PR whose ruled round failed (#2794), so the work that was
+already right isn't lost. When a PR's ruled round ends in a second REJECT, it comes back to you.
+Close it, then run:
+
+```bash
+hermes dk fix --loop "<loop-id>" --issue 2025 --from-pr 2738
+```
+
+The issue's next fix starts from that PR's last head, not from the base. Its prompt shows the PR's
+ruled round's two REJECTs, the one that granted the round and the one that ended it, each with its
+must-do list, as the list of what's still required. When the restarted fixer asks a question or
+posts a plan, or comments and a maintainer replies, the resumed turn is still a restart: the
+checks below run again, and it starts from the same head. If it pushed its branch but stopped before
+opening its PR, `hermes dk continue` opens that PR, saying which one it restarts. The closed PRs
+GitHub lists for the same branch name, the one it restarts and any earlier fix of the issue the
+ledger records, aren't taken for it.
+
+Before it queues anything, it checks:
+- the issue can still be fixed (open, by an allowed author, with the fix label);
+- the PR is closed, not merged, and is that issue's fix: the loop's `diaktoros/issue-N` branch in
+  this repository, against the loop's base, opened by the fixer;
+- the run ledger holds the issue fix that opened it;
+- its ruled round failed: the PR's newest ruling is a REJECT at its last head, made after its ruled
+  round was granted on an earlier REJECT. A first REJECT, or an early escalation's, isn't one;
+- the branch `diaktoros/issue-N` is gone.
+
+The command never deletes the branch. A fix never overwrites one, so the command refuses while it
+exists and prints the `gh api -X DELETE …` that removes it. The closed PR keeps its commits either
+way (`refs/pull/M/head`).
+
+The fix then runs like any issue fix, with three differences:
+- it stays at the PR's head, not the base's tip;
+- it is staged only while that PR is still closed at that head;
+- its push builds on that head.
+
+The new PR says `Restarts #M` and opens behind the base, which `update_behind` (or you) brings up
+to date. It's a new PR, so its verdict cap starts fresh. Running the command again for the same
+PR queues nothing new.
+
+<!-- flags:fix -->
+| flag | value | default | what it does |
+| --- | --- | --- | --- |
+| `--loop` | `LOOP` |  | loop id (default: the only configured loop) |
+| `--issue` | `ISSUE` | **required** | the issue to fix again |
+| `--from-pr` | `FROM_PR` | **required** | the closed PR to start from: its last head, with its REJECT rulings as the must-do list |
 <!-- /flags -->
 
 ### escalate

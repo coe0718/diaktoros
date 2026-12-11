@@ -22,12 +22,13 @@ import re
 import time
 from urllib.parse import quote
 
-from . import broker, config, gate, gh, review_kick
+from . import broker, config, fix_restart, gate, gh, review_kick
 from .util import log
 
 # What the ledger may say when a continue is meaningful (the row's state, not the run's).
 RESUMABLE = ("pushed", "opened", "uncertain")
 CLAIM = "continuing"
+PR_PAGE = 100                   # ``_branch_pr``'s one page (its read's ``per_page``)
 # The review stage for an App reviewer (#1209): GitHub cannot request one (#1163), so the host
 # delivers the review to the reviewer gate instead of asking for it.
 DELIVER_REVIEW = "deliver_review"
@@ -43,7 +44,7 @@ def inspect(loop: dict, sup, run_id: str) -> dict:
     plan = {"stages": [], "conflicts": conflicts, "facts": facts, "fix": None, "run": None,
             "plan_needed": None}
     with sup._connect() as con:
-        row = con.execute("SELECT id,repo,pr,head,seat,state FROM runs WHERE id=?",
+        row = con.execute("SELECT id,repo,pr,head,seat,state,turn_key FROM runs WHERE id=?",
                           (run_id,)).fetchone()
     if row is None or row["seat"] != "issue_fixer" or row["repo"] != loop["repo"]:
         conflicts.append(f"run {run_id} is not an issue-fix run of {loop['repo']}")
@@ -91,21 +92,7 @@ def inspect(loop: dict, sup, run_id: str) -> dict:
         elif sha != fix["new_head"]:
             conflicts.append(f"{branch} is at {str(sha)[:7]}, the ledger recorded "
                              f"{fix['new_head'][:7]}")
-    owner = repo.split("/")[0]
-    prs, err = gh.fetch(loop, f"/repos/{repo}/pulls?state=all&per_page=100&head="
-                              f"{quote(owner + ':' + branch, safe='')}")
-    pr = None
-    if not isinstance(prs, list) or err:
-        conflicts.append(f"could not list PRs for {branch}: {err or 'unreadable'}")
-    elif len(prs) > 1:
-        conflicts.append("more than one PR has this branch: "
-                         + ", ".join(f"#{p.get('number')}" for p in prs if isinstance(p, dict)))
-    elif prs and isinstance(prs[0], dict):
-        pr = prs[0]
-        _check_pr(loop, plan, pr, sha)
-    elif fix["pr_number"]:
-        conflicts.append(f"the ledger recorded PR #{fix['pr_number']}, GitHub has no PR "
-                         "for the branch")
+    pr = _branch_pr(loop, sup, plan, sha)
     if conflicts:
         return plan
     if sha is None:
@@ -117,6 +104,62 @@ def inspect(loop: dict, sup, run_id: str) -> dict:
         _review_stage(loop, plan, pr)
     _authorize(loop, plan)
     return plan
+
+
+def _branch_pr(loop: dict, sup, plan: dict, sha: str | None) -> dict | None:
+    """GitHub's one PR for the fix branch (``_check_pr`` says how it disagrees with the records),
+    or None; more than one, or a listing that can't be read, is a conflict in ``plan``. So is a
+    full first page (#3002 review F6): only one page is read, and once a restart's closed PRs
+    are left out (``_without_restarted``), a full page no longer shows there is no other."""
+    fix, conflicts = plan["fix"], plan["conflicts"]
+    repo, branch = fix["repo"], fix["branch"]
+    prs, err = gh.fetch(loop, f"/repos/{repo}/pulls?state=all&per_page=100&head="
+                              f"{quote(repo.split('/')[0] + ':' + branch, safe='')}")
+    if not isinstance(prs, list) or err:
+        conflicts.append(f"could not list PRs for {branch}: {err or 'unreadable'}")
+    elif len(prs) >= PR_PAGE:
+        conflicts.append(f"GitHub lists {len(prs)} or more PRs for {branch}: one page can't "
+                         "show which one is this run's")
+    elif len(prs := _without_restarted(sup, plan, prs)) > 1:
+        conflicts.append("more than one PR has this branch: "
+                         + ", ".join(f"#{p.get('number')}" for p in prs if isinstance(p, dict)))
+    elif prs and isinstance(prs[0], dict):
+        _check_pr(loop, plan, prs[0], sha)
+        return prs[0]
+    elif fix["pr_number"]:
+        conflicts.append(f"the ledger recorded PR #{fix['pr_number']}, GitHub has no PR "
+                         "for the branch")
+    return None
+
+
+def _without_restarted(sup, plan: dict, prs: list) -> list:
+    """The branch's PRs, less the closed ones a restarted fix (#2794) leaves behind: it reuses
+    the issue's branch name, so GitHub lists the PR it restarts from too, and after successive
+    restarts every earlier one (#3002 review F5, rounds 3 and 4). None is ever this run's. Left
+    out, for a restart run only: the PR it restarts from, closed, unmerged, at the head the run
+    started from; and any other closed, unmerged PR the ledger records as an earlier issue fix of
+    this issue. A reopened one, a merged one, or one the ledger doesn't know stays a conflict."""
+    run, fix = plan["run"], plan["fix"]
+    restart = fix_restart.from_pr(run.get("turn_key"))
+    if restart is None:
+        return prs
+    with sup._connect() as con:
+        earlier = {n for (n,) in con.execute(
+            "SELECT pr_number FROM issue_fixes WHERE repo=? AND number=? AND run_id!=? AND "
+            "pr_number IS NOT NULL", (fix["repo"], fix["number"], run["id"]))}
+
+    def left_out(p) -> bool:
+        if not isinstance(p, dict) or p.get("state") != "closed" or p.get("merged_at"):
+            return False
+        if p.get("number") == restart:
+            return (p.get("head") or {}).get("sha") == run["head"]
+        return p.get("number") in earlier
+    old = [p for p in prs if left_out(p)]
+    if old:
+        plan["facts"].append(", ".join(f"PR #{p.get('number')}" for p in old) + " closed: "
+                             f"the PR{'s' if len(old) > 1 else ''} this fix restarts from, "
+                             "not this run's")
+    return [p for p in prs if not any(p is o for o in old)]
 
 
 def _plan_needed(loop: dict, number: int, issue, err: str) -> bool | None:
@@ -453,7 +496,8 @@ def run(loop: dict, sup, run_id: str) -> tuple[bool, list[str]]:
                     "and the run stopped before this PR was created.")
             try:
                 pr = broker.open_issue_pr(loop, repo=repo, number=number, branch=branch,
-                                          title=title, body=body, login=login)
+                                          title=title, body=body, login=login,
+                                          restarts=fix_restart.from_pr(plan["run"].get("turn_key")))
             except Exception as exc:
                 sup.issue_fix_status(run_id, "uncertain", error=f"continue: PR create unknown: {exc}"[:300])
                 return False, lines + [f"PR create failed or unconfirmed ({exc}); quarantined again"]

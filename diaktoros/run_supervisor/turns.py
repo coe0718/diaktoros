@@ -456,13 +456,15 @@ class ClaimAndLaunch(ClaimReads, TurnHolds):
         if row['seat'] == 'issue_fixer':
             # An issue handed to the fixer (#214): the base commit it starts from is the
             # row's head, moved to the base's current tip first (#1379); its one write creates
-            # a fresh branch from it.
+            # a fresh branch from it. A fix restarted from a closed PR (#2794) stays at that
+            # PR's head, and its prompt carries the PR's REJECT rulings.
+            from .. import fix_restart
             issue = turn_prompts.issue_fix_ready(loop, row)
-            row = self._issue_fix_base(turn)
-            return _Launch(turn_prompts.issue_fix_prompt(loop, row, issue),
-                           broker_ipc.RunScope(row["repo"], row["pr"], row["head"], "issue_fixer",
-                                               config.ISSUE_FIX_BRANCH.format(number=row["pr"]),
-                                               row['id'], str(self.db)))
+            row = row if fix_restart.of_row(row) else self._issue_fix_base(turn)
+            return _Launch(turn_prompts.issue_fix_prompt(loop, row, issue), broker_ipc.RunScope(
+                row["repo"], row["pr"], row["head"], "issue_fixer",
+                config.ISSUE_FIX_BRANCH.format(number=row["pr"]), row['id'], str(self.db),
+                turn_key=str(row['turn_key'] or '')))
         return self._prepare_pr_launch(turn)
 
     def _issue_fix_base(self, turn: _Turn):
