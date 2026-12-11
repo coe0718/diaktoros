@@ -586,6 +586,28 @@ class Continue(tcr.Continue):
         self.assertTrue(ok, lines)
         self.assertEqual(self.writes, ["request_review"])
 
+    def test_a_full_page_of_prs_is_a_conflict_even_when_all_are_left_out(self):
+        # Review of #3002, round 5, F6: one page is read; when every PR on a full page is an
+        # earlier closed fix, a PR on the next page would go unseen. A full page fails closed.
+        paths = []
+        fetch = self.fetch
+        self.fetch = lambda loop, path, *a, **k: (paths.append(path), fetch(loop, path, *a, **k))[1]
+        with mock.patch.object(gh, "fetch", self.fetch):
+            for n in range(100, 100 + continue_run.PR_PAGE):
+                self.earlier_fix(n)
+            self.prs = [self.pr(n, state="closed", head={"sha": "8" * 40})
+                        for n in range(100, 100 + continue_run.PR_PAGE)]
+            ok, lines = continue_run.run(self.loop, self.sup, self.run_id)
+            self.assertFalse(ok)
+            self.assertEqual(self.writes, [])
+            self.assertIn(f"GitHub lists 100 or more PRs for {BRANCH}", "\n".join(lines))
+            self.assertIn(f"per_page={continue_run.PR_PAGE}&", next(p for p in paths
+                                                                   if "/pulls?" in p))
+            self.prs, self.writes = self.prs[1:], []               # one short of a full page
+            ok, lines = continue_run.run(self.loop, self.sup, self.run_id)
+            self.assertTrue(ok, lines)
+            self.assertEqual(self.writes, ["open_pr", "request_review"])
+
     def test_an_earlier_pr_is_left_out_only_when_the_ledger_has_it_closed_and_unmerged(self):
         self.earlier_fix(PR)
         for case, earlier, pr in (

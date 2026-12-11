@@ -50,8 +50,8 @@ from paged_reads import SCANNED, scan, sites  # noqa: E402
 # "...#2" and needs its own entry (#2299 review F1).
 SINGLE_PAGE = {
     "diaktoros/continue_run.py::_branch_pr::/repos/{}/pulls?state=all&per_page=100&head={}":
-        "filtered to one head branch: the run needs exactly one PR, and more than one on the "
-        "first page is already reported as a conflict",
+        "filtered to one head branch: the run needs exactly one PR, and a full first page is "
+        "itself a conflict (#3002 review F6), so a PR on a later page is never missed",
     "diaktoros/cli/common.py::_hook_listing::/repos/{}/hooks?per_page=100":
         "a full page (100 hooks or more) raises HookAccessError as an incomplete listing; a "
         "short page is the whole list",

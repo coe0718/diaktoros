@@ -28,6 +28,7 @@ from .util import log
 # What the ledger may say when a continue is meaningful (the row's state, not the run's).
 RESUMABLE = ("pushed", "opened", "uncertain")
 CLAIM = "continuing"
+PR_PAGE = 100                   # ``_branch_pr``'s one page (its read's ``per_page``)
 # The review stage for an App reviewer (#1209): GitHub cannot request one (#1163), so the host
 # delivers the review to the reviewer gate instead of asking for it.
 DELIVER_REVIEW = "deliver_review"
@@ -107,13 +108,18 @@ def inspect(loop: dict, sup, run_id: str) -> dict:
 
 def _branch_pr(loop: dict, sup, plan: dict, sha: str | None) -> dict | None:
     """GitHub's one PR for the fix branch (``_check_pr`` says how it disagrees with the records),
-    or None; more than one, or a listing that can't be read, is a conflict in ``plan``."""
+    or None; more than one, or a listing that can't be read, is a conflict in ``plan``. So is a
+    full first page (#3002 review F6): only one page is read, and once a restart's closed PRs
+    are left out (``_without_restarted``), a full page no longer shows there is no other."""
     fix, conflicts = plan["fix"], plan["conflicts"]
     repo, branch = fix["repo"], fix["branch"]
     prs, err = gh.fetch(loop, f"/repos/{repo}/pulls?state=all&per_page=100&head="
                               f"{quote(repo.split('/')[0] + ':' + branch, safe='')}")
     if not isinstance(prs, list) or err:
         conflicts.append(f"could not list PRs for {branch}: {err or 'unreadable'}")
+    elif len(prs) >= PR_PAGE:
+        conflicts.append(f"GitHub lists {len(prs)} or more PRs for {branch}: one page can't "
+                         "show which one is this run's")
     elif len(prs := _without_restarted(sup, plan, prs)) > 1:
         conflicts.append("more than one PR has this branch: "
                          + ", ".join(f"#{p.get('number')}" for p in prs if isinstance(p, dict)))
