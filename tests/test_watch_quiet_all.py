@@ -108,15 +108,28 @@ class Every(twq.Quiet):
                     self.assertNotIn(watch_quiet.KEY, self.st.watch())
         self.assertIsNone(watch_quiet.fingerprint(self.st, [pr(7)], None))
 
+    # Each record a sweep keeps while something is unresolved, named here and not read from the
+    # module: dropping one from ``watch_quiet.STANDING`` must fail its own case (Vex's F4).
+    RECORDS = ("alerts", "github_alerts", "gate_failure_covered", "stacked_wait", "stale_approvals")
+
     def test_what_the_last_sweep_left_standing_keeps_every_run_full(self):
         """A stall alert's mark must be dropped by the run that no longer sees the stall, or
-        the same stall returning would be taken for the standing one and not alerted."""
-        self.assertFalse(self.full_then([pr(7)]))
-        for key in watch_quiet.STANDING:
+        the same stall returning would be taken for the standing one and not alerted. Each
+        record alone, over a listing that is otherwise a quiet pass."""
+        for key in self.RECORDS:
             with self.subTest(standing=key):
                 watch = self.st.watch()
-                self.st.watch_save({**watch, key: {"queue:reviewer:owner/one#7": 1.0}})
+                for other in self.RECORDS:
+                    watch.pop(other, None)
+                watch.pop(watch_quiet.KEY, None)
+                self.st.watch_save(watch)
                 self.assertTrue(self.run_once([pr(7)]))
+                self.assertFalse(self.run_once([pr(7)]), "the baseline: quiet without the record")
+                watch = self.st.watch()
+                self.assertFalse([other for other in self.RECORDS if watch.get(other)])
+                self.st.watch_save({**watch, key: {"queue:reviewer:owner/one#7": 1.0}})
+                self.assertTrue(self.run_once([pr(7)]), f"{key} alone keeps the run full")
+        self.assertEqual(set(watch_quiet.STANDING), set(self.RECORDS), "and no record unlisted here")
 
     def test_with_triage_off_no_issue_is_read_and_none_is_in_the_fingerprint(self):
         with mock.patch.object(gh, "api", side_effect=AssertionError("no issue is its work")):
