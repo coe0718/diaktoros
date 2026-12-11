@@ -43,19 +43,27 @@ def _notice(loop: dict, number: int, event: str, pr: int, outcome: str,
 
 
 def queue_fix(loop: dict, number: int, turn_key: str = "issue-fix",
-              settle: bool = False) -> tuple[str, str]:
+              settle: bool = False, resume: bool = False) -> tuple[str, str]:
     """Queue the fix turn from the base branch's current commit: ``(base, outcome)``. With
     ``settle`` (a maintainer's reply woke it, #2248) a new turn waits ``reply_settle_seconds``
     before it may start, so a close in that window ends it before launch (``fix_settle``).
+    With ``resume`` (an answered ask or reply carries on the issue's last fix run), a run that
+    restarted from a closed PR resumes as one (#2794, #3002 review F4): the restart's checks run
+    again and the turn is queued at that PR's head (``fix_restart.resumes``).
 
-    Raises ``RuntimeError`` when the base is unreadable, or whatever the enqueue raises.
+    Raises ``RuntimeError`` when the base is unreadable, the ledger is, or the restart no longer
+    passes its checks; or whatever the enqueue raises.
     """
-    from . import fix_settle
-    ref = gh.api(loop, f"/repos/{loop['repo']}/git/ref/heads/{loop['base']}",
-                 login=loop["read_token"])
-    base = ((ref or {}).get("object") or {}).get("sha") if isinstance(ref, dict) else None
-    if not isinstance(base, str) or len(base) != 40:
-        raise RuntimeError(f"base branch {loop['base']} unreadable (GitHub read failed)")
+    from . import fix_restart, fix_settle
+    restart = fix_restart.resumes(loop, number) if resume else None
+    if restart is not None:
+        try:
+            base = fix_restart.check(loop, number, restart)
+        except fix_restart.Refused as exc:
+            raise RuntimeError(f"the fix restarted from #{restart} can't resume: {exc}") from None
+        turn_key = fix_restart.resumed_key(restart, turn_key)
+    else:
+        base = _base_tip(loop)
     try:
         wait = fix_settle.seconds(loop) if settle else 0      # 0: starts at once, as before
         return base, gate.enqueue_isolated(loop, "issue_fixer", number, base, turn_key=turn_key,
@@ -63,6 +71,16 @@ def queue_fix(loop: dict, number: int, turn_key: str = "issue-fix",
     except Exception as exc:
         exc.fix_base = base  # the caller's notice needs the base the enqueue failed at
         raise
+
+
+def _base_tip(loop: dict) -> str:
+    """The base branch's current commit; raises ``RuntimeError`` when it can't be read."""
+    ref = gh.api(loop, f"/repos/{loop['repo']}/git/ref/heads/{loop['base']}",
+                 login=loop["read_token"])
+    base = ((ref or {}).get("object") or {}).get("sha") if isinstance(ref, dict) else None
+    if not isinstance(base, str) or len(base) != 40:
+        raise RuntimeError(f"base branch {loop['base']} unreadable (GitHub read failed)")
+    return base
 
 
 # -- the fixer's one question, and plan-first issues (#483) -------------------------------------
@@ -269,7 +287,7 @@ def sweep_asks(loop: dict, st, lines: list[str], only: int | None = None) -> dic
         try:
             issue_inputs.issue_fix_issue(loop, number)
             base, outcome = queue_fix(loop, number, f"issue-fix:ask{st.fix_ask_count(number)}",
-                                      settle=True)            # #2248: the reply settles first
+                                      settle=True, resume=True)   # #2248: the reply settles first
         except run_supervisor.IssueIneligible as exc:   # #2245: no resume can ever run
             if drop_ask(st, number, ask, str(exc), quiet=only is not None):
                 dropped[number] = str(exc)

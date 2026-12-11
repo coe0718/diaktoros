@@ -2278,8 +2278,10 @@ hermes dk fix --loop "<loop-id>" --issue 2025 --from-pr 2738
 ```
 
 The issue's next fix starts from that PR's last head, not from the base. Its prompt shows the PR's
-REJECT rulings (the newest three), each with its must-do list, as the list of what's still
-required.
+ruled round's two REJECTs, the one that granted the round and the one that ended it, each with its
+must-do list, as the list of what's still required. When the restarted fixer asks a question or
+posts a plan, or comments and a maintainer replies, the resumed turn is still a restart: the
+checks below run again, and it starts from the same head.
 
 Before it queues anything, it checks:
 - the issue can still be fixed (open, by an allowed author, with the fix label);

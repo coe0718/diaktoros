@@ -130,7 +130,8 @@ def _wake(loop: dict, st, row: dict) -> str:
     if existing is not None:
         log(f"issue #{number}: open PR #{existing} already fixes it; reply wakes no fix turn")
         return "ineligible"
-    base, outcome = fix_hold.queue_fix(loop, number, f"issue-fix:reply{reply['id']}", settle=True)
+    base, outcome = fix_hold.queue_fix(loop, number, f"issue-fix:reply{reply['id']}", settle=True,
+                                       resume=True)      # a restart's reply stays one (#2794)
     login = str(reply["user"]["login"]).lower()
     wait = fix_settle.seconds(loop) if outcome in ("enqueued", "rearmed") else 0     # #2248
     starts = f", starts in {wait}s unless the issue closes" if wait else ""

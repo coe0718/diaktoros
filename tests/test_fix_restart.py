@@ -20,10 +20,12 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_fix_asks as asks  # noqa: E402
+import test_fix_reply as replies  # noqa: E402
 import test_issue_fix as tif  # noqa: E402
 import test_issue_fix_base_refresh as refresh  # noqa: E402
 import test_issue_fix_catch_up as catch_up  # noqa: E402
-from diaktoros import broker, fix_restart, gate, gh, run_supervisor, safe_push  # noqa: E402
+from diaktoros import broker, fix_hold, fix_restart, gate, gh, run_supervisor, safe_push  # noqa: E402
 from diaktoros import trusted_fetch, trusted_turn  # noqa: E402
 from diaktoros.broker import ipc as broker_ipc  # noqa: E402
 from diaktoros.cli import fix_command  # noqa: E402
@@ -44,11 +46,11 @@ def closed_pr(**changes) -> dict:
     return pr
 
 
-class Ledger(tif.Base):
-    """A loop with issue fixes on, and a run ledger holding PR 9's fix and its rulings."""
+class Facts:
+    """PR 9's facts in the run ledger ``self.db``, which is the production one: its fix, its
+    rulings, its ruled round."""
 
-    def setUp(self):
-        super().setUp()
+    def ledger_is_production(self):
         self.loop = {**self.loop, "base": "main"}
         run_supervisor.Supervisor(self.db)
         patch = mock.patch.object(run_supervisor, "production_ledger", return_value=self.db)
@@ -85,6 +87,27 @@ class Ledger(tif.Base):
         """A ruled round that failed: an unfinished REJECT granted it, a second REJECT followed."""
         self.granted(self.ruled("REJECT", must=list(first_must)))
         self.ruled("REJECT", must=list(second_must))
+
+    def pr_reads(self):
+        """GitHub as the restart's checks read it: PR 9 closed at its head, its branch gone.
+        Every other read is the fixture's own."""
+        api, fetch = gh.api, gh.fetch
+        for name, answer in (
+                ("api", lambda loop, path, *a, **k: closed_pr() if path.endswith(f"/pulls/{PR}")
+                 else api(loop, path, *a, **k)),
+                ("fetch", lambda loop, path, *a, **k: (None, "HTTP 404")
+                 if path.endswith(f"/git/ref/heads/{BRANCH}") else fetch(loop, path, *a, **k))):
+            patch = mock.patch.object(gh, name, answer)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+
+class Ledger(Facts, tif.Base):
+    """A loop with issue fixes on, and a run ledger holding PR 9's fix and its rulings."""
+
+    def setUp(self):
+        super().setUp()
+        self.ledger_is_production()
 
 
 class Check(Ledger):
@@ -153,6 +176,35 @@ class Check(Ledger):
         self.assertEqual(self.check(), OLD)
 
 
+class Prompt(Ledger):
+    def test_the_ruled_rounds_two_rulings_whatever_came_between(self):
+        # Review of #3002, round 2, F1: shadow escalations' REJECTs between the granting ruling
+        # and the last must never push the granting one's list out of the prompt.
+        self.fixed()
+        self.granted(self.ruled("REJECT", must=["F1: repair the parser"]))
+        for n in range(3):
+            self.ruled("REJECT", must=[f"S{n}: a shadow's finding"], shadow=f"s{n}")
+        self.ruled("REJECT", must=["F2: add the missing test"], kind="disagreement")
+        self.assertEqual(self.check(), OLD)                     # the round failed: it restarts
+        text = fix_restart.rulings_section(self.loop, ISSUE, PR, OLD)
+        self.assertIn("REJECT that granted the ruled round, at `eeeeeee`", text)
+        self.assertIn("REJECT that ended it, at `eeeeeee`", text)
+        self.assertIn("1. F1: repair the parser", text)
+        self.assertIn("1. F2: add the missing test", text)
+        self.assertLess(text.index("F1: repair"), text.index("F2: add"))
+        self.assertNotIn("a shadow's finding", text)
+
+    def test_a_ruling_that_cant_be_found_says_so(self):
+        self.fixed()
+        self.ruled("REJECT", must=["F2"])                       # no round was granted
+        text = fix_restart.rulings_section(self.loop, ISSUE, PR, OLD)
+        self.assertIn("could not be read (the REJECT that granted the ruled round is not in it)",
+                      text)
+        self.assertNotIn("### The adjudicator's", text)
+
+    check = Check.check
+
+
 class Command(Ledger):
     def run_cli(self):
         out = io.StringIO()
@@ -202,10 +254,14 @@ class Launch(refresh.StagesAtCurrentBase):
         patch.start()
         self.addCleanup(patch.stop)
 
+    KEY = f"from-pr:{PR}"
+
     def fix_row(self, state="running", number=ISSUE):
         sup = run_supervisor.Supervisor(self.db)
-        sup.enqueue(f"{tif.REPO}:{number}:{OLD}:issue_fixer:from-pr:{PR}", tif.REPO, number, OLD,
-                    "issue_fixer", turn_key=f"from-pr:{PR}")
+        sup.enqueue(f"{tif.REPO}:{number}:{OLD}:issue_fixer:{self.KEY}", tif.REPO, number, OLD,
+                    "issue_fixer", turn_key=self.KEY)
+        sup.enqueue(f"{tif.REPO}:{PR}:{OLD}:fixer:ruled:a1", tif.REPO, PR, OLD, "fixer",
+                    turn_key="ruled:a1")                 # a1 granted the ruled round
         with ledger.connect(self.db) as con:
             con.execute("UPDATE runs SET state=?, launch_intent=? WHERE seat='issue_fixer'",
                         (state, time.time()))
@@ -381,3 +437,77 @@ class BrokerScope(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ResumedAsk(Facts, asks.Resuming):
+    """Review of #3002, F4: a restarted fixer's question, answered, resumes the restart. Driven
+    through ``fix_hold.sweep`` as the watchdog runs it, with a real run ledger."""
+    for _name in [n for n in dir(asks.Resuming) if n.startswith("test")]:   # its bases' too
+        locals()[_name] = None
+
+    def setUp(self):
+        super().setUp()
+        self.ledger_is_production()
+        self.pr_reads()
+        self.fixed()
+        self.failed_round()
+
+    def last_run(self, key):
+        run_supervisor.Supervisor(self.db).enqueue(
+            f"{tif.REPO}:{ISSUE}:{OLD}:issue_fixer:{key}", tif.REPO, ISSUE, OLD, "issue_fixer",
+            turn_key=key)
+
+    def test_an_answered_ask_resumes_at_the_closed_prs_head(self):
+        self.last_run(fix_restart.turn_key(PR))
+        self.reply(103, "Jeremy", "use v2")
+        fix_hold.sweep(self.loop, self.st)
+        self.assertEqual(self.enqueued, [("issue_fixer", ISSUE, OLD, "from-pr:9:ask1")])
+        self.assertEqual(fix_restart.from_pr("from-pr:9:ask1"), PR)
+        self.assertEqual(self.st.fix_ask_open(), {})
+
+    def test_a_restart_that_no_longer_passes_its_checks_keeps_the_ask(self):
+        self.last_run(fix_restart.turn_key(PR))
+        self.reply(103, "Jeremy", "use v2")
+        with mock.patch.object(gh, "fetch", return_value=({"ref": BRANCH}, "")):   # it's back
+            fix_hold.sweep(self.loop, self.st)
+        self.assertEqual(self.enqueued, [])                    # never from the base instead
+        self.assertIn(ISSUE, self.st.fix_ask_open())
+
+    def test_an_ordinary_fixs_ask_still_resumes_from_the_base(self):
+        self.last_run(fix_restart.turn_key(PR))
+        self.last_run("issue-fix")                              # the newest run decides
+        self.reply(103, "Jeremy", "use v2")
+        with mock.patch.object(fix_hold, "_base_tip", return_value=asks.BASE):
+            fix_hold.sweep(self.loop, self.st)
+        self.assertEqual(self.enqueued, [("issue_fixer", ISSUE, asks.BASE, "issue-fix:ask1")])
+
+
+class ResumedReply(Facts, replies.Replies):
+    """Review of #3002, F4: a maintainer's reply to a restarted fixer's comment resumes the
+    restart, through ``fix_hold.sweep`` and the reply wake (``fix_reply``)."""
+    for _name in [n for n in dir(replies.Replies) if n.startswith("test")]:   # its bases' too
+        locals()[_name] = None
+
+    def setUp(self):
+        super().setUp()
+        self.ledger_is_production()
+        self.pr_reads()
+        self.fixed()
+        self.failed_round()
+
+    def comment_turn(self, *args, key=fix_restart.turn_key(PR), **kw):
+        return super().comment_turn(*args, key=key, **kw)
+
+    def test_a_reply_resumes_at_the_closed_prs_head(self):
+        self.reply(201, "Jeremy")
+        with mock.patch.object(gh, "open_prs_read", return_value=([], "")):
+            self.sweep()
+        self.assertEqual(self.enqueued, [("issue_fixer", ISSUE, OLD, "from-pr:9:reply201")])
+
+
+class ResumedLaunch(Launch):
+    """A resumed restart's row launches as the restart did: at the PR's head, with its rulings."""
+
+    KEY = "from-pr:9:ask1"
+
+    test_an_ordinary_fix_still_moves_to_the_tip = None

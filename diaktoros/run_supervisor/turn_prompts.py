@@ -636,5 +636,5 @@ def issue_fix_prompt(loop: dict, row, issue: dict | None = None) -> str:
             + f'Title: {title[:issue_inputs.TRIAGE_TITLE_MAX]}\n\n' + (body[:issue_inputs.TRIAGE_BODY_MAX] or '(no body)')
             + (f'\n\n(The body was clipped at {issue_inputs.TRIAGE_BODY_MAX} characters.)' if clipped else '')
             + issue_facts.comments_section(loop, row['pr'])
-            + (fix_restart.rulings_section(loop, row['pr'], restart)
+            + (fix_restart.rulings_section(loop, row['pr'], restart, row['head'])
                if (restart := fix_restart.of_row(row)) else ''))
