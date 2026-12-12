@@ -878,13 +878,29 @@ def _absent_branch(loop: dict, ref_path: str, branch: str, login: str) -> None:
                               "(uncertain/post-write recovery) before any new attempt")
 
 
-def _issue_fix_reads(loop: dict, repo: str, number: int, ref_path: str,
-                     branch: str) -> tuple[str, dict]:
-    """An issue fix's checks before anything is built: the live authorization, the fixer's
-    identity and the absent branch. Reads and checks only, so any failure is a ``PreWrite``
-    that keeps its cause (#1655). Returns the fixer's login and git identity."""
+def _authorize_fix(loop: dict, repo: str, number: int, batch) -> str:
+    """``broker.authorize_issue_fix`` of the issue, then of each batch member (#2565); the
+    fixer's login. A batch's primary is held to the plan-first rule as its members are, in the
+    same read (#3012 review round 2, F7), and its refusal is a plain denial: a batch never
+    publishes a plan-first issue. A single issue's plan-first rule is left to ``open_pr``, as
+    before: its pushed fix can still be posted as its plan."""
+    from . import fix_batch
     try:
-        login = broker.authorize_issue_fix(loop, repo=repo, number=number)
+        login = broker.authorize_issue_fix(loop, repo=repo, number=number, plan_first=bool(batch))
+    except broker.PlanRequired as exc:
+        raise broker.BrokerDenied(f"batch primary #{number}: {exc}") from None
+    fix_batch.authorize_members(loop, repo, batch)
+    return login
+
+
+def _issue_fix_reads(loop: dict, repo: str, number: int, ref_path: str,
+                     branch: str, batch=()) -> tuple[str, dict]:
+    """An issue fix's checks before anything is built: the live authorization (of a batch's
+    members too, #2565), the fixer's identity and the absent branch. Reads and checks only, so
+    any failure is a ``PreWrite`` that keeps its cause (#1655). Returns the fixer's login and git
+    identity."""
+    try:
+        login = _authorize_fix(loop, repo, number, batch)
         identity = _fixer_identity(loop, login)
         _absent_branch(loop, ref_path, branch, login)
     except Exception as exc:
@@ -893,7 +909,7 @@ def _issue_fix_reads(loop: dict, repo: str, number: int, ref_path: str,
 
 
 def open_branch(loop: dict, *, repo: str, number: int, base: str, branch: str,
-                manifest: object, restart_from: int | None = None) -> dict:
+                manifest: object, restart_from: int | None = None, batch=()) -> dict:
     """Push an issue fix (#214) to the new branch ``branch``: one commit on ``base``, topped by
     ``_catch_up``'s clean, workflow-free merge of the base's tip only if the base moved (#2606, #2686).
 
@@ -922,7 +938,7 @@ def open_branch(loop: dict, *, repo: str, number: int, base: str, branch: str,
     if branch != config.ISSUE_FIX_BRANCH.format(number=number):
         raise broker.BrokerDenied("unsafe branch ref")
     ref_path = f"/repos/{repo}/git/ref/heads/{quote(branch, safe='/')}"
-    login, identity = _issue_fix_reads(loop, repo, number, ref_path, branch)
+    login, identity = _issue_fix_reads(loop, repo, number, ref_path, branch, batch)
     receipt = {"repo": repo, "pr": number, "old_head": base, "branch": branch,
                "role": "issue_fixer", "login": login, "paths": [path for path, _ in files],
                "operation": "issue_branch"}
@@ -932,7 +948,7 @@ def open_branch(loop: dict, *, repo: str, number: int, base: str, branch: str,
 
     def before_push(created: str) -> None:
         nonlocal new_head, attempt_started
-        broker.authorize_issue_fix(loop, repo=repo, number=number)
+        _authorize_fix(loop, repo, number, batch)
         attempt_started = True
         _audit(loop, {**receipt, "new_head": created, "phase": "attempt"})
         new_head = created

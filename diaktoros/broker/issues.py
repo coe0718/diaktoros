@@ -101,7 +101,7 @@ class IssueWrites:
                     or not config.issue_fixes_enabled(current)):
                 raise broker_ipc.ProtocolError("issue fixes are not enabled by the host operator")
             kind = request.get("kind") if operation == "issue_comment" else None
-            self._before_record(current, number, operation, kind)
+            self._before_record(current, number, operation, kind, body)
             supervisor.record_issue_fix(run_id, repo, number, self.scope.head,
                                         "pr" if operation == "open_pr" else "comment",
                                         self.scope.branch)
@@ -119,7 +119,7 @@ class IssueWrites:
                 pushed = safe_push.open_branch(current, repo=repo, number=number,
                                                base=self.scope.head, branch=self.scope.branch,
                                                manifest=request["manifest"],
-                                               restart_from=self._restart_from())
+                                               **self._lineage())
             except safe_push.PushFailure as exc:
                 supervisor.issue_fix_status(run_id, "uncertain", error=f"push {exc.outcome}")
                 if exc.outcome == "published":
@@ -143,7 +143,8 @@ class IssueWrites:
         try:
             pr = broker.open_issue_pr(loop, repo=self.scope.repo, number=self.scope.number,
                                       branch=self.scope.branch, title=title, body=body,
-                                      login=pushed["login"], restarts=self._restart_from())
+                                      login=pushed["login"], restarts=self._restart_from(),
+                                      batch=self._batch())
         except Exception as exc:
             supervisor.issue_fix_status(run_id, "uncertain",
                                         error=f"PR create outcome unknown: {broker_ipc._why(exc)}")
@@ -157,6 +158,15 @@ class IssueWrites:
         """The closed PR this fix restarts from (#2794), host-set through the turn key."""
         from .. import fix_restart
         return fix_restart.from_pr(self.scope.turn_key)
+
+    def _lineage(self) -> dict:
+        """``safe_push.open_branch``'s ``restart_from`` and ``batch``, from the turn key."""
+        return {"restart_from": self._restart_from(), "batch": self._batch()}
+
+    def _batch(self) -> tuple[int, ...]:
+        """The other issues this fix's PR fixes (#2565), host-set through the turn key."""
+        from .. import fix_batch
+        return fix_batch.members(self.scope.turn_key)
 
     def _pushed(self, loop: dict, supervisor, head: str) -> None:
         """The fix branch is pushed at ``head``. That is the fixer's handoff, recorded before the
@@ -177,9 +187,11 @@ class IssueWrites:
         supervisor.issue_fix_status(run_id, "requested")
         return {"accepted": True}
 
-    def _before_record(self, loop: dict, number: int, operation: str, kind: str | None) -> None:
+    def _before_record(self, loop: dict, number: int, operation: str, kind: str | None,
+                       body: str = "") -> None:
         """The checks before the write is recorded: one open ask, or the plan-first rule on the
-        issue as it reads now. A refusal leaves the write unspent; one on a read GitHub may answer
+        issue as it reads now, and a PR body that closes no issue the fix isn't for (#3012
+        review F6). A refusal leaves the write unspent; one on a read GitHub may answer
         later (#1655) also makes a turn that ends without its write retried, not failed; any other
         is named in the failed turn's error (``refusal``). The latest request decides: one that
         gets past these checks clears both."""
@@ -193,6 +205,19 @@ class IssueWrites:
                     st, number, issue_inputs.issue_fix_issue(loop, number)):
                 raise ValueError("this issue needs a plan first: post it with issue_comment "
                                  "--ask plan and wait for a maintainer's /loop approve")
+            if operation == "open_pr":
+                from .. import fix_batch
+                extra = fix_batch.extra_closing(loop["repo"], body, (number, *self._batch()))
+                if extra:
+                    raise ValueError(
+                        "the description closes " + ", ".join(f"#{n}" for n in extra)
+                        + ", which this fix is not for: write no closing keyword (`Fixes`, "
+                        "`Closes`, `Resolves`); the host adds one for each issue it fixes")
+                for member in self._batch():           # #2565: each issue the PR fixes
+                    if fix_hold.plan_required(st, member,
+                                              issue_inputs.issue_fix_issue(loop, member)):
+                        raise ValueError(f"batch member #{member} needs a plan first: a batch "
+                                         "never opens a PR for a plan-first issue")
         except (ValueError, run_supervisor.RetryableError) as exc:
             self._used = False                         # refused before any write
             transient = (isinstance(exc, run_supervisor.RetryableError)
