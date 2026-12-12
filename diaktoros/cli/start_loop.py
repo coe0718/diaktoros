@@ -1,0 +1,83 @@
+"""The loop on this host, as the wizard's review step has to see it (#2965).
+
+The step installs a new loop through ``setup`` and never stands in for one. ``setup`` keeps a
+loop that is already there and applies none of its flags to it, and its exit status says its
+steps passed, not whose loop they ran on (#3016 review, F2). So the step looks before it asks
+for anything, reads the loop back after, and says of the wait only what ``doctor``'s own
+checks of the watchdog job can vouch for (#3018).
+"""
+from __future__ import annotations
+
+from .. import app_ingress, config, util
+from .. import state as state_mod
+from ..doctor import sweep_wait
+from .try_output import _line
+
+
+def loop_id(repo: str) -> str:
+    """The id ``setup`` gives a loop it is not told one for: the repository's name."""
+    return repo.split("/")[-1]
+
+
+def existing(repo: str, redact) -> str:
+    """What to say when this host already has a loop the install would run into, else "".
+    Going on would save tokens and report a review-only loop while another one, with its own
+    seats and authors, stayed as it was. So the step is not offered at all."""
+    name, lid = _line(redact, repo), loop_id(repo)
+    mine = config.loop_ids_for_repo(repo)
+    if mine:
+        return (f"This host already has a loop for {name} ([{mine[0]}]), so there is nothing "
+                "for the wizard to install: it never changes a loop that is there. What it "
+                f"is: `hermes dk status --loop {mine[0]}`. To change it: `hermes dk set --loop "
+                f"{mine[0]}`.")
+    if (config.config_dir() / f"{lid}.json").exists():
+        return (f"A loop named [{lid}] is already installed here for another repository, and "
+                "the wizard installs under the repository's name. With a name of its own: "
+                f"`hermes dk setup --no-fixer --ingress sweep --repo {name} --id NAME`.")
+    return ""
+
+
+def not_as_asked(repo: str, reader: str, reviewer: str, author: str, files: dict) -> str:
+    """After ``setup`` returned 0: how the loop that is here differs from the one the step
+    asked for, or "".
+
+    Exactly, not at least (#3016 review, F4): a loop that reviews the chosen author *and*
+    another, or has a second reviewer, is a different loop, and it would post reviews the
+    person did not ask this step for. ``files`` is each identity's token file."""
+    try:
+        loop = config.load_id(loop_id(repo))
+    except config.ConfigError as exc:
+        return f"it does not load ({exc})"
+    keys = lambda names: sorted(util.login_key(name) for name in names)   # noqa: E731
+    seat = (loop["seats"].get("reviewer") or {}).get("login") or ""
+    tokens = {util.login_key(login): str(path) for login, path in loop["tokens"].items()}
+    wrong = [what for what, bad in (
+        (f"it serves {loop['repo']}", loop["repo"].lower() != repo.lower()),
+        ("it has a fixer seat", config.has_fixer(loop)),
+        (f"its pull requests arrive by {loop.get('ingress')}", not config.sweep_ingress(loop)),
+        (f"it reads GitHub as {loop['read_token']}, not {reader}",
+         keys([loop["read_token"]]) != keys([reader])),
+        (f"its reviewers are {', '.join(loop['reviewers']) or 'none'}, not {reviewer} alone",
+         keys(loop["reviewers"]) != keys([reviewer]) or keys([seat]) != keys([reviewer])),
+        (f"it reviews the pull requests of {', '.join(sorted(config.reviewed_authors(loop))) or 'nobody'}, "
+         f"not {author}'s alone", keys(config.reviewed_authors(loop)) != keys([author])),
+        ("its token files are not the ones this step named",
+         tokens != {util.login_key(login): str(path) for login, path in files.items()}),
+        ("it is paused", app_ingress.paused(state_mod.state_for(loop)))) if bad]
+    return ", ".join(wrong)
+
+
+def wait(repo: str) -> str:
+    """What can be said of when a pull request is reviewed: the watchdog job's verified
+    interval, or that the job will not, or could not be shown to, sweep this loop. Never a
+    promise of its own: a job this host already had is kept, slow or stopped as it may be."""
+    lid = loop_id(repo)
+    try:
+        loop = config.load_id(lid)
+    except config.ConfigError:
+        return ""
+    said = sweep_wait.line(loop)
+    if said:
+        return f"A review starts at the watchdog's next run and takes the time a review takes: {said}."
+    return (f"No review starts until this is fixed: {sweep_wait.caveat(loop)}. "
+            f"`hermes dk doctor --loop {lid}` says how.")

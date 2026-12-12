@@ -16,7 +16,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import run_tests as t  # noqa: E402
 import test_setup as base  # noqa: E402
-from diaktoros import config  # noqa: E402
+from diaktoros import app_ingress, config  # noqa: E402
+from diaktoros import state as state_mod  # noqa: E402
 from diaktoros.cli import setup_command, setup_fixer  # noqa: E402
 
 AUTHOR = "maintainer"
@@ -61,6 +62,29 @@ class Installs(NoFixer):
         loop = config.load_id(base.LOOP_ID)
         self.assertEqual((config.hook_roles(loop), config.loop_seats(loop)), ((), ("reviewer",)))
         self.assertIn('"create", "2m"', self.hermes.log.read_text())   # what was scheduled
+
+    def test_a_loop_on_the_sweep_is_live_already_and_is_not_told_to_arm(self):
+        """`init` arms a sweep loop when it installs it (#2991): "not armed" would be wrong."""
+        rc, out = self.setup_cli(*self.flags("--ingress", "sweep"))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("   ✅ live already: a loop on the sweep is armed when it is installed", out)
+        self.assertIn(f"`hermes dk arm --loop {base.LOOP_ID} --pause` holds it", out)
+        self.assertNotIn("not armed", out)
+        self.assertNotIn("arm", self.ran)
+        self.assertIn("unattended fixer pushes: none (this loop has no fixer seat)", out)
+        self.assertNotIn("fixer-push --loop", out)
+        loop = config.load_id(base.LOOP_ID)
+        app_ingress.set_paused(state_mod.state_for(loop), True)       # paused since: ask again
+        rc, out = self.setup_cli(*self.flags("--ingress", "sweep"))
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("live already", out)
+        self.assertIn(f"not armed. When ready: hermes dk arm --loop {base.LOOP_ID}", out)
+
+    def test_a_loop_on_repo_hooks_is_still_armed_only_when_asked(self):
+        rc, out = self.setup_cli(*self.flags())
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("live already", out)
+        self.assertIn(f"not armed. When ready: hermes dk arm --loop {base.LOOP_ID}", out)
 
     def test_the_forms_fixer_is_another_loops(self):
         form = {"fixer_login": t.FIXER, "fixer_profile": "fixer-profile", "fix_ci": True,

@@ -1,0 +1,121 @@
+"""Where the wizard's review step saves a token the person typed, and how (#2965).
+
+One file per account, ``$HERMES_HOME/keys/<login>-pat``, written once and never over anything.
+What is checked is the place as well as the file (#3016 review, F1): a token is a credential
+the loop will act with, so it is saved only into a directory that is this user's own and
+closed to everyone else, and an existing file is taken as that token only if it is a regular
+file of this user's, closed to everyone else, holding exactly it. Anything else is refused with
+what to change, and nothing is corrected here: a directory or file someone else could write is
+theirs to have changed already.
+
+Every check and the write go through one open handle on the directory, so what was checked is
+what is written into, whatever a path is swapped for meanwhile.
+"""
+from __future__ import annotations
+
+import os
+import pathlib
+import stat
+
+from .. import config
+
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_SLACK = 16                      # whitespace a token file may carry around its token
+
+
+def destination(login: str) -> pathlib.Path:
+    return config.home() / "keys" / f"{login}-pat"
+
+
+def _directory(path: pathlib.Path, make: bool) -> tuple[int | None, str]:
+    """``(open handle, "")`` on a directory that is safe to hold a token, ``(None, "")`` when
+    it is not there and ``make`` is off, else ``(None, why not)``."""
+    try:
+        if make:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.mkdir(path, 0o700)
+            except FileExistsError:
+                pass                      # checked below like any that was already there
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | _NOFOLLOW)
+    except FileNotFoundError:
+        return None, ""
+    except OSError as exc:                # a link, a file, or one that cannot be opened
+        return None, (f"{path} is not a directory this can use ({exc.strerror or exc}): it "
+                      "must be a real directory of your own, not a link")
+    info = os.fstat(fd)
+    wrong = ""
+    if info.st_uid != os.getuid():
+        wrong = f"{path} is owned by uid {info.st_uid}, not you ({os.getuid()})"
+    elif info.st_mode & 0o077:
+        wrong = (f"{path} is mode {info.st_mode & 0o777:03o}: group or other can get into it "
+                 f"(chmod 700 {path})")
+    if wrong:
+        os.close(fd)
+        return None, wrong
+    return fd, ""
+
+
+def _there(fd: int, to: pathlib.Path, value: str) -> str | None:
+    """``None`` when no file is at ``to``; "" when the file there is safely this token; else
+    why it cannot be used."""
+    try:
+        held = os.open(to.name, os.O_RDONLY | _NOFOLLOW, dir_fd=fd)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return (f"{to} is already there and is not a file this can use "
+                f"({exc.strerror or exc}); nothing was written over it")
+    with os.fdopen(held, "rb") as file:
+        info = os.fstat(file.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            return f"{to} is already there and is not a regular file"
+        if info.st_uid != os.getuid():
+            return f"{to} is already there, owned by uid {info.st_uid}, not you ({os.getuid()})"
+        if info.st_mode & 0o077:
+            return (f"{to} is already there with mode {info.st_mode & 0o777:03o}: group or "
+                    f"other can read it (chmod 600 {to}, if it is yours)")
+        # The whole file, as the loop will read it (``gh.token`` strips it): a file that only
+        # starts with this token is another credential (#3016 review, F3). A longer file is
+        # not read further than it takes to know that.
+        if file.read(len(value.encode()) + _SLACK + 1).decode("utf-8", "replace").strip() != value \
+                or info.st_size > len(value.encode()) + _SLACK:
+            return (f"{to} is already there and holds something else. Nothing was written "
+                    "over it: move it away, or give the token as a file")
+    return ""
+
+
+def check(value: str, to: pathlib.Path) -> str:
+    """Why ``value`` cannot be saved at ``to``, or "": asked before the person is, and nothing
+    is created. A directory that is not there yet is fine: ``save`` makes it."""
+    fd, wrong = _directory(to.parent, make=False)
+    if fd is None:
+        return wrong
+    try:
+        return _there(fd, to, value) or ""
+    finally:
+        os.close(fd)
+
+
+def save(value: str, to: pathlib.Path) -> str:
+    """Save ``value`` at ``to``, mode 0600. "" when it is there (now, or already and safely
+    the same token), else what stopped it; never written over a file that is there."""
+    fd, wrong = _directory(to.parent, make=True)
+    if fd is None:
+        return wrong or f"could not make {to.parent}"
+    try:
+        there = _there(fd, to, value)
+        if there is not None:
+            return there
+        try:
+            new = os.open(to.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o600,
+                          dir_fd=fd)
+        except OSError as exc:            # it appeared since the look above: not written over
+            return f"could not write {to}: {exc.strerror or exc}"
+        with os.fdopen(new, "w") as out:
+            out.write(value + "\n")
+            out.flush()
+            os.fsync(out.fileno())
+        return ""
+    finally:
+        os.close(fd)
