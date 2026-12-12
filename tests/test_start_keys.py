@@ -106,6 +106,18 @@ class Keys(unittest.TestCase):
         self.refused("is already there and holds something else. Nothing was written over it")
         self.file(TOKEN + "x")                           # a longer one that starts the same
         self.refused("holds something else")
+        # #3016 review F3: the whole file is the credential the loop would read, so one that
+        # only starts with this token, however much whitespace comes between, is another.
+        for more in ("\n BAD", "\n\nBAD\n", " " * 16 + "BAD", " " * 17 + "BAD",
+                     "\n" * 40 + "BAD", "\n" * 5000, "\tx"):
+            with self.subTest(more=more[:8], size=len(more)):
+                self.file(TOKEN + more)
+                self.refused("holds something else")
+        for more in ("", "\n", "\r\n", " \n"):          # the same token, as files hold one
+            self.file(TOKEN + more)
+            self.assertEqual((start_keys.check(TOKEN, self.to), start_keys.save(TOKEN, self.to)),
+                             ("", ""), repr(more))
+            self.assertEqual(self.to.read_bytes(), (TOKEN + more).encode())
         self.file(TOKEN)
         real = os.fstat
 

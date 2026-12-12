@@ -36,7 +36,7 @@ class Review(base.Start):
         # ``setup`` is recorded here, not run, so no loop is there to read back: what the step
         # makes of the loop ``setup`` left is ``test_start_review_setup``'s, on the real one.
         self.differs = ""
-        read_back = mock.patch.object(start_review, "_not_as_asked",
+        read_back = mock.patch.object(start_review.start_loop, "not_as_asked",
                                       side_effect=lambda *_a: self.differs)
         read_back.start()
         self.addCleanup(read_back.stop)

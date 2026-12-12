@@ -24,7 +24,7 @@ import test_setup as base  # noqa: E402
 from diaktoros import app_ingress, config, runtime_detect, try_target  # noqa: E402
 from diaktoros import state as state_mod  # noqa: E402
 from diaktoros.cli import checks as cli_checks  # noqa: E402
-from diaktoros.cli import start_command, start_review, try_command  # noqa: E402
+from diaktoros.cli import start_command, start_loop, start_review, try_command  # noqa: E402
 
 WIZARDS = t.LOOPS_DIR / "widgets.json"          # the wizard installs under the repository's name
 
@@ -71,7 +71,7 @@ class Step(base.Setup):
                                   side_effect=lambda file, _repo: self.whose[
                                       pathlib.Path(file).read_text().strip()]), \
                 mock.patch.object(try_target, "readable"), \
-                (mock.patch.object(start_review, "_existing", return_value=existing)
+                (mock.patch.object(start_loop, "existing", return_value=existing)
                  if existing is not None else contextlib.nullcontext()), \
                 contextlib.redirect_stdout(out):
             t.parser_for(None)                       # as `hermes dk` starts: the verbs' parser
@@ -101,19 +101,66 @@ class Installs(Step):
         self.assertIn("live already: a loop on the sweep is armed when it is installed", out)
         for secret in (self.reader, self.reviewer):
             self.assertNotIn(secret, out)
-        self.assertEqual(start_review._not_as_asked(t.REPO, t.REVIEWER, t.READ_LOGIN), "")
+        self.assertEqual(self.read_back(), "")
+        # The fixture's scheduler holds a 15m job whatever it is asked for: what is said is
+        # the job that is there (#3018), never the interval the step hoped for.
+        self.assertIn("A review starts at the watchdog's next run and takes the time a review "
+                      "takes: the watchdog job is set to run every 15m: while it does, that is "
+                      "the longest a pull request waits for this loop. To shorten it:", out)
+        self.assertNotIn("within a few minutes", out)
 
-    def test_what_it_reads_back_is_the_loop_not_setups_status(self):
+    def read_back(self, **changed) -> str:
+        """``not_as_asked`` for what the step asked, on the loop file with ``changed`` in it."""
+        if changed:
+            raw = json.loads(WIZARDS.read_text())
+            raw.update(changed)
+            WIZARDS.write_text(json.dumps(raw))
+        files = {t.READ_LOGIN: self.keys / f"{t.READ_LOGIN}-pat",
+                 t.REVIEWER: self.keys / f"{t.REVIEWER}-pat"}
+        return start_loop.not_as_asked(t.REPO, t.READ_LOGIN, t.REVIEWER, t.READ_LOGIN, files)
+
+    def test_what_it_reads_back_is_exactly_the_loop_it_asked_for(self):
+        """#3016 review F4: a loop that reviews the chosen author and another, or has a second
+        reviewer, is not the loop that was asked for. Each on the real loaded loop."""
         self.step(["y", self.reviewer, "", "y"])
-        loop = config.load_id("widgets")
-        self.assertEqual(start_review._not_as_asked(t.REPO, "someone-else", "nobody"),
-                         "its reviewer is not someone-else, it does not review nobody's pull "
-                         "requests")
-        app_ingress.set_paused(state_mod.state_for(loop), True)
-        self.assertEqual(start_review._not_as_asked(t.REPO, t.REVIEWER, t.READ_LOGIN),
-                         "it is paused")
+        whole = json.loads(WIZARDS.read_text())
+        self.assertEqual(self.read_back(review_only=[t.READ_LOGIN, "somebody-else"]),
+                         f"it reviews the pull requests of {t.READ_LOGIN}, somebody-else, not "
+                         f"{t.READ_LOGIN}'s alone")
+        self.assertEqual(self.read_back(review_only=["somebody-else"]),
+                         f"it reviews the pull requests of somebody-else, not {t.READ_LOGIN}'s "
+                         "alone")
+        self.assertEqual(self.read_back(review_only=[t.READ_LOGIN.upper()]), "")   # one account
+        self.assertEqual(self.read_back(**{**whole, "reviewers": [t.REVIEWER, "second-reviewer"]}),
+                         f"its reviewers are {t.REVIEWER}, second-reviewer, not {t.REVIEWER} "
+                         "alone")
+        other = {**whole["tokens"], t.REVIEWER: str(t.SEAT_PATS[0])}
+        self.assertEqual(self.read_back(**{**whole, "tokens": other}),
+                         "its token files are not the ones this step named")
+        self.assertEqual(self.read_back(**whole), "")
+        files = {t.READ_LOGIN: self.keys / f"{t.READ_LOGIN}-pat",
+                 t.REVIEWER: self.keys / f"{t.REVIEWER}-pat"}
+        self.assertEqual(start_loop.not_as_asked(          # a login is one account however spelled
+            t.REPO, t.READ_LOGIN.upper(), t.REVIEWER.upper(), t.READ_LOGIN.upper(),
+            {login.upper(): path for login, path in files.items()}), "")
+        self.assertEqual(start_loop.not_as_asked(t.REPO, "another-reader", t.REVIEWER,
+                                                 t.READ_LOGIN, files),
+                         f"it reads GitHub as {t.READ_LOGIN}, not another-reader")
+        app_ingress.set_paused(state_mod.state_for(config.load_id("widgets")), True)
+        self.assertEqual(self.read_back(), "it is paused")
         WIZARDS.write_text("{")
-        self.assertIn("it does not load", start_review._not_as_asked(t.REPO, t.REVIEWER, "x"))
+        self.assertIn("it does not load", self.read_back())
+
+    def test_a_job_that_will_not_sweep_is_said_not_promised_past(self):
+        """#3018: a watchdog job this host already had is kept, stopped as it may be."""
+        self.step(["y", self.reviewer, "", "y"])
+        self.assertIn("the watchdog job is set to run every 15m", start_loop.wait(t.REPO))
+        (config.home() / "cron" / "jobs.json").write_text(json.dumps({"jobs": []}))
+        said = start_loop.wait(t.REPO)
+        self.assertIn("No review starts until this is fixed: the watchdog job will not sweep "
+                      "this loop (", said)
+        self.assertIn("`hermes dk doctor --loop widgets` says how.", said)
+        self.assertNotIn("is set to run every", said)
 
 
 class AlreadyThere(Step):
@@ -158,7 +205,7 @@ class AlreadyThere(Step):
         self.assertIn("is configured — kept as it is", out)                 # what setup did
         self.assertIn("setup finished, but the loop here is not the one this step asked for: "
                       "it has a fixer seat, its pull requests arrive by repo-hooks", out)
-        self.assertIn(f"it does not review {t.READ_LOGIN}'s pull requests", out)
+        self.assertIn(f"not {t.READ_LOGIN}'s alone", out)
         self.assertNotIn("The loop is installed", out)
         self.assertEqual(WIZARDS.read_bytes(), before)
 

@@ -20,6 +20,7 @@ import stat
 from .. import config
 
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_SLACK = 16                      # whitespace a token file may carry around its token
 
 
 def destination(login: str) -> pathlib.Path:
@@ -74,7 +75,11 @@ def _there(fd: int, to: pathlib.Path, value: str) -> str | None:
         if info.st_mode & 0o077:
             return (f"{to} is already there with mode {info.st_mode & 0o777:03o}: group or "
                     f"other can read it (chmod 600 {to}, if it is yours)")
-        if file.read(len(value.encode()) + 2).decode("utf-8", "replace").strip() != value:
+        # The whole file, as the loop will read it (``gh.token`` strips it): a file that only
+        # starts with this token is another credential (#3016 review, F3). A longer file is
+        # not read further than it takes to know that.
+        if file.read(len(value.encode()) + _SLACK + 1).decode("utf-8", "replace").strip() != value \
+                or info.st_size > len(value.encode()) + _SLACK:
             return (f"{to} is already there and holds something else. Nothing was written "
                     "over it: move it away, or give the token as a file")
     return ""

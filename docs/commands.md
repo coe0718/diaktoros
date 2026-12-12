@@ -174,16 +174,22 @@ hermes dk start
   question, and nothing is written until you answer yes. The place is checked first, before
   you are asked: `keys` must be a real directory of your own that group and other cannot
   get into (it is made that way when it is not there), and a file already at that name is
-  used only if it is a regular file of yours, closed to group and other, holding exactly
-  that token. Anything else (an open directory, a link, another token, the same token in a
+  used only if it is a regular file of yours, closed to group and other, holding that
+  token and nothing else. Anything else (an open directory, a link, another token, the same token in a
   file others can read) stops the step with what to change; nothing is written over,
   corrected or installed. Step 1 alone still saves nothing.
 - **Step 2 installs a new loop and never stands in for one.** `setup` keeps a loop that is
   already there and applies none of its flags to it. So where this host already has a loop
   for the repository, step 2 is not offered: the wizard says which loop and how to look at
   it or change it, and asks for no token. After `setup` it reads the loop back, and calls
-  it installed only if it is the one it asked for: no fixer, on the sweep, that reviewer,
-  those pull requests, not paused.
+  it installed only if it is exactly the one it asked for: no fixer, on the sweep, that
+  reader, that reviewer and no other, that author's pull requests and nobody else's, those
+  token files, not paused.
+- **It promises no deadline.** A review starts at the watchdog job's next run. `setup`
+  schedules one every 2 minutes only when this host has none, and keeps one that is there.
+  So after the install the step says what `doctor` can vouch for: the job's own interval
+  (and how to shorten a slow one), or that the job will not sweep the loop and `doctor`
+  says why.
 - **The reviewer is a second account.** GitHub lets no account review its own pull requests,
   and the loop keeps its reader and its reviewer apart. The reviewer's token is checked
   before anything is installed: GitHub is asked whose it is, it must not be the first

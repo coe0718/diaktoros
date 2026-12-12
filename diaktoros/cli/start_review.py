@@ -21,11 +21,10 @@ from __future__ import annotations
 import pathlib
 import shlex
 
-from .. import app_ingress, config, try_target, util, wizard_steps
-from .. import state as state_mod
+from .. import try_target, util, wizard_steps
 from ..gate import failures
 from ..trusted_fetch import FetchDenied
-from . import start_keys
+from . import start_keys, start_loop
 from .try_output import _line
 
 STEP = wizard_steps.step("review")
@@ -122,45 +121,6 @@ def _destination(token: pathlib.Path, login: str, scratch: pathlib.Path) -> path
     return start_keys.destination(login)
 
 
-def _existing(repo: str, redact) -> str:
-    """What to say when this host already has a loop the install would run into, else "".
-
-    ``setup`` keeps a loop that is there and applies none of its flags to it (#3016 review,
-    F2): going on would save tokens and report a review-only loop while another one, with
-    its own seats and authors, stayed as it was. So the step is not offered at all."""
-    name, lid = _line(redact, repo), repo.split("/")[-1]
-    mine = config.loop_ids_for_repo(repo)
-    if mine:
-        return (f"This host already has a loop for {name} ([{mine[0]}]), so there is nothing "
-                "for the wizard to install: it never changes a loop that is there. What it "
-                f"is: `hermes dk status --loop {mine[0]}`. To change it: `hermes dk set --loop "
-                f"{mine[0]}`.")
-    if (config.config_dir() / f"{lid}.json").exists():
-        return (f"A loop named [{lid}] is already installed here for another repository, and "
-                "the wizard installs under the repository's name. With a name of its own: "
-                f"`hermes dk setup --no-fixer --ingress sweep --repo {name} --id NAME`.")
-    return ""
-
-
-def _not_as_asked(repo: str, reviewer: str, author: str) -> str:
-    """After ``setup`` returned 0: how the loop that is here differs from the one this step
-    asked for, or "". ``setup``'s status says its steps passed, not whose loop they ran on."""
-    try:
-        loop = config.load_id(repo.split("/")[-1])
-    except config.ConfigError as exc:
-        return f"it does not load ({exc})"
-    key = util.login_key
-    wrong = [what for what, bad in (
-        (f"it serves {loop['repo']}", loop["repo"].lower() != repo.lower()),
-        ("it has a fixer seat", config.has_fixer(loop)),
-        (f"its pull requests arrive by {loop.get('ingress')}", not config.sweep_ingress(loop)),
-        (f"its reviewer is not {reviewer}", key(reviewer) not in map(key, loop["reviewers"])),
-        (f"it does not review {author}'s pull requests",
-         key(author) not in map(key, loop["review_only"])),
-        ("it is paused", app_ingress.paused(state_mod.state_for(loop)))) if bad]
-    return ", ".join(wrong)
-
-
 def _stop(repo: str, redact) -> int:
     name = _line(redact, repo)
     print("Stopping here is fine: nothing is installed and no token was saved. When you want "
@@ -175,7 +135,7 @@ def offer(args, answers: dict, token: pathlib.Path, scratch: pathlib.Path, redac
     """After ``try`` worked: what this step needs, then the step if the person goes on.
     0 when they stop or the loop is installed, 2 when it could not start, else ``setup``'s."""
     repo = answers["repo"]
-    there = _existing(repo, redact)
+    there = start_loop.existing(repo, redact)
     if there:
         print(f"\nThat worked. {there}")
         return 0
@@ -203,8 +163,9 @@ def offer(args, answers: dict, token: pathlib.Path, scratch: pathlib.Path, redac
             return 2
     saved = [f"{login}'s to {files[login]}" for login, _file in typed]
     print(f"\n   This installs a loop on {_line(redact, repo)} that reviews {author}'s pull "
-          f"requests as {found[1]}. It finds them itself, about every two minutes; nothing is "
-          "ever pushed, and nothing outside this machine has to reach it.")
+          f"requests as {found[1]}. It finds them itself each time the watchdog job runs (one is "
+          "scheduled every 2 minutes if this host has none); nothing is ever pushed, and "
+          "nothing outside this machine has to reach it.")
     if saved:
         print("   The loop reads its tokens from files, so each one not given as a file is "
               f"saved, mode 0600: {'; '.join(saved)}.")
@@ -226,13 +187,13 @@ def offer(args, answers: dict, token: pathlib.Path, scratch: pathlib.Path, redac
         print(f"\nThe install did not finish; what it said is above. Re-running is safe, and "
               f"picks up from the token files: `{again}`")
         return code
-    differs = _not_as_asked(repo, found[1], author)
+    differs = start_loop.not_as_asked(repo, reader, found[1], author, files)
     if differs:
         print(f"\nsetup finished, but the loop here is not the one this step asked for: "
               f"{differs}. Nothing more was changed; see `hermes dk status --loop "
-              f"{repo.split('/')[-1]}`.")
+              f"{start_loop.loop_id(repo)}`.")
         return 1
     print(f"\nThe loop is installed. Open a pull request as {author}, or ask {found[1]} for a "
-          "review on one, and the review is posted within a few minutes. Adding a fixer to this "
-          "loop is the next rung and is not built yet.")
+          f"review on one. {start_loop.wait(repo)}\nAdding a fixer to this loop is the next rung "
+          "and is not built yet.")
     return 0
