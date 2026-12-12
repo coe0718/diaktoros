@@ -9,7 +9,9 @@ what to change, and nothing is corrected here: a directory or file someone else 
 theirs to have changed already.
 
 Every check and the write go through one open handle on the directory, so what was checked is
-what is written into, whatever a path is swapped for meanwhile.
+what is written into, whatever a path is swapped for meanwhile. The loop reads the token by
+its path afterwards, so the way to the directory is checked too (``_way``): nothing on it may
+be replaceable by anyone but this user or root.
 """
 from __future__ import annotations
 
@@ -27,9 +29,53 @@ def destination(login: str) -> pathlib.Path:
     return config.home() / "keys" / f"{login}-pat"
 
 
+def _way(path: pathlib.Path) -> str:
+    """Why someone else could put another directory where ``path`` is, or "".
+
+    The loop reads the token by this path, later, not through the handle it was written by
+    (#3016 review, F5). So every directory on the way has to be one only this user or root can
+    change: owned by one of them, and not writable by group or other unless it is sticky
+    (``/tmp``: nobody renames what is not theirs, and the next directory down is checked for
+    whose it is). A link on the way is followed as the loop will follow it, and where it
+    leads is walked from the root again. What is not there yet ends the walk: it is made
+    inside a directory that passed."""
+    me, links = os.getuid(), 0
+    todo = list(pathlib.Path(os.path.abspath(path)).parts)
+    here = pathlib.Path(todo.pop(0))
+    while True:
+        try:
+            info = os.stat(here)
+        except OSError as exc:
+            return f"{here} cannot be inspected ({exc.strerror or exc})"
+        if info.st_uid not in (0, me):
+            return f"{here} is owned by uid {info.st_uid}, not by you ({me}) or root"
+        if info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
+            return (f"{here} is mode {info.st_mode & 0o777:03o}: group or other can write it, "
+                    f"so they can replace what is in it (chmod go-w {here})")
+        if not todo:
+            return ""
+        child = here / todo.pop(0)
+        try:
+            target = os.readlink(child)
+        except FileNotFoundError:
+            return ""
+        except OSError:                   # not a link: the next directory down
+            here = child
+            continue
+        links += 1
+        if links > 16:
+            return f"{path} goes through too many links"
+        parts = pathlib.Path(os.path.normpath(here / target)).parts
+        here, todo = pathlib.Path(parts[0]), [*parts[1:], *todo]
+
+
 def _directory(path: pathlib.Path, make: bool) -> tuple[int | None, str]:
     """``(open handle, "")`` on a directory that is safe to hold a token, ``(None, "")`` when
     it is not there and ``make`` is off, else ``(None, why not)``."""
+    unsafe = _way(path.parent)            # the directory itself is checked below, harder
+    if unsafe:
+        return None, (f"a token cannot be saved under {path.parent}, where someone else could "
+                      f"swap it for theirs: {unsafe}")
     try:
         if make:
             path.parent.mkdir(parents=True, exist_ok=True)
