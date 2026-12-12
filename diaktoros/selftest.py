@@ -793,8 +793,8 @@ def check_bwrap(report: Report, loop: dict, settings: dict | None, runtime_file:
 def _roles(loop: dict) -> list[tuple[str, str]]:
     seats = loop.get("seats") or {}
     roles = [("read", str(loop.get("read_token") or "")),
-             ("reviewer", str((seats.get("reviewer") or {}).get("login") or "")),
-             ("fixer", str((seats.get("fixer") or {}).get("login") or ""))]
+             *((seat, str((seats.get(seat) or {}).get("login") or ""))
+               for seat in config.loop_seats(loop))]      # no fixer on a loop that only reviews
     adjudicator = config.adjudicator_login(loop)
     if adjudicator:
         roles.append(("adjudicator", adjudicator))
@@ -904,7 +904,7 @@ def check_identities(report: Report, loop: dict) -> bool:
         ok = False
         report.add(step, "github:distinct", FAIL,
                    "same GitHub principal for: " + "; ".join(" + ".join(r) for r in shared),
-                   "each of read/reviewer/fixer (and adjudicator) must be a separate GitHub account")
+                   "every identity the loop has must be a separate GitHub account")
     elif len(principals) == len(_roles(loop)):
         report.add(step, "github:distinct", PASS, f"{len(principals)} distinct principals")
     reader = str(loop.get("read_token") or "")

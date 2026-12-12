@@ -130,7 +130,7 @@ def _rows(loop: dict) -> list[_Row]:
 def _rows_seats(schema, seats, adj, loop) -> None:  # noqa: ANN001
     """``_rows``: seat capacity, the cap and clocks, and each role's profile and login."""
     cap_loop_c = loop.get("concurrency")
-    for seat in config.SEAT_KEYS:
+    for seat in config.loop_seats(loop):
         own = (seats.get(seat) or {}).get("concurrency") not in (None, "")
         schema(f"{seat}_concurrency", ("seats", seat, "concurrency"),
                config.seat_concurrency(loop, seat),
@@ -152,7 +152,7 @@ def _rows_seats(schema, seats, adj, loop) -> None:  # noqa: ANN001
                    "no adjudicator route: the review cap only writes a marker")
         else:
             schema(profile_key, ("seats", role, "profile"), config.seat_profile(loop, role))
-    for role in config.SEAT_KEYS:
+    for role in config.loop_seats(loop):
         derived = ""
         if not _in_file({"seats": seats}, ("seats", role, "login")) and role == "reviewer":
             derived = "the first of reviewers"
@@ -181,9 +181,9 @@ def _rows_credentials(tokens, schema, loop) -> None:  # noqa: ANN001
             continue
         schema(key, ("tokens",), match or _UNSET,
                note="a path, never the token" if match else "")
-    for role in config.SEAT_KEYS:
+    for role in config.loop_seats(loop):
         schema(f"{role}_max_steps", ("seats", role, "max_steps"), config.max_steps(loop, role))
-    for role in config.SEAT_KEYS:
+    for role in config.loop_seats(loop):
         schema(f"{role}_daily_tokens", ("seats", role, "daily_tokens"),
                config.seat_daily_tokens(loop, role) or "no budget")
 
@@ -300,7 +300,7 @@ def _rows_identity(plain, tokens, enable, loop) -> None:  # noqa: ANN001
 
 def _rows_seat_detail(plain, schema, seats, adj, loop) -> None:  # noqa: ANN001
     """``_rows``: each seat's own route, budget and limits, and the adjudicator route."""
-    for seat in ("reviewer", "fixer", "adjudicator", "triage", "shadow"):
+    for seat in (*config.loop_seats(loop), "adjudicator", "triage", "shadow"):
         for key in SEAT_FILE_KEYS:
             if seat == "shadow" and key in ("route", "profile", "login", "agent"):
                 continue                       # the shadow block's rows cover these (#218)

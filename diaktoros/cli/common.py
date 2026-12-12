@@ -219,8 +219,8 @@ def _token_ref(loop: dict, login: str) -> str:
 
 def _budget_line(loop: dict) -> str:
     """Each seat's turn budget, the way status/doctor/set print it."""
-    seats = ["reviewer", "fixer"] + (["adjudicator"] if (loop.get("adjudicator") or {}).get("route")
-                                     else [])
+    seats = [*config.loop_seats(loop)] + (["adjudicator"] if (loop.get("adjudicator") or {}).get("route")
+                                          else [])
     return " · ".join(f"{seat} {config.turn_budget(loop, seat)}s" for seat in seats)
 
 

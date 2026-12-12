@@ -61,17 +61,12 @@ def _check_identity(loop: dict, where: str) -> None:
         loop["skill"] = config.SKILL_PREFIX + loop["skill"][len(config.OLD_SKILL_PREFIX):]
 
 
-# A loop with no fixer seat (#2965): it only reviews. Staged: the config, the identity rule and
-# the write and fetch boundary read such a loop here; the operator's commands are taught it
-# next, and until then no loop file may be one. A test turns this on to load one.
-ONE_SEAT = False
-
-
 def _only_reviews(loop: dict) -> bool:
-    """Whether the loop file asks for a loop with no fixer seat: no ``fixers`` (the caller's
-    half) and no ``seats.fixer``. One with a fixer seat and no fixers is still refused."""
+    """Whether the loop file asks for a loop with no fixer seat (#2965), one that only reviews:
+    no ``fixers`` (the caller's half) and no ``seats.fixer``. One with a fixer seat and no
+    fixers is still refused."""
     seats = loop.get("seats")
-    return ONE_SEAT and isinstance(seats, dict) and not seats.get("fixer")
+    return isinstance(seats, dict) and not seats.get("fixer")
 
 
 def _check_only_reviews(loop: dict, where: str) -> None:
@@ -81,9 +76,8 @@ def _check_only_reviews(loop: dict, where: str) -> None:
         raise config.ConfigError(f"{where}: a loop with no fixer seat reviews its 'review_only' "
                                  "authors' pull requests; list at least one")
     asked = [key for key in ("unattended_fixer_push", "fix_ci", "update_behind",
-                             "review_only_update") if loop.get(key)]
-    if isinstance(loop.get("adjudicator"), dict) and loop["adjudicator"].get("route"):
-        asked.append("adjudicator")       # it rules on a fixer's dispute
+                             "review_only_update", "fixer_check", "fixer_scope_lock")
+             if loop.get(key)]
     if asked:
         raise config.ConfigError(f"{where}: {', '.join(asked)} need{'s' * (len(asked) == 1)} a "
                                  "fixer seat, and this loop has none (no 'fixers', no seats.fixer)")

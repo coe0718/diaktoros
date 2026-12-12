@@ -71,9 +71,17 @@ def _pinned_seat_notes(loop: dict) -> list[str]:
     return notes
 
 
+def _seats_line(loop: dict) -> str:
+    """``status``: who sits in each seat the loop has, and that it has no fixer when it has none."""
+    return "  seats:      " + " · ".join(
+        f"{seat}={loop['seats'][seat]['login']} ({loop['seats'][seat]['profile']})"
+        for seat in config.loop_seats(loop)) + (
+        "" if config.has_fixer(loop) else " · no fixer seat (this loop only reviews)")
+
+
 def _steps_line(loop: dict) -> str:
     """Each seat's agent-step cap per turn (#271); an issue fix takes the fixer's."""
-    seats = ["reviewer", "fixer"]
+    seats = list(config.loop_seats(loop))
     if (loop.get("adjudicator") or {}).get("route"):
         seats.append("adjudicator")
     if (loop.get("triage") or {}).get("route"):
@@ -104,8 +112,9 @@ def cmd_list(args) -> int:
     for loop in loops:
         seats = " ".join(f"{seat}={config.seat_concurrency(loop, seat)}"
                          for seat in config.capacity_seats(loop))
+        fixers = f"fixers={','.join(loop['fixers'])}" if config.has_fixer(loop) else "no fixer seat"
         print(f"{loop['id']:<20} {loop['repo']:<30} cap={loop['cap']} {seats} "
-              f"fixers={','.join(loop['fixers'])} reviewers={','.join(loop['reviewers'])}")
+              f"{fixers} reviewers={','.join(loop['reviewers'])}")
     return 2 if skipped else 0
 
 
@@ -183,20 +192,19 @@ def cmd_status(args) -> int:
             print(f"  note:       {line}")
         print(f"  clone:      {loop['clone'] or '(none)'}")
         print(f"  turn:       {_budget_line(loop)} per turn (killed past it)")
-        print(f"  steps:      {_steps_line(loop)} per turn (agent steps; `set --reviewer-max-steps "
-              "N`/`--fixer-max-steps N`)")
+        print(f"  steps:      {_steps_line(loop)} per turn (agent steps; `set "
+              + "`/`".join(f"--{seat}-max-steps N" for seat in config.loop_seats(loop)) + "`)")
         for line in _pacing_lines(loop):
             print(f"  pacing:     {line}")
         print("  fixer push: " + ("ENABLED — operator accepted PR-metadata/ref race"
                                   if config.unattended_fixer_push_enabled(loop)
-                                  else "off (unattended pushes disabled)"))
+                                  else "off (unattended pushes disabled)" if config.has_fixer(loop)
+                                  else "none (no fixer seat: nothing is ever pushed)"))
         print("  signed:     " + ("on — what the loop posts says 'Automated by Diaktoros'"
                                   if attribution.enabled(loop)
                                   else "off (no footer or commit trailer)"))
         print(f"  state:      {st.dir}")
-        print(f"  seats:      reviewer={loop['seats']['reviewer']['login']} "
-              f"({loop['seats']['reviewer']['profile']}) · "
-              f"fixer={loop['seats']['fixer']['login']} ({loop['seats']['fixer']['profile']})")
+        print(_seats_line(loop))
         adjudicator = loop.get("adjudicator") or {}
         if adjudicator.get("route"):
             adj_login = config.adjudicator_login(loop)
@@ -609,7 +617,7 @@ def _pacing_lines(loop: dict) -> list[str]:
     from .. import pacing
     data = pacing.seats(loop)
     # The shadow seat's spend is on its own `shadow:` line (shadow_choice.status_lines, #1070).
-    seats = [(seat, data["seats"][seat]) for seat in ("reviewer", "fixer")]
+    seats = [(seat, data["seats"][seat]) for seat in config.loop_seats(loop)]
 
     lines = []
     if any(entry["turns_cap"] for _, entry in seats):

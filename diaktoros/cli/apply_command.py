@@ -21,7 +21,7 @@ from ..gate import shims as gate_shims
 from . import common as cli_common
 from . import merge_check_off, route_sync
 from ..config import credentials
-from ..config import settings_form
+from ..config import ingress, settings_form
 from .common import GATE_SCRIPT
 
 
@@ -162,6 +162,16 @@ def _move_hooks(args, loop: dict, hook_moves: list, attempted: list) -> None:
                                    insecure_ssl=ssl)
 
 
+def _loop_form(loop: dict) -> dict:
+    """The plugin settings as this loop takes them (``ingress.loop_form``): a loop with no fixer
+    seat is told which of the form's fields were not applied to it (#2965)."""
+    form, skipped = ingress.loop_form(loop, cli_common._SETTINGS)
+    if skipped:
+        print(f"[{loop['id']}] has no fixer seat (it only reviews), so these settings were not "
+              f"applied to it: {', '.join(skipped)}")
+    return form
+
+
 def _apply(args) -> int:
     """Make a loop match the plugin settings — one push, with the diff printed.
 
@@ -182,8 +192,9 @@ def _apply(args) -> int:
 
     try:
         # Select before stat: stale PAT fields for App seats are not effective paths (#1197).
-        credentials.verify_token_settings(cli_common._SETTINGS, loop=loop)
-        updated = config.normalize(settings_form.apply_settings(loop, cli_common._SETTINGS))
+        form = _loop_form(loop)
+        credentials.verify_token_settings(form, loop=loop)
+        updated = config.normalize(settings_form.apply_settings(loop, form))
     except config.ConfigError as exc:
         print(f"settings refused: {exc}")
         return 2
