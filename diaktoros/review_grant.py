@@ -1,0 +1,107 @@
+"""A maintainer's grant of one outside contributor's PR to the reviewer (#2607).
+
+The reviewer serves the PRs of ``fixers`` and ``review_only`` authors. A maintainer can also ask
+for one review of someone else's PR: a request for the reviewer seat on GitHub (the gate's
+``check_requester`` already takes it from ``config.maintainers``), or ``hermes dk review --pr N``
+on the host. That records a grant for that PR alone, in ``review-grants.json``: who granted it,
+when, at which head, and the author it covers. It never adds the author to ``review_only``, so
+their next PR is not served.
+
+A granted PR is served like a review-only author's (``review_only``): reviewed, never handed to
+the fixer, under ``review_only_cap``. A push after the grant is reviewed up to the cap; at the
+cap, a maintainer's ``--another-round`` (or re-request, with ``review_only_rerequest_grants``)
+grants one more verdict, as for any review-only PR. The host never pushes to a granted PR
+(Jeremy, 2026-12-11).
+
+Nobody else grants: not the PR's own author (even a maintainer), not a stranger (the gate
+silences a stranger's request before it gets here), and nothing for a PR the loop serves already.
+A fork PR is not granted yet: its head is staged and its review submitted only once forks are
+handled (#2607, part 3).
+"""
+from __future__ import annotations
+
+import time
+
+from . import config
+
+FILE = "review-grants.json"
+
+
+def _all(st) -> dict:
+    data = st.kv_get(st.dir / FILE, {})
+    return data if isinstance(data, dict) else {}
+
+
+def entry(st, number) -> dict:
+    """The grant recorded for PR ``number``, or {}."""
+    found = _all(st).get(str(number))
+    return found if isinstance(found, dict) else {}
+
+
+def granted(st, number, author: str) -> bool:
+    """Whether a maintainer granted a review of PR ``number`` by ``author`` (lowercased)."""
+    return bool(author) and entry(st, number).get("author") == author
+
+
+def reviewed(loop: dict, st, number, author: str) -> bool:
+    """Whether the reviewer serves PR ``number`` by ``author``: a fixer's, a review-only author's
+    (``config.reviewed_authors``), or a granted one."""
+    return author in config.reviewed_authors(loop) or granted(st, number, author)
+
+
+def review_only(loop: dict, st, number, author: str) -> bool:
+    """Whether PR ``number`` by ``author`` is served as review-only: reviewed, never the fixer's,
+    under ``review_only_cap``. A review-only author's, or a granted one. A fixer's PR is the
+    fixer's, granted or not: the grant is read only for an author the config doesn't serve."""
+    if author in config.reviewed_authors(loop):
+        return author in config.review_only(loop)
+    return granted(st, number, author)
+
+
+def fork(loop: dict, pr: dict) -> bool:
+    """Whether ``pr``'s head is in another repository than the loop's."""
+    head_repo = str((((pr.get("head") or {}).get("repo") or {}).get("full_name")) or "")
+    return head_repo.lower() != str(loop["repo"]).lower()
+
+
+def refusal(loop: dict, pr: dict, by: str) -> str:
+    """Why ``by`` can't grant a review of ``pr``, or ``""`` when a grant would be new."""
+    author = str((pr.get("user") or {}).get("login") or "").lower()
+    if not author:
+        return "its author is unknown"
+    if author in config.reviewed_authors(loop):
+        return f"{author} is already a fixer or a review-only author: nothing to grant"
+    if by.lower() == author:
+        return f"{author} is its author: an author can't grant a review of their own PR"
+    if fork(loop, pr):
+        return "it is a fork PR, which the reviewer can't review yet (#2607)"
+    return ""
+
+
+def grant(loop: dict, st, pr: dict, by: str) -> bool:
+    """Record ``by``'s grant of a review of ``pr`` at its head. True when recorded now; False
+    when ``refusal`` names a reason, or this PR's author is granted already. Raises when the
+    grant can't be written: nothing is reviewed on a grant that isn't on record."""
+    if refusal(loop, pr, by):
+        return False
+    number = pr.get("number")
+    author = str((pr.get("user") or {}).get("login") or "").lower()
+    with st.locked():
+        data = _all(st)
+        if granted(st, number, author):
+            return False
+        data[str(number)] = {"author": author, "by": by,
+                             "head": str((pr.get("head") or {}).get("sha") or ""),
+                             "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        st.kv_set_strict(st.dir / FILE, data)
+    return True
+
+
+def line(st, number) -> str:
+    """``explain``'s words for the grant of PR ``number``, or ``""``."""
+    found = entry(st, number)
+    if not found.get("author"):
+        return ""
+    return (f"{found.get('by') or 'a maintainer'} granted a review of {found['author']}'s PR at "
+            f"{str(found.get('head') or '')[:7]} ({found.get('at') or 'time unknown'}): served "
+            "as review-only, never the fixer's")

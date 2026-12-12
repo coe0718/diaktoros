@@ -511,7 +511,11 @@ def _read(c) -> None:
         c.chain_reason += f"; parent approval: {c.facts['parent_readiness'][1]}"
     c.chain_parents = c.chain.parents if c.resolved else ()
     c.author = str(((c.pr or {}).get("user") or {}).get("login") or "").lower()
-    c.stranger = bool(c.author) and c.author not in config.reviewed_authors(c.loop)
+    from . import review_grant
+    served = c.author in config.reviewed_authors(c.loop)          # #2607: or granted, below
+    c.grant = ("" if served or not review_grant.granted(c.st, c.number, c.author)
+               else review_grant.line(c.st, c.number))
+    c.stranger = bool(c.author) and not served and not c.grant
     c.served = f"this loop's fixers ({', '.join(c.loop['fixers'])}) or review-only authors"
     c.state = ("unknown" if c.pr is None
                else "merged" if (c.pr.get("merged") or c.pr.get("merged_at"))
@@ -701,7 +705,8 @@ def _seat_needs(c) -> None:
     # A review-only author's PR (#191) never needs the fixer and spends no fixer rounds: a verdict
     # at the head is the author's to answer. Its verdicts still have a cap (review_only_cap,
     # default `cap`); past it the loop waits for a maintainer's --another-round (below).
-    c.review_only = c.author in config.review_only(c.loop)
+    from . import review_grant
+    c.review_only = review_grant.review_only(c.loop, c.st, c.number, c.author)   # #2607: or granted
     c.needed_seat = ("" if c.at_head and c.review_only else "fixer" if c.at_head
                      else "reviewer" if c.request_pending else "")
     c.used, c.limit = c.local["capacity"].get(c.needed_seat, (0, 0))
@@ -983,6 +988,7 @@ def _report(c, kind: str, action: str) -> dict:
         "shadow": {"hold": c.shadow_held, "note": c.shadow_note, "choice": c.shadow_choice},
         "authorship": authorship_lines(c.facts),
         "operator_agents": sorted(config.operator_agents(c.loop)),
+        "grant": getattr(c, "grant", ""),
     }
 
 
