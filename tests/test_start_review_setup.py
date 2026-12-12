@@ -225,18 +225,17 @@ class AlreadyThere(Step):
                       out)
         self.assertIn(f"--repo {t.REPO} --id NAME", out)
 
-    def test_a_loop_setup_kept_is_never_called_the_one_it_installed(self):
-        """The look for a loop missed one (it appeared meanwhile): ``setup`` keeps it and
-        returns 0, and the step reads the loop back instead of believing the status."""
+    def test_a_loop_the_look_missed_is_refused_by_setup_and_left_alone(self):
+        """It appeared meanwhile. ``setup --new`` installs or stops (#3024 review F3), so the
+        step never goes on to read back, or start, a loop that was there."""
         before = self.ordinary("widgets")
         code, out = self.step(["y", self.reviewer, "", "y"], existing="")
-        self.assertEqual(code, 1, out)
-        self.assertIn("is configured — kept as it is", out)                 # what setup did
-        self.assertNotIn("arm", self.ran)        # the loop setup kept is never armed by the step
+        self.assertEqual((code, self.ran), (2, []), out)        # no check, and nothing armed
+        self.assertIn("   ❌ loop 'widgets' is already there, and --new installs one or stops",
+                      out)
+        self.assertNotIn("kept as it is", out)
         self.assertNotIn("armed:", out)
-        self.assertIn("setup finished, but the loop here is not the one this step asked for: "
-                      "it has a fixer seat, its pull requests arrive by repo-hooks", out)
-        self.assertIn(f"not {t.READ_LOGIN}'s alone", out)
+        self.assertIn("The install did not finish; what it said is above.", out)
         self.assertNotIn("The loop is installed", out)
         self.assertEqual(WIZARDS.read_bytes(), before)
 

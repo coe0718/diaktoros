@@ -62,7 +62,7 @@ class Review(base.Start):
 
     def argv(self, reviewer_file=None, reader_file=None, author="mona", profile="default",
              port=8644) -> tuple:
-        return ("setup", "--yes", "--no-fixer", "--ingress=sweep", "--repo=acme/widgets",
+        return ("setup", "--yes", "--new", "--no-fixer", "--ingress=sweep", "--repo=acme/widgets",
                 "--reviewer=vex-bot", f"--reviewer-token={reviewer_file or self.keys / 'vex-bot-pat'}",
                 "--read-token=mona", f"--read-token-file={reader_file or self.keys / 'mona-pat'}",
                 f"--review-only={author}", f"--host=http://127.0.0.1:{port}",
@@ -145,7 +145,7 @@ class Installs(Review):
         code, out = self.start(typed=[*TO_TRY, "y", REV, "", "y"])
         self.assertEqual(code, 3, out)
         self.assertIn("picks up from the token files: `hermes dk setup "
-                      + " ".join(self.argv()[2:]) + "`", out)
+                      + " ".join(self.argv()[3:]) + "`", out)
         self.assertNotIn("The loop is installed", out)
         self.assertEqual(sorted(self.saved()), ["mona-pat", "vex-bot-pat"])
         self.assertNotIn(REV, out)

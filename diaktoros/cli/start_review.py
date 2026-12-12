@@ -140,8 +140,8 @@ def _started(repo: str, reader: str, reviewer: str, author: str, files: dict) ->
         print(f"\nsetup finished, but the loop here is not the one this step asked for: "
               f"{differs}. Nothing more was changed; see `hermes dk status --loop {lid}`.")
         return 1
-    # The person said yes to this install, its checks passed and it is the loop that was
-    # asked for: start it. Not `setup --arm`, which would arm a loop `setup` only kept.
+    # The person said yes to this install, `setup --new` made it, its checks passed and it
+    # reads back as asked: start it. Not `setup --arm`, whose arming this could not check.
     code = setup_command._verb("arm", f"--loop={lid}") if start_loop.held(repo) else 0
     if code or start_loop.held(repo):
         print(f"\nThe loop is installed and held: it could not be started, so nothing is "
@@ -205,7 +205,9 @@ def offer(args, answers: dict, token: pathlib.Path, scratch: pathlib.Path, redac
             f"--read-token-file={files[reader]}", f"--review-only={author}", f"--host={host}",
             f"--reviewer-profile={answers.get('reviewer_profile') or 'default'}"]
     from . import setup_command
-    code = setup_command._verb("setup", "--yes", *argv)       # leaves the loop held (#3017)
+    # --new: 0 only when this run installed the loop, so the one `_started` arms is its own
+    # (#3024 review F3). It is left out of the command the person is shown: theirs may resume.
+    code = setup_command._verb("setup", "--yes", "--new", *argv)   # leaves it held (#3017)
     again = _line(redact, "hermes dk setup " + " ".join(shlex.quote(part) for part in argv))
     if code:
         print(f"\nThe install did not finish; what it said is above. Re-running is safe, and "

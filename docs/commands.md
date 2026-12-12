@@ -815,6 +815,7 @@ keeps an existing loop; it does not automatically repair every missing hook/rout
 | `--id` | `ID` |  | loop id (default: the repository name) |
 | `--yes` |  |  | no questions: the flags and the plugin settings are the answers, and every confirmation is yes (arming still needs --arm) |
 | `--dry-run` |  |  | show every step, write nothing |
+| `--new` |  |  | install the loop or stop: one that is already there is refused, not kept. `hermes dk start` passes this |
 | `--no-fixer` |  |  | install a loop that only reviews (`init --no-fixer`): nothing about a fixer is asked, and it needs --review-only |
 | `--protect` |  |  | require the diaktoros/review merge check on the base (the loop's own ruleset; `hermes dk protect`) when the loop posts it |
 | `--arm` |  |  | arm the hooks after a clean doctor and selftest |

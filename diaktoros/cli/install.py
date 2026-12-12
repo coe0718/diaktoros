@@ -14,16 +14,14 @@ import subprocess
 
 from ..doctor import sweep_wait
 from .. import (
-    app_ingress,
     config,
     route_intent,
     routes,
     util,
-    watch_sweep_ingress,
 )
-from .. import state as state_mod
 from ..gate import shims as gate_shims
 from . import common as cli_common
+from . import init_held
 from . import init_interrupt
 from . import init_routes
 from . import seat_flags
@@ -865,36 +863,13 @@ def _sweep_job_lines(loop: dict, scheduled: bool) -> list[str]:
     return [waits] * bool(waits)
 
 
-def _sweep_born(args, loop: dict) -> bool:
-    """A new loop on the sweep: armed at birth (pull requests opened from now on are its own),
-    or with ``--held`` paused until ``arm`` (#3017: ``setup`` arms only after its checks).
-    False when it was to be held and is not: it would be live, which is what was not asked."""
-    lid = loop["id"]
-    if not getattr(args, "held", False):
-        if not watch_sweep_ingress.mark_armed(loop):
-            print(f"  ⚠️ {watch_sweep_ingress.UNMARKED.format(lid=lid)}")
-        return True
-    st = state_mod.state_for(loop)
-    try:
-        app_ingress.set_paused(st, True)
-        held = app_ingress.pause_flag(st) is True
-    except OSError:
-        held = False
-    print(f"  held: paused until `hermes dk arm --loop {lid}`; the watchdog delivers nothing for "
-          "it yet" if held else
-          f"  ❌ --held: the pause flag could not be written, so this loop is live. Hold it: "
-          f"`hermes dk arm --loop {lid} --pause`")
-    return held
-
-
 def _init_ingress_and_schedule(args, loop: dict) -> int | None:
     """Ingress lines, the arming ping and the watchdog job; 1 when the ping or the job failed."""
     if args.hooks and not config.hookless(loop):
         print(f"  {_hook_editor_line(loop, args.admin_token, getattr(args, 'arm', False), False)}")
     if config.sweep_ingress(loop):
         # #2991: nothing to create on GitHub. The sweep is the loop's ears, so it needs the job.
-        if not _sweep_born(args, loop):
-            return 1
+        init_held.born(args, loop)
         # Warned unless a job is there and verified to run: one that is broken, absent, or
         # that nothing here can vouch for leaves the loop hearing nothing, and says which.
         caveat = sweep_wait.caveat(loop)
@@ -1018,7 +993,7 @@ def _init_install(args, raw: dict) -> tuple | int:
         return code
     previous_config = None
     receipt = init_routes.Receipt(cli_common._routes_of(loop).values())
-    hooking, was = False, init_interrupt.before(loop)
+    hooking, was, hold = False, init_interrupt.before(loop), init_held.Hold(args, loop)
     with install_marker.marked(loop["id"]) as finished:
         try:
             if isinstance(written := _init_write(loop, previous_config, receipt), int):
@@ -1032,8 +1007,14 @@ def _init_install(args, raw: dict) -> tuple | int:
                                              written_routes)
             if isinstance(hook_lines, int):
                 return hook_lines
+            if unheld := hold.take():       # while still marked: nothing runs the loop yet
+                hold.let_go()
+                init_interrupt.take_back(loop, receipt, was, hooks_as=args.admin_token,
+                                         hooking=hooking, said=f"init --held stopped: {unheld}")
+                return 2
             still_marked = finished()
         except KeyboardInterrupt:
+            hold.let_go()
             init_interrupt.take_back(loop, receipt, was,
                                      hooks_as=args.admin_token, hooking=hooking)
             raise

@@ -135,6 +135,11 @@ What it reviews is what a webhook loop would, and no more:
   runs installs the loop held (`init --held`: paused, nothing delivered) and its last step
   starts it, when you say so or with `--arm`. A `setup` that stopped at a failed check leaves
   the loop paused; `hermes dk arm --loop <id>` starts it once the check is fixed.
+  The pause is part of that install: it is written before the install finishes, while
+  nothing runs the loop yet, and an `init --held` that cannot write it takes the whole install
+  back and exits 2, so `setup` stops there with nothing installed. `setup --new` installs the
+  loop or stops: a loop that is already there is refused instead of kept (`hermes dk start`
+  passes it, so the loop it starts is the one it installed).
   The loop's state keeps that moment, so a pull request opened before the watchdog's first run,
   or before its first run that could list the repository, is still new. GitHub records an
   opening to the second, so "after" means in the second of the arming or later: a pull request

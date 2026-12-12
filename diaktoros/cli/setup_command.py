@@ -463,6 +463,12 @@ def _setup_loop(args, repo: str, loop_id: str,
     print("\n2. The loop")
     existing = (config.config_dir() / f"{loop_id}.json").exists()
     admin = args.admin_token or ""
+    if existing and getattr(args, "new", False):
+        # #3024 review F3: the caller acts on the loop this run makes, so one that is there
+        # is not kept. One that appears after this look is refused by `init`, under its lock.
+        print(f"   ❌ loop {loop_id!r} is already there, and --new installs one or stops. "
+              f"Nothing was changed; see `hermes dk status --loop {loop_id}`")
+        return 2, admin
     if existing:
         unfinished = bool(install_marker.state(loop_id))
         try:        # an unfinished one is read to see whose it is, as a listing reads it
