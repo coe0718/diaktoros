@@ -174,8 +174,9 @@ hermes dk start
   question, and nothing is written until you answer yes. The place is checked first, before
   you are asked: `keys` must be a real directory of your own that group and other cannot
   get into (it is made that way when it is not there), every directory on the way to it
-  must be yours or root's and not writable by group or other unless sticky (the loop reads
-  the token by its path, so a parent someone else can write is a token they can swap), and a file already at that name is
+  must be yours or root's and not writable by anyone else unless sticky: not by other,
+  and not by a group, except your own group with nobody else in it (the loop reads the
+  token by its path, so a parent someone else can write is a token they can swap), and a file already at that name is
   used only if it is a regular file of yours, closed to group and other, holding that
   token and nothing else. Anything else (an open directory, a link, another token, the same token in a
   file others can read) stops the step with what to change; nothing is written over,
