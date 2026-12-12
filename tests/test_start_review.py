@@ -5,6 +5,7 @@ GitHub's answers stood in for, including whose token each is. ``setup`` is recor
 what this proves is what the step asks, what it hands ``setup``, and when a token becomes a file.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import os
 import pathlib
 import shutil
 import stat
@@ -32,6 +33,10 @@ class Review(base.Start):
         self.accounts[REV] = "vex-bot"
         self.keys = config.home() / "keys"
         shutil.rmtree(self.keys, True)
+        for path in (config.home(), *config.home().parents):   # whatever this machine's umask:
+            info = path.stat()                                 # a home nobody else can write
+            if info.st_uid == os.getuid() and info.st_mode & 0o022 and not info.st_mode & 0o1000:
+                path.chmod(info.st_mode & 0o7755)
         self.addCleanup(shutil.rmtree, self.keys, True)
         # ``setup`` is recorded here, not run, so no loop is there to read back: what the step
         # makes of the loop ``setup`` left is ``test_start_review_setup``'s, on the real one.

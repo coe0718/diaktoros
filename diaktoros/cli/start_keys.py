@@ -15,10 +15,8 @@ be replaceable by anyone but this user or root.
 """
 from __future__ import annotations
 
-import grp
 import os
 import pathlib
-import pwd
 import stat
 
 from .. import config
@@ -31,28 +29,18 @@ def destination(login: str) -> pathlib.Path:
     return config.home() / "keys" / f"{login}-pat"
 
 
-def _mine_alone(gid: int) -> bool:
-    """Whether ``gid`` is this user's own group with nobody else in it: the private group
-    most Linux systems give each user, where the usual umask (002) leaves a home's directories
-    group-writable and that lets nobody else in. Unknown is no: a group this cannot look up,
-    or that names or is the primary group of anyone else, is treated as shared."""
-    try:
-        me = pwd.getpwuid(os.getuid())
-        if gid != me.pw_gid or any(name != me.pw_name for name in grp.getgrgid(gid).gr_mem):
-            return False
-        return not any(user.pw_gid == gid and user.pw_uid != me.pw_uid for user in pwd.getpwall())
-    except KeyError:
-        return False
-
-
 def _way(path: pathlib.Path) -> str:
     """Why someone else could put another directory where ``path`` is, or "".
 
     The loop reads the token by this path, later, not through the handle it was written by
     (#3016 review, F5). So every directory on the way has to be one only this user or root can
-    change: owned by one of them, and not writable by other, or by a group that is not this
-    user's alone (``_mine_alone``), unless it is sticky (``/tmp``: nobody renames what is not
-    theirs, and the next directory down is checked for whose it is). A link on the way must
+    change: owned by one of them, and not writable by group or other unless it is sticky
+    (``/tmp``: nobody renames what is not theirs, and the next directory down is checked for
+    whose it is). Group write is refused whoever is in the group, as ssh does for a home:
+    that a group has one member cannot be established here. An account from a directory
+    service can hold it as its primary group and be in no list this could read (#3016
+    review, round 5), and a guess that it is private is the hole this walk exists to close.
+    The person is told the one ``chmod`` that settles it. A link on the way must
     be this user's or root's as well, is followed as the loop will follow it, and where it
     leads is walked from the root again. What is not there yet ends the walk: it is made
     inside a directory that passed."""
@@ -66,10 +54,9 @@ def _way(path: pathlib.Path) -> str:
             return f"{here} cannot be inspected ({exc.strerror or exc})"
         if info.st_uid not in (0, me):
             return f"{here} is owned by uid {info.st_uid}, not by you ({me}) or root"
-        open_to = info.st_mode & 0o002 or (info.st_mode & 0o020 and not _mine_alone(info.st_gid))
-        if open_to and not info.st_mode & stat.S_ISVTX:
+        if info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
             return (f"{here} is mode {info.st_mode & 0o777:03o}: group or other can write it, "
-                    f"so they can replace what is in it (chmod go-w {here})")
+                    f"so they can replace what is in it. If it is yours alone: chmod go-w {here}")
         if not todo:
             return ""
         child = here / todo.pop(0)
