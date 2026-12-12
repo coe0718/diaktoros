@@ -52,7 +52,8 @@ def _way(path: pathlib.Path) -> str:
     (#3016 review, F5). So every directory on the way has to be one only this user or root can
     change: owned by one of them, and not writable by other, or by a group that is not this
     user's alone (``_mine_alone``), unless it is sticky (``/tmp``: nobody renames what is not
-    theirs, and the next directory down is checked for whose it is). A link on the way is followed as the loop will follow it, and where it
+    theirs, and the next directory down is checked for whose it is). A link on the way must
+    be this user's or root's as well, is followed as the loop will follow it, and where it
     leads is walked from the root again. What is not there yet ends the walk: it is made
     inside a directory that passed."""
     me, links = os.getuid(), 0
@@ -73,16 +74,23 @@ def _way(path: pathlib.Path) -> str:
             return ""
         child = here / todo.pop(0)
         try:
-            target = os.readlink(child)
+            entry = os.lstat(child)
         except FileNotFoundError:
             return ""
-        except OSError:                   # not a link: the next directory down
-            here = child
+        except OSError as exc:
+            return f"{child} cannot be inspected ({exc.strerror or exc})"
+        if not stat.S_ISLNK(entry.st_mode):
+            here = child                  # the next directory down
             continue
+        # A link is its owner's to point elsewhere, also in a sticky directory, where nobody
+        # else could have replaced a directory in its place (#3016 review, round 4).
+        if entry.st_uid not in (0, me):
+            return (f"{child} is a link owned by uid {entry.st_uid}, not by you ({me}) or "
+                    "root: its owner can point it somewhere else")
         links += 1
         if links > 16:
             return f"{path} goes through too many links"
-        parts = pathlib.Path(os.path.normpath(here / target)).parts
+        parts = pathlib.Path(os.path.normpath(here / os.readlink(child))).parts
         here, todo = pathlib.Path(parts[0]), [*parts[1:], *todo]
 
 
