@@ -79,5 +79,9 @@ def wait(repo: str) -> str:
     said = sweep_wait.line(loop)
     if said:
         return f"A review starts at the watchdog's next run and takes the time a review takes: {said}."
-    return (f"No review starts until this is fixed: {sweep_wait.caveat(loop)}. "
-            f"`hermes dk doctor --loop {lid}` says how.")
+    if sweep_wait.trouble(loop):
+        return (f"No review starts until this is fixed: {sweep_wait.caveat(loop)}. "
+                f"`hermes dk doctor --loop {lid}` says how.")
+    # Not known to run and not known to be broken (#3023): say that, and no more.
+    return (f"When a review starts cannot be said: {sweep_wait.caveat(loop)}. It may well be "
+            f"running; `hermes dk doctor --loop {lid}` shows what could not be checked.")

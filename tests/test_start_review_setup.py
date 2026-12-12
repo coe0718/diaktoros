@@ -161,6 +161,14 @@ class Installs(Step):
                       "this loop (", said)
         self.assertIn("`hermes dk doctor --loop widgets` says how.", said)
         self.assertNotIn("is set to run every", said)
+        # #3023: a job that could only not be verified is not said to be broken.
+        unsure = "the watchdog job could not be verified to run (cron:job: unknown schedule)"
+        with mock.patch.object(start_loop.sweep_wait, "trouble", return_value=""), \
+                mock.patch.object(start_loop.sweep_wait, "caveat", return_value=unsure):
+            said = start_loop.wait(t.REPO)
+        self.assertEqual(said, f"When a review starts cannot be said: {unsure}. It may well be "
+                         "running; `hermes dk doctor --loop widgets` shows what could not be "
+                         "checked.")
 
 
 class AlreadyThere(Step):

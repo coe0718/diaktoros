@@ -1,8 +1,7 @@
 """Where the wizard saves a typed token, and what it refuses to save into (#2965, #3016 F1).
 
-The place is checked as well as the file: a directory or a file that someone else could have
-written is refused, before the person is asked to say yes, and nothing there is corrected or
-written over. The unit tests are on ``start_keys`` itself; the others drive the wizard.
+The place is checked as well as the file: one that someone else could have written is refused,
+before the person is asked, and nothing there is corrected or written over.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import os
@@ -29,7 +28,8 @@ class Keys(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.keys = pathlib.Path(temp.name).resolve() / "keys"
+        self.root = pathlib.Path(temp.name).resolve()
+        self.keys = self.root / "keys"
         self.to = self.keys / "mona-pat"
 
     def made(self, how: int = 0o700) -> pathlib.Path:
@@ -83,6 +83,69 @@ class Keys(unittest.TestCase):
         with mock.patch.object(start_keys.os, "getuid", return_value=mine + 1):
             self.refused(f"{self.keys} is owned by uid {mine}, not you")
         self.assertFalse(self.to.exists())
+
+    def under(self, *names: str) -> pathlib.Path:
+        self.keys = self.root.joinpath(*names, "keys")
+        self.to = self.keys / "mona-pat"
+        return self.keys.parent
+
+    def test_a_way_there_that_someone_else_can_change_is_refused(self):
+        """#3016 review F5: the loop reads the token by its path, so a private directory in a
+        parent others can write is one they can rename away and replace with their own."""
+        root = self.root
+        (root / "open").mkdir()
+        home = self.under("open", "home")
+        home.mkdir()
+        for how in (0o777, 0o775, 0o757):
+            (root / "open").chmod(how)
+            for made in (False, True):                   # before the directory is there, and after
+                with self.subTest(mode=oct(how), keys=made):
+                    if made:
+                        self.keys.mkdir(mode=0o700, exist_ok=True)
+                    self.refused(f"a token cannot be saved under {home}, where someone else "
+                                 f"could swap it for theirs: {root / 'open'} is mode {how:03o}: "
+                                 "group or other can write it")
+                    self.assertFalse(self.to.exists())
+            self.keys.rmdir()
+        (root / "open").chmod(0o755)                     # theirs to read, not to change: fine
+        self.assertEqual(start_keys.save(TOKEN, self.to), "")
+
+    def test_a_sticky_directory_on_the_way_is_fine_and_a_strangers_below_it_is_not(self):
+        (self.root / "tmp").mkdir(mode=0o700)
+        (self.root / "tmp").chmod(0o1777)                # as /tmp: nobody renames another's entry
+        home = self.under("tmp", "home")
+        home.mkdir()
+        self.assertEqual((start_keys.check(TOKEN, self.to), start_keys.save(TOKEN, self.to)),
+                         ("", ""))
+        real, mine = os.stat, os.getuid()
+
+        def strangers(path, *args, **kwargs):            # the directory below it is someone else's
+            info = real(path, *args, **kwargs)
+            if pathlib.Path(path) != home:
+                return info
+            return os.stat_result((*info[:4], mine + 7, *info[5:]))
+        with mock.patch.object(start_keys.os, "stat", side_effect=strangers):
+            self.assertIn(f"{home} is owned by uid {mine + 7}, not by you ({mine}) or root",
+                          start_keys.save(TOKEN, self.to))
+
+    def test_a_link_on_the_way_is_followed_and_where_it_leads_is_checked(self):
+        root = self.root
+        for name, how in (("safe", 0o755), ("open", 0o777)):
+            (root / name / "home").mkdir(parents=True)
+            (root / name).chmod(how)
+            (root / f"to-{name}").symlink_to(root / name / "home")
+        self.under("to-open")                            # a link in a safe place, to an open one
+        self.refused(f"{root / 'open'} is mode 777: group or other can write it")
+        self.assertEqual(list((root / "open" / "home").iterdir()), [])
+        (root / "open" / "back").symlink_to("../safe/home")           # a link kept in the open place
+        self.under("open", "back")
+        self.refused(f"{root / 'open'} is mode 777")
+        self.under("to-safe")
+        self.assertEqual(start_keys.save(TOKEN, self.to), "")
+        self.assertEqual((root / "safe" / "home" / "keys" / "mona-pat").read_text(), TOKEN + "\n")
+        (root / "loop").symlink_to(root / "loop")
+        self.under("loop")
+        self.assertIn("goes through too many links", start_keys.check(TOKEN, self.to))
 
     def test_the_same_token_already_there_and_private_is_the_file(self):
         self.made()

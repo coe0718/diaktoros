@@ -173,7 +173,9 @@ hermes dk start
   `$HERMES_HOME/keys/<login>-pat`, mode 0600. Where each goes is shown before the last
   question, and nothing is written until you answer yes. The place is checked first, before
   you are asked: `keys` must be a real directory of your own that group and other cannot
-  get into (it is made that way when it is not there), and a file already at that name is
+  get into (it is made that way when it is not there), every directory on the way to it
+  must be yours or root's and not writable by group or other unless sticky (the loop reads
+  the token by its path, so a parent someone else can write is a token they can swap), and a file already at that name is
   used only if it is a regular file of yours, closed to group and other, holding that
   token and nothing else. Anything else (an open directory, a link, another token, the same token in a
   file others can read) stops the step with what to change; nothing is written over,
@@ -188,8 +190,8 @@ hermes dk start
 - **It promises no deadline.** A review starts at the watchdog job's next run. `setup`
   schedules one every 2 minutes only when this host has none, and keeps one that is there.
   So after the install the step says what `doctor` can vouch for: the job's own interval
-  (and how to shorten a slow one), or that the job will not sweep the loop and `doctor`
-  says why.
+  (and how to shorten a slow one), that the job will not sweep the loop and `doctor` says
+  why, or that the job could not be verified either way.
 - **The reviewer is a second account.** GitHub lets no account review its own pull requests,
   and the loop keeps its reader and its reviewer apart. The reviewer's token is checked
   before anything is installed: GitHub is asked whose it is, it must not be the first
