@@ -49,19 +49,39 @@ def queue_fix(loop: dict, number: int, turn_key: str = "issue-fix",
     before it may start, so a close in that window ends it before launch (``fix_settle``).
     With ``resume`` (an answered ask or reply carries on the issue's last fix run), a run that
     restarted from a closed PR resumes as one (#2794, #3002 review F4): the restart's checks run
-    again and the turn is queued at that PR's head (``fix_restart.resumes``).
+    again and the turn is queued at that PR's head (``fix_restart.resumes``). A batch (#2565)
+    resumes as the same batch, its members checked again (``fix_batch.check``).
 
-    Raises ``RuntimeError`` when the base is unreadable, the ledger is, or the restart no longer
-    passes its checks; or whatever the enqueue raises.
+    Raises ``RuntimeError`` when the base is unreadable, the ledger is, or the restart or batch
+    no longer passes its checks; ``fix_batch.Covered`` when a batch in flight covers the issue
+    (checked and queued as one step, ``fix_batch.reserving``, #3012 review F2); or whatever the
+    enqueue raises.
     """
-    from . import fix_restart, fix_settle
-    restart = fix_restart.resumes(loop, number) if resume else None
+    from . import fix_batch
+    with fix_batch.reserving(loop):
+        return _queue_fix(loop, number, turn_key, settle, resume)
+
+
+def _queue_fix(loop: dict, number: int, turn_key: str, settle: bool,
+               resume: bool) -> tuple[str, str]:
+    from . import fix_batch, fix_restart, fix_settle
+    last = fix_restart.last_key(loop, number) if resume else None
+    restart, batch = fix_restart.from_pr(last), fix_batch.members(last)
+    if not batch:
+        fix_batch.ensure_uncovered(loop, number)
     if restart is not None:
         try:
             base = fix_restart.check(loop, number, restart)
         except fix_restart.Refused as exc:
             raise RuntimeError(f"the fix restarted from #{restart} can't resume: {exc}") from None
         turn_key = fix_restart.resumed_key(restart, turn_key)
+    elif batch:
+        try:
+            base = fix_batch.check(loop, number, batch, resumed=True)
+        except fix_batch.Refused as exc:
+            raise RuntimeError(f"the batch with {', '.join(f'#{n}' for n in batch)} can't "
+                               f"resume: {exc}") from None
+        turn_key = fix_batch.resumed_key(batch, turn_key)
     else:
         base = _base_tip(loop)
     try:
@@ -175,9 +195,11 @@ def explain_lines(st, number: int, loop_id: str = "<loop>") -> list[str]:
 def explain_rows(loop: dict, st, number: int) -> list[tuple[str, str]]:
     """``explain``'s ``(label, line)`` rows when ``number`` may be an issue: ``held:`` for an ask
     or reply it waits on (``explain_lines``), then ``depends:`` for its declared dependencies and
-    waivers, the same sentences ``hermes dk depends --issue N`` prints (#1301)."""
-    from . import issue_deps
+    waivers, the same sentences ``hermes dk depends --issue N`` prints (#1301); ``batch:`` between
+    them for a batch fix it is in (#2565)."""
+    from . import fix_batch, issue_deps
     return ([("held:", line) for line in explain_lines(st, number, loop["id"])]
+            + [("batch:", line) for line in fix_batch.explain_lines(loop, number)]
             + [("depends:", line) for line in issue_deps.explain_lines(loop, st, number)])
 
 
@@ -384,7 +406,26 @@ def sweep(loop: dict, st) -> list[str]:
             issue_deps.wait(loop, st, number, blockers)   # says so once, if not yet said
             continue
         _release(loop, st, number, lines, st.dep_wait_drop, 0, "its prerequisites merged")
+    _batch_waits(loop, st, lines)
     return lines
+
+
+def _batch_waits(loop: dict, st, lines: list[str]) -> None:
+    """#3012 review F4: release each hand-off that waited for a batch, once no batch in flight
+    covers it. ``_release`` drops it when the batch's open PR fixes it, and otherwise queues
+    its own fix (a batch that ended without a PR, or with one that no longer says so)."""
+    from . import fix_batch
+    for key, primary in sorted(fix_batch.waits(st).items()):
+        if not str(key).isdigit():
+            continue
+        try:
+            if fix_batch.covering(loop, int(key)) is not None:
+                continue
+        except fix_batch.Refused as exc:
+            log(f"issue #{key}: whether its batch still runs is unreadable, release waits: {exc}")
+            continue
+        _release(loop, st, int(key), lines, lambda n: fix_batch.wait_drop(st, n), 0,
+                 f"the batch fix of #{primary} ended")
 
 
 def _release(loop: dict, st, number: int, lines: list[str], drop, pr: int, why: str) -> None:
@@ -415,8 +456,12 @@ def _release(loop: dict, st, number: int, lines: list[str], drop, pr: int, why: 
     auto = loop["triage"]["fix_label"].casefold() not in present   # no maintainer's label
     if auto and _capped(loop):
         return                                    # the day's cap is spent: held till tomorrow
+    from . import fix_batch
     try:
         base, outcome = queue_fix(loop, number)
+    except fix_batch.Covered as exc:              # its batch ends first (#3012 review F4)
+        log(f"issue #{number}: {exc}; release waits")
+        return
     except Exception as exc:
         lines.append(f"⚠️ issue #{number}: held fix not queued: {type(exc).__name__}: {exc}")
         return
@@ -534,7 +579,12 @@ def hand_off(loop: dict, number: int, issue: dict, auto: bool) -> tuple[str, str
     st.dep_wait_drop(number)
     if auto and _capped(loop):
         return "capped", f"daily cap ({config.auto_fix_daily(loop)}) reached", "", ""
-    base, outcome = queue_fix(loop, number)
+    from . import fix_batch
+    try:
+        base, outcome = queue_fix(loop, number)
+    except fix_batch.Covered as exc:              # #3012 review F4: kept, not dropped
+        fix_batch.wait(st, number, exc.primary)
+        return "held", f"waits for the batch fix of #{exc.primary} to end", "", ""
     if auto and outcome in ("enqueued", "rearmed", "pending"):
         pacing.count_turn(loop["id"], AUTO_FIX_SEAT)
     return "queued", "", base, outcome

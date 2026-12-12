@@ -33,6 +33,8 @@ class ReviewerLiveHeadTest(unittest.TestCase):
         self.state = mock.Mock()
         self.state.inflight.return_value = False
         self.state.release_if.return_value = False
+        self.state.dir = pathlib.Path("/nonexistent")   # #2607: an outsider's PR reads the grants
+        self.state.kv_get.return_value = {}             # and none is recorded
 
     def run_gate(self, action, current):
         self.state.reset_mock()

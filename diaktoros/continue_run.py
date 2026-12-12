@@ -22,7 +22,7 @@ import re
 import time
 from urllib.parse import quote
 
-from . import broker, config, fix_restart, gate, gh, review_kick
+from . import broker, config, fix_batch, fix_restart, gate, gh, review_kick
 from .util import log
 
 # What the ledger may say when a continue is meaningful (the row's state, not the run's).
@@ -212,6 +212,9 @@ def _authorize(loop: dict, plan: dict) -> None:
     try:
         broker.authorize_issue_fix(loop, repo=fix["repo"], number=fix["number"],
                                    plan_first="open_pr" in plan["stages"])
+        fix_batch.authorize_members(loop, fix["repo"],                  # #2565
+                                    fix_batch.members(plan["run"].get("turn_key")),
+                                    plan_first="open_pr" in plan["stages"])
     except broker.PlanRequired as exc:
         plan["conflicts"].append(f"{exc}; post the pushed fix as its plan with `hermes dk "
                                  f"continue --loop {loop['id']} --run {plan['run']['id']} "
@@ -497,7 +500,8 @@ def run(loop: dict, sup, run_id: str) -> tuple[bool, list[str]]:
             try:
                 pr = broker.open_issue_pr(loop, repo=repo, number=number, branch=branch,
                                           title=title, body=body, login=login,
-                                          restarts=fix_restart.from_pr(plan["run"].get("turn_key")))
+                                          restarts=fix_restart.from_pr(plan["run"].get("turn_key")),
+                                          batch=fix_batch.members(plan["run"].get("turn_key")))
             except Exception as exc:
                 sup.issue_fix_status(run_id, "uncertain", error=f"continue: PR create unknown: {exc}"[:300])
                 return False, lines + [f"PR create failed or unconfirmed ({exc}); quarantined again"]

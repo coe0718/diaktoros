@@ -470,6 +470,11 @@ the work that was already right, close it, delete its branch, and restart the is
 from that PR's last head, with its ruled round's two `REJECT` rulings in the prompt, and opens a new PR with a fresh
 verdict cap.
 
+To fix up to 3 related issues in one turn and one PR, so one merge closes them all, run
+`hermes dk fix --issue A --with B [--with C]` (#2565, [commands](commands.md#fix)). Every issue is
+checked as a single fix is, at the command, the launch and the push; the PR has a `Fixes` line for
+each and their labels together.
+
 ## A burst of issues over the gateway's rate limit
 
 The Hermes webhook gateway answers HTTP 429 to the deliveries over its `rate_limit` per route
