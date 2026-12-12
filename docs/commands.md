@@ -175,7 +175,8 @@ hermes dk start
   you are asked: `keys` must be a real directory of your own that group and other cannot
   get into (it is made that way when it is not there), every directory on the way to it
   must be yours or root's and not writable by group or other unless sticky; a link on
-  the way must be yours or root's as well. Group write is refused whoever is in the group
+  the way must be yours or root's as well, and every directory on the way must already
+  exist (only `keys` itself is made). Group write is refused whoever is in the group
   (as ssh does for a home): on an account whose umask is 002, `~/.hermes` is
   group-writable, and the step names the one command, `chmod go-w`, that settles it (the loop reads the
   token by its path, so a parent someone else can write is a token they can swap), and a file already at that name is

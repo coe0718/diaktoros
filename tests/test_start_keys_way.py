@@ -48,6 +48,49 @@ class Way(keys.Keys):
         (root / "open").chmod(0o755)                     # theirs to read, not to change: fine
         self.assertEqual(start_keys.save(TOKEN, self.to), "")
 
+    def test_a_directory_missing_on_the_way_is_refused_not_made(self):
+        """#3016 review, round 6: one made here would be as the umask leaves it (775 under
+        002) and on the way unchecked. Nothing above the keys directory is ever made."""
+        os.umask(0o002)                                  # the fixture restores its own
+        (self.root / "there").mkdir(mode=0o755)
+        (self.root / "there").chmod(0o755)
+        for names in (("there", "home"), ("there", "a", "b"), ("nowhere", "home")):
+            with self.subTest(names=names):
+                self.under(*names)
+                missing = self.root.joinpath(*names[:2] if names[0] == "there" else names[:1])
+                for act in (start_keys.check, start_keys.save):
+                    self.assertIn(f"{missing} is not there, and this makes no directory but "
+                                  "the last", act(TOKEN, self.to))
+                self.assertFalse(missing.exists(), "a directory on the way was made")
+        self.under("there")                              # all of the way is there: keys is made
+        self.assertEqual(start_keys.save(TOKEN, self.to), "")
+        self.assertEqual(keys.mode(self.keys), 0o700)    # whatever the umask
+
+    def test_dot_dot_after_a_link_goes_where_the_kernel_goes_not_where_the_spelling_does(self):
+        """``link/../home``: by spelling the directory beside the link; to the kernel, the one
+        beside what the link points at. Both exist here; only the first is safe."""
+        root = self.root
+        for made, how in (("home", 0o755), ("open", 0o777), ("open/sub", 0o755),
+                          ("open/home", 0o755)):
+            (root / made).mkdir()
+            (root / made).chmod(how)
+        (root / "link").symlink_to(root / "open" / "sub")
+        self.under("link", "..", "home")
+        self.assertEqual(os.path.realpath(self.keys.parent), str(root / "open" / "home"))
+        self.refused(f"{root / 'open'} is mode 777: group or other can write it")
+        self.assertEqual([list((root / name).iterdir()) for name in ("home", "open/home")],
+                         [[], []])
+        self.under("home", "..", "home")                 # no link: its parent is its parent
+        self.assertEqual(start_keys.save(TOKEN, self.to), "")
+        self.assertTrue((root / "home" / "keys" / "mona-pat").exists())
+
+    def test_where_a_token_is_saved_is_an_absolute_path(self):
+        """The loop reads it from wherever it runs, not from where the wizard was started."""
+        with mock.patch.object(start_keys.config, "home", return_value=pathlib.Path("rel/home")):
+            to = start_keys.destination("mona")
+        self.assertEqual(to, pathlib.Path(os.getcwd(), "rel/home/keys/mona-pat"))
+        self.assertTrue(to.is_absolute())
+
     def test_group_write_is_refused_without_asking_who_is_in_the_group(self):
         """#3016 review, round 5: an account from a directory service can have this group as
         its primary one and be in no list. So no list is read: group write is refused."""

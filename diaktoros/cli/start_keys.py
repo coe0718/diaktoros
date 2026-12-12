@@ -26,7 +26,24 @@ _SLACK = 16                      # whitespace a token file may carry around its 
 
 
 def destination(login: str) -> pathlib.Path:
-    return config.home() / "keys" / f"{login}-pat"
+    """Where ``login``'s token is saved. Absolute: the loop reads it by this path from
+    wherever it runs, not from the directory the wizard was started in."""
+    return pathlib.Path(os.getcwd(), config.home(), "keys", f"{login}-pat")
+
+
+def _open_to_others(here: pathlib.Path, me: int) -> str:
+    """Why someone other than this user or root can change what is in the directory ``here``,
+    or ""."""
+    try:
+        info = os.stat(here)
+    except OSError as exc:
+        return f"{here} cannot be inspected ({exc.strerror or exc})"
+    if info.st_uid not in (0, me):
+        return f"{here} is owned by uid {info.st_uid}, not by you ({me}) or root"
+    if info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
+        return (f"{here} is mode {info.st_mode & 0o777:03o}: group or other can write it, so "
+                f"they can replace what is in it. If it is yours alone: chmod go-w {here}")
+    return ""
 
 
 def _way(path: pathlib.Path) -> str:
@@ -42,28 +59,30 @@ def _way(path: pathlib.Path) -> str:
     review, round 5), and a guess that it is private is the hole this walk exists to close.
     The person is told the one ``chmod`` that settles it. A link on the way must
     be this user's or root's as well, is followed as the loop will follow it, and where it
-    leads is walked from the root again. What is not there yet ends the walk: it is made
-    inside a directory that passed."""
+    leads is walked from the root again. Every directory on the way has to be there: one that
+    is not would have to be made, under whatever umask this runs with, and would then be on
+    the way without ever having been checked (#3016 review, round 6). Only the keys directory
+    itself is made here, by ``_directory``, private from the start."""
     me, links = os.getuid(), 0
-    todo = list(pathlib.Path(os.path.abspath(path)).parts)
+    # Not ``abspath`` or ``normpath``: they drop ``x/..`` by spelling, and where ``x`` is a
+    # link the kernel goes to the parent of what it points at, a directory this would then
+    # never have looked at. ``here`` is only ever a real directory reached from the root, so
+    # its ``..`` is its parent by spelling as well, and each name is taken one at a time.
+    todo = list(pathlib.Path(os.getcwd(), path).parts)
     here = pathlib.Path(todo.pop(0))
     while True:
-        try:
-            info = os.stat(here)
-        except OSError as exc:
-            return f"{here} cannot be inspected ({exc.strerror or exc})"
-        if info.st_uid not in (0, me):
-            return f"{here} is owned by uid {info.st_uid}, not by you ({me}) or root"
-        if info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
-            return (f"{here} is mode {info.st_mode & 0o777:03o}: group or other can write it, "
-                    f"so they can replace what is in it. If it is yours alone: chmod go-w {here}")
-        if not todo:
-            return ""
-        child = here / todo.pop(0)
+        wrong = _open_to_others(here, me)
+        if wrong or not todo:
+            return wrong
+        name = todo.pop(0)
+        if name == "..":
+            here = here.parent
+            continue
+        child = here / name
         try:
             entry = os.lstat(child)
         except FileNotFoundError:
-            return ""
+            return f"{child} is not there, and this makes no directory but the last"
         except OSError as exc:
             return f"{child} cannot be inspected ({exc.strerror or exc})"
         if not stat.S_ISLNK(entry.st_mode):
@@ -77,8 +96,10 @@ def _way(path: pathlib.Path) -> str:
         links += 1
         if links > 16:
             return f"{path} goes through too many links"
-        parts = pathlib.Path(os.path.normpath(here / os.readlink(child))).parts
-        here, todo = pathlib.Path(parts[0]), [*parts[1:], *todo]
+        target = pathlib.Path(os.readlink(child))
+        if target.is_absolute():          # from the root again; else on from this directory
+            here, target = pathlib.Path(target.anchor), target.relative_to(target.anchor)
+        todo = [*target.parts, *todo]
 
 
 def _directory(path: pathlib.Path, make: bool) -> tuple[int | None, str]:
@@ -89,8 +110,7 @@ def _directory(path: pathlib.Path, make: bool) -> tuple[int | None, str]:
         return None, (f"a token cannot be saved under {path.parent}, where someone else could "
                       f"swap it for theirs: {unsafe}")
     try:
-        if make:
-            path.parent.mkdir(parents=True, exist_ok=True)
+        if make:                          # this one directory, and never one above it
             try:
                 os.mkdir(path, 0o700)
             except FileExistsError:
