@@ -707,7 +707,7 @@ def capacity_seats(loop: dict) -> tuple[str, ...]:
     def pinned(seat: str) -> bool:
         return (seats.get(seat) or {}).get("concurrency") not in (None, "")
 
-    return (SEAT_KEYS
+    return (loop_seats(loop)
             + (("shadow",) if shadow_profile(loop) or pinned("shadow") else ())
             + (("triage",) if triage_enabled(loop) or pinned("triage") else ()))
 

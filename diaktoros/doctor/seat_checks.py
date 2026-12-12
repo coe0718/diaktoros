@@ -89,7 +89,8 @@ def check_maintainers(loop: dict) -> doctor.Check:
     return doctor.Check("maintainers", doctor.VERIFIED,
                         f"{', '.join(named) or 'none in person'}"      # #757: agents named apart
                         + (f" · operator agents: {', '.join(sorted(agents))}" if agents else "")
-                        + " (their comments reach both seats)")
+                        + (" (their comments reach both seats)" if config.has_fixer(loop)
+                           else " (their comments reach the reviewer)"))
 
 
 def operator_label(loop: dict, login: str) -> str:

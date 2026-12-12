@@ -34,7 +34,6 @@ class SeatFlag(NamedTuple):
     type: type | None = int
     install_note: str = ""
     lacks: str = ""          # why a command not in ``commands`` has no such flag
-    init_default: str = ""   # the settings-form key ``init`` takes its default from
 
     @property
     def dest(self) -> str:
@@ -47,10 +46,10 @@ _SET_ONLY = "a new loop starts without it; add it with `set`"
 TABLE: tuple[SeatFlag, ...] = (
     SeatFlag("--reviewer-profile", "Hermes profile for the reviewer seat", INSTALL, str,
              "the plugin setting", "moving a seat to another profile is `apply`'s, with "
-             "the settings form", init_default="reviewer_profile"),
+             "the settings form"),
     SeatFlag("--fixer-profile", "Hermes profile for the fixer seat", INSTALL, str,
              "the plugin setting", "moving a seat to another profile is `apply`'s, with "
-             "the settings form", init_default="fixer_profile"),
+             "the settings form"),
     SeatFlag("--reviewer-concurrency", "PRs the reviewer may work at once (overrides the loop's "
              "--concurrency)", ("init", "set"), install_note="the loop's, settings "
              "{reviewer_concurrency}", lacks=_NO_SETUP_CAPACITY),
@@ -118,13 +117,12 @@ def add(parser, command: str, d: dict | None = None) -> None:  # noqa: ANN001
     """Add ``command``'s per-seat flags to ``parser``, from the table.
 
     Every flag's default is None (``""`` for a string), so an unset one is told apart from a
-    given one; only ``init`` takes a row's ``init_default`` from the settings form ``d``.
+    given one: a command that falls back to the settings form ``d`` does so itself, where it
+    reads the flag, never through the parser's default (a profile passed beside ``init
+    --no-fixer`` that equals the form's must still be seen as passed, #3009 review F1).
     """
     for row in rows(command):
-        default = None if row.type is int else ""
-        if command == "init" and row.init_default:
-            default = (d or {}).get(row.init_default, default)
-        parser.add_argument(row.flag, type=row.type, default=default,
+        parser.add_argument(row.flag, type=row.type, default=None if row.type is int else "",
                             help=help_for(row, command, d))
 
 

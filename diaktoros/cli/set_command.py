@@ -640,9 +640,27 @@ def cmd_set(args) -> int:
         return 2
 
 
+FIXER_SEAT_FLAGS = ("fixer_concurrency", "fixer_turn_budget", "fixer_daily_turns",
+                    "fixer_daily_tokens", "fixer_max_steps")
+
+
+def _refuse_fixer_flags(args, loop: dict) -> None:
+    """A loop with no fixer seat (#2965) has nothing a fixer's own limit could apply to: such a
+    flag is refused by name, not written into a seat the loop does not have."""
+    if config.has_fixer(loop):
+        return
+    given = [name for name in FIXER_SEAT_FLAGS if getattr(args, name, None) is not None]
+    if given:
+        flags = ", ".join("--" + name.replace("_", "-") for name in given)
+        print(f"refused: [{loop['id']}] has no fixer seat (it only reviews), and {flags} "
+              f"set{'s' if len(given) == 1 else ''} a fixer's own limit; nothing written")
+        raise _Refused
+
+
 def _set(args) -> int:
     """``cmd_set``'s steps, in order; a step that refuses raises ``_Refused``."""
     loop = _load_loop(args)
+    _refuse_fixer_flags(args, loop)
     # #1293: moving the reader or the adjudicator waits for its runs, as `identity` does.
     _refuse_busy_identity(args, loop)
     # #1972: the checks below see the loop the adjudication change leaves; it is written after

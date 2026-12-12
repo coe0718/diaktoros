@@ -173,6 +173,21 @@ def set_moves_busy_identity(loop: dict, tokens: dict, apps: dict, adj_before: st
                for seat, moved in (("read", read_changed), ("adjudicator", adj_moved)))
 
 
+def _no_such_identity(loop: dict, seat: str) -> bool:
+    """Refuse, in words, an identity this loop does not have: nothing was read or written."""
+    lid = loop["id"]
+    if seat == "fixer" and not config.has_fixer(loop):
+        print(f"refused: [{lid}] has no fixer seat (it only reviews), so there is no fixer "
+              "identity to move. A fixer cannot be added to an installed loop yet: a loop with "
+              "one is installed with `hermes dk init --fixer LOGIN --fixer-profile PROFILE`")
+        return True
+    if seat == "adjudicator" and not (loop.get("adjudicator") or {}).get("route"):
+        print("refused: this loop has no adjudicator route, so the adjudicator posts nothing — turn "
+              f"adjudication on first (`hermes dk set --loop {lid} --adjudicator-profile PROFILE`)")
+        return True
+    return False
+
+
 def cmd_identity(args) -> int:
     """Move one identity of a loop to a GitHub App, or back to a PAT (#1163 step 6).
 
@@ -189,6 +204,8 @@ def cmd_identity(args) -> int:
         print(f"no such loop: {exc}")
         return 2
     lid = loop["id"]
+    if _no_such_identity(loop, args.seat):
+        return 2
     if bool(args.app) == bool(args.pat):
         print("refused: give one of --app LOGIN=APP_ID:/abs/key.pem or --pat LOGIN=/abs/path")
         return 2
@@ -209,10 +226,6 @@ def cmd_identity(args) -> int:
             return 2
         spec = str(pathlib.Path(spec.strip()).expanduser())
     seat = args.seat
-    if seat == "adjudicator" and not (loop.get("adjudicator") or {}).get("route"):
-        print("refused: this loop has no adjudicator route, so the adjudicator posts nothing — turn "
-              f"adjudication on first (`hermes dk set --loop {lid} --adjudicator-profile PROFILE`)")
-        return 2
     old = (str(loop.get("read_token") or "") if seat == "read" else
            config.adjudicator_login(loop) if seat == "adjudicator" else config.seat_login(loop, seat))
     # Refuse while this identity is acting: a run would finish as the old login on a new mapping.

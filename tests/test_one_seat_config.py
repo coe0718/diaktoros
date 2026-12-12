@@ -1,8 +1,7 @@
-"""A loop with no fixer seat, in the config (#2965, slice 1).
+"""A loop with no fixer seat, in the config (#2965).
 
 It only reviews: no ``fixers``, no ``seats.fixer``, and the pull requests it serves are its
-``review_only`` authors'. The loop file is staged behind ``loop_checks.ONE_SEAT`` until the
-operator's commands are taught such a loop: off, no loop file may be one, exactly as before.
+``review_only`` authors'.
 """
 from __future__ import annotations
 
@@ -14,7 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from diaktoros import config  # noqa: E402
-from diaktoros.config import credentials, ingress, loop_checks  # noqa: E402
+from diaktoros.config import credentials, ingress  # noqa: E402
 
 
 def raw(**extra) -> dict:
@@ -30,21 +29,7 @@ def with_fixer(**extra) -> dict:
                       "fixer": {"profile": "fix", "route": "widgets-fix"}}, **extra}
 
 
-class Staged(unittest.TestCase):
-    def test_until_it_is_switched_on_no_loop_file_may_have_no_fixer(self):
-        self.assertIs(loop_checks.ONE_SEAT, False)
-        with self.assertRaisesRegex(config.ConfigError,
-                                    "'fixers' must list at least one GitHub login"):
-            config.normalize(raw())
-        config.normalize(with_fixer())
-
-
 class OneSeat(unittest.TestCase):
-    def setUp(self):
-        patch = mock.patch.object(loop_checks, "ONE_SEAT", True)
-        patch.start()
-        self.addCleanup(patch.stop)
-
     def refused(self, loop: dict) -> str:
         with self.assertRaises(config.ConfigError) as caught:
             config.normalize(loop)
@@ -101,14 +86,18 @@ class OneSeat(unittest.TestCase):
 
     def test_what_only_a_fixer_could_do_is_refused_by_name(self):
         for setting, value in (("unattended_fixer_push", True), ("fix_ci", True),
-                               ("update_behind", True), ("review_only_update", True),
-                               ("adjudicator", {"route": "widgets-breach"})):
+                               ("update_behind", True), ("review_only_update", True)):
             with self.subTest(setting=setting):
                 self.assertIn(f"{setting} needs a fixer seat, and this loop has none",
                               self.refused(raw(**{setting: value})))
         self.assertIn("unattended_fixer_push, fix_ci need a fixer seat",
                       self.refused(raw(unattended_fixer_push=True, fix_ci=True)))
-        config.normalize(raw(adjudicator={"profile": "default"}))     # route-less: nothing set
+
+    def test_it_may_have_an_adjudicator(self):
+        """A ruling is between the reviewer and the author: it needs no fixer seat."""
+        ruled = config.normalize(raw(adjudicator={"route": "widgets-breach", "profile": "judge"}))
+        self.assertEqual(ruled["adjudicator"]["route"], "widgets-breach")
+        self.assertEqual(config.loop_seats(ruled), ("reviewer",))
 
     def test_half_a_fixer_is_still_refused_as_before(self):
         seats = with_fixer()["seats"]
@@ -118,10 +107,13 @@ class OneSeat(unittest.TestCase):
             raw(fixers=["fixer"], review_only=[])))              # fixers and no fixer seat
         self.assertIn("'fixers' must list at least one", self.refused({**raw(), "seats": None}))
 
-    def test_a_loop_that_lists_fixers_has_a_fixer_whatever_its_seats_say(self):
-        """The boundary reads raw loops too: one that lists fixers and has lost its fixer seat
-        is a broken loop with a fixer, never a loop that only reviews."""
-        for loop, has in (({"seats": {"reviewer": {}}}, False), ({}, False), ({"seats": None}, False),
+    def test_only_a_loop_that_says_it_has_no_fixers_and_no_fixer_seat_has_none(self):
+        """One that lists fixers and has lost its fixer seat is a broken loop with a fixer. So
+        is one that does not say (a sparse dict, a file read raw): it is checked for a fixer,
+        never waved through as a loop that only reviews. A loaded loop always says."""
+        self.assertEqual(config.normalize(raw())["fixers"], [])
+        for loop, has in (({"seats": {"reviewer": {}}}, True), ({}, True), ({"seats": None}, True),
+                          ({"fixers": None}, True), ({"fixers": []}, False),
                           ({"seats": {"reviewer": {}}, "fixers": []}, False),
                           ({"seats": {"reviewer": {}}, "fixers": ["fixer"]}, True),
                           ({"seats": {"fixer": {"login": "fixer"}}}, True),
