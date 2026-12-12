@@ -526,6 +526,26 @@ class After(Ledger):
                         (time.time() - fix_reply.WAIT_DAYS * 86400 - 60,))
         self.assertIsNone(fix_batch.covering(self.loop, C))
 
+    def test_a_guarded_reply_keeps_the_batch_covered_past_its_comments_window(self):
+        """#3012 review round 4, F3: a reply seen while the open PR listing was unreadable is
+        retried by the reply sweep for up to WAIT_DAYS past its comment's window, and resumes
+        the batch: its members stay covered until that guard ends, then the kept hand-off goes
+        on through the sweep."""
+        st = state_mod.state_for(self.loop)
+        run_id = self.fix_run(A, "succeeded", "batch:13,14")
+        self.wrote(run_id, "comment", age=fix_reply.WAIT_DAYS * 86400 + 60)   # aged out
+        self.assertIsNone(fix_batch.covering(self.loop, C))
+        self.assertTrue(fix_reply_state.commit(st, str(A), fix_reply_state.stamp(),
+                                               seen={"at": time.time()}))
+        self.assertEqual((fix_reply_state.waiting(st), list(fix_reply_state.guard(st))),
+                         ({}, [str(A)]))
+        self.assertEqual(self.hand_off(C), ("held", "waits for the batch fix of #12 to end", 0))
+        self.assertEqual(self.sweep_waits()[0].call_count, 0)          # still covered
+        self.assertTrue(fix_reply_state.commit(st, str(A), fix_reply_state.stamp(), seen=None))
+        queued, lines = self.sweep_waits()                             # the guard ended
+        self.assertEqual((queued.call_args.args[2], lines), (C, []))
+        self.assertEqual(fix_batch.waits(st), {})
+
     def test_a_comment_covers_only_while_it_is_the_primarys_latest_write(self):
         run_id = self.fix_run(A, "succeeded", "batch:13,14")
         self.wrote(run_id, "comment", age=60)

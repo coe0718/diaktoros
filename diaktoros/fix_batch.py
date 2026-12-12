@@ -173,12 +173,17 @@ def _comment_awaits(con, loop: dict, primary: int) -> bool:
 
 
 def _answer_awaited(st, primary: int) -> bool:
-    """Whether the fixer waits on an answer on ``primary``: an open ask, or a comment's reply."""
+    """Whether the fixer waits on an answer on ``primary``: an open ask, a comment's reply, or
+    a reply seen while the open PR listing was unreadable (``fix_reply_state.guard``), which
+    the reply sweep retries for up to ``WAIT_DAYS`` past its comment's window (#3012 review
+    round 4, F3): that retry resumes the batch, so its members stay covered until it ends."""
     if st is None:
         return False
     from . import fix_reply_state
     try:
-        return primary in st.fix_ask_open() or str(primary) in fix_reply_state.waiting(st)
+        key = str(primary)
+        return (primary in st.fix_ask_open() or key in fix_reply_state.waiting(st)
+                or key in fix_reply_state.guard(st))
     except Exception as exc:  # noqa: BLE001
         raise Refused(f"the fixer's open questions could not be read: {exc}") from None
 
