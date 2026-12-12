@@ -745,7 +745,7 @@ def _run_child(argv: list, env: dict, home, timeout) -> tuple[subprocess.Complet
 def seats_for(loop: dict) -> list[str]:
     """The seats this loop can run isolated turns for (the adjudicator and triage only with
     their routes, the shadow only with its profile, #218)."""
-    return ["reviewer", "fixer"] + (
+    return list(config.loop_seats(loop)) + (
         ["adjudicator"] if str((loop.get("adjudicator") or {}).get("route") or "") else []) + (
         ["triage"] if config.triage_enabled(loop) else []) + (
         ["shadow"] if config.shadow_profile(loop) else [])

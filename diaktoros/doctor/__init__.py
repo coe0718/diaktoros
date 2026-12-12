@@ -275,8 +275,8 @@ def check_turn_budget(loop: dict) -> Check:
     long budget never lengthens another's. So there is nothing to warn about: doctor prints
     each figure, and names every one the turn raised past the operator's setting.
     """
-    seats = ["reviewer", "fixer"] + (["adjudicator"] if (loop.get("adjudicator") or {}).get("route")
-                                     else [])
+    seats = [*config.loop_seats(loop)] + (["adjudicator"] if (loop.get("adjudicator") or {}).get("route")
+                                          else [])
     budgets = {seat: config.turn_budget(loop, seat) for seat in seats}
     detail = " · ".join(f"{seat} {value}s" for seat, value in budgets.items())
     parts = config.turn_parts(loop)
@@ -731,6 +731,10 @@ def check_sandbox_caps(loop: dict) -> Check:
 def check_fixer_push(loop: dict) -> Check:
     """Whether the fix leg can run at all. Off is the safe default, not a fault — but it means
     every changes-requested verdict is held for the operator instead of starting a fixer turn."""
+    if not config.has_fixer(loop):
+        return Check("fixer-push", VERIFIED,
+                     "none — this loop has no fixer seat: it only reviews, a changes-requested "
+                     "verdict goes back to the pull request's author, and nothing is pushed")
     if config.unattended_fixer_push_enabled(loop):
         return Check("fixer-push", VERIFIED,
                      "enabled — a changes-requested verdict starts an isolated fixer turn that "
@@ -746,6 +750,9 @@ def check_fix_ci(loop: dict) -> Check:
     """Whether a failed required check on a fixer's PR becomes a fixer turn (#526). On needs
     unattended fixer pushes, since the CI-fix turn publishes a push."""
     lid = shlex.quote(str(loop.get("id") or "<id>"))
+    if not config.has_fixer(loop):
+        return Check("fix-ci", VERIFIED, "off — a red check is only reported (this loop has no "
+                                         "fixer seat to hand it to)")
     if loop.get("fix_ci") is not True:
         return Check("fix-ci", VERIFIED,
                      f"off — a red check is only reported (`hermes dk set --loop {lid} "
@@ -1183,7 +1190,7 @@ def check_loop(loop: dict, offline: bool = False) -> list[Check]:
     duplicate = check_duplicate_repo(loop)
     if duplicate:
         checks.append(duplicate)
-    for seat in ("reviewer", "fixer"):
+    for seat in config.loop_seats(loop):
         checks.append(seat_checks.check_profile(loop, seat))
         checks.append(identity_checks.check_credential(loop, seat))
     if str((loop.get("adjudicator") or {}).get("route") or ""):

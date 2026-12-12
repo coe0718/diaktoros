@@ -39,8 +39,9 @@ def _next_unread(c) -> tuple[str, str] | None:
                   f"gate_reviewer's closed path reclaiming the disk")
     elif c.armed is False:
         kind = "rearm"
+        seats = "both seats" if config.has_fixer(c.loop) else "its reviewer"
         action = (f"re-arm the loop — hermes dk arm --loop {c.loop['id']} — no event can "
-                  f"reach both seats while a repo hook is missing or inactive")
+                  f"reach {seats} while a repo hook is missing or inactive")
     elif not c.head:
         kind = "retry"
         action = (f"retry the PR read for {c.repo}#{c.number} — its head is missing or malformed; "

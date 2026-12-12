@@ -703,7 +703,7 @@ def hooks_read(loop: dict) -> tuple[bool | None, str]:
         return None, error or "GitHub returned no hook list"
     from ..doctor import hook_checks   # arm's and apply's matchers too; imported late (it is big)
     missing = []
-    for seat in ("reviewer", "fixer"):
+    for seat in config.loop_seats(loop):
         # The seat's URL is the one `arm` credits (doctor.seat_route_target: the registry route,
         # bound to the seat's profile), judged by the rule doctor and apply use
         # (doctor.exact_hook_url: same origin, exact path, query ignored). A hook whose URL

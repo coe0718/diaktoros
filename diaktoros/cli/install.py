@@ -26,7 +26,7 @@ from . import init_interrupt
 from . import init_routes
 from . import seat_flags
 from ..config import credentials
-from ..config.ingress import INGRESS_HELP
+from ..config.ingress import INGRESS_HELP, loop_form
 from ..config import install_marker
 from ..config import lists
 from ..config import prices
@@ -45,6 +45,9 @@ def _seat_lines(loop: dict, title: str = "seat mapping") -> list[str]:
     names = cli_common._routes_of(loop)
     host = loop.get("host") or ""
     for role in config.ROUTE_ROLES:
+        if role == "fixer" and not config.has_fixer(loop):
+            lines.append("  fixer        none: this loop only reviews (no fixer seat)")
+            continue
         profile = config.seat_profile(loop, role) or "(none)"
         name = names.get(role) or ""
         if not name:
@@ -242,7 +245,7 @@ def _init_seat_concurrency(args, d: dict) -> dict:
     """
     loop_value = _init_loop_concurrency(args, d)
     out = {}
-    for seat in ("reviewer", "fixer"):
+    for seat in _init_seats(args):
         flag = getattr(args, f"{seat}_concurrency", None)
         if flag is not None:
             out[seat] = flag
@@ -368,13 +371,13 @@ def _init_seat_knobs(args, d, seats) -> None:
     budget, and the shadow and triage seats' own capacity. A bad value raises
     ``config.ConfigError``, which ``cmd_init`` reports as a refusal.
     """
-    for seat in ("reviewer", "fixer"):
+    for seat in (seat for seat in config.SEAT_KEYS if seat in seats):
         flag = getattr(args, f"{seat}_max_steps", None)
         steps = flag if flag is not None else config.form_int(d[f"{seat}_max_steps"].strip())
         if steps not in (0, ""):
             seats[seat]["max_steps"] = config.validate_max_steps(
                 steps, f"seats.{seat}.max_steps", "init")
-    for seat in ("reviewer", "fixer"):
+    for seat in (seat for seat in config.SEAT_KEYS if seat in seats):
         flag = getattr(args, f"{seat}_daily_tokens", None)
         budget = flag if flag is not None else config.form_int(
             d[f"{seat}_daily_tokens"].strip())
@@ -408,6 +411,8 @@ def _form_credentials(d: dict, explicit: set, reviewer_seat: str, fixer_seat: st
     credential_form = {}
     for role, login in (("reviewer", reviewer_seat), ("fixer", fixer_seat),
                         ("adjudicator", adjudicator_login)):
+        if role == "fixer" and not login:
+            continue  # --no-fixer: the form's fixer credential is another loop's.
         if role == "adjudicator" and d["adjudicator_login"] and (
                 util.login_key(d["adjudicator_login"]) != util.login_key(login)):
             continue  # A form credential for another named adjudicator is not this CLI identity.
@@ -460,19 +465,58 @@ def _init_cli_credentials(args) -> tuple[dict, dict] | int:
     return tokens, apps
 
 
+NO_FIXER_FLAGS = ("fixer", "fixer_profile", "fixer_agent", "fixer_concurrency", "fixer_turn_budget",
+                  "fixer_max_steps", "fixer_daily_tokens")
+
+
+def _init_seats(args) -> tuple[str, ...]:
+    """The seats ``init`` is installing: both, or the reviewer alone with ``--no-fixer``."""
+    return ("reviewer",) if getattr(args, "no_fixer", False) else ("reviewer", "fixer")
+
+
+def _init_form(args) -> dict:
+    """The plugin settings as this install takes them. ``--no-fixer`` takes none of the form's
+    fixer fields (``ingress.loop_form``): they are another loop's, and a switch among them
+    would refuse the install (#3010). It names the ones it left out, as ``apply`` does."""
+    if not getattr(args, "no_fixer", False):
+        return cli_common._SETTINGS
+    form, skipped = loop_form({"fixers": [], "seats": {}}, cli_common._SETTINGS)
+    if skipped:
+        print("--no-fixer installs a loop with no fixer seat, so these plugin settings are not "
+              f"taken: {', '.join(skipped)}")
+    return form
+
+
+def _no_fixer_refusal(args) -> str:
+    """Why ``--no-fixer`` cannot stand with what else was passed, or ``""``. The settings form's
+    fixer fields are not asked: they describe other loops, and the flag is about this one. No
+    flag's default is the form's (``seat_flags.add``), so one that has a value was passed."""
+    given = [name for name in NO_FIXER_FLAGS if getattr(args, name, None) not in (None, "", [])]
+    if given:
+        flags = ", ".join("--" + name.replace("_", "-") for name in given)
+        return (f"--no-fixer installs a loop with no fixer seat, and {flags} "
+                f"{'is' if len(given) == 1 else 'are'} about a fixer: drop one or the other")
+    return ""
+
+
 def _init_people(args, d: dict) -> dict | int:
     """Who serves the loop (profiles, allowlists, seat logins), flags over the form; or 2."""
+    only_reviews = getattr(args, "no_fixer", False)
+    if only_reviews and _no_fixer_refusal(args):
+        print(f"refused: {_no_fixer_refusal(args)}")
+        return 2
     reviewer_profile = args.reviewer_profile or d["reviewer_profile"]
-    fixer_profile = args.fixer_profile or d["fixer_profile"]
-    fixers = [login for login in (args.fixer or []) if login] or (
+    fixer_profile = "" if only_reviews else args.fixer_profile or d["fixer_profile"]
+    fixers = [] if only_reviews else [login for login in (args.fixer or []) if login] or (
         [d["fixer_login"]] if d["fixer_login"] else [])
     reviewers = [login for login in (args.reviewer or []) if login] or (
         [d["reviewer_login"]] if d["reviewer_login"] else [])
-    if not fixers or not reviewers:
+    if not reviewers or not (fixers or only_reviews):
         print("--fixer and --reviewer name the GitHub logins this loop trusts (repeatable); with "
-              "neither the flag nor the plugin settings naming them, there is no loop to install")
+              "neither the flag nor the plugin settings naming them, there is no loop to install "
+              "(--no-fixer installs one that only reviews)")
         return 2
-    if not reviewer_profile or not fixer_profile:
+    if not reviewer_profile or not (fixer_profile or only_reviews):
         print("both seats need a Hermes profile: pass --reviewer-profile/--fixer-profile, or set "
               "them in the plugin settings (Capabilities → Plugins → diaktoros)")
         return 2
@@ -483,13 +527,14 @@ def _init_people(args, d: dict) -> dict | int:
     if not reviewer_seat:
         print("with several reviewer logins, --reviewer-seat names which one this loop's route serves")
         return 2
-    configured_fixer = d["fixer_login"]
+    configured_fixer = "" if only_reviews else d["fixer_login"]
     if configured_fixer and configured_fixer.lower() not in {login.lower() for login in fixers}:
         print(f"configured fixer login {configured_fixer!r} is not in the --fixer allowlist — "
               "name an eligible fixer in the plugin settings before installing this loop")
         return 2
-    fixer_seat = next((login for login in fixers
-                       if login.lower() == configured_fixer.lower()), fixers[0]) if configured_fixer else fixers[0]
+    fixer_seat = "" if only_reviews else next(
+        (login for login in fixers if login.lower() == configured_fixer.lower()),
+        fixers[0]) if configured_fixer else fixers[0]
     adjudicator_profile = args.adjudicator_profile or d["adjudicator_profile"] or "default"
     explicit_adj = getattr(args, "adjudicator_login", None)
     adjudicator_login = (explicit_adj if explicit_adj is not None
@@ -512,7 +557,8 @@ def _init_credentials(args, d: dict, tokens: dict, apps: dict, people: dict) -> 
                                         people["adjudicator_login"])
     credential_loop = {"tokens": tokens, "apps": apps,
                        "seats": {"reviewer": {"login": people["reviewer_seat"]},
-                                 "fixer": {"login": people["fixer_seat"]},
+                                 **({"fixer": {"login": people["fixer_seat"]}}
+                                    if people["fixers"] else {}),
                                  "adjudicator": {"login": people["adjudicator_login"]}},
                        "adjudicator": {"route": args.adjudicator_route}}
     try:
@@ -562,8 +608,9 @@ def _init_raw(args, d: dict, people: dict, tokens: dict, apps: dict) -> dict | i
             "reviewer": {"profile": people["reviewer_profile"], "route": "",
                          "login": people["reviewer_seat"],
                          "agent": args.reviewer_agent},
-            "fixer": {"profile": people["fixer_profile"], "route": "",
-                      "login": people["fixer_seat"], "agent": args.fixer_agent},
+            **({"fixer": {"profile": people["fixer_profile"], "route": "",
+                          "login": people["fixer_seat"], "agent": args.fixer_agent}}
+               if people["fixers"] else {}),
             **({"adjudicator": {"login": adjudicator_login}} if adjudicator_login else {}),
         },
         "adjudicator": ({"route": args.adjudicator_route, "profile": people["adjudicator_profile"]}
@@ -600,7 +647,7 @@ def _init_raw_knobs(args, d: dict, raw: dict) -> int | None:
         raw["seats"][seat]["concurrency"] = value
     for seat, value in (("reviewer", getattr(args, "reviewer_turn_budget", None)),
                          ("fixer", getattr(args, "fixer_turn_budget", None))):
-        if value is not None:
+        if value is not None and seat in raw["seats"]:
             raw["seats"][seat]["turn_budget_s"] = value
     # Turn knobs (#323): a flag wins over the form; 0 or blank is the role default (nothing written).
     try:
@@ -626,9 +673,9 @@ def _init_raw_knobs(args, d: dict, raw: dict) -> int | None:
 def _init_verify(args, raw: dict) -> tuple[dict, list[str]] | int:
     """``(loop, shim_lines)``: ``raw`` routed, normalized and checked; or 2."""
     names = cli_common.routes_for(raw)
-    raw["seats"]["reviewer"]["route"] = names["reviewer"]
-    raw["seats"]["fixer"]["route"] = names["fixer"]
-    roles = {"reviewer", "fixer"} | ({"adjudicator"} if raw["adjudicator"] else set())
+    roles = set(config.loop_seats(raw)) | ({"adjudicator"} if raw["adjudicator"] else set())
+    for seat in config.loop_seats(raw):
+        raw["seats"][seat]["route"] = names[seat]
     if raw["observer"].get("route"):
         roles.add("observer")
         if raw["observer"].get("urgent_route"):
@@ -870,7 +917,10 @@ def _init_next_steps(args, loop: dict) -> None:
              if not runtime.exists() else []) + [
              f"hermes dk doctor --loop {lid}",
              f"hermes dk selftest --loop {lid} --no-model, then --pr N, then --pr N --live-turn"]
-    if not config.unattended_fixer_push_enabled(loop):
+    if not config.has_fixer(loop):
+        steps.append("this loop only reviews: it has no fixer seat, so a changes-requested "
+                     "verdict goes back to the pull request's author and nothing is pushed")
+    elif not config.unattended_fixer_push_enabled(loop):
         steps.append("decide the fix leg: unattended fixer pushes are off, so a changes-requested "
                      "verdict is held for you and no fixer turn starts. To let the fixer answer "
                      f"verdicts: {config.fixer_push_enable_command(loop)} "
@@ -982,7 +1032,7 @@ def cmd_init(args) -> int:
     """
     if (code := _init_refuse_args(args)) is not None:
         return code
-    d = settings_form.settings_defaults(cli_common._SETTINGS)
+    d = settings_form.settings_defaults(_init_form(args))
     if isinstance(cli := _init_cli_credentials(args), int):
         return cli
     if isinstance(people := _init_people(args, d), int):
@@ -1056,6 +1106,10 @@ def _init_seat_flags(init, d) -> None:  # noqa: ANN001
     ``seat_flags``', added with the capacity flags)."""
     init.add_argument("--fixer", action="append", default=[],
                       help="GitHub login that pushes (repeatable; default: the plugin setting)")
+    init.add_argument("--no-fixer", action="store_true",
+                      help="install a loop that only reviews: no fixer seat, login or profile. "
+                           "It reviews the pull requests of its --review-only authors and "
+                           "nothing is ever pushed. A fixer cannot be added to it yet")
     init.add_argument("--reviewer", action="append", default=[],
                       help="GitHub login that may review (repeatable; default: the plugin setting)")
     init.add_argument("--reviewer-seat", help="the login the reviewer route serves")
