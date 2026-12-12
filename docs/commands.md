@@ -170,10 +170,20 @@ hermes dk start
 - **Step 2 saves a token only after you have said yes to the install.** A loop reads its
   tokens from files. One you gave as a file (`--token-file`, `--reviewer-token`) is used
   where it is. One you typed, or the environment's, is saved to
-  `$HERMES_HOME/keys/<login>-pat`, mode 0600, in a directory only you can read. Where each
-  goes is shown before the last question, and nothing is written until you answer yes. A
-  file already there is never written over: the same token is reused, anything else stops
-  the step with nothing installed. Step 1 alone still saves nothing.
+  `$HERMES_HOME/keys/<login>-pat`, mode 0600. Where each goes is shown before the last
+  question, and nothing is written until you answer yes. The place is checked first, before
+  you are asked: `keys` must be a real directory of your own that group and other cannot
+  get into (it is made that way when it is not there), and a file already at that name is
+  used only if it is a regular file of yours, closed to group and other, holding exactly
+  that token. Anything else (an open directory, a link, another token, the same token in a
+  file others can read) stops the step with what to change; nothing is written over,
+  corrected or installed. Step 1 alone still saves nothing.
+- **Step 2 installs a new loop and never stands in for one.** `setup` keeps a loop that is
+  already there and applies none of its flags to it. So where this host already has a loop
+  for the repository, step 2 is not offered: the wizard says which loop and how to look at
+  it or change it, and asks for no token. After `setup` it reads the loop back, and calls
+  it installed only if it is the one it asked for: no fixer, on the sweep, that reviewer,
+  those pull requests, not paused.
 - **The reviewer is a second account.** GitHub lets no account review its own pull requests,
   and the loop keeps its reader and its reviewer apart. The reviewer's token is checked
   before anything is installed: GitHub is asked whose it is, it must not be the first

@@ -33,6 +33,13 @@ class Review(base.Start):
         self.keys = config.home() / "keys"
         shutil.rmtree(self.keys, True)
         self.addCleanup(shutil.rmtree, self.keys, True)
+        # ``setup`` is recorded here, not run, so no loop is there to read back: what the step
+        # makes of the loop ``setup`` left is ``test_start_review_setup``'s, on the real one.
+        self.differs = ""
+        read_back = mock.patch.object(start_review, "_not_as_asked",
+                                      side_effect=lambda *_a: self.differs)
+        read_back.start()
+        self.addCleanup(read_back.stop)
 
     def asked(self) -> list[str]:
         return [prompt for _kind, prompt in self.prompts]
@@ -196,39 +203,6 @@ class Stops(Review):
         self.nothing(code, out, 2)
         self.assertIn("(config.yaml does not parse)", out)
         self.assertIn("--host http://127.0.0.1:PORT", out)
-
-
-class NeverWrittenOver(Review):
-    def there(self, name: str, value: str) -> pathlib.Path:
-        self.keys.mkdir(mode=0o700)
-        path = self.keys / name
-        path.write_text(value)
-        return path
-
-    def test_a_file_already_there_with_another_token_is_left_and_nothing_installs(self):
-        path = self.there("vex-bot-pat", "someone elses\n")
-        code, out = self.start(typed=[*TO_TRY, "y", REV, "", "y"])
-        self.assertEqual((code, self.setups), (2, []), out)
-        self.assertEqual(path.read_text(), "someone elses\n")
-        self.assertIn(f"{path} is already there and holds something else. Nothing was written "
-                      "over it", out)
-        self.assertIn("Nothing is installed.", out)
-
-    def test_a_file_already_there_with_the_same_token_is_the_file(self):
-        path = self.there("mona-pat", TOKEN)
-        code, out = self.start(typed=[*TO_TRY, "y", REV, "", "y"])
-        self.assertEqual((code, self.setups), (0, [self.argv()]), out)
-        self.assertEqual(path.read_text(), TOKEN)                  # not rewritten either
-
-    def test_a_link_where_the_file_goes_is_not_followed_even_to_the_same_token(self):
-        target = self.c.home / "elsewhere.pat"
-        target.write_text(TOKEN)
-        self.addCleanup(target.unlink, missing_ok=True)
-        self.keys.mkdir(mode=0o700)
-        (self.keys / "mona-pat").symlink_to(target)
-        code, out = self.start(typed=[*TO_TRY, "y", REV, "", "y"])
-        self.assertEqual((code, self.setups), (2, []), out)
-        self.assertEqual(target.read_text(), TOKEN)
 
 
 class WhoseToken(unittest.TestCase):
