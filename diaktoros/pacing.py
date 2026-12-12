@@ -529,7 +529,8 @@ def seats(loop: dict, now: float | None = None) -> dict:
     """
     now = time.time() if now is None else now
     names = list(config.loop_seats(loop))
-    if config.review_only(loop):
+    # A granted PR's turns count there too (#2607): the pool shows once it has any.
+    if config.review_only(loop) or turns_today(loop["id"], REVIEW_ONLY_SEAT, now):
         names.append(REVIEW_ONLY_SEAT)
     if config.shadow_profile(loop):
         names.append("shadow")

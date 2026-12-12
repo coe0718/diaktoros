@@ -124,10 +124,11 @@ def _standing_section(loop: dict, seat: str, steps: int | None = None) -> str:
 def _reviewer_facts(loop: dict, row, change, counted, facts: dict) -> tuple:
     """Add the reviewer's facts to ``facts`` (who answers the verdict, the round, the issue
     labels) and return the fixer's published answers with a note when they were unreadable."""
-    from .. import config, gh
-    # A review-only PR has no fixer: its author answers the verdict (#191). Only a login on
-    # the validated review-only list is named, never free GitHub text.
-    if change is not None and change.author in config.review_only(loop):
+    from .. import gh, review_grant
+    # A review-only PR has no fixer: its author answers the verdict (#191), a granted PR's too
+    # (#2607). Only a login on the validated review-only list, or the one a maintainer's grant
+    # recorded, is named, never free GitHub text.
+    if change is not None and review_grant.review_only_at(loop, row['pr'], change.author):
         facts['fixer_agent'] = f"the PR's author ({change.author})"
     facts['round'] = len(counted) + 1 if counted is not None else 'unknown (reviews unreadable)'
     facts['issue_labels'] = issue_labels_fact(loop)
@@ -608,16 +609,19 @@ def issue_fix_ready(loop: dict, row) -> dict:
 
     Read before anything else the launch does (#2248): a closed issue ends the turn here, with
     no base-tip read and no log line but its one cancellation line."""
+    from .. import fix_batch
     issue = issue_inputs.issue_fix_issue(loop, row['pr'])
     issue_inputs.issue_fix_dependencies(loop, row['pr'])
+    fix_batch.launch_check(loop, fix_batch.of_row(row), row['pr'], issue)   # #2565
     return issue
 
 
 def issue_fix_prompt(loop: dict, row, issue: dict | None = None) -> str:
     """The issue-fix turn's prompt: host facts, then the issue's title and body as bounded data;
-    for a fix restarted from a closed PR (#2794), that PR's REJECT rulings last.
-    ``issue`` is ``issue_fix_ready``'s read when the caller already made it."""
-    from .. import fix_restart, issue_facts, prompts
+    for a fix restarted from a closed PR (#2794), that PR's REJECT rulings last; for a batch
+    (#2565), its other issues. ``issue`` is ``issue_fix_ready``'s read when the caller already
+    made it."""
+    from .. import fix_batch, fix_restart, issue_facts, prompts
     from ..config import ISSUE_FIX_BRANCH
     if issue is None:
         issue = issue_fix_ready(loop, row)
@@ -637,4 +641,6 @@ def issue_fix_prompt(loop: dict, row, issue: dict | None = None) -> str:
             + (f'\n\n(The body was clipped at {issue_inputs.TRIAGE_BODY_MAX} characters.)' if clipped else '')
             + issue_facts.comments_section(loop, row['pr'])
             + (fix_restart.rulings_section(loop, row['pr'], restart, row['head'])
-               if (restart := fix_restart.of_row(row)) else ''))
+               if (restart := fix_restart.of_row(row)) else '')
+            + (fix_batch.prompt_section(loop, row['pr'], batch)
+               if (batch := fix_batch.of_row(row)) else ''))
