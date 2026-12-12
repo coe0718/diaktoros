@@ -7,9 +7,10 @@ the package, so a test that patches one reaches these checks too.
 from __future__ import annotations
 
 import os
+import pathlib
 import stat
 
-from .. import config, util
+from .. import config, path_safety, util
 
 
 def token_file_problem(value) -> str:
@@ -20,6 +21,10 @@ def token_file_problem(value) -> str:
     file owned by you, and group/other cannot read it (0600-style). A symlink is followed, as every
     other token reader in this plugin (``gh.token``, ``doctor``) follows it, and its *target* has
     to pass the same checks.
+
+    And the way to it (#3026, ``path_safety``): the file is read by this path every time the
+    loop acts, so nobody else may be able to replace a directory or a link on it. A private
+    file below a directory someone else can write is a file they can swap for their own.
     """
     raw = str(value or "").strip()
     if not raw:
@@ -41,7 +46,34 @@ def token_file_problem(value) -> str:
     mode = info.st_mode & 0o777
     if mode & 0o077:
         return f"{path} is mode {mode:03o} — group/other can read it (chmod 600 {path})"
+    unsafe = path_safety.way(path)
+    if unsafe:
+        return f"{path} can be swapped for another file by someone else: {unsafe}"
     return ""
+
+
+def token_file_fix(path, why: str) -> str:
+    """What to do about ``token_file_problem(path)``: for the file itself ``chmod 600`` and
+    ``why`` a credential needs it, and for the way to it the command that closes the directory
+    (or, with no single command, where to look)."""
+    if not path_safety.way(path) or _file_problem(path):
+        return f"chmod 600 {path} (and own it): {why}"
+    fix = path_safety.walk(path)[1]
+    return (f"{fix}: whoever can write a directory on the way to a credential can swap it for "
+            "their own" if fix else
+            f"make every directory and link on the way to {path} yours or root's (the line "
+            "above names the one that is not)")
+
+
+def _file_problem(path) -> bool:
+    """Whether the file at ``path`` itself fails (not there, not regular, not the owner's, or
+    open to group or other), as opposed to the way to it."""
+    try:
+        info = pathlib.Path(path).stat()
+    except OSError:
+        return True
+    return (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or bool(info.st_mode & 0o077))
 
 
 def check_token_file(value, what: str) -> None:
