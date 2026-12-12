@@ -141,9 +141,15 @@ it needs, and offers the next step only when that one worked:
    repository's open pull requests and asks which one, then runs [`try`](#try): one reviewer
    turn, the review printed, nothing posted and nothing installed. A Hermes profile is asked
    for only when the launch profile has no model to give.
-2. **Install a loop.** Offered after a review was printed: it says what [`setup`](#setup) will
-   need and asks whether to continue. Yes runs `setup` for that repository. No is a normal
-   ending: nothing is installed, and the command to come back with is printed.
+2. **Review real pull requests.** Offered after a review was printed: a loop that only
+   reviews, found by the watchdog's sweep, with no webhook, no public address and no fixer
+   ([a loop that only reviews](operations.md#a-loop-that-only-reviews)). It asks for one new
+   thing, the token of a second GitHub account that posts the reviews; the first step's
+   token becomes the reader. Then it says what it will install and asks once more. Yes runs
+   [`setup --no-fixer --ingress sweep`](#setup) with those answers. No, at either question,
+   is a normal ending: nothing is installed and no token is saved.
+3. **Install a loop.** The whole loop, with a fixer and webhooks, is `setup` itself. It is
+   not offered after step 2: adding a fixer to the loop step 2 installs is not built yet.
 
 ```
 hermes dk start
@@ -156,9 +162,31 @@ hermes dk start
 | `--token-file` | `TOKEN` |  | read-only is enough: nothing is written. As a flag it is a file holding the token, never the token itself |
 | `--pr` | `PR` |  | an open pull request there; a fork's, a draft and your own all work |
 | `--reviewer-profile` | `REVIEWER_PROFILE` |  | asked only when the launch profile has no model to give. One that is there, or a new name: Hermes is then asked to create it and choose its model |
+| `--reviewer-token` | `REVIEWER_TOKEN` |  | not the first token's account: GitHub lets no account review its own pull requests, and the loop keeps its reader and its reviewer apart. It needs write access to the repository. As a flag it is a file holding the token, never the token itself |
+| `--review-only` | `REVIEW_ONLY` |  | asked with the first token's account as the answer to take: your own pull requests |
 | `--yes` |  |  | ask nothing: take the flags as the answers, and stop after the review |
 <!-- /flags -->
 
+- **Step 2 saves a token only after you have said yes to the install.** A loop reads its
+  tokens from files. One you gave as a file (`--token-file`, `--reviewer-token`) is used
+  where it is. One you typed, or the environment's, is saved to
+  `$HERMES_HOME/keys/<login>-pat`, mode 0600, in a directory only you can read. Where each
+  goes is shown before the last question, and nothing is written until you answer yes. A
+  file already there is never written over: the same token is reused, anything else stops
+  the step with nothing installed. Step 1 alone still saves nothing.
+- **The reviewer is a second account.** GitHub lets no account review its own pull requests,
+  and the loop keeps its reader and its reviewer apart. The reviewer's token is checked
+  before anything is installed: GitHub is asked whose it is, it must not be the first
+  token's account, and it must be able to read the pull request you chose. A wrong one typed
+  at the keyboard is asked for again, three times in all. Its account needs write access to
+  the repository to post a review.
+- **Whose pull requests it reviews** is asked with the first token's account as the answer
+  to take (your own). The loop reviews nobody else's.
+- **The address it uses is this machine's own.** The sweep hands a pull request to the Hermes
+  gateway's webhook platform on `127.0.0.1`, at the port the gateway is configured with
+  (8644 unless set). Nothing outside the machine has to reach it. If `setup` then fails, what
+  it said is above, and the `setup` command that picks up from the saved token files is
+  printed; re-running it is safe.
 - **Step 0 separates what blocks a review from what only matters later.** A missing Hermes
   checkout, venv or sandbox stops it, with the fix. Rust, Node and Go do not: each is listed
   as mounted, with where; as already on a seat's PATH, with where; or as none, with what

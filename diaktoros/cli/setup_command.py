@@ -659,7 +659,10 @@ def _armed_current(rows: dict) -> bool:
 
 
 def _arm_step(args, loop_id: str, admin: str, interactive: bool) -> int:
-    rows = _resume_rows(config.load_id(loop_id))
+    loop = config.load_id(loop_id)
+    if setup_fixer.live_on_the_sweep(loop):       # armed when installed: nothing to ask
+        return 0
+    rows = _resume_rows(loop)
     if _armed_current(rows):
         print("   ⏭  skipped arm: armed in the onboarding record, and the hooks are still "
               "as recorded")

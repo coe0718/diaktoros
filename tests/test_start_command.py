@@ -24,6 +24,10 @@ REPO_Q = "GitHub repository (owner/name), or a pull request's address:"
 TOKEN_Q = "GitHub token that can read it (not shown):"
 PR_Q = "Pull request number:"
 PROFILE_Q = "Hermes profile whose model reviews:"
+STOPPING = ("Stopping here is fine: nothing is installed and no token was saved. When you want "
+            "it: `hermes dk start` again, or with your own token files, `hermes dk setup "
+            "--no-fixer --ingress sweep --repo acme/widgets`. The whole loop, with a fixer and "
+            "webhooks: `hermes dk setup --repo acme/widgets`.")
 
 
 class Start(unittest.TestCase):
@@ -41,9 +45,16 @@ class Start(unittest.TestCase):
         self.open = [{"number": 7, "title": "Fix the parser", "user": {"login": "mona"},
                       "draft": False}]
         self.lists, self.status = [], 404
+        self.accounts = {TOKEN: "mona"}          # whose token each is, as GitHub's /user says
         staged = self.turn.s.answer
 
         def answer(loop, path, login, limit, accept):
+            if path == "/user":
+                held = pathlib.Path(loop["tokens"][login]).read_text().strip()
+                if held not in self.accounts:
+                    self.status = 401
+                    self.denied(path)
+                return json.dumps({"login": self.accounts[held]}).encode()
             if "/pulls?" in path:
                 self.lists.append((path, login, limit))
                 if self.open is None:
@@ -118,7 +129,7 @@ class Start(unittest.TestCase):
         _code, out = self.start(typed=["acme/widgets", TOKEN, "7", "n"])
         for number, step in enumerate(wizard_steps.STEPS):
             self.assertIn(f"  {number}. {step.title}: {step.result}.\n", out)
-        self.assertIn(f"It needs {wizard_steps.step('loop').needs}.", out)
+        self.assertIn(f"It needs {wizard_steps.step('review').needs}.", out)
 
     def test_every_answer_given_as_a_flag_is_not_asked_for(self):
         token = self.turn.root / "tok"
@@ -232,8 +243,7 @@ class Start(unittest.TestCase):
                                env={"GH_TOKEN": TOKEN})
         self.assertEqual(code, 0, out)
         self.assertEqual((self.prompts, self.setups), ([], []))
-        self.assertIn("Stopping here is fine: nothing is installed. When you want it: "
-                      "`hermes dk setup --repo acme/widgets`", out)
+        self.assertIn(STOPPING, out)
 
     def test_a_typed_token_is_never_shown_and_is_gone_afterwards(self):
         held = []
@@ -709,29 +719,12 @@ sys.exit(status.get(verb, 0))
         self.assertIn("fix: pass --reviewer-profile NAME (profiles here: vex), or create one "
                       "with `hermes profile create NAME`", out)
 
-    def test_a_profile_that_was_named_goes_on_to_setup_and_the_launch_profile_does_not(self):
-        code, _out = self.start("--reviewer-profile", "vex", typed=["acme/widgets", TOKEN, "7", "y"])
-        self.assertEqual(self.setups, [("setup", "--repo", "acme/widgets", "--reviewer-profile", "vex")])
-        self.setups.clear()
-        code, out = self.start("--reviewer-profile", "vex", typed=["acme/widgets", TOKEN, "7", "n"])
-        self.assertIn("`hermes dk setup --repo acme/widgets --reviewer-profile vex`", out)
-        self.start(typed=["acme/widgets", TOKEN, "7", "y"])
-        self.assertEqual(self.setups, [("setup", "--repo", "acme/widgets")])
-
-    def test_yes_to_the_next_step_runs_setup_for_that_repository_and_no_does_not(self):
-        code, out = self.start(typed=["acme/widgets", TOKEN, "7", "y"])
-        self.assertEqual((code, self.setups), (0, [("setup", "--repo", "acme/widgets")]))
-        self.assertNotIn("Stopping here is fine", out)
-        self.setups.clear()
+    def test_anything_but_yes_to_the_next_step_runs_nothing_and_says_both_ways_on(self):
+        """What yes does is the review step's: ``test_start_review``."""
         for no in ("n", "", "no", "maybe"):
             code, out = self.start(typed=["acme/widgets", TOKEN, "7", no])
             self.assertEqual((code, self.setups), (0, []), no)
-            self.assertIn("When you want it: `hermes dk setup --repo acme/widgets`", out)
-
-    def test_setups_own_exit_status_is_the_wizards_when_it_was_run(self):
-        self.setup_status = 3
-        code, _out = self.start(typed=["acme/widgets", TOKEN, "7", "y"])
-        self.assertEqual((code, self.setups), (3, [("setup", "--repo", "acme/widgets")]))
+            self.assertIn(STOPPING, out)
 
     def test_a_turn_with_no_review_is_not_followed_by_an_offer(self):
         self.turn.agent = lambda sock: None
