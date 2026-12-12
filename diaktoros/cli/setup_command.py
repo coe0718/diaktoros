@@ -19,6 +19,7 @@ from . import checks as cli_checks
 from . import common as cli_common
 from . import install as cli_install
 from . import seat_flags
+from . import setup_fixer
 from .prompts import HALF_INSTALLED, STOPPED, _agree, _ask
 from ..config import install_marker
 from ..config import lists
@@ -202,15 +203,12 @@ def _setup_init_argv(args, repo: str, loop_id: str, interactive: bool) -> tuple[
     ask = lambda flag, question, default="": flag or _ask(question, default, interactive)  # noqa: E731
     reviewer = ask(args.reviewer, "reviewer GitHub login (the account that reviews)",
                    d["reviewer_login"])
-    fixer = ask(args.fixer, "fixer GitHub login (the account that pushes fixes)", d["fixer_login"])
     reviewer_profile = ask(args.reviewer_profile, "reviewer's Hermes profile", d["reviewer_profile"])
-    fixer_profile = ask(args.fixer_profile, "fixer's Hermes profile", d["fixer_profile"])
     # A login given a GitHub App identity (--app, #1163) has a key, not a PAT: no file is asked.
     has_app = _app_logins_test(args)
     reviewer_file = "" if has_app(reviewer) else ask(
         args.reviewer_token, f"token file for {reviewer or 'the reviewer'}", d["reviewer_token_file"])
-    fixer_file = "" if has_app(fixer) else ask(
-        args.fixer_token, f"token file for {fixer or 'the fixer'}", d["fixer_token_file"])
+    fixer, fixer_file, fixer_argv = setup_fixer.answers(args, d, ask, has_app, interactive)
     reader = ask(args.read_token, "reader login (its own account; the gates read GitHub as it)")
     reader_file = "" if has_app(reader) else ask(
         args.read_token_file, f"token file for {reader or 'the reader'}")
@@ -220,16 +218,11 @@ def _setup_init_argv(args, repo: str, loop_id: str, interactive: bool) -> tuple[
                      interactive))
     after_ci = _switch(args.review_after_ci, "Start each review after the head's CI finishes "
                        "(up to an hour)?", d["review_after_ci"], interactive)
-    fix_ci = _switch(args.fix_ci, "Give a failed CI check on a fixer's PR to the fixer (needs "
-                     "fixer pushes)?", d["fix_ci"], interactive)
     attribution = _switch(args.attribution, "Sign what the loop posts ('Automated by Diaktoros')?",
                           d["attribution"], interactive)
     adjudicator = (args.adjudicator_profile if args.adjudicator_profile is not None else
                    _ask("Adjudicate a PR whose rounds are spent? Profile [blank = no]",
                         d["adjudicator_profile"], interactive)).strip()
-    check = (args.fixer_check if args.fixer_check is not None else
-             _ask("a command the fixer always runs before publishing, the checks CI always runs "
-                  "(blank: none)", d["fixer_check"], interactive))
     admin = (args.admin_token if args.admin_token is not None else
              _ask("hook admin login, to create the repo hooks (blank: add them yourself)", "",
                   interactive))
@@ -238,9 +231,8 @@ def _setup_init_argv(args, repo: str, loop_id: str, interactive: bool) -> tuple[
             and util.login_key(admin) not in {util.login_key(x) for x in (reviewer, fixer, reader) if x}):
         admin_file = ask(args.admin_token_file, f"token file for {admin}")
     argv = ["init", f"--repo={repo}", f"--id={loop_id}", f"--reviewer={reviewer}",
-            f"--fixer={fixer}", f"--reviewer-profile={reviewer_profile}",
-            f"--fixer-profile={fixer_profile}", f"--read-token={reader}", f"--host={host}",
-            f"--attribution={attribution}", f"--review-after-ci={after_ci}", f"--fix-ci={fix_ci}"]
+            f"--reviewer-profile={reviewer_profile}", f"--read-token={reader}", f"--host={host}",
+            f"--attribution={attribution}", f"--review-after-ci={after_ci}", *fixer_argv]
     for login, file in ((reviewer, reviewer_file), (fixer, fixer_file), (reader, reader_file),
                         (admin, admin_file)):
         if login and file:
@@ -250,7 +242,6 @@ def _setup_init_argv(args, repo: str, loop_id: str, interactive: bool) -> tuple[
         argv.append(f"--observer-profile={observer}")
     if adjudicator:
         argv += [f"--adjudicator-route={loop_id}-breach", f"--adjudicator-profile={adjudicator}"]
-    argv.append(f"--fixer-check={check}")
     argv += _setup_setting_argv(args, d, interactive)
     if admin:
         argv += ["--hooks", f"--admin-token={admin}"]   # created paused; step 5 arms them
@@ -278,8 +269,7 @@ def _setup_setting_argv(args, d: dict, interactive: bool) -> list[str]:
     for flag in ("shadow_always_path", "shadow_never_path"):     # #1788: else init's plugin setting
         argv += [f"--{flag.replace('_', '-')}={glob}" for glob in getattr(args, flag, None) or []]
     reviewed = (args.review_only if getattr(args, "review_only", None) is not None else
-                [name for name in _ask("GitHub logins whose PRs the reviewer reviews but the fixer "
-                                       "never touches, comma-separated (blank: none)",
+                [name for name in _ask(setup_fixer.review_only_question(args),
                                        d["review_only"], interactive).split(",") if name.strip()])
     argv += [f"--review-only={name.strip()}" for name in reviewed]
     # #1222: typed values (or the form's text) go to init exactly as typed, so init's own check
@@ -384,7 +374,7 @@ def _setup(args) -> int:
     print(f"hermes dk setup — {repo} (loop {loop_id!r}). Safe to re-run: what is already "
           "in place is kept." + (" Dry run: nothing is written." if args.dry_run else ""))
 
-    if _maintainers_refused(args, loop_id):
+    if _maintainers_refused(args, loop_id) or setup_fixer.refused(args):
         return 2
     runtime_ok = _setup_runtime(args, interactive)
     if sys.platform == "darwin" and not runtime_ok:

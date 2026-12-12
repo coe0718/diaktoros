@@ -26,7 +26,7 @@ MODULES = ("reports", "operations", "lifecycle", "install", "setup_command", "ch
            "set_command", "apply_command", "triage_command", "identity_command", "update",
            "try_command", "start_command", "fix_command")
 SHARED = ("common", "route_sync", "set_adjudication", "set_routes", "seat_flags", "merge_check_off",
-          "try_output", "prompts", "start_target",
+          "try_output", "prompts", "start_target", "setup_fixer",
           "start_profile", "start_resume", "shield", "init_interrupt", "init_routes", "hook_rollback", "try_runtimes")  # helpers: no commands, never import cli
 # Parser-only modules (#1457): an add_* registrar and no cmd_*, so no verb of their own to check
 # in MODULES, but they import the command modules and so get the same import guard.
