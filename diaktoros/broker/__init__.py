@@ -604,12 +604,14 @@ ISSUE_PR_TITLE_MAX = 120
 
 
 def open_issue_pr(loop: dict, *, repo: str, number: int, branch: str, title: str, body: str,
-                  login: str, restarts: int | None = None) -> int:
+                  login: str, restarts: int | None = None, batch=()) -> int:
     """Open the issue fix's PR as the fixer, against the loop's base; its number, or raise.
-    ``restarts``: the closed PR a restarted fix builds on (#2794), named host-side."""
+    ``restarts``: the closed PR a restarted fix builds on (#2794), named host-side. ``batch``:
+    the other issues it fixes (#2565), each with its own ``Fixes`` line."""
     again = (f"\n\nRestarts #{restarts}, closed after its ruled round: this fix starts from its "
              "last head.") if restarts else ""
-    text = f"{body.strip()}{again}\n\nFixes #{number}"
+    fixes = "\n".join(f"Fixes #{n}" for n in (number, *batch))
+    text = f"{body.strip()}{again}\n\n{fixes}"
     result, why = _write(loop, f"/repos/{repo}/pulls", method="POST", login=login,
                     body={"title": title, "head": branch, "base": loop["base"],
                           "body": _signed(loop, text, "fixer", ""), "draft": False})
@@ -617,7 +619,7 @@ def open_issue_pr(loop: dict, *, repo: str, number: int, branch: str, title: str
             or (result.get("head") or {}).get("ref") != branch):
         raise _denied("GitHub PR create did not return a successful response", why)
     _audit(loop, repo, result["number"], "", branch, "issue_fixer", "open_pr", login)
-    label_issue_pr(loop, repo=repo, number=number, pr=result["number"], login=login)
+    label_issue_pr(loop, repo=repo, number=number, pr=result["number"], login=login, batch=batch)
     return result["number"]
 
 
@@ -635,9 +637,10 @@ def issue_pr_labels(loop: dict, issue: dict) -> list[str]:
     return [name for name in names if name and name.casefold() not in triggers]
 
 
-def label_issue_pr(loop: dict, *, repo: str, number: int, pr: int, login: str) -> None:
+def label_issue_pr(loop: dict, *, repo: str, number: int, pr: int, login: str,
+                   batch=()) -> None:
     """Label the issue fix's new PR like its issue (#2031), as the fixer: one write, right after
-    the PR exists. The labels come from the host's own re-read of the issue
+    the PR exists; a batch's (#2565), its issues' labels (``fix_batch.pr_labels``). The labels come from the host's own re-read of the issue
     (``issue_fix_issue``), never from the model. Best effort: a failure is logged and audited
     (``labels_failed``) and never raised, so the PR open, the review request and the ledger's
     ``opened`` state stand. Only a failed write is ``labels_failed``: the audit line is written
@@ -646,7 +649,10 @@ def label_issue_pr(loop: dict, *, repo: str, number: int, pr: int, login: str) -
     from ..util import log
     operation = "labels"
     try:
-        labels = issue_pr_labels(loop, issue_inputs.issue_fix_issue(loop, number))
+        labels = [issue_pr_labels(loop, issue_inputs.issue_fix_issue(loop, n))
+                  for n in (number, *batch)]
+        from ..fix_batch import pr_labels
+        labels = pr_labels(labels) if batch else labels[0]
         if not labels:
             return
         result, why = _write(loop, f"/repos/{repo}/issues/{pr}/labels", method="POST",
