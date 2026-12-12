@@ -214,21 +214,42 @@ class Sites(trg.Grants):
         self.assertEqual(outside(), [])
 
     def test_a_granted_pr_gets_the_required_check(self):
-        """#3019 review F1: the check a branch may require (``diaktoros/review``) is decided
-        for a granted PR, not left unposted as "not a loop PR", and passes once it is approved
-        at its head with green CI."""
-        from diaktoros import merge_check
-
-        def decided(reviews, ci_state):
-            return merge_check.decide(ready.assess_kinds(self.loop, self.st, self.live, reviews,
-                                                         ci_state, None))
+        """#3019 review F1: the check a branch may require (``diaktoros/review``) is posted for a
+        granted PR, not left unposted as "not a loop PR": pending until it is approved at its
+        head, and success once it is approved there with green CI. Ungranted, nothing is posted."""
+        from diaktoros import merge_check, protection
         green = ci.CIState(passed=["unit"])
         approved = [fg.verdict(5) | {"commit_id": fg.HEAD, "state": "APPROVED"}]
-        self.assertEqual(decided(approved, green), (None, "not a loop PR"))   # ungranted
+        detail = {**self.live, "mergeable": True, "mergeable_state": "clean"}
+        reviews, posted = [], []
+
+        def api(loop, path, method="GET", body=None, login=None):
+            posted.append((path, method, body))
+            return {"id": 55} if "/check-runs" in path else {"context": body["context"]}
+
+        def refresh():
+            posted.clear()
+            reads = {7: {"reviews": list(reviews), "ci": green, "detail": detail,
+                         "files": ["diaktoros/x.py"]}}
+            with mock.patch.object(gh, "open_prs_read", return_value=([self.live], "")), \
+                    mock.patch.object(ready, "_reads", return_value=reads), \
+                    mock.patch.object(gh, "api", side_effect=api), \
+                    mock.patch.object(protection, "read",
+                                      return_value=protection.Protection(sources=[1])), \
+                    mock.patch.object(ready.gate_failures, "open_for", return_value=[]), \
+                    mock.patch.object(gate.shadows, "shadow_state", return_value=("", "", "")):
+                merge_check.refresh({**self.loop, "merge_check": "on"}, self.st)
+            return [(body.get("state") or body.get("conclusion") or body.get("status"))
+                    for path, method, body in posted if body]
+
+        reviews[:] = approved
+        self.assertEqual(refresh(), [])                               # ungranted: no check
         self.grant()
-        state, summary = decided([], green)
-        self.assertIsNotNone(state, summary)
-        self.assertNotEqual(summary, "not a loop PR")
+        reviews[:] = []
+        self.assertEqual(refresh(), ["pending"])                      # no verdict yet
+        reviews[:] = approved
+        self.assertEqual(refresh(), ["success"])                      # approved and green
+        self.assertEqual(merge_check.posted_state(self.st, 7, fg.HEAD), merge_check.SUCCESS)
 
     def test_unstick_owes_a_granted_pr_its_turn_and_never_a_ruling_at_the_cap(self):
         with mock.patch("diaktoros.pr_hold.read", return_value=(None, "")):
@@ -306,6 +327,44 @@ class Sites(trg.Grants):
         self.assertEqual((marker["head"], marker["escalated"]["by"]),
                          (fg.HEAD, gate.SHADOW_ESCALATION))
         self.assertIn(OUTSIDER, gate.breach_authors(self.loop, marker["escalated"], self.st, 7))
+
+    def test_the_shadows_dissent_on_a_granted_pr_is_ruled_on_and_its_ruling_may_land(self):
+        """#3019 review F3, end to end: the shadow's marker on an approved granted head passes
+        the adjudicator turn's live eligibility (``adjudication_state``, its approval and marker
+        checks included) and the ruling comment's authorization on that approved head. With the
+        grant gone, the same marker is superseded and the comment refused."""
+        from diaktoros.broker import ruling_comment
+        dissent = {"by": gate.SHADOW_ESCALATION, "reason": "shadow dissent"}
+        approved = [fg.verdict(5) | {"commit_id": fg.HEAD, "state": "APPROVED"}]
+        self.grant()
+        with mock.patch.object(gh, "pr", return_value=self.live), \
+                mock.patch.object(observer, "notify"):
+            self.assertEqual(gate.breach(self.loop, self.st, 7, fg.HEAD, 1, "dissent",
+                                         escalated=dissent), "new")
+        marker = self.st.breach_get(7)
+        row = {"repo": fg.REPO, "pr": 7, "head": fg.HEAD, "turn_key": f"breach:{marker['rounds']}"}
+
+        def eligible():
+            with mock.patch.object(gh, "api", return_value=self.live), \
+                    mock.patch.object(gh, "reviews", return_value=approved):
+                return pr_facts.adjudication_state(self.loop, row)
+
+        def comment():
+            return ruling_comment.authorize_ruling_comment(
+                self.loop, repo=fg.REPO, number=7, head=fg.HEAD, branch="fix-7", shadow=True)
+
+        with mock.patch.object(config, "adjudicator_login", return_value="arbiter"), \
+                mock.patch.object(broker, "_verify_identities"), \
+                mock.patch.object(broker, "loop_identities", return_value=()), \
+                mock.patch.object(broker, "_live_pr", return_value=self.live):
+            state, facts = eligible()
+            self.assertEqual(state, "ok", facts)
+            self.assertEqual(facts["marker"]["escalated"]["by"], gate.SHADOW_ESCALATION)
+            self.assertEqual(comment(), "arbiter")
+            self.st.kv_set_strict(self.st.dir / review_grant.FILE, {})          # ungranted
+            self.assertEqual(eligible()[0], "superseded")
+            with self.assertRaisesRegex(broker.BrokerDenied, "not an authorized fixer"):
+                comment()
 
     def test_the_sweep_retries_a_granted_prs_pending_ruling(self):
         marker = {"pr": 7, "head": fg.HEAD, "rounds": 1, "reason": "asked",
