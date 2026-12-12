@@ -12,6 +12,7 @@ import re
 from .. import (bounce, broker, config, filing_match, fixer_answers, gh, issue_labels, repro_proof,
                 safe_push)
 from . import filing as broker_filing
+from . import issue_prs
 
 
 class IssueWrites:
@@ -67,10 +68,10 @@ class IssueWrites:
                 raise broker_ipc.ProtocolError(f"{exc}; nothing was written, resubmit") from None
             title, body = request["title"], request["body"]
             if (not isinstance(title, str) or not title.strip()
-                    or len(title) > broker.ISSUE_PR_TITLE_MAX
+                    or len(title) > issue_prs.ISSUE_PR_TITLE_MAX
                     or any(ord(ch) < 32 for ch in title)):
                 raise broker_ipc.ProtocolError(
-                    f"the PR title must be one line of 1-{broker.ISSUE_PR_TITLE_MAX} characters; "
+                    f"the PR title must be one line of 1-{issue_prs.ISSUE_PR_TITLE_MAX} characters; "
                     "nothing was written, resubmit")
             safe_push._manifest(request["manifest"])
         elif operation == "issue_comment":
@@ -141,7 +142,7 @@ class IssueWrites:
         unknown holds the run, never retried."""
         run_id = self.scope.run_id
         try:
-            pr = broker.open_issue_pr(loop, repo=self.scope.repo, number=self.scope.number,
+            pr = issue_prs.open_issue_pr(loop, repo=self.scope.repo, number=self.scope.number,
                                       branch=self.scope.branch, title=title, body=body,
                                       login=pushed["login"], restarts=self._restart_from(),
                                       batch=self._batch())
@@ -178,7 +179,7 @@ class IssueWrites:
         """Ask for the new PR's review as the fixer."""
         run_id = self.scope.run_id
         try:
-            broker.request_issue_pr_review(loop, repo=self.scope.repo, pr=pr, login=pushed["login"])
+            issue_prs.request_issue_pr_review(loop, repo=self.scope.repo, pr=pr, login=pushed["login"])
         except Exception as exc:
             # The PR is open as the fixer, so the reviewer gate's `opened` still starts the loop.
             supervisor.issue_fix_status(
@@ -321,9 +322,9 @@ class IssueWrites:
             raise broker_ipc.ProtocolError("file_issue takes a title, a body and labels")
         title, body, labels = request["title"], request["body"], request["labels"]
         if (not isinstance(title, str) or not title.strip()
-                or len(title) > broker.ISSUE_PR_TITLE_MAX or any(ord(ch) < 32 for ch in title)):
+                or len(title) > issue_prs.ISSUE_PR_TITLE_MAX or any(ord(ch) < 32 for ch in title)):
             raise broker_ipc.ProtocolError(
-                f"the issue title must be one line of 1-{broker.ISSUE_PR_TITLE_MAX} characters; "
+                f"the issue title must be one line of 1-{issue_prs.ISSUE_PR_TITLE_MAX} characters; "
                 "nothing was filed")
         if (not isinstance(body, str) or not body.strip()
                 or len(body.encode()) > broker_filing.FILED_ISSUE_BODY_MAX):
@@ -417,12 +418,12 @@ class IssueWrites:
         from .. import fix_hold, state as state_mod
         run_id = self.scope.run_id
         try:
-            login = broker.authorize_issue_fix(loop, repo=self.scope.repo, number=self.scope.number)
+            login = issue_prs.authorize_issue_fix(loop, repo=self.scope.repo, number=self.scope.number)
         except broker.BrokerDenied as exc:
             supervisor.issue_fix_status(run_id, "denied", error=str(exc)[:200])
             raise
         try:
-            comment = broker.post_issue_comment(loop, repo=self.scope.repo,
+            comment = issue_prs.post_issue_comment(loop, repo=self.scope.repo,
                                                 number=self.scope.number, login=login,
                                                 body=fix_hold.posted_ask(kind, body))
         except Exception as exc:

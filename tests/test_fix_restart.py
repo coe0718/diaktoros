@@ -27,6 +27,7 @@ import test_issue_fix as tif  # noqa: E402
 import test_issue_fix_base_refresh as refresh  # noqa: E402
 import test_issue_fix_catch_up as catch_up  # noqa: E402
 from diaktoros import broker, continue_run, fix_hold, fix_restart, gate, gh  # noqa: E402
+from diaktoros.broker import issue_prs  # noqa: E402
 from diaktoros import run_supervisor, safe_push  # noqa: E402
 from diaktoros import trusted_fetch, trusted_turn  # noqa: E402
 from diaktoros.broker import ipc as broker_ipc  # noqa: E402
@@ -360,7 +361,7 @@ class Push(catch_up.Fixture):
                     mock.patch.object(safe_push, "_issue_fix_reads",
                                       return_value=("fix", {"name": "f", "email": "e"})), \
                     mock.patch.object(safe_push, "_audit"), \
-                    mock.patch.object(broker, "authorize_issue_fix", return_value="fix"), \
+                    mock.patch.object(issue_prs, "authorize_issue_fix", return_value="fix"), \
                     mock.patch.object(safe_push, "_git_cas", side_effect=lambda *_a, **kw: (
                         kw["before_push"]("1" * 40), "1" * 40)[1]) as cas, \
                     mock.patch.object(safe_push, "_confirm_ref", return_value="1" * 40):
@@ -381,9 +382,9 @@ class PullRequest(unittest.TestCase):
             return {"number": 30, "head": {"ref": BRANCH}}, ""
         loop = {"repo": tif.REPO, "base": "main"}
         with mock.patch.object(broker, "_write", side_effect=write), \
-                mock.patch.object(broker, "_audit"), mock.patch.object(broker, "label_issue_pr"), \
+                mock.patch.object(broker, "_audit"), mock.patch.object(issue_prs, "label_issue_pr"), \
                 mock.patch.object(broker, "_signed", side_effect=lambda _l, text, *_a: text):
-            broker.open_issue_pr(loop, repo=tif.REPO, number=ISSUE, branch=BRANCH, title="t",
+            issue_prs.open_issue_pr(loop, repo=tif.REPO, number=ISSUE, branch=BRANCH, title="t",
                                  body="What changed.", login="fix", restarts=restarts)
         return bodies[0]
 

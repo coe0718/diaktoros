@@ -3,7 +3,7 @@
 limit, a 5xx) is withdrawn and retried, while any other refusal stays denied.
 
 Driven through ``RunBroker._dispatch`` with the real ``safe_push.open_branch`` and the real
-``broker.authorize_issue_fix`` (its identity, issue and dependency reads), before the push and
+``issue_prs.authorize_issue_fix`` (its identity, issue and dependency reads), before the push and
 again inside ``before_push``: only GitHub's answers, the Git push and the audit are stubbed.
 """
 from __future__ import annotations
@@ -22,6 +22,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from diaktoros import broker, gh, github_app, observer, run_supervisor, safe_push, trusted_turn  # noqa: E402
+from diaktoros.broker import issue_prs  # noqa: E402
 from diaktoros import state as state_mod  # noqa: E402
 from diaktoros.broker import ipc as broker_ipc  # noqa: E402
 from diaktoros.state import ledger  # noqa: E402
@@ -67,8 +68,8 @@ class Refused(Base):
         for target, name, value in (
                 (gh, "api", mock.Mock(side_effect=api)),
                 (gh, "fetch", mock.Mock(side_effect=lambda *a, **k: self.branch)),
-                (broker, "open_issue_pr", mock.Mock(return_value=40)),
-                (broker, "request_issue_pr_review", mock.Mock()),
+                (issue_prs, "open_issue_pr", mock.Mock(return_value=40)),
+                (issue_prs, "request_issue_pr_review", mock.Mock()),
                 (safe_push, "_git_cas", mock.Mock(side_effect=cas)),
                 (safe_push, "_audit", mock.Mock()),
                 (safe_push, "_confirm_ref", mock.Mock(return_value=NEW)),
