@@ -51,8 +51,11 @@ def reviewed(loop: dict, st, number, author: str) -> bool:
 
 def review_only(loop: dict, st, number, author: str) -> bool:
     """Whether PR ``number`` by ``author`` is served as review-only: reviewed, never the fixer's,
-    under ``review_only_cap``. A review-only author's, or a granted one."""
-    return author in config.review_only(loop) or granted(st, number, author)
+    under ``review_only_cap``. A review-only author's, or a granted one. A fixer's PR is the
+    fixer's, granted or not: the grant is read only for an author the config doesn't serve."""
+    if author in config.reviewed_authors(loop):
+        return author in config.review_only(loop)
+    return granted(st, number, author)
 
 
 def fork(loop: dict, pr: dict) -> bool:

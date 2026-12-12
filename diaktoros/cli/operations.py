@@ -905,7 +905,7 @@ def cmd_explain(args) -> int:
         for text in findings_mod.lines(st.findings_get(args.pr)):
             print(f"  {'finding:':<12}{text}")
         print(f"  {'escalation:':<12}{report['escalation']}")
-        if report.get("grant"):                               # #2607
+        if report.get("grant"):
             print(f"  {'grant:':<12}{report['grant']}")
         print(f"  {'hooks:':<12}{report['hooks']}")
         print(f"  {'sweep:':<12}{report['sweep']}")
@@ -916,11 +916,8 @@ def cmd_explain(args) -> int:
         for text in report.get("authorship") or []:
             print(f"  {'authorship:':<12}{text}")
         print(f"  {'github:':<12}{report['github']}")
-        decisions = report.get("gate_decisions") or []
-        for text in decisions:
+        for text in report.get("gate_decisions") or ["no gate decision recorded for this PR"]:
             print(f"  {'decided:':<12}{text}")
-        if not decisions:
-            print(f"  {'decided:':<12}no gate decision recorded for this PR")
         if not report.get("gate_failures"):
             print(f"  {'gates:':<12}no unresolved gate failure recorded for this PR")
         _print_ledger_runs(loop, args.pr, f"  {'run:':<12}", limit=6)

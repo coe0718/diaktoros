@@ -77,10 +77,13 @@ class Review(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("no review started — draft PR", out)
         self.assertFalse(t.held("reviewer", 7, t.HEAD_A))
+        # #2607: an operator's review of an outsider's PR is a grant; a PR whose head repository
+        # is unknown is taken for a fork, which isn't granted yet.
         t.reset(prs={"7": t.pr(7, author="outsider")})
         rc, out = self.cli("review", "--loop", "widgets", "--pr", "7")
         self.assertEqual(rc, 1, out)
-        self.assertIn("is not a fixer", out)
+        self.assertIn("no review granted: it is a fork PR", out)
+        self.assertFalse(t.held("reviewer", 7, t.HEAD_A))
 
     def test_cannot_ask_without_a_loop_or_a_pr(self):
         t.reset(prs={})

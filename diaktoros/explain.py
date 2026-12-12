@@ -512,8 +512,10 @@ def _read(c) -> None:
     c.chain_parents = c.chain.parents if c.resolved else ()
     c.author = str(((c.pr or {}).get("user") or {}).get("login") or "").lower()
     from . import review_grant
-    c.stranger = bool(c.author) and not review_grant.reviewed(c.loop, c.st, c.number, c.author)
-    c.grant = review_grant.line(c.st, c.number) if not c.stranger else ""     # #2607
+    served = c.author in config.reviewed_authors(c.loop)          # #2607: or granted, below
+    c.grant = ("" if served or not review_grant.granted(c.st, c.number, c.author)
+               else review_grant.line(c.st, c.number))
+    c.stranger = bool(c.author) and not served and not c.grant
     c.served = f"this loop's fixers ({', '.join(c.loop['fixers'])}) or review-only authors"
     c.state = ("unknown" if c.pr is None
                else "merged" if (c.pr.get("merged") or c.pr.get("merged_at"))

@@ -49,6 +49,17 @@ class Grants(tro.Gates):
         block, self.breach = self.reviewer_gate(sender, rounds=rounds, author=OUTSIDER)
         return block
 
+    def test_a_configured_authors_pr_is_settled_without_the_grants(self):
+        """A fixer's PR stays the fixer's, a grant on record or not, and neither a fixer's nor
+        a review-only author's PR reads the grants: the config answers first."""
+        fixer = self.loop["fixers"][0].lower()
+        self.st.kv_set_strict(self.st.dir / review_grant.FILE, {"7": {"author": fixer}})
+        self.assertFalse(review_grant.review_only(self.loop, self.st, 7, fixer))
+        self.assertFalse(review_grant.review_only(self.loop, None, 7, fixer))
+        loop = {**self.loop, "review_only": [OUTSIDER]}
+        self.assertTrue(review_grant.review_only(loop, None, 7, OUTSIDER))
+        self.assertFalse(review_grant.review_only(self.loop, self.st, 7, OUTSIDER))
+
     def test_a_maintainers_request_grants_the_review_and_queues_it(self):
         block = self.ask(MAINT)
         block.assert_called_once()
