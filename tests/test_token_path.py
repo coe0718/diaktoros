@@ -11,6 +11,7 @@ import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_ho
 import os
 import pathlib
 import shutil
+import subprocess
 import sys
 import unittest
 from unittest import mock
@@ -88,6 +89,31 @@ class TheCheck(Base):
                          f"chmod 600 {self.pats['rev']} (and own it): why")
 
 
+class TheCommand(Base):
+    def test_the_command_it_names_runs_as_written_on_a_path_with_spaces_and_more(self):
+        """#3029 review F2: it is there to be copied, so it is a shell argument, quoted."""
+        odd = self.shared.parent / "my tokens; touch owned"
+        self.addCleanup(shutil.rmtree, odd, True)
+        odd.mkdir()
+        odd.chmod(0o775)
+        pat = odd / "rev.pat"
+        pat.write_text("x")
+        pat.chmod(0o600)
+        said, fix = credentials.token_file_problem(str(pat)), credentials.token_file_fix(pat, "x")
+        command = fix.split(": whoever", 1)[0]
+        self.assertTrue(command.startswith("chmod go-w '"), command)
+        self.assertIn(f"If it is yours alone: {command}", said)
+        ran = subprocess.run(command, shell=True, cwd=self.shared, capture_output=True, text=True)
+        self.assertEqual((ran.returncode, ran.stderr), (0, ""))
+        self.assertEqual(odd.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(list(self.shared.glob("owned")), [])       # nothing else was run
+        self.assertEqual(credentials.token_file_problem(str(pat)), "")
+        pat.chmod(0o644)                                 # and the file's own command
+        command = credentials.token_file_fix(pat, "x").split(" (and own it)", 1)[0]
+        self.assertEqual(subprocess.run(command, shell=True, cwd=self.shared).returncode, 0)
+        self.assertEqual(pat.stat().st_mode & 0o777, 0o600)
+
+
 class AtTheCommands(Base):
     def test_init_refuses_it_by_name_and_writes_nothing(self):
         argv = [part.replace(str(self.pats["rev"]), str(self.exposed)) for part in self.argv()]
@@ -108,6 +134,58 @@ class AtTheCommands(Base):
         self.assertEqual(rc, 2, out)
         self.assertIn(self.why, out)
         self.assertEqual(self.loop_file().read_text(), before)
+
+    def opened_since(self) -> dict:
+        """A loop installed with its reviewer's PAT in ``shared``, opened to its group since;
+        and the settings form as it names that same file."""
+        self.shared.chmod(0o755)
+        argv = [part.replace(str(self.pats["rev"]), str(self.exposed)) for part in self.argv()]
+        rc, out = self.run_cli(argv)
+        self.assertEqual(rc, 0, out)
+        self.shared.chmod(0o775)
+        return {"reviewer_login": tfs.REV, "reviewer_token_file": str(self.exposed)}
+
+    def test_apply_of_something_else_is_not_refused_for_a_credential_it_does_not_move(self):
+        """#3029 review F1: the form names every credential on every push."""
+        form = self.opened_since()
+        rc, out = self.run_cli(["apply", "--loop", "widgets"],
+                               settings={**form, "reviewer_max_steps": "42"})
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn(SWAP, out)
+        loop = config.load_id("widgets")
+        self.assertEqual((config.max_steps(loop, "reviewer"), loop["tokens"][tfs.REV]),
+                         (42, str(self.exposed)))
+        self.exposed.chmod(0o644)                        # the file itself is still checked
+        rc, out = self.run_cli(["apply", "--loop", "widgets"],
+                               settings={**form, "reviewer_max_steps": "43"})
+        self.assertEqual(rc, 2, out)
+        self.assertIn("group/other can read it", out)
+
+    def test_apply_that_moves_a_credential_there_is_refused(self):
+        self.install()                                   # its PAT is somewhere safe
+        before = self.loop_file().read_text()
+        rc, out = self.run_cli(["apply", "--loop", "widgets"], settings={
+            "reviewer_login": tfs.REV, "reviewer_token_file": str(self.exposed)})
+        self.assertEqual(rc, 2, out)
+        self.assertIn(f"reviewer_token_file: {self.why}", out)
+        self.assertEqual(self.loop_file().read_text(), before)
+
+    def test_an_app_key_the_loop_already_has_is_checked_as_a_file_only(self):
+        """The same thing for `set` and `apply`, which look at every App key the loop has."""
+        loop = {"id": "x", "apps": {"vex-app[bot]": {"app_id": 5, "key_file": str(self.exposed)}}}
+        credentials.verify_credentials(loop)
+        self.exposed.chmod(0o644)
+        with self.assertRaisesRegex(config.ConfigError, "group/other can read it"):
+            credentials.verify_credentials(loop)
+
+    def test_a_new_install_from_the_form_is_checked_in_full(self):
+        argv = [part for part in self.argv() if str(self.pats["rev"]) not in part]
+        argv = [part for i, part in enumerate(argv)
+                if not (part == "--token" and str(self.pats["rev"]) in self.argv()[i + 1])]
+        rc, out = self.run_cli(argv, settings={"reviewer_token_file": str(self.exposed)})
+        self.assertEqual(rc, 2, out)
+        self.assertIn(self.why, out)
+        self.assertFalse(self.loop_file().exists())
 
     def test_an_app_key_is_a_credential_too(self):
         argv = self.argv("--app", f"vex-app[bot]=5:{self.exposed}")

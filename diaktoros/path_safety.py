@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import shlex
 import stat
 
 LINKS = 16
@@ -36,9 +37,9 @@ def _open_to_others(here: pathlib.Path, me: int) -> tuple[str, str]:
     if info.st_uid not in (0, me):
         return f"{here} is owned by uid {info.st_uid}, not by you ({me}) or root", ""
     if info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
+        fix = f"chmod go-w {shlex.quote(str(here))}"       # a command to copy: quoted
         return (f"{here} is mode {info.st_mode & 0o777:03o}: group or other can write it, so "
-                f"they can replace what is in it. If it is yours alone: chmod go-w {here}",
-                f"chmod go-w {here}")
+                f"they can replace what is in it. If it is yours alone: {fix}", fix)
     return "", ""
 
 

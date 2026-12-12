@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import os
 import pathlib
+import shlex
 import stat
 
 from .. import config, path_safety, util
 
 
-def token_file_problem(value) -> str:
+def token_file_problem(value, *, way: bool = True) -> str:
     """Why ``value`` cannot be a token file path, or ``""`` when it can.
 
     Only metadata is inspected — ``stat``, never ``open``: the PAT itself is not read, printed,
@@ -25,6 +26,8 @@ def token_file_problem(value) -> str:
     And the way to it (#3026, ``path_safety``): the file is read by this path every time the
     loop acts, so nobody else may be able to replace a directory or a link on it. A private
     file below a directory someone else can write is a file they can swap for their own.
+    ``way=False`` leaves that part out, for a credential that is not being changed
+    (``verify_token_settings``): `doctor` is what reports it then.
     """
     raw = str(value or "").strip()
     if not raw:
@@ -45,8 +48,9 @@ def token_file_problem(value) -> str:
         return f"{path} is owned by uid {info.st_uid}, not you ({os.getuid()})"
     mode = info.st_mode & 0o777
     if mode & 0o077:
-        return f"{path} is mode {mode:03o} — group/other can read it (chmod 600 {path})"
-    unsafe = path_safety.way(path)
+        return (f"{path} is mode {mode:03o} — group/other can read it "
+                f"(chmod 600 {shlex.quote(str(path))})")
+    unsafe = path_safety.way(path) if way else ""
     if unsafe:
         return f"{path} can be swapped for another file by someone else: {unsafe}"
     return ""
@@ -57,7 +61,7 @@ def token_file_fix(path, why: str) -> str:
     ``why`` a credential needs it, and for the way to it the command that closes the directory
     (or, with no single command, where to look)."""
     if not path_safety.way(path) or _file_problem(path):
-        return f"chmod 600 {path} (and own it): {why}"
+        return f"chmod 600 {shlex.quote(str(path))} (and own it): {why}"
     fix = path_safety.walk(path)[1]
     return (f"{fix}: whoever can write a directory on the way to a credential can swap it for "
             "their own" if fix else
@@ -76,9 +80,9 @@ def _file_problem(path) -> bool:
             or bool(info.st_mode & 0o077))
 
 
-def check_token_file(value, what: str) -> None:
+def check_token_file(value, what: str, *, way: bool = True) -> None:
     """Raise a named ``ConfigError`` when ``value`` is not a usable private token-file path."""
-    problem = token_file_problem(value)
+    problem = token_file_problem(value, way=way)
     if problem:
         raise config.ConfigError(f"{what}: {problem}")
 
@@ -98,17 +102,27 @@ def verify_adjudicator_token(loop: dict) -> None:
 
 
 def verify_token_settings(settings: dict | None, *, loop: dict | None = None) -> None:
-    """Check only selected form paths when a loop is known (#1197); metadata, never contents."""
+    """Check only selected form paths when a loop is known (#1197); metadata, never contents.
+
+    A path the loop already has is checked as a file and not for the way to it (#3029 review,
+    F1): the form names every credential on every push, so a directory opened since the
+    install would otherwise refuse a push that changes something else entirely. `doctor`
+    reports it; a credential the push moves is checked in full. So is every credential of a
+    new install: what `init` passes as ``loop`` holds only the command line's, and those were
+    checked where they were named."""
     from .settings_form import select_credentials, settings_defaults
+    held: set[str] = set()
     if loop is not None:
         _tokens, _apps, paths, _ignored = select_credentials(loop, settings)
+        held = {str(config.expand_path(path)) for path in config.credentials_map(loop).values()
+                if path}
     else:
         d = settings_defaults(settings)
         keys = [*config.TOKEN_FILE_SETTINGS.values(),
                 *(f"{role}_app_key_file" for role in config.TOKEN_FILE_SETTINGS)]
         paths = {key: d[key] for key in keys if str(d.get(key) or "").strip()}
     for key, path in paths.items():
-        check_token_file(path, key)
+        check_token_file(path, key, way=str(config.expand_path(path)) not in held)
 
 
 def _shared_token_file(first, second) -> str:
@@ -258,10 +272,10 @@ def verify_credentials(loop: dict, roles: set[str] | None = None) -> None:
                               "reads as an unauthenticated call, not as a loud failure")
 
     # A GitHub App identity (#1163) has a private key, not a PAT: the key file must be there,
-    # private and non-empty; it is never read here.
+    # private and non-empty; it is never read here. The way to it is checked where it is named.
     for login, spec in sorted((loop.get("apps") or {}).items()):
         raw_path = str((spec or {}).get("key_file") or "") if isinstance(spec, dict) else ""
-        problem = token_file_problem(raw_path) if raw_path else "no key_file given"
+        problem = token_file_problem(raw_path, way=False) if raw_path else "no key_file given"
         if not problem and config.expand_path(raw_path).stat().st_size == 0:
             problem = "it is empty"
         if problem:

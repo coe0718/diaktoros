@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import shlex
 import stat
 
 from .. import config, path_safety
@@ -61,7 +62,7 @@ def _directory(path: pathlib.Path, make: bool) -> tuple[int | None, str]:
         wrong = f"{path} is owned by uid {info.st_uid}, not you ({os.getuid()})"
     elif info.st_mode & 0o077:
         wrong = (f"{path} is mode {info.st_mode & 0o777:03o}: group or other can get into it "
-                 f"(chmod 700 {path})")
+                 f"(chmod 700 {shlex.quote(str(path))})")
     if wrong:
         os.close(fd)
         return None, wrong
@@ -86,7 +87,7 @@ def _there(fd: int, to: pathlib.Path, value: str) -> str | None:
             return f"{to} is already there, owned by uid {info.st_uid}, not you ({os.getuid()})"
         if info.st_mode & 0o077:
             return (f"{to} is already there with mode {info.st_mode & 0o777:03o}: group or "
-                    f"other can read it (chmod 600 {to}, if it is yours)")
+                    f"other can read it (chmod 600 {shlex.quote(str(to))}, if it is yours)")
         # The whole file, as the loop will read it (``gh.token`` strips it): a file that only
         # starts with this token is another credential (#3016 review, F3). A longer file is
         # not read further than it takes to know that.
