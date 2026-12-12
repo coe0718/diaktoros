@@ -184,7 +184,9 @@ hermes dk start
   it or change it, and asks for no token. After `setup` it reads the loop back, and calls
   it installed only if it is exactly the one it asked for: no fixer, on the sweep, that
   reader, that reviewer and no other, that author's pull requests and nobody else's, those
-  token files, not paused.
+  token files. Only then does it start the loop, with `arm`: `setup` leaves a new loop on the
+  sweep held, and the step never arms a loop `setup` merely kept. If `arm` is not confirmed
+  it says the loop is installed and held, and how to start it.
 - **It promises no deadline.** A review starts at the watchdog job's next run. `setup`
   schedules one every 2 minutes only when this host has none, and keeps one that is there.
   So after the install the step says what `doctor` can vouch for: the job's own interval
@@ -1067,7 +1069,8 @@ check sequence. New loops always start with unattended fixer pushes off.
 | `--turn-budget` | `TURN_BUDGET` | `900` | seconds one isolated seat turn may run, build and tests included (default 900; the sandbox is killed past it) |
 | `--fix-daily-turns` | `FIX_DAILY_TURNS` |  | issue-fix turns per day: refused here, a new loop has no triage block; set it with `triage --enable ... --fix-daily-turns N` (0 = ignore) |
 | `--hooks` |  |  | create the GitHub hooks too, paused until `arm` |
-| `--arm` |  |  | with --hooks: create them armed (live at once) instead of paused |
+| `--arm` |  |  | with --hooks: create them armed (live at once) instead of paused (one of `--arm`, `--held`) |
+| `--held` |  |  | install the loop held: on --ingress sweep it is paused until `arm` (it is armed at install otherwise). Repo hooks are created paused already. `setup` passes this (one of `--arm`, `--held`) |
 | `--admin-token` | `ADMIN_TOKEN` |  | login whose credential can create hooks: a token with admin:repo_hook or repo, or a GitHub App with Webhooks: Read and write |
 | `--schedule` | `SCHEDULE` |  | e.g. 15m — install the watchdog cron job |
 | `--watchdog-deliver` | `WATCHDOG_DELIVER` | `local` | cron delivery target for watchdog alerts |

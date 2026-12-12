@@ -14,12 +14,14 @@ import subprocess
 
 from ..doctor import sweep_wait
 from .. import (
+    app_ingress,
     config,
     route_intent,
     routes,
     util,
     watch_sweep_ingress,
 )
+from .. import state as state_mod
 from ..gate import shims as gate_shims
 from . import common as cli_common
 from . import init_interrupt
@@ -863,14 +865,36 @@ def _sweep_job_lines(loop: dict, scheduled: bool) -> list[str]:
     return [waits] * bool(waits)
 
 
+def _sweep_born(args, loop: dict) -> bool:
+    """A new loop on the sweep: armed at birth (pull requests opened from now on are its own),
+    or with ``--held`` paused until ``arm`` (#3017: ``setup`` arms only after its checks).
+    False when it was to be held and is not: it would be live, which is what was not asked."""
+    lid = loop["id"]
+    if not getattr(args, "held", False):
+        if not watch_sweep_ingress.mark_armed(loop):
+            print(f"  ⚠️ {watch_sweep_ingress.UNMARKED.format(lid=lid)}")
+        return True
+    st = state_mod.state_for(loop)
+    try:
+        app_ingress.set_paused(st, True)
+        held = app_ingress.pause_flag(st) is True
+    except OSError:
+        held = False
+    print(f"  held: paused until `hermes dk arm --loop {lid}`; the watchdog delivers nothing for "
+          "it yet" if held else
+          f"  ❌ --held: the pause flag could not be written, so this loop is live. Hold it: "
+          f"`hermes dk arm --loop {lid} --pause`")
+    return held
+
+
 def _init_ingress_and_schedule(args, loop: dict) -> int | None:
     """Ingress lines, the arming ping and the watchdog job; 1 when the ping or the job failed."""
     if args.hooks and not config.hookless(loop):
         print(f"  {_hook_editor_line(loop, args.admin_token, getattr(args, 'arm', False), False)}")
     if config.sweep_ingress(loop):
         # #2991: nothing to create on GitHub. The sweep is the loop's ears, so it needs the job.
-        if not watch_sweep_ingress.mark_armed(loop):      # armed at birth: opened from now on
-            print(f"  ⚠️ {watch_sweep_ingress.UNMARKED.format(lid=loop['id'])}")
+        if not _sweep_born(args, loop):
+            return 1
         # Warned unless a job is there and verified to run: one that is broken, absent, or
         # that nothing here can vouch for leaves the loop hearing nothing, and says which.
         caveat = sweep_wait.caveat(loop)
@@ -1088,8 +1112,13 @@ def add_init(sub, d, both) -> None:  # noqa: ANN001
     _init_ingress_flags(init)
     _init_turn_flags(init, d)
     init.add_argument("--hooks", action="store_true", help="create the GitHub hooks too, paused until `arm`")
-    init.add_argument("--arm", action="store_true",
+    live = init.add_mutually_exclusive_group()
+    live.add_argument("--arm", action="store_true",
                       help="with --hooks: create them armed (live at once) instead of paused")
+    live.add_argument("--held", action="store_true",
+                      help="install the loop held: on --ingress sweep it is paused until `arm` "
+                           "(it is armed at install otherwise). Repo hooks are created paused "
+                           "already. `setup` passes this")
     init.add_argument("--admin-token", default="",
                       help="login whose credential can create hooks: a token with "
                            "admin:repo_hook or repo, or a GitHub App with Webhooks: Read "

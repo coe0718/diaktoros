@@ -20,6 +20,7 @@ from . import common as cli_common
 from . import install as cli_install
 from . import seat_flags
 from . import setup_fixer
+from . import setup_sweep
 from .prompts import HALF_INSTALLED, STOPPED, _agree, _ask
 from ..config import install_marker
 from ..config import lists
@@ -230,7 +231,8 @@ def _setup_init_argv(args, repo: str, loop_id: str, interactive: bool) -> tuple[
     if (admin and not has_app(admin)
             and util.login_key(admin) not in {util.login_key(x) for x in (reviewer, fixer, reader) if x}):
         admin_file = ask(args.admin_token_file, f"token file for {admin}")
-    argv = ["init", f"--repo={repo}", f"--id={loop_id}", f"--reviewer={reviewer}",
+    # --held: a loop on the sweep is not live until this setup's arm step says so (#3017).
+    argv = ["init", "--held", f"--repo={repo}", f"--id={loop_id}", f"--reviewer={reviewer}",
             f"--reviewer-profile={reviewer_profile}", f"--read-token={reader}", f"--host={host}",
             f"--attribution={attribution}", f"--review-after-ci={after_ci}", *fixer_argv]
     for login, file in ((reviewer, reviewer_file), (fixer, fixer_file), (reader, reader_file),
@@ -660,8 +662,9 @@ def _armed_current(rows: dict) -> bool:
 
 def _arm_step(args, loop_id: str, admin: str, interactive: bool) -> int:
     loop = config.load_id(loop_id)
-    if setup_fixer.live_on_the_sweep(loop):       # armed when installed: nothing to ask
-        return 0
+    swept = setup_sweep.arm_step(args, loop, interactive, _verb)
+    if swept is not None:                         # on the sweep: no hooks to arm (#3017)
+        return swept
     rows = _resume_rows(loop)
     if _armed_current(rows):
         print("   ⏭  skipped arm: armed in the onboarding record, and the hooks are still "

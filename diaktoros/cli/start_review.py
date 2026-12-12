@@ -130,6 +130,30 @@ def _stop(repo: str, redact) -> int:
     return 0
 
 
+def _started(repo: str, reader: str, reviewer: str, author: str, files: dict) -> int:
+    """After ``setup`` returned 0: read the loop back, start it, and say when it reviews.
+    0 when it is the loop that was asked for and it is live, else 1 (or ``arm``'s status)."""
+    from . import setup_command
+    lid = start_loop.loop_id(repo)
+    differs = start_loop.not_as_asked(repo, reader, reviewer, author, files)
+    if differs:
+        print(f"\nsetup finished, but the loop here is not the one this step asked for: "
+              f"{differs}. Nothing more was changed; see `hermes dk status --loop {lid}`.")
+        return 1
+    # The person said yes to this install, its checks passed and it is the loop that was
+    # asked for: start it. Not `setup --arm`, which would arm a loop `setup` only kept.
+    code = setup_command._verb("arm", f"--loop={lid}") if start_loop.held(repo) else 0
+    if code or start_loop.held(repo):
+        print(f"\nThe loop is installed and held: it could not be started, so nothing is "
+              f"delivered yet. What `arm` said is above; when it is fixed: `hermes dk arm "
+              f"--loop {lid}`.")
+        return code or 1
+    print(f"\nThe loop is installed. Open a pull request as {author}, or ask {reviewer} for a "
+          f"review on one. {start_loop.wait(repo)}\nAdding a fixer to this loop is the next rung "
+          "and is not built yet.")
+    return 0
+
+
 def offer(args, answers: dict, token: pathlib.Path, scratch: pathlib.Path, redact,
           interactive: bool) -> int:
     """After ``try`` worked: what this step needs, then the step if the person goes on.
@@ -181,19 +205,10 @@ def offer(args, answers: dict, token: pathlib.Path, scratch: pathlib.Path, redac
             f"--read-token-file={files[reader]}", f"--review-only={author}", f"--host={host}",
             f"--reviewer-profile={answers.get('reviewer_profile') or 'default'}"]
     from . import setup_command
-    code = setup_command._verb("setup", "--yes", *argv)
+    code = setup_command._verb("setup", "--yes", *argv)       # leaves the loop held (#3017)
     again = _line(redact, "hermes dk setup " + " ".join(shlex.quote(part) for part in argv))
     if code:
         print(f"\nThe install did not finish; what it said is above. Re-running is safe, and "
               f"picks up from the token files: `{again}`")
         return code
-    differs = start_loop.not_as_asked(repo, reader, found[1], author, files)
-    if differs:
-        print(f"\nsetup finished, but the loop here is not the one this step asked for: "
-              f"{differs}. Nothing more was changed; see `hermes dk status --loop "
-              f"{start_loop.loop_id(repo)}`.")
-        return 1
-    print(f"\nThe loop is installed. Open a pull request as {author}, or ask {found[1]} for a "
-          f"review on one. {start_loop.wait(repo)}\nAdding a fixer to this loop is the next rung "
-          "and is not built yet.")
-    return 0
+    return _started(repo, reader, found[1], author, files)

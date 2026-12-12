@@ -5,6 +5,10 @@ loop that is already there and applies none of its flags to it, and its exit sta
 steps passed, not whose loop they ran on (#3016 review, F2). So the step looks before it asks
 for anything, reads the loop back after, and says of the wait only what ``doctor``'s own
 checks of the watchdog job can vouch for (#3018).
+
+``setup`` leaves a new loop on the sweep held (#3017). The step starts it itself, with ``arm``,
+and only after the read-back: handing ``setup`` its ``--arm`` would arm whatever loop ``setup``
+kept, which is the one case the read-back exists to catch.
 """
 from __future__ import annotations
 
@@ -62,9 +66,17 @@ def not_as_asked(repo: str, reader: str, reviewer: str, author: str, files: dict
         (f"it reviews the pull requests of {', '.join(sorted(config.reviewed_authors(loop))) or 'nobody'}, "
          f"not {author}'s alone", keys(config.reviewed_authors(loop)) != keys([author])),
         ("its token files are not the ones this step named",
-         tokens != {util.login_key(login): str(path) for login, path in files.items()}),
-        ("it is paused", app_ingress.paused(state_mod.state_for(loop)))) if bad]
+         tokens != {util.login_key(login): str(path) for login, path in files.items()}))
+        if bad]
     return ", ".join(wrong)
+
+
+def held(repo: str) -> bool:
+    """Whether the loop is paused: as ``setup`` leaves a new one (#3017), until it is started."""
+    try:
+        return app_ingress.paused(state_mod.state_for(config.load_id(loop_id(repo))))
+    except config.ConfigError:
+        return True
 
 
 def wait(repo: str) -> str:

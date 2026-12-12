@@ -131,6 +131,10 @@ What it reviews is what a webhook loop would, and no more:
 - a pull request the reviewer is a requested reviewer on, whenever that request is seen;
 - a pull request opened after the loop was armed, once, at the first sweep that sees it.
   "Armed" is the moment you armed it: `init`, `arm`, or the `set` that moved it onto the sweep.
+  `setup` is the exception: it arms only after `doctor` and `selftest` pass, so the `init` it
+  runs installs the loop held (`init --held`: paused, nothing delivered) and its last step
+  starts it, when you say so or with `--arm`. A `setup` that stopped at a failed check leaves
+  the loop paused; `hermes dk arm --loop <id>` starts it once the check is fixed.
   The loop's state keeps that moment, so a pull request opened before the watchdog's first run,
   or before its first run that could list the repository, is still new. GitHub records an
   opening to the second, so "after" means in the second of the arming or later: a pull request
@@ -250,7 +254,7 @@ hermes dk init --repo "<owner>/<repo>" --no-fixer --review-only "<your-login>" \
 ```
 
 `setup --no-fixer` is the same install with `setup`'s later steps (the watchdog job, `doctor`,
-`selftest`, then arming when asked; a loop on the sweep is live once installed, and setup says so): it asks nothing about a fixer, asks whose pull requests
+`selftest`, then arming when asked; a loop on the sweep is held until then): it asks nothing about a fixer, asks whose pull requests
 the loop reviews, and refuses a fixer flag beside it before it writes anything.
 
 It reviews the pull requests of its review-only authors, as described above, and that is all it
