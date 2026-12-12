@@ -116,6 +116,32 @@ class Asks(NoFixer):
         about = [prompt for prompt in asked if "fixer" in prompt.lower()]
         self.assertEqual(len(about), 2, about)             # fix-ci, and the fixer's check
 
+    def test_a_loop_with_a_fixer_is_asked_its_fixers_questions_together_after_the_reviewers(self):
+        """#3014 review F1. The order an interactive setup asks in, nothing pre-supplied: the
+        reviewer's three, then the fixer's five together, then the reader. (Before this change
+        the fixer's login came second, and fix-ci and the check after the reader.)"""
+        asked: list[str] = []
+
+        def answer(prompt=""):
+            asked.append(prompt)
+            return ""
+        flags = ["--dry-run", "--repo", t.REPO, "--id", base.LOOP_ID,
+                 *[f"--{key}={value}" for key, value in self.paths.items()]]
+        with patch.object(builtins, "input", answer), \
+                patch.object(setup_command.sys.stdin, "isatty", return_value=True, create=True):
+            self.setup_cli(*flags)
+        order = ("reviewer GitHub login", "reviewer's Hermes profile",
+                 "token file for the reviewer", "fixer GitHub login", "fixer's Hermes profile",
+                 "token file for the fixer", "Give a failed CI check on a fixer's PR",
+                 "a command the fixer always runs", "reader login", "token file for the reader",
+                 "your gateway's webhook origin")
+        at = [next((i for i, prompt in enumerate(asked) if phrase in prompt), None)
+              for phrase in order]
+        self.assertNotIn(None, at, [phrase for phrase, i in zip(order, at) if i is None])
+        self.assertEqual(at, sorted(at), list(zip(order, at)))
+        self.assertEqual(at[3:8], list(range(at[3], at[3] + 5)), "the fixer's are not together")
+        self.assertEqual(at[2] + 1, at[3], "something is asked between the two seats")
+
     def test_whose_pull_requests_it_reviews_is_asked_in_its_own_words(self):
         flags = [flag for flag in self.flags("--dry-run", review_only=()) if flag != "--yes"]
         asked: list[str] = []
