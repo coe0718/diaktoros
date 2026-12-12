@@ -93,7 +93,7 @@ def act_on_conflicts(loop: dict, st: state_mod.LoopState,
             owed = _queue_turn(loop, st, number, head, base_sha)
         next_review_only = ""
         if review_only:
-            next_review_only = (_granted_next(loop, number, head, author, conflict_live)
+            next_review_only = (_granted_next(loop, st, number, head, author, tip, conflict_live)
                                 if granted else
                                 _review_only_next(loop, st, number, head, author, tip,
                                                   conflict_live))
@@ -111,17 +111,27 @@ def act_on_conflicts(loop: dict, st: state_mod.LoopState,
                                    "pushes are off, so the loop does not resolve it)"))
 
 
-def _granted_next(loop: dict, number: int, head: str, author: str,
-                  conflict_live: dict[int, dict]) -> str:
+def _granted_next(loop: dict, st: state_mod.LoopState, number: int, head: str, author: str,
+                  tip: str | None, conflict_live: dict[int, dict]) -> str:
     """A behind or conflicting granted PR's next step (#2607): its author's, and only a notice
     (``review_grant.NO_PUSH``). A conflict's cause, files and commands come from a dry merge on
-    the host, as for a review-only PR; nothing is pushed, whatever ``review_only_update`` says."""
+    the host, as for a review-only PR, kept per (head, base tip) as that one is (#504, #3021):
+    a sweep that sees the same pair again reads it instead of fetching. Its ``update`` key is
+    False: nothing is pushed, whatever ``review_only_update`` says."""
     live = conflict_live.get(number) or {}
     if live.get("mergeable_state") == "behind":
         return (f"{author}: merge {loop['base']} into the branch, or update it on GitHub "
                 f"({review_grant.NO_PUSH})")
     try:
-        facts = review_only_conflict.assess(loop, number, head, live)
+        base = tip or base_tip(loop) or ""
+        cached = st.review_only_conflict(number, head, base, False) if base else None
+        if cached:
+            facts = cached[0]
+        else:
+            facts = review_only_conflict.assess(loop, number, head, live)
+            if base and "clean" in facts:            # the dry merge ran: keep it for its tip
+                st.review_only_conflict_set(number, head, facts.get("tip") or base, False,
+                                            facts, "")
         return review_only_conflict.message(loop, author, facts) + "; " + review_grant.NO_PUSH
     except Exception as exc:
         log(f"#{number} granted PR conflict facts unavailable: {type(exc).__name__}: {exc}")

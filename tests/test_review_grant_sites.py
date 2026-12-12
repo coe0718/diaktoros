@@ -113,6 +113,30 @@ class Sites(trg.Grants):
         for push in pushes:
             push.assert_not_called()
 
+    def test_a_granted_prs_dry_merge_is_kept_per_head_and_base_tip(self):
+        """#3021: a sweep that sees the same conflicted (head, base tip) again reads the kept
+        dry merge, as a review-only PR's (#504); a new tip or head assesses again."""
+        self.grant()
+        head = self.live["head"]["sha"]
+        live = {**self.live, "mergeable_state": "dirty"}
+        facts = {"fork": False, "clean": False, "conflicted": ["a.py"], "workflows": [],
+                 "error": "", "merged": []}
+        tips = iter(["c" * 40, "c" * 40, "d" * 40, "d" * 40])
+        with mock.patch.object(review_only_conflict, "assess",
+                               return_value=facts) as assess, \
+                mock.patch.object(watch_conflicts, "base_tip", side_effect=lambda loop: next(tips)), \
+                mock.patch.object(watch_conflicts.observer, "notify") as notify:
+            for _ in range(2):
+                watch_conflicts.act_on_conflicts(self.loop, self.st, [(7, head, "", OUTSIDER)],
+                                                 {7: live})
+            self.assertEqual(assess.call_count, 1)
+            self.assertIn(review_grant.NO_PUSH, notify.call_args.kwargs["next_turn"])
+            for _ in range(2):                                   # the base moved
+                watch_conflicts.act_on_conflicts(self.loop, self.st, [(7, head, "", OUTSIDER)],
+                                                 {7: live})
+            self.assertEqual(assess.call_count, 2)
+        self.assertIsNone(self.st.review_only_conflict(7, head, "d" * 40, True))  # never "update"
+
     def test_a_behind_granted_pr_gets_a_notice_and_no_base_merge(self):
         for update_behind in (False, True):
             with self.subTest(update_behind=update_behind):
@@ -189,6 +213,23 @@ class Sites(trg.Grants):
         self.grant()
         self.assertEqual(outside(), [])
 
+    def test_a_granted_pr_gets_the_required_check(self):
+        """#3019 review F1: the check a branch may require (``diaktoros/review``) is decided
+        for a granted PR, not left unposted as "not a loop PR", and passes once it is approved
+        at its head with green CI."""
+        from diaktoros import merge_check
+
+        def decided(reviews, ci_state):
+            return merge_check.decide(ready.assess_kinds(self.loop, self.st, self.live, reviews,
+                                                         ci_state, None))
+        green = ci.CIState(passed=["unit"])
+        approved = [fg.verdict(5) | {"commit_id": fg.HEAD, "state": "APPROVED"}]
+        self.assertEqual(decided(approved, green), (None, "not a loop PR"))   # ungranted
+        self.grant()
+        state, summary = decided([], green)
+        self.assertIsNotNone(state, summary)
+        self.assertNotEqual(summary, "not a loop PR")
+
     def test_unstick_owes_a_granted_pr_its_turn_and_never_a_ruling_at_the_cap(self):
         with mock.patch("diaktoros.pr_hold.read", return_value=(None, "")):
             self.assertIn("the loop owes it no turn",
@@ -247,6 +288,24 @@ class Sites(trg.Grants):
             self.grant()
             self.assertEqual(gate.breach(self.loop, self.st, 7, fg.HEAD, 1, "asked",
                                          escalated=asked), "new")
+
+    def test_the_shadows_dissent_on_a_granted_pr_reaches_the_adjudicator(self):
+        """#3019 review F3: the shadow's escalation of a live granted PR writes its marker
+        (not "no longer current"), and the adjudicator turn's facts take the PR; ungranted,
+        the same dissent is stale and leaves no marker."""
+        dissent = {"by": gate.SHADOW_ESCALATION, "reason": "shadow dissent"}
+        with mock.patch.object(gh, "pr", return_value=self.live), \
+                mock.patch.object(observer, "notify"):
+            self.assertEqual(gate.breach(self.loop, self.st, 7, fg.HEAD, 1, "dissent",
+                                         escalated=dissent), "stale")
+            self.assertFalse(self.st.breach_get(7))
+            self.grant()
+            self.assertEqual(gate.breach(self.loop, self.st, 7, fg.HEAD, 1, "dissent",
+                                         escalated=dissent), "new")
+        marker = self.st.breach_get(7)
+        self.assertEqual((marker["head"], marker["escalated"]["by"]),
+                         (fg.HEAD, gate.SHADOW_ESCALATION))
+        self.assertIn(OUTSIDER, gate.breach_authors(self.loop, marker["escalated"], self.st, 7))
 
     def test_the_sweep_retries_a_granted_prs_pending_ruling(self):
         marker = {"pr": 7, "head": fg.HEAD, "rounds": 1, "reason": "asked",
@@ -322,13 +381,22 @@ class Sites(trg.Grants):
         self.assertTrue(error)                              # held on the review-only pool
 
     def test_a_granted_prs_red_ci_holds_its_review_as_a_review_only_ones(self):
+        """#3019 review F2: a failed required check holds a granted PR's review (no fixer
+        repairs it, and a verdict would spend its cap) until a green rerun; a PR nobody
+        granted is not held that way."""
         row = {"seat": "reviewer", "repo": fg.REPO, "pr": 7, "head": fg.HEAD}
-        with mock.patch.object(ci, "read", return_value=None) as read:
-            turn_holds.TurnHolds()._ci_hold_reason(row, self.loop, self.live, expired=True)
-            read.assert_not_called()                        # not holdable: no CI read
-            self.grant()
-            turn_holds.TurnHolds()._ci_hold_reason(row, self.loop, self.live, expired=True)
-        read.assert_called_once()
+
+        def held(state):
+            with mock.patch.object(ci, "read", return_value=state):
+                return turn_holds.TurnHolds()._ci_hold_reason(row, self.loop, self.live,
+                                                              expired=True)
+        red, green = ci.CIState(failed=["unit"]), ci.CIState(passed=["unit"])
+        self.assertIsNone(held(red))                        # ungranted: not holdable
+        self.grant()
+        reason = held(red)
+        self.assertIn("waiting for CI", reason or "")
+        self.assertIn("no fixer takes a review-only PR", reason)
+        self.assertIsNone(held(green))                      # the rerun passed: it starts
 
     def test_a_granted_prs_events_are_the_loops(self):
         payload = {"action": "synchronize", "repository": {"full_name": fg.REPO},
