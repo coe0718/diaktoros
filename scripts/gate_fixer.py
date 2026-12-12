@@ -35,6 +35,7 @@ from diaktoros import (  # noqa: E402
     gh,
     issue_facts,
     observer,
+    review_grant,
     ruled_round,
     transition,
 )
@@ -98,13 +99,15 @@ def _escalate_instead(loop: dict, st, number: int, pr_head: str, prior: int, pr:
             "accepted")
 
 
-def _author(loop: dict, pr: dict) -> str:
-    """The PR's author, lowercased: one whose PRs the loop reviews, or the gate silences."""
+def _author(loop: dict, st, number: int, pr: dict) -> str:
+    """The PR's author, lowercased: one whose PRs the loop reviews (or under a maintainer's
+    review grant of this PR, #2607), or the gate silences."""
     user = pr.get("user")
     author = user.get("login") if isinstance(user, dict) else None
     author = author.lower() if isinstance(author, str) else ""
-    if author not in config.reviewed_authors(loop):
-        silence(f"PR author {author or 'unknown'} is not an authorized fixer or review-only author")
+    if not review_grant.reviewed(loop, st, number, author):
+        silence(f"PR author {author or 'unknown'} is not an authorized fixer or review-only "
+                "author, and no maintainer granted a review of this PR")
     return author
 
 
@@ -308,8 +311,8 @@ def _live_rejection(loop: dict, st, number: int, pr: dict, review: dict) -> tupl
     if (not isinstance(current, dict) or current.get("number") != number
             or current.get("state") != "open" or current.get("draft")
             or (current.get("base") or {}).get("ref") != loop["base"]
-            or ((current.get("user") or {}).get("login") or "").lower()
-            not in config.reviewed_authors(loop)
+            or not review_grant.reviewed(
+                loop, st, number, ((current.get("user") or {}).get("login") or "").lower())
             or (current.get("head") or {}).get("sha") != pr_head):
         silence("verdict PR is stale or current state is unverified")
     reviews = transition.effective_reviews(loop, st, number, pr_head,
@@ -331,7 +334,8 @@ def _live_rejection(loop: dict, st, number: int, pr: dict, review: dict) -> tupl
 
 def _return_to_author(loop: dict, st, number: int, pr_head: str, prior: int, review: dict,
                       author: str) -> NoReturn:
-    """Return a changes-requested verdict on a review-only author's PR to its author."""
+    """Return a changes-requested verdict on a review-only author's PR (or a granted one,
+    #2607) to its author."""
     # #191: the fixer never touches a review-only author's PR. The verdict goes back to the
     # author (their push and request start the next review). The PR spends no fixer rounds and
     # is never adjudicated; its verdicts still have a cap (review_only_cap).
@@ -392,9 +396,9 @@ def main() -> None:
         ci_event.gate(loop, st, payload)
     pr = gate.pr_of(payload)
     review = _verdict_of(loop, payload)
-    author = _author(loop, pr)
-    review_only = author in config.review_only(loop)
     number = gate.number_of(payload, pr)
+    author = _author(loop, st, number, pr)
+    review_only = review_grant.review_only(loop, st, number, author)     # #2607: or granted
     key = gate.seat_key(loop, number)
     _quarantine_hold(loop, number)
     approved_early = _release_approved_claim(loop, st, key, review)

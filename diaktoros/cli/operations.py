@@ -897,6 +897,8 @@ def cmd_explain(args) -> int:
         for text in findings_mod.lines(st.findings_get(args.pr)):
             print(f"  {'finding:':<12}{text}")
         print(f"  {'escalation:':<12}{report['escalation']}")
+        if report.get("grant"):                               # #2607
+            print(f"  {'grant:':<12}{report['grant']}")
         print(f"  {'hooks:':<12}{report['hooks']}")
         print(f"  {'sweep:':<12}{report['sweep']}")
         if report.get("operator_agents"):                     # #757

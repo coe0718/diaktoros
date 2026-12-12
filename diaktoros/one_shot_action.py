@@ -27,8 +27,8 @@ import threading
 import time
 from types import SimpleNamespace
 
-from . import (cancel_action, escalate_action, gate, gh, issue_deps, review_asks, run_supervisor,
-               state as state_mod)
+from . import (cancel_action, config, escalate_action, gate, gh, issue_deps, review_asks,
+               run_supervisor, state as state_mod)
 from .run_supervisor import views
 from .state.ledger import read_only
 from .util import logged
@@ -627,6 +627,9 @@ def _review(loop, args, emit=print):
         refused = review_asks.grant_another_round(loop, args, pr, head, st, emit)
         if refused is not None:
             return refused
+    refused = _operator_grant(loop, st, pr, emit)
+    if refused is not None:
+        return refused
 
     def queued():
         entry = st.queue_all().get("reviewer", {}).get(key)        # an entry may be junk (#2303)
@@ -641,6 +644,27 @@ def _review(loop, args, emit=print):
         st, args.pr, head, reconsider,
         lambda: _ask_gate(loop, args, st, key, head, before, queued, payload, emit),
         lambda: _reviewer_runs(loop["repo"], args.pr, head, run_supervisor.RECONSIDER_KEY))
+
+
+def _operator_grant(loop, st, pr, emit):
+    """#2607: the operator's review of a PR the loop doesn't serve is a maintainer's grant of a
+    review of that one PR (``review_grant``), recorded before the gate runs. The exit code when
+    it can't be granted (nothing is asked for), else None."""
+    from . import review_grant
+    number = pr.get("number")
+    author = str((pr.get("user") or {}).get("login") or "").lower()
+    if review_grant.reviewed(loop, st, number, author):
+        return None
+    logins = config.operator_logins(loop)
+    why = ("it is the operator's own PR: an author can't grant a review of their own PR"
+           if author in logins else review_grant.refusal(loop, pr, logins[0] if logins else ""))
+    if why:
+        emit(f"#{number}: no review granted: {why}; nothing started")
+        return 1
+    review_grant.grant(loop, st, pr, logins[0] if logins else "the operator")
+    emit(f"#{number}: a review of {author}'s PR granted (#2607): reviewed as a review-only "
+         "PR, never handed to the fixer, and its code runs in the reviewer's sandbox")
+    return None
 
 
 def _ask_gate(loop, args, st, key, head, before, queued, payload, emit) -> int:

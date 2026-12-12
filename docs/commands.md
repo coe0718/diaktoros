@@ -2120,7 +2120,17 @@ The real reviewer gate decides, fed a `ready_for_review` event built from the li
 rules are the webhook's: open, not a draft, a fixer's PR on the loop's base, no verdict or run
 already at this head, and the verdict cap. It makes no GitHub write; the review itself is the only
 write, as usual. It prints `review queued` (exit 0), or `no review started —` and the gate's own
-reason (exit 1). Exit 2 when:
+reason (exit 1).
+
+**An outside contributor's PR (#2607).** On a PR whose author is neither a fixer nor review-only,
+`review` first records your grant of a review of that one PR (it prints `a review of <author>'s
+PR granted`), as a maintainer's request for the reviewer seat on GitHub does. The PR is then
+served as a review-only PR: reviewed, a change request goes back to its author (never to the
+fixer), under `review_only_cap`, and its author may ask again after a push. The author is not added
+to `review_only`, so their next PR is not served. The grant lets the PR's code run in the
+reviewer's sandbox (no network, read-only), where its tests run. The host never pushes to a
+granted PR. No grant for your own PR or for a fork PR (not reviewable yet); `explain` names the
+grant and who made it. Exit 2 when:
 - the loop or the PR cannot be read, or several loops are configured and no `--loop` names one;
 - `--reconsider` and `--another-round` are both given (`--reconsider and --another-round ask for
   different things; use one`): it is refused before any gate runs;
