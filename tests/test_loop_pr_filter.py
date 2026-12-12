@@ -60,13 +60,14 @@ class Sweeps(unittest.TestCase):
 
     def test_each_sweep_takes_the_filter_from_config_loop_pr(self):
         # One filter, as the watchdog's two PR loops already use (#1442): a sweep that spells it
-        # again can drift from the others.
+        # again can drift from the others. It is ``config.loop_pr`` through ``served_pr``.
         for rel in ("diaktoros/ci_fix.py", "diaktoros/stale_approval.py"):
             tree = ast.parse((ROOT / rel).read_text())
             sweep = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "sweep")
             called = {ast.unparse(n.func) for n in ast.walk(sweep) if isinstance(n, ast.Call)}
             with self.subTest(rel):
-                self.assertIn("config.loop_pr", called)
+                # #2607: ``review_grant.served_pr`` is ``config.loop_pr`` or a granted PR.
+                self.assertIn("review_grant.served_pr", called)
                 self.assertNotIn("config.reviewed_authors", called)
 
 

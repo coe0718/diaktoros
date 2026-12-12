@@ -57,8 +57,9 @@ def sweep(loop: dict, st, prs: list, log=lambda _msg: None) -> list[int]:
         return []
     db = production_ledger()
     moved = []
+    from . import review_grant
     for pr in prs:
-        if (listed := config.loop_pr(loop, pr)) is None:
+        if (listed := review_grant.served_pr(loop, st, pr)) is None:   # #2607: or granted
             continue
         number, head, _author = listed
         ruling = views.ruling_row(db, loop["repo"], number)

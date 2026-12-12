@@ -55,6 +55,12 @@ def _read_marker(st, loop, number):
     return marker
 
 
+def _served(loop, st, number, author) -> bool:
+    """A fixer's PR, a review-only author's, or one a maintainer granted (#1165, #2607)."""
+    from . import review_grant
+    return author in loop["fixers"] or review_grant.review_only(loop, st, number, author)
+
+
 def _escalation_decision(loop, number, *, live=None):
     """The single read-only selector for both operator interfaces.
 
@@ -79,16 +85,16 @@ def _escalation_decision(loop, number, *, live=None):
     details["head"] = head
     author = str((pr.get("user") or {}).get("login") or "").lower()
     say = f"#{number} @ {head[:7]}"
+    st = state_mod.state_for(loop)
     if (pr.get("state") != "open" or pr.get("draft") or len(head) != 40
             or any(c not in "0123456789abcdefABCDEF" for c in head)
             or (pr.get("base") or {}).get("ref") != loop["base"]
-            or (author not in loop["fixers"] and author not in config.review_only(loop))):
+            or not _served(loop, st, number, author)):
         # #1165: only authors the reviewer reviews, since escalation needs a verdict at the head.
         # A maintainer's PR gets none unless they are review-only too (then it is eligible here).
         eligible = ", ".join([*loop["fixers"], *sorted(config.review_only(loop))])
         return refuse(f"{say}: refused — only an open, ready PR by a fixer or review-only author "
-                      f"({eligible}) on {loop['base']} can be escalated")
-    st = state_mod.state_for(loop)
+                      f"({eligible}) or granted on {loop['base']} can be escalated")
     reviews = transition.effective_reviews(loop, st, number, head, gh.reviews(loop, number))
     if not isinstance(reviews, list):
         return refuse(f"{say}: the reviews could not be read — nothing escalated", 2)

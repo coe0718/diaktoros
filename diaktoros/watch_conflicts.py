@@ -10,7 +10,8 @@ import re
 import time
 
 from diaktoros import base_merge, config, conflict_person, gate, gh, merge_only, observer, pr_hold
-from diaktoros import behind_declined, review_only_conflict, ruled_round, safe_push, watch_mode
+from diaktoros import behind_declined, review_grant, review_only_conflict, ruled_round, safe_push
+from diaktoros import watch_mode
 from diaktoros import state as state_mod
 from diaktoros.util import log
 
@@ -24,15 +25,16 @@ UNDECIDED = merge_only.UNDECIDED_WHY
 MERGEABILITY_WAIT_S = 5.0
 
 
-def mergeability(loop: dict, live, head: str, author: str) -> str:
+def mergeability(loop: dict, live, head: str, author: str, granted: bool = False) -> str:
     """``conflict``, ``unknown`` (GitHub has not computed it yet) or ``""`` for a loop PR read
     live at ``head``. A PR that merely fell behind counts as a conflict too, when the host may
     update it: a review-only one with ``review_only_update``, any other with ``update_behind``
-    (``base_merge``, #1785)."""
+    (``base_merge``, #1785); and a ``granted`` one (#2607), which the host never updates, so
+    that its author hears it is behind (``_review_only_next``)."""
     if not isinstance(live, dict) or (live.get("head") or {}).get("sha") != head:
         return ""
-    update = (config.review_only_update(loop) if author in config.review_only(loop)
-              else config.update_behind(loop))
+    update = (True if granted else config.review_only_update(loop)
+              if author in config.review_only(loop) else config.update_behind(loop))
     stale = ("dirty", "behind") if update else ("dirty",)
     if live.get("mergeable_state") in stale:
         return "conflict"
@@ -42,7 +44,7 @@ def mergeability(loop: dict, live, head: str, author: str) -> str:
 
 
 def recheck_unknown(loop: dict, unknown: list[tuple[int, str, str]],
-                    conflict_live: dict[int, dict]) -> list[tuple[int, str, str, str]]:
+                    conflict_live: dict[int, dict], st=None) -> list[tuple[int, str, str, str]]:
     """Re-read, once and after one shared wait, the PRs whose mergeability was not computed yet:
     otherwise a conflict a merge just caused waits for the next sweep."""
     if not unknown:
@@ -52,7 +54,8 @@ def recheck_unknown(loop: dict, unknown: list[tuple[int, str, str]],
     found = []
     for number, head, author in unknown:
         live = gh.pr(loop, number)
-        if mergeability(loop, live, head, author) == "conflict":
+        granted = st is not None and review_grant.granted_only(loop, st, number, author)
+        if mergeability(loop, live, head, author, granted) == "conflict":
             found.append((number, head, str((live.get("base") or {}).get("sha") or ""), author))
             conflict_live[number] = live
     return found
@@ -69,8 +72,10 @@ def act_on_conflicts(loop: dict, st: state_mod.LoopState,
     resolving = config.unattended_fixer_push_enabled(loop)
     tip = base_tip(loop) if resolving and conflicts else None
     for number, head, _pr_base_sha, author in conflicts:
-        # A review-only author's PR (#191) is never the fixer's, a conflict included.
-        review_only = author in config.review_only(loop)
+        # A review-only author's PR (#191) is never the fixer's, a conflict included; nor is a
+        # granted one (#2607), which the host never pushes to either.
+        granted = review_grant.granted_only(loop, st, number, author)
+        review_only = granted or author in config.review_only(loop)
         # The turn is pinned to the base branch's tip, not the PR's ``base.sha``: GitHub leaves
         # that at the base commit of the PR's last update, so a conflict a later merge caused
         # would be merged against a base that never conflicted ("nothing to resolve").
@@ -88,7 +93,10 @@ def act_on_conflicts(loop: dict, st: state_mod.LoopState,
             owed = _queue_turn(loop, st, number, head, base_sha)
         next_review_only = ""
         if review_only:
-            next_review_only = _review_only_next(loop, st, number, head, author, tip, conflict_live)
+            next_review_only = (_granted_next(loop, number, head, author, conflict_live)
+                                if granted else
+                                _review_only_next(loop, st, number, head, author, tip,
+                                                  conflict_live))
             if next_review_only is None:
                 continue
         # Keyed by head (the observer dedups on it): a new push that still conflicts is a new
@@ -101,6 +109,23 @@ def act_on_conflicts(loop: dict, st: state_mod.LoopState,
                                    "come back to you)" if resolving else
                                    f"you: merge {loop['base']} into the branch (unattended fixer "
                                    "pushes are off, so the loop does not resolve it)"))
+
+
+def _granted_next(loop: dict, number: int, head: str, author: str,
+                  conflict_live: dict[int, dict]) -> str:
+    """A behind or conflicting granted PR's next step (#2607): its author's, and only a notice
+    (``review_grant.NO_PUSH``). A conflict's cause, files and commands come from a dry merge on
+    the host, as for a review-only PR; nothing is pushed, whatever ``review_only_update`` says."""
+    live = conflict_live.get(number) or {}
+    if live.get("mergeable_state") == "behind":
+        return (f"{author}: merge {loop['base']} into the branch, or update it on GitHub "
+                f"({review_grant.NO_PUSH})")
+    try:
+        facts = review_only_conflict.assess(loop, number, head, live)
+        return review_only_conflict.message(loop, author, facts) + "; " + review_grant.NO_PUSH
+    except Exception as exc:
+        log(f"#{number} granted PR conflict facts unavailable: {type(exc).__name__}: {exc}")
+        return f"{author}: merge {loop['base']} into the branch ({review_grant.NO_PUSH})"
 
 
 def _review_only_next(loop: dict, st: state_mod.LoopState, number: int, head: str, author: str,
@@ -245,20 +270,21 @@ def scan_conflicts(loop: dict, st: state_mod.LoopState) -> int:
     conflict_live: dict[int, dict] = {}
     unknown: list[tuple[int, str, str]] = []
     for pr in prs:
-        if (listed := config.loop_pr(loop, pr)) is None:
+        if (listed := review_grant.served_pr(loop, st, pr)) is None:   # #2607: or granted
             continue
         number, head, author = listed
         hold, hold_error = pr_hold.read(loop, number)
         if hold or hold_error:
             continue                          # a held or unreadable hold: the sweep's to judge
         live = gh.pr(loop, number)
-        verdict = mergeability(loop, live, head, author)
+        verdict = mergeability(loop, live, head, author,
+                               review_grant.granted_only(loop, st, number, author))
         if verdict == "conflict":
             conflicts.append((number, head, str((live.get("base") or {}).get("sha") or ""), author))
             conflict_live[number] = live
         elif verdict == "unknown":
             unknown.append((number, head, author))
-    conflicts += recheck_unknown(loop, unknown, conflict_live)
+    conflicts += recheck_unknown(loop, unknown, conflict_live, st)
     act_on_conflicts(loop, st, conflicts, conflict_live)
     observer.flush(loop, st, wait_s=0 if watch_mode.TEST else observer.digest_wait(loop))
     log(f"conflict scan: {len(conflicts)} conflicted PR(s) acted on")

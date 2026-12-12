@@ -38,6 +38,7 @@ from diaktoros import (  # noqa: E402
     merge_check,
     observer,
     review_asks,
+    review_grant,
     review_kick,
     state as state_mod,
     transition,
@@ -123,8 +124,9 @@ def refresh_declined(payload: dict) -> None:
         author = ((pr.get("user") or {}).get("login") or "").lower()
         # A PR outside the loop gets no check: don't spend reads on its events. The base is not
         # asked: the sweep judges a stacked child too (ready.py), so its push gets a check now.
-        if loop and number and head and author in config.reviewed_authors(loop):
-            merge_check.refresh_new_head(loop, state_mod.state_for(loop), int(number), head)
+        st = state_mod.state_for(loop) if loop else None
+        if loop and number and head and review_grant.reviewed(loop, st, number, author):   # #2607
+            merge_check.refresh_new_head(loop, st, int(number), head)
     except Exception as exc:  # noqa: BLE001 - the gate's answer is already decided
         log(f"merge check not refreshed for a declined event: {type(exc).__name__}: {exc}")
 
@@ -134,6 +136,11 @@ def loop_worked_on(loop: dict, st, number: int, pr: dict) -> bool:
     author = ((pr or {}).get("user") or {}).get("login") or ""
     if author.lower() in config.reviewed_authors(loop):
         return True
+    try:                                    # #2607: a granted PR; unreadable, the rest decides
+        if review_grant.granted(st, number, author.lower()):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
     try:
         if st.breach_get(number) or st.transition_get(number):
             return True
@@ -251,10 +258,11 @@ def on_edited(payload: dict, loop: dict, st, pr: dict) -> None:
     silence("base edit observed — no reviewer run")
 
 
-def check_requester(payload: dict, loop: dict, pr: dict, sender: str) -> None:
+def check_requester(payload: dict, loop: dict, st, pr: dict, sender: str) -> None:
     """A ``review_requested`` event counts only when it names this seat and comes from a fixer,
-    the reviewer, a loop maintainer (#375) or a review-only author on their own PR (#191);
-    otherwise it ends the gate with ``silence``."""
+    the reviewer, a loop maintainer (#375) or a review-only author on their own PR (#191), or on
+    their PR under a maintainer's review grant (#2607); otherwise it ends the gate with
+    ``silence``."""
     # Only an explicit request for THIS seat counts, and only from the fixer side or a loop
     # maintainer (#375): a request aimed at another reviewer, or from a stranger, is
     # somebody else's business.
@@ -262,25 +270,30 @@ def check_requester(payload: dict, loop: dict, pr: dict, sender: str) -> None:
     if requested != loop["reviewer_seat"]:
         silence(f"review requested from {requested or 'nobody'} — not this seat")
     # A review-only author (#191) may ask again for a review of their own PR.
-    own = sender in config.review_only(loop) and sender == (
-        ((pr.get("user") or {}).get("login") or "").lower())
+    own = sender == ((pr.get("user") or {}).get("login") or "").lower() and \
+        review_grant.review_only(loop, st, gate.number_of(payload, pr), sender)
     if (sender not in set(loop["fixers"]) and sender not in loop["reviewers"]
             and sender not in config.maintainers(loop) and not own):
         silence(f"sender {sender or 'unknown'} is not a fixer, the reviewer or a maintainer "
                 "(maintainers)")
 
 
-def eligible_author(loop: dict, pr: dict) -> str:
-    """The event snapshot's eligibility (not a draft, on the loop's base, by a reviewed author):
-    returns the author's lowercased login, or ends the gate with ``silence``."""
+def eligible_author(loop: dict, st, number: int, pr: dict, granter: str = "") -> str:
+    """The event snapshot's eligibility (not a draft, on the loop's base, by a reviewed author or
+    under a maintainer's grant, #2607): returns the author's lowercased login, or ends the gate
+    with ``silence``. ``granter``: the maintainer whose request for this seat this is, or ''."""
     if pr.get("draft"):
         silence("draft PR")
     if (pr.get("base") or {}).get("ref") != loop["base"]:
         silence(f"base is not {loop['base']}")
     author = ((pr.get("user") or {}).get("login") or "").lower()
-    if author not in config.reviewed_authors(loop):
+    if granter and review_grant.grant(loop, st, pr, granter):
+        log(f"#{number}: {granter} granted a review of {author}'s PR (#2607)")
+    if not review_grant.reviewed(loop, st, number, author):
+        why = review_grant.refusal(loop, pr, granter) if granter else ""
         silence(f"author {author or 'unknown'} is not a fixer or a review-only author for "
-                "this loop")
+                "this loop, and no maintainer granted a review of this PR"
+                + (f" ({why})" if why else ""))
     return author
 
 
@@ -299,8 +312,8 @@ def live_pr(loop: dict, st, number: int, head: str, pr: dict) -> tuple[dict, str
         silence("review trigger is stale or current PR is unavailable")
     # Eligibility must be judged against current facts, not only the old snapshot.
     if (current.get("draft") or (current.get("base") or {}).get("ref") != loop["base"]
-            or ((current.get("user") or {}).get("login") or "").lower()
-            not in config.reviewed_authors(loop)):
+            or not review_grant.reviewed(
+                loop, st, number, ((current.get("user") or {}).get("login") or "").lower())):
         silence("current PR is no longer eligible for this review")
     snapshot_base_sha = (pr.get("base") or {}).get("sha")
     # Only a stacked base's generation decides which diff is under review; trunk moving on
@@ -358,7 +371,7 @@ def check_caps(loop: dict, st, number: int, head: str, reviews: list, action: st
     rounds = len(gate.verdicts(reviews, loop))
     # A review-only author's PR (#191) spends no fixer rounds and is never adjudicated: the author
     # answers each verdict by pushing and asking again, up to its own verdict cap (review_only_cap).
-    if author in config.review_only(loop):
+    if review_grant.review_only(loop, st, number, author):     # #2607: or granted
         review_only_cap(loop, st, number, head, rounds, reviews, action, sender, current)
     elif rounds >= ruled_round.cap(loop, number, head):     # #2793: +1 after a ruled round
         breach_at_cap(loop, st, number, head, rounds)
@@ -389,9 +402,11 @@ def decide(payload: dict, reconsider: str | None = None) -> None:
 
     sender = ((payload.get("sender") or {}).get("login") or "").lower()
     if action == "review_requested":
-        check_requester(payload, loop, pr, sender)
-    author = eligible_author(loop, pr)
+        check_requester(payload, loop, st, pr, sender)
     number = gate.number_of(payload, pr)
+    granter = sender if (action == "review_requested"
+                         and sender in config.maintainers(loop)) else ""
+    author = eligible_author(loop, st, number, pr, granter)
     head = gate.head_of(pr)
     current, fresh_key = live_pr(loop, st, number, head, pr)
 
