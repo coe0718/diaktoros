@@ -78,7 +78,9 @@ class EveryAgeDecision(unittest.TestCase):
     def stall_kind(self, submitted, push_enabled=True, disputed=None):
         latest = with_time({"state": "CHANGES_REQUESTED", "user": {"login": "r"}},
                            "submitted_at", submitted)
-        c = SimpleNamespace(loop=LOOP, st=SimpleNamespace(), breach={}, grace={"fixer": GRACE_MIN},
+        # The sweep reads a granted PR's record for an author the config doesn't serve (#2607).
+        st = SimpleNamespace(dir=Path("/nonexistent"), kv_get=lambda path, default: default)
+        c = SimpleNamespace(loop=LOOP, st=st, breach={}, grace={"fixer": GRACE_MIN},
                             current_heads={"7": {"observed_at": None}}, watch={},
                             now=time.time())
         gate, config = watchdog.gate, watchdog.config

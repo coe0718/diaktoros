@@ -128,7 +128,8 @@ def assess_kinds(loop: dict, st, pr: dict, reviews, ci_state,
         return [(PENDING, "head missing or malformed")]
     if pr.get("draft"):
         add(PENDING, "draft PR")
-    if author not in config.reviewed_authors(loop):
+    from . import review_grant
+    if not review_grant.reviewed(loop, st, number, author):                  # #2607: or granted
         add(OUTSIDE, f"author {author or '?'} is not one of this loop's fixers or review-only authors")
 
     i = len(why)

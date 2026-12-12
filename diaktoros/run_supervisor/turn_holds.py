@@ -35,13 +35,15 @@ class TurnHolds:
         # review-only turns share daily_turns. So the author is classified before any turn cap.
         ro_cap = config.review_only_daily(loop) if row['seat'] == 'reviewer' else None
         ro_turn = False
-        if ro_cap is not None and config.review_only(loop):
+        from .. import review_grant, state as state_mod
+        st = state_mod.state_for(loop) if ro_cap is not None else None
+        if ro_cap is not None and (config.review_only(loop) or review_grant.entry(st, row['pr'])):
             live_pr = gh.api(loop, f'/repos/{row["repo"]}/pulls/{row["pr"]}',
                              login=loop["read_token"])
             if not isinstance(live_pr, dict):
                 raise run_supervisor.RetryableError("PR unreadable before launch (GitHub read failed)")
             ro_author = str(((live_pr.get("user") or {}).get("login")) or "").lower()
-            ro_turn = ro_author in config.review_only(loop)
+            ro_turn = review_grant.review_only(loop, st, row['pr'], ro_author)   # #2607: or granted
         if ro_turn:
             if pacing.turns_today(loop['id'], pacing.REVIEW_ONLY_SEAT) >= ro_cap:
                 _turns._cap_held(turn, pacing.REVIEW_ONLY_SEAT, ro_cap)
@@ -103,7 +105,8 @@ class TurnHolds:
                 row['head'], f"conflicts with {base or 'its base'} — GitHub runs no CI on it")
         author = (str(((queued.get("user") or {}).get("login")) or "")
                   if isinstance(queued, dict) else "")
-        review_only = author.lower() in config.review_only(loop)
+        from .. import review_grant
+        review_only = review_grant.review_only_at(loop, row['pr'], author.lower())   # #2607
         # Red CI no review answers: no fixer pushes here, or the fixer's CI fixes are done.
         holdable = review_only or ci_fix.fixable(loop, author)
         if expired and not holdable:

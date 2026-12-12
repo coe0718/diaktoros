@@ -58,6 +58,42 @@ def review_only(loop: dict, st, number, author: str) -> bool:
     return granted(st, number, author)
 
 
+def review_only_at(loop: dict, number, author: str) -> bool:
+    """``review_only``, opening the loop's state only for an author the config doesn't serve:
+    for a caller that has no state at hand (a fixer's PR never needs one)."""
+    if author in config.reviewed_authors(loop) or not author:
+        return author in config.review_only(loop)
+    if not loop.get("state_dir"):        # no state, no grants (every configured loop has one)
+        return False
+    from . import state as state_mod
+    return granted(state_mod.state_for(loop), number, author)
+
+
+def granted_only(loop: dict, st, number, author: str) -> bool:
+    """Whether PR ``number`` is served by a grant alone: its author isn't a fixer or a
+    review-only author, and a maintainer granted it. The grants are read only then."""
+    return author not in config.reviewed_authors(loop) and granted(st, number, author)
+
+
+NO_PUSH = ("a granted PR: the host never pushes to it; a behind or conflicting head waits for "
+           "its author")
+
+
+def served_pr(loop: dict, st, pr) -> tuple[int, str, str] | None:
+    """``config.loop_pr``, or a granted PR's ``(number, head, author)`` on the same terms (not
+    a draft, on the loop's base, with a number and a head): the PRs the sweeps judge (#2607
+    part 2). The grants are read only for a PR the config doesn't serve."""
+    listed = config.loop_pr(loop, pr)
+    if listed is not None or not isinstance(pr, dict) or pr.get("draft"):
+        return listed
+    author = str((pr.get("user") or {}).get("login") or "").lower()
+    number, head = pr.get("number"), (pr.get("head") or {}).get("sha") or ""
+    if ((pr.get("base") or {}).get("ref") != loop["base"] or not number or not head
+            or not granted(st, number, author)):
+        return None
+    return number, head, author
+
+
 def fork(loop: dict, pr: dict) -> bool:
     """Whether ``pr``'s head is in another repository than the loop's."""
     head_repo = str((((pr.get("head") or {}).get("repo") or {}).get("full_name")) or "")
@@ -104,4 +140,4 @@ def line(st, number) -> str:
         return ""
     return (f"{found.get('by') or 'a maintainer'} granted a review of {found['author']}'s PR at "
             f"{str(found.get('head') or '')[:7]} ({found.get('at') or 'time unknown'}): served "
-            "as review-only, never the fixer's")
+            "as review-only, never the fixer's; " + NO_PUSH)

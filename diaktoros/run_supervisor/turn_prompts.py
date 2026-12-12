@@ -124,10 +124,11 @@ def _standing_section(loop: dict, seat: str, steps: int | None = None) -> str:
 def _reviewer_facts(loop: dict, row, change, counted, facts: dict) -> tuple:
     """Add the reviewer's facts to ``facts`` (who answers the verdict, the round, the issue
     labels) and return the fixer's published answers with a note when they were unreadable."""
-    from .. import config, gh
-    # A review-only PR has no fixer: its author answers the verdict (#191). Only a login on
-    # the validated review-only list is named, never free GitHub text.
-    if change is not None and change.author in config.review_only(loop):
+    from .. import gh, review_grant
+    # A review-only PR has no fixer: its author answers the verdict (#191), a granted PR's too
+    # (#2607). Only a login on the validated review-only list, or the one a maintainer's grant
+    # recorded, is named, never free GitHub text.
+    if change is not None and review_grant.review_only_at(loop, row['pr'], change.author):
         facts['fixer_agent'] = f"the PR's author ({change.author})"
     facts['round'] = len(counted) + 1 if counted is not None else 'unknown (reviews unreadable)'
     facts['issue_labels'] = issue_labels_fact(loop)

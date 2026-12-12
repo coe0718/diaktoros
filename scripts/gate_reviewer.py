@@ -124,8 +124,9 @@ def refresh_declined(payload: dict) -> None:
         author = ((pr.get("user") or {}).get("login") or "").lower()
         # A PR outside the loop gets no check: don't spend reads on its events. The base is not
         # asked: the sweep judges a stacked child too (ready.py), so its push gets a check now.
-        if loop and number and head and author in config.reviewed_authors(loop):
-            merge_check.refresh_new_head(loop, state_mod.state_for(loop), int(number), head)
+        st = state_mod.state_for(loop) if loop else None
+        if loop and number and head and review_grant.reviewed(loop, st, number, author):   # #2607
+            merge_check.refresh_new_head(loop, st, int(number), head)
     except Exception as exc:  # noqa: BLE001 - the gate's answer is already decided
         log(f"merge check not refreshed for a declined event: {type(exc).__name__}: {exc}")
 
@@ -135,6 +136,11 @@ def loop_worked_on(loop: dict, st, number: int, pr: dict) -> bool:
     author = ((pr or {}).get("user") or {}).get("login") or ""
     if author.lower() in config.reviewed_authors(loop):
         return True
+    try:                                    # #2607: a granted PR; unreadable, the rest decides
+        if review_grant.granted(st, number, author.lower()):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
     try:
         if st.breach_get(number) or st.transition_get(number):
             return True

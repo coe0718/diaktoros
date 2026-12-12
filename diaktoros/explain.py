@@ -13,6 +13,7 @@ from .gate import decisions as gate_decisions
 from .gate import failures as gate_failures
 from . import run_supervisor
 from . import drain, explain_next, explain_red_ci, explain_ruling, situation, transition
+from . import review_grant
 from . import state as state_mod
 from .util import iso_at
 
@@ -363,8 +364,8 @@ def explain_facts(loop: dict, number: int) -> dict:
         receipts_error = f"{type(exc).__name__}: {exc}"
     ro_conflict = None
     if (isinstance(pr, dict) and pr.get("mergeable_state") == "dirty" and isinstance(head, str)
-            and head and str(((pr.get("user") or {}).get("login")) or "").lower()
-            in config.review_only(loop)):
+            and head and review_grant.review_only_at(loop, number, str(((        # #2607
+                pr.get("user") or {}).get("login")) or "").lower())):
         try:    # a dry merge in a private repository; nothing is pushed
             from . import review_only_conflict
             ro_conflict = review_only_conflict.assess(loop, number, head, pr)
@@ -959,7 +960,7 @@ def _state_line(c) -> None:
             bits.append(f"CONFLICTS with {c.base or 'its base'} — merge {c.base or 'the base'} into "
                         "the branch")
             facts_ro = c.facts.get("review_only_conflict")
-            if c.author in config.review_only(c.loop) and isinstance(facts_ro, dict):
+            if c.review_only and isinstance(facts_ro, dict):         # #2607: or granted
                 # The same facts the watchdog's notice carries (review-only, #412).
                 from . import review_only_conflict
                 bits.append(review_only_conflict.cause(c.loop, facts_ro) + "; "

@@ -2130,8 +2130,11 @@ PR granted`), as a maintainer's request for the reviewer seat on GitHub does. Th
 served as a review-only PR: reviewed, a change request goes back to its author (never to the
 fixer), under `review_only_cap`, and its author may ask again after a push. The author is not added
 to `review_only`, so their next PR is not served. The grant lets the PR's code run in the
-reviewer's sandbox (no network, read-only), where its tests run. The host never pushes to a
-granted PR. No grant for your own PR or for a fork PR (not reviewable yet); `explain` names the
+reviewer's sandbox (no network, read-only), where its tests run. The rest of the loop serves it
+as a review-only PR too: the watchdog's stall and conflict notices, the CI notice, `ready`,
+`unstick`, `escalate`, and the review-only turn pool (`review_only_daily`). The host never pushes
+to a granted PR: `update_behind` and `review_only_update` skip it, and a behind or conflicting
+head gets its author a notice instead. No grant for your own PR or for a fork PR (not reviewable yet); `explain` names the
 grant and who made it. Exit 2 when:
 - the loop or the PR cannot be read, or several loops are configured and no `--loop` names one;
 - `--reconsider` and `--another-round` are both given (`--reconsider and --another-round ask for

@@ -469,7 +469,9 @@ def authorize_adjudicator(loop: dict, *, repo: str, number: int, head: str, bran
     authors = {f.casefold() for f in loop.get("fixers") or () if isinstance(f, str)}
     if review_only:
         authors |= {a.casefold() for a in config.review_only(loop)}
-    if not isinstance(author, str) or author.casefold() not in authors:
+    from .. import review_grant     # #2607: with review_only, a granted PR's author too
+    if not isinstance(author, str) or (author.casefold() not in authors and not (
+            review_only and review_grant.review_only_at(loop, number, author.lower()))):
         raise BrokerDenied("PR author is not an authorized fixer"
                            + (" or a review-only author" if review_only else ""))
     return login

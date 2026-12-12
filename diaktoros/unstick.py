@@ -26,7 +26,7 @@ import sqlite3
 
 from . import (config, fix_rescue, gate, gh, merge_only, pr_hold, review_kick, ruled_round,
                run_supervisor)
-from . import state as state_mod
+from . import review_grant, state as state_mod
 from . import transition, util
 from .run_supervisor import views
 
@@ -56,17 +56,18 @@ def decide(loop: dict, number: int, pr) -> dict:
     if pr.get("state") != "open" or (pr.get("base") or {}).get("ref") != loop["base"]:
         return _out(1, f"{tag}: not an open PR on {loop['base']} — nothing to unstick")
     author = ((pr.get("user") or {}).get("login") or "").lower()
-    if pr.get("draft") or author not in config.reviewed_authors(loop):
+    st = state_mod.state_for(loop)
+    if pr.get("draft") or not review_grant.reviewed(loop, st, number, author):   # #2607
         # Both gates refuse these before anything else (``eligible_author``): no turn is owed.
         why = "a draft" if pr.get("draft") else (f"by {author or 'an unknown author'}, not a "
-                                                 "fixer or review-only author for this loop")
+                                                 "fixer or review-only author for this loop, "
+                                                 "nor a PR a maintainer granted")
         return _out(1, f"{at}: {why} — the loop owes it no turn")
     hold, hold_error = pr_hold.read(loop, number)
     if hold_error:
         return _out(2, f"{tag}: whether a maintainer holds it could not be read — nothing done")
     if hold:
         return _out(1, f"{at}: a maintainer holds it — release the hold first")
-    st = state_mod.state_for(loop)
     try:
         step = _step(loop, st, number, head, pr)
     except LedgerUnread as exc:
@@ -119,7 +120,7 @@ def _owed(loop: dict, st, number: int, head: str, pr: dict, reviews: list, lates
     at = f"[{loop['id']}] #{number} @ {head[:7]}"
     state = gh.review_state(latest) if latest is not None else ""
     author = ((pr.get("user") or {}).get("login") or "").lower()
-    review_only = author in config.review_only(loop)
+    review_only = review_grant.review_only(loop, st, number, author)      # #2607: or granted
     spent = len(gate.verdicts(reviews, loop))
     if state == "APPROVED":
         return 1, f"{at}: approved — nothing is owed; the merge is yours"

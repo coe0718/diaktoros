@@ -81,12 +81,12 @@ def adjudication_state(loop: dict | None, row, ledger=None) -> tuple[str, dict]:
     # escalation keeps its rules: a fixer's PR, not approved at the head, cap spent or escalated.
     shadow = (isinstance(marker, dict) and marker.get('head') == row['head']
               and (marker.get('escalated') or {}).get('by') == gate.SHADOW_ESCALATION)
-    from .. import config
     operator = (isinstance(marker, dict) and marker.get('head') == row['head']
                 and (marker.get('escalated') or {}).get('by') == gate.OPERATOR_ESCALATION)
-    allowed = (set(config.reviewed_authors(loop)) if shadow else set(loop.get('fixers') or ()))
-    if operator:
-        allowed |= config.review_only(loop)
+    # Shadow and operator rulings: the authors ``gate.breach`` parks, a granted PR's too (#2607).
+    allowed = (gate.breach_authors(loop, marker.get('escalated'), state_mod.state_for(loop),
+                                   row['pr']) if shadow or operator
+               else set(loop.get('fixers') or ()))
     if not author or author.lower() not in allowed:
         return 'superseded', {}
     # A retarget hold counts only receipted post-boundary verdicts: an old approval neither
