@@ -43,7 +43,7 @@
     "diaktoros/doctor/route_checks.py::check_route": 81,
     "diaktoros/doctor/seat_checks.py::check_seat_extras": 111,
     "diaktoros/escalate_action.py::_escalate": 94,
-    "diaktoros/escalate_action.py::_escalation_decision": 84,
+    "diaktoros/escalate_action.py::_escalation_decision": 83,
     "diaktoros/gate/failures.py::gateway_webhook_setting": 117,
     "diaktoros/gate/failures.py::run": 136,
     "diaktoros/run_supervisor/__init__.py::Supervisor.__init__": 112,

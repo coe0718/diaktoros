@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import time
 
-from . import config, findings, gate, gh
+from . import config, findings, gate, gh, review_grant
 
 MERGED_OVER_CHANGES = "merged_over_changes"
 LOOKBACK_S = 7 * 86400      # a merge older than the report's window is not looked at
@@ -56,7 +56,8 @@ def scan(loop: dict, st, sup, now: float | None = None) -> list[int]:
         merged_at = stats._iso(pr["merged_at"])
         author = str((pr.get("user") or {}).get("login") or "").lower()
         if (not isinstance(number, int) or not head or merged_at is None
-                or merged_at < now - LOOKBACK_S or author not in served):
+                or merged_at < now - LOOKBACK_S
+                or (author not in served and not review_grant.granted(st, number, author))):
             continue
         if checked.get(str(number)) == head:
             kept[str(number)] = head

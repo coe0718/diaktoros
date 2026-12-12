@@ -319,8 +319,9 @@ def sweep(loop: dict, st, prs: list, log=lambda _msg: None) -> None:
     """
     from . import gate, observer
     required = config.required_checks(loop)
+    from . import review_grant
     for pr in prs:
-        if (listed := config.loop_pr(loop, pr)) is None:
+        if (listed := review_grant.served_pr(loop, st, pr)) is None:   # #2607: or granted
             continue
         number, head, author = listed
         state = ci.read(loop, head)               # unreadable CI is no notice
@@ -338,7 +339,7 @@ def sweep(loop: dict, st, prs: list, log=lambda _msg: None) -> None:
                f"the base: {why}" if action == "base" else
                "this head's CI-fix turn is already queued or spent" if can_fix else
                f"you: {red_hold_step()}, since no fixer takes a review-only PR"
-               if author in config.review_only(loop) else
+               if review_grant.review_only(loop, st, number, author) else
                "you (CI fixes are off for this loop, or this is not a fixer's PR)")
         # The base's red is another fact than the PR's: its own notice, even after one at this
         # head said the fixer takes it (#2743 review of #2771, F5), and so is a return (#2790).

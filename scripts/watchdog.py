@@ -52,6 +52,7 @@ from diaktoros import watch_quiet  # noqa: E402
 from diaktoros import watch_sweep_ingress  # noqa: E402
 from diaktoros import push_settle  # noqa: E402
 from diaktoros import review_asks  # noqa: E402
+from diaktoros import review_grant  # noqa: E402
 from diaktoros import ruled_round  # noqa: E402
 from diaktoros import ruling_issues  # noqa: E402
 from diaktoros import ruling_reconcile  # noqa: E402
@@ -186,7 +187,7 @@ def retry_pending_breaches(loop: dict, st: state_mod.LoopState, prs: list,
         marker = markers.get(f"{loop['repo']}#{number}")
         # The authors gate.breach parks (shadow on #1154): the same set, from the same function.
         authors = gate.breach_authors(
-            loop, marker.get("escalated") if isinstance(marker, dict) else None)
+            loop, marker.get("escalated") if isinstance(marker, dict) else None, st, number)
         if ((pr.get("user") or {}).get("login") or "").lower() not in authors:
             continue
         if (not isinstance(marker, dict) or gate.breach_delivery_status(marker, head) != "delivery-pending"
@@ -282,7 +283,7 @@ def _sweep_loop_locked(loop: dict, st: state_mod.LoopState, lines: list[str]) ->
     drain_queued(loop, st, lines)
     _notify_stalls(c)
     _best_effort_sweeps(c)
-    c.conflicts += watch_conflicts.recheck_unknown(loop, c.unknown, c.conflict_live)
+    c.conflicts += watch_conflicts.recheck_unknown(loop, c.unknown, c.conflict_live, st)
     watch_conflicts.act_on_conflicts(loop, st, c.conflicts, c.conflict_live)
     _finish(c)
     return lines
@@ -473,9 +474,9 @@ def _observe_heads(c: _Sweep) -> None:
         if not isinstance(pr, dict):
             continue
         author = ((pr.get("user") or {}).get("login") or "").lower()
-        if author not in config.reviewed_authors(c.loop) or pr.get("draft"):
-            continue
         number = pr.get("number")
+        if pr.get("draft") or not review_grant.reviewed(c.loop, c.st, number, author):
+            continue
         head = (pr.get("head") or {}).get("sha") or ""
         if not number or not head:
             continue
@@ -563,7 +564,7 @@ def _scan_stalls(c: _Sweep) -> None:
     open_numbers = {str(p.get("number")) for p in c.prs if isinstance(p, dict)}
     c.kicks = {k: v for k, v in kicks.items() if k in open_numbers}
     for pr in c.prs:
-        if (listed := config.loop_pr(loop, pr)) is None:
+        if (listed := review_grant.served_pr(loop, st, pr)) is None:   # #2607: or granted
             continue
         with merge_only.decision():       # one PR's checks read one merge-only answer (#2757)
             _judge_pr(c, pr, *listed)
@@ -578,7 +579,8 @@ def _judge_pr(c: _Sweep, pr: dict, number: int, head: str, author: str) -> None:
     # The listing carries no mergeability, so this is one read of the PR; GitHub computes it
     # lazily, and an unknown answer (null) is simply not a conflict yet.
     live = gh.pr(loop, number)
-    verdict = watch_conflicts.mergeability(loop, live, head, author)
+    verdict = watch_conflicts.mergeability(
+        loop, live, head, author, review_grant.granted_only(loop, st, number, author))
     if verdict == "conflict":
         c.conflicts.append((number, head, str((live.get("base") or {}).get("sha") or ""), author))
         c.conflict_live[number] = live
@@ -701,7 +703,7 @@ def _stall_kind(c: _Sweep, pr: dict, number: int, head: str, author: str, review
     parked = parked_kind(loop, marker, number, head, c.marker_grace) if holds else None
     # A review-only PR has no fixer and no adjudication: changes requested is back with its author (#191).
     # Its verdicts still have a cap (review_only_cap): at it, the next move is a maintainer's.
-    review_only = author in config.review_only(loop)
+    review_only = review_grant.review_only(loop, st, number, author)       # #2607: or granted
     review_capped = (review_only and len(changes) >= config.review_only_cap(loop)
                      and not st.review_cap_granted(number, head, len(changes)))
     if review_capped:
