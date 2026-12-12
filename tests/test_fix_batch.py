@@ -243,6 +243,16 @@ class Launch(Ledger):
                                                    "batch member #13 is plan-first"):
             turn_prompts.issue_fix_ready(self.loop, self.row())
 
+    def test_a_plan_first_primary_ends_a_batch_turn_before_it_launches(self):
+        """#3012 review round 2, F7: a batch never fixes a plan-first issue, its primary
+        included; a single plan-first issue still launches, to post its plan."""
+        self.issues[A]["labels"].append({"name": "plan-first"})
+        with self.github(), self.assertRaisesRegex(run_supervisor.IssueIneligible,
+                                                   "batch primary #12 is plan-first"):
+            turn_prompts.issue_fix_ready(self.loop, self.row())
+        with self.github():
+            turn_prompts.issue_fix_ready(self.loop, {**self.row(), "turn_key": "issue-fix"})
+
     def test_the_prompt_shows_every_member_and_what_to_do_with_one_it_cant_fix(self):
         with self.github(), mock.patch.object(issue_facts, "maintainer_comments",
                                               return_value=([], "")):
@@ -345,7 +355,7 @@ class Publish(tif.BrokerWrite):
                 self.assertRaisesRegex(safe_push.PreWrite, "batch member #14: issue #14 needs"):
             safe_push._issue_fix_reads(self.loop, tif.REPO, A, "/ref", "diaktoros/issue-12",
                                        (B, C))
-        self.assertEqual(asked, [(A, False), (B, True), (C, True)])
+        self.assertEqual(asked, [(A, True), (B, True), (C, True)])   # round 2 F7: the primary too
 
     def test_a_description_that_closes_another_issue_is_refused_with_nothing_written(self):
         """#3012 review F6: the reviewer reads at most three closing issues, so the host's
@@ -386,6 +396,60 @@ class Publish(tif.BrokerWrite):
         self.assertEqual(plan["conflicts"],
                          ["the issue fix is not authorized now: batch member #13: not eligible"])
         self.assertEqual(plan["stages"], [])
+
+
+class PushBoundary(tif.ConfirmAfterPush):
+    """The last check before a batch's push: ``open_branch``'s ``before_push`` reads every
+    issue's policy again, after construction (#3012 review round 2, F5, F7)."""
+    for _name in [n for n in dir(tif.ConfirmAfterPush) if n.startswith("test")]:
+        locals()[_name] = None
+
+    def setUp(self):
+        super().setUp()
+        self.visible_after = 0
+        self.attempts, self.asked, self.late = [], [], None
+        cas = safe_push._git_cas.side_effect
+
+        def push(*args, before_push, **kw):
+            def attempt(created):
+                before_push(created)
+                self.attempts.append(created)       # reached only past the last check
+            return cas(*args, before_push=attempt, **kw)
+        safe_push._git_cas.side_effect = push
+
+        def authorize(loop, *, repo, number, plan_first=False):
+            self.asked.append((number, plan_first))
+            if number == self.late and plan_first and safe_push._git_cas.called:
+                raise broker.PlanRequired(f"issue #{number} needs a plan first")
+            return "fix"
+        broker.authorize_issue_fix.side_effect = authorize
+
+    def open_batch(self, batch=(B, C)):
+        return safe_push.open_branch(self.loop, repo=tif.REPO, number=A, base=tif.BASE,
+                                     branch="diaktoros/issue-12", manifest=self.manifest,
+                                     batch=batch)
+
+    def test_an_issue_that_became_plan_first_during_construction_is_never_pushed(self):
+        for late, named in ((C, "batch member #14"), (A, "batch primary #12")):
+            with self.subTest(late=late):
+                self.late, self.attempts, self.asked = late, [], []
+                safe_push._git_cas.reset_mock()
+                safe_push._audit.reset_mock()
+                with self.assertRaises(Exception) as refused:
+                    self.open_batch()
+                self.assertIn(named, str(refused.exception))
+                self.assertEqual(self.attempts, [])
+                self.assertEqual([c for c in safe_push._audit.call_args_list
+                                  if c.args[1].get("phase") == "attempt"], [])
+                self.assertEqual(self.asked[3:4], [(A, True)])   # the push's own read
+        self.late, self.attempts = None, []
+        self.assertEqual(self.open_batch()["outcome"], "published")
+        self.assertEqual(len(self.attempts), 1)
+
+    def test_a_single_issue_is_not_held_to_plan_first_at_the_push(self):
+        self.late = A
+        self.assertEqual(self.open_batch(batch=())["outcome"], "published")
+        self.assertEqual(self.asked, [(A, False), (A, False)])
 
 
 class After(Ledger):
@@ -436,6 +500,60 @@ class After(Ledger):
         self.fix_run(A, "succeeded", "issue-fix:ask1")      # a newer run that is no batch
         st.fix_ask_set(A, "question", 5, "Which file?")
         self.assertIsNone(fix_batch.covering(self.loop, C))
+
+    def wrote(self, run_id, kind, state="posted", age=0.0):
+        """The batch run's one write on the primary, as the broker records it, ``age`` s ago."""
+        at = time.time() - age
+        with ledger.connect(self.db) as con:
+            con.execute("INSERT INTO issue_fixes(run_id,repo,number,base,kind,branch,state,"
+                        "comment_id,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        (run_id, tif.REPO, A, tif.BASE, kind, "diaktoros/issue-12", state,
+                         77 if kind == "comment" else None, at, at))
+
+    def test_a_batch_that_ended_in_a_comment_covers_its_members_before_any_sweep(self):
+        """#3012 review round 2, F3: the ledger's comment record is the wait, the one the reply
+        sweep reads; no sweep has to note it first."""
+        st = state_mod.state_for(self.loop)
+        run_id = self.fix_run(A, "succeeded", "batch:13,14")
+        self.wrote(run_id, "comment")
+        self.assertEqual(fix_reply_state.waiting(st), {})                   # no sweep yet
+        listed = run_supervisor.Supervisor(self.db).issue_fix_comment_waits(tif.REPO, 0)
+        self.assertEqual([(r["number"], r["active"]) for r in listed], [(A, False)])
+        self.assertEqual(self.hand_off(B), ("held", "waits for the batch fix of #12 to end", 0))
+        self.assertEqual(fix_batch.covering(self.loop, C), A)
+        with ledger.connect(self.db) as con:           # past the reply window: no wait
+            con.execute("UPDATE issue_fixes SET created=?",
+                        (time.time() - fix_reply.WAIT_DAYS * 86400 - 60,))
+        self.assertIsNone(fix_batch.covering(self.loop, C))
+
+    def test_a_comment_covers_only_while_it_is_the_primarys_latest_write(self):
+        run_id = self.fix_run(A, "succeeded", "batch:13,14")
+        self.wrote(run_id, "comment", age=60)
+        for kind, state, covered in (("comment", "failed", None), ("pr", "requested", None),
+                                     ("comment", "denied", A)):
+            with self.subTest(kind=kind, state=state):
+                later = self.fix_run(A, "succeeded", f"batch:13,14:reply{len(state)}")
+                self.wrote(later, kind, state)
+                self.assertEqual(fix_batch.covering(self.loop, C), covered)
+                with ledger.connect(self.db) as con:
+                    con.execute("DELETE FROM issue_fixes WHERE run_id=?", (later,))
+                    con.execute("DELETE FROM runs WHERE id=?", (later,))
+
+    def test_the_primarys_own_hand_off_waits_while_its_batch_runs(self):
+        """#3012 review round 2, F2: an ordinary turn for the primary would be a second run of
+        the batch's fix; a restart of it is refused the same way. The batch's resume isn't."""
+        self.fix_run(A, "running", "batch:13,14")
+        self.assertEqual(self.hand_off(A), ("held", "waits for the batch fix of #12 to end", 0))
+        self.assertEqual(fix_batch.waits(state_mod.state_for(self.loop)), {"12": A})
+        with self.github(), mock.patch.object(fix_restart, "check", return_value=tif.BASE), \
+                mock.patch.object(gate, "enqueue_isolated") as queued, \
+                self.assertRaisesRegex(fix_restart.Refused, "the batch fix of #12 covers it"):
+            fix_restart.enqueue(self.loop, A, 9)
+        self.assertEqual(queued.call_count, 0)
+        self.fix_run(A, "running", "issue-fix")        # a single fix of #12 covers nothing
+        with ledger.connect(self.db) as con:
+            con.execute("UPDATE runs SET state='failed' WHERE turn_key='batch:13,14'")
+        self.assertIsNone(fix_batch.covering(self.loop, A))
 
     def sweep_waits(self):
         """The watchdog's issue sweep (``fix_hold.sweep``), its other steps idle."""

@@ -880,9 +880,15 @@ def _absent_branch(loop: dict, ref_path: str, branch: str, login: str) -> None:
 
 def _authorize_fix(loop: dict, repo: str, number: int, batch) -> str:
     """``broker.authorize_issue_fix`` of the issue, then of each batch member (#2565); the
-    fixer's login."""
+    fixer's login. A batch's primary is held to the plan-first rule as its members are, in the
+    same read (#3012 review round 2, F7), and its refusal is a plain denial: a batch never
+    publishes a plan-first issue. A single issue's plan-first rule is left to ``open_pr``, as
+    before: its pushed fix can still be posted as its plan."""
     from . import fix_batch
-    login = broker.authorize_issue_fix(loop, repo=repo, number=number)
+    try:
+        login = broker.authorize_issue_fix(loop, repo=repo, number=number, plan_first=bool(batch))
+    except broker.PlanRequired as exc:
+        raise broker.BrokerDenied(f"batch primary #{number}: {exc}") from None
     fix_batch.authorize_members(loop, repo, batch)
     return login
 

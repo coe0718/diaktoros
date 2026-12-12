@@ -35,6 +35,7 @@ import contextlib
 import fcntl
 import os
 import re
+import time
 
 from . import issue_facts, util
 
@@ -79,13 +80,19 @@ def _named(number: int, exc: Exception) -> Exception:
         return ValueError(f"batch member #{number}: {exc}")
 
 
-def launch_check(loop: dict, batch) -> None:
+def launch_check(loop: dict, batch, primary: int | None = None,
+                 primary_issue: dict | None = None) -> None:
     """Each member is still an open, eligible issue whose dependencies are met: what launch
     checks of the primary (``turn_prompts.issue_fix_ready``); and not plan-first (#3012 review
-    F5), as at the command. Raises as that check does, naming the member."""
+    F5), as at the command. Raises as that check does, naming the member. A batch's
+    ``primary`` (its ``primary_issue``, already read) is held to the plan-first rule too, as at
+    the command (#3012 review round 2, F7): one plan can't be posted for several issues."""
     from . import fix_hold, run_supervisor, state as state_mod
     from .run_supervisor import issue_inputs
     st = state_mod.state_for(loop) if batch else None
+    if batch and primary is not None and fix_hold.plan_required(st, primary, primary_issue):
+        raise run_supervisor.IssueIneligible(
+            f"batch primary #{primary} is plan-first and has no approved plan")
     for number in batch:
         try:
             issue = issue_inputs.issue_fix_issue(loop, number)
@@ -132,22 +139,37 @@ def _unfinished(loop: dict, st=None) -> list[tuple[int, tuple[int, ...]]]:
     if con is None:
         return []
     states = (*NOT_ENDED, *UNFINISHED_EXTRA)
+    found, newest = [], set()
     try:
         rows = con.execute("SELECT pr, turn_key, state FROM runs WHERE repo=? AND "
                            "seat='issue_fixer' ORDER BY created DESC, rowid DESC",
                            (loop["repo"],)).fetchall()
+        for pr, key, state in rows:
+            batch = members(key)
+            if state in states or (int(pr) not in newest and batch and (
+                    _answer_awaited(st, int(pr)) or _comment_awaits(con, loop, int(pr)))):
+                found.append((int(pr), batch))
+            newest.add(int(pr))
+    except Refused:
+        raise
     except Exception as exc:  # noqa: BLE001
         raise Refused(f"the run ledger could not be read: {exc}") from None
     finally:
         con.close()
-    found, newest = [], set()
-    for pr, key, state in rows:
-        if state in states:
-            found.append((int(pr), members(key)))
-        elif int(pr) not in newest and members(key) and _answer_awaited(st, int(pr)):
-            found.append((int(pr), members(key)))
-        newest.add(int(pr))
     return found
+
+
+def _comment_awaits(con, loop: dict, primary: int) -> bool:
+    """Whether ``primary``'s latest issue-fix write is a comment posted within
+    ``fix_reply.WAIT_DAYS``: the ledger's own record, the one the reply sweep reads, so a batch
+    that ended in a plain comment covers its members from the moment the comment is recorded,
+    not once a sweep has noted the wait (#3012 review round 2, F3)."""
+    from .fix_reply import WAIT_DAYS
+    row = con.execute("SELECT kind, state, created FROM issue_fixes WHERE repo=? AND number=? "
+                      "AND state!='denied' ORDER BY created DESC LIMIT 1",
+                      (loop["repo"], primary)).fetchone()
+    return (row is not None and (row[0], row[1]) == ("comment", "posted")
+            and float(row[2] or 0) >= time.time() - WAIT_DAYS * 86400)
 
 
 def _answer_awaited(st, primary: int) -> bool:
@@ -162,11 +184,14 @@ def _answer_awaited(st, primary: int) -> bool:
 
 
 def covering(loop: dict, number: int) -> int | None:
-    """The primary of a batch in flight (``_unfinished``) that ``number`` is a member of, else
-    None. Raises ``Refused`` when the ledger can't be read."""
+    """The primary of a batch in flight (``_unfinished``) that ``number`` is in, a member or the
+    primary itself (#3012 review round 2, F2: an ordinary turn for the primary is a second run
+    of the same fix), else None. A resume of the batch keeps its batch key and is not checked
+    here. Raises ``Refused`` when the ledger can't be read."""
     from . import state as state_mod
     st = state_mod.state_for(loop)
-    return next((primary for primary, batch in _unfinished(loop, st) if number in batch), None)
+    return next((primary for primary, batch in _unfinished(loop, st)
+                 if batch and number in (primary, *batch)), None)
 
 
 LOCK = util.register_lock("issue-fix-enqueue.lock")   # backed-up state dirs skip it

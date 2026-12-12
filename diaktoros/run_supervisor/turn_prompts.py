@@ -611,7 +611,7 @@ def issue_fix_ready(loop: dict, row) -> dict:
     from .. import fix_batch
     issue = issue_inputs.issue_fix_issue(loop, row['pr'])
     issue_inputs.issue_fix_dependencies(loop, row['pr'])
-    fix_batch.launch_check(loop, fix_batch.of_row(row))     # a batch's members too (#2565)
+    fix_batch.launch_check(loop, fix_batch.of_row(row), row['pr'], issue)   # #2565
     return issue
 
 
