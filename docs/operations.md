@@ -250,7 +250,7 @@ hermes dk init --repo "<owner>/<repo>" --no-fixer --review-only "<your-login>" \
 ```
 
 `setup --no-fixer` is the same install with `setup`'s later steps (the watchdog job, `doctor`,
-`selftest`, then arming when asked): it asks nothing about a fixer, asks whose pull requests
+`selftest`, then arming when asked; a loop on the sweep is live once installed, and setup says so): it asks nothing about a fixer, asks whose pull requests
 the loop reviews, and refuses a fixer flag beside it before it writes anything.
 
 It reviews the pull requests of its review-only authors, as described above, and that is all it

@@ -126,8 +126,9 @@ def print_onboarding(loop: dict, rows: dict, pr: int | None = None) -> None:
         if stage == "live_turn" and "--pr N" in command:
             print("      N is a PR number: pass --pr N here to name it")
     push = config.unattended_fixer_push_enabled(loop)
-    print("unattended fixer pushes: " + ("on" if push else
-          f"off (to turn them on yourself: {config.fixer_push_enable_command(loop)})"))
+    print("unattended fixer pushes: " + (
+        "on" if push else "none (this loop has no fixer seat)" if not config.has_fixer(loop)
+        else f"off (to turn them on yourself: {config.fixer_push_enable_command(loop)})"))
 
 
 def cmd_corpus(args) -> int:

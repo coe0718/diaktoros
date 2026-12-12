@@ -33,13 +33,12 @@ class Profiles(resume.Resume):
         self.assertEqual(stat.S_IMODE(self.file.stat().st_mode), 0o600)
         (self.turn.root / "modelled-rev").touch()      # the person gave it a model, in Hermes
         self.prompts.clear()
-        code, out = self.start(typed=["", TOKEN, "y"], env=self.env, again=True)
+        code, out = self.start(typed=["", TOKEN, "n"], env=self.env, again=True)
         self.assertEqual((code, self.asked()), (0, [PICK, TOKEN_Q, GO]), out)
         self.assertIn("Last time this stopped before a review of acme/widgets#7, with reviewer "
                       "profile rev. The token was not kept and is asked for again.", out)
         self.assertIn("== the review it would post: REQUEST_CHANGES ==", out)
-        self.assertEqual(self.setups, [("setup", "--repo", "acme/widgets",
-                                        "--reviewer-profile", "rev")])
+        self.assertEqual(self.setups, [])               # the next step was offered and declined
         self.assertFalse(os.path.lexists(self.file))
         self.assertNotIn(KEPT, out)
 

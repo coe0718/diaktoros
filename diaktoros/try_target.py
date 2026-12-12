@@ -1,7 +1,8 @@
 """What ``try``'s one token can see of a repository, read before a turn is spent (#2857).
 
-Two reads, both GETs through ``trusted_fetch``'s bounded transport with the token ``try`` was
-given: the open pull requests to choose from, and the one that was chosen. They let a face say
+Three reads, all GETs through ``trusted_fetch``'s bounded transport with the token ``try`` was
+given: the open pull requests to choose from, the one that was chosen, and whose token it is
+(the wizard's review step, #2965). They let a face say
 "this token cannot read that" in a second, before it asks for a model or starts a sandbox.
 
 Nothing here decides what is reviewed. ``try_stage.stage`` reads the pull request again and
@@ -15,7 +16,7 @@ from __future__ import annotations
 import pathlib
 from typing import NamedTuple
 
-from . import trusted_fetch, try_stage
+from . import gh, trusted_fetch, try_stage
 from .trusted_fetch import FetchDenied
 
 SHOWN = 10                       # pull requests offered to choose from
@@ -74,3 +75,17 @@ def readable(token_file, repo: str, number: int) -> None:
     if type(number) is not int or number < 1:
         raise FetchDenied("invalid PR identity")
     try_stage._pull(_loop(token_file, repo), repo, number)
+
+
+def login(token_file, repo: str) -> str:
+    """The GitHub login ``token_file``'s token acts as. Raises ``FetchDenied`` when GitHub does
+    not say, or says something that is not a login."""
+    loop = _loop(token_file, repo)
+    # Through the one seam an identity is resolved by (``gh.principal``, #1163), with this
+    # module's bounded transport as its read.
+    account = gh.principal(loop, try_stage.READER,
+                           fetch=lambda path: trusted_fetch._json(loop, path, try_stage.READER))
+    name = account.get("login") if account else None
+    if not isinstance(name, str) or not try_stage._LOGIN.fullmatch(name):
+        raise FetchDenied("invalid GitHub response")
+    return name

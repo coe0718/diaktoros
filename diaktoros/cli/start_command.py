@@ -17,7 +17,7 @@ import tempfile
 import warnings
 
 from .. import wizard_steps
-from . import start_profile, start_resume, start_target, try_command, try_runtimes
+from . import start_profile, start_resume, start_review, start_target, try_command, try_runtimes
 
 
 _STEP = wizard_steps.step("try")
@@ -27,7 +27,7 @@ def add_start(sub) -> None:  # noqa: ANN001
     """The ``start`` subcommand's parser: one flag per answer in ``wizard_steps``."""
     cmd = sub.add_parser("start", help="First run: check this host, see one review of a pull "
                                        "request with nothing posted, then choose whether to "
-                                       "install a loop")
+                                       "install a loop that reviews")
     for step in wizard_steps.STEPS:
         for ask in step.asks:
             cmd.add_argument(ask.flag, dest=ask.key, default="", help=ask.why)
@@ -151,35 +151,10 @@ def _reviewer(args, answers: dict, settings: dict, redact, interactive: bool):
     return None
 
 
-def _offer_next(done: str, answers: dict, redact, interactive: bool) -> int:
-    """After a step worked: what the next needs, and whether to go on. Stopping is exit 0.
-
-    What was answered and still applies goes with it: the repository, and a reviewer profile
-    the person named (the launch profile is left to the next step's own default)."""
-    step = wizard_steps.after(done)
-    if step is None:
-        return 0
-    carried = ["--repo", answers["repo"]]
-    if answers.get("reviewer_profile"):
-        carried += ["--reviewer-profile", answers["reviewer_profile"]]
-    resume = try_command._line(redact, " ".join(["hermes dk", step.verb, *carried]))
-    print(f"\nThat worked. The next step is \"{step.title}\": {step.result}.")
-    print(f"It needs {step.needs}.")
-    if interactive:
-        try:
-            go = input("   Continue? [y/N]: ").strip().lower() in ("y", "yes")
-        except EOFError:
-            go = False
-        if go:
-            from . import setup_command
-            return setup_command._verb(step.verb, *carried)
-    print(f"Stopping here is fine: nothing is installed. When you want it: `{resume}`")
-    return 0
-
-
 def cmd_start(args) -> int:
-    """0 when the review was printed (whether or not a loop was then installed), 1 when the turn
-    gave none, 2 when a step could not start, 130 when it was interrupted."""
+    """0 when the review was printed and the person stopped there or a loop was then installed,
+    1 when the turn gave none, 2 when a step could not start, 130 when it was interrupted; the
+    review step's own failure is ``setup``'s exit status."""
     stopped = False
     try:
         code = _start(args, not args.yes and sys.stdin.isatty())
@@ -236,9 +211,10 @@ def _start(args, interactive: bool) -> int:
               f"#{answers['pr']}. Nothing is posted; nothing is installed.")
         code = try_command.run(redact, repo=answers["repo"], number=int(answers["pr"]),
                                token=token, settings=settings, reviewer=reviewer)
-    if code != 0:
-        print("The next step is offered once this one has worked.")
-        return code
-    if interactive:
-        start_resume.forget()            # the step worked: nothing is left to pick up
-    return _offer_next("try", answers, redact, interactive)
+        if code != 0:
+            print("The next step is offered once this one has worked.")
+            return code
+        if interactive:
+            start_resume.forget()        # the step worked: nothing is left to pick up
+        # Inside the scratch directory: the next step reads the token ``try`` was given.
+        return start_review.offer(args, answers, token, scratch, redact, interactive)

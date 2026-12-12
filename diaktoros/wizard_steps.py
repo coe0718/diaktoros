@@ -8,8 +8,10 @@ does it (``try``, ``setup``), so the wizard adds no second way to run anything.
 Each step asks only what its own result needs, and ends in something that worked. The next is
 offered only after that. Stopping after any step is a normal outcome.
 
-The ladder in #2857 has two steps that are not built yet (a review-only loop found by polling,
-then the fixer). They are not listed: a step appears here when it can be run.
+The ladder in #2857 has one step that is not built yet: adding a fixer to the loop the
+"review" step installs (#2966). It is not listed: a step appears here when it can be run. The
+last step, "loop", is today's whole install; it is not a rung above "review" yet, so a face
+offers nothing after "review" and names "loop" as the other way in.
 """
 from __future__ import annotations
 
@@ -71,6 +73,11 @@ def _pull(text: str) -> str:
         "a pull request is its number, as in its GitHub address"
 
 
+def _login(text: str) -> str:
+    return "" if re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?", text) else \
+        "a GitHub login is letters, digits and hyphens, as in the account's address"
+
+
 def _any(text: str) -> str:
     return "" if text.strip() else "nothing was given"
 
@@ -87,6 +94,26 @@ TRY_ASKS = (
     Ask("reviewer_profile", "--reviewer-profile", "Hermes profile whose model reviews",
         "asked only when the launch profile has no model to give. One that is there, or a new "
         "name: Hermes is then asked to create it and choose its model", _any, optional=True),
+)
+
+REVIEW_ASKS = (
+    Ask("reviewer_token", "--reviewer-token",
+        "GitHub token of a second account, the one that posts the reviews",
+        "not the first token's account: GitHub lets no account review its own pull requests, "
+        "and the loop keeps its reader and its reviewer apart. It needs write access to the "
+        "repository. As a flag it is a file holding the token, never the token itself",
+        _any, secret=True),
+    Ask("review_only", "--review-only", "GitHub login whose pull requests it reviews",
+        "asked with the first token's account as the answer to take: your own pull requests",
+        _login, optional=True),
+)
+
+# What the review step hands ``setup``, each phrase beside the flags it stands for (as below).
+REVIEW_NEEDS = (
+    ("a second GitHub account's token (the reviewer)", ("--reviewer", "--reviewer-token")),
+    ("the first step's token again (the reader)", ("--read-token", "--read-token-file")),
+    ("and your say-so before a token you typed is saved to a file",
+     ("--no-fixer", "--ingress", "--review-only", "--host", "--reviewer-profile")),
 )
 
 # What installing a loop asks for, each phrase beside the ``setup`` flags it stands for. The
@@ -106,6 +133,11 @@ STEPS = (
     Step("try", "See one review", TRY_ASKS,
          "a repository, a GitHub token that can read it and a pull request number",
          "a review printed; nothing posted to GitHub and nothing installed", "try"),
+    Step("review", "Review real pull requests", REVIEW_ASKS,
+         ", ".join(phrase for phrase, _flags in REVIEW_NEEDS),
+         "reviews posted on the pull requests it finds itself: no webhook, no public address, "
+         "no fixer, nothing pushed", "setup",
+         tuple(flag for _phrase, flags in REVIEW_NEEDS for flag in flags)),
     Step("loop", "Install a loop", (), ", ".join(phrase for phrase, _flags in LOOP_NEEDS),
          "reviews and fixes on every pull request, as `hermes dk setup` installs today", "setup",
          tuple(flag for _phrase, flags in LOOP_NEEDS for flag in flags)),

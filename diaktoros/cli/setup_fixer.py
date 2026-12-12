@@ -7,6 +7,8 @@ runtime file or anything else: ``init`` would refuse it too, only later.
 """
 from __future__ import annotations
 
+from .. import app_ingress, config
+from .. import state as state_mod
 from . import seat_flags
 from .prompts import _agree, _ask
 
@@ -63,3 +65,15 @@ def review_only_question(args) -> str:
                 "reviews nobody else's)")
     return ("GitHub logins whose PRs the reviewer reviews but the fixer never touches, "
             "comma-separated (blank: none)")
+
+
+def live_on_the_sweep(loop: dict) -> bool:
+    """Whether ``setup``'s arm step has nothing to ask: a loop on the sweep is armed when it is
+    installed (``init`` marks it, #2991), so unless it was paused since it is live already, and
+    "not armed, run `arm`" would be wrong. Says so when it is."""
+    if not config.sweep_ingress(loop) or app_ingress.paused(state_mod.state_for(loop)):
+        return False
+    print("   ✅ live already: a loop on the sweep is armed when it is installed, and the "
+          "watchdog's next run delivers its pull requests (`hermes dk arm --loop "
+          f"{loop['id']} --pause` holds it)")
+    return True
