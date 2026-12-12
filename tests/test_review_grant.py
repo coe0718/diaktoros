@@ -162,3 +162,96 @@ class Grants(tro.Gates):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GrantedCap(Grants):
+    """A granted PR at ``review_only_cap``: the three cap paths of ``review_asks`` (#3020 review
+    F1) take the grant as a review-only author's, and nothing else: an ungranted outsider's PR,
+    or one whose grant names another author, gets none of them."""
+    for _name in [n for n in dir(Grants) if n.startswith("test")]:
+        locals()[_name] = None
+
+    def setUp(self):
+        super().setUp()
+        self.cap = config.review_only_cap(self.loop)
+
+    def granted(self, author=OUTSIDER):
+        self.st.kv_set_strict(self.st.dir / review_grant.FILE,
+                              {"7": {"author": author, "by": MAINT, "head": fg.HEAD}})
+
+    def another_round(self, reviews):
+        args = mock.Mock(loop="one", pr=7, another_round=True)
+        with mock.patch.object(gh, "pr", return_value=self.live), \
+             mock.patch.object(gh, "reviews", return_value=reviews), \
+             mock.patch.object(cli_operations, "_reviewer_runs", return_value=0), \
+             mock.patch.object(subprocess, "run"), \
+             contextlib.redirect_stdout(io.StringIO()) as out:
+            code = cli.cmd_review(args)
+        return code, out.getvalue()
+
+    def test_another_round_lifts_a_granted_prs_cap_by_exactly_one_verdict(self):
+        self.granted()
+        code, out = self.another_round(self.verdicts(self.cap, "c" * 40))   # a new head
+        self.assertIn("another round granted", out)
+        self.assertTrue(self.st.review_cap_granted(7, fg.HEAD, self.cap))
+        self.ask(OUTSIDER, rounds=self.cap).assert_called_once()    # the author's re-request
+        self.ask(OUTSIDER, rounds=self.cap + 1).assert_not_called()  # that verdict spent it
+
+    def test_another_round_is_refused_at_a_head_that_already_has_a_verdict(self):
+        self.granted()
+        code, out = self.another_round(self.verdicts(self.cap, fg.HEAD))
+        self.assertEqual(code, 1, out)
+        self.assertIn("already has a verdict", out)
+        self.assertFalse(self.st.review_cap_granted(7, fg.HEAD, self.cap))
+
+    def test_no_another_round_without_the_grant_or_for_another_author(self):
+        for grant in (None, "someone-else"):
+            with self.subTest(grant=grant):
+                if grant:
+                    self.granted(grant)
+                code, out = self.another_round(self.verdicts(self.cap, "c" * 40))
+                self.assertEqual(code, 1, out)
+                self.assertIn("is not review-only", out)
+                self.assertFalse(self.st.review_cap_granted(7, fg.HEAD, self.cap))
+
+    def clear(self, live):
+        """``clear_pending_request`` at the cap, the reviewer pending, the re-request able to
+        grant; whether GitHub's removal was asked for."""
+        from diaktoros import review_asks
+        pending = {**live, "requested_reviewers": [{"login": "reviewer"}]}
+        with mock.patch.object(review_asks, "rerequest_can_grant", return_value=True), \
+                mock.patch.object(review_asks, "reviewer_pending", return_value=True), \
+                mock.patch.object(gh, "pr", return_value=pending), \
+                mock.patch.object(review_asks, "_remove_request",
+                                  return_value=True) as removed:
+            review_asks.clear_pending_request(self.loop, self.st, 7, fg.HEAD, self.cap, pending)
+        return removed.called
+
+    def test_a_granted_prs_pending_request_is_removed_at_the_cap_only_when_safe(self):
+        self.granted()
+        self.assertTrue(self.clear(self.live))
+        moved = {**self.live, "head": {**self.live["head"], "sha": "e" * 40}}
+        for case, live in (("a new head", moved), ("a draft", {**self.live, "draft": True}),
+                           ("closed", {**self.live, "state": "closed"})):
+            with self.subTest(case):
+                self.assertFalse(self.clear(live))
+        self.st.review_cap_grant(7, fg.HEAD, self.cap)           # a round granted meanwhile
+        self.assertFalse(self.clear(self.live))
+
+    def test_an_ungranted_prs_pending_request_is_never_removed(self):
+        self.assertFalse(self.clear(self.live))
+        self.granted("someone-else")
+        self.assertFalse(self.clear(self.live))
+
+    def test_a_reconsider_at_a_granted_prs_cap_is_refused_as_a_review_only_one(self):
+        from diaktoros import review_asks
+        refusal = review_asks.reconsider_cap_refusal
+        reviews = self.verdicts(self.cap, "c" * 40)
+        self.granted()
+        self.assertIn("the review cap is reached",
+                      refusal(self.loop, self.st, 7, self.live, fg.HEAD, reviews))
+        self.st.review_cap_grant(7, fg.HEAD, self.cap)               # --another-round lifts it
+        self.assertEqual(refusal(self.loop, self.st, 7, self.live, fg.HEAD, reviews), "")
+        self.granted("someone-else")                                # not this author's grant
+        self.assertNotIn("the review cap is reached",
+                         refusal(self.loop, self.st, 7, self.live, fg.HEAD, reviews))
