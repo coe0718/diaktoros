@@ -11,6 +11,7 @@ from __future__ import annotations
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import io
 import sys
+import threading
 import time
 import unittest
 from contextlib import redirect_stdout
@@ -20,7 +21,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_issue_fix as tif  # noqa: E402
-from diaktoros import broker, continue_run, fix_batch, fix_hold, gate, gh  # noqa: E402
+from diaktoros import broker, continue_run, fix_batch, fix_hold, fix_reply_state, gate, gh  # noqa: E402
+from diaktoros import fix_declined, fix_reply, fix_restart, fix_settle  # noqa: E402
 from diaktoros import issue_facts, run_supervisor, safe_push, state as state_mod  # noqa: E402
 from diaktoros.broker import ipc as broker_ipc  # noqa: E402
 from diaktoros.cli import fix_command  # noqa: E402
@@ -162,6 +164,39 @@ class Command(Ledger):
                 arrange()
                 self.refused(B, C, why=why)
 
+    def test_two_batches_sharing_a_member_never_both_pass_the_check(self):
+        """#3012 review F2: the overlap check and the enqueue are one step. Each batch waits in
+        its check for the other to get there too; under the host lock the other never does."""
+        arrived, results = threading.Semaphore(0), []
+        real_tip = fix_hold._base_tip
+
+        def tip(loop):
+            arrived.release()
+            arrived.acquire(timeout=0.5)       # without the lock, both get here before either queues
+            arrived.release()
+            return real_tip(loop)
+
+        def enqueue(loop, seat, number, head, turn_key=""):
+            return run_supervisor.Supervisor(self.db).submit(
+                f"{loop['repo']}:{number}:{head}:{seat}:{turn_key}", loop["repo"], number, head,
+                seat, turn_key=turn_key)
+
+        def one(primary):
+            try:
+                results.append(fix_batch.enqueue(self.loop, primary, (B,))[1])
+            except fix_batch.Refused as exc:
+                results.append(str(exc))
+        with self.github(), mock.patch.object(fix_hold, "_base_tip", side_effect=tip), \
+                mock.patch.object(gate, "enqueue_isolated", side_effect=enqueue):
+            threads = [threading.Thread(target=one, args=(n,)) for n in (A, 15)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(10)
+        self.assertEqual(len([r for r in self.runs() if r[2] == "batch:13"]), 1, results)
+        self.assertEqual(len([r for r in results if "#13 is already in an unfinished fix run" in r]),
+                         1, results)
+
     def test_an_unmet_dependency_of_a_member_refuses_it(self):
         def deps(loop, number):
             if number == C:
@@ -201,6 +236,13 @@ class Launch(Ledger):
                 self.assertRaisesRegex(run_supervisor.RetryableError, "batch member #13"):
             turn_prompts.issue_fix_ready(self.loop, self.row())
 
+    def test_a_plan_first_member_ends_the_turn_before_it_launches(self):
+        """#3012 review F5: the plan-first rule is checked at launch, as at the command."""
+        self.issues[B]["labels"].append({"name": "plan-first"})
+        with self.github(), self.assertRaisesRegex(run_supervisor.IssueIneligible,
+                                                   "batch member #13 is plan-first"):
+            turn_prompts.issue_fix_ready(self.loop, self.row())
+
     def test_the_prompt_shows_every_member_and_what_to_do_with_one_it_cant_fix(self):
         with self.github(), mock.patch.object(issue_facts, "maintainer_comments",
                                               return_value=([], "")):
@@ -210,7 +252,10 @@ class Launch(Ledger):
             self.assertIn(f"## Issue #{number} (read by the host", text)
             self.assertIn(f"Body of {number}.", text)
             self.assertIn(f"Maintainers' comments on issue #{number}", text)
-        self.assertIn("never drop one silently", text)
+        # #3012 review F1: all or nothing; one it can't fix means no PR, and a question instead.
+        self.assertIn("Open the PR only when the change fixes all of them", text)
+        self.assertIn("open no PR: ask instead (`issue_comment --ask question`)", text)
+        self.assertIn("Never write a closing keyword", text)
         single = turn_prompts.issue_fix_prompt
         with self.github(), mock.patch.object(issue_facts, "maintainer_comments",
                                               return_value=([], "")):
@@ -286,6 +331,39 @@ class Publish(tif.BrokerWrite):
             self.assertEqual(safe_push._issue_fix_reads(self.loop, tif.REPO, A, "/ref",
                                                         "diaktoros/issue-12", (B,))[0], "fix")
 
+    def test_the_push_reads_each_members_plan_first_rule_again(self):
+        """#3012 review F5: a member that became plan-first after the record is refused at the
+        push, in the same read as its eligibility."""
+        asked = []
+
+        def authorize(loop, *, repo, number, plan_first=False):
+            asked.append((number, plan_first))
+            if number == C and plan_first:
+                raise broker.PlanRequired("issue #14 needs a plan first")
+            return "fix"
+        with mock.patch.object(broker, "authorize_issue_fix", side_effect=authorize), \
+                self.assertRaisesRegex(safe_push.PreWrite, "batch member #14: issue #14 needs"):
+            safe_push._issue_fix_reads(self.loop, tif.REPO, A, "/ref", "diaktoros/issue-12",
+                                       (B, C))
+        self.assertEqual(asked, [(A, False), (B, True), (C, True)])
+
+    def test_a_description_that_closes_another_issue_is_refused_with_nothing_written(self):
+        """#3012 review F6: the reviewer reads at most three closing issues, so the host's
+        lines are the only ones; a member named again is no extra issue."""
+        for scope_key, body in (("batch:13,14", "Fixes #1\nFixes #2\nFixes #3"),
+                                ("issue-fix", "Also closes #13.")):
+            with self.subTest(scope_key):
+                scope = broker_ipc.RunScope(tif.REPO, A, tif.BASE, "issue_fixer",
+                                            "diaktoros/issue-12", self.run_id, str(self.db),
+                                            turn_key=scope_key)
+                server = broker_ipc.RunBroker(self.loop, scope, self.root)
+                with self.assertRaisesRegex(broker_ipc.ProtocolError,
+                                            "the description closes #"):
+                    server._dispatch(self.open_pr(body=body))
+                self.assertEqual((self.pushed, self.posts()), ([], []))
+        self.server._dispatch(self.open_pr(body="Fixes #13 and the rest."))
+        self.assertEqual(len(self.pushed), 1)
+
     def test_a_members_plan_first_refusal_is_not_a_plan_to_post(self):
         def authorize(loop, *, repo, number, plan_first=False):
             raise broker.PlanRequired(f"issue #{number} needs a plan first")
@@ -337,10 +415,67 @@ class After(Ledger):
                                                             self.issues[number], auto=False)
         return kind, text, queued.call_count
 
-    def test_a_members_hand_off_is_skipped_while_its_batch_runs(self):
+    def test_a_members_hand_off_waits_while_its_batch_runs(self):
+        """#3012 review F4: kept, so the sweep releases it once the batch ends."""
         self.fix_run(A, "running", "batch:13,14")
-        self.assertEqual(self.hand_off(C), ("skipped", "the batch fix of #12 already covers it", 0))
+        self.assertEqual(self.hand_off(C), ("held", "waits for the batch fix of #12 to end", 0))
+        self.assertEqual(fix_batch.waits(state_mod.state_for(self.loop)), {"14": A})
         self.assertEqual(self.hand_off(15)[0], "queued")
+
+    def test_a_batch_waiting_on_an_answer_still_covers_its_members(self):
+        """#3012 review F3: the answer resumes the same batch, so its members stay covered."""
+        st = state_mod.state_for(self.loop)
+        self.fix_run(A, "succeeded", "batch:13,14")
+        st.fix_ask_set(A, "question", 5, "Which file?")
+        self.assertEqual(self.hand_off(B)[0], "held")
+        st.fix_ask_drop(A)
+        st.kv_set_strict(st.dir / fix_reply_state.WAITING, {str(A): 77})
+        self.assertEqual(fix_batch.covering(self.loop, C), A)
+        st.kv_set_strict(st.dir / fix_reply_state.WAITING, {})
+        self.assertIsNone(fix_batch.covering(self.loop, C))
+        self.fix_run(A, "succeeded", "issue-fix:ask1")      # a newer run that is no batch
+        st.fix_ask_set(A, "question", 5, "Which file?")
+        self.assertIsNone(fix_batch.covering(self.loop, C))
+
+    def sweep_waits(self):
+        """The watchdog's issue sweep (``fix_hold.sweep``), its other steps idle."""
+        with self.github(), mock.patch.object(gate, "enqueue_isolated",
+                                              return_value="enqueued") as queued, \
+                mock.patch.object(fix_hold, "_notice"), \
+                mock.patch.object(fix_declined, "reconcile"), \
+                mock.patch.object(fix_settle, "stop_closed"), \
+                mock.patch.object(fix_hold, "sweep_asks"), mock.patch.object(fix_reply, "sweep"):
+            lines = fix_hold.sweep(self.loop, state_mod.state_for(self.loop))
+        return queued, lines
+
+    def test_a_kept_hand_off_gets_its_own_fix_when_the_batch_ends_without_a_pr(self):
+        self.fix_run(A, "running", "batch:13,14")
+        self.hand_off(C)
+        self.assertEqual(self.sweep_waits()[0].call_count, 0)          # still running
+        with ledger.connect(self.db) as con:
+            con.execute("UPDATE runs SET state='failed'")
+        queued, lines = self.sweep_waits()
+        self.assertEqual((queued.call_args.args[2], lines), (C, []))
+        self.assertEqual(fix_batch.waits(state_mod.state_for(self.loop)), {})
+
+    def test_a_kept_hand_off_is_dropped_when_the_batchs_pr_fixes_it(self):
+        self.fix_run(A, "running", "batch:13,14")
+        self.hand_off(C)
+        with ledger.connect(self.db) as con:
+            con.execute("UPDATE runs SET state='succeeded'")
+        self.open_prs = [{"number": 40, "body": "Fixes #12\nFixes #13\nFixes #14"}]
+        with mock.patch.object(fix_hold, "_skip_comment"):
+            queued, _lines = self.sweep_waits()
+        self.assertEqual(queued.call_count, 0)
+        self.assertEqual(fix_batch.waits(state_mod.state_for(self.loop)), {})
+
+    def test_explain_names_a_kept_hand_off(self):
+        self.fix_run(A, "running", "batch:13,14")
+        self.hand_off(C)
+        rows = fix_hold.explain_rows(self.loop, state_mod.state_for(self.loop), C)
+        self.assertIn(("batch:", "a hand-off of #14 waits for the batch fix of #12 to end; then "
+                                 "the sweep queues its own fix, unless that batch's PR fixes it"),
+                      rows)
 
     def test_a_members_hand_off_goes_on_once_the_batch_run_ended(self):
         self.fix_run(A, "failed", "batch:13,14")
@@ -348,11 +483,20 @@ class After(Ledger):
 
     def test_a_held_members_release_waits_while_its_batch_runs(self):
         self.fix_run(A, "running", "batch:13,14")
-        dropped = []
+        dropped, lines = [], []
         with self.github(), mock.patch.object(gate, "enqueue_isolated") as queued:
-            fix_hold._release(self.loop, state_mod.state_for(self.loop), B, [], dropped.append,
+            fix_hold._release(self.loop, state_mod.state_for(self.loop), B, lines, dropped.append,
                               7, "PR #7 merged")
-        self.assertEqual((queued.call_count, dropped), (0, []))
+        self.assertEqual((queued.call_count, dropped, lines), (0, [], []))
+
+    def test_a_restart_of_a_member_is_refused_while_its_batch_runs(self):
+        """#3012 review F2: the operator's restart checks the overlap under the same lock."""
+        self.fix_run(A, "running", "batch:13,14")
+        with self.github(), mock.patch.object(fix_restart, "check", return_value=tif.BASE), \
+                mock.patch.object(gate, "enqueue_isolated") as queued, \
+                self.assertRaisesRegex(fix_restart.Refused, "the batch fix of #12 covers it"):
+            fix_restart.enqueue(self.loop, C, 9)
+        self.assertEqual(queued.call_count, 0)
 
     def test_explain_names_the_batch_for_the_primary_and_each_member(self):
         run_id = self.fix_run(A, "running", "batch:13,14")

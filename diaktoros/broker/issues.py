@@ -101,7 +101,7 @@ class IssueWrites:
                     or not config.issue_fixes_enabled(current)):
                 raise broker_ipc.ProtocolError("issue fixes are not enabled by the host operator")
             kind = request.get("kind") if operation == "issue_comment" else None
-            self._before_record(current, number, operation, kind)
+            self._before_record(current, number, operation, kind, body)
             supervisor.record_issue_fix(run_id, repo, number, self.scope.head,
                                         "pr" if operation == "open_pr" else "comment",
                                         self.scope.branch)
@@ -187,9 +187,11 @@ class IssueWrites:
         supervisor.issue_fix_status(run_id, "requested")
         return {"accepted": True}
 
-    def _before_record(self, loop: dict, number: int, operation: str, kind: str | None) -> None:
+    def _before_record(self, loop: dict, number: int, operation: str, kind: str | None,
+                       body: str = "") -> None:
         """The checks before the write is recorded: one open ask, or the plan-first rule on the
-        issue as it reads now. A refusal leaves the write unspent; one on a read GitHub may answer
+        issue as it reads now, and a PR body that closes no issue the fix isn't for (#3012
+        review F6). A refusal leaves the write unspent; one on a read GitHub may answer
         later (#1655) also makes a turn that ends without its write retried, not failed; any other
         is named in the failed turn's error (``refusal``). The latest request decides: one that
         gets past these checks clears both."""
@@ -203,7 +205,14 @@ class IssueWrites:
                     st, number, issue_inputs.issue_fix_issue(loop, number)):
                 raise ValueError("this issue needs a plan first: post it with issue_comment "
                                  "--ask plan and wait for a maintainer's /loop approve")
-            elif operation == "open_pr":
+            if operation == "open_pr":
+                from .. import fix_batch
+                extra = fix_batch.extra_closing(loop["repo"], body, (number, *self._batch()))
+                if extra:
+                    raise ValueError(
+                        "the description closes " + ", ".join(f"#{n}" for n in extra)
+                        + ", which this fix is not for: write no closing keyword (`Fixes`, "
+                        "`Closes`, `Resolves`); the host adds one for each issue it fixes")
                 for member in self._batch():           # #2565: each issue the PR fixes
                     if fix_hold.plan_required(st, member,
                                               issue_inputs.issue_fix_issue(loop, member)):

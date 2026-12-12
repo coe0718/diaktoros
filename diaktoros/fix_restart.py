@@ -238,7 +238,15 @@ def rulings_section(loop: dict, issue: int, pr: int, head: str) -> str:
 
 
 def enqueue(loop: dict, issue: int, pr: int) -> tuple[str, str]:
-    """``check``, then queue the restarted fix: ``(head, outcome)``."""
-    from . import gate
-    head = check(loop, issue, pr)
-    return head, gate.enqueue_isolated(loop, "issue_fixer", issue, head, turn_key=turn_key(pr))
+    """``check``, then queue the restarted fix, as one step with the batch overlap check
+    (``fix_batch.reserving``, #3012 review F2): ``(head, outcome)``. Raises ``Refused`` when a
+    batch in flight covers the issue."""
+    from . import fix_batch, gate
+    with fix_batch.reserving(loop):
+        head = check(loop, issue, pr)
+        try:
+            fix_batch.ensure_uncovered(loop, issue)
+        except RuntimeError as exc:
+            raise Refused(str(exc)) from None
+        return head, gate.enqueue_isolated(loop, "issue_fixer", issue, head,
+                                           turn_key=turn_key(pr))

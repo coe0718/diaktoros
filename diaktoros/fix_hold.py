@@ -53,11 +53,22 @@ def queue_fix(loop: dict, number: int, turn_key: str = "issue-fix",
     resumes as the same batch, its members checked again (``fix_batch.check``).
 
     Raises ``RuntimeError`` when the base is unreadable, the ledger is, or the restart or batch
-    no longer passes its checks; or whatever the enqueue raises.
+    no longer passes its checks; ``fix_batch.Covered`` when a batch in flight covers the issue
+    (checked and queued as one step, ``fix_batch.reserving``, #3012 review F2); or whatever the
+    enqueue raises.
     """
+    from . import fix_batch
+    with fix_batch.reserving(loop):
+        return _queue_fix(loop, number, turn_key, settle, resume)
+
+
+def _queue_fix(loop: dict, number: int, turn_key: str, settle: bool,
+               resume: bool) -> tuple[str, str]:
     from . import fix_batch, fix_restart, fix_settle
     last = fix_restart.last_key(loop, number) if resume else None
     restart, batch = fix_restart.from_pr(last), fix_batch.members(last)
+    if not batch:
+        fix_batch.ensure_uncovered(loop, number)
     if restart is not None:
         try:
             base = fix_restart.check(loop, number, restart)
@@ -395,7 +406,26 @@ def sweep(loop: dict, st) -> list[str]:
             issue_deps.wait(loop, st, number, blockers)   # says so once, if not yet said
             continue
         _release(loop, st, number, lines, st.dep_wait_drop, 0, "its prerequisites merged")
+    _batch_waits(loop, st, lines)
     return lines
+
+
+def _batch_waits(loop: dict, st, lines: list[str]) -> None:
+    """#3012 review F4: release each hand-off that waited for a batch, once no batch in flight
+    covers it. ``_release`` drops it when the batch's open PR fixes it, and otherwise queues
+    its own fix (a batch that ended without a PR, or with one that no longer says so)."""
+    from . import fix_batch
+    for key, primary in sorted(fix_batch.waits(st).items()):
+        if not str(key).isdigit():
+            continue
+        try:
+            if fix_batch.covering(loop, int(key)) is not None:
+                continue
+        except fix_batch.Refused as exc:
+            log(f"issue #{key}: whether its batch still runs is unreadable, release waits: {exc}")
+            continue
+        _release(loop, st, int(key), lines, lambda n: fix_batch.wait_drop(st, n), 0,
+                 f"the batch fix of #{primary} ended")
 
 
 def _release(loop: dict, st, number: int, lines: list[str], drop, pr: int, why: str) -> None:
@@ -421,16 +451,17 @@ def _release(loop: dict, st, number: int, lines: list[str], drop, pr: int, why: 
         drop(number)
         log(f"issue #{number}: open PR #{existing} already fixes it; held hand-off dropped")
         return
-    if _batched(loop, number) is not None:        # its PR drops this wait once it opens
-        log(f"issue #{number}: an unfinished batch fix covers it; release waits")
-        return
     present = {str((x or {}).get("name") or "").casefold()
                for x in live.get("labels") or [] if isinstance(x, dict)}
     auto = loop["triage"]["fix_label"].casefold() not in present   # no maintainer's label
     if auto and _capped(loop):
         return                                    # the day's cap is spent: held till tomorrow
+    from . import fix_batch
     try:
         base, outcome = queue_fix(loop, number)
+    except fix_batch.Covered as exc:              # its batch ends first (#3012 review F4)
+        log(f"issue #{number}: {exc}; release waits")
+        return
     except Exception as exc:
         lines.append(f"⚠️ issue #{number}: held fix not queued: {type(exc).__name__}: {exc}")
         return
@@ -445,16 +476,6 @@ def _release(loop: dict, st, number: int, lines: list[str], drop, pr: int, why: 
 
 
 AUTO_FIX_SEAT = "auto_fix"      # pacing counter key for automatic hand-offs (#232)
-
-
-def _batched(loop: dict, number: int) -> int | None:
-    """The primary of an unfinished batch fix (#2565) that ``number`` is a member of: a second
-    fix run of it would race the batch's. Raises ``RuntimeError`` when the ledger can't be read."""
-    from . import fix_batch
-    try:
-        return fix_batch.covering(loop, number)
-    except fix_batch.Refused as exc:
-        raise RuntimeError(str(exc)) from None
 
 
 def _capped(loop: dict) -> bool:
@@ -525,9 +546,6 @@ def hand_off(loop: dict, number: int, issue: dict, auto: bool) -> tuple[str, str
     if existing is not None:
         _skip_comment(loop, number, existing)
         return "skipped", f"open PR #{existing} already fixes it", "", ""
-    batched = _batched(loop, number)
-    if batched is not None:
-        return "skipped", f"the batch fix of #{batched} already covers it", "", ""
     try:
         origin = origin_pr(loop, number)             # a seat's finding (#324) ...
     except Exception as exc:
@@ -561,7 +579,12 @@ def hand_off(loop: dict, number: int, issue: dict, auto: bool) -> tuple[str, str
     st.dep_wait_drop(number)
     if auto and _capped(loop):
         return "capped", f"daily cap ({config.auto_fix_daily(loop)}) reached", "", ""
-    base, outcome = queue_fix(loop, number)
+    from . import fix_batch
+    try:
+        base, outcome = queue_fix(loop, number)
+    except fix_batch.Covered as exc:              # #3012 review F4: kept, not dropped
+        fix_batch.wait(st, number, exc.primary)
+        return "held", f"waits for the batch fix of #{exc.primary} to end", "", ""
     if auto and outcome in ("enqueued", "rearmed", "pending"):
         pacing.count_turn(loop["id"], AUTO_FIX_SEAT)
     return "queued", "", base, outcome

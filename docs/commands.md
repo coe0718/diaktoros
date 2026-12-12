@@ -2289,19 +2289,26 @@ Before it queues anything, it checks every issue, and says which one failed whic
 - it can be fixed now: open, by an allowed author, with the fix label;
 - its declared dependencies are met;
 - it isn't plan-first, and has no open question or plan from the fixer (fix that one on its own);
-- it isn't in an unfinished fix run of its own or of another batch;
+- it isn't in a fix run of its own or of another batch that is unfinished, or that waits on an
+  answer to the fixer's question or comment;
 - no open PR already says it fixes it.
 
-The turn's prompt shows each member's title, body and maintainers' comments, and asks for one
-change that fixes all of them. An issue the fixer can't fix in this PR is named in the PR's
-description, not dropped silently. The launch and the push check each member again, as they check
-the primary: a member that was closed or lost its fix label holds the whole batch, saying which.
+The check and the enqueue are one step: two commands (or a command and a hand-off) can't both
+pass it before either is queued.
 
-The PR has one `Fixes #N` line per issue. Its labels are the issues' labels together, with only
-the most urgent priority (`P1` over `P2`). Once it is open, every member counts it as its fix
-(dependencies on a member read it), a member's own hand-off is skipped while the batch's run is
-unfinished, and `explain --pr N` on any of them names the batch. A question or plan the fixer posts
-goes on the primary; the answer resumes the same batch, its members checked again.
+The turn's prompt shows each member's title, body and maintainers' comments, and asks for one
+change that fixes all of them. It is all or nothing: if the fixer can't fix one of them here, it
+opens no PR and asks instead, naming the issue. The launch and the push check each member again,
+as they check the primary, and the plan-first rule too: a member that was closed, lost its fix
+label or became plan-first holds the whole batch, saying which.
+
+The PR has one `Fixes #N` line per issue, written by the host; a description that closes any other
+issue is refused. Its labels are the issues' labels together, with only the most urgent priority
+(`P1` over `P2`). Once it is open, every member counts it as its fix (dependencies on a member read
+it), and `explain --pr N` on any of them names the batch. A question or plan the fixer posts goes
+on the primary; the answer resumes the same batch, its members checked again. While the batch runs
+or waits on that answer, a member's own hand-off waits too: the watchdog sweep releases it once the
+batch ends, to its own fix unless the batch's open PR fixes it.
 
 #### Restart from a closed PR (`--from-pr`)
 

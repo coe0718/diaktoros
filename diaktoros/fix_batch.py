@@ -17,15 +17,26 @@ issues in all, so the reviewer and the fixer see every issue the PR closes.
 * **The prompt** shows each member's title, body and maintainers' comments (``prompt_section``).
 * **The PR** has one ``Fixes #N`` line per issue and the union of their labels, with only the
   most urgent priority label (``pr_labels``).
+* **Every member must be fixed**: the PR closes each, so a member the fixer can't fix here means
+  no PR. It asks instead, naming the member (#3012 review F1). The broker refuses a body that
+  closes any other issue (``extra_closing``, F6): the reviewer reads at most ``MAX_ISSUES``.
+* **A member stays covered** while its batch is in flight (``covering``): its run unfinished, or
+  the primary waiting on an answer to the fixer's ask or comment (F3). A hand-off of a covered
+  member waits for the batch (``wait``) instead of being dropped; the sweep releases it once the
+  batch ends, to its own fix unless the batch's open PR fixes it (F4).
+* **One enqueue at a time** (``reserving``): every issue-fix enqueue checks the overlap and queues
+  under one host lock, so two never both pass the check (F2).
 * **After it opens**, the ledger's ``issue_fix_prs`` counts the PR for every member (dependencies
-  read it), the open-PR check of a hand-off reads its ``Fixes`` lines, and a hand-off of a member
-  while its batch's run is unfinished is skipped (``covering``).
+  read it) and the open-PR check of a hand-off reads its ``Fixes`` lines.
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
+import os
 import re
 
-from . import issue_facts
+from . import issue_facts, util
 
 PREFIX = "batch:"
 MAX_MEMBERS = issue_facts.MAX_ISSUES - 1        # the primary is one of the PR's closing issues
@@ -70,21 +81,28 @@ def _named(number: int, exc: Exception) -> Exception:
 
 def launch_check(loop: dict, batch) -> None:
     """Each member is still an open, eligible issue whose dependencies are met: what launch
-    checks of the primary (``turn_prompts.issue_fix_ready``). Raises as that check does, naming
-    the member."""
+    checks of the primary (``turn_prompts.issue_fix_ready``); and not plan-first (#3012 review
+    F5), as at the command. Raises as that check does, naming the member."""
+    from . import fix_hold, run_supervisor, state as state_mod
     from .run_supervisor import issue_inputs
+    st = state_mod.state_for(loop) if batch else None
     for number in batch:
         try:
-            issue_inputs.issue_fix_issue(loop, number)
+            issue = issue_inputs.issue_fix_issue(loop, number)
             issue_inputs.issue_fix_dependencies(loop, number)
         except Exception as exc:
             raise _named(number, exc) from None
+        if fix_hold.plan_required(st, number, issue):
+            raise run_supervisor.IssueIneligible(
+                f"batch member #{number} is plan-first and has no approved plan")
 
 
-def authorize_members(loop: dict, repo: str, batch, plan_first: bool = False) -> None:
+def authorize_members(loop: dict, repo: str, batch, plan_first: bool = True) -> None:
     """``broker.authorize_issue_fix`` for each member, at the broker's publication boundary;
-    raises as it does, naming the member. A member's plan-first refusal is a plain denial: a
-    plan is posted on one issue, the primary, so ``continue --post-plan`` never offers one."""
+    raises as it does, naming the member. The plan-first rule is read in the same read
+    (``plan_first``, #3012 review F5): a batch never publishes a plan-first member. That refusal
+    is a plain denial: a plan is posted on one issue, the primary, so ``continue --post-plan``
+    never offers one."""
     from . import broker
     for number in batch:
         try:
@@ -100,9 +118,11 @@ def authorize_members(loop: dict, repo: str, batch, plan_first: bool = False) ->
 UNFINISHED_EXTRA = ("blocked", "uncertain")
 
 
-def _unfinished(loop: dict) -> list[tuple[int, tuple[int, ...]]]:
-    """The unfinished issue-fix runs, ``(primary, members)``. Raises ``Refused`` when the ledger
-    can't be read."""
+def _unfinished(loop: dict, st=None) -> list[tuple[int, tuple[int, ...]]]:
+    """The issue-fix runs in flight, ``(primary, members)``: every unfinished run, and a batch
+    whose newest run ended waiting on an answer, an open ask or a comment's reply on its primary
+    (#3012 review F3): the answer resumes the same batch. Raises ``Refused`` when the ledger
+    (or, for ``st``, the waits) can't be read."""
     from .run_supervisor import NOT_ENDED, production_ledger
     from .run_supervisor.views import read_only_connect
     try:
@@ -111,22 +131,110 @@ def _unfinished(loop: dict) -> list[tuple[int, tuple[int, ...]]]:
         raise Refused(f"the run ledger could not be read: {exc}") from None
     if con is None:
         return []
+    states = (*NOT_ENDED, *UNFINISHED_EXTRA)
     try:
-        states = (*NOT_ENDED, *UNFINISHED_EXTRA)
-        rows = con.execute(f"SELECT pr, turn_key FROM runs WHERE repo=? AND seat='issue_fixer' "
-                           f"AND state IN ({','.join('?' * len(states))})",
-                           (loop["repo"], *states)).fetchall()
+        rows = con.execute("SELECT pr, turn_key, state FROM runs WHERE repo=? AND "
+                           "seat='issue_fixer' ORDER BY created DESC, rowid DESC",
+                           (loop["repo"],)).fetchall()
     except Exception as exc:  # noqa: BLE001
         raise Refused(f"the run ledger could not be read: {exc}") from None
     finally:
         con.close()
-    return [(int(pr), members(key)) for pr, key in rows]
+    found, newest = [], set()
+    for pr, key, state in rows:
+        if state in states:
+            found.append((int(pr), members(key)))
+        elif int(pr) not in newest and members(key) and _answer_awaited(st, int(pr)):
+            found.append((int(pr), members(key)))
+        newest.add(int(pr))
+    return found
+
+
+def _answer_awaited(st, primary: int) -> bool:
+    """Whether the fixer waits on an answer on ``primary``: an open ask, or a comment's reply."""
+    if st is None:
+        return False
+    from . import fix_reply_state
+    try:
+        return primary in st.fix_ask_open() or str(primary) in fix_reply_state.waiting(st)
+    except Exception as exc:  # noqa: BLE001
+        raise Refused(f"the fixer's open questions could not be read: {exc}") from None
 
 
 def covering(loop: dict, number: int) -> int | None:
-    """The primary of an unfinished batch run that ``number`` is a member of, else None. Raises
-    ``Refused`` when the ledger can't be read."""
-    return next((primary for primary, batch in _unfinished(loop) if number in batch), None)
+    """The primary of a batch in flight (``_unfinished``) that ``number`` is a member of, else
+    None. Raises ``Refused`` when the ledger can't be read."""
+    from . import state as state_mod
+    st = state_mod.state_for(loop)
+    return next((primary for primary, batch in _unfinished(loop, st) if number in batch), None)
+
+
+LOCK = util.register_lock("issue-fix-enqueue.lock")   # backed-up state dirs skip it
+
+
+@contextlib.contextmanager
+def reserving(loop: dict):
+    """One issue-fix enqueue at a time on this host (#3012 review F2): each takes this lock
+    around its overlap check (``check``, ``covering``) and its enqueue, so two can't both pass
+    the check before either is in the ledger. Taken before any state lock, never inside one."""
+    from . import hostdirs, state as state_mod
+    where = state_mod.state_for(loop).dir
+    hostdirs.ensure(where)
+    fd = os.open(where / LOCK, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)  # closing releases the flock
+
+
+class Covered(RuntimeError):
+    """An issue's own fix can't be queued: a batch in flight covers it (its primary)."""
+
+    def __init__(self, primary: int):
+        super().__init__(f"the batch fix of #{primary} covers it")
+        self.primary = primary
+
+
+def ensure_uncovered(loop: dict, number: int) -> None:
+    """Under ``reserving``: raise ``Covered`` when a batch in flight covers ``number``, or
+    ``RuntimeError`` when that can't be read."""
+    try:
+        primary = covering(loop, number)
+    except Refused as exc:
+        raise RuntimeError(str(exc)) from None
+    if primary is not None:
+        raise Covered(primary)
+
+
+WAITS = "batch-waits.json"
+
+
+def wait(st, number: int, primary: int) -> None:
+    """Keep a hand-off of ``number`` until the batch of ``primary`` ends (#3012 review F4)."""
+    with st.locked():
+        data = waits(st)
+        data[str(number)] = primary
+        st.kv_set_strict(st.dir / WAITS, data)
+
+
+def waits(st) -> dict:
+    """``{"<member>": primary}``: the hand-offs waiting for a batch."""
+    data = st.kv_get(st.dir / WAITS, {})
+    return data if isinstance(data, dict) else {}
+
+
+def wait_drop(st, number: int) -> None:
+    with st.locked():
+        data = waits(st)
+        if data.pop(str(number), None) is not None:
+            st.kv_set_strict(st.dir / WAITS, data)
+
+
+def extra_closing(repo: str, body: str, numbers) -> list[int]:
+    """The issues ``body`` closes besides ``numbers`` (#3012 review F6): the host writes the
+    PR's ``Fixes`` lines, and the reviewer reads at most ``MAX_ISSUES`` of them."""
+    return [n for n in issue_facts.closing_references(repo, body) if n not in set(numbers)]
 
 
 def _shape(primary: int, batch) -> None:
@@ -172,7 +280,9 @@ def check(loop: dict, primary: int, batch, resumed: bool = False) -> str:
     for number in (primary, *batch):
         _issue_checks(loop, st, number, asks=not (resumed and number == primary))
     numbers = {primary, *batch}
-    for running, its in _unfinished(loop):
+    for running, its in _unfinished(loop, st):
+        if resumed and running == primary:
+            continue                                # the batch being resumed
         taken = sorted(numbers & {running, *its})
         if taken:
             where = f"the batch fix of #{running}" if its else f"the fix of #{running}"
@@ -191,11 +301,13 @@ def check(loop: dict, primary: int, batch, resumed: bool = False) -> str:
 
 
 def enqueue(loop: dict, primary: int, batch) -> tuple[str, str]:
-    """``check``, then queue the batch's one turn: ``(base, outcome)``."""
+    """``check``, then queue the batch's one turn, as one step (``reserving``): ``(base,
+    outcome)``."""
     from . import gate
-    base = check(loop, primary, batch)
-    return base, gate.enqueue_isolated(loop, "issue_fixer", primary, base,
-                                       turn_key=turn_key(batch))
+    with reserving(loop):
+        base = check(loop, primary, batch)
+        return base, gate.enqueue_isolated(loop, "issue_fixer", primary, base,
+                                           turn_key=turn_key(batch))
 
 
 def prompt_section(loop: dict, primary: int, batch) -> str:
@@ -205,9 +317,12 @@ def prompt_section(loop: dict, primary: int, batch) -> str:
     lines = [f"\n\n## A batch: one fix for {len(batch) + 1} issues (host facts)\n",
              f"This turn fixes issue #{primary} above together with "
              + ", ".join(f"#{n}" for n in batch) + ", in one change and one PR. The host adds a "
-             "`Fixes #N` line for each of them to the PR. An issue you can't fix in this PR: say "
-             "which one and why in the PR's description; never drop one silently. A comment "
-             f"(`issue_comment`) goes on #{primary} only."]
+             "`Fixes #N` line for each of them to the PR, so merging it closes every one, and the "
+             "reviewer checks the change against each. Open the PR only when the change fixes "
+             "all of them. If one can't be fixed here, open no PR: ask instead (`issue_comment "
+             "--ask question`), naming the issue and why. Never write a closing keyword "
+             "(`Fixes`, `Closes`, `Resolves`) for any issue in the description: the host writes "
+             f"them. A comment (`issue_comment`) goes on #{primary} only."]
     for number in batch:
         try:
             issue = issue_inputs.issue_fix_issue(loop, number)
@@ -242,13 +357,18 @@ def pr_labels(label_sets) -> list[str]:
 
 def explain_lines(loop: dict, number: int) -> list[str]:
     """``explain``'s lines for an issue in a batch: the newest batch run it is the primary or a
-    member of, by state. ``[]`` when there is none or no ledger."""
+    member of, by state; first, a hand-off of it that waits for a batch (``wait``). ``[]`` when
+    there is none or no ledger."""
+    from . import state as state_mod
     from .run_supervisor import production_ledger
     from .run_supervisor.views import read_only_connect
+    waiting = waits(state_mod.state_for(loop)).get(str(number))
+    head = ([f"a hand-off of #{number} waits for the batch fix of #{waiting} to end; then the "
+             "sweep queues its own fix, unless that batch's PR fixes it"] if waiting else [])
     try:
         con = read_only_connect(production_ledger())
         if con is None:
-            return []
+            return head
         try:
             rows = con.execute("SELECT id, pr, turn_key, state FROM runs WHERE repo=? AND "
                                "seat='issue_fixer' AND turn_key LIKE 'batch:%' "
@@ -257,15 +377,16 @@ def explain_lines(loop: dict, number: int) -> list[str]:
         finally:
             con.close()
     except Exception as exc:  # noqa: BLE001 - explain says it, never fails on it
-        return [f"whether #{number} is in a batch fix could not be read: {type(exc).__name__}"]
+        return head + [f"whether #{number} is in a batch fix could not be read: "
+                       f"{type(exc).__name__}"]
     for run_id, primary, key, state in rows:
         batch = members(key)
         if number == primary and batch:
-            return [f"#{number}'s fix is a batch with " + ", ".join(f"#{n}" for n in batch)
+            return head + [f"#{number}'s fix is a batch with " + ", ".join(f"#{n}" for n in batch)
                     + f": one turn and one PR (run {str(run_id)[:8]}, {state})"]
         if number in batch:
             others = ", ".join(f"#{n}" for n in batch if n != number)
-            return [f"#{number} is fixed in #{primary}'s batch" + (f" with {others}" if others
+            return head + [f"#{number} is fixed in #{primary}'s batch" + (f" with {others}" if others
                                                                    else "")
                     + f": one turn and one PR (run {str(run_id)[:8]}, {state})"]
-    return []
+    return head
