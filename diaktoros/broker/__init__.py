@@ -110,20 +110,19 @@ NO_FIXER = "this loop has no fixer seat"
 
 
 def has_fixer(loop: dict) -> bool:
-    """``config.has_fixer``, for ``trusted_fetch`` (which imports this module, not ``config``)."""
+    """``config.has_fixer``, for ``trusted_fetch``, which imports this module."""
     from .. import config
     return config.has_fixer(loop)
 
 
 def loop_identities(loop: dict, *more: str | None, the: str = "") -> tuple[tuple, str]:
-    """The accounts every write and every code fetch on ``loop`` verifies together, and their
-    names for a denial: the reader, the reviewer, the fixer when the loop has one
-    (``config.has_fixer``), then ``more`` (the adjudicator's comment login).
+    """The accounts every write and code fetch on ``loop`` verifies together, and their names
+    for a denial: reader, reviewer, the fixer when the loop has one (``config.has_fixer``),
+    then ``more`` (the adjudicator's comment login).
 
-    The rule is the same for every loop: each identity it has, all distinct, each with its own
-    credential and principal. A loop that only reviews (#2965) has two, and nothing it could
-    write as a fixer is authorized at all (``NO_FIXER``). A loop that lists fixers and has no
-    fixer seat still has a fixer to verify, and fails on the missing login as before."""
+    One rule for every loop: each identity it has, all distinct. A loop that only reviews
+    (#2965) has two, and no fixer write is authorized (``NO_FIXER``). One that lists fixers
+    with no fixer seat still has a fixer to verify, and fails on the missing login."""
     from .. import config
     seats = loop.get("seats") or {}
     names = [f"{the}read{'er' if the else ''}", "reviewer"]
