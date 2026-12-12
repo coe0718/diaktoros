@@ -3,7 +3,7 @@
 The loop reads a saved token by its path, later, not through the handle it was written by. So
 nothing on that path may be replaceable by anyone but this user or root: not a directory
 others can write, not a link someone else owns. On ``test_start_keys``'s fixture (real
-directories under a temp root, the umask pinned, every group shared unless a test says not).
+directories under a temp root, the umask pinned).
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import grp
@@ -45,31 +45,25 @@ class Way(keys.Keys):
                                  "group or other can write it")
                     self.assertFalse(self.to.exists())
             self.keys.rmdir()
-        self.alone = True                  # a group nobody else is in: its write lets nobody in
-        (root / "open").chmod(0o775)
-        self.assertEqual(start_keys.check(TOKEN, self.to), "")
-        (root / "open").chmod(0o777)                     # other can write: refused all the same
-        self.refused(f"{root / 'open'} is mode 777")
         (root / "open").chmod(0o755)                     # theirs to read, not to change: fine
         self.assertEqual(start_keys.save(TOKEN, self.to), "")
 
-    def test_a_group_is_this_users_alone_only_when_nobody_else_is_in_it(self):
-        mock.patch.stopall()
-        me = pwd.struct_passwd(("mona", "x", 1000, 1000, "", "/home/mona", "/bin/sh"))
-        other = pwd.struct_passwd(("vex", "x", 1001, 1001, "", "/home/vex", "/bin/sh"))
-        shares = pwd.struct_passwd(("vex", "x", 1001, 1000, "", "/home/vex", "/bin/sh"))
-        for members, users, gid, alone in (
-                ([], [me, other], 1000, True), (["mona"], [me], 1000, True),
-                (["vex"], [me, other], 1000, False),             # someone was added to it
-                ([], [me, shares], 1000, False),                 # it is another's primary group
-                ([], [me, other], 1001, False), ([], [me], 50, False)):  # not this user's group
-            group = grp.struct_group(("g", "x", gid, members))
-            with mock.patch.object(start_keys.pwd, "getpwuid", return_value=me), \
-                    mock.patch.object(start_keys.pwd, "getpwall", return_value=users), \
-                    mock.patch.object(start_keys.grp, "getgrgid", return_value=group):
-                self.assertIs(start_keys._mine_alone(gid), alone, (members, gid))
-        with mock.patch.object(start_keys.pwd, "getpwuid", side_effect=KeyError(7)):
-            self.assertIs(start_keys._mine_alone(1000), False)            # unknown is no
+    def test_group_write_is_refused_without_asking_who_is_in_the_group(self):
+        """#3016 review, round 5: an account from a directory service can have this group as
+        its primary one and be in no list. So no list is read: group write is refused."""
+        (self.root / "mine").mkdir()
+        (self.root / "mine").chmod(0o775)
+        self.under("mine")
+        asked = AssertionError("the account database was asked who is in the group")
+        with mock.patch.object(pwd, "getpwall", side_effect=asked), \
+                mock.patch.object(pwd, "getpwuid", side_effect=asked), \
+                mock.patch.object(grp, "getgrgid", side_effect=asked):
+            self.refused(f"{self.root / 'mine'} is mode 775: group or other can write it, so "
+                         f"they can replace what is in it. If it is yours alone: chmod go-w "
+                         f"{self.root / 'mine'}")
+        self.assertFalse(self.keys.exists())
+        (self.root / "mine").chmod(0o755)                # the one command it named
+        self.assertEqual(start_keys.save(TOKEN, self.to), "")
 
     def test_a_sticky_directory_on_the_way_is_fine_and_a_strangers_below_it_is_not(self):
         (self.root / "tmp").mkdir(mode=0o700)

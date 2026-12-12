@@ -45,6 +45,19 @@ class AtTheWizard(review.Review):
         self.stopped(f"{self.keys} is mode 777: group or other can get into it")
         self.assertEqual(mode(self.keys), 0o777)
 
+    def test_a_home_its_group_can_write_stops_it_with_the_command_that_settles_it(self):
+        """As a home made under umask 002 is. Nobody's group is taken to be theirs alone."""
+        home = self.keys.parent
+        was = mode(home)
+        self.addCleanup(home.chmod, was)
+        home.chmod(was | 0o020)
+        self.stopped(f"{home} is mode {was | 0o020:03o}: group or other can write it, so they "
+                     f"can replace what is in it. If it is yours alone: chmod go-w {home}")
+        self.assertFalse(self.keys.exists())
+        home.chmod(was)                                  # the command it named, run
+        code, out = self.start(typed=[*TO_TRY, "y", REV, "", "y"])
+        self.assertEqual(code, 0, out)
+
     def test_a_file_there_with_another_token_stops_it_and_is_left(self):
         path = self.there("vex-bot-pat", "someone elses\n")
         self.stopped(f"{path} is already there and holds something else")

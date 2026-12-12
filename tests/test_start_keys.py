@@ -28,12 +28,7 @@ class Keys(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = pathlib.Path(temp.name).resolve()
-        # Whatever this machine's umask and groups: directories as 755, every group shared.
-        self.addCleanup(os.umask, os.umask(0o022))
-        self.alone = False
-        shared = mock.patch.object(start_keys, "_mine_alone", side_effect=lambda _gid: self.alone)
-        shared.start()
-        self.addCleanup(shared.stop)
+        self.addCleanup(os.umask, os.umask(0o022))     # whatever this machine's: made as 755
         self.keys = self.root / "keys"
         self.to = self.keys / "mona-pat"
 

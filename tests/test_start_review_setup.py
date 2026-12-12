@@ -12,6 +12,7 @@ import argparse
 import contextlib
 import io
 import json
+import os
 import pathlib
 import shutil
 import sys
@@ -35,6 +36,10 @@ class Step(base.Setup):
         self.addCleanup(WIZARDS.unlink, missing_ok=True)
         self.keys = config.home() / "keys"
         shutil.rmtree(self.keys, True)
+        for path in (config.home(), *config.home().parents):   # whatever this machine's umask:
+            info = path.stat()                                 # a home nobody else can write
+            if info.st_uid == os.getuid() and info.st_mode & 0o022 and not info.st_mode & 0o1000:
+                path.chmod(info.st_mode & 0o7755)
         self.addCleanup(shutil.rmtree, self.keys, True)
         self.reader, self.reviewer = t.READ_PAT.read_text().strip(), t.SEAT_PATS[0].read_text().strip()
         self.whose = {self.reader: t.READ_LOGIN, self.reviewer: t.REVIEWER}
