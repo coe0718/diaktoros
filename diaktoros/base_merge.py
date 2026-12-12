@@ -37,7 +37,7 @@ import time
 
 from . import (behind_declined, broker, ci, config, gate, gh, merge_only, observer, safe_push,
                transition)
-from . import state as state_mod
+from . import review_grant, state as state_mod
 from .util import log
 
 FILE = "carried-approvals.json"
@@ -153,7 +153,8 @@ def act(loop: dict, st, conflicts: list, conflict_live: dict) -> list:
     for item in conflicts:
         number, head, _base_sha, author = item
         live = conflict_live.get(number) or {}
-        if live.get("mergeable_state") != "behind" or author in config.review_only(loop):
+        if (live.get("mergeable_state") != "behind" or author in config.review_only(loop)
+                or review_grant.granted_only(loop, st, number, author)):   # #2607: never pushed
             rest.append(item)
             continue
         try:

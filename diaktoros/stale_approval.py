@@ -71,8 +71,9 @@ def sweep(loop: dict, st, prs: list, watch: dict, log=lambda _msg: None) -> None
     kept: dict[str, dict] = {}
     previous = watch.get(KEY) if isinstance(watch.get(KEY), dict) else {}
     now = time.time()
+    from . import review_grant
     for pr in prs:
-        if (listed := config.loop_pr(loop, pr)) is None:
+        if (listed := review_grant.served_pr(loop, st, pr)) is None:   # #2607: or granted
             continue
         number, head, _ = listed
         old = previous.get(str(number))

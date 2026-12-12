@@ -418,9 +418,12 @@ def _pr_check(loop: dict, st: state_mod.LoopState, seat: str, key: str, entry: d
         log(f"drain: PR #{number} same-head retarget held — {transition.MISSING_BASELINE}")
         return "dropped", "a same-head retarget hold", None
     author = ((pr.get("user") or {}).get("login") or "").lower()
-    # The reviewer serves review-only authors too; the fixer seat only the loop's fixers (#191).
-    served = config.reviewed_authors(loop) if seat == "reviewer" else set(loop["fixers"])
-    if pr.get("draft") or base != loop["base"] or author not in served:
+    # The reviewer serves review-only authors too (#191), and a PR a maintainer granted a review
+    # of (#2607); the fixer seat only the loop's fixers.
+    from . import review_grant
+    served = (review_grant.reviewed(loop, st, number, author) if seat == "reviewer"
+              else author in set(loop["fixers"]))
+    if pr.get("draft") or base != loop["base"] or not served:
         if not st.queue_pop_if(seat, key, entry):
             return _changed(st, seat, key)
         log(f"drain: PR #{number} is not a {seat}'s PR on {loop['base']} — dropped")

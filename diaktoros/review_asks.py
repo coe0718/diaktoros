@@ -5,7 +5,7 @@
 Both read the reviews the reviewer gate itself decides from (``gate_reviews``, #1370)."""
 from __future__ import annotations
 
-from . import config, gate, gh, observer, ruled_round, transition
+from . import config, gate, gh, observer, review_grant, ruled_round, transition
 
 
 def gate_reviews(loop, st, number, head):
@@ -22,7 +22,7 @@ def grant_another_round(loop, args, pr, head, st, emit):
     # this head and verdict count, so it buys exactly one verdict and a repeat of the command
     # changes nothing.
     author = ((pr.get("user") or {}).get("login") or "").lower()
-    if author not in config.review_only(loop):
+    if not review_grant.review_only(loop, st, args.pr, author):      # #2607: or granted
         emit(f"#{args.pr}: {author or 'its author'} is not review-only — only a review-only "
               "PR has a review cap to lift; nothing granted")
         return 1
@@ -113,13 +113,13 @@ def clear_pending_request(loop, st, number: int, head: str, rounds: int, pr) -> 
         return False
     with st.review_request_lock():      # before the state lock; under it only leaf locks
         live = gh.pr(loop, number)
-        if (not _still_ours(loop, live, number, head) or not reviewer_pending(loop, live)
+        if (not _still_ours(loop, st, live, number, head) or not reviewer_pending(loop, live)
                 or st.review_cap_granted(number, head, rounds)):
             return False
         return _remove_request(loop, number, head, live)
 
 
-def _still_ours(loop, live, number: int, head: str) -> bool:
+def _still_ours(loop, st, live, number: int, head: str) -> bool:
     """Whether the live PR is still the one the cap was judged on: readable, open, not a draft,
     at ``head``, on the loop's base and by a review-only author, as the gate re-checks before it
     acts (#2622 review, F5). A moved head may carry a grant this check cannot see (F4), and a PR
@@ -128,8 +128,8 @@ def _still_ours(loop, live, number: int, head: str) -> bool:
             and live.get("state") == "open" and not live.get("draft")
             and (live.get("head") or {}).get("sha") == head
             and (live.get("base") or {}).get("ref") == loop["base"]
-            and str((live.get("user") or {}).get("login") or "").lower()
-            in config.review_only(loop))
+            and review_grant.review_only(loop, st, number,
+                                         str((live.get("user") or {}).get("login") or "").lower()))
 
 
 def _remove_request(loop, number: int, head: str, pr) -> bool:
@@ -243,7 +243,7 @@ def reconsider_cap_refusal(loop, st, number, pr, head, reviews) -> str:
     the gate, and only ``--another-round`` (which a reconsider can't be combined with) lifts it."""
     rounds = len(gate.verdicts(reviews, loop))
     author = ((pr.get("user") or {}).get("login") or "").lower()
-    if author in config.review_only(loop):
+    if review_grant.review_only(loop, st, number, author):         # #2607: or granted
         if gate.review_cap_hit(loop, st, number, head, rounds, author):
             return (f"the review cap is reached ({rounds} verdicts) — a reconsider can't lift "
                     "it; `--another-round` grants one more verdict")

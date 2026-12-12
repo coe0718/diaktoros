@@ -2172,7 +2172,20 @@ The real reviewer gate decides, fed a `ready_for_review` event built from the li
 rules are the webhook's: open, not a draft, a fixer's PR on the loop's base, no verdict or run
 already at this head, and the verdict cap. It makes no GitHub write; the review itself is the only
 write, as usual. It prints `review queued` (exit 0), or `no review started —` and the gate's own
-reason (exit 1). Exit 2 when:
+reason (exit 1).
+
+**An outside contributor's PR (#2607).** On a PR whose author is neither a fixer nor review-only,
+`review` first records your grant of a review of that one PR (it prints `a review of <author>'s
+PR granted`), as a maintainer's request for the reviewer seat on GitHub does. The PR is then
+served as a review-only PR: reviewed, a change request goes back to its author (never to the
+fixer), under `review_only_cap`, and its author may ask again after a push. The author is not added
+to `review_only`, so their next PR is not served. The grant lets the PR's code run in the
+reviewer's sandbox (no network, read-only), where its tests run. The rest of the loop serves it
+as a review-only PR too: the watchdog's stall and conflict notices, the CI notice, `ready`,
+`unstick`, `escalate`, and the review-only turn pool (`review_only_daily`). The host never pushes
+to a granted PR: `update_behind` and `review_only_update` skip it, and a behind or conflicting
+head gets its author a notice instead. No grant for your own PR or for a fork PR (not reviewable yet); `explain` names the
+grant and who made it. Exit 2 when:
 - the loop or the PR cannot be read, or several loops are configured and no `--loop` names one;
 - `--reconsider` and `--another-round` are both given (`--reconsider and --another-round ask for
   different things; use one`): it is refused before any gate runs;
@@ -2321,6 +2334,48 @@ read and never starts another one; when the ledger names no issue, it says so an
 
 ### fix
 
+Two operator commands for issue fixes: restart one from a closed PR (`--from-pr`), or fix related
+issues together in one PR (`--with`). Give one of them.
+
+#### Fix related issues in one PR (`--with`)
+
+Fixes up to 3 related issues in one fixer turn and one PR (#2565), so one merge closes all of them:
+
+```bash
+hermes dk fix --loop "<loop-id>" --issue 41 --with 42
+hermes dk fix --loop "<loop-id>" --issue 41 --with 42 --with 43
+```
+
+The first issue (`--issue`) is the primary: its number names the run, the branch
+(`diaktoros/issue-N`) and what `explain --pr N` follows. The other issues are its members.
+
+Before it queues anything, it checks every issue, and says which one failed which check:
+- it can be fixed now: open, by an allowed author, with the fix label;
+- its declared dependencies are met;
+- it isn't plan-first, and has no open question or plan from the fixer (fix that one on its own);
+- it isn't in a fix run of its own or of another batch that is unfinished, or that waits on an
+  answer to the fixer's question or comment;
+- no open PR already says it fixes it.
+
+The check and the enqueue are one step: two commands (or a command and a hand-off) can't both
+pass it before either is queued.
+
+The turn's prompt shows each member's title, body and maintainers' comments, and asks for one
+change that fixes all of them. It is all or nothing: if the fixer can't fix one of them here, it
+opens no PR and asks instead, naming the issue. The launch and the push check each member again,
+as they check the primary, and the plan-first rule too: a member that was closed, lost its fix
+label or became plan-first holds the whole batch, saying which.
+
+The PR has one `Fixes #N` line per issue, written by the host; a description that closes any other
+issue is refused. Its labels are the issues' labels together, with only the most urgent priority
+(`P1` over `P2`). Once it is open, every member counts it as its fix (dependencies on a member read
+it), and `explain --pr N` on any of them names the batch. A question or plan the fixer posts goes
+on the primary; the answer resumes the same batch, its members checked again. While the batch runs
+or waits on that answer, a member's own hand-off waits too: the watchdog sweep releases it once the
+batch ends, to its own fix unless the batch's open PR fixes it.
+
+#### Restart from a closed PR (`--from-pr`)
+
 Restarts an issue's fix from a closed PR whose ruled round failed (#2794), so the work that was
 already right isn't lost. When a PR's ruled round ends in a second REJECT, it comes back to you.
 Close it, then run:
@@ -2364,8 +2419,9 @@ PR queues nothing new.
 | flag | value | default | what it does |
 | --- | --- | --- | --- |
 | `--loop` | `LOOP` |  | loop id (default: the only configured loop) |
-| `--issue` | `ISSUE` | **required** | the issue to fix again |
-| `--from-pr` | `FROM_PR` | **required** | the closed PR to start from: its last head, with its REJECT rulings as the must-do list |
+| `--issue` | `ISSUE` | **required** | the issue to fix (a batch's primary: its number names the branch) |
+| `--from-pr` | `FROM_PR` |  | the closed PR to start from: its last head, with its REJECT rulings as the must-do list |
+| `--with` | `ISSUE` (repeatable) |  | another issue the same PR fixes (repeat; at most 3 issues in all) |
 <!-- /flags -->
 
 ### escalate
