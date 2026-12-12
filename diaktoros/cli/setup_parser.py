@@ -31,6 +31,9 @@ def _setup_run_flags(first) -> None:  # noqa: ANN001
                        help="no questions: the flags and the plugin settings are the answers, "
                             "and every confirmation is yes (arming still needs --arm)")
     first.add_argument("--dry-run", action="store_true", help="show every step, write nothing")
+    first.add_argument("--no-fixer", action="store_true",
+                       help="install a loop that only reviews (`init --no-fixer`): nothing "
+                            "about a fixer is asked, and it needs --review-only")
     first.add_argument("--protect", action="store_true",
                        help="require the diaktoros/review merge check on the base (the loop's "
                             "own ruleset; `hermes dk protect`) when the loop posts it")

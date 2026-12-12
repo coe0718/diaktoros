@@ -249,6 +249,10 @@ hermes dk init --repo "<owner>/<repo>" --no-fixer --review-only "<your-login>" \
   --token "<reader-login>=/path/to/reader.pat" --token "<reviewer-login>=/path/to/reviewer.pat"
 ```
 
+`setup --no-fixer` is the same install with `setup`'s later steps (the watchdog job, `doctor`,
+`selftest`, then arming when asked): it asks nothing about a fixer, asks whose pull requests
+the loop reviews, and refuses a fixer flag beside it before it writes anything.
+
 It reviews the pull requests of its review-only authors, as described above, and that is all it
 does. A changes-requested verdict goes back to the author, nothing is ever pushed, and there is
 no fixer login, profile, credential, route or repo hook. It needs two GitHub identities, not
