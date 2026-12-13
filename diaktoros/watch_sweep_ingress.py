@@ -155,6 +155,27 @@ def pause(st) -> None:
         app_ingress.set_paused(st, True, **_forgotten(st))
 
 
+def born_armed(loop: dict, now: float | None = None) -> bool:
+    """A new install on the sweep (plain ``init``): unpaused, its boundary now, and no id,
+    whatever an earlier install of this id left in the state directory (#3063). ``mark_armed``
+    keeps the flag as it reads, which is right for a loop that already exists (``set``) and
+    wrong for a new one: a pause is somebody's word about the install that had it. False when
+    the write failed or does not read back; the loop is then as the old flag has it."""
+    from . import state as state_mod      # here: state imports much more than this module needs
+    st = state_mod.state_for(loop)
+    try:
+        with st.locked():
+            app_ingress.set_paused(st, False, **{KEY: time.time() if now is None else now},
+                                   **_forgotten(st))
+            flag, at = snapshot(st)
+    except OSError:
+        return False
+    return flag is False and at is not None
+
+
+UNBORN = ("the loop could not be armed at install: its pause flag could not be written, so it may "
+          "be paused, and pull requests open at the first sweep count as old (`hermes dk arm "
+          "--loop {lid}` starts it and records the time)")
 UNMARKED = ("the arming time could not be recorded: pull requests open at the first sweep count "
             "as old (`hermes dk arm --loop {lid}` records it)")
 
