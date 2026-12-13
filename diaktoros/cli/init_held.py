@@ -1,6 +1,7 @@
 """How a new loop on the sweep is born: armed, or held until ``arm`` (#2991, #3017).
 
-Plain ``init`` arms it at birth: pull requests opened from now on are its own. ``init --held``
+Plain ``init`` arms it at birth, over any pause an earlier install of the same id left behind
+(#3063): pull requests opened from now on are its own. ``init --held``
 (what ``setup`` runs) pauses it, so it is not live until ``setup``'s checks have passed and its
 arm step, or ``hermes dk arm``, says so.
 
@@ -65,11 +66,6 @@ def born(args, loop: dict) -> None:
     if getattr(args, "held", False) or getattr(args, "held_as", ""):
         print(f"  held: paused until `hermes dk arm --loop {lid}`; the watchdog delivers nothing "
               "for it yet")
-    elif not watch_sweep_ingress.mark_armed(loop):
-        print(f"  ⚠️ {watch_sweep_ingress.UNMARKED.format(lid=lid)}")
-    elif app_ingress.pause_flag(state_mod.state_for(loop)) is not False:
-        # `mark_armed` leaves the flag as it reads, and the state directory outlives
-        # `uninstall`: a pause from an earlier install of this id (a held one never started,
-        # say) is still there. Not changed here; said, so "armed at install" is not assumed.
-        print(f"  ⚠️ paused: its state directory still holds a pause from an earlier install of "
-              f"{lid!r}, so nothing is delivered for it. `hermes dk arm --loop {lid}` starts it")
+    elif not watch_sweep_ingress.born_armed(loop):
+        # Armed whatever an earlier install of this id left in the state directory (#3063).
+        print(f"  ⚠️ {watch_sweep_ingress.UNBORN.format(lid=lid)}")
