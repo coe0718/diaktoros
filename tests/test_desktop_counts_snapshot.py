@@ -114,9 +114,9 @@ class SeatsReadThePacingFileOnce(unittest.TestCase):
                                "fixer": {"profile": "drey"}},
                      "adjudicator": {"profile": "default"}, "read_token": "coe0718"}
 
-    def seats(self, loop=None):
+    def seats(self, loop=None, now=None):
         with mock.patch.object(pacing, "_load", wraps=pacing._load) as load:
-            view = pacing.seats(loop or self.loop)
+            view = pacing.seats(loop or self.loop, now=now)
         self.assertEqual(load.call_count, 1)
         return view
 
@@ -138,6 +138,24 @@ class SeatsReadThePacingFileOnce(unittest.TestCase):
         self.assertEqual(self.seats()["seats"]["reviewer"]["turns"], 0)
         pacing.count_turn("w", "reviewer")
         self.assertEqual(self.seats()["seats"]["reviewer"]["turns"], 1)
+
+    def test_each_side_of_local_midnight_reads_its_own_day(self):
+        # Vex F1: a fixed clock either side of midnight; both counters and the granted
+        # review-only pool (shown only on a day it has turns) follow the day asked about.
+        midnight = pacing.next_midnight(NOW)
+        before, after = midnight - 60, midnight + 60
+        pacing.count_turn("w", "reviewer", now=before)
+        pacing.count_turn("w", "reviewer", now=before)
+        pacing.count_tokens("w", "fixer", 700, now=before)
+        pacing.count_turn("w", pacing.REVIEW_ONLY_SEAT, now=before)
+        pacing.count_turn("w", "reviewer", now=after)
+        pacing.count_tokens("w", "fixer", 50, now=after)
+        late, early = self.seats(now=before)["seats"], self.seats(now=after)["seats"]
+        self.assertEqual((late["reviewer"]["turns"], late["fixer"]["tokens"]), (2, 700))
+        self.assertEqual(late[pacing.REVIEW_ONLY_SEAT]["turns"], 1)
+        self.assertEqual((early["reviewer"]["turns"], early["fixer"]["tokens"]), (1, 50))
+        self.assertNotIn(pacing.REVIEW_ONLY_SEAT, early)
+        self.assertEqual(self.seats(now=after + 86400)["seats"]["reviewer"]["turns"], 0)
 
     def test_malformed_counts_read_as_zero_as_before(self):
         day = time.strftime("%Y-%m-%d")
