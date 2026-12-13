@@ -130,7 +130,8 @@ class Command(Ledger):
         ``status`` lists."""
         code, said = self.cli(B, C)
         self.assertEqual(code, 0, said)
-        self.assertIn(f"`hermes dk status --loop {self.loop['id']}` lists it", said)
+        self.assertIn(f"`hermes dk status --loop {self.loop['id']}` lists it while it waits, and "
+                      "among its newest runs if it fails", said)
         self.assertNotIn("--pr", said)
 
     def refused(self, *batch, why, **kw):

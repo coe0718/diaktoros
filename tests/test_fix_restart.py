@@ -250,7 +250,8 @@ class Command(Ledger):
         with mock.patch.object(gate, "enqueue_isolated", side_effect=enqueue):
             code, said = self.run_cli()
         self.assertEqual(code, 0, said)
-        self.assertIn(f"`hermes dk status --loop {self.loop['id']}` lists it", said)
+        self.assertIn(f"`hermes dk status --loop {self.loop['id']}` lists it while it waits, and "
+                      "among its newest runs if it fails", said)
         self.assertNotIn("--pr", said)
         listed = io.StringIO()
         with mock.patch.object(operations, "_ledger_path", return_value=Path(self.db)), \
