@@ -213,7 +213,27 @@ Some sandbox tests skip without usable bubblewrap/user namespaces; real-Hermes t
 
 The test guards in `tests/_home_guard.py`, `tests/_ledger_guard.py` and `tests/leakguard.py` isolate HOME/state, refuse the real ledger and detect resource leaks. Preserve their bootstrap ordering when adding tests. Fake network/token seams belong in tests; they must not become a production bypass.
 
-## Installed-mode checks
+### The site in a browser (#3064)
+
+`tests/browser/` checks `docs/site` in a real browser: layout at desktop (1280 px) and mobile
+(390 px) widths, the page with JavaScript off and on a throttled connection, and the run viewer
+driven from the keyboard, including its loading, failure and download states. It serves the site
+on `127.0.0.1` and aborts every other request, so nothing reaches the network. To run it:
+
+```sh
+python -m venv /path/to/venv
+/path/to/venv/bin/pip install -r tests/browser/requirements.txt
+/path/to/venv/bin/python -m playwright install chromium-headless-shell
+/path/to/venv/bin/python -m unittest discover -s tests/browser -v
+```
+
+Without Playwright every test skips. CI's `browser` job installs it and fails on any skip.
+
+A reviewer's sandbox has no browser driver, so a requirement that needs a browser is met by a
+test here passing in the `browser` job, which the reviewer cites from the loop's `ci_coverage`
+map. Only a check no test can make, such as a look on a real phone, belongs under the issue's
+`Manual checks` (#3065).
+
 
 Some behavior changes when Hermes is importable: model resolution and stored cron-expression checks use actual Hermes code. CI therefore repeats the harness with the pinned Hermes checkout on the interpreter path. This lane is **not** a full native Hermes install: its Python 3.14 job installs only the pinned resolver prerequisites, `croniter==6.0.0` and `ruamel.yaml==0.18.16`.
 
@@ -308,6 +328,7 @@ Enabling unattended fixer push is a separate policy decision with a documented P
 | `plugin-validate` | Hermes's own catalog validation action against the manifest and the pinned Hermes checkout |
 | `installed-mode` | Two parts: the harness with the pinned Hermes importable (model/cron resolver checks and gateway shims), and the `installed-mode (resolver)` tests, both on Python 3.14 |
 | `verticals` | Prepared real Hermes/uv runtime/Rust/bubblewrap with local fakes, required prerequisites and no-skips enforcement |
+| `browser` | The site (`docs/site`) in headless Chromium through Playwright: desktop and mobile layout, JavaScript off, a slow connection, and the run viewer from the keyboard; any skip fails it (#3064) |
 
 CI runs for main-branch pushes, pull requests, its weekly schedule and manual dispatch. Use the current workflow's pin and dependency recipe rather than assuming the moving upstream `main` is the supported runtime.
 
