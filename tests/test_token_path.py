@@ -178,6 +178,33 @@ class AtTheCommands(Base):
         with self.assertRaisesRegex(config.ConfigError, "group/other can read it"):
             credentials.verify_credentials(loop)
 
+    def test_a_path_another_login_already_has_is_still_new_to_the_one_moved_there(self):
+        """#3029 review F4: unchanged is per identity, not "some login names this file"."""
+        self.shared.chmod(0o755)
+        rc, out = self.run_cli([*self.argv(), "--token", f"extra={self.exposed}"])
+        self.assertEqual(rc, 0, out)
+        self.shared.chmod(0o775)
+        before = self.loop_file().read_text()
+        form = {"reviewer_login": tfs.REV, "reviewer_token_file": str(self.exposed)}
+        rc, out = self.run_cli(["apply", "--loop", "widgets"], settings=form)
+        self.assertEqual(rc, 2, out)
+        self.assertIn(f"reviewer_token_file: {self.why}", out)
+        self.assertEqual(self.loop_file().read_text(), before)
+        self.assertEqual(config.load_id("widgets")["tokens"][tfs.REV], str(self.pats["rev"]))
+
+    def test_unchanged_means_the_same_login_kind_and_file(self):
+        had = {"tokens": {"Vex": "/k/vex.pat", "extra": "/k/shared.pat"},
+               "apps": {"bot[bot]": {"app_id": 1, "key_file": "/k/bot.pem"}}}
+        same = credentials._assigned(had["tokens"], had["apps"])
+        self.assertEqual(same, {("pat", "vex"): "/k/vex.pat", ("pat", "extra"): "/k/shared.pat",
+                                ("app", "bot[bot]"): "/k/bot.pem"})
+        now = credentials._assigned({"vex": "/k/shared.pat", "extra": "/k/shared.pat",
+                                     "bot[bot]": "/k/bot.pem"}, {})
+        self.assertEqual({path for who, path in now.items() if same.get(who) != path},
+                         {"/k/shared.pat", "/k/bot.pem"})     # a login moved; a key now a PAT
+        with self.assertRaisesRegex(config.ConfigError, "can be swapped"):   # and no loop:
+            credentials.verify_token_settings({"reviewer_token_file": str(self.exposed)})
+
     def test_a_new_install_from_the_form_is_checked_in_full(self):
         argv = [part for part in self.argv() if str(self.pats["rev"]) not in part]
         argv = [part for i, part in enumerate(argv)

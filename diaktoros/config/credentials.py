@@ -104,25 +104,39 @@ def verify_adjudicator_token(loop: dict) -> None:
 def verify_token_settings(settings: dict | None, *, loop: dict | None = None) -> None:
     """Check only selected form paths when a loop is known (#1197); metadata, never contents.
 
-    A path the loop already has is checked as a file and not for the way to it (#3029 review,
-    F1): the form names every credential on every push, so a directory opened since the
-    install would otherwise refuse a push that changes something else entirely. `doctor`
-    reports it; a credential the push moves is checked in full. So is every credential of a
-    new install: what `init` passes as ``loop`` holds only the command line's, and those were
-    checked where they were named."""
+    A credential the push leaves as it is has its file checked and not the way to it (#3029
+    review, F1): the form names every credential on every push, so a directory opened since
+    the install would otherwise refuse a push that changes something else entirely. `doctor`
+    reports it. "As it is" is per identity (F4): the same login, the same kind of credential,
+    the same file, before and after. A path that any login is newly pointed at is checked in
+    full, whoever else already uses it; so is every credential of a new install."""
     from .settings_form import select_credentials, settings_defaults
-    held: set[str] = set()
+    moved: set[str] | None = None
     if loop is not None:
-        _tokens, _apps, paths, _ignored = select_credentials(loop, settings)
-        held = {str(config.expand_path(path)) for path in config.credentials_map(loop).values()
-                if path}
+        tokens, apps, paths, _ignored = select_credentials(loop, settings)
+        before = _assigned(loop.get("tokens"), loop.get("apps"))
+        moved = {path for who, path in _assigned(tokens, apps).items() if before.get(who) != path}
     else:
         d = settings_defaults(settings)
         keys = [*config.TOKEN_FILE_SETTINGS.values(),
                 *(f"{role}_app_key_file" for role in config.TOKEN_FILE_SETTINGS)]
         paths = {key: d[key] for key in keys if str(d.get(key) or "").strip()}
     for key, path in paths.items():
-        check_token_file(path, key, way=str(config.expand_path(path)) not in held)
+        check_token_file(path, key, way=moved is None or _expanded(path) in moved)
+
+
+def _expanded(path) -> str:
+    return str(config.expand_path(path))
+
+
+def _assigned(tokens, apps) -> dict:
+    """``(kind, login) -> file``: which credential file each identity is pointed at."""
+    found = {("pat", util.login_key(login)): _expanded(path)
+             for login, path in (tokens or {}).items() if path}
+    for login, spec in (apps or {}).items():
+        if isinstance(spec, dict) and spec.get("key_file"):
+            found[("app", util.login_key(login))] = _expanded(spec["key_file"])
+    return found
 
 
 def _shared_token_file(first, second) -> str:
