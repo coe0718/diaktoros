@@ -15,6 +15,7 @@ import subprocess
 from ..doctor import sweep_wait
 from .. import (
     config,
+    observer,
     route_intent,
     routes,
     util,
@@ -1178,9 +1179,7 @@ def _init_route_flags(init) -> None:  # noqa: ANN001
                            "the feed never wakes an agent")
     init.add_argument("--observer-events", default="",
                       help="comma-separated transitions to send, from "
-                           "opened,handoff,verdict,approved,escalation,ruling,stall,closed,"
-                           "triaged,fixing,fixed,failed,held,conflict,ci_failed,updated,main_red,stale_approval,human_paths,ready_set,protection,ci_declined,main_flaked,granted,retargeted,shadow "
-                           "(default: all)")
+                           f"{','.join(observer.EVENTS)} (default: all)")
     init.add_argument("--observer-digest-min", type=int, default=0,
                       help="batch the feed into one message per this many minutes "
                            "(0 = one notice per transition)")
