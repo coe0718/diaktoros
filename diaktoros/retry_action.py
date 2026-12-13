@@ -204,7 +204,19 @@ def issue_fix_policy(loop: dict) -> str:
             "fix label, and unattended fixer pushes), then retry")
 
 
-def page_targets(con, repo: str, loop: dict | None = None) -> dict:
+def _page_rows(con, repo: str, numbers) -> list[dict]:
+    """``page_targets``' rows: the repo's non-shadow runs, oldest first, of ``numbers`` only when
+    given (bound parameters; the page shows at most ``stats.NOW_PAGE`` rows)."""
+    numbers = None if numbers is None else sorted(set(numbers))
+    if numbers == []:
+        return []
+    only = "" if numbers is None else f" AND pr IN ({','.join('?' * len(numbers))})"
+    return [dict(row) for row in con.execute(
+        "SELECT id,pr,seat,head,state,error,updated FROM runs WHERE repo=? AND seat!='shadow'"
+        + only + " ORDER BY created,id", (repo, *(numbers or ())))]
+
+
+def page_targets(con, repo: str, loop: dict | None = None, numbers=None) -> dict:
     """``{(pr, seat, head7, state): entry}`` for the page's Retry buttons, from one ledger read.
 
     Each entry says whether a retry of that row would succeed, the head it would re-arm, and —
@@ -213,10 +225,12 @@ def page_targets(con, repo: str, loop: dict | None = None) -> dict:
     page draws is a button the host would honour; ``eligible`` is true only for a row the retry
     actually re-arms, never for one it would refuse. Shadow runs are left out: the page has no
     control for them.
+
+    ``numbers`` (#3033): only these PRs' and issues' runs are read, every head and seat of each,
+    so a verdict is the one the whole history gives; the page passes the numbers it shows. None
+    reads them all. The watchdog's listing is read once, and a missing one is not read again.
     """
-    rows = [dict(row) for row in con.execute(
-        "SELECT id,pr,seat,head,state,error,updated FROM runs WHERE repo=? AND seat!='shadow' "
-        "ORDER BY created,id", (repo,))]
+    rows = _page_rows(con, repo, numbers)
     groups: dict = {}
     for row in rows:
         groups.setdefault((row["pr"], row["seat"]), []).append(row)
@@ -229,8 +243,9 @@ def page_targets(con, repo: str, loop: dict | None = None) -> dict:
         head = (newest(offerable_rows) if offerable_rows else newest(group))["head"]
         # The refusal ``perform`` makes for a PR the watchdog's complete listing shows closed:
         # one verdict for every offered row at the head, from the same function.
+        # No listing (``None``) is no refusal, so it is not read again per group (#3033).
         closed = (closed_refusal(loop, pr, [row for row in offerable_rows if row["head"] == head],
-                                 listing) if loop is not None else "")
+                                 listing) if listing is not None else "")
         # The target is shown only when it is an identity (``identity``: a well-formed recorded
         # head, or an issue seat's ``config.TRIAGE_HEAD``): a malformed ledger value never
         # reaches the page as ``head`` or in a reason.

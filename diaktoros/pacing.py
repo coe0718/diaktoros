@@ -451,11 +451,17 @@ def next_midnight(now: float | None = None) -> float:
     return time.mktime((local.tm_year, local.tm_mon, local.tm_mday + 1, 0, 0, 0, 0, 0, -1))
 
 
-def turns_today(loop_id: str, seat: str, now: float | None = None) -> int:
-    now = time.time() if now is None else now
-    day = (_load(path()).get("turns") or {}).get(_today(now)) or {}
+def _day_count(data: dict, family: str, loop_id: str, seat: str, now: float) -> int:
+    """Today's ``turns`` or ``tokens`` count for ``loop_id|seat`` in one read of the file, 0 when
+    absent or malformed (a bool is not a count)."""
+    day = (data.get(family) or {}).get(_today(now)) or {}
     value = day.get(f"{loop_id}|{seat}") if isinstance(day, dict) else 0
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def turns_today(loop_id: str, seat: str, now: float | None = None) -> int:
+    now = time.time() if now is None else now
+    return _day_count(_load(path()), "turns", loop_id, seat, now)
 
 
 class CapReached(Exception):
@@ -491,9 +497,7 @@ def count_turn(loop_id: str, seat: str, now: float | None = None, cap: int | Non
 def tokens_today(loop_id: str, seat: str, now: float | None = None) -> int:
     """Tokens (in + out) the seat's finished turns spent today on this loop (#480)."""
     now = time.time() if now is None else now
-    day = (_load(path()).get("tokens") or {}).get(_today(now)) or {}
-    value = day.get(f"{loop_id}|{seat}") if isinstance(day, dict) else 0
-    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+    return _day_count(_load(path()), "tokens", loop_id, seat, now)
 
 
 def count_tokens(loop_id: str, seat: str, tokens: int, now: float | None = None) -> int:
@@ -528,16 +532,18 @@ def seats(loop: dict, now: float | None = None) -> dict:
     counted under that seat (``run_supervisor``) and held by ``seats.shadow``'s caps.
     """
     now = time.time() if now is None else now
+    # One read of the file (#3039): every count and hold below is from the same moment.
+    data = _load(path())
     names = list(config.loop_seats(loop))
     # A granted PR's turns count there too (#2607): the pool shows once it has any.
-    if config.review_only(loop) or turns_today(loop["id"], REVIEW_ONLY_SEAT, now):
+    if config.review_only(loop) or _day_count(data, "turns", loop["id"], REVIEW_ONLY_SEAT, now):
         names.append(REVIEW_ONLY_SEAT)
     if config.shadow_profile(loop):
         names.append("shadow")
-    per_seat = {seat: {"turns": turns_today(loop["id"], seat, now),
+    per_seat = {seat: {"turns": _day_count(data, "turns", loop["id"], seat, now),
                        "turns_cap": (config.review_only_daily(loop) if seat == REVIEW_ONLY_SEAT
                                      else config.seat_daily_turns(loop, seat)),
-                       "tokens": tokens_today(loop["id"], seat, now),
+                       "tokens": _day_count(data, "tokens", loop["id"], seat, now),
                        "tokens_cap": config.seat_daily_tokens(loop, seat)}
                 for seat in names}
     # The triage seat is paced on the same path (the supervisor holds its account on a 429), so
@@ -546,7 +552,7 @@ def seats(loop: dict, now: float | None = None) -> dict:
     profiles = ({config.seat_profile(loop, seat) for seat in ("reviewer", "fixer", "triage", "shadow")}
                 | {str((loop.get("adjudicator") or {}).get("profile") or "")}) - {""}
     holds = []
-    for key, entry in sorted((_load(path()).get("holds") or {}).items()):
+    for key, entry in sorted((data.get("holds") or {}).items()):
         until = entry.get("until") if isinstance(entry, dict) else None
         if not isinstance(until, (int, float)) or until <= now:
             continue                        # a window that has reopened is not news
