@@ -441,8 +441,8 @@ def _print_shadow_note(report: dict, prefix: str) -> None:
 def _print_shadows(loop: dict, pr: int, prefix: str) -> None:
     """This PR's shadow reviews (#218), each beside the real reviewer's verdict at its head.
     Data for comparing models: nothing in the loop acts on them."""
-    from .. import stats
-    shown, older = stats.shadow_reviews_for(_ledger_path(), loop["repo"], pr)
+    from .. import stats_shadow
+    shown, older = stats_shadow.shadow_reviews_for(_ledger_path(), loop["repo"], pr)
     for item in shown:
         real = ("no real verdict yet" if item["real"] is None else
                 f"reviewer {item['real']} ({'agrees' if item['agrees'] else 'disagrees'})")

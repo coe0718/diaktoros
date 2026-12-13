@@ -40,7 +40,7 @@ import stat
 import time
 
 from . import (arm_action, config, doctor, findings, pacing, retry_action, route_intent,
-               run_supervisor, stats, util)
+               run_supervisor, stats, stats_shadow, util)
 from .gate import decisions as gate_decisions
 from .run_supervisor import views
 from .config import settings_form
@@ -885,7 +885,7 @@ def pr_view(loop_id: str | None, pr: int) -> dict:
     view["breach"] = _breach(loop, pr)
     view["pacing"] = pacing.seats(loop)
     # Shadow reviews (#218): a second model's would-be verdicts, recorded and never posted.
-    view["shadows"], view["shadows_older"] = stats.shadow_reviews_for(db, repo, pr)
+    view["shadows"], view["shadows_older"] = stats_shadow.shadow_reviews_for(db, repo, pr)
     view["ledger_available"] = True
     return view
 

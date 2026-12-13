@@ -18,7 +18,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import config, findings as findings_mod, gate, run_supervisor
+from . import config, findings as findings_mod, gate, run_supervisor, stats_shadow
 from .config import prices
 from .state.ledger import read_only
 from .util import plain_number
@@ -946,197 +946,6 @@ def _breaches(loop: dict) -> dict:
         return {}
 
 
-# A finding's citation, ``path/to/file.ext:12`` (line optional), which two reviews of one head
-# match on (#218): in one file, when either has no line or the lines are at most this far apart.
-_CITE = re.compile(r"([A-Za-z0-9_][A-Za-z0-9_./-]*\.[A-Za-z0-9]+)(?::(\d+))?")
-CITE_NEAR = 10
-_VERDICT = {"APPROVE": "approved", "APPROVED": "approved", "REQUEST_CHANGES": "changes",
-            "CHANGES_REQUESTED": "changes"}
-
-
-def _citation(text: str) -> tuple[str, int | None] | None:
-    found = _CITE.search(str(text or ""))
-    if not found:
-        return None
-    return found.group(1).lstrip("./"), int(found.group(2)) if found.group(2) else None
-
-
-def _matches(a, b) -> bool:
-    return (a is not None and b is not None and a[0] == b[0]
-            and (a[1] is None or b[1] is None or abs(a[1] - b[1]) <= CITE_NEAR))
-
-
-def _match_findings(shadow: list, real: list) -> tuple[int, int, int]:
-    """``(matched, shadow only, reviewer only)``: each finding pairs with at most one."""
-    left = [_citation(t) for t in real]
-    matched = 0
-    for text in shadow:
-        cite = _citation(text)
-        hit = next((i for i, other in enumerate(left) if _matches(cite, other)), None)
-        if hit is not None:
-            matched += 1
-            left.pop(hit)
-    return matched, len(shadow) - matched, len(left)
-
-
-def _real_verdict(con, repo: str, pr: int, head: str) -> str | None:
-    """The real reviewer's posted verdict at this head (``approved``/``changes``), or None."""
-    got = con.execute(
-        "SELECT x.verdict FROM runs r JOIN review_receipts x ON x.run_id=r.id "
-        "WHERE r.repo=? AND r.pr=? AND r.head=? AND r.seat='reviewer' "
-        "AND x.state IN ('posted','confirmed') ORDER BY x.created DESC LIMIT 1",
-        (repo, pr, head)).fetchone()
-    return None if got is None else _VERDICT.get(str(got[0]), "other")
-
-
-SHADOW_SHOWN = 10
-
-
-def shadow_reviews_for(db: Path, repo: str, pr: int) -> tuple[list[dict], int]:
-    """One PR's shadow reviews (#218), newest first, for `explain` and the Desktop drawer: the
-    model, head, would-be verdict, its first new findings, a human_paths hold, and the real
-    reviewer's verdict at that head (None while there is none) — at most ``SHADOW_SHOWN``, with
-    how many older ones were left out. Read-only; ``([], 0)`` without a ledger or a review."""
-    from . import findings as findings_mod, run_supervisor
-    # Through the one read-only door: `explain` and the Desktop drawer create no -wal/-shm files.
-    con = run_supervisor.views.read_only_connect(db)
-    if con is None:
-        return [], 0
-    try:
-        try:
-            rows = con.execute("SELECT * FROM shadow_reviews WHERE repo=? AND pr=? "
-                               "ORDER BY created DESC, run_id LIMIT ?",
-                               (repo, pr, SHADOW_SHOWN)).fetchall()
-            total = con.execute("SELECT COUNT(*) FROM shadow_reviews WHERE repo=? AND pr=?",
-                                (repo, pr)).fetchone()[0]
-        except sqlite3.OperationalError:
-            return [], 0
-        out = []
-        for row in rows:
-            mine = _VERDICT.get(str(row["verdict"]), "other")
-            real = _real_verdict(con, repo, pr, row["head"])
-            own = [rest.lstrip(" :")[:200] for _, kind, rest
-                   in findings_mod.parse(row["body"] or "") if kind == "new"]
-            out.append({"model": str(row["model"] or "unknown"), "head": recorded_head(row["head"]),
-                        "verdict": mine, "real": real,
-                        "agrees": None if real is None else real == mine,
-                        "findings": own[:3], "more": max(0, len(own) - 3),
-                        "held": str(row["held"] or ""), "created": row["created"]})
-        return out, max(0, total - len(out))
-    finally:
-        con.close()
-
-
-def shadow_outcomes(db: Path, repo: str, since: float, until: float,
-                    tracked: dict | None) -> dict | None:
-    """Shadow reviews (#218) recorded in ``[since, until)``, each set beside the real review at
-    the same head: verdict agreement per shadow model, the disagreements both ways, and findings
-    matched by cited file and line. The real verdict is the reviewer run's posted receipt at that
-    head; its findings are the ones the loop's finding record (#475) opened at that head. A
-    shadow whose head has no real verdict yet is pending. None when there is no ledger; ``{}``
-    when it holds no shadow reviews."""
-    from . import findings as findings_mod
-    db = Path(db)
-    if not db.exists():
-        return None
-    con = read_only(db)
-    try:
-        con.row_factory = sqlite3.Row
-        try:
-            shadows = con.execute("SELECT * FROM shadow_reviews WHERE repo=? AND created>=? "
-                                  "AND created<? ORDER BY created, run_id",
-                                  (repo, since, until)).fetchall()
-        except sqlite3.OperationalError:
-            return {}
-        real = {}
-        for row in shadows:
-            verdict = _real_verdict(con, repo, row["pr"], row["head"])
-            if verdict is not None:
-                real[row["run_id"]] = verdict
-    finally:
-        con.close()
-    if not shadows:
-        return {}
-    models: dict = {}
-    blocked_approved, approved_blocked = [], []
-    totals = [0, 0, 0]
-    for row in shadows:
-        model = models.setdefault(row["model"] or "unknown",
-                                  {"shadowed": 0, "paired": 0, "agreed": 0})
-        model["shadowed"] += 1
-        verdict = real.get(row["run_id"])
-        if verdict is None:
-            continue
-        model["paired"] += 1
-        mine = _VERDICT.get(row["verdict"], "other")
-        model["agreed"] += mine == verdict
-        theirs = [item.get("text") or "" for item in
-                  ((tracked or {}).get(str(row["pr"])) or {}).get("findings", {}).values()
-                  if isinstance(item, dict) and item.get("head") == row["head"]]
-        own = [rest for _, kind, rest in findings_mod.parse(row["body"] or "") if kind == "new"]
-        for i, n in enumerate(_match_findings(own, theirs)):
-            totals[i] += n
-        case = {"pr": row["pr"], "head": row["head"], "model": row["model"],
-                "findings": [f.lstrip(" :")[:120] for f in (own if mine == "changes" else theirs)][:3]}
-        if mine == "changes" and verdict == "approved":
-            blocked_approved.append(case)
-        elif mine == "approved" and verdict == "changes":
-            approved_blocked.append(case)
-    return {"shadowed": len(shadows), "paired": sum(m["paired"] for m in models.values()),
-            "agreed": sum(m["agreed"] for m in models.values()), "models": models,
-            "blocked_approved": blocked_approved, "approved_blocked": approved_blocked,
-            "findings": dict(zip(("matched", "shadow_only", "reviewer_only"), totals))}
-
-
-def shadow_found(db: Path, repo: str, since: float, until: float, pr_state) -> dict | None:
-    """The issues shadow reviews found (#914) that were filed, recorded in ``[since, until)``,
-    per shadow model, and how many were later fixed: an issue is fixed when an issue-fix PR the
-    loop proposed for it (``issue_fixes``) is merged, read now with ``pr_state`` as
-    ``fix_outcomes`` reads its PRs, so a later merge updates it. A fix made outside the loop is
-    not counted. Only the shadow seat's rows (``shadow_issues`` also holds the adjudicator's,
-    #1864); filed is ``posted`` or ``unlabelled``. None without a ledger; ``{}`` when none was
-    filed in the window."""
-    db = Path(db)
-    if not db.exists():
-        return None
-    con = read_only(db)
-    try:
-        con.row_factory = sqlite3.Row
-        try:
-            rows = con.execute(
-                "SELECT i.issue_number, s.model FROM shadow_issues i JOIN runs r ON r.id=i.run_id "
-                "LEFT JOIN shadow_reviews s ON s.run_id=i.run_id "
-                "WHERE i.repo=? AND r.seat='shadow' "
-                "AND i.state IN ('posted','unlabelled') AND i.issue_number IS NOT NULL "
-                "AND i.created>=? AND i.created<? ORDER BY i.created, i.run_id, i.seq",
-                (repo, since, until)).fetchall()
-            numbers = sorted({row["issue_number"] for row in rows})
-            fixes = con.execute(
-                f"SELECT number, pr_number FROM issue_fixes WHERE repo=? AND kind='pr' AND "
-                f"pr_number IS NOT NULL AND number IN ({','.join('?' * len(numbers))})",
-                (repo, *numbers)).fetchall() if numbers else []
-        except sqlite3.OperationalError:
-            return {}
-    finally:
-        con.close()
-    if not rows:
-        return {}
-    prs: dict = defaultdict(set)
-    for fix in fixes:
-        prs[fix["number"]].add(fix["pr_number"])
-    reads, partial, models = {}, False, {}
-    for row in rows:
-        model = models.setdefault(row["model"] or "unknown", {"filed": 0, "fixed": 0})
-        model["filed"] += 1
-        for n in sorted(prs[row["issue_number"]]):
-            partial |= _read_pr(reads, n, pr_state)
-        got = {reads[n] for n in prs[row["issue_number"]]}
-        model["fixed"] += "merged" in got
-        partial |= None in got and "merged" not in got  # unread, not unfixed (#1981)
-    return {"filed": len(rows), "fixed": sum(m["fixed"] for m in models.values()),
-            "models": dict(sorted(models.items())), "partial": partial}
-
-
 def _tracked_findings(loop: dict) -> dict:
     """The loop's numbered findings record, read-only; empty when it cannot be read."""
     try:
@@ -1173,8 +982,8 @@ def report(loop: dict, db: Path, since: float, until: float | None = None,
             "findings": finding_outcomes(db, repo, since, until, tracked),
             "regressions": regressions(db, repo, since, until),
             "overrides": overrides(db, repo, since, until),
-            "shadows": shadow_outcomes(db, repo, since, until, tracked),
-            "shadow_found": shadow_found(db, repo, since, until, pr_state),
+            "shadows": stats_shadow.shadow_outcomes(db, repo, since, until, tracked),
+            "shadow_found": stats_shadow.shadow_found(db, repo, since, until, pr_state),
             "stuck": stuck(db, repo, until)}
 
 
