@@ -22,9 +22,13 @@ def cmd_fix(args) -> int:
 
 
 def _follow(loop: dict) -> str:
-    """How to follow a queued issue fix (#3006): ``status`` lists the run's ledger row, queued or
-    failed. ``explain`` takes a pull request, and the issue's number is not one."""
-    return f"`hermes dk status --loop {loop['id']}` lists it while it waits or if it fails"
+    """How to follow a queued issue fix (#3006). ``status`` lists the run's ledger row while it is
+    queued, uncapped; a failed one only while it is among the ten newest runs that need attention,
+    with a ``… N more`` line naming a longer listing under them (#3048). ``explain`` takes a pull
+    request, and the issue's number is not one."""
+    return (f"`hermes dk status --loop {loop['id']}` lists it while it waits, and if it fails, "
+            "while it is among the ten newest runs needing attention (the `… more` "
+            "line under them names a longer listing)")
 
 
 def _restart(loop: dict, issue: int, pr: int) -> int:
