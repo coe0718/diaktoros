@@ -924,6 +924,18 @@ ALLOWED_IMPORTS = {"@hermes/plugin-sdk", "react", "react/jsx-runtime"}
 
 
 class Surface(unittest.TestCase):
+    def test_actions_control_renders_from_writing_state_3043(self):
+        # The rendered disabled/pending state reads the writing state; busy stays only as the
+        # handlers' synchronous same-tick guard. The behaviour is pinned in desktop_behavior.mjs
+        # ("an in-flight write disables every control from writing state").
+        code = strip_js_comments(PLUGIN_JS.read_text())
+        start = code.index("function ActionsControl(")
+        body = code[start:code.index("\nfunction ", start + 1)]
+        self.assertIn("const [writing, setWriting] = useState(false)", body)
+        render = body[body.index("const button = (label"):]
+        self.assertNotIn("busy.current", render)
+        self.assertIn("writing", render)
+
     def test_stays_inside_the_sdk_surface(self):
         code = strip_js_comments(PLUGIN_JS.read_text())
         for pattern in FORBIDDEN:

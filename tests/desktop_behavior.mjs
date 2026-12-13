@@ -1506,7 +1506,8 @@ test('loop discovery gates requests; failure and successful no-loops are distinc
     assert.match(h.text(h.render(id)), /verified-empty/)
     assert.equal(h.options.now.enabled, false)
   }
-  assert.equal(h.options.stats.enabled, false)
+  // No selectable loop mounts no seat-turn section, so no stats observer exists at all (#3043).
+  assert.equal(h.options.stats, undefined)
   h.respond({})
   await assert.rejects(h.options.loops.queryFn(), /Invalid loops/)
 })
@@ -2381,6 +2382,36 @@ test('page: an issue fixer whose rows mix the word and a commit keeps /now and e
 })
 
 
+
+test('actions: an in-flight write disables every control from writing state; double click posts once (#3043)', async () => {
+  const h = await harness(); selectAction(h); await previewAction(h)
+  let finish; h.actionResult(() => new Promise(resolve => { finish = resolve }))
+  actionButton(h, 'Confirm escalation').props.onClick(); const d = actionDialog(h)
+  const task = d.props.onConfirm(); const second = d.props.onConfirm()
+  assert.equal(h.actionCalls.length, 1)
+  const input = () => h.flatten(h.tree()).find(n => n.type === 'Input' && n.props['aria-label'] === 'Action PR number')
+  // Pending: every control is disabled and nothing reads as a verified outcome.
+  for (const label of ['Escalate', 'Cancel runs', 'Declare dependency', 'Waive dependency', 'Preview escalation'])
+    assert.equal(actionButton(h, label).props.disabled, true, label)
+  assert.equal(input().props.disabled, true)
+  assert.match(h.text(h.tree()), /Checking action outcome/); assert.doesNotMatch(h.text(h.tree()), /Backend verified/)
+  finish({ loop: 'fixture-loop', repo: 'fixture/repo', read_at: 1800000000, head: 'a'.repeat(40), ok: true, status: 'verified', reason: '' })
+  await task; await second
+  assert.equal(h.actionCalls.length, 1)
+  for (const label of ['Escalate', 'Cancel runs', 'Preview escalation']) assert.equal(actionButton(h, label).props.disabled, false, label)
+  assert.equal(input().props.disabled, false)
+})
+
+test('page: seat turns keep the window selector and shared key, and mount no stats observer without a loop (#3043)', async () => {
+  const h = await harness(); h.queries.loops = h.good({ loops: [] }); h.render('page')
+  assert.equal(h.queryReads.some(q => q.queryKey[1] === 'stats'), false)
+  const g = await harness(); let tree = g.render('page')
+  assert.deepEqual([...g.options.stats.queryKey], ['diaktoros', 'stats', 'fixture-loop', '7d'])
+  assert.equal(g.options.stats.refetchInterval, 60000); assert.equal(g.options.stats.enabled, true)
+  g.buttons(tree).find(n => g.text([n]) === '24h').props.onClick(); tree = g.render('page')
+  assert.deepEqual([...g.options.stats.queryKey], ['diaktoros', 'stats', 'fixture-loop', '24h'])
+  assert.match(g.text(tree), /Seat turns \(24h\)/)
+})
 
 test('actions: backend refusal accepts empty opaque identity and invalid PR input never reads', async () => {
   const h = await harness(); selectAction(h)
