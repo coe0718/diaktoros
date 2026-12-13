@@ -251,13 +251,36 @@ class Command(Ledger):
             code, said = self.run_cli()
         self.assertEqual(code, 0, said)
         self.assertIn(f"`hermes dk status --loop {self.loop['id']}` lists it while it waits, and "
-                      "among its newest runs if it fails", said)
+                      "if it fails, while it is among the ten newest runs needing attention (the "
+                      "`… more` line under them names a longer listing)", said)
         self.assertNotIn("--pr", said)
         listed = io.StringIO()
         with mock.patch.object(operations, "_ledger_path", return_value=Path(self.db)), \
                 redirect_stdout(listed):
             operations._print_ledger_runs(self.loop, None, "  runs:       ", limit=10)
         self.assertIn(f"issue_fixer #{ISSUE} @ eeeeeee", listed.getvalue())
+
+    def test_a_failed_fix_past_the_ten_newest_is_named_by_the_more_line_not_listed(self):
+        """#3048: ``status`` shows the ten newest runs needing attention; an older failed fix is
+        not among them, which the follow line says, and the ``… more`` line names the rest."""
+        sup = run_supervisor.Supervisor(self.db, fixture_mode=True)
+        issues = [ISSUE + n for n in range(11)]          # this fix first, then ten newer failures
+        for issue in issues:
+            delivery = f"{self.loop['repo']}:{issue}:{OLD}:issue_fixer:"
+            sup.submit(delivery, self.loop["repo"], issue, OLD, "issue_fixer")
+            with ledger.connect(self.db) as con:
+                con.execute("UPDATE runs SET state='failed', error='x' WHERE delivery=?", (delivery,))
+        listed = io.StringIO()
+        with mock.patch.object(operations, "_ledger_path", return_value=Path(self.db)), \
+                redirect_stdout(listed):
+            operations._print_ledger_runs(self.loop, None, "  runs:       ", limit=10)
+        said = listed.getvalue()
+        self.assertNotIn(f"issue_fixer #{ISSUE} @", said)
+        self.assertIn(f"issue_fixer #{issues[-1]} @", said)
+        self.assertIn("… 1 more: python -m diaktoros.run_supervisor status", said)
+        hint = fix_command._follow(self.loop)
+        self.assertIn("if it fails, while it is among the ten newest runs needing attention", hint)
+        self.assertIn("`… more` line", hint)
 
     def test_a_refusal_queues_nothing_and_exits_1(self):
         code, said = self.run_cli()
