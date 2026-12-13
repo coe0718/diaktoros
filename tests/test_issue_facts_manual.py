@@ -1,6 +1,7 @@
 """#3065: an item under a closing issue's ``Manual checks`` heading is the maintainer's, done by
-hand before merging. The reviewer marks it ``for the maintainer``; the broker accepts that mark
-only for as many items as those sections hold, and never when the closing issue has none."""
+hand before merging. The reviewer answers it ``manual``, the whole answer after the item's colon;
+the broker accepts that only for an item those sections list, for no more items than they hold,
+and never when the closing issue has none."""
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 from pathlib import Path
 import sys
@@ -8,6 +9,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_broker_ipc as tbi  # noqa: E402
 import test_issue_facts as tif  # noqa: E402
 from diaktoros import gh, issue_facts, prompts  # noqa: E402
 
@@ -32,8 +34,8 @@ ISSUE = """## Acceptance checks
 - not a manual check
 """
 MET = "- Byte-identical poster: met (tests/test_site.py::test_poster_bytes)\n"
-LAYOUT = "- Desktop and mobile layouts with JavaScript off: for the maintainer\n"
-KEYS = "- A keyboard pass in a browser: for the maintainer (manual)\n"
+LAYOUT = "- Desktop and mobile layouts with JavaScript off: manual\n"
+KEYS = "1. **A keyboard pass in a browser**: `manual`.\n"
 
 
 class Fake(tif.Fake):
@@ -64,40 +66,86 @@ class ManualChecks(tif.IssueFacts):
     def check(self, verdict, *lines):
         return issue_facts.check(LOOP, 7, verdict, "## Requirements\n" + "".join(lines))
 
-    def test_the_manual_checks_section_is_counted_by_its_top_level_items(self):
-        self.assertEqual(issue_facts.manual_checks(ISSUE), 2)
-        self.assertEqual(issue_facts.manual_checks("**Manual checks**\n1. one\n2. two\n3. three"), 3)
-        self.assertEqual(issue_facts.manual_checks("## Done when\n- a\n- b"), 0)
-        self.assertEqual(issue_facts.manual_checks(None), 0)
+    def test_the_manual_checks_section_is_read_by_its_top_level_items(self):
+        self.assertEqual(issue_facts.manual_items(ISSUE), [
+            "desktop and mobile layouts with javascript off", "a keyboard pass in a browser"])
+        self.assertEqual(len(issue_facts.manual_items("**Manual checks:**\n1. a\n2. b\n3. c")), 3)
+        self.assertEqual(len(issue_facts.manual_items("## Manual checks ##\n- a\n- [ ]")), 1)
+        for body in ("## Done when\n- a\n- b", None,
+                     # Review on #3066 (F4): a heading that only starts with the words is no section.
+                     "## Manual checks not required\n- run unit tests",
+                     "**Manual checks are for later**\n- run unit tests"):
+            with self.subTest(body):
+                self.assertEqual(issue_facts.manual_items(body), [])
 
-    def test_a_manual_check_marked_for_the_maintainer_may_approve(self):
+    def test_a_manual_check_answered_manual_may_approve(self):
         self.assertEqual(self.check("APPROVE", MET, LAYOUT, KEYS), "")
         self.assertEqual(self.check("APPROVE", MET, LAYOUT), "")
+        self.assertEqual(self.check("APPROVE", MET, "- Keyboard pass: manual\n"), "")
+        # A bold line answered manual is an item, not a heading that ends the section.
+        self.assertEqual(self.check("APPROVE", "**Keyboard pass: manual**\n", MET), "")
         self.assertEqual(self.check("REQUEST_CHANGES", "- poster: not met\n", LAYOUT), "")
 
-    def test_more_marks_than_manual_checks_are_refused(self):
-        extra = "- Byte-identical poster: for the maintainer\n"
-        why = self.check("APPROVE", extra, LAYOUT, KEYS)
-        self.assertIn("3 requirements are marked `for the maintainer`", why)
+    def test_more_manual_answers_than_manual_checks_are_refused(self):
+        why = self.check("APPROVE", LAYOUT, LAYOUT, KEYS)
+        self.assertIn("3 requirements are marked `manual`", why)
         self.assertIn("hold 2", why)
-        self.assertTrue(self.check("REQUEST_CHANGES", extra, LAYOUT, KEYS))
+        self.assertTrue(self.check("REQUEST_CHANGES", LAYOUT, LAYOUT, KEYS))
 
-    def test_the_mark_is_refused_when_no_closing_issue_has_manual_checks(self):
+    def test_an_acceptance_check_answered_manual_is_refused(self):
+        # Review on #3066 (F2): the quota alone let an acceptance check take a manual item's slot.
+        self.fake.body = "## Acceptance checks\n- Security tests pass\n\n## Manual checks\n- Check layout\n"
+        why = self.check("APPROVE", "- Security tests pass: manual\n", "- Check layout: met (a.py:3)\n")
+        self.assertIn('"security tests pass" is marked `manual` but names no item', why)
+        self.assertEqual(self.check("APPROVE", "- Security tests pass: met (a.py:3)\n",
+                                    "- Check layout: manual\n"), "")
+
+    def test_manual_in_prose_is_no_answer_and_hides_no_status(self):
+        # Review on #3066 (F1, F3): only the whole answer counts, so prose keeps its real status.
+        self.fake.body = "## Acceptance checks\n- Security tests pass\n\n## Manual checks\n- Check layout\n"
+        for line in ("- Security tests pass: not met; evidence is for the maintainer\n",
+                     "- Security tests pass: not met, a manual check\n",
+                     "- Security tests pass: not met: manual\n",
+                     "- Check layout: not met — manual\n"):
+            with self.subTest(line):
+                self.assertIn("cannot have a `not met`", self.check("APPROVE", line))
+        self.assertIn("has no status", self.check(
+            "APPROVE", "- Check layout: met (a.py:3)\n", "- Security tests pass: for the maintainer\n"))
+
+    def test_the_answer_is_refused_when_no_closing_issue_has_manual_checks(self):
         self.fake.body = "## Done when\n- the layout works in a browser\n"
-        why = self.check("APPROVE", "- the layout works in a browser: for the maintainer\n")
+        why = self.check("APPROVE", "- the layout works in a browser: manual\n")
         self.assertIn("only for an item under a closing issue's `Manual checks` heading", why)
         self.assertEqual(self.check("APPROVE", "- the layout works in a browser: met (a.py:3)\n"),
                          "")
 
-    def test_an_unreadable_closing_issue_refuses_the_mark(self):
+    def test_an_unreadable_closing_issue_refuses_the_answer(self):
         self.fake.api = lambda loop, path, **kw: (
             {"number": 7, "body": "Fixes #5"} if path.endswith("/pulls/7") else None)
         self.assertIn("could not read issue #5", self.check("APPROVE", MET, LAYOUT))
 
-    def test_the_last_mark_on_a_line_counts(self):
-        # #2309's rule holds for the new mark too: "met? no, for the maintainer" is the latter.
-        self.fake.body = "## Done when\n- poster\n"
-        self.assertIn("only for an item", self.check("APPROVE", "- poster: met? no, for the maintainer\n"))
+
+class ThroughTheBroker(tbi.BrokerIPCBase):
+    """Review on #3066 (F5): the broker's review write runs the check."""
+
+    def test_the_broker_refuses_a_manual_answer_the_closing_issue_does_not_list(self):
+        outer = gh.api
+        def api(loop, path, method="GET", body=None, login=None):
+            if path.endswith("/issues/5"):
+                return {"number": 5, "body": ISSUE}
+            return outer(loop, path, method=method, body=body, login=login)
+        server = self.start()
+        review = {"operation": "review", "verdict": "APPROVE"}
+        with mock.patch.object(issue_facts, "closing_numbers", return_value=[5]), \
+                mock.patch.object(gh, "api", side_effect=api):
+            refused = self.send(server, {**review, "body": "## Requirements\n"
+                                         "- Byte-identical poster: manual\n\nNot verified: nothing\n"})
+            self.assertFalse(refused["ok"])
+            self.assertIn("names no item", refused["error"])
+            self.assertNotIn("POST", [c[1] for c in self.calls])
+            good = self.send(server, {**review, "body": "## Requirements\n" + MET + LAYOUT + KEYS
+                                      + "\nNot verified: the two manual checks\n"})
+            self.assertTrue(good["ok"], good)
 
 
 class Prompts(unittest.TestCase):
@@ -106,7 +154,7 @@ class Prompts(unittest.TestCase):
             with self.subTest(name):
                 text = " ".join(getattr(prompts, name).split())
                 self.assertIn("`Manual checks` heading", text)
-                self.assertIn("`for the maintainer`", text)
+                self.assertIn("`manual`", text)
 
 
 if __name__ == "__main__":

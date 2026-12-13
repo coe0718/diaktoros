@@ -328,9 +328,9 @@ What to do:
    requirement in a maintainer comment gets `met` (with evidence: the test name, or file and
    line), `not met`, or `deferred to #N` (only for an issue that already exists). An item
    under a closing issue's `Manual checks` heading is the maintainer's to check by hand before
-   merging (a browser, a device, a person): mark it `for the maintainer`, list it under
-   `Not verified:`, and never block on it; the broker refuses that mark for any other
-   requirement, or for more items than those sections hold (#3065). A requirement
+   merging (a browser, a device, a person): answer it `manual` and nothing else after its
+   colon (`- Check layout: manual`), list it under `Not verified:`, and never block on it; the
+   broker refuses `manual` for an item those sections don't list (#3065). A requirement
    counts as deferred when the PR description, or a maintainer's comment on the PR or on the
    closing issue (both shown below), names an open issue for it: check that the issue exists and
    is open. Any `not met` is
@@ -439,7 +439,7 @@ What to do:
 4. Write your answers to a file. When the PR closes an issue (shown below with its maintainers'
    comments), also answer its requirements under a `Requirements` heading: each one `met` (with
    the test name or `file:line`), `not met` or `deferred to #N`; an item under the issue's
-   `Manual checks` heading is `for the maintainer` (never claim it done). If the only finding is a missing deferral number, say in your
+   `Manual checks` heading is answered `manual` alone (never claim it done). If the only finding is a missing deferral number, say in your
    answers which requirement needs an issue; you cannot edit the PR description, so never claim
    a deferral nobody filed, and never file an issue to clear a block. For each finding, fixed (with `file:line`), or why it is not a
    defect (with evidence), and what you deliberately did not change and why. Answer each point
@@ -543,7 +543,7 @@ What to do:
    the body) all count: answer each under a `Requirements` heading in the PR description, `met`
    (with the test name or `file:line`), `not met` or `deferred to #N`. An item under the
    issue's `Manual checks` heading is the maintainer's to do before merging: mark it
-   `for the maintainer` and never claim it done.
+   `manual` alone (`- Check layout: manual`) and never claim it done.
    Verify it: build it and run the tests it touches. If the host's build environment note
    at the top says dependencies are unavailable, check it by reading and say so. Only the touched
    tests, never the whole suite: this turn has a fixed time budget and the PR's CI runs
