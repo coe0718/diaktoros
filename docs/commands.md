@@ -2184,8 +2184,9 @@ reviewer's sandbox (no network, read-only), where its tests run. The rest of the
 as a review-only PR too: the watchdog's stall and conflict notices, the CI notice, `ready`,
 `unstick`, `escalate`, and the review-only turn pool (`review_only_daily`). The host never pushes
 to a granted PR: `update_behind` and `review_only_update` skip it, and a behind or conflicting
-head gets its author a notice instead. No grant for your own PR or for a fork PR (not reviewable yet); `explain` names the
-grant and who made it. Exit 2 when:
+head gets its author a notice instead. A fork's PR is granted too: its head is staged by its exact
+SHA through the loop's own repository, and nothing ever pushes to a fork. No grant for your own PR,
+or for a PR whose fork was deleted; `explain` names the grant and who made it. Exit 2 when:
 - the loop or the PR cannot be read, or several loops are configured and no `--loop` names one;
 - `--reconsider` and `--another-round` are both given (`--reconsider and --another-round ask for
   different things; use one`): it is refused before any gate runs;

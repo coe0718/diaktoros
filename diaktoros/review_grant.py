@@ -15,8 +15,13 @@ grants one more verdict, as for any review-only PR. The host never pushes to a g
 
 Nobody else grants: not the PR's own author (even a maintainer), not a stranger (the gate
 silences a stranger's request before it gets here), and nothing for a PR the loop serves already.
-A fork PR is not granted yet: its head is staged and its review submitted only once forks are
-handled (#2607, part 3).
+A fork PR is granted too (#2607 part 3). Its head is staged by its exact SHA through the loop's
+own repository (``trusted_fetch._live_head``), and its review goes through the broker
+(``broker._live_pr``) and the review receipt (``review_receipt.generation_for``). Each of these
+accepts a head in another repository only for a granted PR (``fork_granted``). Nothing pushes to
+a fork's head: ``safe_push`` and the broker's push path still refuse it. The PR's code runs only
+in the seat's sandbox, with no network and a read-only export; the grant is the maintainer's
+decision to let it run there.
 """
 from __future__ import annotations
 
@@ -100,6 +105,17 @@ def fork(loop: dict, pr: dict) -> bool:
     return head_repo.lower() != str(loop["repo"]).lower()
 
 
+def fork_granted(loop: dict, pr: dict) -> bool:
+    """Whether ``pr`` is a fork's PR that is served by a grant alone (``granted_only``): the
+    one kind of PR whose head may be in another repository (#2607 part 3). Its author's grant
+    is read from the loop's state, and only for a fork PR."""
+    if not isinstance(pr, dict) or not fork(loop, pr) or not loop.get("state_dir"):
+        return False
+    from . import state as state_mod
+    author = str((pr.get("user") or {}).get("login") or "").lower()
+    return granted_only(loop, state_mod.state_for(loop), pr.get("number"), author)
+
+
 def refusal(loop: dict, pr: dict, by: str) -> str:
     """Why ``by`` can't grant a review of ``pr``, or ``""`` when a grant would be new."""
     author = str((pr.get("user") or {}).get("login") or "").lower()
@@ -109,8 +125,8 @@ def refusal(loop: dict, pr: dict, by: str) -> str:
         return f"{author} is already a fixer or a review-only author: nothing to grant"
     if by.lower() == author:
         return f"{author} is its author: an author can't grant a review of their own PR"
-    if fork(loop, pr):
-        return "it is a fork PR, which the reviewer can't review yet (#2607)"
+    if not isinstance((pr.get("head") or {}).get("repo"), dict):
+        return "its head repository is gone (a deleted fork): there is no head to review"
     return ""
 
 
