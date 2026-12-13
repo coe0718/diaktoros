@@ -208,6 +208,12 @@ function retryFailure(error) {
   return { status: Number(match[1]), detail }
 }
 
+// The answer line's heading: "refused" only for the host's own refusal (#3037), which is one of
+// the statuses ``desktop_api`` answers a refused retry with, carrying its reason.
+const RETRY_REFUSALS = [400, 403, 404, 409]
+const RETRY_HEADINGS = { pending: 'Re-arming…', rearmed: 'Re-armed', refused: 'Retry refused',
+  unknown: 'Retry outcome unknown' }
+
 // A successful answer must carry the host's own line and the state it read back. Anything less is
 // not a verified write and is never shown as one.
 function verifiedRetry(data) {
@@ -1475,9 +1481,10 @@ function ActionsControl({ loop, discoveryCurrent, discoveryReading = false }) {
   const cancelling = action === 'cancel'
   const on = deps ? number(onText) : null
   // Only the dependency actions carry on: every other body keeps exactly its five keys. Cancel
-  // takes an optional seat (null: every open run at the PR's head); escalation takes none.
+  // takes an optional seat (null: every open run at the PR's head); escalation takes none. Every
+  // action this page offers needs a PR or issue number (#3042: drain and re-review stay on the CLI).
   const target = deps ? { loop, action, pr, seat: null, on }
-    : { loop, action, pr: action === 'drain' ? null : pr, seat: action === 'drain' || cancelling ? seat : null }
+    : { loop, action, pr, seat: cancelling ? seat : null }
   current.current = { target, discoveryCurrent, discoveryReading, preview }
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; generation.current++ } }, [])
   const reset = () => {
@@ -1496,11 +1503,11 @@ function ActionsControl({ loop, discoveryCurrent, discoveryReading = false }) {
     current.current.discoveryCurrent && trackedViewState(p, false, 60000) === 'verified' && p.data.eligible
   const allowed = p => offered(p) && !current.current.discoveryReading
   const read = async () => {
-    if (busy.current || !discoveryCurrent || discoveryReading || (action !== 'drain' && !pr) || (deps && !on)) return
+    if (busy.current || !discoveryCurrent || discoveryReading || !pr || (deps && !on)) return
     reset(); const version = generation.current; const selected = { ...target }; setReading(true)
     try {
       const path = '/actions?loop=' + encodeURIComponent(loop) + '&action=' + action +
-        (action === 'drain' ? '&seat=' + seat : '&pr=' + pr + (cancelling && seat ? '&seat=' + seat : '')) + (deps ? '&on=' + on : '')
+        '&pr=' + pr + (cancelling && seat ? '&seat=' + seat : '') + (deps ? '&on=' + on : '')
       const data = validateAction(await call(path), selected)
       if (mounted.current && generation.current === version && sameTarget(selected))
         setPreview({ data, target: selected, dataUpdatedAt: Date.now(), isError: false })
@@ -1568,7 +1575,7 @@ function ActionsControl({ loop, discoveryCurrent, discoveryReading = false }) {
       jsx('label', { className: 'flex min-w-0 max-w-sm flex-col gap-2 text-xs', children: jsxs('span', { className: 'flex flex-col gap-2', children: [
         deps ? 'Issue number · the issue that waits' : 'PR number · required',
         jsx(Input, { 'aria-label': deps ? 'Waiting issue number' : 'Action PR number', inputMode: 'numeric', value: prText,
-          disabled: writing || action === 'drain', placeholder: action === 'drain' ? 'Drain selects a seat, not a PR' : deps ? 'e.g. 42' : 'e.g. 937', onChange: e => { reset(); setPrText(e.target.value) } })] }) }),
+          disabled: writing, placeholder: deps ? 'e.g. 42' : 'e.g. 937', onChange: e => { reset(); setPrText(e.target.value) } })] }) }),
       deps ? jsx('label', { className: 'flex min-w-0 max-w-sm flex-col gap-2 text-xs', children: jsxs('span', { className: 'flex flex-col gap-2', children: [
         'Waits on issue · the prerequisite', jsx(Input, { 'aria-label': 'Waits on issue', inputMode: 'numeric', value: onText,
           disabled: writing, placeholder: 'e.g. 41', onChange: e => { reset(); setOnText(e.target.value) } })] }) }) : null,
@@ -1871,12 +1878,18 @@ function Page() {
   // showing another loop's record for the same PR number.
   const [openPr, setOpenPr] = useState(null)
   // The run the operator asked to re-arm, holding the exact target the confirmation names; the
-  // backend's answer to the last attempt; and whether one is in flight (no double submission).
+  // backend's answer to the last attempt, kept with the loop it was for (#3037); and whether one is
+  // in flight (no double submission).
   const [pendingRetry, setPendingRetry] = useState(null)
   const [retryAnswer, setRetryAnswer] = useState(null)
   // A ref, not state: two clicks in the same tick both read the render's state, and only a ref
   // that is set synchronously stops the second request (#371: no double submission).
   const retryInFlight = useRef(false)
+  // The one confirmation still open, by identity: a callback an older render kept posts only while
+  // its own dialog is this one (#3037). Closing, replacing or a loop switch ends it at once. And
+  // which attempt may still set the answer line (a newer confirmation supersedes a late reply).
+  const openRetry = useRef(null)
+  const retrySeq = useRef(0)
   const initialLoop = useRef('')
   const loops = useLoops()
   const overview = useOverview()
@@ -1892,6 +1905,10 @@ function Page() {
   // Preserve the first displayed identity too: discovery reorder/removal never selects a new loop.
   if (!initialLoop.current && list[0]) initialLoop.current = list[0].id
   const loop = chosen || initialLoop.current || ''
+  if (openRetry.current && openRetry.current.loop !== loop) openRetry.current = null
+  // A confirmation is for the loop it was opened on: a switch, the chip's handoff included,
+  // closes it (#3037).
+  useEffect(() => { setPendingRetry(target => target && target.loop !== loop ? null : target) }, [loop])
   const now = useNow(loop)
   const runs = (now.data && now.data.runs) || []
   const loopsState = useViewState(loops, !configured.length)
@@ -1908,36 +1925,56 @@ function Page() {
   // and invalidates the reads that are now out of date.
   const askRetry = run => {
     if (!run.retry || !run.retry.eligible) return
+    retrySeq.current++
     setRetryAnswer(null)
-    setPendingRetry({ loop, pr: run.pr, seat: run.seat, head: run.retry.head, state: run.state,
-      target: run.retry.target === 'issue' ? 'issue' : 'head' })
+    const target = { loop, pr: run.pr, seat: run.seat, head: run.retry.head, state: run.state,
+      target: run.retry.target === 'issue' ? 'issue' : 'head' }
+    openRetry.current = target
+    setPendingRetry(target)
+  }
+  // A close is for its own dialog: one an older render kept leaves a newer dialog open (#3037).
+  const closeRetry = target => {
+    if (openRetry.current === target) openRetry.current = null
+    setPendingRetry(current => current === target ? null : current)
   }
   const confirmRetry = async () => {
     const target = pendingRetry
-    if (!target || retryInFlight.current) return
+    // A dialog a stale callback still holds, closed, replaced or left by a loop switch, sends
+    // nothing, also after a return to its loop (#3037).
+    if (!target || target !== openRetry.current || retryInFlight.current) return
     retryInFlight.current = true
+    const attempt = ++retrySeq.current
+    const answered = (kind, text, runs = '') => {
+      if (attempt === retrySeq.current) setRetryAnswer({ loop: target.loop, kind, text, runs })
+    }
+    answered('pending', 'Asking the host to re-arm #' + target.pr + ' ' + target.seat + '.')
     try {
       const answer = await postRetry({ loop: target.loop, pr: target.pr, seat: target.seat,
         head: target.head })
       if (!verifiedRetry(answer)) throw invalidResponse('retry')
-      setRetryAnswer({ ok: true, text: answer.answer,
-        runs: (answer.runs || []).map(run => run.seat + ' ' + run.state).join(' · ') })
+      if (openRetry.current === target) openRetry.current = null
+      answered('rearmed', answer.answer,
+        (answer.runs || []).map(run => run.seat + ' ' + run.state).join(' · '))
       queryClient.invalidateQueries({ queryKey: [ID, 'now', target.loop] })
       queryClient.invalidateQueries({ queryKey: [ID, 'pr', target.loop, target.pr] })
       queryClient.invalidateQueries({ queryKey: [ID, 'overview'] })
     } catch (error) {
       const failure = retryFailure(error)
-      const text = error?.code === 'INVALID_RESPONSE'
-        ? 'The retry answer could not be verified. Read the run again.'
-        : failure.detail || 'Retry failed: the backend refused or did not answer.'
-      setRetryAnswer({ ok: false, runs: '',
-        text: (failure.status ? 'HTTP ' + failure.status + ' · ' : '') + text })
+      // Only the host's own refusal, one of its documented statuses with its reason, is made
+      // before any write. Any other answer (a malformed success, another 4xx such as a 429, a 5xx,
+      // no reply) leaves the outcome unknown: it may have re-armed (#3037).
+      const refused = error?.code !== 'INVALID_RESPONSE' && RETRY_REFUSALS.includes(failure.status) &&
+        !!failure.detail
+      const text = refused ? failure.detail || 'The host refused the retry.'
+        : (error?.code === 'INVALID_RESPONSE' ? 'The retry answer could not be verified.'
+          : 'The host did not confirm the retry.') + ' Refresh and check the run before trying again.'
+      answered(refused ? 'refused' : 'unknown', (failure.status ? 'HTTP ' + failure.status + ' · ' : '') + text)
       throw new Error(text)
     } finally {
       retryInFlight.current = false
     }
   }
-  const retryTarget = pendingRetry
+  const retryTarget = pendingRetry && pendingRetry.loop === loop ? pendingRetry : null
   // Mounted only while a target exists: a closed dialog in the tree would put its text into the
   // page for a reader (and a test) to trip over.
   const retryDialog = retryTarget ? jsx(ConfirmDialog, {
@@ -1958,10 +1995,11 @@ function Page() {
     confirmLabel: 'Retry run',
     busyLabel: 'Re-arming…',
     cancelLabel: 'Cancel',
-    onClose: () => setPendingRetry(null),
+    onClose: () => closeRetry(retryTarget),
     onConfirm: confirmRetry
   }) : null
-  const retryAnswerLine = retryAnswer
+  const shownAnswer = retryAnswer && retryAnswer.loop === loop ? retryAnswer : null
+  const retryAnswerLine = shownAnswer
     ? jsxs('div', {
         role: 'status',
         className:
@@ -1969,17 +2007,17 @@ function Page() {
           'px-2 py-1.5 text-xs',
         children: [
           jsx('span', {
-            className: 'font-medium ' + (retryAnswer.ok ? 'text-(--ui-accent)' : 'text-(--ui-red)'),
-            children: retryAnswer.ok ? 'Re-armed' : 'Retry refused'
+            className: 'font-medium ' + ({ rearmed: 'text-(--ui-accent)', pending: 'text-(--ui-text-secondary)' }[shownAnswer.kind] || 'text-(--ui-red)'),
+            children: RETRY_HEADINGS[shownAnswer.kind]
           }),
           jsx('span', {
             className: 'min-w-0 flex-1 break-words text-(--ui-text-secondary)',
-            children: retryAnswer.text
+            children: shownAnswer.text
           }),
-          retryAnswer.runs
+          shownAnswer.runs
             ? jsx('span', {
                 className: 'font-mono text-(--ui-text-quaternary)',
-                children: 'now: ' + retryAnswer.runs
+                children: 'now: ' + shownAnswer.runs
               })
             : null
         ]

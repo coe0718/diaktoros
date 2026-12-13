@@ -88,6 +88,9 @@ else:
     for _var, _default in (("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo")):
         if not os.environ.get(_var) and (USER_HOME / _default).is_dir():
             os.environ[_var] = str(USER_HOME / _default)
+    # One umask for every test, whatever the shell's (#3026): a credential's path must not be
+    # writable by group or other, and under umask 002 every fixture directory would be.
+    os.umask(0o022)
     TEST_HOME = pathlib.Path(tempfile.mkdtemp(prefix="review-loop-test-home-")).resolve()
     atexit.register(shutil.rmtree, TEST_HOME, ignore_errors=True)
     for _var in _DROP:

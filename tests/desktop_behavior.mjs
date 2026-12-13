@@ -2244,10 +2244,161 @@ test('page: an unverified answer is never shown as a re-arm', async () => {
   retryButtons(h)[0].props.onClick()
   await assert.rejects(dialogOf(h).props.onConfirm())
   const text = h.text(h.tree())
-  assert.match(text, /Retry refused/)
-  assert.match(text, /The retry answer could not be verified/)
-  assert.doesNotMatch(text, /Re-armed\b/)
+  // A malformed success may still have written: its outcome is unknown, never a refusal (#3037).
+  assert.match(text, /Retry outcome unknown/)
+  assert.match(text, /The retry answer could not be verified\. Refresh and check the run before trying again/)
+  assert.doesNotMatch(text, /Re-armed\b|Retry refused/)
   assert.deepEqual(h.calls.filter(call => call && call.queryKey), [])
+})
+
+// #3037: a retry's confirmation and its answer belong to the loop they were opened on.
+const REARMED = { ok: true, answer: 'reviewer #356 @ aaaaaaa re-armed (was failed)', head: HEX,
+  rearmed: [{ seat: 'reviewer', head7: 'aaaaaaa', state: 'failed' }],
+  runs: [{ seat: 'reviewer', head7: 'aaaaaaa', state: 'pending' }] }
+const pickLoop = (h, id) => h.buttons(h.tree()).find(n => n.type === 'button' && h.text([n]) === id).props.onClick()
+const deferred = () => { let settle; const promise = new Promise((resolve, reject) => { settle = { resolve, reject } }); return { promise, ...settle } }
+
+async function twoLoopPage() {
+  const h = await harness()
+  h.queries.loops = h.good(TWO_LOOPS)
+  h.queries.now = h.good(stalled([retrying()]))
+  h.render('page')
+  assert.equal(h.options.now.queryKey[2], 'widgets')
+  return h
+}
+
+test('page: a widgets answer is not shown under gadgets, and is again back on widgets', async () => {
+  const h = await twoLoopPage()
+  h.retryAnswer(REARMED)
+  retryButtons(h)[0].props.onClick()
+  await dialogOf(h).props.onConfirm()
+  dialogOf(h).props.onClose()
+  assert.match(h.text(h.tree()), /Re-armed/)
+  pickLoop(h, 'gadgets')
+  assert.equal(h.options.now.queryKey[2], 'gadgets')
+  assert.doesNotMatch(h.text(h.tree()), /Re-armed|re-armed \(was failed\)/)
+  pickLoop(h, 'widgets')
+  assert.match(h.text(h.tree()), /Re-armed reviewer #356 @ aaaaaaa re-armed \(was failed\)/)
+})
+
+test('page: switching loops closes an open confirmation, and its stale confirm sends nothing', async () => {
+  const h = await twoLoopPage()
+  h.retryAnswer(REARMED)
+  retryButtons(h)[0].props.onClick()
+  const stale = dialogOf(h)
+  pickLoop(h, 'gadgets')
+  assert.equal(dialogOf(h), undefined, 'the widgets confirmation is gone under gadgets')
+  await stale.props.onConfirm()
+  assert.equal(h.retryCalls.length, 0, 'a confirmation kept from another loop posts nothing')
+  pickLoop(h, 'widgets')
+  assert.equal(dialogOf(h), undefined, 'and it does not come back on return')
+  assert.doesNotMatch(h.text(h.tree()), /Re-arm/)
+  await stale.props.onConfirm()
+  assert.equal(h.retryCalls.length, 0, 'nor does it post once its loop is shown again')
+})
+
+test('page: a closed or replaced confirmation\'s kept confirm and close act on nothing', async () => {
+  const h = await twoLoopPage()
+  h.retryAnswer(REARMED)
+  retryButtons(h)[0].props.onClick()
+  const closed = dialogOf(h)
+  closed.props.onClose()
+  await closed.props.onConfirm()
+  assert.equal(h.retryCalls.length, 0, 'a cancelled dialog posts nothing')
+  retryButtons(h)[0].props.onClick()
+  const replaced = dialogOf(h)
+  retryButtons(h)[0].props.onClick()
+  await replaced.props.onConfirm()
+  assert.equal(h.retryCalls.length, 0, 'a dialog opened again over it posts nothing')
+  replaced.props.onClose()
+  assert.ok(dialogOf(h), 'its kept close leaves the dialog opened over it')
+  pickLoop(h, 'gadgets')
+  pickLoop(h, 'widgets')
+  retryButtons(h)[0].props.onClick()
+  replaced.props.onClose()
+  assert.ok(dialogOf(h), 'also after a switch and return')
+  await dialogOf(h).props.onConfirm()
+  assert.equal(h.retryCalls.length, 1, 'the open one posts once')
+  await dialogOf(h)?.props.onConfirm()
+  assert.equal(h.retryCalls.length, 1, 'and a confirmed one is spent')
+})
+
+test('page: the chip handoff closes an open confirmation too', async () => {
+  const h = await twoLoopPage()
+  retryButtons(h)[0].props.onClick()
+  assert.ok(dialogOf(h))
+  h.queries.focus = h.good({ loop: 'gadgets' })
+  h.render('page')
+  assert.equal(h.options.now.queryKey[2], 'gadgets')
+  assert.equal(dialogOf(h), undefined)
+})
+
+test('page: Re-arming shows at once, and a reply landing after a switch stays with its loop', async () => {
+  const h = await twoLoopPage()
+  const reply = deferred()
+  h.retryAnswer(reply.promise)
+  retryButtons(h)[0].props.onClick()
+  const confirming = dialogOf(h).props.onConfirm()
+  assert.match(h.text(h.tree()), /Re-arming… Asking the host to re-arm #356 reviewer/)
+  pickLoop(h, 'gadgets')
+  assert.doesNotMatch(h.text(h.tree()), /Re-arm/)
+  reply.resolve(REARMED)
+  await confirming
+  assert.equal(h.retryCalls.length, 1)
+  assert.deepEqual(JSON.parse(JSON.stringify(h.retryCalls[0].body)),
+    { loop: 'widgets', pr: 356, seat: 'reviewer', head: HEX })
+  assert.doesNotMatch(h.text(h.tree()), /Re-armed/, 'no widgets answer under gadgets')
+  // The reads the write made stale are the written loop's, whatever is on screen now.
+  const keys = h.calls.filter(call => call && call.queryKey).map(call => call.queryKey.join('/'))
+  assert.deepEqual(keys.sort(), ['diaktoros/now/widgets', 'diaktoros/overview', 'diaktoros/pr/widgets/356'])
+  pickLoop(h, 'widgets')
+  assert.match(h.text(h.tree()), /Re-armed/)
+})
+
+test('page: a late reply does not replace a newer confirmation\'s line', async () => {
+  const h = await twoLoopPage()
+  const reply = deferred()
+  h.retryAnswer(reply.promise)
+  retryButtons(h)[0].props.onClick()
+  const confirming = dialogOf(h).props.onConfirm()
+  dialogOf(h).props.onClose()
+  retryButtons(h)[0].props.onClick()        // the operator opens a fresh confirmation
+  reply.resolve(REARMED)
+  await confirming
+  assert.doesNotMatch(h.text(h.tree()), /Re-armed/, 'the older reply is not shown over the new dialog')
+  assert.ok(dialogOf(h), 'the newer confirmation is still open')
+})
+
+test('page: only the host\'s own refusal reads refused; a dropped reply or a 5xx is unknown', async () => {
+  for (const [error, heading, reason] of [
+    [new Error('Error invoking remote method hermes:api: Error: 409: ' + JSON.stringify({ detail: 'refused: head moved' })),
+      /Retry refused/, /HTTP 409 · refused: head moved/],
+    [new Error('Error invoking remote method hermes:api: Error: 404: ' + JSON.stringify({ detail: 'no such run' })),
+      /Retry refused/, /HTTP 404 · no such run/],
+    [new Error('socket hang up'), /Retry outcome unknown/,
+      /The host did not confirm the retry\. Refresh and check the run before trying again/],
+    [new Error('Error invoking remote method hermes:api: Error: 502: ' + JSON.stringify({ detail: 'bad gateway' })),
+      /Retry outcome unknown/, /HTTP 502 · The host did not confirm the retry\. Refresh and check the run/],
+    // Not the host's refusal contract: another 4xx, or a refusal status with no reason.
+    [new Error('Error invoking remote method hermes:api: Error: 429: ' + JSON.stringify({ detail: 'rate limited' })),
+      /Retry outcome unknown/, /HTTP 429 · The host did not confirm the retry\. Refresh and check the run/],
+    [new Error('Error invoking remote method hermes:api: Error: 422: ' + JSON.stringify({ detail: [{ msg: 'x' }] })),
+      /Retry outcome unknown/, /HTTP 422 · The host did not confirm the retry/],
+    [new Error('Error invoking remote method hermes:api: Error: 409: ' + JSON.stringify({ error: 'no detail' })),
+      /Retry outcome unknown/, /HTTP 409 · The host did not confirm the retry/]]) {
+    const h = await harness()
+    h.queries.now = h.good(stalled([retrying()]))
+    h.retryFails(error)
+    h.render('page')
+    retryButtons(h)[0].props.onClick()
+    await assert.rejects(dialogOf(h).props.onConfirm())
+    const text = h.text(h.tree())
+    assert.match(text, heading)
+    assert.match(text, reason)
+    assert.doesNotMatch(text, /socket hang up|bad gateway|rate limited|hermes:api/)
+    assert.doesNotMatch(text, heading.source === 'Retry refused' ? /Retry outcome unknown/ : /Retry refused/)
+    assert.equal(h.retryCalls.length, 1)
+  }
 })
 
 test('page: /now accepts a retry verdict and rejects a malformed one before caching', async () => {
