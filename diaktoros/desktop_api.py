@@ -40,7 +40,7 @@ import stat
 import time
 
 from . import (arm_action, config, doctor, findings, pacing, retry_action, route_intent,
-               run_supervisor, stats, util)
+               run_supervisor, stats, stats_shadow, util)
 from .gate import decisions as gate_decisions
 from .run_supervisor import views
 from .config import settings_form
@@ -676,7 +676,7 @@ def _with_retry(db, repo: str, runs: list[dict], loop: dict) -> list[dict]:
         if con is None:
             return out
         try:
-            found = retry_action.page_targets(con, repo, loop)
+            found = retry_action.page_targets(con, repo, loop, {run["pr"] for run in runs})
         finally:
             con.close()
     except Exception:
@@ -780,7 +780,7 @@ def overview_view() -> dict:
         entry = {"id": loop["id"], "repo": loop["repo"], "available": True, "error": False,
                  "unreadable": False, "reason": "", "counts": {}, "needs_you": 0}
         try:
-            view = stats.now(db, loop["repo"])
+            view = stats.now(db, loop["repo"], page=False)      # counts alone (#3038)
         except Exception:                   # one loop's read failing must not blank the others
             entry["available"], entry["error"] = False, True
         else:
@@ -885,7 +885,7 @@ def pr_view(loop_id: str | None, pr: int) -> dict:
     view["breach"] = _breach(loop, pr)
     view["pacing"] = pacing.seats(loop)
     # Shadow reviews (#218): a second model's would-be verdicts, recorded and never posted.
-    view["shadows"], view["shadows_older"] = stats.shadow_reviews_for(db, repo, pr)
+    view["shadows"], view["shadows_older"] = stats_shadow.shadow_reviews_for(db, repo, pr)
     view["ledger_available"] = True
     return view
 

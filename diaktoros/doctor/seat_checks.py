@@ -58,7 +58,8 @@ def check_triage(loop: dict) -> list[doctor.Check]:
     elif credentials.token_file_problem(str(path)):
         checks.append(doctor.Check("credential:triage", doctor.MISMATCH,
                                    f"{login} → {identity_checks._token_file_facts(path)}: "
-                                   f"{credentials.token_file_problem(str(path))}", f"chmod 600 {path}"))
+                                   f"{credentials.token_file_problem(str(path))}",
+                                   credentials.token_file_fix(path, "a private credential")))
     else:
         triage = loop["triage"]
         checks.append(doctor.Check("credential:triage", doctor.VERIFIED,

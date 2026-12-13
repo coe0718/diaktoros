@@ -125,6 +125,14 @@ class Command(Ledger):
         self.assertIn("#12 is already in an unfinished fix run (the batch fix of #12)", said_again)
         self.assertEqual(self.runs(), [(A, tif.BASE, "batch:13,14")])
 
+    def test_its_follow_line_names_status_not_explain_with_the_issue(self):
+        """#3006: ``explain --pr`` takes a pull request; the batch's run is the issue's, which
+        ``status`` lists."""
+        code, said = self.cli(B, C)
+        self.assertEqual(code, 0, said)
+        self.assertIn(f"`hermes dk status --loop {self.loop['id']}` lists it", said)
+        self.assertNotIn("--pr", said)
+
     def refused(self, *batch, why, **kw):
         before = self.runs()
         code, said = self.cli(*batch, **kw)
