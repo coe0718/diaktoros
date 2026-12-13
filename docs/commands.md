@@ -2193,7 +2193,7 @@ as a review-only PR too: the watchdog's stall and conflict notices, the CI notic
 to a granted PR: `update_behind` and `review_only_update` skip it, and a behind or conflicting
 head gets its author a notice instead. A fork's PR is granted too: its head is staged by its exact
 SHA through the loop's own repository, and nothing ever pushes to a fork. No grant for your own PR,
-or for a PR whose fork was deleted; `explain` names the grant and who made it. Exit 2 when:
+or for a PR whose fork was deleted. `explain` names the grant and who made it, and so do `ready` (a line under the PR, ready or not) and the `ready_set` notice (`#7 (under a review grant from <maintainer> (#2607))`). Exit 2 when:
 - the loop or the PR cannot be read, or several loops are configured and no `--loop` names one;
 - `--reconsider` and `--another-round` are both given (`--reconsider and --another-round ask for
   different things; use one`): it is refused before any gate runs;

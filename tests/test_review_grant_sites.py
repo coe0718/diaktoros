@@ -213,6 +213,51 @@ class Sites(trg.Grants):
         self.grant()
         self.assertEqual(outside(), [])
 
+    def test_ready_and_the_ready_set_notice_name_the_grant_and_its_grantor(self):
+        """#3058 review F3: ``ready`` (ready or not) and the ``ready_set`` notice say a PR is under
+        a maintainer's grant, and whose; any other PR's entries say nothing of it."""
+        import contextlib
+        import io
+        from types import SimpleNamespace as Args
+        from diaktoros.cli import operations
+        said = f"under a review grant from {MAINT} (#2607)"
+        approved = [fg.verdict(5) | {"commit_id": fg.HEAD, "state": "APPROVED"}]
+        detail = {**self.live, "mergeable": True, "mergeable_state": "clean"}
+        reads = {7: {"reviews": approved, "ci": ci.CIState(passed=["unit"]), "detail": detail,
+                     "files": ["diaktoros/x.py"]}}
+
+        def build():
+            with mock.patch.object(ready.gate_failures, "open_for", return_value=[]), \
+                    mock.patch.object(gate.shadows, "shadow_state", return_value=("", "", "")):
+                return ready.build(self.loop, self.st, [self.live], reads)
+
+        out, excluded = build()                                       # ungranted: outside
+        self.assertEqual((out, [e["grant"] for e in excluded]), ([], [""]))
+        self.grant()
+        out, excluded = build()
+        self.assertEqual(([e["number"] for e in out], out[0]["grant"], excluded), ([7], said, []))
+        reads[7]["ci"] = ci.CIState(failed=["unit"])
+        _, excluded = build()
+        self.assertEqual(excluded[0]["grant"], said)                  # not ready: still named
+
+        printed = io.StringIO()
+        with mock.patch.object(ready, "collect", return_value=(
+                [{"number": 7, "title": "T", "after": [], "note": "", "grant": said}],
+                [{"number": 8, "title": "U", "why": ["CI failed"], "grant": said}], "")), \
+                contextlib.redirect_stdout(printed):
+            operations.cmd_ready(Args(loop="one"))
+        self.assertEqual(printed.getvalue().count(f"       {said}"), 2)
+
+        self.st.kv_set(self.st.dir / ready.FILE, {"ready": []})
+        with mock.patch.object(ready, "collect", return_value=(
+                [{"number": 7, "grant": said}, {"number": 9, "grant": ""}], [], "")), \
+                mock.patch.object(observer, "configured", return_value=""), \
+                mock.patch.object(observer, "subscribes", return_value=True), \
+                mock.patch.object(observer, "notify") as notify:
+            self.assertTrue(ready.sweep(self.loop, self.st))
+        self.assertEqual(notify.call_args.kwargs["outcome"],
+                         f"ready to merge, in order: #7 ({said}), #9")
+
     def test_a_granted_pr_gets_the_required_check(self):
         """#3019 review F1: the check a branch may require (``diaktoros/review``) is posted for a
         granted PR, not left unposted as "not a loop PR": pending until it is approved at its

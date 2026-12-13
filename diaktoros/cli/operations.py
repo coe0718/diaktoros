@@ -969,10 +969,13 @@ def cmd_ready(args) -> int:
         for index, entry in enumerate(queue, 1):
             after = f" (after {', '.join(entry['after'])})" if entry["after"] else ""
             print(f"  {index}. #{entry['number']}{after} {entry['title']}")
-            if entry["note"]:
-                print(f"       {entry['note']}")
+            for said in (entry.get("grant"), entry["note"]):
+                if said:
+                    print(f"       {said}")
         for entry in excluded:
             print(f"  not ready: #{entry['number']} {entry['title']}")
+            if entry.get("grant"):
+                print(f"       {entry['grant']}")
             for why in entry["why"]:
                 print(f"       - {why}")
     return 0

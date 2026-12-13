@@ -152,6 +152,14 @@ def grant(loop: dict, st, pr: dict, by: str) -> bool:
     return True
 
 
+def by_whom(loop: dict, st, number, author: str) -> str:
+    """``ready``'s and the ready-set notice's words for a PR served by a grant alone (#2607:
+    they say it is under a maintainer's grant, and whose), or ``""`` for any other PR."""
+    if not granted_only(loop, st, number, author):
+        return ""
+    return f"under a review grant from {entry(st, number).get('by') or 'a maintainer'} (#2607)"
+
+
 def line(st, number) -> str:
     """``explain``'s words for the grant of PR ``number``, or ``""``."""
     found = entry(st, number)
