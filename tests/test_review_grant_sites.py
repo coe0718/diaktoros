@@ -239,6 +239,22 @@ class Sites(trg.Grants):
         with mock.patch.object(state_mod, "state_for", side_effect=OSError("unreadable")):
             self.assertIsNone(view()["grant"])
 
+    def test_the_desktop_pr_view_shows_no_grant_once_its_author_is_configured(self):
+        """#3058 review F5: a grant recorded before its author became a fixer or a review-only
+        author no longer serves the PR, so Desktop shows none: the drawer's "the host never
+        pushes" would be untrue once the PR is the configured author's."""
+        from diaktoros import desktop_api
+        self.grant()
+        self.assertEqual(desktop_api.pr_view("one", 7)["grant"]["author"], OUTSIDER)
+        for key in ("fixers", "review_only"):
+            with self.subTest(key):
+                before = list(self.loop.get(key) or [])
+                self.settings(**{key: [*before, OUTSIDER]})
+                self.assertIsNone(desktop_api.pr_view("one", 7)["grant"])
+                self.assertEqual(review_grant.entry(self.st, 7)["author"], OUTSIDER)  # kept
+                self.settings(**{key: before})
+        self.assertEqual(desktop_api.pr_view("one", 7)["grant"]["by"], MAINT)
+
     def test_ready_and_the_ready_set_notice_name_the_grant_and_its_grantor(self):
         """#3058 review F3: ``ready`` (ready or not) and the ``ready_set`` notice say a PR is under
         a maintainer's grant, and whose; any other PR's entries say nothing of it."""

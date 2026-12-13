@@ -978,15 +978,18 @@ def _login(value) -> str:
 
 
 def _grant(loop: dict, pr: int) -> dict | None:
-    """A maintainer's review grant of this PR (#2607), as ``review_grant`` recorded it: who
-    granted it, whose PR it is, the head and the time; None when there is none or the state
-    can't be read. A name or time of another shape is withheld as ``""``."""
+    """A maintainer's review grant of this PR (#2607) while it is in force, as ``review_grant``
+    recorded it: who granted it, whose PR it is, the head and the time. None when there is none,
+    when the state can't be read, or when the grant no longer serves the PR (its author has since
+    been made a fixer or a review-only author: the PR is then served as that, review on #3058
+    F5). A name or time of another shape is withheld as ``""``."""
     from . import review_grant, state as state_mod
     try:
-        found = review_grant.entry(state_mod.state_for(loop), pr)
+        st = state_mod.state_for(loop)
+        found = review_grant.entry(st, pr)
+        if not found.get("author") or not review_grant.granted_only(loop, st, pr, found["author"]):
+            return None
     except Exception:                       # a state dir this reader cannot open is not an answer
-        return None
-    if not found.get("author"):
         return None
     at = found.get("at")
     return {"by": _login(found.get("by")), "author": _login(found.get("author")),
