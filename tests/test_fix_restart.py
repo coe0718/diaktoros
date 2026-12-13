@@ -31,7 +31,7 @@ from diaktoros.broker import issue_prs  # noqa: E402
 from diaktoros import run_supervisor, safe_push  # noqa: E402
 from diaktoros import trusted_fetch, trusted_turn  # noqa: E402
 from diaktoros.broker import ipc as broker_ipc  # noqa: E402
-from diaktoros.cli import fix_command  # noqa: E402
+from diaktoros.cli import fix_command, operations  # noqa: E402
 from diaktoros.run_supervisor import issue_inputs  # noqa: E402
 from diaktoros.state import ledger  # noqa: E402
 
@@ -237,6 +237,26 @@ class Command(Ledger):
         self.assertIn("fix queued from #9's head eeeeeee", said)
         self.assertEqual(again, 0)
         self.assertIn("already queued", said_again)
+
+    def test_its_follow_line_names_status_which_lists_the_queued_fix(self):
+        """#3006: the line pointed at ``explain --pr`` with the issue's number; ``status`` is
+        what lists the queued issue-fix run."""
+        self.fixed()
+        self.failed_round()
+        def enqueue(loop, seat, number, head, turn_key=""):   # pending, as the host's launcher writes it
+            return run_supervisor.Supervisor(self.db, fixture_mode=True).submit(
+                f"{loop['repo']}:{number}:{head}:{seat}:{turn_key}", loop["repo"], number, head,
+                seat, turn_key=turn_key)
+        with mock.patch.object(gate, "enqueue_isolated", side_effect=enqueue):
+            code, said = self.run_cli()
+        self.assertEqual(code, 0, said)
+        self.assertIn(f"`hermes dk status --loop {self.loop['id']}` lists it", said)
+        self.assertNotIn("--pr", said)
+        listed = io.StringIO()
+        with mock.patch.object(operations, "_ledger_path", return_value=Path(self.db)), \
+                redirect_stdout(listed):
+            operations._print_ledger_runs(self.loop, None, "  runs:       ", limit=10)
+        self.assertIn(f"issue_fixer #{ISSUE} @ eeeeeee", listed.getvalue())
 
     def test_a_refusal_queues_nothing_and_exits_1(self):
         code, said = self.run_cli()

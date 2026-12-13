@@ -21,6 +21,12 @@ def cmd_fix(args) -> int:
     return _batch(loop, args.issue, batch) if batch else _restart(loop, args.issue, from_pr)
 
 
+def _follow(loop: dict) -> str:
+    """How to follow a queued issue fix (#3006): ``status`` lists the run's ledger row, queued or
+    failed. ``explain`` takes a pull request, and the issue's number is not one."""
+    return f"`hermes dk status --loop {loop['id']}` lists it while it waits or if it fails"
+
+
 def _restart(loop: dict, issue: int, pr: int) -> int:
     from .. import fix_restart, gate
     if issue <= 0 or pr <= 0:
@@ -36,7 +42,7 @@ def _restart(loop: dict, issue: int, pr: int) -> int:
         return 2
     if outcome in gate.SCHEDULED_OUTCOMES:
         print(f"#{issue}: fix queued from #{pr}'s head {head[:7]}, with its REJECT "
-              f"rulings (`hermes dk explain --loop {loop['id']} --pr {issue}` follows it)")
+              f"rulings ({_follow(loop)})")
     else:
         print(f"#{issue}: a fix from #{pr}'s head {head[:7]} is already queued "
               f"or ran: {outcome}")
@@ -56,8 +62,7 @@ def _batch(loop: dict, issue: int, batch: list[int]) -> int:
         return 2
     if outcome in gate.SCHEDULED_OUTCOMES:
         print(f"#{issue} with {names}: one fix queued from {loop['base']} at {base[:7]}, for "
-              f"one PR that fixes all of them (`hermes dk explain --loop {loop['id']} --pr "
-              f"{issue}` follows it)")
+              f"one PR that fixes all of them ({_follow(loop)})")
     else:
         print(f"#{issue} with {names}: this batch is already queued or ran: {outcome}")
     return 0
