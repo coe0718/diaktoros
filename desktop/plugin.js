@@ -208,7 +208,9 @@ function retryFailure(error) {
   return { status: Number(match[1]), detail }
 }
 
-// The answer line's heading: "refused" only for the host's own refusal (#3037).
+// The answer line's heading: "refused" only for the host's own refusal (#3037), which is one of
+// the statuses ``desktop_api`` answers a refused retry with, carrying its reason.
+const RETRY_REFUSALS = [400, 403, 404, 409]
 const RETRY_HEADINGS = { pending: 'Re-arming…', rearmed: 'Re-armed', refused: 'Retry refused',
   unknown: 'Retry outcome unknown' }
 
@@ -1830,9 +1832,10 @@ function Page() {
   // A ref, not state: two clicks in the same tick both read the render's state, and only a ref
   // that is set synchronously stops the second request (#371: no double submission).
   const retryInFlight = useRef(false)
-  // The loop on screen now, for a callback made in an older render; and which attempt may still
-  // set the answer line (a newer confirmation supersedes a late reply).
-  const shownLoop = useRef('')
+  // The one confirmation still open, by identity: a callback an older render kept posts only while
+  // its own dialog is this one (#3037). Closing, replacing or a loop switch ends it at once. And
+  // which attempt may still set the answer line (a newer confirmation supersedes a late reply).
+  const openRetry = useRef(null)
   const retrySeq = useRef(0)
   const initialLoop = useRef('')
   const loops = useLoops()
@@ -1849,7 +1852,7 @@ function Page() {
   // Preserve the first displayed identity too: discovery reorder/removal never selects a new loop.
   if (!initialLoop.current && list[0]) initialLoop.current = list[0].id
   const loop = chosen || initialLoop.current || ''
-  shownLoop.current = loop
+  if (openRetry.current && openRetry.current.loop !== loop) openRetry.current = null
   // A confirmation is for the loop it was opened on: a switch, the chip's handoff included,
   // closes it (#3037).
   useEffect(() => { setPendingRetry(target => target && target.loop !== loop ? null : target) }, [loop])
@@ -1901,13 +1904,20 @@ function Page() {
     if (!run.retry || !run.retry.eligible) return
     retrySeq.current++
     setRetryAnswer(null)
-    setPendingRetry({ loop, pr: run.pr, seat: run.seat, head: run.retry.head, state: run.state,
-      target: run.retry.target === 'issue' ? 'issue' : 'head' })
+    const target = { loop, pr: run.pr, seat: run.seat, head: run.retry.head, state: run.state,
+      target: run.retry.target === 'issue' ? 'issue' : 'head' }
+    openRetry.current = target
+    setPendingRetry(target)
+  }
+  const closeRetry = () => {
+    openRetry.current = null
+    setPendingRetry(null)
   }
   const confirmRetry = async () => {
     const target = pendingRetry
-    // A dialog a stale callback still holds after a loop switch sends nothing (#3037).
-    if (!target || target.loop !== shownLoop.current || retryInFlight.current) return
+    // A dialog a stale callback still holds, closed, replaced or left by a loop switch, sends
+    // nothing, also after a return to its loop (#3037).
+    if (!target || target !== openRetry.current || retryInFlight.current) return
     retryInFlight.current = true
     const attempt = ++retrySeq.current
     const answered = (kind, text, runs = '') => {
@@ -1918,6 +1928,7 @@ function Page() {
       const answer = await postRetry({ loop: target.loop, pr: target.pr, seat: target.seat,
         head: target.head })
       if (!verifiedRetry(answer)) throw invalidResponse('retry')
+      if (openRetry.current === target) openRetry.current = null
       answered('rearmed', answer.answer,
         (answer.runs || []).map(run => run.seat + ' ' + run.state).join(' · '))
       queryClient.invalidateQueries({ queryKey: [ID, 'now', target.loop] })
@@ -1925,9 +1936,11 @@ function Page() {
       queryClient.invalidateQueries({ queryKey: [ID, 'overview'] })
     } catch (error) {
       const failure = retryFailure(error)
-      // Only the host's own 4xx answer is a refusal, made before any write. A malformed success,
-      // a 5xx or no reply leaves the outcome unknown: it may have re-armed (#3037).
-      const refused = error?.code !== 'INVALID_RESPONSE' && failure.status >= 400 && failure.status < 500
+      // Only the host's own refusal, one of its documented statuses with its reason, is made
+      // before any write. Any other answer (a malformed success, another 4xx such as a 429, a 5xx,
+      // no reply) leaves the outcome unknown: it may have re-armed (#3037).
+      const refused = error?.code !== 'INVALID_RESPONSE' && RETRY_REFUSALS.includes(failure.status) &&
+        !!failure.detail
       const text = refused ? failure.detail || 'The host refused the retry.'
         : (error?.code === 'INVALID_RESPONSE' ? 'The retry answer could not be verified.'
           : 'The host did not confirm the retry.') + ' Refresh and check the run before trying again.'
@@ -1958,7 +1971,7 @@ function Page() {
     confirmLabel: 'Retry run',
     busyLabel: 'Re-arming…',
     cancelLabel: 'Cancel',
-    onClose: () => setPendingRetry(null),
+    onClose: closeRetry,
     onConfirm: confirmRetry
   }) : null
   const shownAnswer = retryAnswer && retryAnswer.loop === loop ? retryAnswer : null

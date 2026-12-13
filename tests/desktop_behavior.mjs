@@ -2292,6 +2292,27 @@ test('page: switching loops closes an open confirmation, and its stale confirm s
   pickLoop(h, 'widgets')
   assert.equal(dialogOf(h), undefined, 'and it does not come back on return')
   assert.doesNotMatch(h.text(h.tree()), /Re-arm/)
+  await stale.props.onConfirm()
+  assert.equal(h.retryCalls.length, 0, 'nor does it post once its loop is shown again')
+})
+
+test('page: a closed or replaced confirmation\'s kept confirm posts nothing', async () => {
+  const h = await twoLoopPage()
+  h.retryAnswer(REARMED)
+  retryButtons(h)[0].props.onClick()
+  const closed = dialogOf(h)
+  closed.props.onClose()
+  await closed.props.onConfirm()
+  assert.equal(h.retryCalls.length, 0, 'a cancelled dialog posts nothing')
+  retryButtons(h)[0].props.onClick()
+  const replaced = dialogOf(h)
+  retryButtons(h)[0].props.onClick()
+  await replaced.props.onConfirm()
+  assert.equal(h.retryCalls.length, 0, 'a dialog opened again over it posts nothing')
+  await dialogOf(h).props.onConfirm()
+  assert.equal(h.retryCalls.length, 1, 'the open one posts once')
+  await dialogOf(h)?.props.onConfirm()
+  assert.equal(h.retryCalls.length, 1, 'and a confirmed one is spent')
 })
 
 test('page: the chip handoff closes an open confirmation too', async () => {
@@ -2349,7 +2370,14 @@ test('page: only the host\'s own refusal reads refused; a dropped reply or a 5xx
     [new Error('socket hang up'), /Retry outcome unknown/,
       /The host did not confirm the retry\. Refresh and check the run before trying again/],
     [new Error('Error invoking remote method hermes:api: Error: 502: ' + JSON.stringify({ detail: 'bad gateway' })),
-      /Retry outcome unknown/, /HTTP 502 · The host did not confirm the retry\. Refresh and check the run/]]) {
+      /Retry outcome unknown/, /HTTP 502 · The host did not confirm the retry\. Refresh and check the run/],
+    // Not the host's refusal contract: another 4xx, or a refusal status with no reason.
+    [new Error('Error invoking remote method hermes:api: Error: 429: ' + JSON.stringify({ detail: 'rate limited' })),
+      /Retry outcome unknown/, /HTTP 429 · The host did not confirm the retry\. Refresh and check the run/],
+    [new Error('Error invoking remote method hermes:api: Error: 422: ' + JSON.stringify({ detail: [{ msg: 'x' }] })),
+      /Retry outcome unknown/, /HTTP 422 · The host did not confirm the retry/],
+    [new Error('Error invoking remote method hermes:api: Error: 409: ' + JSON.stringify({ error: 'no detail' })),
+      /Retry outcome unknown/, /HTTP 409 · The host did not confirm the retry/]]) {
     const h = await harness()
     h.queries.now = h.good(stalled([retrying()]))
     h.retryFails(error)
@@ -2359,7 +2387,8 @@ test('page: only the host\'s own refusal reads refused; a dropped reply or a 5xx
     const text = h.text(h.tree())
     assert.match(text, heading)
     assert.match(text, reason)
-    assert.doesNotMatch(text, /socket hang up|bad gateway|hermes:api/)
+    assert.doesNotMatch(text, /socket hang up|bad gateway|rate limited|hermes:api/)
+    assert.doesNotMatch(text, heading.source === 'Retry refused' ? /Retry outcome unknown/ : /Retry refused/)
     assert.equal(h.retryCalls.length, 1)
   }
 })
