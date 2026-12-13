@@ -40,7 +40,7 @@ hermes dk doctor --loop "<loop-id>"
 | --- | --- |
 | `--observer-profile` | Profile that owns the authorized destination; enables the feed |
 | `--observer-deliver telegram` | Gateway delivery platform; default Telegram, another configured adapter such as Discord can be selected |
-| `--observer-events` | Comma-separated event filter; blank or `all` means all events; an unknown event name is refused by name, with nothing written (`init` and `set`) |
+| `--observer-events` | Comma-separated event filter; blank (or a value naming no event, such as spaces or only commas) or `all` means all events; an unknown event name is refused by name, with nothing written (`init` and `set`; `init` checks the flag even without `--observer-profile`/`--observer-route`) |
 | `--observer-digest-min 30` | Batch window in minutes for **routine** events (see [tiers](#urgent-and-routine-tiers)); 0 means per-transition notices |
 | `--observer-weekly-report "mon 09:00"` | Send the week's [report](#weekly-report) once a week at this weekday and UTC time; blank turns it off. The settings form's **Weekly report** field is the default for `init` and what `apply` pushes (`off` clears it) |
 | `--observer-urgent-route` | A second delivery-only route that receives urgent notices only; blank returns to one feed |

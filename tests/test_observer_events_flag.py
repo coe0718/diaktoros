@@ -31,6 +31,25 @@ class InitObserverEventsFlag(tgs.Base):
         self.assertEqual(config.all_loops(), [])
         self.assertEqual(self.loop_routes(), {})
 
+    def test_an_unknown_event_is_refused_without_a_feed(self):
+        """#3055 review 2, F1: the flag is checked even when init enables no feed."""
+        rc, out = self.run_cli(self.init_argv("acme/widgets", "--observer-events", "bogus"))
+        self.assertEqual(rc, 2, out)
+        self.assertIn("init: --observer-events: unknown event(s) bogus", out)
+        self.assertEqual(config.all_loops(), [])
+
+    def test_a_value_naming_no_event_still_means_every_event(self):
+        """#3055 review 2, F3: blank-like values (spaces, only separators) are accepted, as
+        before this PR, and leave no list: the feed sends every event."""
+        for n, value in enumerate((" ", ",,,", " , ")):
+            with self.subTest(value=value):
+                rc, out = self.run_cli(self.init_argv(f"acme/feed{n}", "--observer-profile",
+                                                      "arbiter", "--observer-events", value))
+                self.assertEqual(rc, 0, out)
+                loop = config.load_id(f"feed{n}")
+                self.assertNotIn("events", loop["observer"])
+                self.assertTrue(observer.subscribes(loop, "shadow"))
+
     def test_valid_values_are_stored_normalized(self):
         rc, out = self.init("verdict, closed")
         self.assertEqual(rc, 0, out)
@@ -69,7 +88,8 @@ class SetObserverEventsFlag(tgs.Base):
                 self.assertEqual(config.load_id("widgets")["observer"]["events"], stored)
 
     def test_blank_and_all_reset_to_every_event(self):
-        for value in ("", "all"):
+        # " " and ",,," name no event: the reset they were before this PR (#3055 review 2, F3).
+        for value in ("", "all", " ", ",,,"):
             with self.subTest(value=value):
                 self.assertEqual(self.set("verdict")[0], 0)
                 rc, out = self.set(value)

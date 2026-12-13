@@ -288,13 +288,14 @@ def _init_limits(args, d: dict) -> dict:
     for key, check in checks:
         flag = getattr(args, key, None)
         limits[key] = check(flag if flag is not None else d[key], "init")
-    if getattr(args, "observer_profile", "") or getattr(args, "observer_route", ""):
-        # The flag wins over the form, and both are checked by the one check (#3055 review 1, F1).
-        flag = getattr(args, "observer_events", "")
-        if flag:
-            settings_form.observer_events(flag, "init", "--observer-events")
-        elif str(d["observer_events"]).strip():
-            settings_form.observer_events(d["observer_events"], "init")   # the form's list
+    # An explicit flag is checked whether or not the feed is enabled (#3055 review 2, F1); the
+    # flag wins over the form, whose list is checked only when the feed would use it.
+    flag = getattr(args, "observer_events", "")
+    if flag:
+        settings_form.observer_events_flag(flag, "init")
+    elif ((getattr(args, "observer_profile", "") or getattr(args, "observer_route", ""))
+          and str(d["observer_events"]).strip()):
+        settings_form.observer_events(d["observer_events"], "init")   # the form's list
     return limits
 
 

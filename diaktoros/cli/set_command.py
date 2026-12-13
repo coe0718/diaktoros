@@ -428,23 +428,21 @@ def _seat_budgets(args, loop: dict, seats: dict, changes: dict) -> dict:
 
 
 def _observer_events_flag(value: str, observer_cfg: dict) -> None:
-    """``--observer-events`` into the feed's block: blank or ``all`` sends every event (no list);
-    otherwise the names, each checked against ``observer.EVENTS`` by the same check the settings
-    form uses, so a typo is refused by name instead of silently filtering out every real event
-    (#3055 review 1, F1). Raises ``_Refused`` with nothing written."""
+    """``--observer-events`` into the feed's block: ``all`` sends every event (no list); a value
+    naming no event (blank, spaces, only separators) is stored as given, which also means every
+    event, as before; otherwise the names, checked by ``settings_form.observer_events_flag`` (the
+    one check ``init`` uses), so a typo is refused by name instead of silently filtering out every
+    real event (#3055 review 1, F1; review 2, F3). Raises ``_Refused`` with nothing written."""
     from ..config import settings_form
-    if not value.strip():
-        observer_cfg["events"] = value           # blank = all, stored as before
-        return
     try:
-        wanted = settings_form.observer_events(value, "set", "--observer-events")
+        events = settings_form.observer_events_flag(value, "set")
     except config.ConfigError as exc:
         print(f"refused: {exc}")
         raise _Refused
-    if wanted is None:
+    if events is None:
         observer_cfg.pop("events", None)         # 'all': no list, as the form's 'all' does
     else:
-        observer_cfg["events"] = value
+        observer_cfg["events"] = events
 
 
 def _observer_block(args, loop: dict) -> dict:
