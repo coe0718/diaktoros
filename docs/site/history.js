@@ -132,15 +132,36 @@
     });
   }
 
+  // Drops the shown cycle, so nothing of the previous PR (its gaps, findings, rounds or its
+  // Markdown download) stays on the page while another loads or after it failed (#3045).
+  function clear(status) {
+    current = null;
+    download.hidden = true;
+    meta.textContent = status;
+    gaps.textContent = "";
+    findings.querySelector("tbody").textContent = "";
+    findings.hidden = true;
+    rounds.textContent = "";
+  }
+
+  // Every selection starts a fetch, and responses can come back in any order: only the latest
+  // request (its generation still the newest) may commit a cycle or a failure (#3045).
+  var generation = 0;
+
   function show(pr) {
+    var mine = ++generation;
+    var label = "PR #" + Number(pr);
+    clear("Loading " + label + "…");
     return json("history/" + Number(pr) + ".json").then(function (data) {
-      current = data;
+      if (mine !== generation) return;
       showMeta(data);
       showFindings(data);
       showRounds(data);
+      current = data;
       download.hidden = !data.markdown;
     }).catch(function () {
-      meta.textContent = "This cycle could not be loaded.";
+      if (mine !== generation) return;
+      clear(label + " could not be loaded.");
     });
   }
 
