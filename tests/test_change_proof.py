@@ -164,6 +164,43 @@ class Prove(Trees):
         self.assertIn(f"{bound} of {bound + 5} changed tests", change_proof.section(proof)[0])
 
 
+class TestOnly(Trees):
+    """#3073: a PR whose every change is under a test path can't fail on the base, so the proof
+    says so instead of leaving a plain "base ok" to read as a missing test."""
+    def setUp(self):
+        super().setUp()
+        (self.head / "widget.py").write_text(BASE_CODE)       # the head changes only tests
+        self.head_tests("\n    def test_one(self):\n        self.assertEqual(widget.value(), 1)\n")
+
+    def test_a_test_only_pr_is_marked_and_the_reviewer_told_no_base_failure_is_attainable(self):
+        proof = change_proof.prove(self.base, self.head, local_run)
+        self.assertEqual(proof["overall"], repro_proof.WEAK, proof)
+        self.assertTrue(proof.get("test_only"), proof)
+        note = change_proof.section(proof)[0]
+        self.assertIn("TEST-ONLY PR (#3073)", note)
+        self.assertIn("no base failure is attainable", note)
+
+    def test_a_change_added_or_deleted_outside_the_test_paths_is_not_test_only(self):
+        self.assertTrue(change_proof.test_only(self.base, self.head))
+        (self.head / "widget.py").write_text(HEAD_CODE)
+        self.assertFalse(change_proof.test_only(self.base, self.head))
+        (self.head / "widget.py").write_text(BASE_CODE)
+        (self.head / "gadget.py").write_text("X = 1\n")
+        self.assertFalse(change_proof.test_only(self.base, self.head))
+        (self.head / "gadget.py").unlink()
+        (self.head / "widget.py").unlink()
+        self.assertFalse(change_proof.test_only(self.base, self.head))
+        (self.head / "tests" / "data.json").write_text("{}")        # a fixture is a test path
+        (self.head / "widget.py").write_text(BASE_CODE)
+        self.assertTrue(change_proof.test_only(self.base, self.head))
+
+    def test_a_pr_that_changes_code_carries_no_test_only_mark(self):
+        (self.head / "widget.py").write_text(HEAD_CODE)
+        proof = change_proof.prove(self.base, self.head, local_run)
+        self.assertNotIn("test_only", proof)
+        self.assertNotIn("TEST-ONLY", change_proof.section(proof)[0])
+
+
 class ForHead(Trees):
     """The turn's proof: staged, proved, kept per head and read back; unavailable is not kept."""
 

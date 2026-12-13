@@ -55,6 +55,18 @@ def changed_files(base: Path, head: Path) -> list[str]:
     return found
 
 
+def test_only(base: Path, head: Path) -> bool:
+    """Whether every file the head adds, changes or deletes is under a test path (#3073): the
+    base with the head's tests applied is then the head, so no base failure is attainable."""
+    def files(root: Path) -> set[str]:
+        return {p.relative_to(root).as_posix() for p in root.rglob("*")
+                if ".git" not in p.relative_to(root).parts and (p.is_file() or p.is_symlink())}
+    old, new = files(base), files(head)
+    return all(ci_fix.TEST_PATH.search(rel) for rel in old ^ new) and all(
+        ci_fix.TEST_PATH.search(rel) or filecmp.cmp(base / rel, head / rel, shallow=False)
+        for rel in old & new)
+
+
 def apply_tests(tree: Path, head: Path) -> None:
     """Make ``tree``'s test paths the head's: every file under one removed, then every file under
     one at the head copied in with its mode, so the PR's fixtures, data files, executable helpers
@@ -132,6 +144,8 @@ def prove(base: Path, head: Path, run, bound: int = config.CHANGE_PROOF_MAX_DEFA
     proof["overall"] = repro_proof.overall(proof["ids"])
     if len(every) > len(ids):
         proof["total"] = len(every)
+    if test_only(base, head):
+        proof["test_only"] = True
     return proof
 
 
@@ -213,6 +227,11 @@ def section(proof: dict | None) -> tuple[str, str]:
         note += (" A test module did not import on the base, so its tests ran nowhere there; that "
                  "counts as failing on the base. Check the cause: it should be what this PR adds, "
                  "not an unrelated import that breaks.")
+    if proof.get("test_only"):
+        note += (" TEST-ONLY PR (#3073): every file it changes is under a test path, so the base "
+                 "with its tests applied is this head and no base failure is attainable: \"base "
+                 "ok\" here is not a missing test. Judge by mutation instead (a test fails with "
+                 "the behaviour it covers reverted inside the tests meets #427).")
     if proof.get("why"):
         note += f" Reason: {str(proof['why'])[:200]}."      # host words (``for_head``)
     if rows:
