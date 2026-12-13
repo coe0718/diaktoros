@@ -47,6 +47,7 @@
  "test_broker_ipc": 9.4,
  "test_broker_ipc_cli": 0.1,
  "test_broker_modules": 0.3,
+ "test_browser_gate": 1.0,
  "test_call_volume": 14.6,
  "test_call_volume_bound": 0.1,
  "test_cancel": 9.0,

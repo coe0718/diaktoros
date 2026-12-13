@@ -15,6 +15,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import browser_site as harness  # noqa: E402
 
 POSTER_ALT = "Diaktoros poster"
+
+# Pre-existing site defects this suite finds before their fix lands: test name -> (the issue, text
+# the failing assertion must carry). Such a test passes only while it fails for that reason at
+# both widths; any other error fails it, and once the fix lands it fails until its entry goes.
+# Never use unittest.expectedFailure here: it passes any error, and the gate refuses it.
+KNOWN_DEFECTS = {
+    # #3044: without script the poster is poster.js's 1x1 placeholder GIF, drawn as a square as
+    # wide as the column rather than in the poster's 2:1 space. #3051 makes it a plain WebP.
+    "test_the_poster_keeps_its_space_with_javascript_off":
+        ("#3044 (fixed by #3051)", "the poster's 2:1 space is not kept"),
+    "test_the_poster_is_a_plain_webp_the_page_requests_directly":
+        ("#3044 (fixed by #3051)", "the poster is not a plain WebP the page requests"),
+}
 CYCLE = json.loads((harness.SITE / "history" / "1955.json").read_text())
 
 
@@ -51,15 +64,18 @@ class Layout(harness.SiteCase):
                 self.assertFalse(page.locator("#history-viewer").is_visible())  # needs script
                 self.assert_no_sideways_scroll(page)
 
-    # #3044: without script the poster is poster.js's 1x1 placeholder GIF, which the page draws
-    # as a square as wide as the column, not the poster's 2:1 space. #3051 makes it a plain WebP;
-    # when that lands this passes, the job fails on the unexpected success, and the decorator goes.
-    @unittest.expectedFailure
+    def known(self):
+        return KNOWN_DEFECTS.get(self._testMethodName)
+
     def test_the_poster_keeps_its_space_with_javascript_off(self):
-        for viewport in (harness.DESKTOP, harness.MOBILE):
+        def check(viewport):
             page = self.page(viewport, javascript=False)
             page.goto(self.base, wait_until="load")
             self.assert_poster_space(page)
+        self.at_each_viewport(check, self.known())
+
+    def test_the_poster_is_a_plain_webp_the_page_requests_directly(self):
+        self.at_each_viewport(self.assert_direct_webp, self.known())
 
     def test_a_slow_connection_keeps_the_posters_space_before_anything_loads(self):
         page = self.page(harness.MOBILE)
@@ -71,6 +87,25 @@ class Layout(harness.SiteCase):
         page.goto(self.base, wait_until="domcontentloaded")
         self.assert_poster_space(page)
         self.assertTrue(page.locator(".poster-caption").is_visible())
+
+
+class DirectWebp(harness.SiteCase):
+    """The direct-WebP check itself, on fixture pages: it passes a poster the page requests as a
+    WebP, and refuses #3044's form (a data GIF that a script swaps for the WebP) and a PNG."""
+
+    root = harness.FIXTURES
+
+    def test_a_poster_the_page_requests_as_a_webp_passes(self):
+        self.at_each_viewport(lambda viewport: self.assert_direct_webp(viewport, "direct.html"))
+
+    def test_a_placeholder_a_script_swaps_for_the_webp_is_refused(self):
+        for _, viewport in harness.VIEWPORTS:
+            with self.assertRaisesRegex(AssertionError, "not a plain WebP.*data URL"):
+                self.assert_direct_webp(viewport, "indirect.html")
+
+    def test_a_poster_requested_directly_but_not_as_a_webp_is_refused(self):
+        with self.assertRaisesRegex(AssertionError, "image/png"):
+            self.assert_direct_webp(harness.DESKTOP, "png.html")
 
 
 class RunViewer(harness.SiteCase):

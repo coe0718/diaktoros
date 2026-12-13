@@ -227,7 +227,19 @@ python -m venv /path/to/venv
 /path/to/venv/bin/python -m unittest discover -s tests/browser -v
 ```
 
-Without Playwright every test skips. CI's `browser` job installs it and fails on any skip.
+Without Playwright every test skips. CI's `browser` job installs it and runs the suite through
+`tools/browser_gate.py`, which passes only a run that ended `OK` with at least one test and no
+skip, failure, expected failure or unexpected success; `tests/test_browser_gate.py` checks the
+gate. The poster check loads the page with JavaScript off and requires a plain WebP the page
+itself requests (`image/webp`, not a data URL or a script's swap); fixture pages in
+`tests/browser/fixtures/` show it passes that and refuses the rest. The server lays the
+repository's `docs/` over the site at `/docs/`, as the deployed artifact does.
+
+A site defect the suite finds before its fix lands goes in `KNOWN_DEFECTS` in
+`tests/browser/test_site_browser.py`: the test's name, the issue, and the text its failing
+assertion carries. That test then passes only while it fails for that reason at both widths. Any
+other error still fails it, and once the fix lands it fails until the entry is deleted. Never
+mark a browser test `unittest.expectedFailure`: that passes any error, and the gate refuses it.
 
 A reviewer's sandbox has no browser driver, so a requirement that needs a browser is met by a
 test here passing in the `browser` job, which the reviewer cites from the loop's `ci_coverage`
@@ -328,7 +340,7 @@ Enabling unattended fixer push is a separate policy decision with a documented P
 | `plugin-validate` | Hermes's own catalog validation action against the manifest and the pinned Hermes checkout |
 | `installed-mode` | Two parts: the harness with the pinned Hermes importable (model/cron resolver checks and gateway shims), and the `installed-mode (resolver)` tests, both on Python 3.14 |
 | `verticals` | Prepared real Hermes/uv runtime/Rust/bubblewrap with local fakes, required prerequisites and no-skips enforcement |
-| `browser` | The site (`docs/site`) in headless Chromium through Playwright: desktop and mobile layout, JavaScript off, a slow connection, and the run viewer from the keyboard; any skip fails it (#3064) |
+| `browser` | The site (`docs/site`) in headless Chromium through Playwright: desktop and mobile layout, JavaScript off, a slow connection, the poster as a direct WebP, and the run viewer from the keyboard; zero tests, a skip or an expected failure fails it (#3064) |
 
 CI runs for main-branch pushes, pull requests, its weekly schedule and manual dispatch. Use the current workflow's pin and dependency recipe rather than assuming the moving upstream `main` is the supported runtime.
 
