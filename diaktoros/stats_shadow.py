@@ -65,9 +65,11 @@ def _real_verdicts(con, repo: str, pairs) -> dict:
                 f"WITH want(pr, head) AS (VALUES {pairs}) SELECT r.pr, r.head, x.verdict "
                 "FROM want CROSS JOIN runs r ON r.repo=? AND r.pr=want.pr AND r.head=want.head "
                 "AND r.seat='reviewer' JOIN review_receipts x ON x.run_id=r.id "
-                "WHERE x.state IN ('posted','confirmed') ORDER BY x.created",
+                "WHERE x.state IN ('posted','confirmed') ORDER BY x.created DESC",
                 (*(value for pair in part for value in pair), repo)):
-            found[(pr, head)] = _VERDICT.get(str(verdict), "other")    # the latest wins
+            # The first row of each pair wins, as the per-shadow ``ORDER BY x.created DESC
+            # LIMIT 1`` read did, so receipts at an equal ``created`` resolve the same way.
+            found.setdefault((pr, head), _VERDICT.get(str(verdict), "other"))
     return found
 
 

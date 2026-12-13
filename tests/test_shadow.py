@@ -342,6 +342,34 @@ class Compare(Ledger):
                  for pr in (8, 9, 10, 11)}
         self.assertEqual(shown, {8: ["approved"] * 3, 9: ["other"], 10: [None], 11: [None]})
 
+    def test_receipts_at_an_equal_time_resolve_as_the_per_shadow_read_did(self):
+        # Vex F1 on #3052: two reviewer receipts at one head with the same ``created`` and
+        # conflicting verdicts. The batched read must pick the one the removed per-shadow query
+        # (ORDER BY x.created DESC LIMIT 1) picked, in either insertion order.
+        old_sql = ("SELECT x.verdict FROM runs r JOIN review_receipts x ON x.run_id=r.id "
+                   "WHERE r.repo=? AND r.pr=? AND r.head=? AND r.seat='reviewer' "
+                   "AND x.state IN ('posted','confirmed') ORDER BY x.created DESC LIMIT 1")
+        b, c = "b" * 40, "c" * 40
+        self.shadow_n(8, b, "APPROVE", "grok-x", 1)
+        self.receipt_n(8, b, "APPROVE", 100, 2)
+        self.receipt_n(8, b, "REQUEST_CHANGES", 100, 3)
+        self.shadow_n(9, c, "APPROVE", "grok-x", 4)
+        self.receipt_n(9, c, "REQUEST_CHANGES", 100, 5)
+        self.receipt_n(9, c, "APPROVE", 100, 6, state="confirmed")
+        with closing(sqlite3.connect(self.db)) as con:
+            old = {pr: stats_shadow._VERDICT.get(con.execute(old_sql, ("acme/widgets", pr, head))
+                                                 .fetchone()[0], "other")
+                   for pr, head in ((8, b), (9, c))}
+        self.assertEqual(old, {8: "approved", 9: "changes"})     # the first receipt, each time
+        shown = {pr: [g["real"] for g in stats_shadow.shadow_reviews_for(self.db, "acme/widgets",
+                                                                         pr)[0]]
+                 for pr in (8, 9)}
+        self.assertEqual(shown, {pr: [verdict] for pr, verdict in old.items()})
+        got = self.outcomes()
+        self.assertEqual((got["shadowed"], got["paired"], got["agreed"]), (2, 2, 1))
+        self.assertEqual([case["pr"] for case in got["approved_blocked"]], [9])
+        self.assertEqual(got["blocked_approved"], [])
+
     def test_citations_match_by_file_and_nearby_line(self):
         self.assertEqual(stats_shadow._match_findings(["a.py:10: x", "b.py: y", "c.py:5: v"],
                                                ["a.py:40: z", "./b.py:99: w", "c.py:15: u"]),
