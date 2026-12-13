@@ -13,7 +13,6 @@
   var rounds = document.getElementById("history-rounds");
   var download = document.getElementById("history-md");
   var current = null;
-  var request = 0;      // only the newest selection may change the page (#3045)
   var SEATS = { fixer: "seat-fixer", reviewer: "seat-reviewer", adjudicator: "seat-adjudicator",
                 shadow: "seat-shadow" };
   // The words history_render._end uses, so the page and the Markdown export agree.
@@ -133,8 +132,8 @@
     });
   }
 
-  // Nothing of the cycle shown before stays on the page while another loads or after it fails:
-  // no timeline, findings or gaps, and no Markdown download.
+  // Drops the shown cycle, so nothing of the previous PR (its gaps, findings, rounds or its
+  // Markdown download) stays on the page while another loads or after it failed (#3045).
   function clear(status) {
     current = null;
     download.hidden = true;
@@ -145,18 +144,24 @@
     rounds.textContent = "";
   }
 
+  // Every selection starts a fetch, and responses can come back in any order: only the latest
+  // request (its generation still the newest) may commit a cycle or a failure (#3045).
+  var generation = 0;
+
   function show(pr) {
-    var mine = ++request;
-    clear("Loading PR #" + Number(pr) + "…");
+    var mine = ++generation;
+    var label = "PR #" + Number(pr);
+    clear("Loading " + label + "…");
     return json("history/" + Number(pr) + ".json").then(function (data) {
-      if (mine !== request) return;      // a later selection owns the page now
-      current = data;
+      if (mine !== generation) return;
       showMeta(data);
       showFindings(data);
       showRounds(data);
+      current = data;
       download.hidden = !data.markdown;
     }).catch(function () {
-      if (mine === request) clear("PR #" + Number(pr) + " could not be loaded.");
+      if (mine !== generation) return;
+      clear(label + " could not be loaded.");
     });
   }
 

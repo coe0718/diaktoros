@@ -21,6 +21,7 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from diaktoros import ci, config, gate, gh, merge_check, ready, run_supervisor, seat_model, stats  # noqa: E402
+from diaktoros import stats_shadow  # noqa: E402
 from diaktoros import state as state_mod, trusted_turn  # noqa: E402
 from diaktoros.run_supervisor import claims  # noqa: E402
 from diaktoros.run_supervisor import views  # noqa: E402
@@ -232,7 +233,7 @@ class Compare(Ledger):
         return self.sup.get(delivery)["id"]
 
     def outcomes(self, tracked=None):
-        return stats.shadow_outcomes(self.db, "acme/widgets", 0, time.time() + 10, tracked or {})
+        return stats_shadow.shadow_outcomes(self.db, "acme/widgets", 0, time.time() + 10, tracked or {})
 
     def test_agreement_disagreement_both_ways_pending_and_findings(self):
         b, c, d, e = "b" * 40, "c" * 40, "d" * 40, "e" * 40
@@ -278,15 +279,15 @@ class Compare(Ledger):
         self.assertEqual([line for line in text.splitlines()
                           if "shadow" in line and not line.startswith("escalations: ")], [])
         self.assertEqual(text.count("shadow"), 1)
-        self.assertIsNone(stats.shadow_outcomes(self.db.parent / "none.sqlite", "acme/widgets",
+        self.assertIsNone(stats_shadow.shadow_outcomes(self.db.parent / "none.sqlite", "acme/widgets",
                                                 0, 1, {}))
 
     def test_citations_match_by_file_and_nearby_line(self):
-        self.assertEqual(stats._match_findings(["a.py:10: x", "b.py: y", "c.py:5: v"],
+        self.assertEqual(stats_shadow._match_findings(["a.py:10: x", "b.py: y", "c.py:5: v"],
                                                ["a.py:40: z", "./b.py:99: w", "c.py:15: u"]),
                          (2, 1, 1))
-        self.assertEqual(stats._match_findings(["a.py:10: x"], ["a.py: no line"]), (1, 0, 0))
-        self.assertEqual(stats._match_findings(["no citation"], ["a.py:1: x"]), (0, 1, 1))
+        self.assertEqual(stats_shadow._match_findings(["a.py:10: x"], ["a.py: no line"]), (1, 0, 0))
+        self.assertEqual(stats_shadow._match_findings(["no citation"], ["a.py:1: x"]), (0, 1, 1))
 
 
 class Display(Compare):
@@ -299,20 +300,20 @@ class Display(Compare):
         self.real_at(8, b, "APPROVE")
         self.shadow_at(8, c, "APPROVE", "fine")
         self.shadow_at(9, c, "APPROVE", "other PR")
-        got, older = stats.shadow_reviews_for(self.db, "acme/widgets", 8)
+        got, older = stats_shadow.shadow_reviews_for(self.db, "acme/widgets", 8)
         self.assertEqual(older, 0)
         self.assertEqual([(g["head"], g["verdict"], g["real"], g["agrees"]) for g in got],
                          [("ccccccc", "approved", None, None), ("bbbbbbb", "changes", "approved", False)])
         self.assertEqual((got[1]["findings"], got[1]["more"]),
                          (["a.py:3: leaks", "b.py: x", "c.py: y"], 1))
-        self.assertEqual(stats.shadow_reviews_for(self.db.parent / "none", "acme/widgets", 8),
+        self.assertEqual(stats_shadow.shadow_reviews_for(self.db.parent / "none", "acme/widgets", 8),
                          ([], 0))
 
     def test_older_reviews_past_the_cap_are_counted(self):
-        for i in range(stats.SHADOW_SHOWN + 2):
+        for i in range(stats_shadow.SHADOW_SHOWN + 2):
             self.shadow_at(8, f"{i:040x}", "APPROVE", "ok")
-        got, older = stats.shadow_reviews_for(self.db, "acme/widgets", 8)
-        self.assertEqual((len(got), older), (stats.SHADOW_SHOWN, 2))
+        got, older = stats_shadow.shadow_reviews_for(self.db, "acme/widgets", 8)
+        self.assertEqual((len(got), older), (stats_shadow.SHADOW_SHOWN, 2))
 
     def test_a_pending_shadow_is_not_in_the_prs_queue(self):
         self.add("shadow")
