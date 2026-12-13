@@ -6,6 +6,7 @@ so the fallback version only moved when someone ran the script. Read as text: th
 stdlib-only, so no YAML parser.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import hashlib
 import pathlib
 import re
 import unittest
@@ -129,6 +130,21 @@ class DeploySite(unittest.TestCase):
     def test_one_deploy_at_a_time(self):
         self.assertEqual(top(self.text, "concurrency"),
                          ["  group: pages", "  cancel-in-progress: false"])
+
+    def test_the_poster_is_a_plain_webp_the_artifact_requires(self):
+        # #3044: the image the page used to unpack from base64 in poster.js, byte for byte.
+        site = WORKFLOW.parents[2] / "docs" / "site"
+        webp = (site.parent / "assets" / "diaktoros-poster.webp").read_bytes()
+        self.assertEqual((webp[:4], webp[8:12], len(webp)), (b"RIFF", b"WEBP", 90072))
+        self.assertEqual(hashlib.sha256(webp).hexdigest(),
+                         "c6bf9b937be8d94c70c960f54194984d91bdfd315dea49fa334214418abec5cf")
+        page = (site / "index.html").read_text()
+        self.assertRegex(page, r'<img src="docs/assets/diaktoros-poster\.webp" width="1206" height="603" [^>]*alt="Diaktoros poster')
+        self.assertIn("test -f site/docs/assets/diaktoros-poster.webp",
+                      step(self.jobs["build"], "Lay the launch page over the docs"))
+        self.assertFalse((site / "poster.js").exists())
+        for text in (page, self.text):
+            self.assertNotRegex(text, r'poster\.js|DIAKTOROS_POSTER|id="diaktoros-poster"')
 
 
 if __name__ == "__main__":

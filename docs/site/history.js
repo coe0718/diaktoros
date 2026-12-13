@@ -13,6 +13,7 @@
   var rounds = document.getElementById("history-rounds");
   var download = document.getElementById("history-md");
   var current = null;
+  var request = 0;      // only the newest selection may change the page (#3045)
   var SEATS = { fixer: "seat-fixer", reviewer: "seat-reviewer", adjudicator: "seat-adjudicator",
                 shadow: "seat-shadow" };
   // The words history_render._end uses, so the page and the Markdown export agree.
@@ -132,15 +133,30 @@
     });
   }
 
+  // Nothing of the cycle shown before stays on the page while another loads or after it fails:
+  // no timeline, findings or gaps, and no Markdown download.
+  function clear(status) {
+    current = null;
+    download.hidden = true;
+    meta.textContent = status;
+    gaps.textContent = "";
+    findings.querySelector("tbody").textContent = "";
+    findings.hidden = true;
+    rounds.textContent = "";
+  }
+
   function show(pr) {
+    var mine = ++request;
+    clear("Loading PR #" + Number(pr) + "…");
     return json("history/" + Number(pr) + ".json").then(function (data) {
+      if (mine !== request) return;      // a later selection owns the page now
       current = data;
       showMeta(data);
       showFindings(data);
       showRounds(data);
       download.hidden = !data.markdown;
     }).catch(function () {
-      meta.textContent = "This cycle could not be loaded.";
+      if (mine === request) clear("PR #" + Number(pr) + " could not be loaded.");
     });
   }
 
