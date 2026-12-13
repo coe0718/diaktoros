@@ -209,8 +209,14 @@ Promise.resolve(window.DIAKTOROS_HISTORY).then(() => {
 
 # #3045: every fetch is deferred until a step settles it, so a test can pick A then B and
 # resolve them in any order. Steps: ["index", cycles|null], ["pick", pr], ["resolve", pr],
-# ["reject", pr], ["click"], ["snap"]. Each snap and click records what the page shows.
-# A PR picked twice has two requests pending; "resolve"/"reject" settle the newer one first.
+# ["reject", pr], ["click"], ["key", name], ["snap"]. Each snap and click records what the
+# page shows. A PR picked twice has two requests pending; "resolve"/"reject" settle the newer
+# one first. "key" presses a key as a browser does on the page's native controls, in the
+# order of index.html (the <select>, then the <button>): Tab moves focus to the next control
+# that is not hidden; ArrowDown/ArrowUp on the focused <select> moves to the next or previous
+# option (none chosen yet means the first, as in a browser) and fires input and change; Enter
+# or Space on the focused <button> fires click. A keydown listener that calls
+# preventDefault() stops the native action, as in a browser.
 DEFERRED = r"""
 const fs = require('fs');
 const [script, stepsPath] = process.argv.slice(2);
@@ -255,6 +261,27 @@ function settle(url, ok, body) {
   if (ok) p.resolve({ ok: true, json: () => Promise.resolve(body) });
   else p.reject(new Error('network'));
 }
+const order = [ids['history-pick'], ids['history-md']];
+let focused = null;
+function press(key) {
+  let prevented = false;
+  const ev = { key, preventDefault() { prevented = true; } };
+  if (focused && focused.listeners.keydown) focused.listeners.keydown(ev);
+  if (prevented) return;
+  if (key === 'Tab') {
+    const from = order.indexOf(focused);
+    focused = order.slice(from + 1).find((c) => !c.hidden) || null;
+  } else if (focused === ids['history-pick'] && (key === 'ArrowDown' || key === 'ArrowUp')) {
+    const opts = focused.children;
+    const at = Math.max(0, opts.findIndex((o) => o.value === focused.value));
+    const to = at + (key === 'ArrowDown' ? 1 : -1);
+    if (to < 0 || to >= opts.length) return;
+    focused.value = opts[to].value;
+    for (const kind of ['input', 'change']) if (focused.listeners[kind]) focused.listeners[kind]();
+  } else if (focused === ids['history-md'] && (key === 'Enter' || key === ' ')) {
+    if (!focused.hidden && focused.listeners.click) focused.listeners.click();
+  }
+}
 const flush = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
 eval(fs.readFileSync(script, 'utf8'));
 (async () => {
@@ -266,6 +293,7 @@ eval(fs.readFileSync(script, 'utf8'));
     if (op === 'resolve') settle('history/' + arg + '.json', true, cycles[arg]);
     if (op === 'reject') settle('history/' + arg + '.json', false);
     if (op === 'click') ids['history-md'].listeners.click();
+    if (op === 'key') press(arg);
     await flush();
     if (op === 'snap') out.push({ hidden: ids['history-viewer'].hidden,
       meta: ids['history-meta'].textContent, gaps: ids['history-gaps'].textContent,
@@ -290,6 +318,8 @@ class Selection(Fixture):
             cycle["pr"], cycle["markdown"] = pr, md
             cycle["gaps"] = [f"gap of {pr}"]
             cycle["rounds"][0]["events"][0]["text"] = f"timeline of {pr}"
+            for n, item in enumerate(cycle["findings"], 1):
+                item["id"] = f"F{n} of {pr}"          # each cycle's findings are its own
             self.cycles[str(pr)] = cycle
         self.index = [{"pr": pr, "state": "merged", "rounds": 2, "findings": 2, "rulings": 1}
                       for pr in (7, 8, 9)]
@@ -307,9 +337,11 @@ class Selection(Fixture):
         self.assertIn(f"PR #{pr} ·", snap["meta"])
         self.assertIn(f"timeline of {pr}", snap["rounds"])
         self.assertIn(f"gap of {pr}", snap["gaps"])
+        for n in (1, 2):
+            self.assertIn(f"F{n} of {pr}", snap["findings"])
         others = {"7", "8", "9"} - {str(pr)}
         for other in others:
-            for part in ("meta", "rounds", "gaps"):
+            for part in ("meta", "rounds", "gaps", "findings"):
                 self.assertNotIn(f"of {other}", snap[part])
         self.assertEqual(snap["md"], md)
 
@@ -366,8 +398,25 @@ class Selection(Fixture):
                 (snap,) = self.run_steps([["index", index], ["snap"]])
                 self.assertTrue(snap["hidden"])
 
+    def test_the_keyboard_alone_changes_the_pr_and_downloads_its_markdown(self):
+        """Tab to the picker, arrow to another PR, Tab to the button, Enter/Space: no pointer."""
+        out = self.run_steps([
+            ["index", self.index], ["resolve", 7],
+            ["key", "Tab"], ["key", "ArrowDown"], ["key", "ArrowDown"], ["snap"],  # 7 → 8 → 9
+            ["key", "ArrowUp"], ["snap"],                             # back to 8, still loading
+            ["key", "Enter"],                          # on the picker: Enter downloads nothing
+            ["resolve", 8], ["resolve", 9], ["snap"],                 # 9 answers late: stale
+            ["key", "Tab"], ["key", "Enter"], ["key", " "]])          # the button, twice
+        to_nine, to_eight, done, enter, space = out
+        self.assertBlank(to_nine, "Loading PR #9…")
+        self.assertBlank(to_eight, "Loading PR #8…")
+        self.assertShows(done, 8)
+        want = {"click": "diaktoros-pr-8-history.md", "contents": "# history of eight\n"}
+        self.assertEqual((enter, space), (want, want))
+
     def test_the_status_is_announced_and_the_controls_are_native(self):
-        """Loading and failure go to the aria-live line; select and button take the keyboard."""
+        """Loading and failure go to the aria-live line; the keyboard test above relies on the
+        picker and the download being a native select and button, which this pins."""
         page = (SITE / "index.html").read_text()
         self.assertIn('id="history-meta" aria-live="polite"', page)
         self.assertIn('<select id="history-pick">', page)
