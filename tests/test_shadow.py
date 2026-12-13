@@ -303,6 +303,21 @@ class Compare(Ledger):
                         "review_id,verdict,created) VALUES(?,?,'g',1,1,?,?)",
                         (run, state, verdict, created))
 
+    def outcomes_in_one_verdict_read(self):
+        """``shadow_outcomes``, asserting it read the real verdicts of all its shadows in one
+        ``review_receipts`` query (#3041), not one per shadow."""
+        statements = []
+        real_open = stats_shadow.read_only
+
+        def traced(*args, **kwargs):
+            con = real_open(*args, **kwargs)
+            con.set_trace_callback(statements.append)
+            return con
+        with mock.patch.object(stats_shadow, "read_only", traced):
+            got = self.outcomes()
+        self.assertEqual(len([s for s in statements if "review_receipts" in s]), 1, statements)
+        return got
+
     def test_real_verdicts_are_read_in_one_query_not_one_per_shadow(self):
         # #3041: shadows on many heads, three on one head, read their real verdicts at once.
         b, c, d, e = "b" * 40, "c" * 40, "d" * 40, "e" * 40
@@ -320,16 +335,7 @@ class Compare(Ledger):
         self.shadow_n(10, d, "APPROVE", "grok-x", 10)         # no receipt: pending
         self.shadow_n(11, e, "APPROVE", "grok-x", 11)         # #11's verdict in another repo
         self.receipt_n(11, e, "REQUEST_CHANGES", 100, 12, repo="other/repo")
-        statements = []
-        real_open = stats_shadow.read_only
-
-        def traced(*args, **kwargs):
-            con = real_open(*args, **kwargs)
-            con.set_trace_callback(statements.append)
-            return con
-        with mock.patch.object(stats_shadow, "read_only", traced):
-            got = self.outcomes()
-        self.assertEqual(len([s for s in statements if "review_receipts" in s]), 1, statements)
+        got = self.outcomes_in_one_verdict_read()
         with mock.patch.object(stats_shadow, "IN_BATCH", 2):      # bounded batches: same answer
             self.assertEqual(self.outcomes(), got)
         self.assertEqual((got["shadowed"], got["paired"], got["agreed"]), (6, 4, 2))
@@ -365,7 +371,8 @@ class Compare(Ledger):
                                                                          pr)[0]]
                  for pr in (8, 9)}
         self.assertEqual(shown, {pr: [verdict] for pr, verdict in old.items()})
-        got = self.outcomes()
+        # Both heads' tied verdicts come from the one batched read the report makes.
+        got = self.outcomes_in_one_verdict_read()
         self.assertEqual((got["shadowed"], got["paired"], got["agreed"]), (2, 2, 1))
         self.assertEqual([case["pr"] for case in got["approved_blocked"]], [9])
         self.assertEqual(got["blocked_approved"], [])
