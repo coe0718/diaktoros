@@ -69,7 +69,6 @@ class Step(base.Setup):
         out = io.StringIO()
         with mock.patch.object(cli_checks, "cmd_doctor", self.recorder("doctor")), \
                 mock.patch.object(cli_checks, "cmd_selftest", self.recorder("selftest")), \
-                mock.patch.object(cli_checks, "cmd_arm", self.recorder("arm")), \
                 mock.patch("builtins.input", side_effect=read), \
                 mock.patch.object(start_command.getpass, "getpass", side_effect=read), \
                 mock.patch.object(try_target, "login",
@@ -101,9 +100,12 @@ class Installs(Step):
                          {t.READ_LOGIN: str(self.keys / f"{t.READ_LOGIN}-pat"),
                           t.REVIEWER: str(self.keys / f"{t.REVIEWER}-pat")})
         self.assertFalse(app_ingress.paused(state_mod.state_for(loop)))    # live, as it says
-        self.assertEqual(self.ran, ["doctor", "selftest"])
+        self.assertEqual(self.ran, ["doctor", "selftest"])     # then the real `arm`, the step's
+        self.assertIn("  held: paused until `hermes dk arm --loop widgets`", out)
+        self.assertIn("   held: paused, so nothing is delivered.", out)     # as setup left it
+        self.assertLess(out.index("   held: paused, so nothing"),
+                        out.index("armed: this loop hears from the watchdog's sweep"))
         self.assertIn("The loop is installed.", out)
-        self.assertIn("live already: a loop on the sweep is armed when it is installed", out)
         for secret in (self.reader, self.reviewer):
             self.assertNotIn(secret, out)
         self.assertEqual(self.read_back(), "")
@@ -151,10 +153,24 @@ class Installs(Step):
         self.assertEqual(start_loop.not_as_asked(t.REPO, "another-reader", t.REVIEWER,
                                                  t.READ_LOGIN, files),
                          f"it reads GitHub as {t.READ_LOGIN}, not another-reader")
+        self.assertIs(start_loop.held(t.REPO), False)
         app_ingress.set_paused(state_mod.state_for(config.load_id("widgets")), True)
-        self.assertEqual(self.read_back(), "it is paused")
+        self.assertIs(start_loop.held(t.REPO), True)
         WIZARDS.write_text("{")
         self.assertIn("it does not load", self.read_back())
+        self.assertIs(start_loop.held(t.REPO), True)
+
+    def test_a_failed_check_leaves_the_loop_held_not_live(self):
+        """#3017: `setup` stops before arming, and on the sweep that now means what it says."""
+        self.fail_check = "doctor"
+        code, out = self.step(["y", self.reviewer, "", "y"])
+        self.assertEqual(code, 1, out)
+        loop = config.load_id("widgets")
+        self.assertTrue(app_ingress.paused(state_mod.state_for(loop)))
+        self.assertIn("setup stopped before arming", out)
+        self.assertIn("The install did not finish", out)
+        self.assertNotIn("the loop is live", out)
+        self.assertNotIn("The loop is installed", out)
 
     def test_a_job_that_will_not_sweep_is_said_not_promised_past(self):
         """#3018: a watchdog job this host already had is kept, stopped as it may be."""
@@ -209,16 +225,17 @@ class AlreadyThere(Step):
                       out)
         self.assertIn(f"--repo {t.REPO} --id NAME", out)
 
-    def test_a_loop_setup_kept_is_never_called_the_one_it_installed(self):
-        """The look for a loop missed one (it appeared meanwhile): ``setup`` keeps it and
-        returns 0, and the step reads the loop back instead of believing the status."""
+    def test_a_loop_the_look_missed_is_refused_by_setup_and_left_alone(self):
+        """It appeared meanwhile. ``setup --new`` installs or stops (#3024 review F3), so the
+        step never goes on to read back, or start, a loop that was there."""
         before = self.ordinary("widgets")
         code, out = self.step(["y", self.reviewer, "", "y"], existing="")
-        self.assertEqual(code, 1, out)
-        self.assertIn("is configured — kept as it is", out)                 # what setup did
-        self.assertIn("setup finished, but the loop here is not the one this step asked for: "
-                      "it has a fixer seat, its pull requests arrive by repo-hooks", out)
-        self.assertIn(f"not {t.READ_LOGIN}'s alone", out)
+        self.assertEqual((code, self.ran), (2, []), out)        # no check, and nothing armed
+        self.assertIn("   ❌ loop 'widgets' is already there, and --new installs one or stops",
+                      out)
+        self.assertNotIn("kept as it is", out)
+        self.assertNotIn("armed:", out)
+        self.assertIn("The install did not finish; what it said is above.", out)
         self.assertNotIn("The loop is installed", out)
         self.assertEqual(WIZARDS.read_bytes(), before)
 

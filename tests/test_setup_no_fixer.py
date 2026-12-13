@@ -63,22 +63,41 @@ class Installs(NoFixer):
         self.assertEqual((config.hook_roles(loop), config.loop_seats(loop)), ((), ("reviewer",)))
         self.assertIn('"create", "2m"', self.hermes.log.read_text())   # what was scheduled
 
-    def test_a_loop_on_the_sweep_is_live_already_and_is_not_told_to_arm(self):
-        """`init` arms a sweep loop when it installs it (#2991): "not armed" would be wrong."""
+    def held(self) -> bool:
+        return app_ingress.paused(state_mod.state_for(config.load_id(base.LOOP_ID)))
+
+    def test_a_loop_on_the_sweep_is_installed_held_and_started_only_when_asked(self):
+        """#3017: `setup` arms only after its checks and only when asked, on the sweep too."""
         rc, out = self.setup_cli(*self.flags("--ingress", "sweep"))
         self.assertEqual(rc, 0, out)
-        self.assertIn("   ✅ live already: a loop on the sweep is armed when it is installed", out)
-        self.assertIn(f"`hermes dk arm --loop {base.LOOP_ID} --pause` holds it", out)
-        self.assertNotIn("not armed", out)
-        self.assertNotIn("arm", self.ran)
+        self.assertIn(f"  held: paused until `hermes dk arm --loop {base.LOOP_ID}`", out)
+        self.assertIn("   held: paused, so nothing is delivered. When ready: hermes dk arm "
+                      f"--loop {base.LOOP_ID}", out)
+        self.assertEqual((self.held(), self.ran), (True, ["doctor", "selftest"]))
+        self.assertNotIn("live already", out)
+        self.assertNotIn("hook admin", out)
         self.assertIn("unattended fixer pushes: none (this loop has no fixer seat)", out)
         self.assertNotIn("fixer-push --loop", out)
-        loop = config.load_id(base.LOOP_ID)
-        app_ingress.set_paused(state_mod.state_for(loop), True)       # paused since: ask again
+        rc, out = self.setup_cli(*self.flags("--ingress", "sweep", "--arm"))   # asked: `arm`
+        self.assertEqual((rc, self.ran[-1]), (0, "arm"), out)
+        self.assertIn("setup complete: the loop is live", out)
+
+    def test_a_failed_check_leaves_a_sweep_loop_held(self):
+        self.fail_check = "selftest"
+        rc, out = self.setup_cli(*self.flags("--ingress", "sweep", "--arm"))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("setup stopped before arming", out)
+        self.assertEqual((self.held(), "arm" in self.ran), (True, False))
+
+    def test_a_sweep_loop_that_is_live_is_not_asked_to_arm(self):
+        """One `init` installed itself (armed at birth), or that was armed since."""
         rc, out = self.setup_cli(*self.flags("--ingress", "sweep"))
+        app_ingress.set_paused(state_mod.state_for(config.load_id(base.LOOP_ID)), False)
+        rc, out = self.setup_cli(*self.flags("--ingress", "sweep", "--arm"))
         self.assertEqual(rc, 0, out)
-        self.assertNotIn("live already", out)
-        self.assertIn(f"not armed. When ready: hermes dk arm --loop {base.LOOP_ID}", out)
+        self.assertIn("   ✅ live already: the watchdog's next run delivers this loop's pull "
+                      f"requests (`hermes dk arm --loop {base.LOOP_ID} --pause` holds it)", out)
+        self.assertNotIn("arm", self.ran)
 
     def test_a_loop_on_repo_hooks_is_still_armed_only_when_asked(self):
         rc, out = self.setup_cli(*self.flags())
