@@ -331,6 +331,44 @@ class Ledger(unittest.TestCase):
                                              pr_state=lambda n: "open"))
         self.assertIn('issue-fix steps counted apart as "agent hold"', out)
 
+    def test_fix_history_reads_only_the_windows_fixes_and_groups_by_pr(self):
+        # #3041: the launched issue-fix runs read are the window's fixes' own, not the repo's
+        # whole history; turns and steps still count each fix's later activity on its PR.
+        since = NOW - 7 * DAY
+        old = [self.proposal(100 + i, "pr", 300 + i, since - (i + 2) * DAY)
+               for i in range(30)]                                # older history, not read
+        self.action(130, "hold", since - 60)                      # before both fixes: not theirs
+        a = self.proposal(30, "pr", 130, since)                   # at the window's edge: in
+        self.turn(130, "reviewer", since + 100)
+        self.action(130, "retry", since + 200)
+        b = self.proposal(31, "pr", 130, NOW - 3000)              # a repeated fix on one PR
+        self.turn(130, "fixer", NOW - 2000)
+        self.action(130, "review", NOW - 1000)
+        self.turn(130, "reviewer", NOW + DAY)                     # after the window: counted
+        self.proposal(32, "pr", None, NOW - 900)                  # no PR
+        self.proposal(33, "pr", 133, NOW, repo=REPO)              # at the window's end: out
+        self.proposal(34, "pr", 130, NOW - 800, repo="other/repo")
+        self.turn(130, "reviewer", NOW - 700, repo="other/repo")  # another repo's #130
+        statements = []
+        real_open = stats.read_only
+
+        def traced(*args, **kwargs):
+            con = real_open(*args, **kwargs)
+            con.set_trace_callback(statements.append)
+            return con
+        with mock.patch.object(stats, "read_only", traced):
+            data = stats.fix_outcomes(self.db, REPO, since, NOW, lambda n: "merged")
+        launched = [s for s in statements if "issue_fixer" in s and "seat NOT IN" not in s]
+        self.assertEqual(len(launched), 1, statements)
+        self.assertIn(f"'{a}'", launched[0])
+        self.assertIn(f"'{b}'", launched[0])
+        self.assertEqual([run for run in old if run in launched[0]], [])
+        self.assertEqual((data["proposed"], data["outcomes"]["merged"], data["outcomes"]["unknown"]),
+                         (3, 2, 1))
+        self.assertEqual(sorted(stats.summary([4, 3]).items()),
+                         sorted(data["turns_per_merged"].items()))   # a: 1+3, b: 1+2
+        self.assertEqual(data["steps"], {"retry": 1, "review": 2})
+
     def test_steps_from_is_this_repos_first_operator_action(self):
         self.proposal(20, "pr", 120, NOW - 4000)
         self.action(120, "retry", NOW - 3500)

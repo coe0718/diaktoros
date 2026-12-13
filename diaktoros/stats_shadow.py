@@ -47,14 +47,30 @@ def _match_findings(shadow: list, real: list) -> tuple[int, int, int]:
     return matched, len(shadow) - matched, len(left)
 
 
-def _real_verdict(con, repo: str, pr: int, head: str) -> str | None:
-    """The real reviewer's posted verdict at this head (``approved``/``changes``), or None."""
-    got = con.execute(
-        "SELECT x.verdict FROM runs r JOIN review_receipts x ON x.run_id=r.id "
-        "WHERE r.repo=? AND r.pr=? AND r.head=? AND r.seat='reviewer' "
-        "AND x.state IN ('posted','confirmed') ORDER BY x.created DESC LIMIT 1",
-        (repo, pr, head)).fetchone()
-    return None if got is None else _VERDICT.get(str(got[0]), "other")
+# Values bound into one ``IN (...)`` list at most: under SQLite's oldest default limit (999
+# host parameters), with room for the query's own (#3041). ``stats._batches`` reads it too.
+IN_BATCH = 500
+
+
+def _real_verdicts(con, repo: str, pairs) -> dict:
+    """The real reviewer's posted verdict (``approved``/``changes``, ``other`` for any other
+    word) at each ``(pr, head)`` of ``pairs`` that has one: the latest posted or confirmed
+    receipt of a reviewer run at that head. One read per ``IN_BATCH // 2`` pairs, not one per
+    shadow review (#3041); a pair with no receipt is absent."""
+    wanted = {(pr, head) for pr, head in pairs}
+    found = {}
+    for part in stats._batches(sorted(wanted, key=str), IN_BATCH // 2):   # a PR and a head each
+        pairs = ",".join("(?,?)" for _ in part)
+        for pr, head, verdict in con.execute(
+                f"WITH want(pr, head) AS (VALUES {pairs}) SELECT r.pr, r.head, x.verdict "
+                "FROM want CROSS JOIN runs r ON r.repo=? AND r.pr=want.pr AND r.head=want.head "
+                "AND r.seat='reviewer' JOIN review_receipts x ON x.run_id=r.id "
+                "WHERE x.state IN ('posted','confirmed') ORDER BY x.created DESC",
+                (*(value for pair in part for value in pair), repo)):
+            # The first row of each pair wins, as the per-shadow ``ORDER BY x.created DESC
+            # LIMIT 1`` read did, so receipts at an equal ``created`` resolve the same way.
+            found.setdefault((pr, head), _VERDICT.get(str(verdict), "other"))
+    return found
 
 
 SHADOW_SHOWN = 10
@@ -79,10 +95,11 @@ def shadow_reviews_for(db: Path, repo: str, pr: int) -> tuple[list[dict], int]:
                                 (repo, pr)).fetchone()[0]
         except sqlite3.OperationalError:
             return [], 0
+        verdicts = _real_verdicts(con, repo, [(pr, row["head"]) for row in rows])
         out = []
         for row in rows:
             mine = _VERDICT.get(str(row["verdict"]), "other")
-            real = _real_verdict(con, repo, pr, row["head"])
+            real = verdicts.get((pr, row["head"]))
             own = [rest.lstrip(" :")[:200] for _, kind, rest
                    in findings_mod.parse(row["body"] or "") if kind == "new"]
             out.append({"model": str(row["model"] or "unknown"), "head": stats.recorded_head(row["head"]),
@@ -116,11 +133,9 @@ def shadow_outcomes(db: Path, repo: str, since: float, until: float,
                                   (repo, since, until)).fetchall()
         except sqlite3.OperationalError:
             return {}
-        real = {}
-        for row in shadows:
-            verdict = _real_verdict(con, repo, row["pr"], row["head"])
-            if verdict is not None:
-                real[row["run_id"]] = verdict
+        verdicts = _real_verdicts(con, repo, [(row["pr"], row["head"]) for row in shadows])
+        real = {row["run_id"]: verdicts[(row["pr"], row["head"])] for row in shadows
+                if (row["pr"], row["head"]) in verdicts}
     finally:
         con.close()
     if not shadows:
