@@ -21,7 +21,7 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import run_tests as t  # noqa: E402
 import test_seat_models as sm  # noqa: E402
-from diaktoros import gh, run_supervisor, stats  # noqa: E402
+from diaktoros import gh, run_supervisor, stats, stats_shadow  # noqa: E402
 from diaktoros.state import ledger  # noqa: E402
 from diaktoros.run_supervisor import Supervisor  # noqa: E402
 
@@ -432,7 +432,7 @@ class Ledger(unittest.TestCase):
             read.append(number)
             return "merged"
         with mock.patch.object(stats, "FIX_READS_MAX", 2):
-            found = stats.shadow_found(self.db, REPO, NOW - 7 * DAY, NOW, pr_state)
+            found = stats_shadow.shadow_found(self.db, REPO, NOW - 7 * DAY, NOW, pr_state)
             self.assertEqual(sorted(read), [620, 621])
             self.assertEqual((found["filed"], found["fixed"], found["partial"]), (3, 2, True))
             data = stats.report({"repo": REPO, "id": "w"}, self.db, NOW - 7 * DAY, NOW,
@@ -451,13 +451,13 @@ class Ledger(unittest.TestCase):
                 if number not in states:
                     raise OSError("GitHub down")
                 return states[number]
-            found = stats.shadow_found(self.db, REPO, NOW - 7 * DAY, NOW, pr_state)
+            found = stats_shadow.shadow_found(self.db, REPO, NOW - 7 * DAY, NOW, pr_state)
             self.assertEqual((found["fixed"], found["partial"]), (0, True))
         self.proposal(530, "pr", 631, NOW - 900)
-        found = stats.shadow_found(self.db, REPO, NOW - 7 * DAY, NOW,
+        found = stats_shadow.shadow_found(self.db, REPO, NOW - 7 * DAY, NOW,
                                    lambda n: {631: "merged"}.get(n))
         self.assertEqual((found["fixed"], found["partial"]), (1, False))
-        found = stats.shadow_found(self.db, REPO, NOW - 7 * DAY, NOW, lambda n: "open")
+        found = stats_shadow.shadow_found(self.db, REPO, NOW - 7 * DAY, NOW, lambda n: "open")
         self.assertEqual((found["fixed"], found["partial"]), (0, False))
 
     def reviewed(self, pr, head, model):
