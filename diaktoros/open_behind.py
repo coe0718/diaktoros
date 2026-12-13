@@ -52,8 +52,12 @@ def _updates(loop: dict, st, number: int, author: str) -> bool:
 
 
 def pending(st, number: int, head: str) -> bool:
-    """Whether a step for ``head`` is running (marked less than ``MARK_S`` ago)."""
-    entry = (st.kv_get(st.dir / MARKS, {}) or {}).get(str(number))
+    """Whether a step for ``head`` is running (marked less than ``MARK_S`` ago). Marks that can't
+    be read hold nothing back: the request goes on as it did before #3015."""
+    try:
+        entry = (st.kv_get(st.dir / MARKS, {}) or {}).get(str(number))
+    except Exception:
+        return False
     return (isinstance(entry, dict) and entry.get("head") == head
             and time.time() - float(entry.get("at") or 0) < MARK_S)
 

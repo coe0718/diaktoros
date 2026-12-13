@@ -1334,7 +1334,7 @@ def run(args: argparse.Namespace, budget: float) -> None:
     else:
         loops, refused = config.readable_loops()
 
-    if args.open_behind:
+    if getattr(args, "open_behind", None):       # `dk drain` passes a namespace without it
         open_behind.from_watchdog(loops, args.open_behind)
         return
 
