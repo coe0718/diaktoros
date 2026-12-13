@@ -440,6 +440,7 @@ def decide(payload: dict, reconsider: str | None = None) -> None:
     behind = open_behind.hand_off(loop, st, payload, number, head, author, current,
                                   explicit or on_record)
     if behind:
+        set_aside()
         silence(behind)
     why = bounced(loop, number, head, author, rounds,
                   held=own and not explicit and authors_handoff(action, recovered, on_record))

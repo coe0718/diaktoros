@@ -9,16 +9,21 @@ reviewer's verdict on a head that was no longer the PR's, and the review started
   computed it, the gate queues no review. It records the review as owed (``review_kick.owe``, so
   the watchdog's sweep delivers it if nothing else does), marks the PR, and starts this module's
   step, detached (``watchdog.py --open-behind``): a merge push does not fit in the gate's time.
-  A fixer's own handoff, a maintainer's explicit request, a review the host itself delivers and
-  a granted PR (#2607: never pushed) are reviewed as before.
+  A fixer's own handoff, a maintainer's request and a granted PR (#2607: never pushed) are
+  reviewed as before. On a loop that hears of PRs only through the sweep (``ingress: sweep``),
+  the sweep's delivery is the opening, so a recovered request on a behind PR is handed over the
+  same way. A mark that cannot be written hands nothing over: the review goes ahead as before.
 * **The step merges, then asks for the review.** It waits for GitHub's mergeability. A PR still
   behind gets the same isolated merge the sweep makes (``base_merge.update``, or the review-only
   update in ``watch_conflicts``), with the same rules: only a clean merge with no workflow change
-  is pushed, and one that is not is recorded as today (#2621). Then it delivers the review
-  request at the PR's head as it now is, merged or not, so the review starts once, on that head.
-* **A request meanwhile waits for the step.** A ``review_requested`` at the marked head while the
-  step runs (an author asking right after opening) queues nothing: the step's own request
-  follows. The mark lapses after ``MARK_S`` in any case.
+  is pushed, and one that is not is recorded as today (#2621). Then it marks the PR's head as it
+  now is settled and delivers the review request there, merged or not, so the review starts
+  once, on that head; a request at a settled head is reviewed as before.
+* **A request meanwhile waits for the step.** A request or an opening at the marked head while the
+  step runs (an author asking right after opening, the sweep delivering the review the gate
+  recorded as owed) queues nothing: the step's own request follows. The gate leaves a recovered
+  delivery owed (``set_aside``), so the sweep delivers it again if the step never asks. The mark
+  lapses after ``MARK_S`` in any case (review on #3068, F1).
 """
 from __future__ import annotations
 
@@ -51,40 +56,73 @@ def _updates(loop: dict, st, number: int, author: str) -> bool:
             else config.update_behind(loop))
 
 
-def pending(st, number: int, head: str) -> bool:
-    """Whether a step for ``head`` is running (marked less than ``MARK_S`` ago). Marks that can't
-    be read hold nothing back: the request goes on as it did before #3015."""
+def _entry(st, number: int, head: str) -> dict | None:
+    """PR ``number``'s mark for ``head`` when it is under ``MARK_S`` old, else None. Marks that
+    can't be read hold nothing back: the request goes on as it did before #3015."""
     try:
         entry = (st.kv_get(st.dir / MARKS, {}) or {}).get(str(number))
+        fresh = (isinstance(entry, dict) and entry.get("head") == head
+                 and time.time() - float(entry.get("at") or 0) < MARK_S)
     except Exception:
-        return False
-    return (isinstance(entry, dict) and entry.get("head") == head
-            and time.time() - float(entry.get("at") or 0) < MARK_S)
+        return None
+    return entry if fresh else None
 
 
-def _mark(st, number: int, head: str | None) -> None:
+def pending(st, number: int, head: str) -> bool:
+    """Whether a step for ``head`` is running: marked, and not yet settled."""
+    entry = _entry(st, number, head)
+    return entry is not None and not entry.get("settled")
+
+
+def _mark(st, number: int, head: str | None, settled: bool = False) -> None:
+    """Mark PR ``number`` (None: unmark it), or raise: a mark the gate relies on is written or
+    nothing is handed over (review on #3068, F4)."""
     with st.locked():
         marks = st.kv_get(st.dir / MARKS, {})
         marks = marks if isinstance(marks, dict) else {}
         if head is None:
             marks.pop(str(number), None)
         else:
-            marks[str(number)] = {"head": head, "at": time.time()}
-        st.kv_set(st.dir / MARKS, marks)
+            marks[str(number)] = {"head": head, "at": time.time(), "settled": settled}
+        st.kv_set_strict(st.dir / MARKS, marks)
+
+
+def _unmark(st, number: int) -> None:
+    try:
+        _mark(st, number, None)
+    except Exception as exc:                      # it lapses after ``MARK_S``
+        log(f"#{number}: bring-up-to-date mark not cleared: {type(exc).__name__}: {exc}")
+
+
+def _asked(loop: dict, payload: dict) -> bool:
+    """Whether this event is a maintainer's own request for the review: never held (review on
+    #3068, F2). A recovered delivery's sender is a stand-in, so it is not one."""
+    sender = str((payload.get("sender") or {}).get("login") or "").lower()
+    return (payload.get("action") == "review_requested" and sender in config.maintainers(loop)
+            and payload.get(review_kick.RECOVERED) is not True)
+
+
+def _opening(loop: dict, payload: dict) -> bool:
+    """Whether this event opens the PR to the gate: ``ACTIONS``, or on a loop that hears of PRs
+    only through the sweep, its recovered request (review on #3068, F1)."""
+    action = payload.get("action")
+    return action in ACTIONS or (action == "review_requested" and config.sweep_ingress(loop)
+                                 and payload.get(review_kick.RECOVERED) is True)
 
 
 def hand_off(loop: dict, st, payload: dict, number: int, head: str, author: str, live,
              decided: bool) -> str:
     """The reviewer gate's question: why this event queues no review because the PR is being
     brought up to date (the gate ends with it), or '' to go on as before. ``decided``: the event
-    is a fixer's recorded handoff or a maintainer's explicit request, never held here."""
-    action = payload.get("action")
-    if decided or payload.get(review_kick.RECOVERED) is True:
+    is a fixer's recorded handoff or a maintainer's reconsider or dispute, never held here."""
+    if decided or _asked(loop, payload):
         return ""
-    if action == "review_requested":
-        return (f"head {head[:7]} is being brought up to date with {loop['base']}: its review is "
-                "requested once that is done (#3015)") if pending(st, number, head) else ""
-    if action not in ACTIONS or not _updates(loop, st, number, author):
+    entry = _entry(st, number, head)
+    if entry is not None:                         # settled: the step asked for this review
+        return "" if entry.get("settled") else (
+            f"head {head[:7]} is being brought up to date with {loop['base']}: its review is "
+            "requested once that is done (#3015)")
+    if not _opening(loop, payload) or not _updates(loop, st, number, author):
         return ""
     if _state(live) in UNSETTLED:                     # one more read: often computed by now
         again = gh.pr(loop, number)
@@ -98,9 +136,15 @@ def hand_off(loop: dict, st, payload: dict, number: int, head: str, author: str,
         log(f"#{number} @ {head[:7]}: not handed over to be brought up to date: its review "
             f"could not be recorded as owed ({type(exc).__name__}: {exc})")
         return ""
-    _mark(st, number, head)
+    try:
+        _mark(st, number, head)
+    except Exception as exc:
+        log(f"#{number} @ {head[:7]}: not handed over to be brought up to date: its mark could "
+            f"not be written ({type(exc).__name__}: {exc})")
+        review_kick.concluded(loop, number, head, token)
+        return ""
     if not _spawn(loop, number, head):
-        _mark(st, number, None)
+        _unmark(st, number)
         review_kick.concluded(loop, number, head, token)
         return ""
     return (f"head {head[:7]} may be behind {loop['base']}: the host brings it up to date first, "
@@ -154,6 +198,7 @@ def run(loop: dict, st, number: int, head: str) -> str:
         live = _settled(loop, number, head)
         if live is None:
             log(f"#{number} @ {head[:7]}: moved or unreadable; its owed review is the sweep's")
+            _unmark(st, number)
             return ""
         author = str((live.get("user") or {}).get("login") or "").lower()
         if _state(live) == "behind" and _updates(loop, st, number, author):
@@ -165,11 +210,17 @@ def run(loop: dict, st, number: int, head: str) -> str:
             if isinstance(now, dict) and (now.get("head") or {}).get("sha"):
                 live = now
         target = str((live.get("head") or {}).get("sha") or head)
+        try:
+            _mark(st, number, target, settled=True)
+        except Exception as exc:
+            log(f"#{number} @ {target[:7]}: not marked settled ({type(exc).__name__}: {exc})")
+            _unmark(st, number)
         if not review_kick.kick(loop, live, target, author, "open-behind", recovered=True):
             log(f"#{number} @ {target[:7]}: review request not delivered; the sweep delivers it")
         return target
-    finally:
-        _mark(st, number, None)
+    except BaseException:
+        _unmark(st, number)
+        raise
 
 
 def from_watchdog(loops: list, arg: str) -> None:

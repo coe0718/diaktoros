@@ -83,6 +83,7 @@ class Gate(Base):
         for action in sorted(open_behind.ACTIONS):
             with self.subTest(action=action):
                 self.spawned.clear()
+                open_behind._mark(self.st, 7, None)
                 block, _ = self.run_gate(action, pr())
                 block.assert_not_called()
                 self.assertEqual(self.spawned, [(7, OLD)])
@@ -130,9 +131,84 @@ class Gate(Base):
         block.assert_called_once()
 
     def test_the_steps_own_request_is_reviewed(self):
-        open_behind._mark(self.st, 7, OLD)
+        open_behind._mark(self.st, 7, OLD, settled=True)
         block, _ = self.run_gate("review_requested", pr(), extra={review_kick.RECOVERED: True})
         block.assert_called_once()
+
+    def test_a_recovered_delivery_while_the_step_runs_stays_owed(self):
+        # Review on #3068 (F1): the sweep's delivery of the review the gate just recorded as owed
+        # queued the old head before the step's merge; it now waits, and stays owed.
+        open_behind._mark(self.st, 7, OLD)
+        for action, extra in (("review_requested", {review_kick.RECOVERED: True,
+                                                    review_kick.DELIVERY: "d1"}),
+                              ("opened", {})):
+            with self.subTest(action=action):
+                block, _ = self.run_gate(action, pr(), extra=extra)
+                block.assert_not_called()
+                self.concluded.assert_not_called()
+        self.assertEqual(self.spawned, [])
+
+    def test_a_sweep_racing_a_live_step_is_reviewed_once_on_the_settled_head(self):
+        # Review on #3068 (F1): handed over, the sweep's delivery waits; the step merges, settles
+        # the merged head and asks; that request is reviewed.
+        block, _ = self.run_gate("opened", pr())
+        block.assert_not_called()
+        recovered = {review_kick.RECOVERED: True, review_kick.DELIVERY: "d1"}
+        block, _ = self.run_gate("review_requested", pr(), extra=recovered)
+        block.assert_not_called()
+        self.concluded.assert_not_called()
+        with mock.patch.object(review_kick, "kick", return_value=True) as kick, \
+                mock.patch.object(base_merge, "update", return_value=NEW), \
+                mock.patch.object(open_behind.gh, "pr", side_effect=[pr(), pr(NEW, state="clean")]):
+            self.assertEqual(open_behind.run(self.loop, self.st, 7, OLD), NEW)
+        self.assertEqual(kick.call_args.args[2], NEW)
+        self.assertFalse(open_behind.pending(self.st, 7, NEW))
+        payload = {**recovered, "pull_request": pr(NEW, state="clean")}
+        block, _ = self.run_gate("review_requested", pr(NEW, state="clean"),
+                                 extra={**payload, review_kick.DELIVERY: "d2"})
+        block.assert_called_once()
+        self.assertEqual(self.spawned, [(7, OLD)])     # one step, never a second
+
+    def test_a_sweep_only_loop_hands_over_its_recovered_opening(self):
+        # Review on #3068 (F1): with ``ingress: sweep`` the opening reaches the gate as the
+        # sweep's recovered request; on a hooked loop that delivery is reviewed as before.
+        recovered = {review_kick.RECOVERED: True}
+        block, _ = self.run_gate("review_requested", pr(), extra=recovered)
+        block.assert_called_once()
+        self.assertEqual(self.spawned, [])
+        self.loop["ingress"] = "sweep"
+        block, _ = self.run_gate("review_requested", pr(), extra=recovered)
+        block.assert_not_called()
+        self.assertEqual(self.spawned, [(7, OLD)])
+        self.assertTrue(open_behind.pending(self.st, 7, OLD))
+        # The merge is not made (a conflict): the step's request at the head, still behind, is
+        # reviewed as it is, never handed over again.
+        with mock.patch.object(review_kick, "kick", return_value=True), \
+                mock.patch.object(base_merge, "update", return_value=""), \
+                mock.patch.object(open_behind.gh, "pr", side_effect=[pr(), pr()]):
+            self.assertEqual(open_behind.run(self.loop, self.st, 7, OLD), OLD)
+        block, _ = self.run_gate("review_requested", pr(), extra=recovered)
+        block.assert_called_once()
+        self.assertEqual(self.spawned, [(7, OLD)])
+
+    def test_a_maintainers_request_is_never_held(self):
+        # Review on #3068 (F2): an ordinary maintainer request, not only a reconsider or dispute.
+        self.loop["maintainers"] = ["boss"]
+        open_behind._mark(self.st, 7, OLD)
+        block, _ = self.run_gate("review_requested", pr(), sender="boss")
+        block.assert_called_once()
+        block, _ = self.run_gate("review_requested", pr(), sender="boss",
+                                 extra={review_kick.RECOVERED: True})
+        block.assert_not_called()                     # a recovered sender is a stand-in
+
+    def test_a_mark_that_cannot_be_written_hands_nothing_over(self):
+        # Review on #3068 (F4): the best-effort write left the gate silent with no mark behind it.
+        with mock.patch.object(self.st, "kv_set_strict", side_effect=OSError("disk")):
+            block, _ = self.run_gate("opened", pr())
+        block.assert_called_once()
+        self.assertEqual(self.spawned, [])
+        self.concluded.assert_called_once_with(self.loop, 7, OLD, "tok")
+        self.assertFalse(open_behind.pending(self.st, 7, OLD))
 
     def test_a_step_that_cannot_start_leaves_the_review_to_go_ahead(self):
         self._spawn = mock.patch.object(open_behind, "_spawn", return_value=False)
