@@ -87,6 +87,9 @@ class SiteCase(unittest.TestCase):
         reserves it, so nothing below moves when the image arrives."""
         box = self.box(page, ".poster-wrap img")
         self.assertGreater(box["width"], 100)
+        src = page.locator(".poster-wrap img").evaluate("i => i.currentSrc || i.src")
+        self.assertGreater(abs(box["height"] - box["width"]), 2,
+                           f"the poster is drawn square, not in its 2:1 space (src {src[:24]})")
         self.assertAlmostEqual(box["height"], box["width"] * 603 / 1206, delta=2,
                                msg="the poster's 2:1 space is not kept")
 
@@ -100,13 +103,18 @@ class SiteCase(unittest.TestCase):
         page.goto(self.base + path, wait_until="load")
         img = page.locator(".poster-wrap img")
         src = img.evaluate("i => i.currentSrc || i.src")
-        why = "the poster is not a plain WebP the page requests"
-        self.assertFalse(src.startswith("data:"), f"{why}: its src is a data URL")
-        answer = answers.get(src)
-        self.assertIsNotNone(answer, f"{why}: no request for {src}")
-        self.assertEqual((answer.request.resource_type, answer.status,
-                          answer.headers.get("content-type")), ("image", 200, "image/webp"), why)
-        self.assertGreater(img.evaluate("i => i.naturalWidth"), 1, f"{why}: it did not decode")
+        self.assert_webp_answer(src, answers.get(src), lambda: img.evaluate("i => i.naturalWidth"))
+
+    def assert_webp_answer(self, src, answer, decoded_width):
+        """Each way a poster can fail to be a plain WebP has its own message, so a known defect
+        (``KNOWN_DEFECTS``) names exactly one of them: #3044's is the data-GIF placeholder."""
+        self.assertFalse(src.startswith("data:image/gif"),
+                         "the poster's src is a data-GIF placeholder, not a WebP the page requests")
+        self.assertFalse(src.startswith("data:"), f"the poster's src is a data URL: {src[:40]}")
+        self.assertIsNotNone(answer, f"the page made no request for its poster {src}")
+        got = (answer.request.resource_type, answer.status, answer.headers.get("content-type"))
+        self.assertEqual(got, ("image", 200, "image/webp"), f"the poster's answer was {got}")
+        self.assertGreater(decoded_width(), 1, "the poster did not decode")
 
     def at_each_viewport(self, check, known=None):
         """``check(viewport)`` at desktop and at mobile, each its own subtest, so a failure at

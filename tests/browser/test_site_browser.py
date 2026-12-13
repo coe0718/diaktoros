@@ -23,10 +23,14 @@ POSTER_ALT = "Diaktoros poster"
 KNOWN_DEFECTS = {
     # #3044: without script the poster is poster.js's 1x1 placeholder GIF, drawn as a square as
     # wide as the column rather than in the poster's 2:1 space. #3051 makes it a plain WebP.
+    # Each marker is that placeholder's own failure: a poster that 404s, comes back as another
+    # type or doesn't decode fails with a different message and is not this defect (#3067 F4).
     "test_the_poster_keeps_its_space_with_javascript_off":
-        ("#3044 (fixed by #3051)", "the poster's 2:1 space is not kept"),
+        ("#3044 (fixed by #3051)",
+         "the poster is drawn square, not in its 2:1 space (src data:image/gif"),
     "test_the_poster_is_a_plain_webp_the_page_requests_directly":
-        ("#3044 (fixed by #3051)", "the poster is not a plain WebP the page requests"),
+        ("#3044 (fixed by #3051)",
+         "the poster's src is a data-GIF placeholder, not a WebP the page requests"),
 }
 CYCLE = json.loads((harness.SITE / "history" / "1955.json").read_text())
 
@@ -100,7 +104,7 @@ class DirectWebp(harness.SiteCase):
 
     def test_a_placeholder_a_script_swaps_for_the_webp_is_refused(self):
         for _, viewport in harness.VIEWPORTS:
-            with self.assertRaisesRegex(AssertionError, "not a plain WebP.*data URL"):
+            with self.assertRaisesRegex(AssertionError, "data-GIF placeholder"):
                 self.assert_direct_webp(viewport, "indirect.html")
 
     def test_a_poster_requested_directly_but_not_as_a_webp_is_refused(self):

@@ -11,6 +11,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -121,6 +122,70 @@ class KnownDefects(unittest.TestCase):
         for name, (issue, marker) in suite.KNOWN_DEFECTS.items():
             self.assertTrue(hasattr(suite.Layout, name), name)
             self.assertTrue(issue.startswith("#") and marker, name)
+
+
+class Answer:
+    """A fake response: what ``assert_webp_answer`` reads of Playwright's."""
+
+    def __init__(self, status=200, ctype="image/webp", kind="image"):
+        self.status, self.headers = status, {"content-type": ctype}
+        self.request = type("Request", (), {"resource_type": kind})()
+
+
+class PosterDefect(unittest.TestCase):
+    """#3067 F4 (round 2): only #3044's own failure, the data-GIF placeholder, passes as the known
+    defect. A poster that 404s, comes back as another type or doesn't decode is a new failure,
+    and fails the known-defect test even while #3044 is open."""
+
+    PLACEHOLDER = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+    WEBP = "http://127.0.0.1:1/docs/assets/diaktoros-poster.webp"
+
+    def known(self, name):
+        import test_site_browser as suite
+        return suite.KNOWN_DEFECTS[name]
+
+    def run_webp(self, src, answer, width=1206):
+        case = browser_site.SiteCase()
+        case.at_each_viewport(lambda viewport: case.assert_webp_answer(src, answer, lambda: width),
+                              self.known("test_the_poster_is_a_plain_webp_the_page_requests_directly"))
+
+    def test_the_placeholder_passes_as_the_known_defect(self):
+        self.run_webp(self.PLACEHOLDER, None)
+
+    def test_a_new_poster_failure_is_not_the_known_defect(self):
+        for name, src, answer, width in (
+                ("404", self.WEBP, Answer(status=404, ctype="text/html"), 0),
+                ("wrong type", self.WEBP, Answer(ctype="text/html"), 1206),
+                ("no request", self.WEBP, None, 0),
+                ("no decode", self.WEBP, Answer(), 0),
+                ("another data URL", "data:image/webp;base64,AAAA", None, 1)):
+            with self.subTest(name), self.assertRaises(AssertionError) as failed:
+                self.run_webp(src, answer, width)
+            with self.subTest(name):
+                self.assertNotIn("#3044 (fixed by #3051) is gone", str(failed.exception))
+
+    def test_a_plain_webp_fails_the_known_defect_until_its_entry_goes(self):
+        with self.assertRaisesRegex(AssertionError, "is gone at desktop: delete its"):
+            self.run_webp(self.WEBP, Answer())
+
+    def test_only_a_square_placeholder_passes_as_the_lost_poster_space(self):
+        case = browser_site.SiteCase()
+        known = self.known("test_the_poster_keeps_its_space_with_javascript_off")
+
+        def drawn(width, height, src):
+            box = {"width": width, "height": height}
+            page = type("Page", (), {"locator": lambda _self, _sel: type(
+                "Img", (), {"evaluate": lambda _self, _js: src})()})()
+            with unittest.mock.patch.object(case, "box", return_value=box):
+                case.at_each_viewport(lambda viewport: case.assert_poster_space(page), known)
+        drawn(800, 800, self.PLACEHOLDER)
+        for name, width, height, src in (("square, not the placeholder", 800, 800, self.WEBP),
+                                         ("squashed", 800, 300, self.PLACEHOLDER),
+                                         ("collapsed", 800, 0, self.WEBP)):
+            with self.subTest(name), self.assertRaises(AssertionError) as failed:
+                drawn(width, height, src)
+            with self.subTest(name):
+                self.assertNotIn("is gone", str(failed.exception))
 
 
 if __name__ == "__main__":
