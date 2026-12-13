@@ -427,6 +427,26 @@ def _seat_budgets(args, loop: dict, seats: dict, changes: dict) -> dict:
     return budget_changes
 
 
+def _observer_events_flag(value: str, observer_cfg: dict) -> None:
+    """``--observer-events`` into the feed's block: blank or ``all`` sends every event (no list);
+    otherwise the names, each checked against ``observer.EVENTS`` by the same check the settings
+    form uses, so a typo is refused by name instead of silently filtering out every real event
+    (#3055 review 1, F1). Raises ``_Refused`` with nothing written."""
+    from ..config import settings_form
+    if not value.strip():
+        observer_cfg["events"] = value           # blank = all, stored as before
+        return
+    try:
+        wanted = settings_form.observer_events(value, "set", "--observer-events")
+    except config.ConfigError as exc:
+        print(f"refused: {exc}")
+        raise _Refused
+    if wanted is None:
+        observer_cfg.pop("events", None)         # 'all': no list, as the form's 'all' does
+    else:
+        observer_cfg["events"] = value
+
+
 def _observer_block(args, loop: dict) -> dict:
     """The observer block the flags leave."""
     # The observer is a nested block, so it is collected the same way the seats are: flags the
@@ -444,7 +464,7 @@ def _observer_block(args, loop: dict) -> dict:
     if args.observer_deliver:
         observer_cfg["deliver"] = args.observer_deliver
     if args.observer_events is not None:
-        observer_cfg["events"] = args.observer_events
+        _observer_events_flag(args.observer_events, observer_cfg)
     if args.observer_digest_min is not None:
         observer_cfg["digest_min"] = args.observer_digest_min
     weekly = getattr(args, "observer_weekly_report", None)

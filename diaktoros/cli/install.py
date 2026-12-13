@@ -85,7 +85,9 @@ def _observer_args(args, loop_id: str) -> dict:
                     "profile": args.observer_profile or "default",
                     "deliver": args.observer_deliver}
     if args.observer_events:
-        observer_cfg["events"] = args.observer_events
+        # Checked by ``_init_limits`` before anything is written; 'all' is no list.
+        if str(args.observer_events).strip().lower() != "all":
+            observer_cfg["events"] = args.observer_events
     else:
         # The settings form's list (#2773 review 2), when the flag is not given; 'all' is none.
         # A bad form value is refused by ``_init_limits``, before anything is written.
@@ -286,9 +288,13 @@ def _init_limits(args, d: dict) -> dict:
     for key, check in checks:
         flag = getattr(args, key, None)
         limits[key] = check(flag if flag is not None else d[key], "init")
-    if ((getattr(args, "observer_profile", "") or getattr(args, "observer_route", ""))
-            and not getattr(args, "observer_events", "") and str(d["observer_events"]).strip()):
-        settings_form.observer_events(d["observer_events"], "init")   # the form's list, checked
+    if getattr(args, "observer_profile", "") or getattr(args, "observer_route", ""):
+        # The flag wins over the form, and both are checked by the one check (#3055 review 1, F1).
+        flag = getattr(args, "observer_events", "")
+        if flag:
+            settings_form.observer_events(flag, "init", "--observer-events")
+        elif str(d["observer_events"]).strip():
+            settings_form.observer_events(d["observer_events"], "init")   # the form's list
     return limits
 
 
