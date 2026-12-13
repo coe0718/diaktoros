@@ -844,6 +844,7 @@ def pr_view(loop_id: str | None, pr: int) -> dict:
     # did or did not act. Both read-only, both local.
     view["findings"] = _findings(loop, pr)
     view["decisions"] = _decisions(loop, pr)
+    view["grant"] = _grant(loop, pr)
     db = run_supervisor.production_ledger()
     con = views.read_only_connect(db)
     if con is None:                                 # no ledger: unavailable, not verified empty
@@ -966,6 +967,31 @@ def _decisions(loop: dict, pr: int) -> list[dict]:
         return gate_decisions.for_pr(loop, pr, limit=DECISIONS_MAX)
     except Exception:                   # unreadable is empty, exactly as the host treats it
         return []
+
+
+_LOGIN = re.compile(r'^[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?$')
+
+
+def _login(value) -> str:
+    """A GitHub login as recorded, or ``""`` when it has any other shape."""
+    return value if isinstance(value, str) and _LOGIN.match(value) else ""
+
+
+def _grant(loop: dict, pr: int) -> dict | None:
+    """A maintainer's review grant of this PR (#2607), as ``review_grant`` recorded it: who
+    granted it, whose PR it is, the head and the time; None when there is none or the state
+    can't be read. A name or time of another shape is withheld as ``""``."""
+    from . import review_grant, state as state_mod
+    try:
+        found = review_grant.entry(state_mod.state_for(loop), pr)
+    except Exception:                       # a state dir this reader cannot open is not an answer
+        return None
+    if not found.get("author"):
+        return None
+    at = found.get("at")
+    return {"by": _login(found.get("by")), "author": _login(found.get("author")),
+            "head": stats.recorded_head(found.get("head")),
+            "at": at if isinstance(at, str) and _DEPS_AT.match(at) else ""}
 
 
 def _breach(loop: dict, pr: int) -> dict | None:

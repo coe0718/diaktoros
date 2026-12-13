@@ -213,6 +213,32 @@ class Sites(trg.Grants):
         self.grant()
         self.assertEqual(outside(), [])
 
+    def test_the_desktop_pr_view_names_the_grant_and_its_grantor(self):
+        """#3058 review F4: Desktop's ``/pr`` carries the recorded grant (who granted it, whose PR,
+        the head, when), ledger or no ledger; an ungranted PR has none, a state dir that can't be
+        read has none, and a recorded name of another shape is withheld."""
+        from diaktoros import desktop_api, run_supervisor, state as state_mod
+        missing = self.st.dir / "no-ledger.db"
+
+        def view():
+            with mock.patch.object(run_supervisor, "production_ledger", return_value=missing):
+                return desktop_api.pr_view("one", 7)
+
+        self.assertIsNone(view()["grant"])                            # ungranted
+        self.grant()
+        got = view()
+        self.assertFalse(got["ledger_available"])
+        self.assertEqual({k: v for k, v in got["grant"].items() if k != "at"},
+                         {"by": MAINT, "author": OUTSIDER, "head": fg.HEAD[:7]})
+        self.assertRegex(got["grant"]["at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+        self.assertIsNone(desktop_api.pr_view("one", 8)["grant"])    # another PR
+        data = self.st.kv_get(self.st.dir / review_grant.FILE, {})
+        data["7"].update(by="ghp_x /home", head="not-a-sha", at="yesterday")
+        self.st.kv_set(self.st.dir / review_grant.FILE, data)
+        self.assertEqual(view()["grant"], {"by": "", "author": OUTSIDER, "head": "", "at": ""})
+        with mock.patch.object(state_mod, "state_for", side_effect=OSError("unreadable")):
+            self.assertIsNone(view()["grant"])
+
     def test_ready_and_the_ready_set_notice_name_the_grant_and_its_grantor(self):
         """#3058 review F3: ``ready`` (ready or not) and the ``ready_set`` notice say a PR is under
         a maintainer's grant, and whose; any other PR's entries say nothing of it."""

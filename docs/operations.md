@@ -1212,7 +1212,10 @@ total), so the page reads it on selection and on Refresh and never polls it or r
 socket hints. The PR drawer shows the rows for its issue from that same cached read and never
 starts one; `GET /pr` names the issue in `issue` (the number itself when issue-fix turns ran for
 it, the issue whose fix run recorded this PR, or null), and leaves it out when the ledger cannot
-say.
+say. It also carries `grant` (#2607): a maintainer's recorded review grant of the PR, as `by`,
+`author`, `head` and `at` (a name, head or time of another shape withheld as `""`), or null when
+there is none or the loop's state can't be read; it is read from the state files, so it is there
+with no ledger too. The drawer says the PR is under that maintainer's grant.
 
 **Escalate** parks this head against further review/fix and requests an adjudicator ruling,
 spending its configured turn budget. A queued review/fix is retired when the ruling worker
