@@ -232,7 +232,8 @@ def _setup_init_argv(args, repo: str, loop_id: str, interactive: bool) -> tuple[
             and util.login_key(admin) not in {util.login_key(x) for x in (reviewer, fixer, reader) if x}):
         admin_file = ask(args.admin_token_file, f"token file for {admin}")
     # --held: a loop on the sweep is not live until this setup's arm step says so (#3017).
-    argv = ["init", "--held", f"--repo={repo}", f"--id={loop_id}", f"--reviewer={reviewer}",
+    under = getattr(args, "held_as", "") or ""
+    argv = ["init", f"--held-as={under}" if under else "--held", f"--repo={repo}", f"--id={loop_id}", f"--reviewer={reviewer}",
             f"--reviewer-profile={reviewer_profile}", f"--read-token={reader}", f"--host={host}",
             f"--attribution={attribution}", f"--review-after-ci={after_ci}", *fixer_argv]
     for login, file in ((reviewer, reviewer_file), (fixer, fixer_file), (reader, reader_file),

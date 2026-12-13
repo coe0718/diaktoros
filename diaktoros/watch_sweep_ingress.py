@@ -84,17 +84,41 @@ def snapshot(st) -> tuple[bool | None, float | None]:
     return data["paused"], (at if watch_mode.valid_clock(at, watch_mode.now()) is not None else None)
 
 
-def arm(st, now: float | None = None) -> None:
+HELD = "held_as"       # beside the flag: the id an `init --held-as` held this install under
+
+
+class NotHeld(Exception):
+    """``arm(held_as=...)`` on a loop that is not the one held under that id."""
+
+
+def held_as(st) -> str:
+    """The id this loop's pause was written under by its install, or ``""``."""
+    try:
+        data = json.loads((st.dir / app_ingress.FILE).read_text())
+        return data.get(HELD) or "" if isinstance(data, dict) else ""
+    except Exception:
+        return ""
+
+
+def arm(st, now: float | None = None, held_as_id: str = "") -> None:
     """``arm``'s write: the flag cleared, and with it, in the same publish, the arming time when
     this arming starts a new boundary. It does out of a pause, out of a flag nobody can read,
     and with no time on record. A loop armed already keeps its boundary: a second ``arm`` must
     not make a pull request opened since the first one old. Raises ``OSError`` with nothing
-    changed: the loop is as paused, and its boundary as old, as it was."""
+    changed: the loop is as paused, and its boundary as old, as it was.
+
+    With ``held_as_id`` it starts only the install that was held under that id (#3024 review,
+    F3), and raises ``NotHeld`` for any other: the check and the write are one step under the
+    state lock, which every install's own hold takes too. Any arming forgets the id."""
     with st.locked():                     # the read and the write are one step to `arm --pause`
         flag, at = snapshot(st)
+        under = held_as(st)
+        if held_as_id and (flag is not True or under != held_as_id):
+            raise NotHeld("it is not paused under the id it was installed with: it was started, "
+                          "or installed again, by someone else since")
         fresh = flag is not False or at is None
-        app_ingress.set_paused(
-            st, False, **({KEY: time.time() if now is None else now} if fresh else {}))
+        also = {KEY: time.time() if now is None else now} if fresh else {}
+        app_ingress.set_paused(st, False, **also, **({HELD: None} if under else {}))
 
 
 def mark_armed(loop: dict, now: float | None = None) -> bool:

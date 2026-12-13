@@ -175,19 +175,24 @@ def set_hooks(loop: dict, active: bool, token_login: str | None, *,
 
 
 def perform(loop: dict, active: bool, token_login: str | None = None, *,
-            hooks: list[dict] | None = None) -> tuple[list[str], bool]:
-    """The CLI's complete host action: switch, verify, and ping only a confirmed resume."""
+            hooks: list[dict] | None = None, held_as: str = "") -> tuple[list[str], bool]:
+    """The CLI's complete host action: switch, verify, and ping only a confirmed resume.
+    ``held_as``: start only the install of a sweep loop that was held under that id (#3024)."""
     from . import config
+    if held_as and not (active and config.sweep_ingress(loop)):
+        return ["--held-as starts a loop on the sweep that `init --held-as` installed: it does "
+                "not go with --pause or with a loop on hooks. Nothing changed"], False
     if config.sweep_ingress(loop):
         # #2991: no repo hooks and no webhook. The sweep reads this flag before it delivers.
-        from . import app_ingress, state as state_mod
+        from . import app_ingress, state as state_mod, watch_sweep_ingress
         st = state_mod.state_for(loop)
         try:
             if active:                    # the flag and the arming time, in one publish
-                from . import watch_sweep_ingress
-                watch_sweep_ingress.arm(st)
+                watch_sweep_ingress.arm(st, held_as_id=held_as)
             else:
                 app_ingress.set_paused(st, True)
+        except watch_sweep_ingress.NotHeld as exc:
+            return [f"not started: {exc}. Nothing changed"], False
         except OSError as exc:
             return [f"the pause flag could not be written ({exc}): nothing changed"], False
         done = app_ingress.pause_flag(st) is (not active)

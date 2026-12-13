@@ -1008,15 +1008,17 @@ def _init_install(args, raw: dict) -> tuple | int:
             if isinstance(hook_lines, int):
                 return hook_lines
             if unheld := hold.take():       # while still marked: nothing runs the loop yet
-                hold.let_go()
                 init_interrupt.take_back(loop, receipt, was, hooks_as=args.admin_token,
                                          hooking=hooking, said=f"init --held stopped: {unheld}")
+                hold.let_go()
                 return 2
             still_marked = finished()
         except KeyboardInterrupt:
-            hold.let_go()
-            init_interrupt.take_back(loop, receipt, was,
-                                     hooks_as=args.admin_token, hooking=hooking)
+            try:
+                init_interrupt.take_back(loop, receipt, was,
+                                         hooks_as=args.admin_token, hooking=hooking)
+            finally:
+                hold.let_go()               # after it, and only if the loop is gone
             raise
         if still_marked:
             print(f"the install finished, but its marker could not be removed ({still_marked}). "
@@ -1096,6 +1098,9 @@ def add_init(sub, d, both) -> None:  # noqa: ANN001
     live = init.add_mutually_exclusive_group()
     live.add_argument("--arm", action="store_true",
                       help="with --hooks: create them armed (live at once) instead of paused")
+    live.add_argument("--held-as", default="", metavar="ID",
+                      help="--held, under an id: `arm --held-as ID` then starts this install "
+                           "and no other. `setup --held-as` passes this")
     live.add_argument("--held", action="store_true",
                       help="install the loop held: on --ingress sweep it is paused until `arm` "
                            "(it is armed at install otherwise). Repo hooks are created paused "

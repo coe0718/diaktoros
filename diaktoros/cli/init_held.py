@@ -21,7 +21,9 @@ class Hold:
 
     def __init__(self, args, loop: dict):
         self.loop = loop
-        self.wanted = bool(getattr(args, "held", False)) and config.sweep_ingress(loop)
+        self.under = getattr(args, "held_as", "") or ""
+        self.wanted = (bool(getattr(args, "held", False) or self.under)
+                       and config.sweep_ingress(loop))
         self.ours = False            # this install set the flag: taking it back unsets it
 
     def take(self) -> str:
@@ -34,17 +36,21 @@ class Hold:
             if was is None:
                 return "the pause flag in its state directory cannot be read"
             self.ours = was is False     # before the write: an interrupt after it still undoes
-            app_ingress.set_paused(st, True)
-            if app_ingress.pause_flag(st) is not True:
+            # The id it is held under, or none: never one an earlier install left (#3024 F3).
+            app_ingress.set_paused(st, True, **{watch_sweep_ingress.HELD: self.under or None})
+            if (app_ingress.pause_flag(st) is not True
+                    or watch_sweep_ingress.held_as(st) != self.under):
                 return "the pause flag was written and does not read back as set"
         except Exception as exc:
             return f"the pause flag could not be written ({exc})"
         return ""
 
     def let_go(self) -> None:
-        """With the rest of an install that is being taken back: a flag this install set is
-        unset, so a later ``init`` of the same id is not born paused by this one."""
-        if self.ours:
+        """After an install was taken back: a flag this install set is unset, so a later
+        ``init`` of the same id is not born paused by this one. Only when the loop's config is
+        gone. An install that had finished when it was interrupted stays, and stays held; so
+        does one whose rollback failed (#3024 review round 2, F1)."""
+        if self.ours and not (config.config_dir() / f"{self.loop['id']}.json").exists():
             try:
                 app_ingress.set_paused(state_mod.state_for(self.loop), False)
             except Exception:
@@ -54,7 +60,7 @@ class Hold:
 def born(args, loop: dict) -> None:
     """Say how the installed loop starts; an armed one gets its boundary recorded here."""
     lid = loop["id"]
-    if getattr(args, "held", False):
+    if getattr(args, "held", False) or getattr(args, "held_as", ""):
         print(f"  held: paused until `hermes dk arm --loop {lid}`; the watchdog delivers nothing "
               "for it yet")
     elif not watch_sweep_ingress.mark_armed(loop):

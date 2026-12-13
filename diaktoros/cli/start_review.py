@@ -19,6 +19,7 @@ back before anything is called installed.
 from __future__ import annotations
 
 import pathlib
+import secrets
 import shlex
 
 from .. import try_target, util, wizard_steps
@@ -130,7 +131,8 @@ def _stop(repo: str, redact) -> int:
     return 0
 
 
-def _started(repo: str, reader: str, reviewer: str, author: str, files: dict) -> int:
+def _started(repo: str, reader: str, reviewer: str, author: str, files: dict,
+             under: str) -> int:
     """After ``setup`` returned 0: read the loop back, start it, and say when it reviews.
     0 when it is the loop that was asked for and it is live, else 1 (or ``arm``'s status)."""
     from . import setup_command
@@ -142,7 +144,10 @@ def _started(repo: str, reader: str, reviewer: str, author: str, files: dict) ->
         return 1
     # The person said yes to this install, `setup --new` made it, its checks passed and it
     # reads back as asked: start it. Not `setup --arm`, whose arming this could not check.
-    code = setup_command._verb("arm", f"--loop={lid}") if start_loop.held(repo) else 0
+    # --held-as: `arm` starts the install held under this run's id, in one step under the
+    # state lock, so a loop put in its place since `setup` returned is refused, not started.
+    code = (setup_command._verb("arm", f"--loop={lid}", f"--held-as={under}")
+            if start_loop.held(repo) else 0)
     if code or start_loop.held(repo):
         print(f"\nThe loop is installed and held: it could not be started, so nothing is "
               f"delivered yet. What `arm` said is above; when it is fixed: `hermes dk arm "
@@ -205,12 +210,14 @@ def offer(args, answers: dict, token: pathlib.Path, scratch: pathlib.Path, redac
             f"--read-token-file={files[reader]}", f"--review-only={author}", f"--host={host}",
             f"--reviewer-profile={answers.get('reviewer_profile') or 'default'}"]
     from . import setup_command
-    # --new: 0 only when this run installed the loop, so the one `_started` arms is its own
-    # (#3024 review F3). It is left out of the command the person is shown: theirs may resume.
-    code = setup_command._verb("setup", "--yes", "--new", *argv)   # leaves it held (#3017)
+    # --new: 0 only when this run installed the loop. --held-as: held under an id of this
+    # run's, which is what `_started` arms (#3024 review F3). Neither is in the command the
+    # person is shown: theirs may resume.
+    under = secrets.token_hex(8)
+    code = setup_command._verb("setup", "--yes", "--new", f"--held-as={under}", *argv)
     again = _line(redact, "hermes dk setup " + " ".join(shlex.quote(part) for part in argv))
     if code:
         print(f"\nThe install did not finish; what it said is above. Re-running is safe, and "
               f"picks up from the token files: `{again}`")
         return code
-    return _started(repo, reader, found[1], author, files)
+    return _started(repo, reader, found[1], author, files, under)

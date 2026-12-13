@@ -24,7 +24,7 @@ REV = "ghp_the_reviewers_token_0000000000000000"
 GO, INSTALL = "Continue? [y/N]:", "Install it? [y/N]:"
 REV_Q = "GitHub token of a second account, the one that posts the reviews (not shown):"
 WHOSE_Q = "GitHub login whose pull requests it reviews [mona]:"
-TO_TRY = ["acme/widgets", TOKEN, "7"]
+TO_TRY, ARM = ["acme/widgets", TOKEN, "7"], ("arm", "--loop=widgets", "--held-as=run-1")
 
 
 class Review(base.Start):
@@ -46,23 +46,23 @@ class Review(base.Start):
         read_back.start()
         self.addCleanup(read_back.stop)
         # ... and no loop to be held: paused as `setup` leaves it, started once `arm` has run.
-        held = mock.patch.object(start_review.start_loop, "held", side_effect=lambda _repo: (
-            ("arm", "--loop=widgets") not in self.setups or self.arm_fails))
-        held.start()
-        self.addCleanup(held.stop)
+        self.enterContext(mock.patch.object(start_review.start_loop, "held", side_effect=(
+            lambda _repo: ARM not in self.setups or self.arm_fails)))
+        self.enterContext(mock.patch.object(        # the id its install is held under (#3024)
+            start_review.secrets, "token_hex", return_value="run-1"))
         self.arm_fails = False
 
     def verbs(self, *args, **kwargs) -> list:
         """What a finished step ran: `setup` with its answers, then `arm` for that loop."""
         installed = self.argv(*args, **kwargs)
-        return [installed, ("arm", "--loop=widgets")]
+        return [installed, ARM]
 
     def asked(self) -> list[str]:
         return [prompt for _kind, prompt in self.prompts]
 
     def argv(self, reviewer_file=None, reader_file=None, author="mona", profile="default",
              port=8644) -> tuple:
-        return ("setup", "--yes", "--new", "--no-fixer", "--ingress=sweep", "--repo=acme/widgets",
+        return ("setup", "--yes", "--new", "--held-as=run-1", "--no-fixer", "--ingress=sweep", "--repo=acme/widgets",
                 "--reviewer=vex-bot", f"--reviewer-token={reviewer_file or self.keys / 'vex-bot-pat'}",
                 "--read-token=mona", f"--read-token-file={reader_file or self.keys / 'mona-pat'}",
                 f"--review-only={author}", f"--host=http://127.0.0.1:{port}",
@@ -145,7 +145,7 @@ class Installs(Review):
         code, out = self.start(typed=[*TO_TRY, "y", REV, "", "y"])
         self.assertEqual(code, 3, out)
         self.assertIn("picks up from the token files: `hermes dk setup "
-                      + " ".join(self.argv()[3:]) + "`", out)
+                      + " ".join(self.argv()[4:]) + "`", out)
         self.assertNotIn("The loop is installed", out)
         self.assertEqual(sorted(self.saved()), ["mona-pat", "vex-bot-pat"])
         self.assertNotIn(REV, out)

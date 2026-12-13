@@ -816,6 +816,7 @@ keeps an existing loop; it does not automatically repair every missing hook/rout
 | `--yes` |  |  | no questions: the flags and the plugin settings are the answers, and every confirmation is yes (arming still needs --arm) |
 | `--dry-run` |  |  | show every step, write nothing |
 | `--new` |  |  | install the loop or stop: one that is already there is refused, not kept. `hermes dk start` passes this |
+| `--held-as` | `ID` |  | hold the new loop under this id, so that `arm --held-as ID` starts the loop this run installed and no other. `hermes dk start` passes this |
 | `--no-fixer` |  |  | install a loop that only reviews (`init --no-fixer`): nothing about a fixer is asked, and it needs --review-only |
 | `--protect` |  |  | require the diaktoros/review merge check on the base (the loop's own ruleset; `hermes dk protect`) when the loop posts it |
 | `--arm` |  |  | arm the hooks after a clean doctor and selftest |
@@ -1076,8 +1077,9 @@ check sequence. New loops always start with unattended fixer pushes off.
 | `--turn-budget` | `TURN_BUDGET` | `900` | seconds one isolated seat turn may run, build and tests included (default 900; the sandbox is killed past it) |
 | `--fix-daily-turns` | `FIX_DAILY_TURNS` |  | issue-fix turns per day: refused here, a new loop has no triage block; set it with `triage --enable ... --fix-daily-turns N` (0 = ignore) |
 | `--hooks` |  |  | create the GitHub hooks too, paused until `arm` |
-| `--arm` |  |  | with --hooks: create them armed (live at once) instead of paused (one of `--arm`, `--held`) |
-| `--held` |  |  | install the loop held: on --ingress sweep it is paused until `arm` (it is armed at install otherwise). Repo hooks are created paused already. `setup` passes this (one of `--arm`, `--held`) |
+| `--arm` |  |  | with --hooks: create them armed (live at once) instead of paused (one of `--arm`, `--held-as`, `--held`) |
+| `--held-as` | `ID` |  | --held, under an id: `arm --held-as ID` then starts this install and no other. `setup --held-as` passes this (one of `--arm`, `--held-as`, `--held`) |
+| `--held` |  |  | install the loop held: on --ingress sweep it is paused until `arm` (it is armed at install otherwise). Repo hooks are created paused already. `setup` passes this (one of `--arm`, `--held-as`, `--held`) |
 | `--admin-token` | `ADMIN_TOKEN` |  | login whose credential can create hooks: a token with admin:repo_hook or repo, or a GitHub App with Webhooks: Read and write |
 | `--schedule` | `SCHEDULE` |  | e.g. 15m — install the watchdog cron job |
 | `--watchdog-deliver` | `WATCHDOG_DELIVER` | `local` | cron delivery target for watchdog alerts |
@@ -1947,6 +1949,7 @@ not necessarily failure; exit 0 is not proof every gateway delivery was observed
 | --- | --- | --- | --- |
 | `--loop` | `LOOP` |  | loop id (default: every configured loop) |
 | `--pause` |  |  | pause instead of arming |
+| `--held-as` | `ID` |  | start the loop only if it is still the install that `init --held-as ID` held (a loop on --ingress sweep). `hermes dk start` passes this |
 | `--admin-token` | `ADMIN_TOKEN` |  | login whose credential can edit the repo's hooks: a token, or a GitHub App with Webhooks: Read and write (default: the reader) |
 <!-- /flags -->
 
