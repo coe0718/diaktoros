@@ -813,11 +813,14 @@ def _apply_triage_observer(overlaid, loop_raw, settings) -> None:  # noqa: ANN00
         overlaid["triage"] = triage
 
 
-def observer_events(value, where: str = "settings") -> list[str] | None:
+def observer_events(value, where: str = "settings",
+                    key: str = "observer_events") -> list[str] | None:
     """The ``observer_events`` form value as the ``observer.events`` list it sets: the names,
     lowercased, deduplicated and sorted as the loader keeps them; None for ``all`` (no list:
     every event). Raises ``config.ConfigError`` naming an unknown event, so a typo never
-    silences the feed (#2773 review 2, F6). Shared by ``apply`` and ``init``."""
+    silences the feed (#2773 review 2, F6). Shared by ``apply``, ``init`` and ``set``: the two
+    commands check their ``--observer-events`` flag here too (#3055 review 1, F1), named by
+    ``key``."""
     import re
     from .. import observer
     words = sorted({w.strip().lower() for w in re.split(r"[,\s]+", str(value)) if w.strip()})
@@ -825,10 +828,24 @@ def observer_events(value, where: str = "settings") -> list[str] | None:
         return None
     unknown = [w for w in words if w not in observer.EVENTS]
     if unknown or not words:
-        raise config.ConfigError(f"{where}: observer_events: unknown event(s) "
+        raise config.ConfigError(f"{where}: {key}: unknown event(s) "
                                  f"{', '.join(unknown) or '(none named)'}; name some of "
                                  f"{', '.join(observer.EVENTS)}, or 'all'")
     return words
+
+
+def observer_events_flag(value: str, where: str) -> str | None:
+    """``init``/``set --observer-events`` as the ``observer.events`` value to store: ``None`` for
+    ``all`` (no list: every event), otherwise the value as given, which the loader normalizes.
+    A value naming no event (blank, spaces, only separators) is the pre-existing reset to every
+    event and is kept as given (#3055 review 2, F3); a named event must be one of
+    ``observer.EVENTS``, checked by ``observer_events``, or ``config.ConfigError`` names it."""
+    import re
+    if not any(w.strip() for w in re.split(r"[,\s]+", str(value))):
+        return value
+    if observer_events(value, where, "--observer-events") is None:
+        return None
+    return value
 
 
 def _apply_observer_events(overlaid, loop_raw, settings) -> None:  # noqa: ANN001
