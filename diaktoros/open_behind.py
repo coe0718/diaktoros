@@ -24,6 +24,13 @@ reviewer's verdict on a head that was no longer the PR's, and the review started
   recorded as owed) queues nothing: the step's own request follows. The gate leaves a recovered
   delivery owed (``set_aside``), so the sweep delivers it again if the step never asks. The mark
   lapses after ``MARK_S`` in any case (review on #3068, F1).
+* **A head is handed over once.** A mark for the head, however old, means it was: a step that
+  ended without settling (it died, or the watchdog stopped it) is a failed attempt, and once its
+  mark lapses the review goes ahead on the head as it is; no second step is started (F6).
+* **The review follows the head the merge made.** The step records the review as owed at that
+  head before it asks, so the head change never loses it: a request that is not delivered stays
+  owed there, and the watchdog's sweep delivers it, on a hooked loop too. A read of the PR that
+  fails after the merge does not send the request to the old head (F7).
 """
 from __future__ import annotations
 
@@ -57,21 +64,22 @@ def _updates(loop: dict, st, number: int, author: str) -> bool:
 
 
 def _entry(st, number: int, head: str) -> dict | None:
-    """PR ``number``'s mark for ``head`` when it is under ``MARK_S`` old, else None. Marks that
-    can't be read hold nothing back: the request goes on as it did before #3015."""
+    """PR ``number``'s mark for ``head``, however old, with ``fresh`` added (under ``MARK_S``),
+    else None. Marks that can't be read hold nothing back: the request goes on as it did
+    before #3015."""
     try:
         entry = (st.kv_get(st.dir / MARKS, {}) or {}).get(str(number))
-        fresh = (isinstance(entry, dict) and entry.get("head") == head
-                 and time.time() - float(entry.get("at") or 0) < MARK_S)
+        if not (isinstance(entry, dict) and entry.get("head") == head):
+            return None
+        return {**entry, "fresh": time.time() - float(entry.get("at") or 0) < MARK_S}
     except Exception:
         return None
-    return entry if fresh else None
 
 
 def pending(st, number: int, head: str) -> bool:
-    """Whether a step for ``head`` is running: marked, and not yet settled."""
+    """Whether a step for ``head`` is running: marked under ``MARK_S`` ago, not yet settled."""
     entry = _entry(st, number, head)
-    return entry is not None and not entry.get("settled")
+    return entry is not None and entry["fresh"] and not entry.get("settled")
 
 
 def _mark(st, number: int, head: str | None, settled: bool = False) -> None:
@@ -87,11 +95,14 @@ def _mark(st, number: int, head: str | None, settled: bool = False) -> None:
         st.kv_set_strict(st.dir / MARKS, marks)
 
 
-def _unmark(st, number: int) -> None:
+def _settle(st, number: int, head: str) -> None:
+    """Mark ``head`` settled: a request there is reviewed as it is. A write that fails leaves the
+    step's own mark to lapse after ``MARK_S``; the head is never handed over again (F6)."""
     try:
-        _mark(st, number, None)
-    except Exception as exc:                      # it lapses after ``MARK_S``
-        log(f"#{number}: bring-up-to-date mark not cleared: {type(exc).__name__}: {exc}")
+        _mark(st, number, head, settled=True)
+    except Exception as exc:
+        log(f"#{number} @ {head[:7]}: not marked settled ({type(exc).__name__}: {exc}); its "
+            f"review waits up to {int(MARK_S)}s for the mark to lapse")
 
 
 def _asked(loop: dict, payload: dict) -> bool:
@@ -118,10 +129,14 @@ def hand_off(loop: dict, st, payload: dict, number: int, head: str, author: str,
     if decided or _asked(loop, payload):
         return ""
     entry = _entry(st, number, head)
-    if entry is not None:                         # settled: the step asked for this review
-        return "" if entry.get("settled") else (
-            f"head {head[:7]} is being brought up to date with {loop['base']}: its review is "
-            "requested once that is done (#3015)")
+    if entry is not None:                         # handed over once: never a second step (F6)
+        if not entry.get("settled") and entry["fresh"]:
+            return (f"head {head[:7]} is being brought up to date with {loop['base']}: its "
+                    "review is requested once that is done (#3015)")
+        if not entry.get("settled"):
+            log(f"#{number} @ {head[:7]}: its bring-up-to-date step never finished; reviewed "
+                "as it is")
+        return ""
     if not _opening(loop, payload) or not _updates(loop, st, number, author):
         return ""
     if _state(live) in UNSETTLED:                     # one more read: often computed by now
@@ -144,7 +159,7 @@ def hand_off(loop: dict, st, payload: dict, number: int, head: str, author: str,
         review_kick.concluded(loop, number, head, token)
         return ""
     if not _spawn(loop, number, head):
-        _unmark(st, number)
+        _settle(st, number, head)                 # reviewed as it is, never handed over again
         review_kick.concluded(loop, number, head, token)
         return ""
     return (f"head {head[:7]} may be behind {loop['base']}: the host brings it up to date first, "
@@ -168,11 +183,19 @@ def _spawn(loop: dict, number: int, head: str) -> bool:
         return False
 
 
+def _read(loop: dict, number: int):
+    try:
+        return gh.pr(loop, number)
+    except Exception as exc:
+        log(f"#{number}: not read: {type(exc).__name__}: {exc}")
+        return None
+
+
 def _settled(loop: dict, number: int, head: str):
     """The live PR at ``head`` once GitHub has computed its mergeability (one wait at most), or
     None when it is gone, moved or unreadable."""
     for attempt in range(2):
-        live = gh.pr(loop, number)
+        live = _read(loop, number)
         if not isinstance(live, dict) or (live.get("head") or {}).get("sha") != head:
             return None
         if _state(live) not in UNSETTLED or attempt:
@@ -182,45 +205,70 @@ def _settled(loop: dict, number: int, head: str):
     return None
 
 
-def _merge(loop: dict, st, number: int, head: str, live: dict, author: str) -> None:
-    """The sweep's own merge of the base into this behind PR, notices and records included."""
+def _merge(loop: dict, st, number: int, head: str, live: dict, author: str) -> str:
+    """The sweep's own merge of the base into this behind PR, notices and records included: the
+    head it pushed, or '' when it pushed none."""
     from . import base_merge, watch_conflicts
     if author in config.review_only(loop):
-        watch_conflicts._review_only_next(loop, st, number, head, author, None, {number: live})
-    else:
-        base_merge.update(loop, st, number, head, live)
+        pushed: list[str] = []
+        watch_conflicts._review_only_next(loop, st, number, head, author, None, {number: live},
+                                          merged=pushed)
+        return pushed[-1] if pushed else ""
+    return base_merge.update(loop, st, number, head, live) or ""
+
+
+def _now(loop: dict, number: int, head: str, merged: str, live: dict) -> dict:
+    """The PR after the merge: read again, as its head may have moved on since. A read that
+    fails, or that still shows ``head`` after ``merged`` was pushed, gives ``live`` at the merged
+    head: the request never goes to the head the merge replaced (review on #3068, F7)."""
+    now = _read(loop, number)
+    sha = (now.get("head") or {}).get("sha") if isinstance(now, dict) else None
+    if sha and not (merged and sha == head):
+        return now
+    return {**live, "head": {**(live.get("head") or {}), "sha": merged or head}}
+
+
+def _deliver(loop: dict, live: dict, number: int, target: str, author: str) -> None:
+    """Ask for the review at ``target``, recorded as owed there first: the head change keeps
+    it, and a request not delivered is the sweep's (F7)."""
+    try:
+        review_kick.owe(loop, number, target)
+    except Exception as exc:
+        log(f"#{number} @ {target[:7]}: review not asked for: it could not be recorded as owed "
+            f"({type(exc).__name__}: {exc}); `hermes dk review --loop {loop['id']} --pr "
+            f"{number}` asks for one")
+        return
+    try:
+        sent = review_kick.kick(loop, live, target, author, "open-behind", recovered=True)
+    except Exception as exc:
+        sent = False
+        log(f"#{number} @ {target[:7]}: review request failed: {type(exc).__name__}: {exc}")
+    if not sent:
+        log(f"#{number} @ {target[:7]}: review request not delivered; it stays owed, and the "
+            "watchdog's sweep delivers it")
 
 
 def run(loop: dict, st, number: int, head: str) -> str:
     """The detached step: bring PR ``number`` at ``head`` up to date if it is behind, then ask
-    for its review at its head as it now is. Returns that head ('' when none was asked)."""
-    try:
-        live = _settled(loop, number, head)
-        if live is None:
-            log(f"#{number} @ {head[:7]}: moved or unreadable; its owed review is the sweep's")
-            _unmark(st, number)
-            return ""
-        author = str((live.get("user") or {}).get("login") or "").lower()
-        if _state(live) == "behind" and _updates(loop, st, number, author):
-            try:
-                _merge(loop, st, number, head, live, author)
-            except Exception as exc:
-                log(f"#{number} @ {head[:7]} not brought up to date: {type(exc).__name__}: {exc}")
-            now = gh.pr(loop, number)
-            if isinstance(now, dict) and (now.get("head") or {}).get("sha"):
-                live = now
-        target = str((live.get("head") or {}).get("sha") or head)
+    for its review at its head as it now is. Returns that head ('' when none was asked). Every
+    way out settles a mark, or leaves the step's own to lapse: the head is handed over once."""
+    live = _settled(loop, number, head)
+    if live is None:
+        log(f"#{number} @ {head[:7]}: moved or unreadable; its owed review is the sweep's")
+        _settle(st, number, head)
+        return ""
+    author = str((live.get("user") or {}).get("login") or "").lower()
+    if _state(live) == "behind" and _updates(loop, st, number, author):
+        merged = ""
         try:
-            _mark(st, number, target, settled=True)
+            merged = _merge(loop, st, number, head, live, author)
         except Exception as exc:
-            log(f"#{number} @ {target[:7]}: not marked settled ({type(exc).__name__}: {exc})")
-            _unmark(st, number)
-        if not review_kick.kick(loop, live, target, author, "open-behind", recovered=True):
-            log(f"#{number} @ {target[:7]}: review request not delivered; the sweep delivers it")
-        return target
-    except BaseException:
-        _unmark(st, number)
-        raise
+            log(f"#{number} @ {head[:7]} not brought up to date: {type(exc).__name__}: {exc}")
+        live = _now(loop, number, head, merged, live)
+    target = str((live.get("head") or {}).get("sha") or head)
+    _settle(st, number, target)
+    _deliver(loop, live, number, target, author)
+    return target
 
 
 def from_watchdog(loops: list, arg: str) -> None:

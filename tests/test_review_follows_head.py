@@ -198,6 +198,20 @@ class SweepDeliversIt(fg.Base):
         self.sweep([])
         self.assertEqual(self.kicks, [])
 
+    def test_a_review_owed_at_a_head_nobody_requested_is_delivered_on_a_hooked_loop(self):
+        # Review on #3068 (F7): the open-behind step records the review owed at the merged head
+        # before it asks. A request it could not deliver is the sweep's, though GitHub shows no
+        # requested reviewer there and the reviewer is no App; once decided, nothing more.
+        from diaktoros import review_kick
+        self.arm()
+        self.observed_long_ago()
+        token = review_kick.owe(self.loop, 7, fg.HEAD)
+        self.sweep([])
+        self.assertEqual(self.kicks, [(7, fg.HEAD, "sweep-review-7")])
+        review_kick.concluded(self.loop, 7, fg.HEAD, token)
+        self.sweep([])
+        self.assertEqual(len(self.kicks), 1, "decided: not delivered again")
+
     def test_a_merge_only_head_after_a_change_request_is_not_asked_again(self):
         # #2743 (#2700): the change request at the head before still stands at a head that only
         # merged the base, so the fixer owes the answer and no review is delivered to repeat it.
@@ -626,7 +640,7 @@ class ReviewOnlyUpdateWaits(fg.Base):
         self.pushed = []
         self.reviews = []                  # GitHub's reviews, as read before the merge's push
 
-    def next_step(self, busy, state="behind"):
+    def next_step(self, busy, state="behind", merged=None):
         facts = {"number": 7, "head": fg.HEAD, "branch": "fix-7", "fork": False, "merged": [],
                  "conflicted": [], "workflows": False, "error": "", "clean": True}
 
@@ -641,7 +655,7 @@ class ReviewOnlyUpdateWaits(fg.Base):
                 mock.patch.object(watch_conflicts.observer, "notify"):
             return watch_conflicts._review_only_next(
                 self.loop, self.st, 7, fg.HEAD, "tuck", "b" * 40,
-                {7: {**fg.LIVE, "mergeable_state": state}})
+                {7: {**fg.LIVE, "mergeable_state": state}}, merged=merged)
 
     def test_no_merge_is_pushed_under_a_queued_or_running_turn(self):
         self.assertIsNone(self.next_step("a reviewer turn is waiting"))
@@ -650,6 +664,16 @@ class ReviewOnlyUpdateWaits(fg.Base):
     def test_the_merge_is_pushed_once_nothing_is_in_flight(self):
         self.assertIsNone(self.next_step(""))
         self.assertEqual(self.pushed, [(7, fg.HEAD)])
+
+    def test_the_head_it_pushed_is_handed_back_to_a_caller_that_asks(self):
+        # #3015, review on #3068 (F7): the open-behind step asks for the review at that head,
+        # whether or not GitHub can be read after the push; nothing pushed hands back nothing.
+        merged = []
+        self.assertIsNone(self.next_step("", merged=merged))
+        self.assertEqual(merged, ["e" * 40])
+        merged = []
+        self.next_step("a reviewer turn is waiting", merged=merged)
+        self.assertEqual(merged, [])
 
     def test_a_turn_queued_during_the_dry_merge_stops_the_push(self):
         # Idle at the first look; a reviewer turn is queued while ``assess`` runs. The push takes

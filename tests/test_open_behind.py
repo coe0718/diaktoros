@@ -191,6 +191,32 @@ class Gate(Base):
         block.assert_called_once()
         self.assertEqual(self.spawned, [(7, OLD)])
 
+    def test_a_head_whose_step_died_is_reviewed_and_never_handed_over_again(self):
+        # Review on #3068 (F6): on a sweep-only loop each delivery after a dead step's mark
+        # lapsed was taken for a new opening and started another step, so the review never came.
+        self.loop["ingress"] = "sweep"
+        recovered = {review_kick.RECOVERED: True}
+        block, _ = self.run_gate("review_requested", pr(), extra=recovered)
+        block.assert_not_called()
+        self.assertEqual(self.spawned, [(7, OLD)])     # the step dies: it never settles
+        later = time.time() + open_behind.MARK_S + 1
+        for sweep in range(3):
+            with self.subTest(sweep=sweep), \
+                    mock.patch.object(open_behind.time, "time", return_value=later + sweep):
+                block, _ = self.run_gate("review_requested", pr(), extra=recovered)
+                block.assert_called_once()             # reviewed as it is
+        self.assertEqual(self.spawned, [(7, OLD)])     # one step, never a second
+        self.assertEqual(self.owe.call_count, 1)
+
+    def test_a_head_whose_step_could_not_start_is_never_handed_over_again(self):
+        self.loop["ingress"] = "sweep"
+        recovered = {review_kick.RECOVERED: True}
+        with mock.patch.object(open_behind, "_spawn", return_value=False) as spawn:
+            for _ in range(2):
+                block, _ = self.run_gate("review_requested", pr(), extra=recovered)
+                block.assert_called_once()
+        spawn.assert_called_once()
+
     def test_a_maintainers_request_is_never_held(self):
         # Review on #3068 (F2): an ordinary maintainer request, not only a reconsider or dispute.
         self.loop["maintainers"] = ["boss"]
@@ -250,6 +276,11 @@ class HandOff(Base):
 
 
 class Step(Base):
+    real_owe = staticmethod(review_kick.owe)
+
+    def captured_log(self):
+        return contextlib.redirect_stderr(io.StringIO())
+
     def setUp(self):
         super().setUp()
         self.kick = mock.patch.object(review_kick, "kick", return_value=True).start()
@@ -301,6 +332,53 @@ class Step(Base):
         self.assertEqual(self.kick.call_args.args[2], OLD)
         with mock.patch.object(base_merge, "update", return_value=""):    # declined: not clean
             self.assertEqual(self.step(pr(), pr()), OLD)
+
+    def test_after_the_merge_the_review_is_asked_at_the_merged_head_however_it_reads(self):
+        # Review on #3068 (F7): a read that failed after the merge sent the request to the head
+        # the merge replaced, which the gate refuses as stale. A read still showing that head
+        # is GitHub lagging the push; a head past the merged one is the PR's head now.
+        third = "c" * 40
+        for after, want in ((None, NEW), (pr(), NEW), (pr(third, state="clean"), third)):
+            with self.subTest(after=after), \
+                    mock.patch.object(base_merge, "update", return_value=NEW):
+                self.kick.reset_mock()
+                self.owe.reset_mock()
+                open_behind._mark(self.st, 7, OLD)
+                self.assertEqual(self.step(pr(), after), want)
+                self.assertEqual(self.kick.call_args.args[2], want)
+                self.assertEqual(self.kick.call_args.args[1]["number"], 7)
+                self.owe.assert_called_once_with(self.loop, 7, want)
+                self.assertFalse(open_behind.pending(self.st, 7, OLD))
+                self.assertIsNotNone(open_behind._entry(self.st, 7, want))
+
+    def test_a_review_only_merge_names_its_head_too(self):
+        def merged(*args, merged=None, **kw):
+            merged.append(NEW)
+        with mock.patch.object(watch_conflicts, "_review_only_next", side_effect=merged):
+            got = self.step(pr(author="owner"), None)
+        self.assertEqual(got, NEW)
+        self.assertEqual(self.kick.call_args.args[2], NEW)
+
+    def test_a_request_not_delivered_stays_owed_at_the_merged_head(self):
+        # Review on #3068 (F7): the debt moves to the merged head before the request is made, so
+        # a request that is not delivered (no route, a gateway down) is the sweep's at that head.
+        with mock.patch.object(review_kick, "owe", wraps=self.real_owe), \
+                mock.patch.object(base_merge, "update", return_value=NEW):
+            self.real_owe(self.loop, 7, OLD)                     # the gate's, at hand-off
+            self.kick.return_value = False
+            with self.captured_log() as logged:
+                self.assertEqual(self.step(pr(), None), NEW)
+        self.assertTrue(review_kick.owed(self.loop, 7, NEW))
+        self.assertFalse(review_kick.owed(self.loop, 7, OLD))
+        self.assertIn("stays owed", logged.getvalue())
+
+    def test_a_review_that_cannot_be_recorded_owed_is_not_asked_for(self):
+        self.owe.side_effect = OSError("disk")
+        with mock.patch.object(base_merge, "update", return_value=NEW), \
+                self.captured_log() as logged:
+            self.assertEqual(self.step(pr(), pr(NEW, state="clean")), NEW)
+        self.kick.assert_not_called()
+        self.assertIn("hermes dk review", logged.getvalue())
 
     def test_a_moved_or_unreadable_pr_is_left_to_the_sweep(self):
         for live in (None, pr(NEW)):
