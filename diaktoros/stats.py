@@ -826,6 +826,68 @@ def _read_pr(reads: dict, number: int, pr_state) -> bool:
     return False
 
 
+# Values bound into one ``IN (...)`` list at most: under SQLite's oldest default limit (999
+# host parameters), with room for the query's own (#3041).
+IN_BATCH = 500
+
+
+def _batches(values, size: int | None = None) -> list[list]:
+    """``values`` in lists of at most ``size`` (``IN_BATCH``), for ``IN (...)`` reads; none
+    when empty."""
+    values, size = list(values), size or IN_BATCH
+    return [values[i:i + size] for i in range(0, len(values), size)]
+
+
+def _marks(values) -> str:
+    return ",".join("?" * len(values))
+
+
+def _fix_history(con, repo: str, since: float, until: float) -> tuple:
+    """What ``fix_outcomes`` reads for the fixes recorded in ``[since, until)``: the fixes, the
+    launched runs and operator actions on their PRs (grouped by PR, every one from the PR's
+    history, so a later turn or step is still there for the per-fix cutoff), which of the fixes'
+    own runs launched, their stored proofs, and the repo's first operator action. Only the
+    window's fixes' rows are read (#3041), in bounded ``IN`` lists; a table missing from an
+    older ledger reads as empty."""
+    try:
+        fixes = con.execute("SELECT run_id, number, kind, pr_number, created FROM issue_fixes "
+                            "WHERE repo=? AND created>=? AND created<? ORDER BY created",
+                            (repo, since, until)).fetchall()
+    except sqlite3.OperationalError:
+        fixes = []
+    prs = sorted({row["pr_number"] for row in fixes if row["kind"] == "pr"
+                  and row["pr_number"] is not None})
+    ids = [row["run_id"] for row in fixes]
+    runs, actions, launched, proofs = defaultdict(list), defaultdict(list), set(), []
+    for part in _batches(prs):
+        for run in con.execute(f"SELECT id, pr, created FROM runs WHERE repo=? AND pr IN "
+                               f"({_marks(part)}) AND seat NOT IN ('issue_fixer','shadow') "
+                               "AND launch_intent IS NOT NULL", (repo, *part)):
+            runs[run["pr"]].append(run)
+    for part in _batches(ids):
+        # ``+repo``: looked up by id (the key), never by scanning the repo's runs.
+        launched.update(row[0] for row in con.execute(
+            f"SELECT id FROM runs WHERE id IN ({_marks(part)}) AND +repo=? "
+            "AND seat='issue_fixer' AND launch_intent IS NOT NULL", (*part, repo)))
+    # #1043: the host's per-hunk check, from each fix's stored proof.
+    try:
+        for part in _batches(ids):
+            proofs += [r[0] for r in con.execute(
+                f"SELECT proof FROM repro_proofs WHERE run_id IN ({_marks(part)})", part)]
+    except sqlite3.OperationalError:
+        proofs = []
+    try:
+        for part in _batches(prs):
+            for action in con.execute(f"SELECT pr, action, created FROM operator_actions "
+                                      f"WHERE repo=? AND pr IN ({_marks(part)})", (repo, *part)):
+                actions[action["pr"]].append(action)
+        first = con.execute("SELECT MIN(created) FROM operator_actions WHERE repo=?",
+                            (repo,)).fetchone()[0]
+    except sqlite3.OperationalError:
+        actions, first = defaultdict(list), None
+    return fixes, runs, launched, proofs, actions, first
+
+
 def fix_outcomes(db: Path, repo: str, since: float, until: float, pr_state) -> dict | None:
     """What became of the issue fixes proposed in ``[since, until)`` (#678).
 
@@ -847,36 +909,7 @@ def fix_outcomes(db: Path, repo: str, since: float, until: float, pr_state) -> d
     con = read_only(db)
     try:
         con.row_factory = sqlite3.Row
-        try:
-            fixes = con.execute("SELECT run_id, number, kind, pr_number, created FROM issue_fixes "
-                                "WHERE repo=? AND created>=? AND created<? ORDER BY created",
-                                (repo, since, until)).fetchall()
-        except sqlite3.OperationalError:
-            fixes = []
-        prs = sorted({row["pr_number"] for row in fixes if row["kind"] == "pr"
-                      and row["pr_number"] is not None})
-        marks = ",".join("?" * len(prs))
-        runs = con.execute(f"SELECT id, pr, created FROM runs WHERE repo=? AND pr IN ({marks}) "
-                           "AND seat NOT IN ('issue_fixer','shadow') AND launch_intent IS NOT NULL",
-                           (repo, *prs)).fetchall() if prs else []
-        launched = {row[0] for row in con.execute(
-            "SELECT id FROM runs WHERE repo=? AND seat='issue_fixer' AND launch_intent IS NOT NULL",
-            (repo,))}
-        # #1043: the host's per-hunk check, from each fix's stored proof.
-        try:
-            ids = [row["run_id"] for row in fixes]
-            proofs = [r[0] for r in con.execute(
-                f"SELECT proof FROM repro_proofs WHERE run_id IN ({','.join('?' * len(ids))})",
-                ids)] if ids else []
-        except sqlite3.OperationalError:
-            proofs = []
-        try:
-            actions = con.execute(f"SELECT pr, action, created FROM operator_actions WHERE repo=? "
-                                  f"AND pr IN ({marks})", (repo, *prs)).fetchall() if prs else []
-            first = con.execute("SELECT MIN(created) FROM operator_actions WHERE repo=?",
-                                (repo,)).fetchone()[0]
-        except sqlite3.OperationalError:
-            actions, first = [], None
+        fixes, runs, launched, proofs, actions, first = _fix_history(con, repo, since, until)
     finally:
         con.close()
     outcomes, turns, steps = Counter(), [], Counter()
@@ -892,12 +925,10 @@ def fix_outcomes(db: Path, repo: str, since: float, until: float, pr_state) -> d
         partial |= _read_pr(reads, number, pr_state)
         outcome = reads[number] or "unknown"
         outcomes[outcome] += 1
-        mine = [a for a in actions if a["pr"] == number and a["created"] >= fix["created"]]
-        steps.update(a["action"] for a in mine)
+        steps.update(a["action"] for a in actions[number] if a["created"] >= fix["created"])
         if outcome == "merged":
             turns.append((1 if fix["run_id"] in launched else 0)
-                         + sum(1 for run in runs if run["pr"] == number
-                               and run["created"] >= fix["created"]))
+                         + sum(1 for run in runs[number] if run["created"] >= fix["created"]))
     hunks, unguarded_fixes = Counter(), 0
     for raw in proofs:
         try:
@@ -979,15 +1010,23 @@ def _match_findings(shadow: list, real: list) -> tuple[int, int, int]:
     return matched, len(shadow) - matched, len(left)
 
 
-def _real_verdict(con, repo: str, pr: int, head: str) -> str | None:
-    """The real reviewer's posted verdict at this head (``approved``/``changes``), or None."""
-    got = con.execute(
-        "SELECT x.verdict FROM runs r JOIN review_receipts x ON x.run_id=r.id "
-        "WHERE r.repo=? AND r.pr=? AND r.head=? AND r.seat='reviewer' "
-        "AND x.state IN ('posted','confirmed') ORDER BY x.created DESC LIMIT 1",
-        (repo, pr, head)).fetchone()
-    return None if got is None else _VERDICT.get(str(got[0]), "other")
-
+def _real_verdicts(con, repo: str, pairs) -> dict:
+    """The real reviewer's posted verdict (``approved``/``changes``, ``other`` for any other
+    word) at each ``(pr, head)`` of ``pairs`` that has one: the latest posted or confirmed
+    receipt of a reviewer run at that head. One read per ``IN_BATCH // 2`` pairs, not one per
+    shadow review (#3041); a pair with no receipt is absent."""
+    wanted = {(pr, head) for pr, head in pairs}
+    found = {}
+    for part in _batches(sorted(wanted, key=str), IN_BATCH // 2):   # a PR and a head each
+        pairs = ",".join("(?,?)" for _ in part)
+        for pr, head, verdict in con.execute(
+                f"WITH want(pr, head) AS (VALUES {pairs}) SELECT r.pr, r.head, x.verdict "
+                "FROM want CROSS JOIN runs r ON r.repo=? AND r.pr=want.pr AND r.head=want.head "
+                "AND r.seat='reviewer' JOIN review_receipts x ON x.run_id=r.id "
+                "WHERE x.state IN ('posted','confirmed') ORDER BY x.created",
+                (*(value for pair in part for value in pair), repo)):
+            found[(pr, head)] = _VERDICT.get(str(verdict), "other")    # the latest wins
+    return found
 
 SHADOW_SHOWN = 10
 
@@ -1011,10 +1050,11 @@ def shadow_reviews_for(db: Path, repo: str, pr: int) -> tuple[list[dict], int]:
                                 (repo, pr)).fetchone()[0]
         except sqlite3.OperationalError:
             return [], 0
+        verdicts = _real_verdicts(con, repo, [(pr, row["head"]) for row in rows])
         out = []
         for row in rows:
             mine = _VERDICT.get(str(row["verdict"]), "other")
-            real = _real_verdict(con, repo, pr, row["head"])
+            real = verdicts.get((pr, row["head"]))
             own = [rest.lstrip(" :")[:200] for _, kind, rest
                    in findings_mod.parse(row["body"] or "") if kind == "new"]
             out.append({"model": str(row["model"] or "unknown"), "head": recorded_head(row["head"]),
@@ -1048,11 +1088,9 @@ def shadow_outcomes(db: Path, repo: str, since: float, until: float,
                                   (repo, since, until)).fetchall()
         except sqlite3.OperationalError:
             return {}
-        real = {}
-        for row in shadows:
-            verdict = _real_verdict(con, repo, row["pr"], row["head"])
-            if verdict is not None:
-                real[row["run_id"]] = verdict
+        verdicts = _real_verdicts(con, repo, [(row["pr"], row["head"]) for row in shadows])
+        real = {row["run_id"]: verdicts[(row["pr"], row["head"])] for row in shadows
+                if (row["pr"], row["head"]) in verdicts}
     finally:
         con.close()
     if not shadows:

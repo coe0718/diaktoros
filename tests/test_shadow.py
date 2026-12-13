@@ -281,6 +281,65 @@ class Compare(Ledger):
         self.assertIsNone(stats.shadow_outcomes(self.db.parent / "none.sqlite", "acme/widgets",
                                                 0, 1, {}))
 
+    def seat_run(self, seat, pr, head, n, repo="acme/widgets"):
+        """One more ``seat`` run at ``pr``/``head`` (``n`` keeps its delivery its own)."""
+        delivery = f"{repo}:{pr}:{head}:{seat}:{n}"
+        self.sup.enqueue(delivery, repo, pr, head, seat, turn_key=f"extra{n}")
+        return self.sup.get(delivery)["id"]
+
+    def shadow_n(self, pr, head, verdict, model, n):
+        run = self.seat_run("shadow", pr, head, n)
+        with closing(sqlite3.connect(self.db)) as con, con:
+            con.execute("INSERT INTO shadow_reviews(run_id,repo,pr,head,model,verdict,body,"
+                        "authorized,created) VALUES(?,?,?,?,?,?,?,1,?)",
+                        (run, "acme/widgets", pr, head, model, verdict, "ok", time.time()))
+
+    def receipt_n(self, pr, head, verdict, created, n, state="posted", seat="reviewer",
+                  repo="acme/widgets"):
+        run = self.seat_run(seat, pr, head, n, repo=repo)
+        with closing(sqlite3.connect(self.db)) as con, con:
+            con.execute("INSERT INTO review_receipts(run_id,state,generation,principal_id,"
+                        "review_id,verdict,created) VALUES(?,?,'g',1,1,?,?)",
+                        (run, state, verdict, created))
+
+    def test_real_verdicts_are_read_in_one_query_not_one_per_shadow(self):
+        # #3041: shadows on many heads, three on one head, read their real verdicts at once.
+        b, c, d, e = "b" * 40, "c" * 40, "d" * 40, "e" * 40
+        self.shadow_n(8, b, "APPROVE", "grok-x", 1)
+        self.shadow_n(8, b, "APPROVE", "mini-y", 2)
+        self.shadow_n(8, b, "REQUEST_CHANGES", "grok-x", 3)
+        # #8 at b: the latest posted-or-confirmed reviewer receipt wins; a later unconfirmed
+        # one, and a later one of another seat, do not.
+        self.receipt_n(8, b, "REQUEST_CHANGES", 100, 4)
+        self.receipt_n(8, b, "APPROVE", 200, 5, state="confirmed")
+        self.receipt_n(8, b, "REQUEST_CHANGES", 300, 6, state="recorded")
+        self.receipt_n(8, b, "REQUEST_CHANGES", 400, 7, seat="fixer")
+        self.shadow_n(9, c, "APPROVE", "grok-x", 8)           # an unknown word reads "other"
+        self.receipt_n(9, c, "COMMENT", 100, 9)
+        self.shadow_n(10, d, "APPROVE", "grok-x", 10)         # no receipt: pending
+        self.shadow_n(11, e, "APPROVE", "grok-x", 11)         # #11's verdict in another repo
+        self.receipt_n(11, e, "REQUEST_CHANGES", 100, 12, repo="other/repo")
+        statements = []
+        real_open = stats.read_only
+
+        def traced(*args, **kwargs):
+            con = real_open(*args, **kwargs)
+            con.set_trace_callback(statements.append)
+            return con
+        with mock.patch.object(stats, "read_only", traced):
+            got = self.outcomes()
+        self.assertEqual(len([s for s in statements if "review_receipts" in s]), 1, statements)
+        with mock.patch.object(stats, "IN_BATCH", 2):             # bounded batches: same answer
+            self.assertEqual(self.outcomes(), got)
+        self.assertEqual((got["shadowed"], got["paired"], got["agreed"]), (6, 4, 2))
+        self.assertEqual(got["models"], {"grok-x": {"shadowed": 5, "paired": 3, "agreed": 1},
+                                         "mini-y": {"shadowed": 1, "paired": 1, "agreed": 1}})
+        self.assertEqual([case["pr"] for case in got["blocked_approved"]], [8])
+        self.assertEqual(got["approved_blocked"], [])
+        shown = {pr: [g["real"] for g in stats.shadow_reviews_for(self.db, "acme/widgets", pr)[0]]
+                 for pr in (8, 9, 10, 11)}
+        self.assertEqual(shown, {8: ["approved"] * 3, 9: ["other"], 10: [None], 11: [None]})
+
     def test_citations_match_by_file_and_nearby_line(self):
         self.assertEqual(stats._match_findings(["a.py:10: x", "b.py: y", "c.py:5: v"],
                                                ["a.py:40: z", "./b.py:99: w", "c.py:15: u"]),
