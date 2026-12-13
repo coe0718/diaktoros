@@ -2710,7 +2710,7 @@ branch at another head, two PRs, a closed PR, an unreadable read) the run stays 
 the command prints what it found. `--dry-run` only inspects.
 
 Before any stage writes, `continue` re-authorizes the fix against live policy exactly as the
-seat's own `open_pr` is (`broker.authorize_issue_fix`, #1051): issue fixes must still be on (the
+seat's own `open_pr` is (`broker.issue_prs.authorize_issue_fix`, #1051): issue fixes must still be on (the
 operator's switch, which needs `unattended_fixer_push`), the reader, reviewer and fixer must be
 distinct verified accounts, and the issue must still be an open issue by an allowlisted author with
 the maintainer's fix label and no unmet prerequisite. Opening the PR also obeys the seat's

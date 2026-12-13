@@ -19,6 +19,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_fixer_answers as fa  # noqa: E402
 from diaktoros import broker, config, explain, gate, github_app, review_kick, state as state_mod  # noqa: E402
+from diaktoros.broker import issue_prs  # noqa: E402
 from diaktoros import routes, watch_mode  # noqa: E402
 from diaktoros import handoff_prune, merge_only  # noqa: E402
 
@@ -265,7 +266,7 @@ class AppReviewer(AppSeat):
 
     def test_an_issue_fixs_pr_is_not_requested_for_an_app_reviewer(self):
         with mock.patch.object(broker, "_write", side_effect=AssertionError("no request")):
-            broker.request_issue_pr_review(self.loop, repo=fa.REPO, pr=9, login="fix")
+            issue_prs.request_issue_pr_review(self.loop, repo=fa.REPO, pr=9, login="fix")
         audit = (Path(self.loop["state_dir"]) / "broker-audit.jsonl").read_text()
         self.assertIn('"operation": "request_review"', audit)
 

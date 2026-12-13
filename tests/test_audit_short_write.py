@@ -11,6 +11,7 @@ from unittest import mock
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from diaktoros import broker, safe_push  # noqa: E402
+from diaktoros.broker import issue_prs  # noqa: E402
 
 
 def short_write(real_write=os.write):
@@ -44,7 +45,7 @@ class AuditShortWriteTests(unittest.TestCase):
                 mock.patch.object(broker, "_signed", return_value="body"), \
                 mock.patch.object(broker.os, "write", short_write()):
             with self.assertRaisesRegex(OSError, "short audit write"):
-                broker.post_issue_comment(self.loop, repo="o/r", number=3, login="fixer",
+                issue_prs.post_issue_comment(self.loop, repo="o/r", number=3, login="fixer",
                                           body="could not fix")
         self.assertEqual(self.audit.read_text(), "")
 
