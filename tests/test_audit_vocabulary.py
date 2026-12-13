@@ -19,6 +19,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from _audit_trees import forget as tearDownModule  # noqa: F401  (frees the cached trees)
 from _audit_writers import ROOT, Unresolved, Writers
 from diaktoros import broker, config, desktop_api, gh
 from diaktoros.broker import filing

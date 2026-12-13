@@ -24,7 +24,9 @@ from pathlib import Path
 # The argument reader lives in tools/audit_args.py, off the test paths, so the host's base-failure
 # proof runs a PR's tests against the base's reader, not the PR's (#2784 review F2).
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from audit_args import Unresolved, bindings, constant, module_bindings, passed  # noqa: E402
+from audit_args import Unresolved, bindings, constant, passed  # noqa: E402
+
+import _audit_trees  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -58,45 +60,27 @@ class Writers:
             sources = [(str(path), path.read_text())
                        for path in sorted((ROOT / 'diaktoros').rglob('*.py'))]
         self.defs, self.calls, self.consts, self.audits = {}, {}, {}, []
-        trees = [ast.parse(text, filename) for filename, text in sources]
+        # Each file's tree, bindings and index are made once per process (``_audit_trees``).
+        trees = [_audit_trees.parse(filename, text) for filename, text in sources]
         # A guard's list is a module tuple only if nothing anywhere binds its name again (seventh
         # review on #2587): ``ALLOWED += ('intruder',)`` or another module's ``ALLOWED``. A
         # name bound more than once is not a constant, so a guard naming it fails closed.
-        bound = module_bindings(trees, {'diaktoros'} | {Path(name).stem for name, _ in sources})
-        for tree in trees:
-            # A bare ``_audit(...)`` in a module with its own ``_audit`` (``safe_push``'s, which
-            # takes a record dict) calls that one: its records are read as dicts (``written``).
-            own = any(isinstance(node, _SCOPES) and node.name == '_audit'
-                      and 'role' not in [a.arg for a in node.args.args + node.args.kwonlyargs]
-                      for node in tree.body)
-            self.audits += [(call, fn) for call, fn in self._audit_calls(tree)
-                            if not (own and isinstance(call.func, ast.Name))]
+        bound = _audit_trees.bindings(sources, frozenset(
+            {'diaktoros'} | {Path(name).stem for name, _ in sources}))
+        for (filename, text), tree in zip(sources, trees):
+            audits, defs, calls = _audit_trees.index(filename, text)
+            self.audits += audits
             for node in tree.body:
                 if isinstance(node, ast.Assign) and isinstance(node.value, ast.Tuple):
                     for target in node.targets:
                         if isinstance(target, ast.Name) and constant(bound, target.id):
                             self.consts[target.id] = node.value
-            self._index(tree, None)
+            for key, nodes in defs.items():
+                self.defs.setdefault(key, []).extend(nodes)
+            for key, pairs in calls.items():
+                self.calls.setdefault(key, []).extend(pairs)
 
-    def _audit_calls(self, node, fn=None):
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, ast.Call) and self.name(child.func) == '_audit':
-                yield child, fn
-            yield from self._audit_calls(child, child if isinstance(child, _SCOPES) else fn)
-
-    def _index(self, node, fn):
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                self.defs.setdefault(child.name, []).append(child)
-                self._index(child, child)
-                continue
-            if isinstance(child, ast.Call):
-                self.calls.setdefault(self.name(child.func), []).append((child, fn))
-            self._index(child, fn)
-
-    @staticmethod
-    def name(func):
-        return getattr(func, 'attr', getattr(func, 'id', ''))
+    name = staticmethod(_audit_trees.name)
 
     @staticmethod
     def body(fn):
