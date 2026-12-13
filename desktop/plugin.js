@@ -406,6 +406,12 @@ function usePr(loop, pr) {
         !data.rulings.every(row => object(row) && head(row.head) && typeof row.verdict === 'string' && stamp(row.created)) ||
         !object(data.verdicts) || !Object.values(data.verdicts).every(count) ||
         !['turns_total', 'rulings_total'].every(key => count(data[key])) ||
+        // A maintainer's review grant (issue 2607): absent from an older host, null when none.
+        !(data.grant === undefined || data.grant === null || (object(data.grant) &&
+          ['by', 'author'].every(key => typeof data.grant[key] === 'string' &&
+            /^(?:[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?)?$/.test(data.grant[key])) &&
+          head(data.grant.head) && typeof data.grant.at === 'string' &&
+          /^(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)?$/.test(data.grant.at))) ||
         // The issue this number speaks for (#1301): absent when the ledger could not say.
         !(data.issue === undefined || data.issue === null || (Number.isSafeInteger(data.issue) && data.issue > 0)) ||
         (!data.ledger_available && data.issue !== undefined) ||
@@ -838,6 +844,15 @@ function Drawer({ loop, pr, onClose }) {
                     })
                   : null,
                 jsx(Section, { title: 'Why the loop did or did not react', children: decisionsBlock }),
+                d && d.grant
+                  ? jsx(Muted, {
+                      text:
+                        'Under a review grant from ' + (d.grant.by || 'a maintainer') + ': ' +
+                        (d.grant.author || 'its author') + "'s PR, granted at " + (d.grant.head || 'an unknown head') +
+                        (d.grant.at ? ' on ' + d.grant.at : '') +
+                        '. Served as review-only; the host never pushes to it.'
+                    }, 'grant')
+                  : null,
                 d && d.breach
                   ? jsx(Muted, {
                       text:

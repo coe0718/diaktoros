@@ -136,10 +136,13 @@ def loop_identities(loop: dict, *more: str | None, the: str = "") -> tuple[tuple
     return tuple(found), f"{', '.join(names[:-1])} and {names[-1]}"
 
 
-def _live_pr(loop: dict, repo: str, number: int, head: str, branch: str) -> dict:
+def _live_pr(loop: dict, repo: str, number: int, head: str, branch: str,
+             fork_ok: bool = False) -> dict:
     """The PR re-read as the reader right before a write: still this open, non-draft PR on the
     loop's base, at ``head``, on ``branch`` in this repository (no fork). It, or a denial; a PR
-    that can't be read is ``BrokerUnchecked`` (#1704), a failed check rather than a refusal."""
+    that can't be read is ``BrokerUnchecked`` (#1704), a failed check rather than a refusal.
+    ``fork_ok``: a write to the PR in this repository (a review, a comment), never to its head,
+    which a granted fork PR may get too (``review_grant.fork_granted``, #2607)."""
     current = gh.api(loop, f"/repos/{repo}/pulls/{number}", login=loop.get("read_token"))
     if not isinstance(current, dict):
         raise BrokerUnchecked("cannot verify live PR")
@@ -159,7 +162,9 @@ def _live_pr(loop: dict, repo: str, number: int, head: str, branch: str) -> dict
     if pr_head.get("ref") != branch or not branch or branch.startswith("-"):
         raise BrokerDenied("wrong destination branch")
     if (pr_head.get("repo") or {}).get("full_name") != repo:
-        raise BrokerDenied("fork head not permitted for credentialed writes")
+        from .. import review_grant
+        if not (fork_ok and review_grant.fork_granted(loop, current)):
+            raise BrokerDenied("fork head not permitted for credentialed writes")
     return current
 
 
@@ -191,7 +196,7 @@ def authorize(loop: dict, *, repo: str, number: int, head: str, role: str,
     if not login or not reader or not gh.credential_path(loop, login) or not gh.credential_path(loop, reader):
         raise BrokerDenied("explicit seat and read credential mappings required")
     _verify_identities(loop, *loop_identities(loop))
-    current = _live_pr(loop, repo, number, head, branch)
+    current = _live_pr(loop, repo, number, head, branch, fork_ok=role == "reviewer")
     if approve and (current.get("mergeable") is False or current.get("mergeable_state") == "dirty"):
         # #1243: on the read made right before the write, so a base that moved during the turn
         # is caught. Only a conflict GitHub computed counts; an uncomputed state (null) does not.
@@ -462,7 +467,7 @@ def authorize_adjudicator(loop: dict, *, repo: str, number: int, head: str, bran
     if not login:
         raise BrokerDenied("no adjudicator identity configured")
     _verify_identities(loop, *loop_identities(loop, login))
-    current = _live_pr(loop, repo, number, head, branch)
+    current = _live_pr(loop, repo, number, head, branch, fork_ok=review_only)
     user = current.get("user")
     author = user.get("login") if isinstance(user, dict) else None
     authors = {f.casefold() for f in loop.get("fixers") or () if isinstance(f, str)}

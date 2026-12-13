@@ -322,6 +322,33 @@ test('hold contract: malformed nested provenance identity actions and secret pro
   h.dispose()
 })
 
+// #2607: a granted PR's drawer names the grant and its grantor; an ungranted PR's says nothing of
+// one, and a grant whose names or head are of another shape never reaches the cache.
+test('pr drawer: a review grant names its grantor, an ungranted PR has none, a bad grant is refused', async () => {
+  const { h, data } = await holdDrawer()
+  const grant = { by: 'maint-human', author: 'outside-dev', head: 'abcdef1', at: '2026-12-13T10:00:00Z' }
+  const granted = { ...structuredClone(data), grant }
+  h.respond(granted); assert.equal(await h.options.pr.queryFn(), granted)
+  h.queries.pr = h.good(granted); h.render('page')
+  const drawer = () => h.text(h.flatten(h.tree()).filter(node => node.type === 'Dialog'))
+  assert.match(drawer(), /Under a review grant from maint-human: outside-dev's PR, granted at abcdef1 on 2026-12-13T10:00:00Z\. Served as review-only; the host never pushes to it\./)
+  for (const none of [null, undefined]) {
+    const plain = { ...structuredClone(data), grant: none }
+    h.respond(plain); assert.equal(await h.options.pr.queryFn(), plain)
+    h.queries.pr = h.good(plain); h.render('page')
+    assert.doesNotMatch(drawer(), /review grant/)
+  }
+  const withheld = { ...structuredClone(data), grant: { by: '', author: '', head: '', at: '' } }
+  h.queries.pr = h.good(withheld); h.render('page')
+  assert.match(drawer(), /Under a review grant from a maintainer: its author's PR, granted at an unknown head\./)
+  for (const bad of [{ ...grant, by: 'ghp_x y' }, { ...grant, author: '/home/me' }, { ...grant, head: 'b'.repeat(40) },
+    { ...grant, at: 'yesterday' }, { ...grant, by: 7 }, 'granted', []]) {
+    h.respond({ ...structuredClone(data), grant: bad })
+    await assert.rejects(h.options.pr.queryFn(), /Invalid pr response/)
+  }
+  h.dispose()
+})
+
 // #674: the host's structured ledger holds (CI, provider window, daily cap) keep one pairing each.
 // A bounded CI wait is after_event_or_timeout; a red head's hold, and a fixer's red head whose
 // turn order alone is bounded, are after_event (#2398 F3).

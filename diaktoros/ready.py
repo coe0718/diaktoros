@@ -23,8 +23,8 @@ gates, as everywhere else. Branch protection is not read; ``mergeable_state`` ``
 """
 from __future__ import annotations
 
-from . import (behind_declined, ci, config, explain, gate, gh, ruled_round, ruled_unchecked,
-               stale_approval, transition)
+from . import (behind_declined, ci, config, explain, gate, gh, review_grant, ruled_round,
+               ruled_unchecked, stale_approval, transition)
 from .gate import failures as gate_failures
 
 # GitHub mergeable_state values that leave a PR mergeable (``unstable`` is only a non-required
@@ -454,14 +454,19 @@ def build(loop: dict, st, prs: list[dict], reads: dict) -> tuple[list[dict], lis
     """``(ready in merge order, excluded)`` from the open PRs and per-number reads.
 
     ``reads[number]`` is ``{"reviews", "ci", "detail", "files"}`` (``files``: names, or None when
-    unreadable). Each ready entry is ``{"number","title","after":[...],"note"}``; each excluded
-    one is ``{"number","title","why":[...]}``.
+    unreadable). Each ready entry is ``{"number","title","after":[...],"note","grant"}``; each
+    excluded one is ``{"number","title","why":[...],"grant"}``. ``grant``: who granted a review
+    of an outsider's PR (``review_grant.by_whom``, #2607), or ``""``.
     """
     out, kinds = build_kinds(loop, st, prs, reads)
-    titles = {p["number"]: str(p.get("title") or "")[:80] for p in prs
-              if isinstance(p, dict) and isinstance(p.get("number"), int)}
-    excluded = [{"number": n, "title": titles.get(n, ""), "why": [text for _k, text in why]}
-                for n, why in sorted(kinds.items()) if why]
+    listed = [p for p in prs if isinstance(p, dict) and isinstance(p.get("number"), int)]
+    titles = {p["number"]: str(p.get("title") or "")[:80] for p in listed}
+    grants = {p["number"]: review_grant.by_whom(
+        loop, st, p["number"], str((p.get("user") or {}).get("login") or "").lower()) for p in listed}
+    for entry in out:
+        entry["grant"] = grants.get(entry["number"], "")
+    excluded = [{"number": n, "title": titles.get(n, ""), "why": [text for _k, text in why],
+                 "grant": grants.get(n, "")} for n, why in sorted(kinds.items()) if why]
     return out, excluded
 
 
@@ -575,10 +580,13 @@ def _with_parents(loop: dict, prs: list[dict], numbers: set[int]) -> set[int]:
 FILE = "ready-set.json"
 
 
-def _outcome(numbers: list[int]) -> str:
+def _outcome(numbers: list[int], grants: dict | None = None) -> str:
+    """The ready-set notice's words; a granted PR names its grant (#2607)."""
     if not numbers:
         return "nothing is ready to merge now"
-    return "ready to merge, in order: " + ", ".join(f"#{n}" for n in numbers)
+    grants = grants or {}
+    return "ready to merge, in order: " + ", ".join(
+        f"#{n} ({grants[n]})" if grants.get(n) else f"#{n}" for n in numbers)
 
 
 def sweep(loop: dict, st, log=lambda _msg: None) -> bool:
@@ -598,6 +606,7 @@ def sweep(loop: dict, st, log=lambda _msg: None) -> bool:
         log(f"ready set unreadable: {error}")
         return False
     numbers = [e["number"] for e in ready]
+    grants = {e["number"]: e.get("grant") or "" for e in ready}
     path = st.dir / FILE
     with st.locked():
         memory = st.kv_get(path, {})
@@ -607,6 +616,6 @@ def sweep(loop: dict, st, log=lambda _msg: None) -> bool:
         return False                                  # first run, or nothing changed
     observer.notify(loop, st, "ready_set", numbers[0] if numbers else 0, "",
                     identity=f"{','.join(map(str, numbers)) or 'none'}#{int(time.time())}",
-                    outcome=_outcome(numbers), next_turn="you merge" if numbers else "")
-    log(f"ready set changed: {_outcome(numbers)}")
+                    outcome=_outcome(numbers, grants), next_turn="you merge" if numbers else "")
+    log(f"ready set changed: {_outcome(numbers, grants)}")
     return True
