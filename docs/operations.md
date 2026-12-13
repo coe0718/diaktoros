@@ -148,6 +148,9 @@ What it reviews is what a webhook loop would, and no more:
   id lasts only while the loop is untouched: any `arm` or `arm --pause` ends it, so a start by
   id never undoes an operator's pause. When that start is refused, `hermes dk start` says what
   the loop under that id is now (paused, live, or unreadable) and does not call it its own.
+  A plain `init` on the sweep is armed at install whatever an earlier install of the same id
+  left behind: `uninstall` removes the pause flag, and `init` writes its own over one that is
+  still there. Only `init` does: `set` moving a loop onto the sweep keeps that loop's pause.
   The loop's state keeps that moment, so a pull request opened before the watchdog's first run,
   or before its first run that could list the repository, is still new. GitHub records an
   opening to the second, so "after" means in the second of the arming or later: a pull request
