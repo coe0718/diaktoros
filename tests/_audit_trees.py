@@ -7,10 +7,15 @@ and its call index depend on its text alone, and its bindings on its text and th
 module names, so they are cached on exactly those keys. Every ``Writers`` still sees every file,
 and a changed file or module set is a different key. The cached trees and lists are only read:
 ``Writers`` copies the lists it extends.
+
+The cache holds millions of AST nodes, and every later garbage collection walks them, which made
+each test module after it in the same process several times slower. So a module that builds
+``Writers`` calls ``forget()`` in its ``tearDownModule``.
 """
 from __future__ import annotations
 
 import ast
+import gc
 import sys
 from collections import Counter
 from functools import lru_cache
@@ -78,3 +83,10 @@ def index(filename: str, text: str):
     defs, calls = {}, {}
     _index(tree, None, defs, calls)
     return audits, defs, calls
+
+
+def forget() -> None:
+    """Drop every cached tree, so the modules run after this one do not carry them."""
+    for cached in (parse, _file_bindings, index):
+        cached.cache_clear()
+    gc.collect()
