@@ -20,6 +20,7 @@ from . import common as cli_common
 from . import install as cli_install
 from . import seat_flags
 from . import setup_fixer
+from . import setup_sweep
 from .prompts import HALF_INSTALLED, STOPPED, _agree, _ask
 from ..config import install_marker
 from ..config import lists
@@ -230,7 +231,9 @@ def _setup_init_argv(args, repo: str, loop_id: str, interactive: bool) -> tuple[
     if (admin and not has_app(admin)
             and util.login_key(admin) not in {util.login_key(x) for x in (reviewer, fixer, reader) if x}):
         admin_file = ask(args.admin_token_file, f"token file for {admin}")
-    argv = ["init", f"--repo={repo}", f"--id={loop_id}", f"--reviewer={reviewer}",
+    # --held: a loop on the sweep is not live until this setup's arm step says so (#3017).
+    under = getattr(args, "held_as", "") or ""
+    argv = ["init", f"--held-as={under}" if under else "--held", f"--repo={repo}", f"--id={loop_id}", f"--reviewer={reviewer}",
             f"--reviewer-profile={reviewer_profile}", f"--read-token={reader}", f"--host={host}",
             f"--attribution={attribution}", f"--review-after-ci={after_ci}", *fixer_argv]
     for login, file in ((reviewer, reviewer_file), (fixer, fixer_file), (reader, reader_file),
@@ -461,6 +464,12 @@ def _setup_loop(args, repo: str, loop_id: str,
     print("\n2. The loop")
     existing = (config.config_dir() / f"{loop_id}.json").exists()
     admin = args.admin_token or ""
+    if existing and getattr(args, "new", False):
+        # #3024 review F3: the caller acts on the loop this run makes, so one that is there
+        # is not kept. One that appears after this look is refused by `init`, under its lock.
+        print(f"   ❌ loop {loop_id!r} is already there, and --new installs one or stops. "
+              f"Nothing was changed; see `hermes dk status --loop {loop_id}`")
+        return 2, admin
     if existing:
         unfinished = bool(install_marker.state(loop_id))
         try:        # an unfinished one is read to see whose it is, as a listing reads it
@@ -660,8 +669,9 @@ def _armed_current(rows: dict) -> bool:
 
 def _arm_step(args, loop_id: str, admin: str, interactive: bool) -> int:
     loop = config.load_id(loop_id)
-    if setup_fixer.live_on_the_sweep(loop):       # armed when installed: nothing to ask
-        return 0
+    swept = setup_sweep.arm_step(args, loop, interactive, _verb)
+    if swept is not None:                         # on the sweep: no hooks to arm (#3017)
+        return swept
     rows = _resume_rows(loop)
     if _armed_current(rows):
         print("   ⏭  skipped arm: armed in the onboarding record, and the hooks are still "
