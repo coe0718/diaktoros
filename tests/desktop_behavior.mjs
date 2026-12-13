@@ -2296,7 +2296,7 @@ test('page: switching loops closes an open confirmation, and its stale confirm s
   assert.equal(h.retryCalls.length, 0, 'nor does it post once its loop is shown again')
 })
 
-test('page: a closed or replaced confirmation\'s kept confirm posts nothing', async () => {
+test('page: a closed or replaced confirmation\'s kept confirm and close act on nothing', async () => {
   const h = await twoLoopPage()
   h.retryAnswer(REARMED)
   retryButtons(h)[0].props.onClick()
@@ -2309,6 +2309,13 @@ test('page: a closed or replaced confirmation\'s kept confirm posts nothing', as
   retryButtons(h)[0].props.onClick()
   await replaced.props.onConfirm()
   assert.equal(h.retryCalls.length, 0, 'a dialog opened again over it posts nothing')
+  replaced.props.onClose()
+  assert.ok(dialogOf(h), 'its kept close leaves the dialog opened over it')
+  pickLoop(h, 'gadgets')
+  pickLoop(h, 'widgets')
+  retryButtons(h)[0].props.onClick()
+  replaced.props.onClose()
+  assert.ok(dialogOf(h), 'also after a switch and return')
   await dialogOf(h).props.onConfirm()
   assert.equal(h.retryCalls.length, 1, 'the open one posts once')
   await dialogOf(h)?.props.onConfirm()

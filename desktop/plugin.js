@@ -1909,9 +1909,10 @@ function Page() {
     openRetry.current = target
     setPendingRetry(target)
   }
-  const closeRetry = () => {
-    openRetry.current = null
-    setPendingRetry(null)
+  // A close is for its own dialog: one an older render kept leaves a newer dialog open (#3037).
+  const closeRetry = target => {
+    if (openRetry.current === target) openRetry.current = null
+    setPendingRetry(current => current === target ? null : current)
   }
   const confirmRetry = async () => {
     const target = pendingRetry
@@ -1971,7 +1972,7 @@ function Page() {
     confirmLabel: 'Retry run',
     busyLabel: 'Re-arming…',
     cancelLabel: 'Cancel',
-    onClose: closeRetry,
+    onClose: () => closeRetry(retryTarget),
     onConfirm: confirmRetry
   }) : null
   const shownAnswer = retryAnswer && retryAnswer.loop === loop ? retryAnswer : null
