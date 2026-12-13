@@ -37,6 +37,7 @@ from diaktoros import (  # noqa: E402
     gh,
     merge_check,
     observer,
+    open_behind,
     review_asks,
     review_grant,
     review_kick,
@@ -436,6 +437,10 @@ def decide(payload: dict, reconsider: str | None = None) -> None:
     on_record = bounce.handed_off(loop, where, head, reviews)
     recovered = payload.get(review_kick.RECOVERED) is True
     own = by_author(loop, sender, author)
+    behind = open_behind.hand_off(loop, st, payload, number, head, author, current,
+                                  explicit or on_record)
+    if behind:
+        silence(behind)
     why = bounced(loop, number, head, author, rounds,
                   held=own and not explicit and authors_handoff(action, recovered, on_record))
     # Decided: only now is the handoff acted on (round 15), so a decision the ledger cut short

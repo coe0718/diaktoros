@@ -1,0 +1,245 @@
+"""#3015: a loop PR that opens behind its base is brought up to date before its review starts.
+
+The reviewer gate hands such a PR to ``open_behind``'s detached step and queues no review on the
+stale head; the step merges the base in (the sweep's own merge, mocked here: ``base_merge`` and
+``watch_conflicts`` have their own tests) and then asks for the review at the PR's head as it
+now is. GitHub is mocked; nothing real is touched.
+"""
+from __future__ import annotations
+
+import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import contextlib
+import io
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from diaktoros import base_merge, open_behind, review_kick, state as state_mod  # noqa: E402
+from diaktoros import watch_conflicts  # noqa: E402
+from scripts import gate_reviewer  # noqa: E402
+
+OLD, NEW = "a" * 40, "b" * 40
+
+
+def pr(head=OLD, state="behind", author="fixer", **changes):
+    return {"number": 7, "state": "open", "head": {"sha": head, "ref": "fix-7"},
+            "base": {"ref": "main"}, "user": {"login": author}, "draft": False,
+            "mergeable_state": state, "title": "T", "html_url": "u"} | changes
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
+        self.addCleanup(temp.cleanup)
+        self.loop = {"id": "w", "repo": "acme/widgets", "base": "main", "fixers": ["fixer"],
+                     "reviewers": ["reviewer"], "reviewer_seat": "reviewer",
+                     "review_only": ["owner"], "update_behind": True,
+                     "review_only_update": True, "state_dir": temp.name,
+                     "seats": {"reviewer": {"login": "reviewer", "route": "r"}}, "cap": 3}
+        self.st = state_mod.LoopState(self.loop)
+        self.spawned = []
+        patch = mock.patch.object(open_behind, "WAIT_S", 0)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for target, name, kw in (
+                (open_behind, "_spawn", {"side_effect": lambda loop, n, h: self.spawned.append((n, h)) or True}),
+                (review_kick, "owe", {"return_value": "tok"}),
+                (review_kick, "concluded", {})):
+            patch = mock.patch.object(target, name, **kw)
+            setattr(self, name.strip("_"), patch.start())
+            self.addCleanup(patch.stop)
+
+
+class Gate(Base):
+    def run_gate(self, action, *reads, sender="fixer", extra=None):
+        payload = {"action": action, "number": 7,
+                   "pull_request": pr(author=reads[0]["user"]["login"]),
+                   "sender": {"login": sender}, "requested_reviewer": {"login": "reviewer"},
+                   **(extra or {})}
+        output = io.StringIO()
+        with (mock.patch.object(gate_reviewer.sys, "stdin", io.StringIO(json.dumps(payload))),
+              contextlib.redirect_stdout(output),
+              mock.patch.object(gate_reviewer.gate, "context", return_value=(self.loop, self.st)),
+              mock.patch.object(gate_reviewer.gh, "pr", side_effect=list(reads)) as live,
+              mock.patch.object(gate_reviewer.gate, "fetch_reviews", return_value=[]),
+              mock.patch.object(gate_reviewer.gate, "drain_seat"),
+              mock.patch.object(gate_reviewer.gate, "block_pr_agent",
+                                side_effect=lambda *a, **kw: gate_reviewer.silence()) as block,
+              mock.patch.object(gate_reviewer.observer, "notify")):
+            try:
+                gate_reviewer.main()
+            except SystemExit as exc:
+                self.assertEqual(exc.code, 0)
+        return block, live
+
+    def test_a_pr_that_opens_behind_queues_no_review_and_is_handed_over(self):
+        for action in sorted(open_behind.ACTIONS):
+            with self.subTest(action=action):
+                self.spawned.clear()
+                block, _ = self.run_gate(action, pr())
+                block.assert_not_called()
+                self.assertEqual(self.spawned, [(7, OLD)])
+                self.owe.assert_called_with(self.loop, 7, OLD)
+                self.assertTrue(open_behind.pending(self.st, 7, OLD))
+
+    def test_mergeability_not_computed_is_read_once_more(self):
+        block, live = self.run_gate("opened", pr(state=None), pr(state="clean"))
+        block.assert_called_once()                   # up to date after all: reviewed now
+        self.assertEqual(live.call_count, 2)
+        self.assertEqual(self.spawned, [])
+        block, _ = self.run_gate("opened", pr(state="unknown"), pr(state="unknown"))
+        block.assert_not_called()                    # still unknown: the step waits for it
+        self.assertEqual(self.spawned, [(7, OLD)])
+
+    def test_an_up_to_date_or_conflicting_pr_is_reviewed_as_before(self):
+        for state in ("clean", "blocked", "dirty", "unstable"):
+            with self.subTest(state=state):
+                block, _ = self.run_gate("opened", pr(state=state))
+                block.assert_called_once()
+        self.assertEqual(self.spawned, [])
+        self.owe.assert_not_called()
+
+    def test_with_the_setting_off_the_review_starts_on_the_stale_head(self):
+        self.loop["update_behind"] = False
+        block, _ = self.run_gate("opened", pr())
+        block.assert_called_once()
+        self.assertEqual(self.spawned, [])
+
+    def test_a_review_only_pr_follows_review_only_update(self):
+        block, _ = self.run_gate("opened", pr(author="owner"), sender="owner")
+        block.assert_not_called()
+        self.loop["review_only_update"] = False
+        open_behind._mark(self.st, 7, None)
+        block, _ = self.run_gate("opened", pr(author="owner"), sender="owner")
+        block.assert_called_once()
+
+    def test_a_request_while_the_step_runs_waits_for_it(self):
+        open_behind._mark(self.st, 7, OLD)
+        block, _ = self.run_gate("review_requested", pr(), sender="fixer")
+        block.assert_not_called()
+        self.assertEqual(self.spawned, [])            # nothing started twice
+        open_behind._mark(self.st, 7, None)
+        block, _ = self.run_gate("review_requested", pr(), sender="fixer")
+        block.assert_called_once()
+
+    def test_the_steps_own_request_is_reviewed(self):
+        open_behind._mark(self.st, 7, OLD)
+        block, _ = self.run_gate("review_requested", pr(), extra={review_kick.RECOVERED: True})
+        block.assert_called_once()
+
+    def test_a_step_that_cannot_start_leaves_the_review_to_go_ahead(self):
+        self._spawn = mock.patch.object(open_behind, "_spawn", return_value=False)
+        with self._spawn:
+            block, _ = self.run_gate("opened", pr())
+        block.assert_called_once()
+        self.concluded.assert_called_once_with(self.loop, 7, OLD, "tok")
+        self.assertFalse(open_behind.pending(self.st, 7, OLD))
+
+    def test_an_unrecordable_owed_review_is_not_handed_over(self):
+        self.owe.side_effect = OSError("disk")
+        block, _ = self.run_gate("opened", pr())
+        block.assert_called_once()
+        self.assertEqual(self.spawned, [])
+
+
+class HandOff(Base):
+    def hand_off(self, action="opened", live=None, decided=False, author="fixer"):
+        return open_behind.hand_off(self.loop, self.st, {"action": action}, 7, OLD, author,
+                                    live or pr(), decided)
+
+    def test_a_handoff_or_an_explicit_request_is_never_held(self):
+        open_behind._mark(self.st, 7, OLD)
+        self.assertEqual(self.hand_off("review_requested", decided=True), "")
+        self.assertEqual(self.hand_off("opened", decided=True), "")
+        self.assertIn("is being brought up to date", self.hand_off("review_requested"))
+
+    def test_a_granted_pr_is_never_handed_over(self):
+        with mock.patch.object(open_behind.review_grant, "granted_only", return_value=True):
+            self.assertEqual(self.hand_off(author="outsider"), "")
+        self.assertEqual(self.spawned, [])
+
+    def test_a_mark_lapses(self):
+        open_behind._mark(self.st, 7, OLD)
+        self.assertTrue(open_behind.pending(self.st, 7, OLD))
+        self.assertFalse(open_behind.pending(self.st, 7, NEW))
+        with mock.patch.object(open_behind.time, "time", return_value=time.time() + open_behind.MARK_S + 1):
+            self.assertFalse(open_behind.pending(self.st, 7, OLD))
+
+
+class Step(Base):
+    def setUp(self):
+        super().setUp()
+        self.kick = mock.patch.object(review_kick, "kick", return_value=True).start()
+        self.addCleanup(mock.patch.stopall)
+        open_behind._mark(self.st, 7, OLD)
+
+    def step(self, *reads):
+        with mock.patch.object(open_behind.gh, "pr", side_effect=list(reads)):
+            return open_behind.run(self.loop, self.st, 7, OLD)
+
+    def test_a_behind_pr_is_merged_then_reviewed_on_the_merged_head(self):
+        with mock.patch.object(base_merge, "update", return_value=NEW) as update:
+            got = self.step(pr(), pr(NEW, state="clean"))
+        update.assert_called_once()
+        self.assertEqual(update.call_args.args[2:4], (7, OLD))
+        self.assertEqual(got, NEW)
+        self.kick.assert_called_once()
+        self.assertEqual(self.kick.call_args.args[2:4], (NEW, "fixer"))
+        self.assertIs(self.kick.call_args.kwargs["recovered"], True)
+        self.assertFalse(open_behind.pending(self.st, 7, OLD))
+
+    def test_a_review_only_pr_gets_the_review_only_merge(self):
+        with mock.patch.object(watch_conflicts, "_review_only_next") as merge, \
+                mock.patch.object(base_merge, "update") as update:
+            got = self.step(pr(author="owner"), pr(NEW, author="owner", state="clean"))
+        merge.assert_called_once()
+        update.assert_not_called()
+        self.assertEqual(got, NEW)
+
+    def test_mergeability_is_waited_for_once(self):
+        with mock.patch.object(base_merge, "update", return_value=NEW) as update:
+            got = self.step(pr(state="unknown"), pr(), pr(NEW, state="clean"))
+        update.assert_called_once()
+        self.assertEqual(got, NEW)
+
+    def test_a_pr_not_behind_is_reviewed_as_it_is(self):
+        for state in ("clean", "dirty", "unknown"):
+            with self.subTest(state=state), mock.patch.object(base_merge, "update") as update:
+                self.kick.reset_mock()
+                got = self.step(pr(state=state), pr(state=state))
+                update.assert_not_called()
+                self.assertEqual(got, OLD)
+                self.assertEqual(self.kick.call_args.args[2], OLD)
+
+    def test_a_merge_that_is_not_made_still_asks_for_the_review(self):
+        with mock.patch.object(base_merge, "update", side_effect=RuntimeError("boom")):
+            got = self.step(pr(), pr())
+        self.assertEqual(got, OLD)
+        self.assertEqual(self.kick.call_args.args[2], OLD)
+        with mock.patch.object(base_merge, "update", return_value=""):    # declined: not clean
+            self.assertEqual(self.step(pr(), pr()), OLD)
+
+    def test_a_moved_or_unreadable_pr_is_left_to_the_sweep(self):
+        for live in (None, pr(NEW)):
+            with self.subTest(live=live):
+                self.kick.reset_mock()
+                self.assertEqual(self.step(live), "")
+                self.kick.assert_not_called()
+                self.assertFalse(open_behind.pending(self.st, 7, OLD))
+
+    def test_the_watchdog_runs_the_step(self):
+        with mock.patch.object(open_behind, "run") as step:
+            open_behind.from_watchdog([self.loop], f"7:{OLD}")
+        step.assert_called_once()
+        self.assertEqual(step.call_args.args[2:], (7, OLD))
+
+
+if __name__ == "__main__":
+    unittest.main()
