@@ -21,6 +21,7 @@ import time
 from urllib.parse import quote
 
 from . import attribution, broker, config, conflict_person, gh, plain_archive, scope_lock, util
+from .broker import issue_prs
 from .config import host_guards
 
 MAX_FILES = 24
@@ -879,14 +880,14 @@ def _absent_branch(loop: dict, ref_path: str, branch: str, login: str) -> None:
 
 
 def _authorize_fix(loop: dict, repo: str, number: int, batch) -> str:
-    """``broker.authorize_issue_fix`` of the issue, then of each batch member (#2565); the
+    """``issue_prs.authorize_issue_fix`` of the issue, then of each batch member (#2565); the
     fixer's login. A batch's primary is held to the plan-first rule as its members are, in the
     same read (#3012 review round 2, F7), and its refusal is a plain denial: a batch never
     publishes a plan-first issue. A single issue's plan-first rule is left to ``open_pr``, as
     before: its pushed fix can still be posted as its plan."""
     from . import fix_batch
     try:
-        login = broker.authorize_issue_fix(loop, repo=repo, number=number, plan_first=bool(batch))
+        login = issue_prs.authorize_issue_fix(loop, repo=repo, number=number, plan_first=bool(batch))
     except broker.PlanRequired as exc:
         raise broker.BrokerDenied(f"batch primary #{number}: {exc}") from None
     fix_batch.authorize_members(loop, repo, batch)
@@ -913,7 +914,7 @@ def open_branch(loop: dict, *, repo: str, number: int, base: str, branch: str,
     """Push an issue fix (#214) to the new branch ``branch``: one commit on ``base``, topped by
     ``_catch_up``'s clean, workflow-free merge of the base's tip only if the base moved (#2606, #2686).
 
-    Authorized against the live issue (``broker.authorize_issue_fix``) before construction and
+    Authorized against the live issue (``issue_prs.authorize_issue_fix``) before construction and
     again just before the push. An existing branch (a second fix for the same issue) is refused,
     never overwritten, by two guards with different jobs:
 

@@ -18,6 +18,7 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from diaktoros import broker, config, gh  # noqa: E402
+from diaktoros.broker import issue_prs  # noqa: E402
 from diaktoros.broker import ruling_comment  # noqa: E402
 from diaktoros.run_supervisor import issue_inputs  # noqa: E402
 
@@ -67,7 +68,7 @@ class Identities(unittest.TestCase):
                    ("read", "review", "fix", "adj")),
         "triage": (lambda loop: broker.authorize_triage(loop, repo=REPO, number=7),
                    ("read", "triager")),
-        "issue fix": (lambda loop: broker.authorize_issue_fix(loop, repo=REPO, number=7),
+        "issue fix": (lambda loop: issue_prs.authorize_issue_fix(loop, repo=REPO, number=7),
                       ("read", "review", "fix")),
     }
 

@@ -16,6 +16,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from diaktoros import broker, continue_run, gh, safe_push  # noqa: E402
+from diaktoros.broker import issue_prs  # noqa: E402
 from diaktoros.state import ledger  # noqa: E402
 from diaktoros.cli import operations  # noqa: E402
 from diaktoros import config  # noqa: E402
@@ -45,9 +46,9 @@ class Continue(Base):
                 (gh, mock.patch.object(gh, "fetch", self.fetch)),
                 (gh, mock.patch.object(gh, "reviews_read", lambda loop, n, login=None:
                                        (self.reviews, ""))),
-                (broker, mock.patch.object(broker, "open_issue_pr", self.open_pr)),
-                (broker, mock.patch.object(broker, "request_issue_pr_review", self.request)),
-                (broker, mock.patch.object(broker, "authorize_issue_fix", self.authorize)),
+                (issue_prs, mock.patch.object(issue_prs, "open_issue_pr", self.open_pr)),
+                (issue_prs, mock.patch.object(issue_prs, "request_issue_pr_review", self.request)),
+                (issue_prs, mock.patch.object(issue_prs, "authorize_issue_fix", self.authorize)),
                 (safe_push, mock.patch.object(safe_push, "open_branch", self.no_push))):
             fake.start()
             self.addCleanup(fake.stop)
@@ -303,10 +304,10 @@ class Continue(Base):
                 self.assertEqual(self.fix()["state"], "pushed")
 
     def real_policy(self, live_issue):
-        """The real ``broker.authorize_issue_fix`` (#1051) with ``live_issue`` as the reader's
+        """The real ``issue_prs.authorize_issue_fix`` (#1051) with ``live_issue`` as the reader's
         read: the identities verify, no dependency holds."""
         stack = contextlib.ExitStack()
-        for patch in (mock.patch.object(broker, "authorize_issue_fix", self.real_authorize),
+        for patch in (mock.patch.object(issue_prs, "authorize_issue_fix", self.real_authorize),
                       mock.patch.object(broker, "_verify_identities", lambda *a, **k: None),
                       mock.patch.object(gh, "api", lambda *a, **k: live_issue),
                       mock.patch("diaktoros.issue_deps.hold", lambda loop, n: ("", False))):
@@ -314,12 +315,12 @@ class Continue(Base):
         return stack
 
     def live_policy(self, loop, live_issue):
-        """Run ``continue`` through the real ``broker.authorize_issue_fix`` (#1051): the
+        """Run ``continue`` through the real ``issue_prs.authorize_issue_fix`` (#1051): the
         identities verify, the reader sees ``live_issue``, no dependency holds."""
         with self.real_policy(live_issue):
             return continue_run.run(loop, self.sup, self.run_id)
 
-    real_authorize = staticmethod(broker.authorize_issue_fix)
+    real_authorize = staticmethod(issue_prs.authorize_issue_fix)
 
     def assert_refused(self, ok, lines, why):
         self.assertFalse(ok)
@@ -403,7 +404,7 @@ class Continue(Base):
         self.comments = comments
         args = argparse.Namespace(loop="widgets", run=self.run_id, dry_run=False, post_plan=True)
         with mock.patch.object(gh, "fetch", self.fetch_with(labelled)), self.real_policy(labelled), \
-                mock.patch.object(broker, "post_issue_comment", self.plan_comment), \
+                mock.patch.object(issue_prs, "post_issue_comment", self.plan_comment), \
                 mock.patch.object(config, "load_id", return_value=self.loop), \
                 mock.patch.object(operations, "_ledger_path", return_value=self.db), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -464,7 +465,7 @@ class Continue(Base):
                 second[0].join(1)       # it must wait for the first: it may not post meanwhile
             return self.plan_comment(loop, **kw)
         with mock.patch.object(gh, "fetch", self.fetch_with(labelled)), self.real_policy(labelled), \
-                mock.patch.object(broker, "post_issue_comment", compete):
+                mock.patch.object(issue_prs, "post_issue_comment", compete):
             first, _ = continue_run.post_plan(self.loop, self.sup, self.run_id)
             second[0].join(10)
         self.assertEqual((first, results), (True, [False]))
@@ -687,7 +688,7 @@ class Continue(Base):
             raise broker.BrokerDenied("review request failed")
         args = argparse.Namespace(loop="widgets", run=self.run_id, dry_run=False, post_plan=False)
         with mock.patch.object(gh, "fetch", self.fetch_with(issue())), self.real_policy(issue()), \
-                mock.patch.object(broker, "request_issue_pr_review", refused), \
+                mock.patch.object(issue_prs, "request_issue_pr_review", refused), \
                 mock.patch.object(gh, "issue_comments_read", lambda loop, n: ([], "")), \
                 mock.patch.object(config, "load_id", return_value=self.loop), \
                 mock.patch.object(operations, "_ledger_path", return_value=self.db), \
@@ -785,7 +786,7 @@ class Continue(Base):
         out = io.StringIO()
         with mock.patch.object(config, "load_id", return_value=off), \
                 mock.patch.object(operations, "_ledger_path", return_value=self.db), \
-                mock.patch.object(broker, "authorize_issue_fix", self.real_authorize), \
+                mock.patch.object(issue_prs, "authorize_issue_fix", self.real_authorize), \
                 contextlib.redirect_stdout(out):
             self.assertEqual(operations.cmd_continue(args), 2)
         self.assertIn("not authorized now", out.getvalue())
@@ -807,7 +808,7 @@ class Continue(Base):
         def boom(loop, **kw):
             self.writes.append("open_pr")
             raise broker.BrokerDenied("lost")
-        with mock.patch.object(broker, "open_issue_pr", boom):
+        with mock.patch.object(issue_prs, "open_issue_pr", boom):
             ok, _ = continue_run.run(self.loop, self.sup, self.run_id)
             self.assertFalse(ok)
             self.assertEqual(self.fix()["state"], "uncertain")
