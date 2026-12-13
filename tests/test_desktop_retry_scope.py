@@ -12,10 +12,11 @@ import sqlite3
 import time
 from unittest import mock
 
-from diaktoros import desktop_api, retry_action
+from diaktoros import config, desktop_api, retry_action, stats
 from diaktoros.run_supervisor import views
 from diaktoros.state import ledger
-from test_desktop_retry import HEAD, OTHER, Fixture
+from diaktoros.run_supervisor import FIXER_NOT_ADMITTED
+from test_desktop_retry import HEAD, MALFORMED, OTHER, Fixture
 
 
 class PageTargetsReadOnlyTheShownNumbers(Fixture):
@@ -72,6 +73,61 @@ class PageTargetsReadOnlyTheShownNumbers(Fixture):
         self.assertIn("pr IN (356)", runs_reads[0])
 
 
+class EveryCaseGetsTheUnfilteredVerdict(Fixture):
+    """Vex F1: each case the verdict depends on, visible beside a hidden PR with the same case."""
+    MOVED = "PR head moved before the review started"
+    targets = PageTargetsReadOnlyTheShownNumbers.targets
+
+    def cases(self, pr):
+        """One PR number per case, ``pr`` up: the same history at a shown and a hidden number."""
+        old = time.time() - 7200
+        self.row("failed", pr=pr, head=OTHER, created=old)                  # older head
+        self.row("failed", pr=pr, head=HEAD)                                # newest eligible head
+        self.row("failed", pr=pr + 1, head=HEAD, created=old)
+        self.row("failed", pr=pr + 1, head=MALFORMED)                       # malformed newest
+        self.row("cancelled", pr=pr + 2, seat="fixer", error=FIXER_NOT_ADMITTED)  # policy hold
+        self.row("cancelled", pr=pr + 3, error=self.MOVED)                  # superseded cancel
+        self.row("failed", pr=pr + 3, head=OTHER, created=old)
+        written = self.row("failed", pr=pr + 4)                             # write evidence
+        self.receipt(written["id"], "claimed")
+        self.row("failed", pr=pr + 4, seat="fixer", push_confirmed=1)
+        self.row("failed", pr=pr + 5, seat="issue_fixer", head=config.TRIAGE_HEAD)  # issue seats
+        self.row("failed", pr=pr + 5, seat="triage", head=config.TRIAGE_HEAD)
+        return set(range(pr, pr + 6))
+
+    def test_every_case_matches_the_whole_ledger(self):
+        shown, hidden = self.cases(400), self.cases(500)
+        everything = self.targets()
+        scoped = self.targets(shown)
+        self.assertEqual(scoped, {key: entry for key, entry in everything.items()
+                                  if key[0] in shown})
+        self.assertTrue({key[0] for key in everything} >= shown | hidden)
+        self.assertFalse({key[0] for key in scoped} & hidden)
+        verdicts = {(key[0], key[1], key[2]): entry["eligible"] for key, entry in scoped.items()}
+        self.assertTrue(verdicts[(400, "reviewer", HEAD[:7])])              # the cases differ
+        self.assertFalse(verdicts[(400, "reviewer", OTHER[:7])])
+        self.assertFalse(verdicts[(402, "fixer", HEAD[:7])])
+        self.assertFalse(verdicts[(404, "reviewer", HEAD[:7])])
+
+    def test_a_visible_pr_keeps_history_from_beyond_the_page(self):
+        # #356's newer head is on the page; its older failed head is pushed past it by newer rows.
+        self.row("failed", pr=356, head=OTHER, updated=time.time() - 3600, created=time.time() - 3600)
+        for pr in range(1, stats.NOW_PAGE + 1):
+            self.row("failed", pr=pr, head=HEAD, updated=time.time() - pr)
+        self.row("failed", pr=356, head=HEAD)
+        view = desktop_api.now_view("widgets")
+        shown = {run["pr"] for run in view["runs"]}
+        self.assertTrue(view["truncated"])
+        self.assertNotIn(OTHER[:7], [run["head"] for run in view["runs"] if run["pr"] == 356])
+        whole = self.targets()
+        for run in view["runs"]:
+            key = (run["pr"], run["seat"], run["head"], run["state"])
+            if key in whole:
+                self.assertEqual(run["retry"], whole[key], run)
+        self.assertEqual(self.targets(shown), {key: entry for key, entry in whole.items()
+                                               if key[0] in shown})
+
+
 class TheListingIsReadOncePerPage(Fixture):
     def many_failed_groups(self):
         for pr in range(300, 320):
@@ -89,6 +145,29 @@ class TheListingIsReadOncePerPage(Fixture):
         self.many_failed_groups()
         listing = {"at": time.time(), "numbers": list(range(300, 310))}
         with mock.patch.object(views, "open_listing", return_value=listing) as read:
+            runs = desktop_api.now_view("widgets")["runs"]
+        self.assertEqual(read.call_count, 1)
+        verdicts = {run["pr"]: run["retry"] for run in runs}
+        self.assertTrue(all(verdicts[pr]["eligible"] for pr in range(300, 310)))
+        for pr in range(310, 320):
+            self.assertFalse(verdicts[pr]["eligible"])
+            self.assertIn(f"PR #{pr} is not open", verdicts[pr]["reason"])
+
+    def stale(self, numbers):
+        return {"at": time.time() - 10 * views.WATCH_INTERVAL_S, "numbers": numbers}
+
+    def test_a_stale_listing_naming_the_pr_is_read_once_and_leaves_it_retryable(self):
+        self.many_failed_groups()
+        with mock.patch.object(views, "open_listing",
+                               return_value=self.stale(list(range(300, 320)))) as read:
+            runs = desktop_api.now_view("widgets")["runs"]
+        self.assertEqual(read.call_count, 1)
+        self.assertTrue(all(run["retry"]["eligible"] for run in runs))
+
+    def test_a_stale_listing_omitting_the_pr_is_read_once_and_refuses_it(self):
+        self.many_failed_groups()
+        with mock.patch.object(views, "open_listing",
+                               return_value=self.stale(list(range(300, 310)))) as read:
             runs = desktop_api.now_view("widgets")["runs"]
         self.assertEqual(read.call_count, 1)
         verdicts = {run["pr"]: run["retry"] for run in runs}
