@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -173,6 +174,19 @@ class NewestSelectionOnly(unittest.TestCase):
         shown = self.run_page("rapid")
         self.assertEmpty(shown["middle"], "Loading PR #2…")
         self.assertShows(shown["after"], 2)
+
+    def test_the_picker_and_download_are_keyboard_controls(self):
+        # #3045: a native, labelled select reports a keyboard choice with "change", the one event
+        # the viewer listens for on it; the download is a real button and the status line is
+        # announced. A click- or mouse-only handler on the picker would leave the keyboard out.
+        page = (SITE / "index.html").read_text()
+        self.assertIn('<label for="history-pick">', page)
+        self.assertIn('<select id="history-pick">', page)
+        self.assertIn('<button type="button" class="button" id="history-md" hidden>', page)
+        self.assertIn('id="history-meta" aria-live="polite"', page)
+        script = (SITE / "history.js").read_text()
+        self.assertEqual(re.findall(r'(\w+)\.addEventListener\("(\w+)"', script),
+                         [("download", "click"), ("pick", "change")])
 
     def test_a_missing_index_keeps_the_viewer_hidden(self):
         self.assertTrue(self.run_page("missingIndex")["after"]["hidden"])

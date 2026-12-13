@@ -132,7 +132,11 @@ class DeploySite(unittest.TestCase):
                          ["  group: pages", "  cancel-in-progress: false"])
 
     def test_the_poster_is_a_plain_webp_the_artifact_requires(self):
-        # #3044: the image the page used to unpack from base64 in poster.js, byte for byte.
+        # #3044: the image the page used to unpack from base64 in poster.js, byte for byte. The
+        # pinned hash is the decoded payload of poster.js at 3d47ca4d4d9a (this PR's base):
+        #   git show 3d47ca4d4d9a:docs/site/poster.js | python3 -c "import sys, re, base64, hashlib;
+        #   print(hashlib.sha256(base64.b64decode(re.search(r'base64,([^"]+)',
+        #   sys.stdin.read())[1])).hexdigest())"
         site = WORKFLOW.parents[2] / "docs" / "site"
         webp = (site.parent / "assets" / "diaktoros-poster.webp").read_bytes()
         self.assertEqual((webp[:4], webp[8:12], len(webp)), (b"RIFF", b"WEBP", 90072))
@@ -145,6 +149,22 @@ class DeploySite(unittest.TestCase):
         self.assertFalse((site / "poster.js").exists())
         for text in (page, self.text):
             self.assertNotRegex(text, r'poster\.js|DIAKTOROS_POSTER|id="diaktoros-poster"')
+
+    def test_the_poster_holds_its_space_without_script_or_a_fast_connection(self):
+        # #3044: the size attributes give the box its 2:1 shape before a byte arrives; CSS only
+        # scales it (width 100%, height auto), so nothing moves when it loads, and no script is
+        # needed to show it, its alt text or its caption.
+        page = (WORKFLOW.parents[2] / "docs" / "site" / "index.html").read_text()
+        figure = re.search(r'<figure class="shell poster-wrap">(.*?)</figure>', page, re.S)[1]
+        img = re.search(r"<img [^>]*>", figure)[0]
+        self.assertIn('width="1206" height="603"', img)
+        self.assertNotIn("loading=", img)                 # never deferred past the first view
+        self.assertRegex(img, r'alt="Diaktoros poster: [^"]+"')
+        self.assertIn('<figcaption class="poster-caption">', figure)
+        self.assertNotIn("<script", figure)
+        rule = re.search(r"\.poster-wrap img \{([^}]*)\}", page)[1]
+        self.assertIn("width: 100%;", rule)
+        self.assertIn("height: auto;", rule)
 
 
 if __name__ == "__main__":
