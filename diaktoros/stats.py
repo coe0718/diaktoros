@@ -356,14 +356,13 @@ def _now_run(row) -> dict:
             "since": row["updated"]}
 
 
-def now(db: Path, repo: str, at: float | None = None) -> dict | None:
-    """What the loop is doing right now, for the Desktop page: every live run (queued, running,
-    held, uncertain), the fixer runs the push policy cancelled (dead for their head until an
-    operator ``retry`` recovers them, which is a thing to act on now), and the last day's
-    failures, newest first. None when there is no ledger. Opened read-only.
+def now(db: Path, repo: str, at: float | None = None, page: bool = True) -> dict | None:
+    """What the loop is doing right now, for the Desktop: every live run (queued, running, held,
+    uncertain), the fixer runs the push policy cancelled (a retry recovers them) and the last
+    day's failures, newest first. None when there is no ledger. Opened read-only.
 
-    ``counts`` and ``total`` cover the whole set. ``runs`` is the newest ``NOW_PAGE`` of it;
-    ``truncated`` says it is a page, not everything (``total`` > ``len(runs)``).
+    ``counts`` and ``total`` cover the whole set. ``runs`` is its newest ``NOW_PAGE``, and
+    ``truncated`` says so; ``page`` False reads and formats no rows, for counts alone (#3038).
     """
     db = Path(db)
     if not db.exists():
@@ -374,7 +373,8 @@ def now(db: Path, repo: str, at: float | None = None) -> dict | None:
     try:
         con.row_factory = sqlite3.Row
         rows = con.execute(f"SELECT pr, seat, head, state, error, updated FROM runs WHERE {where} "
-                           "ORDER BY updated DESC LIMIT ?", (repo, *args, NOW_PAGE)).fetchall()
+                           "ORDER BY updated DESC LIMIT ?", (repo, *args, NOW_PAGE)
+                           ).fetchall() if page else []
         # ``held`` is the test ``_why`` makes: a waiting run whose error starts "held:".
         tally = con.execute("SELECT state, (state='waiting' AND substr(COALESCE(error,''),1,5)"
                             f"='held:') AS held, COUNT(*) AS n FROM runs WHERE {where} "
@@ -388,7 +388,7 @@ def now(db: Path, repo: str, at: float | None = None) -> dict | None:
                else row["state"]] += row["n"]
     total = sum(counts.values())
     return {"repo": repo, "at": at, "runs": [_now_run(row) for row in rows],
-            "counts": dict(counts), "total": total, "truncated": total > len(rows)}
+            "counts": dict(counts), "total": total, "truncated": page and total > len(rows)}
 
 
 def _iso(text) -> float | None:
