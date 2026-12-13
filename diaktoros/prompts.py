@@ -328,9 +328,9 @@ What to do:
    requirement in a maintainer comment gets `met` (with evidence: the test name, or file and
    line), `not met`, or `deferred to #N` (only for an issue that already exists). An item
    under a closing issue's `Manual checks` heading is the maintainer's to check by hand before
-   merging (a browser, a device, a person): answer it `manual` and nothing else after its
-   colon (`- Check layout: manual`), list it under `Not verified:`, and never block on it; the
-   broker refuses `manual` for an item those sections don't list (#3065). A requirement
+   merging (a browser, a device, a person): copy the item's text, answer it `manual` and nothing
+   else after its colon (`- Check layout: manual`), list it under `Not verified:`, and never
+   block on it; the broker refuses `manual` for any text those sections don't list (#3065). A requirement
    counts as deferred when the PR description, or a maintainer's comment on the PR or on the
    closing issue (both shown below), names an open issue for it: check that the issue exists and
    is open. Any `not met` is

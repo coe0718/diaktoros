@@ -46,9 +46,12 @@ _ANY_HEADING = re.compile(r"^\s{0,3}(?:#{1,6}\s+\S|\*\*[^*]+\*\*\s*:?\s*$)")
 _STATUS = re.compile(r"\b(not met|met|deferred to #(\d{1,10}))\b", re.IGNORECASE)
 # ``manual`` (#3065): the whole answer after an item's last colon, ``- Check layout: manual``, and
 # only then; ``not met; for a person`` or ``met — manual review`` is prose. It is for an item under
-# a closing issue's ``Manual checks`` heading, which a person does before merging.
+# a closing issue's ``Manual checks`` heading, which a person does before merging. Status words in
+# the item's own text are its words, not an answer (review on #3066, F7); a status answered just
+# before that colon, ``x: not met: manual``, still is.
 MANUAL = "manual"
 _MANUAL_ANSWER = re.compile(r"^(.*):[\s`*]*manual[\s`*.]*$", re.IGNORECASE)
+_ANSWERED = re.compile(r":[\s`*]*(?:not met|met|deferred to #\d{1,10})[\s`*.]*$", re.IGNORECASE)
 _MARKER = re.compile(r"^\s*(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?")
 # An issue's own heading for the checks a browser, a device or a person must make (#3065): the
 # words alone, ``## Manual checks``, ``**Manual checks:**``; ``## Manual checks not required`` is no
@@ -473,16 +476,18 @@ def manual_items(body: object) -> list[str]:
 
 def _manual(line: str) -> str | None:
     """The label of a requirement answered ``manual``, or None: the answer must be the whole text
-    after the last colon, and the label must carry no status of its own (``x: not met: manual``
-    stays ``not met``)."""
+    after the last colon, and the label must not end in an answer of its own (``x: not met:
+    manual`` stays ``not met``). ``Check criteria are met on mobile: manual`` is answered
+    ``manual``: its ``met`` is the item's text."""
     found = _MANUAL_ANSWER.match(line)
-    return None if not found or _STATUS.search(found.group(1)) else _label(found.group(1))
+    return None if not found or _ANSWERED.search(found.group(1)) else _label(found.group(1))
 
 
 def _manual_refusal(loop: dict, numbers: list[int], labels: list[str]) -> str:
     """Why the requirements answered ``manual`` (their ``labels``) are refused, or ''. Each must
-    name an item of a closing issue's ``Manual checks`` section, and no more of them than those
-    sections hold: a requirement anywhere else is the PR's to meet (#3065)."""
+    be an item of a closing issue's ``Manual checks`` section, word for word as ``_label`` reads
+    it, and each item answers once: a requirement anywhere else, or one that merely shares words
+    with an item, is the PR's to meet (#3065; review on #3066, F2)."""
     from . import gh
     held = []
     for n in numbers:
@@ -499,12 +504,17 @@ def _manual_refusal(loop: dict, numbers: list[int], labels: list[str]) -> str:
         return (f"{len(labels)} requirements are marked `{MANUAL}`, but the closing issue's "
                 f"`Manual checks` hold {len(held)}: only those items are the maintainer's; "
                 "nothing was written, resubmit")
-    stray = next((label for label in labels
-                  if not label or not any(label in item or item in label for item in held)), None)
+    stray = None
+    for label in labels:                    # each item once, by its own words (#3066 F2)
+        if label not in held:
+            stray = label
+            break
+        held.remove(label)
     if stray is not None:
-        return (f"the requirement {json.dumps(_clip(stray, 120))} is marked `{MANUAL}` but names "
-                "no item under the closing issue's `Manual checks` heading: only those items are "
-                "the maintainer's; nothing was written, resubmit")
+        return (f"the requirement {json.dumps(_clip(stray, 120))} is marked `{MANUAL}` but is "
+                "not an item under the closing issue's `Manual checks` heading (give the item's "
+                "own text; each answers once): only those items are the maintainer's; nothing was "
+                "written, resubmit")
     return ""
 
 

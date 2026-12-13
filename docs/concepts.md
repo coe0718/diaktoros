@@ -316,8 +316,8 @@ not one. Each requirement is marked:
 - `not met` — a blocking finding (number it `F<n>`) and therefore REQUEST_CHANGES;
 - `deferred to #N`, where `#N` is an existing issue other than the ones this PR closes.
 - `manual`, only for an item under a closing issue's `Manual checks` heading (#3065). It is the
-  whole answer after the item's colon, `- Check layout: manual`; the word inside a sentence is
-  not a status.
+  whole answer after the item's colon, `- Check layout: manual`, with the item's own text before
+  it; the word inside a sentence is not a status.
 
 **Manual checks.** Some checks only a person can make, such as a layout on a phone, a page with
 JavaScript off or a keyboard pass in a browser. An issue lists those under a heading of their own,
@@ -327,7 +327,9 @@ it. The issue fixer and the fix rounds answer them the same way and never claim 
 heading is the words alone (`## Manual checks`, `**Manual checks:**`). The broker reads the
 top-level items under the closing issues' `Manual checks` headings and refuses `manual` when there
 are none, when more requirements carry it than those sections hold, or when the requirement's text
-names none of those items (case, spacing and punctuation aside, one containing the other).
+is not one of those items word for word (case, spacing, punctuation and markup aside), each item
+answering once. Status words in an item's own text (`Check the page is not met with an error`)
+are its words, not an answer.
 Every other requirement stays the PR's to meet. When a CI check can show the thing instead, such
 as the `browser` job (#3064), the item belongs with the acceptance checks, not under
 `Manual checks`. The issue template (`.github/ISSUE_TEMPLATE/change.md`) carries the section.

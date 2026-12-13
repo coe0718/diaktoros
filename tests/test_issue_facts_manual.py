@@ -81,9 +81,9 @@ class ManualChecks(tif.IssueFacts):
     def test_a_manual_check_answered_manual_may_approve(self):
         self.assertEqual(self.check("APPROVE", MET, LAYOUT, KEYS), "")
         self.assertEqual(self.check("APPROVE", MET, LAYOUT), "")
-        self.assertEqual(self.check("APPROVE", MET, "- Keyboard pass: manual\n"), "")
+        self.assertEqual(self.check("APPROVE", MET, "- [x] A keyboard-pass in a browser!: manual\n"), "")
         # A bold line answered manual is an item, not a heading that ends the section.
-        self.assertEqual(self.check("APPROVE", "**Keyboard pass: manual**\n", MET), "")
+        self.assertEqual(self.check("APPROVE", "**A keyboard pass in a browser: manual**\n", MET), "")
         self.assertEqual(self.check("REQUEST_CHANGES", "- poster: not met\n", LAYOUT), "")
 
     def test_more_manual_answers_than_manual_checks_are_refused(self):
@@ -96,9 +96,41 @@ class ManualChecks(tif.IssueFacts):
         # Review on #3066 (F2): the quota alone let an acceptance check take a manual item's slot.
         self.fake.body = "## Acceptance checks\n- Security tests pass\n\n## Manual checks\n- Check layout\n"
         why = self.check("APPROVE", "- Security tests pass: manual\n", "- Check layout: met (a.py:3)\n")
-        self.assertIn('"security tests pass" is marked `manual` but names no item', why)
+        self.assertIn('"security tests pass" is marked `manual` but is not an item', why)
         self.assertEqual(self.check("APPROVE", "- Security tests pass: met (a.py:3)\n",
                                     "- Check layout: manual\n"), "")
+
+    def test_an_answer_sharing_words_with_a_manual_check_is_refused(self):
+        # Review on #3066 (round 2, F2): one text containing the other let an acceptance check
+        # through; only the item's own words, each item once, take a manual item's place.
+        self.fake.body = ("## Acceptance checks\n- Security tests pass\n\n"
+                          "## Manual checks\n- Check layout\n- Check security layout\n")
+        for lines in (("- Security tests pass check layout: manual\n", "- Check layout: manual\n"),
+                      ("- Security: manual\n", "- Check layout: manual\n"),
+                      ("- Layout: manual\n",),
+                      ("- Check layout: manual\n", "- Check layout: manual\n")):
+            with self.subTest(lines):
+                why = self.check("APPROVE", "- Security tests pass: met (a.py:1)\n", *lines)
+                self.assertIn("is not an item under the closing issue's `Manual checks`", why)
+        self.assertEqual(self.check("APPROVE", "- Security tests pass: met (a.py:1)\n",
+                                    "- Check layout: manual\n", "- `Check security layout.`: manual\n"), "")
+
+    def test_status_words_in_an_items_own_text_are_not_its_answer(self):
+        # Review on #3066 (round 2, F7): ``met`` in the item's text hid a ``manual`` answer, which
+        # then passed with no Manual checks section, and refused a real manual item as not met.
+        self.fake.body = "## Done when\n- Check criteria are met on mobile\n"
+        why = self.check("APPROVE", "- Check criteria are met on mobile: manual\n")
+        self.assertIn("only for an item under a closing issue's `Manual checks` heading", why)
+        self.fake.body = ("## Done when\n- Pages load\n\n## Manual checks\n"
+                          "- Verify a missing image is not met with an error page\n"
+                          "- Check the met deferred to #9 wording\n")
+        self.assertEqual(self.check(
+            "APPROVE", "- Pages load: met (a.py:1)\n",
+            "- Verify a missing image is not met with an error page: manual\n",
+            "- Check the met deferred to #9 wording: manual\n"), "")
+        self.assertIn("cannot have a `not met`", self.check(
+            "APPROVE", "- Pages load: met (a.py:1)\n",
+            "- Verify a missing image is not met with an error page: not met: manual\n"))
 
     def test_manual_in_prose_is_no_answer_and_hides_no_status(self):
         # Review on #3066 (F1, F3): only the whole answer counts, so prose keeps its real status.
@@ -141,7 +173,7 @@ class ThroughTheBroker(tbi.BrokerIPCBase):
             refused = self.send(server, {**review, "body": "## Requirements\n"
                                          "- Byte-identical poster: manual\n\nNot verified: nothing\n"})
             self.assertFalse(refused["ok"])
-            self.assertIn("names no item", refused["error"])
+            self.assertIn("is not an item", refused["error"])
             self.assertNotIn("POST", [c[1] for c in self.calls])
             good = self.send(server, {**review, "body": "## Requirements\n" + MET + LAYOUT + KEYS
                                       + "\nNot verified: the two manual checks\n"})
