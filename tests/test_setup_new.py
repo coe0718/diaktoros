@@ -131,6 +131,7 @@ for _class, _base in ((New, no_fixer.NoFixer), (TheWizard, wizard.Step)):
     for _name in dir(_base):                               # the fixtures' own tests are not ours
         if _name.startswith("test_") and _name not in vars(_class):
             setattr(_class, _name, None)
+del _class, _base              # or the loader collects both a second time
 
 if __name__ == "__main__":
     unittest.main()
