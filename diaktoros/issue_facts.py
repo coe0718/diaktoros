@@ -43,7 +43,13 @@ HEADING = re.compile(r"^\s{0,3}(?:#{1,6}\s*|\*\*)?\s*Requirements\b\**"
 _ANY_HEADING = re.compile(r"^\s{0,3}(?:#{1,6}\s+\S|\*\*[^*]+\*\*\s*:?\s*$)")
 # An issue number is at most 10 digits: a longer run is no reference, so ``int`` never meets
 # one (past 4300 digits it raises: review on #1948).
-_STATUS = re.compile(r"\b(not met|met|deferred to #(\d{1,10}))\b", re.IGNORECASE)
+# ``for the maintainer``: an item of a closing issue's ``Manual checks`` section, which a person
+# does before merging (#3065).
+_STATUS = re.compile(r"\b(not met|met|for the maintainer|deferred to #(\d{1,10}))\b",
+                     re.IGNORECASE)
+MANUAL = "for the maintainer"
+# An issue's own heading for the checks a browser, a device or a person must make (#3065).
+MANUAL_HEADING = re.compile(r"^\s{0,3}(?:#{1,6}\s*|\*\*)\s*Manual checks\b", re.IGNORECASE)
 # ``#N`` on its own: not ``owner/repo#N`` (another repository), ``&#N;`` (an HTML entity) or ``##``.
 _REFERENCE = re.compile(r"(?<![\w/&#])#(\d{1,10})\b")
 _DEFERRED = re.compile(r"\bdeferred to #(\d{1,10})\b", re.IGNORECASE)
@@ -438,6 +444,45 @@ def _top_items(lines: list[str]) -> list[str]:
     return out
 
 
+def manual_checks(body: object) -> int:
+    """How many top-level items an issue's ``Manual checks`` sections hold (#3065): each section
+    runs from its heading to the next heading, fenced code left out."""
+    lines = md_fences.unfenced((body if isinstance(body, str) else "").splitlines())
+    count, i = 0, 0
+    while i < len(lines):
+        if not MANUAL_HEADING.match(lines[i]):
+            i += 1
+            continue
+        end = next((j for j in range(i + 1, len(lines)) if _ANY_HEADING.match(lines[j])),
+                   len(lines))
+        count += len(_top_items(lines[i + 1:end]))
+        i = end
+    return count
+
+
+def _manual_refusal(loop: dict, numbers: list[int], answered: int) -> str:
+    """Why ``answered`` requirements marked ``for the maintainer`` are refused, or ''. Only as
+    many as the closing issues' ``Manual checks`` sections hold may be: a requirement anywhere
+    else is the PR's to meet (#3065)."""
+    from . import gh
+    held = 0
+    for n in numbers:
+        issue = gh.api(loop, f"/repos/{loop['repo']}/issues/{n}", login=loop["read_token"])
+        if not isinstance(issue, dict) or issue.get("number") != n:
+            return (f"the host could not read issue #{n} to check its `Manual checks`, so "
+                    f"`{MANUAL}` cannot be checked; nothing was written, resubmit")
+        held += manual_checks(issue.get("body"))
+    if not held:
+        return (f"`{MANUAL}` is only for an item under a closing issue's `Manual checks` heading, "
+                "and the closing issue has none: mark the requirement `met`, `not met` or "
+                "`deferred to #N`; nothing was written, resubmit")
+    if answered > held:
+        return (f"{answered} requirements are marked `{MANUAL}`, but the closing issue's "
+                f"`Manual checks` hold {held}: only those items are the maintainer's; nothing "
+                "was written, resubmit")
+    return ""
+
+
 def check(loop: dict, number: int, verdict: str, body: str) -> str:
     """Why this review must be refused, or ''. A PR that closes no issue is unaffected."""
     from . import gh
@@ -472,6 +517,10 @@ def check(loop: dict, number: int, verdict: str, body: str) -> str:
         named = f" ({json.dumps(_clip(top[0].strip(), 120))} has none)" if top else ""
         return ("the Requirements section has no item marked `met`, `not met` or "
                 f"`deferred to #N`{named}; nothing was written, resubmit")
+    manual = sum(1 for found in statuses if found.group(1).lower() == MANUAL)
+    refused = _manual_refusal(loop, numbers, manual) if manual else ""
+    if refused:
+        return refused
     for found in statuses:
         if found.group(2):
             n = int(found.group(2))

@@ -315,6 +315,18 @@ not one. Each requirement is marked:
 - `met`, with the evidence;
 - `not met` — a blocking finding (number it `F<n>`) and therefore REQUEST_CHANGES;
 - `deferred to #N`, where `#N` is an existing issue other than the ones this PR closes.
+- `for the maintainer`, only for an item under a closing issue's `Manual checks` heading (#3065).
+
+**Manual checks.** Some checks only a person can make, such as a layout on a phone, a page with
+JavaScript off or a keyboard pass in a browser. An issue lists those under a heading of their own,
+`## Manual checks`, apart from its acceptance checks. They are the maintainer's to do before
+merging. The reviewer marks each `for the maintainer`, lists it under `Not verified:` and never
+blocks on it. The issue fixer and the fix rounds mark them the same way and never claim them done.
+The broker counts the top-level items under the closing issues' `Manual checks` headings and
+refuses the mark when there are none, or when more requirements carry it than those sections hold.
+Every other requirement stays the PR's to meet. When a CI check can show the thing instead, such
+as the `browser` job (#3064), the item belongs with the acceptance checks, not under
+`Manual checks`.
 
 Write each requirement as a Markdown list item. Evidence can go in nested items, fenced or
 indented code, or code spans. Raw HTML (a tag, a CDATA section, a declaration, a processing
@@ -323,7 +335,8 @@ instruction or an HTML block outside code) is not read, so an APPROVE that conta
 runs on into later lines: no status after it counts. An HTML comment is hidden text and is fine.
 
 The broker refuses a review with no Requirements section, one with no status at all, a deferral
-to a missing issue or to one of the issues the PR closes, an APPROVE containing `not met`, an
+to a missing issue or to one of the issues the PR closes, a `for the maintainer` mark the
+closing issues' `Manual checks` don't cover, an APPROVE containing `not met`, an
 APPROVE with an unmarked top-level item, and an APPROVE whose section holds raw HTML. A PR that
 closes no issue is unaffected.
 
