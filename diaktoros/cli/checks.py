@@ -200,7 +200,8 @@ def cmd_arm(args) -> int:
         return 2
     failed = []
     for loop in loops:
-        lines, ok = arm_action.perform(loop, not args.pause, args.admin_token)
+        lines, ok = arm_action.perform(loop, not args.pause, args.admin_token,
+                                       held_as=getattr(args, "held_as", "") or "")
         for line in lines:
             print(f"[{loop['id']}] {line}")
         if not ok:
@@ -416,6 +417,9 @@ def add_arm(sub) -> None:  # noqa: ANN001
     arm = sub.add_parser("arm", help="Activate the loop's GitHub hooks")
     arm.add_argument("--loop", help="loop id (default: every configured loop)")
     arm.add_argument("--pause", action="store_true", help="pause instead of arming")
+    arm.add_argument("--held-as", default="", metavar="ID",
+                     help="start the loop only if it is still the install that `init --held-as "
+                          "ID` held (a loop on --ingress sweep). `hermes dk start` passes this")
     arm.add_argument("--admin-token", default="",
                      help="login whose credential can edit the repo's hooks: a token, or a GitHub "
                           "App with Webhooks: Read and write (default: the reader)")
