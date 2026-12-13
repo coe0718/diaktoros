@@ -36,9 +36,11 @@ class Hold:
             if was is None:
                 return "the pause flag in its state directory cannot be read"
             self.ours = was is False     # before the write: an interrupt after it still undoes
-            # The id it is held under, or none: never one an earlier install left (#3024 F3).
-            app_ingress.set_paused(st, True, **{watch_sweep_ingress.HELD: self.under or None})
-            if (app_ingress.pause_flag(st) is not True
+            # The id it is held under, or none, and no arming time: never what an earlier
+            # install of this id left in the state directory (#3024 review: F3, F7).
+            app_ingress.set_paused(st, True, **{watch_sweep_ingress.HELD: self.under or None,
+                                                watch_sweep_ingress.KEY: None})
+            if (watch_sweep_ingress.snapshot(st) != (True, None)
                     or watch_sweep_ingress.held_as(st) != self.under):
                 return "the pause flag was written and does not read back as set"
         except Exception as exc:
@@ -65,3 +67,9 @@ def born(args, loop: dict) -> None:
               "for it yet")
     elif not watch_sweep_ingress.mark_armed(loop):
         print(f"  ⚠️ {watch_sweep_ingress.UNMARKED.format(lid=lid)}")
+    elif app_ingress.pause_flag(state_mod.state_for(loop)) is not False:
+        # `mark_armed` leaves the flag as it reads, and the state directory outlives
+        # `uninstall`: a pause from an earlier install of this id (a held one never started,
+        # say) is still there. Not changed here; said, so "armed at install" is not assumed.
+        print(f"  ⚠️ paused: its state directory still holds a pause from an earlier install of "
+              f"{lid!r}, so nothing is delivered for it. `hermes dk arm --loop {lid}` starts it")

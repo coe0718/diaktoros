@@ -146,12 +146,11 @@ def _started(repo: str, reader: str, reviewer: str, author: str, files: dict,
     # reads back as asked: start it. Not `setup --arm`, whose arming this could not check.
     # --held-as: `arm` starts the install held under this run's id, in one step under the
     # state lock, so a loop put in its place since `setup` returned is refused, not started.
-    code = (setup_command._verb("arm", f"--loop={lid}", f"--held-as={under}")
-            if start_loop.held(repo) else 0)
+    # Always, never skipped for a loop that reads as live: a live one is not this step's, and
+    # that refusal is the only thing that says so (#3024 review round 3, F3).
+    code = setup_command._verb("arm", f"--loop={lid}", f"--held-as={under}")
     if code or start_loop.held(repo):
-        print(f"\nThe loop is installed and held: it could not be started, so nothing is "
-              f"delivered yet. What `arm` said is above; when it is fixed: `hermes dk arm "
-              f"--loop {lid}`.")
+        print("\n" + start_loop.unstarted(repo, under))
         return code or 1
     print(f"\nThe loop is installed. Open a pull request as {author}, or ask {reviewer} for a "
           f"review on one. {start_loop.wait(repo)}\nAdding a fixer to this loop is the next rung "

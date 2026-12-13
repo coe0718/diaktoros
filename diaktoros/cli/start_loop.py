@@ -12,7 +12,7 @@ kept, which is the one case the read-back exists to catch.
 """
 from __future__ import annotations
 
-from .. import app_ingress, config, util
+from .. import app_ingress, config, util, watch_sweep_ingress
 from .. import state as state_mod
 from ..doctor import sweep_wait
 from .try_output import _line
@@ -77,6 +77,30 @@ def held(repo: str) -> bool:
         return app_ingress.paused(state_mod.state_for(config.load_id(loop_id(repo))))
     except config.ConfigError:
         return True
+
+
+def unstarted(repo: str, under: str) -> str:
+    """After ``arm --held-as`` did not start the loop: what is there now, as it reads now.
+    Held and nothing delivered is said only of this step's own install, still paused under
+    its id. Any other loop under the id is somebody else's, and may be live (#3024 review, F6).
+    """
+    lid = loop_id(repo)
+    try:
+        st = state_mod.state_for(config.load_id(lid))
+    except config.ConfigError as exc:
+        return (f"The loop was not started by this step, and it cannot be read now ({exc}): "
+                "whether anything is delivered for it is not known.")
+    flag = app_ingress.pause_flag(st)
+    if flag is True and watch_sweep_ingress.held_as(st) == under:
+        return ("The loop is installed and held: it could not be started, so nothing is "
+                "delivered yet. What `arm` said is above; when it is fixed: `hermes dk arm "
+                f"--loop {lid}`.")
+    now = {True: "paused now, so nothing is delivered for it",
+           False: "LIVE now: the watchdog delivers its pull requests",
+           None: "in a state that cannot be read now, so it may be live"}[flag]
+    return (f"The loop under {lid!r} is not the install this step made and left held: it was "
+            f"started, or installed again, by someone else since. This step did not start it. "
+            f"It is {now}. See `hermes dk status --loop {lid}`.")
 
 
 def wait(repo: str) -> str:

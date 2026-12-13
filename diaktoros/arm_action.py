@@ -190,7 +190,7 @@ def perform(loop: dict, active: bool, token_login: str | None = None, *,
             if active:                    # the flag and the arming time, in one publish
                 watch_sweep_ingress.arm(st, held_as_id=held_as)
             else:
-                app_ingress.set_paused(st, True)
+                watch_sweep_ingress.pause(st)
         except watch_sweep_ingress.NotHeld as exc:
             return [f"not started: {exc}. Nothing changed"], False
         except OSError as exc:

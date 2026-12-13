@@ -121,7 +121,7 @@ class PartOfTheInstall(Held):
         self.gone(out)
 
     def test_a_hold_that_does_not_read_back_takes_the_install_back(self):
-        with mock.patch.object(app_ingress, "pause_flag", side_effect=[False, False]):
+        with mock.patch.object(watch_sweep_ingress, "snapshot", return_value=(False, None)):
             rc, out = self.run_cli(self.argv("--ingress", "sweep", "--held"))
         self.assertEqual(rc, 2, out)
         self.assertIn("init --held stopped: the pause flag was written and does not read back "

@@ -48,6 +48,8 @@ class Review(base.Start):
         # ... and no loop to be held: paused as `setup` leaves it, started once `arm` has run.
         self.enterContext(mock.patch.object(start_review.start_loop, "held", side_effect=(
             lambda _repo: ARM not in self.setups or self.arm_fails)))
+        self.enterContext(mock.patch.object(start_review.start_loop, "unstarted", (
+            lambda repo, under: f"UNSTARTED {repo} {under}")))
         self.enterContext(mock.patch.object(        # the id its install is held under (#3024)
             start_review.secrets, "token_hex", return_value="run-1"))
         self.arm_fails = False
@@ -136,8 +138,7 @@ class Installs(Review):
         self.arm_fails = True
         code, out = self.start(typed=[*TO_TRY, "y", REV, "", "y"])
         self.assertEqual((code, self.setups), (1, self.verbs()), out)
-        self.assertIn("The loop is installed and held: it could not be started", out)
-        self.assertIn("`hermes dk arm --loop widgets`", out)
+        self.assertIn("\nUNSTARTED acme/widgets run-1\n", out)    # start_loop's, as it reads
         self.assertNotIn("Open a pull request", out)
 
     def test_setups_exit_status_is_the_wizards_and_the_way_back_is_said(self):

@@ -20,7 +20,7 @@ import test_init_held as held  # noqa: E402
 import test_start_review_setup as wizard  # noqa: E402
 from diaktoros import app_ingress, config, watch_sweep_ingress  # noqa: E402
 from diaktoros import state as state_mod  # noqa: E402
-from diaktoros.cli import setup_command, start_review  # noqa: E402
+from diaktoros.cli import setup_command, start_loop, start_review  # noqa: E402
 from diaktoros.config import install_marker  # noqa: E402
 
 
@@ -33,7 +33,7 @@ class HeldAs(held.PartOfTheInstall):
 
     def test_the_pause_carries_the_id_and_arming_by_it_starts_the_loop_and_forgets_it(self):
         self.install("--ingress", "sweep", "--held-as", "run-1")
-        self.assertEqual(self.flag(), {"paused": True, "held_as": "run-1"})
+        self.assertEqual(self.flag(), {"paused": True, "held_as": "run-1", "sweep_armed_at": None})
         rc, out = self.arm("--held-as", "run-1")
         self.assertEqual(rc, 0, out)
         flag = self.flag()
@@ -58,6 +58,22 @@ class HeldAs(held.PartOfTheInstall):
         self.assertEqual(self.arm("--pause")[0], 0)              # and not after a pause either
         self.assertEqual(self.arm("--held-as", "run-1")[0], 1)
         self.assertEqual({**self.flag(), "paused": False}, before)
+
+    def test_an_operators_pause_or_a_plain_install_ends_the_id(self):
+        """The id says "paused by its install, untouched since". A pause is a touch."""
+        self.install("--ingress", "sweep", "--held-as", "run-1")
+        self.assertEqual(self.arm("--pause")[0], 0)              # held already; theirs now
+        self.assertEqual(self.flag()["held_as"], None)
+        rc, out = self.arm("--held-as", "run-1")
+        self.assertEqual((rc, self.flag()["paused"]), (1, True), out)
+        self.run_cli(["uninstall", "--loop", "widgets"])
+        self.install("--ingress", "sweep", "--held-as", "run-2")
+        self.run_cli(["uninstall", "--loop", "widgets"])         # never started: the id is left
+        self.assertEqual(self.flag()["held_as"], "run-2")
+        rc, out = self.run_cli(self.argv("--ingress", "sweep"))  # the id goes; the old pause
+        self.assertEqual((rc, self.flag()["paused"], self.flag()["held_as"]), (0, True, None))
+        self.assertIn("  ⚠️ paused: its state directory still holds a pause from an earlier "
+                      "install of 'widgets'", out)               # stays, as before, and is said
         live = {"paused": False, "held_as": "run-1"}             # an id is not enough: a
         (self.state().dir / app_ingress.FILE).write_text(json.dumps(live))   # live loop is not
         self.assertEqual((self.arm("--held-as", "run-1")[0], self.flag()), (1, live))  # "started"
@@ -66,14 +82,33 @@ class HeldAs(held.PartOfTheInstall):
         self.install("--ingress", "sweep", "--held-as", "run-1")
         self.run_cli(["uninstall", "--loop", "widgets"])         # the state directory stays
         self.install("--ingress", "sweep", "--held")
-        self.assertEqual(self.flag(), {"paused": True, "held_as": None})
+        self.assertEqual(self.flag(), {"paused": True, "held_as": None, "sweep_armed_at": None})
+
+    def test_a_held_install_never_inherits_an_arming_time(self):
+        """Round 3, F7: the state directory outlives `uninstall`, and the flag's file with it."""
+        self.install("--ingress", "sweep")                       # armed at birth
+        st = self.state()
+        self.assertIsInstance(watch_sweep_ingress.snapshot(st)[1], float)
+        self.run_cli(["uninstall", "--loop", "widgets"])
+        self.assertIsInstance(watch_sweep_ingress.snapshot(st)[1], float)   # still there
+        self.install("--ingress", "sweep", "--held")
+        self.assertEqual(watch_sweep_ingress.snapshot(st), (True, None))
+        self.assertEqual(self.arm()[0], 0)                       # and `arm` sets a new one
+        self.assertIsInstance(watch_sweep_ingress.snapshot(st)[1], float)
+
+    def test_an_arming_time_that_does_not_clear_takes_the_install_back(self):
+        with mock.patch.object(watch_sweep_ingress, "snapshot", return_value=(True, 5.0)):
+            rc, out = self.run_cli(self.argv("--ingress", "sweep", "--held"))
+        self.assertEqual(rc, 2, out)
+        self.assertIn("does not read back as set", out)
+        self.assertFalse(self.loop_file().exists())
 
     def test_it_does_not_go_with_pause_hooks_or_arm_at_birth(self):
         self.install("--ingress", "sweep", "--held-as", "run-1")
         rc, out = self.arm("--pause", "--held-as", "run-1")
         self.assertEqual(rc, 1, out)
         self.assertIn("--held-as starts a loop on the sweep", out)
-        self.assertEqual(self.flag(), {"paused": True, "held_as": "run-1"})
+        self.assertEqual(self.flag(), {"paused": True, "held_as": "run-1", "sweep_armed_at": None})
         self.run_cli(["uninstall", "--loop", "widgets"])
         self.install()                                           # on repo hooks
         rc, out = self.arm("--held-as", "run-1")
@@ -93,6 +128,23 @@ class HeldAs(held.PartOfTheInstall):
         self.assertIn("does not read back as set", out)
         self.assertFalse(self.loop_file().exists())
 
+    def test_what_is_said_of_a_loop_that_was_not_started_is_what_reads_now(self):
+        said = lambda under="run-1": start_loop.unstarted("acme/widgets", under)  # noqa: E731
+        self.install("--ingress", "sweep", "--held-as", "run-1")
+        self.assertTrue(said().startswith("The loop is installed and held: it could not be "
+                                          "started, so nothing is delivered yet."), said())
+        self.assertIn("someone else since. This step did not start it. It is paused now, so "
+                      "nothing is delivered for it. See `hermes dk status --loop widgets`",
+                      said("another"))
+        (self.state().dir / app_ingress.FILE).write_text('{"paused": false, "held_as": "run-1"}')
+        self.assertIn("It is LIVE now: the watchdog delivers its pull requests.", said())
+        (self.state().dir / app_ingress.FILE).write_text("{not json")
+        self.assertIn("It is in a state that cannot be read now, so it may be live.", said())
+        self.assertNotIn("nothing is delivered", said())
+        self.run_cli(["uninstall", "--loop", "widgets"])
+        self.assertIn("it cannot be read now (", said())
+        self.assertIn("whether anything is delivered for it is not known", said())
+
     def test_ctrl_c_once_the_install_has_finished_leaves_the_loop_held(self):
         """Round 2, F1: the marker is gone, so the loop stays, and so does its pause."""
         remove = install_marker._remove
@@ -105,16 +157,16 @@ class HeldAs(held.PartOfTheInstall):
             self.run_cli(self.argv("--ingress", "sweep", "--held-as", "run-1"))
         self.assertEqual(config.load_id("widgets")["id"], "widgets")     # installed, and runs
         self.assertEqual(install_marker.state("widgets"), "")
-        self.assertEqual(self.flag(), {"paused": True, "held_as": "run-1"})
+        self.assertEqual(self.flag(), {"paused": True, "held_as": "run-1", "sweep_armed_at": None})
 
 
 class TheWizard(wizard.Step):
     def paused(self) -> bool:
         return app_ingress.paused(state_mod.state_for(config.load_id("widgets")))
 
-    def replaced(self, before: str):
-        """The wizard's loop is uninstalled and the same one installed, held, by someone else
-        just before the wizard's ``before`` (a verb, or its read-back)."""
+    def replaced(self, before: str, live: bool) -> tuple[int, str]:
+        """The step, with its loop uninstalled and the same one installed by someone else just
+        before the wizard's ``before`` (its ``arm``, or its read-back): held, or ``live``."""
         real, read, mine, done = setup_command._verb, start_review.start_loop.not_as_asked, [], []
 
         def other():
@@ -123,9 +175,9 @@ class TheWizard(wizard.Step):
             done.append(1)
             with mock.patch.object(setup_command, "_verb", real):
                 theirs = [part for part in mine[0] if part != "--new"
-                          and not part.startswith("--held-as")]
+                          and not part.startswith("--held-as")] + ["--arm"] * live
                 self.assertEqual((real("uninstall", "--loop=widgets"), real(*theirs)), (0, 0))
-            self.assertTrue(self.paused())
+            self.assertIs(self.paused(), not live)
             self.ran.clear()
 
         def verb(*argv):
@@ -139,23 +191,36 @@ class TheWizard(wizard.Step):
             if before == "read-back":
                 other()
             return read(*args)
-        self.enterContext(mock.patch.object(setup_command, "_verb", verb))
-        self.enterContext(mock.patch.object(start_review.start_loop, "not_as_asked", read_back))
-        return done
+        with mock.patch.object(setup_command, "_verb", verb), \
+                mock.patch.object(start_review.start_loop, "not_as_asked", read_back):
+            code, out = self.step(["y", self.reviewer, "", "y"])
+        self.assertEqual((done, code), ([1], 1), out)
+        self.assertIs(self.paused(), not live, "the wizard changed a loop it did not install")
+        self.assertIn("[widgets] not started: it is not paused under the id it was installed "
+                      "with", out)
+        self.assertIn("The loop under 'widgets' is not the install this step made and left held: "
+                      "it was started, or installed again, by someone else since. This step did "
+                      "not start it. It is " + (
+                          "LIVE now: the watchdog delivers its pull requests." if live else
+                          "paused now, so nothing is delivered for it."), out)
+        self.assertNotIn("The loop is installed", out)       # neither "and held" nor as a success
+        self.assertNotIn("Open a pull request as", out)
+        return code, out
 
-    def test_the_loop_replaced_by_an_identical_held_one_is_not_started(self):
-        for before in ("read-back", "arm"):
-            with self.subTest(before=before):
-                done = self.replaced(before)
-                code, out = self.step(["y", self.reviewer, "", "y"])
-                self.assertEqual((done, code), ([1], 1), out)
-                self.assertTrue(self.paused(), "the wizard started a loop it did not install")
-                self.assertIn("[widgets] not started: it is not paused under the id it was "
-                              "installed with", out)
-                self.assertIn("The loop is installed and held: it could not be started", out)
-                self.assertNotIn("armed:", out)
-                self.assertNotIn("Open a pull request as", out)
-                self.assertEqual(setup_command._verb("uninstall", "--loop=widgets"), 0)
+    def test_replaced_by_an_identical_held_loop_before_the_read_back(self):
+        self.replaced("read-back", live=False)
+
+    def test_replaced_by_an_identical_held_loop_before_the_arm(self):
+        self.replaced("arm", live=False)
+
+    def test_replaced_by_an_identical_live_loop_before_the_read_back(self):
+        """Round 3, F3: it reads as started. It is not this step's, and is not called so."""
+        self.replaced("read-back", live=True)
+
+    def test_replaced_by_an_identical_live_loop_before_the_arm(self):
+        """Round 3, F6: `arm` refuses, and what is said is that the loop is live."""
+        _code, out = self.replaced("arm", live=True)
+        self.assertNotIn("nothing is delivered", out.split("not started:")[1])
 
     def test_its_own_loop_is_started_and_each_run_has_its_own_id(self):
         seen, real = [], setup_command._verb

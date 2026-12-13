@@ -118,7 +118,7 @@ def arm(st, now: float | None = None, held_as_id: str = "") -> None:
                           "or installed again, by someone else since")
         fresh = flag is not False or at is None
         also = {KEY: time.time() if now is None else now} if fresh else {}
-        app_ingress.set_paused(st, False, **also, **({HELD: None} if under else {}))
+        app_ingress.set_paused(st, False, **also, **_forgotten(st))
 
 
 def mark_armed(loop: dict, now: float | None = None) -> bool:
@@ -134,10 +134,25 @@ def mark_armed(loop: dict, now: float | None = None) -> bool:
             flag, _at = snapshot(st)
             if flag is None:
                 return False
-            app_ingress.set_paused(st, flag, **{KEY: time.time() if now is None else now})
+            app_ingress.set_paused(st, flag, **{KEY: time.time() if now is None else now},
+                                   **_forgotten(st))
     except OSError:
         return False
     return True
+
+
+def _forgotten(st) -> dict:
+    """What to write with the flag so that an id an install was held under is gone. Every
+    write of the flag that is not that install's own hold passes it (#3024): the id says
+    "paused by its install and untouched since", and anyone's arm or pause ends that."""
+    return {HELD: None} if held_as(st) else {}
+
+
+def pause(st) -> None:
+    """``arm --pause``'s write. An operator's pause is theirs: the install's id goes, so an
+    ``arm --held-as`` that comes after it is refused and does not undo it."""
+    with st.locked():
+        app_ingress.set_paused(st, True, **_forgotten(st))
 
 
 UNMARKED = ("the arming time could not be recorded: pull requests open at the first sweep count "
