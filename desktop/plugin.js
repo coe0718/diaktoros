@@ -1467,7 +1467,9 @@ function ActionsControl({ loop, discoveryCurrent, discoveryReading = false }) {
   const [pending, setPending] = useState(null)
   const [answer, setAnswer] = useState('')
   const [reading, setReading] = useState(false)
-  const [, setWriting] = useState(false)
+  // What the user sees reads writing; busy is the synchronous guard handlers check, so a second
+  // click in the same tick, before writing has rendered, cannot submit again (#371, #3043).
+  const [writing, setWriting] = useState(false)
   const current = useRef(null)
   const generation = useRef(0)
   const busy = useRef(false)
@@ -1565,22 +1567,22 @@ function ActionsControl({ loop, discoveryCurrent, discoveryReading = false }) {
       // drain are named as unavailable and stay on the CLI rather than offering a button whose
       // only outcome is a refusal.
       jsxs('div', { className: 'flex flex-wrap items-center gap-2', children: [
-        button('Escalate', () => choose('escalate'), busy.current, action === 'escalate'),
-        button('Cancel runs', () => choose('cancel'), busy.current, cancelling),
-        button('Declare dependency', () => choose('depends'), busy.current, action === 'depends'),
-        button('Waive dependency', () => choose('waive'), busy.current, action === 'waive'),
+        button('Escalate', () => choose('escalate'), writing, action === 'escalate'),
+        button('Cancel runs', () => choose('cancel'), writing, cancelling),
+        button('Declare dependency', () => choose('depends'), writing, action === 'depends'),
+        button('Waive dependency', () => choose('waive'), writing, action === 'waive'),
         ...['Re-review', 'Drain queue'].map(label => jsx(Badge, { size: 'xs', variant: 'muted', children: label + ' · host CLI only' }, label))] }),
       jsx('label', { className: 'flex min-w-0 max-w-sm flex-col gap-2 text-xs', children: jsxs('span', { className: 'flex flex-col gap-2', children: [
         deps ? 'Issue number · the issue that waits' : 'PR number · required',
         jsx(Input, { 'aria-label': deps ? 'Waiting issue number' : 'Action PR number', inputMode: 'numeric', value: prText,
-          disabled: busy.current, placeholder: deps ? 'e.g. 42' : 'e.g. 937', onChange: e => { reset(); setPrText(e.target.value) } })] }) }),
+          disabled: writing, placeholder: deps ? 'e.g. 42' : 'e.g. 937', onChange: e => { reset(); setPrText(e.target.value) } })] }) }),
       deps ? jsx('label', { className: 'flex min-w-0 max-w-sm flex-col gap-2 text-xs', children: jsxs('span', { className: 'flex flex-col gap-2', children: [
         'Waits on issue · the prerequisite', jsx(Input, { 'aria-label': 'Waits on issue', inputMode: 'numeric', value: onText,
-          disabled: busy.current, placeholder: 'e.g. 41', onChange: e => { reset(); setOnText(e.target.value) } })] }) }) : null,
+          disabled: writing, placeholder: 'e.g. 41', onChange: e => { reset(); setOnText(e.target.value) } })] }) }) : null,
       cancelling ? jsxs('div', { className: 'flex min-w-0 flex-col gap-2 text-xs', children: [
         'Which runs · every open run at the PR\'s head, or one seat\'s',
         jsx('div', { role: 'group', 'aria-label': 'Cancel seat', className: 'flex flex-wrap items-center gap-1', children:
-          [null, ...CANCEL_SEATS].map(choice => button(choice || 'All seats', () => { reset(); setSeat(choice) }, busy.current, seat === choice)) })] }) : null,
+          [null, ...CANCEL_SEATS].map(choice => button(choice || 'All seats', () => { reset(); setSeat(choice) }, writing, seat === choice)) })] }) : null,
       jsx(Muted, { text: action === 'depends'
         ? 'Declaring records that the waiting issue\'s fix is held until the prerequisite\'s implementation is merged into the loop\'s base. The host refuses a self-dependency, a cycle, a pull request or an issue it cannot read in this repository, and writes nothing. Confirmation is bound to the issue\'s current dependency record.'
         : action === 'waive'
@@ -1588,7 +1590,7 @@ function ActionsControl({ loop, discoveryCurrent, discoveryReading = false }) {
           : cancelling
             ? 'Cancel stops exactly the runs the preview lists: queued runs end at once and a running turn is asked to stop. Only Retry re-arms a cancelled run. If any of those runs starts, ends or appears after the preview, the confirmation is refused and nothing is cancelled.'
             : 'Escalation parks this head against further review and fix, and spends an adjudicator turn to request a ruling. Confirmation names the exact head. The core already binds a confirmed head (re-review) and queue (drain), but the page\'s controls for them are not wired yet; hermes dk review and hermes dk drain still run them.' }),
-      button(reading ? 'Reading preview…' : 'Preview ' + ACTION_NOUN[action], read, reading || busy.current || !discoveryCurrent || discoveryReading || !pr || (deps && !on)),
+      button(reading ? 'Reading preview…' : 'Preview ' + ACTION_NOUN[action], read, reading || writing || !discoveryCurrent || discoveryReading || !pr || (deps && !on)),
       preview ? jsxs('div', { role: 'status', className: 'flex min-w-0 flex-col gap-2 break-words text-xs', children: [
         jsx(Badge, { size: 'xs', variant: state === 'verified' && preview.data.eligible ? 'muted' : 'warn', children: state !== 'verified' ? 'Preview expired · read again' : preview.data.eligible ? 'Host eligible' : 'Host refused' }),
         jsx('div', { className: 'break-words', children: 'Loop ' + preview.target.loop + ' · ' + preview.data.repo + (DEPS_ACTIONS.includes(preview.target.action)
@@ -1815,6 +1817,57 @@ function PassiveReadStatus({ query, state, label, noLedger = false }) {
   ] })
 }
 
+// The seat-turn window for one loop: its own /stats read and presentation. Page keeps the window
+// selector and the loop selection and passes both in, so the query key is unchanged.
+function SeatTurns({ loop, since }) {
+  const stats = useQuery({
+    queryKey: [ID, 'stats', loop, since],
+    queryFn: () => readView('/stats?since=' + since + '&loop=' + encodeURIComponent(loop), 'stats'),
+    refetchInterval: 60000,
+    enabled: !!loop
+  })
+  const turns = (stats.data && stats.data.turns) || {}
+  const seats = Object.keys(turns).sort((a, b) => {
+    const ia = SEATS.indexOf(a), ib = SEATS.indexOf(b)
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib)
+  })
+  const ran = seat => (turns[seat] && turns[seat].ran) || null
+  const cards = []
+  ;['reviewer', 'issue_fixer', 'fixer'].forEach(seat => {
+    const r = ran(seat)
+    if (r) cards.push(jsx(Card, { value: duration(r.median), label: 'median ' + seat.replace('_', ' ') + ' turn' }, seat))
+  })
+  const total = seats.reduce((n, seat) => n + turns[seat].turns, 0)
+  cards.unshift(jsx(Card, { value: String(total), label: 'seat turns' }, 'total'))
+  const seatRows = seats.map(seat => {
+    const t = turns[seat], s = t.states || {}, r = t.ran, w = t.waited
+    return [seat, String(t.turns), String(s.succeeded || 0), String(s.failed || 0),
+      String(s.waiting || 0), otherStates(s), String(t.retried), duration(r && r.median), duration(r && r.max),
+      duration(w && w.median)]
+  })
+  const statsReadState = useViewState(stats, total === 0)
+  const noLedger = stats.data?.turns === null
+  const statsState = noLedger ? 'unavailable' : statsReadState
+  return jsx(Section, {
+    title: 'Seat turns (' + since + ')',
+    children: jsxs('div', {
+      className: 'flex flex-col gap-2',
+      children: [
+        jsx(QueryStatus, { query: stats, state: statsState, label: 'Seat turns · ' + since, noLedger }),
+        stats.data && !noLedger ? jsx('div', { className: 'grid grid-cols-2 gap-2 sm:grid-cols-4', children: cards }) : null,
+        seatRows.length
+        ? jsx(Table, {
+            head: ['seat', 'turns', 'ok', 'failed', 'waiting', 'other', 'retried', 'ran (median)', 'ran (max)', 'waited (median)'],
+            rows: seatRows
+          })
+        : statsState === 'verified-empty' ? jsx(Muted, { text: 'No turns in this window.' }) : null,
+        jsx(Muted, {
+          text: 'The table is the window above; today’s counts and any closed usage window are in Right now.'
+        })]
+    })
+  })
+}
+
 function Page() {
   const [since, setSince] = useState('7d')
   const focus = useFocus()
@@ -1856,34 +1909,7 @@ function Page() {
   // A confirmation is for the loop it was opened on: a switch, the chip's handoff included,
   // closes it (#3037).
   useEffect(() => { setPendingRetry(target => target && target.loop !== loop ? null : target) }, [loop])
-  const stats = useQuery({
-    queryKey: [ID, 'stats', loop, since],
-    queryFn: () => readView('/stats?since=' + since + '&loop=' + encodeURIComponent(loop), 'stats'),
-    refetchInterval: 60000,
-    enabled: !!loop
-  })
   const now = useNow(loop)
-
-  const turns = (stats.data && stats.data.turns) || {}
-  const seats = Object.keys(turns).sort((a, b) => {
-    const ia = SEATS.indexOf(a), ib = SEATS.indexOf(b)
-    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib)
-  })
-  const ran = seat => (turns[seat] && turns[seat].ran) || null
-  const cards = []
-  ;['reviewer', 'issue_fixer', 'fixer'].forEach(seat => {
-    const r = ran(seat)
-    if (r) cards.push(jsx(Card, { value: duration(r.median), label: 'median ' + seat.replace('_', ' ') + ' turn' }, seat))
-  })
-  const total = seats.reduce((n, seat) => n + turns[seat].turns, 0)
-  cards.unshift(jsx(Card, { value: String(total), label: 'seat turns' }, 'total'))
-
-  const seatRows = seats.map(seat => {
-    const t = turns[seat], s = t.states || {}, r = t.ran, w = t.waited
-    return [seat, String(t.turns), String(s.succeeded || 0), String(s.failed || 0),
-      String(s.waiting || 0), otherStates(s), String(t.retried), duration(r && r.median), duration(r && r.max),
-      duration(w && w.median)]
-  })
   const runs = (now.data && now.data.runs) || []
   const loopsState = useViewState(loops, !configured.length)
   const overviewState = useViewState(overview, false, 60000)
@@ -1892,9 +1918,6 @@ function Page() {
   // never a verified-empty "nothing running".
   const nowNoLedger = now.data?.available === false
   const nowDisplayState = nowNoLedger ? 'unavailable' : nowState
-  const statsReadState = useViewState(stats, total === 0)
-  const noLedger = stats.data?.turns === null
-  const statsState = noLedger ? 'unavailable' : statsReadState
 
   // Every Retry click goes through the SDK's ConfirmDialog, which names the real target: the loop,
   // PR, seat and head the backend would re-arm. The handler throws the backend's own refusal so the
@@ -2080,24 +2103,7 @@ function Page() {
               ? jsx(Muted, { text: 'No active or recent failed runs recorded in this backend read.' }) : null]
         })
       }),
-      jsx(Section, {
-        title: 'Seat turns (' + since + ')',
-        children: jsxs('div', {
-          className: 'flex flex-col gap-2',
-          children: [
-            jsx(QueryStatus, { query: stats, state: statsState, label: 'Seat turns · ' + since, noLedger }),
-            stats.data && !noLedger ? jsx('div', { className: 'grid grid-cols-2 gap-2 sm:grid-cols-4', children: cards }) : null,
-            seatRows.length
-            ? jsx(Table, {
-                head: ['seat', 'turns', 'ok', 'failed', 'waiting', 'other', 'retried', 'ran (median)', 'ran (max)', 'waited (median)'],
-                rows: seatRows
-              })
-            : statsState === 'verified-empty' ? jsx(Muted, { text: 'No turns in this window.' }) : null,
-            jsx(Muted, {
-              text: 'The table is the window above; today’s counts and any closed usage window are in Right now.'
-            })]
-        })
-      }),
+      jsx(SeatTurns, { loop, since }),
       jsx(ActionsControl, { loop, discoveryCurrent: loopsState === 'verified' && list.some(item => item.id === loop), discoveryReading: !!loops.isFetching }),
       jsx(HooksControl, { loop, discoveryCurrent: loopsState === 'verified' && list.some(item => item.id === loop), discoveryReading: !!loops.isFetching }),
       jsx(Health, { loop }),

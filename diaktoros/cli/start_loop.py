@@ -5,10 +5,14 @@ loop that is already there and applies none of its flags to it, and its exit sta
 steps passed, not whose loop they ran on (#3016 review, F2). So the step looks before it asks
 for anything, reads the loop back after, and says of the wait only what ``doctor``'s own
 checks of the watchdog job can vouch for (#3018).
+
+``setup`` leaves a new loop on the sweep held (#3017). The step starts it itself, with ``arm``,
+and only after the read-back: handing ``setup`` its ``--arm`` would arm whatever loop ``setup``
+kept, which is the one case the read-back exists to catch.
 """
 from __future__ import annotations
 
-from .. import app_ingress, config, util
+from .. import app_ingress, config, util, watch_sweep_ingress
 from .. import state as state_mod
 from ..doctor import sweep_wait
 from .try_output import _line
@@ -62,9 +66,41 @@ def not_as_asked(repo: str, reader: str, reviewer: str, author: str, files: dict
         (f"it reviews the pull requests of {', '.join(sorted(config.reviewed_authors(loop))) or 'nobody'}, "
          f"not {author}'s alone", keys(config.reviewed_authors(loop)) != keys([author])),
         ("its token files are not the ones this step named",
-         tokens != {util.login_key(login): str(path) for login, path in files.items()}),
-        ("it is paused", app_ingress.paused(state_mod.state_for(loop)))) if bad]
+         tokens != {util.login_key(login): str(path) for login, path in files.items()}))
+        if bad]
     return ", ".join(wrong)
+
+
+def held(repo: str) -> bool:
+    """Whether the loop is paused: as ``setup`` leaves a new one (#3017), until it is started."""
+    try:
+        return app_ingress.paused(state_mod.state_for(config.load_id(loop_id(repo))))
+    except config.ConfigError:
+        return True
+
+
+def unstarted(repo: str, under: str) -> str:
+    """After ``arm --held-as`` did not start the loop: what is there now, as it reads now.
+    Held and nothing delivered is said only of this step's own install, still paused under
+    its id. Any other loop under the id is somebody else's, and may be live (#3024 review, F6).
+    """
+    lid = loop_id(repo)
+    try:
+        st = state_mod.state_for(config.load_id(lid))
+    except config.ConfigError as exc:
+        return (f"The loop was not started by this step, and it cannot be read now ({exc}): "
+                "whether anything is delivered for it is not known.")
+    flag = app_ingress.pause_flag(st)
+    if flag is True and watch_sweep_ingress.held_as(st) == under:
+        return ("The loop is installed and held: it could not be started, so nothing is "
+                "delivered yet. What `arm` said is above; when it is fixed: `hermes dk arm "
+                f"--loop {lid}`.")
+    now = {True: "paused now, so nothing is delivered for it",
+           False: "LIVE now: the watchdog delivers its pull requests",
+           None: "in a state that cannot be read now, so it may be live"}[flag]
+    return (f"The loop under {lid!r} is not the install this step made and left held: it was "
+            f"started, or installed again, by someone else since. This step did not start it. "
+            f"It is {now}. See `hermes dk status --loop {lid}`.")
 
 
 def wait(repo: str) -> str:

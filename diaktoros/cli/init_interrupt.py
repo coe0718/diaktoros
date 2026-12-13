@@ -142,11 +142,12 @@ def _restore_shims(shims: dict) -> None:
 
 
 def take_back(loop: dict, receipt, was: dict, *, hooks_as: str | None,
-              hooking: bool) -> None:
+              hooking: bool, said: str = "init interrupted") -> None:
     """Undo an interrupted install of ``loop`` and say what happened. The interrupt is the
     caller's to re-raise. ``receipt`` is init's ``init_routes.Receipt``; ``was`` is
     ``before(loop)``; ``hooking``: the hook step had begun
-    (``hooks_as`` is its login)."""
+    (``hooks_as`` is its login). ``said`` names another reason the install is being taken
+    back whole (a loop that was to be born held and could not be, #3024)."""
     if not os.path.lexists(install_marker.path(loop["id"])):
         print("\ninit interrupted after the install had finished: the loop is installed.")
         return
@@ -172,12 +173,12 @@ def take_back(loop: dict, receipt, was: dict, *, hooks_as: str | None,
     except (KeyboardInterrupt, Stalled) as stop:
         why = (f"{names[at]} was {stop}" if isinstance(stop, Stalled) else
                f"Ctrl-C ended it after more than {GRACE:g}s, on {names[at]}")
-        print(f"\ninit interrupted, and its rollback was stopped: {why}. NOT UNDONE: "
+        print(f"\n{said}, and its rollback was stopped: {why}. NOT UNDONE: "
               + ", ".join(names[at:]) + ("; FAILED: " + "; ".join(failed) if failed else "")
               + ". The loop is still marked unfinished.")
         if isinstance(stop, Stalled):
             return                            # the first interrupt is the caller's to re-raise
         raise
-    print("\ninit interrupted. " + (
+    print(f"\n{said}. " + (
         "ROLLBACK FAILED — inspect before retrying: " + "; ".join(failed) if failed else
         f"What it had written was taken back ({', '.join(names)}); nothing is installed."))
