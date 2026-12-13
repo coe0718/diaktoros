@@ -133,10 +133,10 @@ class DeploySite(unittest.TestCase):
 
     def test_the_poster_is_a_plain_webp_the_artifact_requires(self):
         # #3044: the image the page used to unpack from base64 in poster.js, byte for byte. The
-        # pinned hash is the decoded payload of poster.js at 3d47ca4d4d9a (this PR's base):
-        #   git show 3d47ca4d4d9a:docs/site/poster.js | python3 -c "import sys, re, base64, hashlib;
-        #   print(hashlib.sha256(base64.b64decode(re.search(r'base64,([^"]+)',
-        #   sys.stdin.read())[1])).hexdigest())"
+        # pinned hash is that payload's, at this PR's base; this prints it:
+        # git show 3d47ca4d4d9a:docs/site/poster.js | python3 -c 'import sys, re, base64, hashlib;
+        # print(hashlib.sha256(base64.b64decode(re.search("base64,([A-Za-z0-9+/=]+)",
+        # sys.stdin.read())[1])).hexdigest())'
         site = WORKFLOW.parents[2] / "docs" / "site"
         webp = (site.parent / "assets" / "diaktoros-poster.webp").read_bytes()
         self.assertEqual((webp[:4], webp[8:12], len(webp)), (b"RIFF", b"WEBP", 90072))
