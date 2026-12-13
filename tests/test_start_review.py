@@ -24,7 +24,7 @@ REV = "ghp_the_reviewers_token_0000000000000000"
 GO, INSTALL = "Continue? [y/N]:", "Install it? [y/N]:"
 REV_Q = "GitHub token of a second account, the one that posts the reviews (not shown):"
 WHOSE_Q = "GitHub login whose pull requests it reviews [mona]:"
-TO_TRY = ["acme/widgets", TOKEN, "7"]
+TO_TRY, ARM = ["acme/widgets", TOKEN, "7"], ("arm", "--loop=widgets", "--held-as=run-1")
 
 
 class Review(base.Start):
@@ -45,13 +45,26 @@ class Review(base.Start):
                                       side_effect=lambda *_a: self.differs)
         read_back.start()
         self.addCleanup(read_back.stop)
+        # ... and no loop to be held: paused as `setup` leaves it, started once `arm` has run.
+        self.enterContext(mock.patch.object(start_review.start_loop, "held", side_effect=(
+            lambda _repo: ARM not in self.setups or self.arm_fails)))
+        self.enterContext(mock.patch.object(start_review.start_loop, "unstarted", (
+            lambda repo, under: f"UNSTARTED {repo} {under}")))
+        self.enterContext(mock.patch.object(        # the id its install is held under (#3024)
+            start_review.secrets, "token_hex", return_value="run-1"))
+        self.arm_fails = False
+
+    def verbs(self, *args, **kwargs) -> list:
+        """What a finished step ran: `setup` with its answers, then `arm` for that loop."""
+        installed = self.argv(*args, **kwargs)
+        return [installed, ARM]
 
     def asked(self) -> list[str]:
         return [prompt for _kind, prompt in self.prompts]
 
     def argv(self, reviewer_file=None, reader_file=None, author="mona", profile="default",
              port=8644) -> tuple:
-        return ("setup", "--yes", "--no-fixer", "--ingress=sweep", "--repo=acme/widgets",
+        return ("setup", "--yes", "--new", "--held-as=run-1", "--no-fixer", "--ingress=sweep", "--repo=acme/widgets",
                 "--reviewer=vex-bot", f"--reviewer-token={reviewer_file or self.keys / 'vex-bot-pat'}",
                 "--read-token=mona", f"--read-token-file={reader_file or self.keys / 'mona-pat'}",
                 f"--review-only={author}", f"--host=http://127.0.0.1:{port}",
@@ -68,7 +81,7 @@ class Installs(Review):
         self.assertEqual(code, 0, out)
         self.assertEqual(self.asked()[3:], [GO, REV_Q, WHOSE_Q, INSTALL])
         self.assertEqual(self.prompts[4][0], "hidden")            # the token is never echoed
-        self.assertEqual(self.setups, [self.argv()])
+        self.assertEqual(self.setups, self.verbs())
         self.assertEqual(self.saved(), {"mona-pat": TOKEN + "\n", "vex-bot-pat": REV + "\n"})
         for path in self.keys.glob("*"):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600, path)
@@ -94,10 +107,10 @@ class Installs(Review):
 
     def test_another_author_and_a_named_profile_go_to_setup(self):
         code, out = self.start("--reviewer-profile", "vex", typed=[*TO_TRY, "y", REV, "octo", "y"])
-        self.assertEqual((code, self.setups), (0, [self.argv(author="octo", profile="vex")]), out)
+        self.assertEqual((code, self.setups), (0, self.verbs(author="octo", profile="vex")), out)
         self.setups.clear()
         code, out = self.start("--review-only", "octo-2", typed=[*TO_TRY, "y", REV, "y"])
-        self.assertEqual((code, self.setups), (0, [self.argv(author="octo-2")]), out)
+        self.assertEqual((code, self.setups), (0, self.verbs(author="octo-2")), out)
         self.assertNotIn(WHOSE_Q, self.asked()[-3:])
 
     def test_tokens_given_as_files_are_used_where_they_are_and_nothing_is_saved(self):
@@ -109,7 +122,7 @@ class Installs(Review):
         code, out = self.start("--token-file", str(mine), "--reviewer-token", str(theirs),
                                typed=["acme/widgets", "7", "y", "", "y"], env={})
         self.assertEqual(code, 0, out)
-        self.assertEqual(self.setups, [self.argv(theirs.resolve(), mine.resolve())])
+        self.assertEqual(self.setups, self.verbs(theirs.resolve(), mine.resolve()))
         self.assertFalse(self.keys.exists())
         self.assertNotIn("saved, mode 0600", out)
         self.assertNotIn(REV_Q, self.asked())
@@ -118,15 +131,22 @@ class Installs(Review):
         with mock.patch.object(start_review.failures, "gateway_webhook_setting",
                                return_value=(9001, "config.yaml")) as read:
             code, out = self.start(typed=[*TO_TRY, "y", REV, "", "y"])
-        self.assertEqual((code, self.setups), (0, [self.argv(port=9001)]), out)
+        self.assertEqual((code, self.setups), (0, self.verbs(port=9001)), out)
         read.assert_called_once_with("port", 8644)
+
+    def test_a_loop_that_cannot_be_started_is_said_to_be_held_not_installed_and_live(self):
+        self.arm_fails = True
+        code, out = self.start(typed=[*TO_TRY, "y", REV, "", "y"])
+        self.assertEqual((code, self.setups), (1, self.verbs()), out)
+        self.assertIn("\nUNSTARTED acme/widgets run-1\n", out)    # start_loop's, as it reads
+        self.assertNotIn("Open a pull request", out)
 
     def test_setups_exit_status_is_the_wizards_and_the_way_back_is_said(self):
         self.setup_status = 3
         code, out = self.start(typed=[*TO_TRY, "y", REV, "", "y"])
         self.assertEqual(code, 3, out)
         self.assertIn("picks up from the token files: `hermes dk setup "
-                      + " ".join(self.argv()[2:]) + "`", out)
+                      + " ".join(self.argv()[4:]) + "`", out)
         self.assertNotIn("The loop is installed", out)
         self.assertEqual(sorted(self.saved()), ["mona-pat", "vex-bot-pat"])
         self.assertNotIn(REV, out)
@@ -161,7 +181,7 @@ class Stops(Review):
         self.assertEqual(out.count("that is mona's token again, the account the loop reads as"), 3)
         self.assertEqual(self.left, ["y"])
         code, out = self.start(typed=[*TO_TRY, "y", TOKEN, REV, "", "y"])   # a typo, then right
-        self.assertEqual((code, self.setups), (0, [self.argv()]), out)
+        self.assertEqual((code, self.setups), (0, self.verbs()), out)
 
     def test_a_token_github_does_not_know_or_that_cannot_read_the_pull_request(self):
         code, out = self.start(typed=[*TO_TRY, "y", "not-a-token", "also-not", "nor-this"])
@@ -191,7 +211,7 @@ class Stops(Review):
             return inside(loop, path, login, limit, accept)
         self.turn.s.answer = answer
         code, out = self.start(typed=[*TO_TRY, "y", "ghp_outsider", REV, "", "y"])
-        self.assertEqual((code, self.setups), (0, [self.argv()]), out)
+        self.assertEqual((code, self.setups), (0, self.verbs()), out)
         self.assertEqual(out.count("that token can't read acme/widgets#7:"), 1)
         self.assertIn("Add its account to the repository (a review needs write access)", out)
         self.assertEqual(sorted(self.saved()), ["mona-pat", "vex-bot-pat"])
