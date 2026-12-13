@@ -19,6 +19,7 @@ assertion in ``test_audit_vocabulary`` does.
 import _home_guard  # noqa: F401
 import unittest
 
+from _audit_trees import forget as tearDownModule  # noqa: F401  (frees the cached trees)
 from _audit_writers import ROOT, Unresolved, Writers
 from diaktoros import broker
 
