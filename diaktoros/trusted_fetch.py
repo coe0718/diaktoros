@@ -151,8 +151,10 @@ def _live_head(loop: dict, repo: str, number: int, head: str, ref: str, reader: 
     base_repo, current_repo = base.get("repo"), current.get("repo")
     if not isinstance(base_repo, dict) or not isinstance(current_repo, dict):
         raise FetchDenied("invalid PR repository or ref")
+    from . import review_grant      # #2607: a granted fork PR's head is in its fork
     if (base_repo.get("full_name") != repo or base.get("ref") != loop.get("base")
-            or current_repo.get("full_name") != repo or current.get("ref") != ref):
+            or current.get("ref") != ref or (current_repo.get("full_name") != repo
+                                             and not review_grant.fork_granted(loop, pr))):
         raise FetchDenied("PR repository, base or ref changed")
     if current.get("sha") != head:
         raise FetchDenied("stale PR head")

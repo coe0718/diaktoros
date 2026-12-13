@@ -4,7 +4,7 @@ A maintainer's request for the reviewer seat on GitHub, or the operator's ``herm
 --pr N``, records a grant for that PR alone (``review_grant``). The granted PR is then served
 like a review-only author's: reviewed, a changes-requested verdict returned to its author and
 never to the fixer, under ``review_only_cap``; the author may re-request after a push. Nobody
-else grants: not a stranger, not the PR's own author, not for a fork (part 3). The author is
+else grants: not a stranger, not the PR's own author (forks: ``test_review_grant_forks``). The author is
 never added to ``review_only``. ``explain`` names the grant. The gates run end to end, as in
 ``test_review_only.Gates``.
 """
@@ -84,11 +84,6 @@ class Grants(tro.Gates):
         path.write_text(json.dumps({**data, "operator_agents": [MAINT, OUTSIDER]}))
         self.loop = config.load_id("one")
         self.ask(OUTSIDER).assert_not_called()
-        self.assertEqual(review_grant.entry(self.st, 7), {})
-
-    def test_a_fork_pr_is_not_granted_yet(self):
-        self.live["head"] = {**self.live["head"], "repo": {"full_name": "someone/one"}}
-        self.ask(MAINT).assert_not_called()
         self.assertEqual(review_grant.entry(self.st, 7), {})
 
     def test_a_granted_author_may_re_request_after_a_push_up_to_the_cap(self):

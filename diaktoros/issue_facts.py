@@ -44,6 +44,20 @@ _ANY_HEADING = re.compile(r"^\s{0,3}(?:#{1,6}\s+\S|\*\*[^*]+\*\*\s*:?\s*$)")
 # An issue number is at most 10 digits: a longer run is no reference, so ``int`` never meets
 # one (past 4300 digits it raises: review on #1948).
 _STATUS = re.compile(r"\b(not met|met|deferred to #(\d{1,10}))\b", re.IGNORECASE)
+# ``manual`` (#3065): the whole answer after an item's last colon, ``- Check layout: manual``, and
+# only then; ``not met; for a person`` or ``met — manual review`` is prose. It is for an item under
+# a closing issue's ``Manual checks`` heading, which a person does before merging. Status words in
+# the item's own text are its words, not an answer (review on #3066, F7); a status answered just
+# before that colon, ``x: not met: manual``, still is.
+MANUAL = "manual"
+_MANUAL_ANSWER = re.compile(r"^(.*):[\s`*]*manual[\s`*.]*$", re.IGNORECASE)
+_ANSWERED = re.compile(r":[\s`*]*(?:not met|met|deferred to #\d{1,10})[\s`*.]*$", re.IGNORECASE)
+_MARKER = re.compile(r"^\s*(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?")
+# An issue's own heading for the checks a browser, a device or a person must make (#3065): the
+# words alone, ``## Manual checks``, ``**Manual checks:**``; ``## Manual checks not required`` is no
+# such heading (review on #3066).
+MANUAL_HEADING = re.compile(r"^\s{0,3}(?:#{1,6}\s*|\*\*)\s*Manual checks\s*:?\s*(?:\*\*\s*:?|#*)\s*$",
+                            re.IGNORECASE)
 # ``#N`` on its own: not ``owner/repo#N`` (another repository), ``&#N;`` (an HTML entity) or ``##``.
 _REFERENCE = re.compile(r"(?<![\w/&#])#(\d{1,10})\b")
 _DEFERRED = re.compile(r"\bdeferred to #(\d{1,10})\b", re.IGNORECASE)
@@ -395,7 +409,7 @@ def _section(body: str) -> list[str] | None:
         if HEADING.match(line):
             out = []
             for rest in lines[i + 1:]:
-                if _ANY_HEADING.match(rest) and not _STATUS.search(rest):
+                if _ANY_HEADING.match(rest) and not (_STATUS.search(rest) or _MANUAL_ANSWER.match(rest)):
                     break
                 out.append(rest)
             return out
@@ -438,6 +452,98 @@ def _top_items(lines: list[str]) -> list[str]:
     return out
 
 
+def _label(text: str) -> str:
+    """An item's words for matching a ``manual`` answer to a ``Manual checks`` item: no list
+    marker or task box, lower case, every run of punctuation or markup one space."""
+    return " ".join(re.sub(r"\W+", " ", _MARKER.sub("", text).lower()).split())
+
+
+def manual_items(body: object) -> list[str]:
+    """The top-level items of an issue's ``Manual checks`` sections, as ``_label`` words (#3065):
+    each section runs from its heading to the next heading, fenced code left out."""
+    lines = md_fences.unfenced((body if isinstance(body, str) else "").splitlines())
+    items, i = [], 0
+    while i < len(lines):
+        if not MANUAL_HEADING.match(lines[i]):
+            i += 1
+            continue
+        end = next((j for j in range(i + 1, len(lines)) if _ANY_HEADING.match(lines[j])),
+                   len(lines))
+        items += [_label(text) for text in _wrapped(lines[i + 1:end])]
+        i = end
+    return [item for item in items if item]
+
+
+def _wrapped(lines: list[str]) -> list[str]:
+    """Each top-level item of ``lines`` with the lines it wraps onto: a non-blank line that starts
+    no list item continues the open item (review on #3066, F9); a blank line, a nested item or the
+    next item ends it."""
+    tops, out, k, joining = _top_items(lines), [], 0, False
+    for line in lines:
+        if k < len(tops) and line is tops[k]:
+            out.append(line)
+            k, joining = k + 1, True
+        elif joining and line.strip() and not md_fences.ITEM.match(line):
+            out[-1] += " " + line.strip()
+        else:
+            joining = False
+    return out
+
+
+def _manual(line: str, held: list[str]) -> str | None:
+    """The label of a requirement answered ``manual``, or None: the answer must be the whole text
+    after the last colon. A label that is one of the ``held`` items is answered ``manual`` whatever
+    its own words, ``Verify status: not met`` too (review on #3066, F8); any other label must not
+    end in an answer of its own (``x: not met: manual`` stays ``not met``). ``Check criteria are
+    met on mobile: manual`` is answered ``manual``: its ``met`` is the item's text."""
+    found = _MANUAL_ANSWER.match(line)
+    if not found:
+        return None
+    label = _label(found.group(1))
+    return label if label in held or not _ANSWERED.search(found.group(1)) else None
+
+
+def _held(loop: dict, numbers: list[int]) -> list[str] | str:
+    """The closing issues' ``Manual checks`` items, or why they can't be read."""
+    from . import gh
+    held = []
+    for n in numbers:
+        issue = gh.api(loop, f"/repos/{loop['repo']}/issues/{n}", login=loop["read_token"])
+        if not isinstance(issue, dict) or issue.get("number") != n:
+            return (f"the host could not read issue #{n} to check its `Manual checks`, so "
+                    f"`{MANUAL}` cannot be checked; nothing was written, resubmit")
+        held += manual_items(issue.get("body"))
+    return held
+
+
+def _manual_refusal(held: list[str], labels: list[str]) -> str:
+    """Why the requirements answered ``manual`` (their ``labels``) are refused, or ''. Each must
+    be one of the ``held`` items of the closing issues' ``Manual checks`` sections, word for word
+    as ``_label`` reads it, and each item answers once: a requirement anywhere else, or one that
+    merely shares words with an item, is the PR's to meet (#3065; review on #3066, F2)."""
+    held = list(held)
+    if not held:
+        return (f"`{MANUAL}` is only for an item under a closing issue's `Manual checks` heading, "
+                "and the closing issue has none: mark the requirement `met`, `not met` or "
+                "`deferred to #N`; nothing was written, resubmit")
+    if len(labels) > len(held):
+        return (f"{len(labels)} requirements are marked `{MANUAL}`, but the closing issue's "
+                f"`Manual checks` hold {len(held)}: only those items are the maintainer's; "
+                "nothing was written, resubmit")
+    stray = None
+    for label in labels:                    # each item once, by its own words (#3066 F2)
+        if label not in held:
+            stray = label
+            break
+        held.remove(label)
+    if stray is not None:
+        return (f"the requirement {json.dumps(_clip(stray, 120))} is marked `{MANUAL}` but is "
+                "not an item under the closing issue's `Manual checks` heading (give the item's "
+                "own text; each answers once): only those items are the maintainer's; nothing was "
+                "written, resubmit")
+    return ""
+
+
 def check(loop: dict, number: int, verdict: str, body: str) -> str:
     """Why this review must be refused, or ''. A PR that closes no issue is unaffected."""
     from . import gh
@@ -464,14 +570,24 @@ def check(loop: dict, number: int, verdict: str, body: str) -> str:
     cut = next((i for i, line in enumerate(items) if md_fences.RAW in line), len(items))
     items = items[:cut] + [line.split(md_fences.RAW)[0] for line in items[cut:cut + 1]]
     # #2309: the last status on a line counts, so ``met? no — not met`` is ``not met``.
-    marked = [(line, ([None] + list(_STATUS.finditer(line)))[-1]) for line in items]
+    held = _held(loop, numbers) if any(_MANUAL_ANSWER.match(line) for line in items) else []
+    if isinstance(held, str):
+        return held
+    manual = [(line, _manual(line, held)) for line in items]
+    marked = [(line, None if label is not None else ([None] + list(_STATUS.finditer(line)))[-1])
+              for line, label in manual]
     statuses = [found for _, found in marked if found]
+    labels = [label for _, label in manual if label is not None]
     tops = set(_top_items(_section(body) or []))
-    top = [line for line, found in marked if not found and line in tops]
-    if not statuses:
+    top = [line for (line, found), (_, label) in zip(marked, manual)
+           if not found and label is None and line in tops]
+    if not statuses and not labels:
         named = f" ({json.dumps(_clip(top[0].strip(), 120))} has none)" if top else ""
         return ("the Requirements section has no item marked `met`, `not met` or "
                 f"`deferred to #N`{named}; nothing was written, resubmit")
+    refused = _manual_refusal(held, labels) if labels else ""
+    if refused:
+        return refused
     for found in statuses:
         if found.group(2):
             n = int(found.group(2))
