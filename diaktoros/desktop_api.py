@@ -676,7 +676,7 @@ def _with_retry(db, repo: str, runs: list[dict], loop: dict) -> list[dict]:
         if con is None:
             return out
         try:
-            found = retry_action.page_targets(con, repo, loop)
+            found = retry_action.page_targets(con, repo, loop, {run["pr"] for run in runs})
         finally:
             con.close()
     except Exception:
