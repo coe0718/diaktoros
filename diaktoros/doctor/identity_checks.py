@@ -43,7 +43,7 @@ def check_app_identity(loop: dict, login: str, name: str) -> doctor.Check:
     problem = credentials.token_file_problem(str(path))
     if problem:
         return doctor.Check(name, doctor.MISMATCH, f"{login} → {app}, key {_token_file_facts(path)}: {problem}",
-                            f"chmod 600 {path} (and own it): an App key other users can read is the App")
+                            credentials.token_file_fix(path, "an App key other users can read is the App"))
     kind, _tool = github_app.signer()
     if not kind:
         return doctor.Check(name, doctor.ABSENT, f"{login} → {app}: no way to sign an App JWT on this host",
@@ -167,8 +167,8 @@ def check_credential(loop: dict, seat: str) -> doctor.Check:
             if credentials.token_file_problem(str(path)):
                 return doctor.Check(f"credential:{seat}", doctor.MISMATCH,
                                     f"{login} → {facts}: {credentials.token_file_problem(str(path))}",
-                                    f"chmod 600 {path} (and own it): a token file other users can read "
-                                    "is a shared credential")
+                                    credentials.token_file_fix(
+                                        path, "a token file other users can read is a shared credential"))
             return doctor.Check(f"credential:{seat}", doctor.VERIFIED,
                                 f"{login} → {facts}, nonempty (identity and API access not checked)")
     env = config.profile_dir(str(loop["seats"][seat].get("profile") or "")) / ".env"
@@ -240,8 +240,8 @@ def check_adjudicator_identity(loop: dict) -> doctor.Check | None:
         return doctor.Check("credential:adjudicator", doctor.MISMATCH,
                             f"{login} → {_token_file_facts(path)}: "
                             f"{credentials.token_file_problem(str(path))}",
-                            f"chmod 600 {path} (and own it): the ruling identity needs a private "
-                            "credential")
+                            credentials.token_file_fix(
+                                path, "the ruling identity needs a private credential"))
     for role, other in others.items():
         theirs = gh.credential_path(loop, other) if isinstance(other, str) and other else None
         try:
@@ -280,7 +280,7 @@ def check_token(login: str, raw: str) -> doctor.Check:
     problem = credentials.token_file_problem(str(path))
     if problem:
         return doctor.Check(f"token:{login}", doctor.MISMATCH, problem,
-                            f"chmod 600 {path} (and own it): the same rule as every credential line")
+                            credentials.token_file_fix(path, "the same rule as every credential line"))
     mode = path.stat().st_mode & 0o777
     return doctor.Check(f"token:{login}", doctor.VERIFIED, f"{path} (mode {mode:03o}, non-empty)")
 

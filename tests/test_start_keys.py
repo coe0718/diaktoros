@@ -7,6 +7,7 @@ import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_ho
 import os
 import pathlib
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -66,6 +67,26 @@ class Keys(unittest.TestCase):
                              f"(chmod 700 {self.keys})")
                 self.assertFalse(self.to.exists())
                 self.keys.rmdir()
+
+    def test_the_commands_it_names_run_as_written_where_a_name_has_a_space(self):
+        """#3029 review F2: each is there to be copied into a shell."""
+        self.root = self.root / "my keys; touch owned"
+        self.root.mkdir()
+        self.keys, self.to = self.root / "keys", self.root / "keys" / "mona-pat"
+        self.made(0o750)
+        said = start_keys.check(TOKEN, self.to)
+        self.run_named(said, "chmod 700 '")
+        self.assertEqual(mode(self.keys), 0o700)
+        self.file(how=0o640)
+        said = start_keys.check(TOKEN, self.to)
+        self.run_named(said, "chmod 600 '")
+        self.assertEqual((mode(self.to), start_keys.check(TOKEN, self.to)), (0o600, ""))
+
+    def run_named(self, said: str, starts: str):
+        command = said[said.index(starts):].split(", if it is yours")[0].rstrip(")")
+        ran = subprocess.run(command, shell=True, cwd=self.root, capture_output=True, text=True)
+        self.assertEqual((ran.returncode, ran.stderr), (0, ""), command)
+        self.assertEqual(list(self.root.glob("owned")), [])          # and nothing else ran
 
     def test_a_link_or_a_file_where_the_directory_goes_is_refused(self):
         real = self.keys.parent / "real"
