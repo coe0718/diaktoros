@@ -21,6 +21,7 @@ import test_fixer_gating as fg  # noqa: E402
 import test_review_grant as trg  # noqa: E402
 from diaktoros import (broker, config, gh, review_grant, review_receipt, safe_push,  # noqa: E402
                        trusted_fetch)
+from diaktoros.broker import ruling_comment  # noqa: E402
 
 OUTSIDER, MAINT = trg.OUTSIDER, trg.MAINT
 FORK = "someone/one"
@@ -68,6 +69,9 @@ class Forks(trg.Grants):
         other = self.at(user={"login": "someone-else"})
         self.assertFalse(review_grant.fork_granted(self.loop, other))           # not its author
         self.assertFalse(review_grant.fork_granted(self.loop, self.at(number=8)))
+        for gone in (None, {}, {"full_name": None}, {"full_name": " "}):       # deleted after it
+            with self.subTest(repo=gone):
+                self.assertFalse(review_grant.fork_granted(self.loop, self.at(head={"repo": gone})))
 
     # -- staging
 
@@ -116,6 +120,22 @@ class Forks(trg.Grants):
             with self.assertRaisesRegex(broker.BrokerDenied, "fork head not permitted"):
                 broker._live_pr(self.loop, fg.REPO, 7, fg.HEAD, "fix-7")      # no fork_ok
 
+    def test_a_fork_deleted_after_its_grant_gets_no_review_receipt_or_ruling(self):
+        self.grant()
+        self.live = self.at(head={"repo": None})                # GitHub's view of a deleted fork
+        a, b, c = self.identities()
+        with a, b, c, self.assertRaisesRegex(broker.BrokerDenied, "fork head not permitted"):
+            self.authorize("reviewer", "review")
+        with self.assertRaisesRegex(review_receipt.ReceiptDenied, "stale or unresolvable"):
+            review_receipt.generation_for(self.live, self.loop, 7, fg.HEAD)
+        with mock.patch.object(config, "adjudicator_login", return_value="arbiter"), \
+                mock.patch.object(broker, "_verify_identities"), \
+                mock.patch.object(broker, "loop_identities", return_value=()), \
+                mock.patch.object(gh, "api", return_value=self.live), \
+                self.assertRaisesRegex(broker.BrokerDenied, "fork head not permitted"):
+            ruling_comment.authorize_ruling_comment(self.loop, repo=fg.REPO, number=7,
+                                                    head=fg.HEAD, branch="fix-7", shadow=True)
+
     def test_update_branch_never_pushes_to_a_granted_fork(self):
         self.grant()
         with mock.patch.object(gh, "api", return_value=self.live):
@@ -146,6 +166,9 @@ class Forks(trg.Grants):
                 cleared()
             self.grant()
             self.assertEqual(cleared(), "arbiter")
+            self.assertEqual(ruling_comment.authorize_ruling_comment(                # its comment
+                self.loop, repo=fg.REPO, number=7, head=fg.HEAD, branch="fix-7", shadow=True),
+                "arbiter")
             with self.assertRaisesRegex(broker.BrokerDenied, "fork head not permitted"):
                 cleared(review_only=False)
 

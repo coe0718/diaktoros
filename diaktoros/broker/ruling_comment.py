@@ -17,7 +17,8 @@ def authorize_ruling_comment(loop: dict, *, repo: str, number: int, head: str,
     comment, and only if it is a fourth identity — distinct login, distinct credential file and a
     distinct principal (``/user`` for a PAT; ``/app`` and ``/users/<slug>[bot]`` for a GitHub
     App) from the reader and both seats — at a live PR that is still the
-    open, non-draft, same-repository, unapproved head the ruling was made on.
+    open, non-draft, same-repository (or granted fork's, #2607), unapproved head the ruling
+    was made on.
 
     #2755: a review-only author's PR gets the comment too (it is the record of the decision and
     hands nothing to a fixer). A ruling on a shadow review (``shadow``) is made on an approved

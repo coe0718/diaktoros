@@ -108,8 +108,11 @@ def fork(loop: dict, pr: dict) -> bool:
 def fork_granted(loop: dict, pr: dict) -> bool:
     """Whether ``pr`` is a fork's PR that is served by a grant alone (``granted_only``): the
     one kind of PR whose head may be in another repository (#2607 part 3). Its author's grant
-    is read from the loop's state, and only for a fork PR."""
-    if not isinstance(pr, dict) or not fork(loop, pr) or not loop.get("state_dir"):
+    is read from the loop's state, and only for a fork PR. A head with no named repository (a
+    fork deleted after its grant) is none: there is no head to review (#3058)."""
+    head_repo = (pr.get("head") or {}).get("repo") if isinstance(pr, dict) else None
+    if (not isinstance(head_repo, dict) or not str(head_repo.get("full_name") or "").strip()
+            or not fork(loop, pr) or not loop.get("state_dir")):
         return False
     from . import state as state_mod
     author = str((pr.get("user") or {}).get("login") or "").lower()
