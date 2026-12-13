@@ -15,5 +15,6 @@
   "decisions": [],
   "shadows": [],
   "shadows_older": 0,
+  "grant": null,
   "read_at": 1800000000
 }
