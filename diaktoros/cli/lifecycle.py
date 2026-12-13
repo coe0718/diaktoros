@@ -1161,6 +1161,27 @@ def _uninstall_state_kept(loop: dict) -> None:
         print(f"state kept: {raw} (pass --purge to remove it)")
 
 
+def _uninstall_control_state(loop: dict) -> None:
+    """Step 6, always once the config is gone (#3063): the pause flag, with the arming time and
+    the held-as id beside it. They are somebody's word about the install that is now removed,
+    not part of the loop's record, and a later install of this id must not inherit them. Not
+    fatal: `init` on the sweep writes its own flag, and what is left is named."""
+    from .. import app_ingress
+    from .. import state as state_mod
+    flag = f"{app_ingress.FILE} in its state directory"
+    try:
+        st = state_mod.state_for(loop)
+        flag = st.dir / app_ingress.FILE
+        if not os.path.lexists(flag):
+            return                               # none was written: do not make the directory
+        with st.locked():
+            flag.unlink()
+        print(f"pause flag removed: {flag} (with its arming time; they were this install's)")
+    except Exception as exc:
+        print(f"pause flag NOT removed ({exc}): a later install of {loop['id']!r} may start "
+              f"paused. Remove it by hand: rm -- {shlex.quote(str(flag))}")
+
+
 def _uninstall_forget_ledger() -> None:
     """Step 7, the last loop gone (#113): forget that a run ledger existed, so a later fresh
     install is not reported as a vanished ledger (run_supervisor.presence_marker). After the
@@ -1196,6 +1217,7 @@ def _uninstall_teardown(loop: dict, args, target: pathlib.Path | None) -> int:
         if code is not None:
             return code
     elif not args.keep_config:
+        _uninstall_control_state(loop)
         _uninstall_state_kept(loop)
     if not args.keep_config:
         _uninstall_forget_ledger()
