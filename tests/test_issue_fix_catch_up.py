@@ -17,6 +17,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from diaktoros import broker, config, safe_push  # noqa: E402
+from diaktoros.broker import issue_prs  # noqa: E402
 
 REPO = "acme/widgets"
 BRANCH = "diaktoros/issue-12"
@@ -169,7 +170,7 @@ class OpenBranchCatchesUp(Fixture):
         def observed(*args, **kwargs):
             return self.git("--git-dir", self.remote, "rev-parse", f"refs/heads/{BRANCH}")
         with mock.patch.object(config, "issue_fixes_enabled", return_value=True), \
-                mock.patch.object(broker, "authorize_issue_fix", return_value="fix"), \
+                mock.patch.object(issue_prs, "authorize_issue_fix", return_value="fix"), \
                 mock.patch.object(safe_push, "_fixer_identity",
                                   return_value={"name": "fix", "email": "fix@example.org"}), \
                 mock.patch.object(safe_push, "_absent_branch"), \

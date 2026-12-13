@@ -18,6 +18,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_issue_fix as tif  # noqa: E402
 from diaktoros import cli, config, fix_hold, gh, issue_deps, state as state_mod  # noqa: E402
+from diaktoros.broker import issue_prs  # noqa: E402
 
 REPO, BASE = tif.REPO, tif.BASE
 MERGE = "d" * 40
@@ -324,7 +325,6 @@ class Deps(GateFixture):
     # -- a dependency declared after the fix was queued (#775) --------------------------------
 
     def authorize(self):
-        from diaktoros import broker
         inner = gh.api
 
         def api(loop, path, *a, **k):
@@ -339,7 +339,7 @@ class Deps(GateFixture):
                 mock.patch.object(gh, "token_path",
                                   lambda loop, ident: Path(f"/tok/{ident}")), \
                 mock.patch.object(gh, "token", lambda loop, ident: "t"):
-            return broker.authorize_issue_fix(self.loop, repo=REPO, number=12)
+            return issue_prs.authorize_issue_fix(self.loop, repo=REPO, number=12)
 
     def claim_holds(self):
         from diaktoros import run_supervisor
