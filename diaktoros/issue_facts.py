@@ -469,25 +469,42 @@ def manual_items(body: object) -> list[str]:
             continue
         end = next((j for j in range(i + 1, len(lines)) if _ANY_HEADING.match(lines[j])),
                    len(lines))
-        items += [_label(line) for line in _top_items(lines[i + 1:end])]
+        items += [_label(text) for text in _wrapped(lines[i + 1:end])]
         i = end
     return [item for item in items if item]
 
 
-def _manual(line: str) -> str | None:
+def _wrapped(lines: list[str]) -> list[str]:
+    """Each top-level item of ``lines`` with the lines it wraps onto: a non-blank line that starts
+    no list item continues the open item (review on #3066, F9); a blank line, a nested item or the
+    next item ends it."""
+    tops, out, k, joining = _top_items(lines), [], 0, False
+    for line in lines:
+        if k < len(tops) and line is tops[k]:
+            out.append(line)
+            k, joining = k + 1, True
+        elif joining and line.strip() and not md_fences.ITEM.match(line):
+            out[-1] += " " + line.strip()
+        else:
+            joining = False
+    return out
+
+
+def _manual(line: str, held: list[str]) -> str | None:
     """The label of a requirement answered ``manual``, or None: the answer must be the whole text
-    after the last colon, and the label must not end in an answer of its own (``x: not met:
-    manual`` stays ``not met``). ``Check criteria are met on mobile: manual`` is answered
-    ``manual``: its ``met`` is the item's text."""
+    after the last colon. A label that is one of the ``held`` items is answered ``manual`` whatever
+    its own words, ``Verify status: not met`` too (review on #3066, F8); any other label must not
+    end in an answer of its own (``x: not met: manual`` stays ``not met``). ``Check criteria are
+    met on mobile: manual`` is answered ``manual``: its ``met`` is the item's text."""
     found = _MANUAL_ANSWER.match(line)
-    return None if not found or _ANSWERED.search(found.group(1)) else _label(found.group(1))
+    if not found:
+        return None
+    label = _label(found.group(1))
+    return label if label in held or not _ANSWERED.search(found.group(1)) else None
 
 
-def _manual_refusal(loop: dict, numbers: list[int], labels: list[str]) -> str:
-    """Why the requirements answered ``manual`` (their ``labels``) are refused, or ''. Each must
-    be an item of a closing issue's ``Manual checks`` section, word for word as ``_label`` reads
-    it, and each item answers once: a requirement anywhere else, or one that merely shares words
-    with an item, is the PR's to meet (#3065; review on #3066, F2)."""
+def _held(loop: dict, numbers: list[int]) -> list[str] | str:
+    """The closing issues' ``Manual checks`` items, or why they can't be read."""
     from . import gh
     held = []
     for n in numbers:
@@ -496,6 +513,15 @@ def _manual_refusal(loop: dict, numbers: list[int], labels: list[str]) -> str:
             return (f"the host could not read issue #{n} to check its `Manual checks`, so "
                     f"`{MANUAL}` cannot be checked; nothing was written, resubmit")
         held += manual_items(issue.get("body"))
+    return held
+
+
+def _manual_refusal(held: list[str], labels: list[str]) -> str:
+    """Why the requirements answered ``manual`` (their ``labels``) are refused, or ''. Each must
+    be one of the ``held`` items of the closing issues' ``Manual checks`` sections, word for word
+    as ``_label`` reads it, and each item answers once: a requirement anywhere else, or one that
+    merely shares words with an item, is the PR's to meet (#3065; review on #3066, F2)."""
+    held = list(held)
     if not held:
         return (f"`{MANUAL}` is only for an item under a closing issue's `Manual checks` heading, "
                 "and the closing issue has none: mark the requirement `met`, `not met` or "
@@ -544,7 +570,10 @@ def check(loop: dict, number: int, verdict: str, body: str) -> str:
     cut = next((i for i, line in enumerate(items) if md_fences.RAW in line), len(items))
     items = items[:cut] + [line.split(md_fences.RAW)[0] for line in items[cut:cut + 1]]
     # #2309: the last status on a line counts, so ``met? no — not met`` is ``not met``.
-    manual = [(line, _manual(line)) for line in items]
+    held = _held(loop, numbers) if any(_MANUAL_ANSWER.match(line) for line in items) else []
+    if isinstance(held, str):
+        return held
+    manual = [(line, _manual(line, held)) for line in items]
     marked = [(line, None if label is not None else ([None] + list(_STATUS.finditer(line)))[-1])
               for line, label in manual]
     statuses = [found for _, found in marked if found]
@@ -556,7 +585,7 @@ def check(loop: dict, number: int, verdict: str, body: str) -> str:
         named = f" ({json.dumps(_clip(top[0].strip(), 120))} has none)" if top else ""
         return ("the Requirements section has no item marked `met`, `not met` or "
                 f"`deferred to #N`{named}; nothing was written, resubmit")
-    refused = _manual_refusal(loop, numbers, labels) if labels else ""
+    refused = _manual_refusal(held, labels) if labels else ""
     if refused:
         return refused
     for found in statuses:

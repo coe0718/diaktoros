@@ -328,8 +328,9 @@ heading is the words alone (`## Manual checks`, `**Manual checks:**`). The broke
 top-level items under the closing issues' `Manual checks` headings and refuses `manual` when there
 are none, when more requirements carry it than those sections hold, or when the requirement's text
 is not one of those items word for word (case, spacing, punctuation and markup aside), each item
-answering once. Status words in an item's own text (`Check the page is not met with an error`)
-are its words, not an answer.
+answering once. An item wrapped onto the next line is read whole. Status words in an item's own
+text (`Check the page is not met with an error`, or an item ending `: not met`) are its words, not
+an answer.
 Every other requirement stays the PR's to meet. When a CI check can show the thing instead, such
 as the `browser` job (#3064), the item belongs with the acceptance checks, not under
 `Manual checks`. The issue template (`.github/ISSUE_TEMPLATE/change.md`) carries the section.

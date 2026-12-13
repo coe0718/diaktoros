@@ -132,6 +132,27 @@ class ManualChecks(tif.IssueFacts):
             "APPROVE", "- Pages load: met (a.py:1)\n",
             "- Verify a missing image is not met with an error page: not met: manual\n"))
 
+    def test_a_manual_items_own_text_may_end_in_a_status(self):
+        # Review on #3066 (round 3, F8): an item that is itself ``Verify status: not met`` is
+        # answered ``manual`` by copying it; only a label that is no item keeps its ``not met``.
+        self.fake.body = "## Done when\n- Pages load\n\n## Manual checks\n- Verify status: not met\n"
+        self.assertEqual(issue_facts.manual_items(self.fake.body), ["verify status not met"])
+        self.assertEqual(self.check("APPROVE", "- Pages load: met (a.py:1)\n",
+                                    "- Verify status: not met: manual\n"), "")
+        self.assertIn("cannot have a `not met`", self.check(
+            "APPROVE", "- Pages load: not met: manual\n", "- Verify status: not met: manual\n"))
+
+    def test_a_wrapped_manual_item_is_read_whole(self):
+        # Review on #3066 (round 3, F9): an item wrapped onto the next line is one item, its text
+        # all of it; a nested item, a blank line or the next item ends it.
+        body = ("## Manual checks\n- Verify desktop and\n  mobile layout\n  - nested detail\n"
+                "- Keyboard\npass in a browser\n\n  later paragraph\n- [ ] Last\n    one\n")
+        self.assertEqual(issue_facts.manual_items(body), [
+            "verify desktop and mobile layout", "keyboard pass in a browser", "last one"])
+        self.fake.body = "## Manual checks\n- Verify desktop and\n  mobile layout\n"
+        self.assertEqual(self.check("APPROVE", "- Verify desktop and mobile layout: manual\n"), "")
+        self.assertIn("is not an item", self.check("APPROVE", "- Verify desktop and: manual\n"))
+
     def test_manual_in_prose_is_no_answer_and_hides_no_status(self):
         # Review on #3066 (F1, F3): only the whole answer counts, so prose keeps its real status.
         self.fake.body = "## Acceptance checks\n- Security tests pass\n\n## Manual checks\n- Check layout\n"
