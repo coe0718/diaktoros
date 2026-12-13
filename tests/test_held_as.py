@@ -28,6 +28,12 @@ class HeldAs(held.PartOfTheInstall):
     def flag(self) -> dict:
         return json.loads((self.state().dir / app_ingress.FILE).read_text())
 
+    def left(self, flag: dict):
+        """The flag an earlier install of this id left behind: `uninstall` removes it now
+        (#3063), and one from before that, or one whose removal failed, is still there."""
+        self.state().dir.mkdir(parents=True, exist_ok=True)
+        (self.state().dir / app_ingress.FILE).write_text(json.dumps(flag))
+
     def arm(self, *extra) -> tuple[int, str]:
         return self.run_cli(["arm", "--loop", "widgets", *extra])
 
@@ -66,31 +72,19 @@ class HeldAs(held.PartOfTheInstall):
         self.assertEqual(self.flag()["held_as"], None)
         rc, out = self.arm("--held-as", "run-1")
         self.assertEqual((rc, self.flag()["paused"]), (1, True), out)
-        self.run_cli(["uninstall", "--loop", "widgets"])
-        self.install("--ingress", "sweep", "--held-as", "run-2")
-        self.run_cli(["uninstall", "--loop", "widgets"])         # never started: the id is left
-        self.assertEqual(self.flag()["held_as"], "run-2")
-        rc, out = self.run_cli(self.argv("--ingress", "sweep"))  # the id goes; the old pause
-        self.assertEqual((rc, self.flag()["paused"], self.flag()["held_as"]), (0, True, None))
-        self.assertIn("  ⚠️ paused: its state directory still holds a pause from an earlier "
-                      "install of 'widgets'", out)               # stays, as before, and is said
         live = {"paused": False, "held_as": "run-1"}             # an id is not enough: a
         (self.state().dir / app_ingress.FILE).write_text(json.dumps(live))   # live loop is not
         self.assertEqual((self.arm("--held-as", "run-1")[0], self.flag()), (1, live))  # "started"
 
     def test_a_later_install_never_inherits_an_id(self):
-        self.install("--ingress", "sweep", "--held-as", "run-1")
-        self.run_cli(["uninstall", "--loop", "widgets"])         # the state directory stays
+        self.left({"paused": True, "held_as": "run-1"})
         self.install("--ingress", "sweep", "--held")
         self.assertEqual(self.flag(), {"paused": True, "held_as": None, "sweep_armed_at": None})
 
     def test_a_held_install_never_inherits_an_arming_time(self):
-        """Round 3, F7: the state directory outlives `uninstall`, and the flag's file with it."""
-        self.install("--ingress", "sweep")                       # armed at birth
+        """Round 3, F7: the state directory outlives `uninstall`."""
         st = self.state()
-        self.assertIsInstance(watch_sweep_ingress.snapshot(st)[1], float)
-        self.run_cli(["uninstall", "--loop", "widgets"])
-        self.assertIsInstance(watch_sweep_ingress.snapshot(st)[1], float)   # still there
+        self.left({"paused": False, "sweep_armed_at": 5.0})
         self.install("--ingress", "sweep", "--held")
         self.assertEqual(watch_sweep_ingress.snapshot(st), (True, None))
         self.assertEqual(self.arm()[0], 0)                       # and `arm` sets a new one
@@ -245,6 +239,7 @@ for _class, _base in ((HeldAs, held.PartOfTheInstall), (TheWizard, wizard.Step))
     for _name in dir(_base):                               # the fixtures' own tests are not ours
         if _name.startswith("test_") and _name not in vars(_class):
             setattr(_class, _name, None)
+del _class, _base              # or the loader collects both a second time
 
 if __name__ == "__main__":
     unittest.main()
