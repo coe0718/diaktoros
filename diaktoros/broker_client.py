@@ -68,7 +68,7 @@ RULING_KINDS = ('unfinished', 'disagreement')   # diaktoros.ruling_terms.KINDS
 MUST_MAX = 10                      # diaktoros.ruling_terms.MUST_MAX
 MUST_ITEM_MAX = 400                # diaktoros.ruling_terms.ITEM_MAX
 FILED_ISSUE_BODY_MAX = 6 * 1024    # broker_filing.FILED_ISSUE_BODY_MAX
-ISSUE_TITLE_MAX = 120              # broker.ISSUE_PR_TITLE_MAX
+ISSUE_TITLE_MAX = 120              # broker.issue_prs.ISSUE_PR_TITLE_MAX
 MAX_REQUEST = 16 * 1024
 from diaktoros.wire import ANSWERS_MARKER, ANSWERS_MARKERS, finding_statuses  # noqa: E402,F401 - copied into the sandbox with this client
 _SHA = re.compile(r'[0-9a-f]{40}\Z')

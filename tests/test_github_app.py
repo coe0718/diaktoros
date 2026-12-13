@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from diaktoros import (broker, config, gh, github_app, safe_push,  # noqa: E402
                        selftest, trusted_fetch)
+from diaktoros.broker import issue_prs  # noqa: E402
 from diaktoros.run_supervisor import issue_inputs  # noqa: E402
 from diaktoros.config import blocks  # noqa: E402
 from diaktoros.config import credentials  # noqa: E402
@@ -493,7 +494,7 @@ class EveryCredentialCheck(Broker):
                 mock.patch.object(issue_inputs, "issue_fix_issue"), \
                 mock.patch.object(issue_inputs, "issue_fix_dependencies"):
             self.assertEqual(self.assertPastMapping(
-                lambda: broker.authorize_issue_fix(self.loop, repo=REPO, number=7)), "fix")
+                lambda: issue_prs.authorize_issue_fix(self.loop, repo=REPO, number=7)), "fix")
 
     def test_trusted_fetch_resolves_an_app_seat(self):
         seen = []

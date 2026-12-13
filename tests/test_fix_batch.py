@@ -22,6 +22,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_issue_fix as tif  # noqa: E402
 from diaktoros import broker, continue_run, fix_batch, fix_hold, fix_reply_state, gate, gh  # noqa: E402
+from diaktoros.broker import issue_prs  # noqa: E402
 from diaktoros import fix_declined, fix_reply, fix_restart, fix_settle  # noqa: E402
 from diaktoros import issue_facts, run_supervisor, safe_push, state as state_mod  # noqa: E402
 from diaktoros.broker import ipc as broker_ipc  # noqa: E402
@@ -331,11 +332,11 @@ class Publish(tif.BrokerWrite):
             if number == C:
                 raise broker.BrokerDenied("no longer eligible: the issue is no longer open")
             return "fix"
-        with mock.patch.object(broker, "authorize_issue_fix", side_effect=authorize), \
+        with mock.patch.object(issue_prs, "authorize_issue_fix", side_effect=authorize), \
                 self.assertRaisesRegex(safe_push.PreWrite, "batch member #14: no longer"):
             safe_push._issue_fix_reads(self.loop, tif.REPO, A, "/ref", "diaktoros/issue-12",
                                        (B, C))
-        with mock.patch.object(broker, "authorize_issue_fix", side_effect=authorize), \
+        with mock.patch.object(issue_prs, "authorize_issue_fix", side_effect=authorize), \
                 mock.patch.object(safe_push, "_fixer_identity", return_value={}), \
                 mock.patch.object(safe_push, "_absent_branch"):
             self.assertEqual(safe_push._issue_fix_reads(self.loop, tif.REPO, A, "/ref",
@@ -351,7 +352,7 @@ class Publish(tif.BrokerWrite):
             if number == C and plan_first:
                 raise broker.PlanRequired("issue #14 needs a plan first")
             return "fix"
-        with mock.patch.object(broker, "authorize_issue_fix", side_effect=authorize), \
+        with mock.patch.object(issue_prs, "authorize_issue_fix", side_effect=authorize), \
                 self.assertRaisesRegex(safe_push.PreWrite, "batch member #14: issue #14 needs"):
             safe_push._issue_fix_reads(self.loop, tif.REPO, A, "/ref", "diaktoros/issue-12",
                                        (B, C))
@@ -377,7 +378,7 @@ class Publish(tif.BrokerWrite):
     def test_a_members_plan_first_refusal_is_not_a_plan_to_post(self):
         def authorize(loop, *, repo, number, plan_first=False):
             raise broker.PlanRequired(f"issue #{number} needs a plan first")
-        with mock.patch.object(broker, "authorize_issue_fix", side_effect=authorize), \
+        with mock.patch.object(issue_prs, "authorize_issue_fix", side_effect=authorize), \
                 self.assertRaises(broker.BrokerDenied) as caught:
             fix_batch.authorize_members(self.loop, tif.REPO, (B,), plan_first=True)
         self.assertNotIsInstance(caught.exception, broker.PlanRequired)
@@ -391,7 +392,7 @@ class Publish(tif.BrokerWrite):
             if number == B:
                 raise broker.BrokerDenied("not eligible")
             return "fix"
-        with mock.patch.object(broker, "authorize_issue_fix", side_effect=authorize):
+        with mock.patch.object(issue_prs, "authorize_issue_fix", side_effect=authorize):
             continue_run._authorize(self.loop, plan)
         self.assertEqual(plan["conflicts"],
                          ["the issue fix is not authorized now: batch member #13: not eligible"])
@@ -422,7 +423,7 @@ class PushBoundary(tif.ConfirmAfterPush):
             if number == self.late and plan_first and safe_push._git_cas.called:
                 raise broker.PlanRequired(f"issue #{number} needs a plan first")
             return "fix"
-        broker.authorize_issue_fix.side_effect = authorize
+        issue_prs.authorize_issue_fix.side_effect = authorize
 
     def open_batch(self, batch=(B, C)):
         return safe_push.open_branch(self.loop, repo=tif.REPO, number=A, base=tif.BASE,

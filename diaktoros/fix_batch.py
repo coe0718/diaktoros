@@ -105,15 +105,16 @@ def launch_check(loop: dict, batch, primary: int | None = None,
 
 
 def authorize_members(loop: dict, repo: str, batch, plan_first: bool = True) -> None:
-    """``broker.authorize_issue_fix`` for each member, at the broker's publication boundary;
+    """``issue_prs.authorize_issue_fix`` for each member, at the broker's publication boundary;
     raises as it does, naming the member. The plan-first rule is read in the same read
     (``plan_first``, #3012 review F5): a batch never publishes a plan-first member. That refusal
     is a plain denial: a plan is posted on one issue, the primary, so ``continue --post-plan``
     never offers one."""
     from . import broker
+    from .broker import issue_prs
     for number in batch:
         try:
-            broker.authorize_issue_fix(loop, repo=repo, number=number, plan_first=plan_first)
+            issue_prs.authorize_issue_fix(loop, repo=repo, number=number, plan_first=plan_first)
         except broker.PlanRequired as exc:
             raise broker.BrokerDenied(f"batch member #{number}: {exc}") from None
         except broker.BrokerDenied as exc:

@@ -17,6 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from diaktoros import broker, config, gh, trusted_fetch  # noqa: E402
+from diaktoros.broker import issue_prs  # noqa: E402
 from diaktoros.broker import ruling_comment  # noqa: E402
 
 REPO, HEAD = "acme/widgets", "a" * 40
@@ -126,18 +127,18 @@ class Boundary(unittest.TestCase):
             with self.subTest(operation=operation):
                 self.assertEqual(self.denied(lambda: self.write("fixer", operation)),
                                  "this loop has no fixer seat")
-        self.assertEqual(self.denied(lambda: broker.authorize_issue_fix(
+        self.assertEqual(self.denied(lambda: issue_prs.authorize_issue_fix(
             self.loop, repo=REPO, number=7)), broker.NO_FIXER)
         # #3008: with the real policy predicate, which is off for every such loop (it needs
         # fixer pushes), the denial is still the missing seat and not "not enabled".
         with mock.patch.object(config, "issue_fixes_enabled", wraps=_REAL_ENABLED) as asked:
             self.assertIs(_REAL_ENABLED(self.loop), False)
-            self.assertEqual(self.denied(lambda: broker.authorize_issue_fix(
+            self.assertEqual(self.denied(lambda: issue_prs.authorize_issue_fix(
                 self.loop, repo=REPO, number=7)), "this loop has no fixer seat")
             asked.assert_not_called()
             full = {**self.loop, "fixers": ["fix"],
                     "seats": {"reviewer": {"login": "review"}, "fixer": {"login": "fix"}}}
-            self.assertEqual(self.denied(lambda: broker.authorize_issue_fix(
+            self.assertEqual(self.denied(lambda: issue_prs.authorize_issue_fix(
                 full, repo=REPO, number=7)), "issue fixes are not enabled by the host operator")
         self.assertEqual(broker.NO_FIXER, "this loop has no fixer seat")
         self.assertEqual(self.asked, [])

@@ -7,7 +7,7 @@ ledger and GitHub by hand. ``inspect`` compares the two and names the one safe n
 ``run`` performs only the stages still missing. It never pushes: the branch push is not a
 stage ``continue`` can do, so no push can happen twice. Anything the records and GitHub
 disagree on stays quarantined, with the facts listed. Before any stage writes, the fix is
-re-authorized against live policy (``broker.authorize_issue_fix``, #1051): the operator's
+re-authorized against live policy (``issue_prs.authorize_issue_fix``, #1051): the operator's
 switch, the identity checks, the issue's author and fix label and its dependency holds bind
 ``continue`` as they bind the seat's own ``open_pr``, and so does the plan-first rule
 (``fix_hold.plan_required``, checked on that same authorizing read, #2334, #2336): a PR stage
@@ -23,6 +23,7 @@ import time
 from urllib.parse import quote
 
 from . import broker, config, fix_batch, fix_restart, gate, gh, review_kick
+from .broker import issue_prs
 from .util import log
 
 # What the ledger may say when a continue is meaningful (the row's state, not the run's).
@@ -198,7 +199,7 @@ def _check_pr(loop: dict, plan: dict, pr: dict, sha: str | None) -> None:
 
 def _authorize(loop: dict, plan: dict) -> None:
     """Re-authorize the planned writes against live policy (#1051), as the seat's own
-    ``open_pr`` is: ``broker.authorize_issue_fix`` (issue fixes on, distinct verified
+    ``open_pr`` is: ``issue_prs.authorize_issue_fix`` (issue fixes on, distinct verified
     identities, the issue still open by an allowlisted author with the fix label, no
     dependency hold), and for a PR stage the plan-first rule the broker's ``open_pr`` applies
     (``plan_first=True``: ``fix_hold.plan_required`` on the very issue read that authorized it,
@@ -210,7 +211,7 @@ def _authorize(loop: dict, plan: dict) -> None:
         return
     fix = plan["fix"]
     try:
-        broker.authorize_issue_fix(loop, repo=fix["repo"], number=fix["number"],
+        issue_prs.authorize_issue_fix(loop, repo=fix["repo"], number=fix["number"],
                                    plan_first="open_pr" in plan["stages"])
         fix_batch.authorize_members(loop, fix["repo"],                  # #2565
                                     fix_batch.members(plan["run"].get("turn_key")),
@@ -272,7 +273,7 @@ def post_plan(loop: dict, sup, run_id: str) -> tuple[bool, list[str]]:
             f"{loop['base']}...{quote(fix['branch'], safe='/')}")
     with config.push_policy_lock():
         try:
-            login = broker.authorize_issue_fix(loop, repo=fix["repo"], number=number)
+            login = issue_prs.authorize_issue_fix(loop, repo=fix["repo"], number=number)
             ask = st.fix_ask_claim(number, "plan", text, run_id, fix_hold.check_ask)
         except (ValueError, broker.BrokerDenied) as exc:
             return False, lines + [f"no plan posted: {exc}"]
@@ -366,7 +367,7 @@ def _post_claimed_plan(loop: dict, st, fix: dict, login: str, run_id: str, ask: 
     if comment is None:
         body = f"{plan_marker(run_id, str(ask.get('claim') or ''))}\n{fix_hold.posted_ask('plan', ask['text'])}"
         try:
-            comment = broker.post_issue_comment(loop, repo=fix["repo"], number=number,
+            comment = issue_prs.post_issue_comment(loop, repo=fix["repo"], number=number,
                                                 login=login, body=body)
         except Exception as exc:
             return (f"plan comment failed or unconfirmed ({exc}){again}, which adopts the "
@@ -494,11 +495,11 @@ def run(loop: dict, sup, run_id: str) -> tuple[bool, list[str]]:
     for stage in plan["stages"]:
         if stage == "open_pr":
             issue = gh.fetch(loop, f"/repos/{repo}/issues/{number}")[0] or {}
-            title = str(issue.get("title") or f"Fix #{number}").strip()[:broker.ISSUE_PR_TITLE_MAX]
+            title = str(issue.get("title") or f"Fix #{number}").strip()[:issue_prs.ISSUE_PR_TITLE_MAX]
             body = (f"Opened by `hermes dk continue` for run {run_id}: the fix branch was pushed "
                     "and the run stopped before this PR was created.")
             try:
-                pr = broker.open_issue_pr(loop, repo=repo, number=number, branch=branch,
+                pr = issue_prs.open_issue_pr(loop, repo=repo, number=number, branch=branch,
                                           title=title, body=body, login=login,
                                           restarts=fix_restart.from_pr(plan["run"].get("turn_key")),
                                           batch=fix_batch.members(plan["run"].get("turn_key")))
@@ -510,7 +511,7 @@ def run(loop: dict, sup, run_id: str) -> tuple[bool, list[str]]:
             settled = _release_after_pr(loop, number, run_id, lines)
         else:
             try:
-                broker.request_issue_pr_review(loop, repo=repo, pr=pr, login=login)
+                issue_prs.request_issue_pr_review(loop, repo=repo, pr=pr, login=login)
             except Exception as exc:
                 sup.issue_fix_status(run_id, "opened", pr_number=pr,
                                      error=f"continue: review request not confirmed: {exc}"[:300])

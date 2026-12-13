@@ -4,6 +4,7 @@ import unittest
 from unittest import mock
 
 from diaktoros import broker, config
+from diaktoros.broker import issue_prs
 from diaktoros.broker import ipc as broker_ipc
 
 LOOP = {"repo": "o/r", "base": "main"}
@@ -28,14 +29,14 @@ class WriteFailureTests(unittest.TestCase):
                 self.assertEqual(broker_ipc._why(ctx.exception), EXPECT[status])
 
     def test_review_request(self):
-        self.drive(lambda: broker.request_issue_pr_review(LOOP, repo="o/r", pr=3, login="fx"))
+        self.drive(lambda: issue_prs.request_issue_pr_review(LOOP, repo="o/r", pr=3, login="fx"))
 
     def test_comment(self):
-        self.drive(lambda: broker.post_issue_comment(LOOP, repo="o/r", number=3, login="fx",
+        self.drive(lambda: issue_prs.post_issue_comment(LOOP, repo="o/r", number=3, login="fx",
                                                      body="x"))
 
     def test_pr_create(self):
-        self.drive(lambda: broker.open_issue_pr(LOOP, repo="o/r", number=3, branch="b",
+        self.drive(lambda: issue_prs.open_issue_pr(LOOP, repo="o/r", number=3, branch="b",
                                                 title="t", body="b", login="fx"))
 
     def test_label(self):

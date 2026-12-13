@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT))
 from diaktoros.state import ledger  # noqa: E402
 from diaktoros.run_supervisor import turn_prompts  # noqa: E402
 from diaktoros import state as state_mod  # noqa: E402
+from diaktoros.broker import issue_prs  # noqa: E402
 from diaktoros import bounce  # noqa: E402
 from diaktoros import (broker, config, fix_hold, gate, gh, issue_facts, observer, run_supervisor,  # noqa: E402
                          seat_model, safe_push, trusted_turn)
@@ -1069,7 +1070,7 @@ class BrokerWrite(Base):
                     if record.get("phase") == "reconciled":
                         raise exc
                 safe_push.open_branch.side_effect = self.real_open_branch
-                with mock.patch.object(broker, "authorize_issue_fix", return_value="fix"), \
+                with mock.patch.object(issue_prs, "authorize_issue_fix", return_value="fix"), \
                         mock.patch.object(safe_push, "_api", return_value={"login": "fix", "id": 3}), \
                         mock.patch.object(safe_push, "_git_cas", side_effect=cas), \
                         mock.patch.object(safe_push, "_audit", side_effect=audit), \
@@ -1177,7 +1178,7 @@ class OpenBranchGuards(Base):
                                     "sha256": hashlib.sha256(data).hexdigest()}]}
         self.user = {"login": "fix", "id": 3}
         for target, name, value in (
-                (broker, "authorize_issue_fix", mock.Mock(return_value="fix")),
+                (issue_prs, "authorize_issue_fix", mock.Mock(return_value="fix")),
                 (safe_push, "_api", mock.Mock(side_effect=lambda loop, path, **kw: self.user)),
                 (safe_push, "_git_cas", mock.Mock(side_effect=AssertionError("no push")))):
             patch = mock.patch.object(target, name, value)

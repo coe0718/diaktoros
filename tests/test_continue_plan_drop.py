@@ -20,6 +20,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from diaktoros import broker, config, fix_hold, gate, gh  # noqa: E402
+from diaktoros.broker import issue_prs  # noqa: E402
 from diaktoros.cli import operations  # noqa: E402
 import test_continue_run as tcr  # noqa: E402
 from test_issue_fix import issue  # noqa: E402
@@ -36,7 +37,7 @@ class StrandedPlan(tcr.Continue):
         out = io.StringIO()
         with mock.patch.object(gh, "fetch", self.fetch_with(live)), self.real_policy(live), \
                 mock.patch.object(gh, "issue_comments_read", lambda loop, n: (comments, error)), \
-                mock.patch.object(broker, "post_issue_comment", post or self.plan_comment), \
+                mock.patch.object(issue_prs, "post_issue_comment", post or self.plan_comment), \
                 mock.patch.object(config, "load_id", return_value=self.loop), \
                 mock.patch.object(operations, "_ledger_path", return_value=self.db), \
                 contextlib.redirect_stdout(out):
