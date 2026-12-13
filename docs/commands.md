@@ -2872,6 +2872,11 @@ Removes a loop, the reverse of `init`: its repo hooks, the watchdog job (only wh
 still needs it), its routes and gate shims, and its config. With `--purge` it also removes the
 loop's default state directory.
 
+Without `--purge` the state directory is kept, as the loop's record (findings, held pull
+requests, fix history), with one exception: the pause flag is removed, along with the arming
+time kept beside it. A pause is about the install that had it, and a later install of the same
+id does not inherit it. `--keep-config` leaves the flag, since the loop is still configured.
+
 ```bash
 hermes dk uninstall --loop "<loop-id>" --admin-token "<hook-admin-login>"
 ```
