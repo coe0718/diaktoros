@@ -227,7 +227,7 @@ class Api(unittest.TestCase):
         self.assertEqual(present["counts"], {"uncertain": 1})
 
     def test_overview_lists_every_loop_with_its_counts_and_availability(self):
-        def fake_now(db, repo, at=None):
+        def fake_now(db, repo, at=None, page=True):
             if repo == REPO:
                 return {"repo": repo, "runs": [], "counts": {"uncertain": 2, "running": 1}}
             return None                                  # gadgets has no ledger
@@ -247,7 +247,7 @@ class Api(unittest.TestCase):
         self.assertIsInstance(view["read_at"], float)
 
     def test_overview_keeps_the_other_loops_when_one_read_fails(self):
-        def fake_now(db, repo, at=None):
+        def fake_now(db, repo, at=None, page=True):
             if repo == REPO:
                 return {"repo": repo, "runs": [], "counts": {"uncertain": 1}}
             raise sqlite3.OperationalError("database disk image is malformed")

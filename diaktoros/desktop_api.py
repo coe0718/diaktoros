@@ -780,7 +780,7 @@ def overview_view() -> dict:
         entry = {"id": loop["id"], "repo": loop["repo"], "available": True, "error": False,
                  "unreadable": False, "reason": "", "counts": {}, "needs_you": 0}
         try:
-            view = stats.now(db, loop["repo"])
+            view = stats.now(db, loop["repo"], page=False)      # counts alone (#3038)
         except Exception:                   # one loop's read failing must not blank the others
             entry["available"], entry["error"] = False, True
         else:
