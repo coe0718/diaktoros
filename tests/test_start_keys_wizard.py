@@ -71,7 +71,7 @@ class AtTheWizard(review.Review):
     def test_the_same_token_already_saved_privately_is_used(self):
         path = self.there("mona-pat", TOKEN)
         code, out = self.start(typed=[*TO_TRY, "y", REV, "", "y"])
-        self.assertEqual((code, self.setups), (0, [self.argv()]), out)
+        self.assertEqual((code, self.setups), (0, self.verbs()), out)
         self.assertEqual(path.read_text(), TOKEN)
 
 

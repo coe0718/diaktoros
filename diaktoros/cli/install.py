@@ -19,10 +19,10 @@ from .. import (
     route_intent,
     routes,
     util,
-    watch_sweep_ingress,
 )
 from ..gate import shims as gate_shims
 from . import common as cli_common
+from . import init_held
 from . import init_interrupt
 from . import init_routes
 from . import seat_flags
@@ -877,8 +877,7 @@ def _init_ingress_and_schedule(args, loop: dict) -> int | None:
         print(f"  {_hook_editor_line(loop, args.admin_token, getattr(args, 'arm', False), False)}")
     if config.sweep_ingress(loop):
         # #2991: nothing to create on GitHub. The sweep is the loop's ears, so it needs the job.
-        if not watch_sweep_ingress.mark_armed(loop):      # armed at birth: opened from now on
-            print(f"  ⚠️ {watch_sweep_ingress.UNMARKED.format(lid=loop['id'])}")
+        init_held.born(args, loop)
         # Warned unless a job is there and verified to run: one that is broken, absent, or
         # that nothing here can vouch for leaves the loop hearing nothing, and says which.
         caveat = sweep_wait.caveat(loop)
@@ -1002,7 +1001,7 @@ def _init_install(args, raw: dict) -> tuple | int:
         return code
     previous_config = None
     receipt = init_routes.Receipt(cli_common._routes_of(loop).values())
-    hooking, was = False, init_interrupt.before(loop)
+    hooking, was, hold = False, init_interrupt.before(loop), init_held.Hold(args, loop)
     with install_marker.marked(loop["id"]) as finished:
         try:
             if isinstance(written := _init_write(loop, previous_config, receipt), int):
@@ -1016,10 +1015,18 @@ def _init_install(args, raw: dict) -> tuple | int:
                                              written_routes)
             if isinstance(hook_lines, int):
                 return hook_lines
+            if unheld := hold.take():       # while still marked: nothing runs the loop yet
+                init_interrupt.take_back(loop, receipt, was, hooks_as=args.admin_token,
+                                         hooking=hooking, said=f"init --held stopped: {unheld}")
+                hold.let_go()
+                return 2
             still_marked = finished()
         except KeyboardInterrupt:
-            init_interrupt.take_back(loop, receipt, was,
-                                     hooks_as=args.admin_token, hooking=hooking)
+            try:
+                init_interrupt.take_back(loop, receipt, was,
+                                         hooks_as=args.admin_token, hooking=hooking)
+            finally:
+                hold.let_go()               # after it, and only if the loop is gone
             raise
         if still_marked:
             print(f"the install finished, but its marker could not be removed ({still_marked}). "
@@ -1096,8 +1103,16 @@ def add_init(sub, d, both) -> None:  # noqa: ANN001
     _init_ingress_flags(init)
     _init_turn_flags(init, d)
     init.add_argument("--hooks", action="store_true", help="create the GitHub hooks too, paused until `arm`")
-    init.add_argument("--arm", action="store_true",
+    live = init.add_mutually_exclusive_group()
+    live.add_argument("--arm", action="store_true",
                       help="with --hooks: create them armed (live at once) instead of paused")
+    live.add_argument("--held-as", default="", metavar="ID",
+                      help="--held, under an id: `arm --held-as ID` then starts this install "
+                           "and no other. `setup --held-as` passes this")
+    live.add_argument("--held", action="store_true",
+                      help="install the loop held: on --ingress sweep it is paused until `arm` "
+                           "(it is armed at install otherwise). Repo hooks are created paused "
+                           "already. `setup` passes this")
     init.add_argument("--admin-token", default="",
                       help="login whose credential can create hooks: a token with "
                            "admin:repo_hook or repo, or a GitHub App with Webhooks: Read "
