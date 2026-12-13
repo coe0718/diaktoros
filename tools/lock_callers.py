@@ -21,7 +21,7 @@ from pathlib import Path
 from lock_scopes import bindings, frames, function_of, resolve
 
 # Functions whose first argument is the place their lock goes beside, keyed (module, qualname).
-# A function that passes its own first parameter on to one is a helper too (a wrapper).
+# A function that passes a parameter of its own on to one is a helper too (a wrapper).
 HELPERS = {
     ("diaktoros.observer", "lock_path"): "builds <ledger>.lock beside the ledger it is given",
     ("diaktoros.observer", "_lock"): "flocks lock_path(path)",
@@ -115,8 +115,9 @@ def taking(functions, builders):
 
 def scan(roots, helpers=HELPERS):
     """``(references, wrappers, functions, escapes)``: each helper reference's site with its line
-    numbers; each function passing its first parameter to a helper; every function defined, with
-    its parameters; each bare reference to a module holding a helper, or a package above one."""
+    numbers; each function passing one of its own parameters as a helper's place; every function
+    defined, with its parameters; each bare reference to a module holding a helper, or a package
+    above one."""
     references, wrappers, functions, escapes = {}, set(), {}, {}
     for module, package, source in _modules(roots):
         found, wrapping, defined, escaping = _scan_file(module, package, source, frozenset(helpers))
