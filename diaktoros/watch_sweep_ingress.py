@@ -217,12 +217,25 @@ def asked(sweep, pr: dict, number: int, fresh: bool, head_postdates_arming: bool
           due_after_wait: bool) -> tuple[bool, bool]:
     """``(due, requested)`` for ``watchdog._reviewer_kind``, which delivers when both hold.
 
-    A webhook loop: due once its wait is over, and requested as GitHub or an App shows it. A
-    loop on the sweep: due by ``due`` below, with no wait, and that already says who asked."""
+    A webhook loop: due once its wait is over, and requested as GitHub or an App shows it, or
+    as the host recorded it, a delivery still owed (``review_kick.owe``: it promises the sweep
+    delivers it again; review on #3068, F7). A loop on the sweep: due by ``due`` below, with no
+    wait, and that already says who asked."""
     loop = sweep.loop
     if config.sweep_ingress(loop):
         return due(loop, pr, number, fresh, head_postdates_arming, sweep), True
-    return due_after_wait, review_kick.already_requested(loop, pr) or config.reviewer_is_app(loop)
+    head = str((pr.get("head") or {}).get("sha") or "")
+    return due_after_wait, (review_kick.already_requested(loop, pr) or config.reviewer_is_app(loop)
+                            or _owed(sweep, number, head))
+
+
+def _owed(sweep, number: int, head: str) -> bool:
+    """Whether the host owes the gate a delivery at ``head``: recorded there (``review_kick.owe``),
+    or recorded at the head the host handed over to be brought up to date when its merge has
+    moved the PR on and the step could not record it again (``open_behind.carried``, F7)."""
+    from . import open_behind
+    return (review_kick.owed(sweep.loop, number, head)
+            or open_behind.carried(sweep.loop, sweep.st, number, head))
 
 
 def due(loop: dict, pr: dict, number: int, fresh: bool, head_postdates_arming: bool,
@@ -238,6 +251,6 @@ def due(loop: dict, pr: dict, number: int, fresh: bool, head_postdates_arming: b
     return (review_kick.already_requested(loop, pr)
             # Delivered already, and the gate decided nothing (it was paused in between,
             # ``app_ingress.redrive_held``): still owed, whichever rule first asked for it.
-            or review_kick.owed(loop, number, str((pr.get("head") or {}).get("sha") or ""))
+            or _owed(sweep, number, str((pr.get("head") or {}).get("sha") or ""))
             or (opened_since(pr, armed_at) and str(number) not in sweep.kicks)
             or (config.reviewer_is_app(loop) and head_postdates_arming))

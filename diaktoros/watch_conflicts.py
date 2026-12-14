@@ -139,9 +139,11 @@ def _granted_next(loop: dict, st: state_mod.LoopState, number: int, head: str, a
 
 
 def _review_only_next(loop: dict, st: state_mod.LoopState, number: int, head: str, author: str,
-                      tip: str | None, conflict_live: dict[int, dict]) -> str | None:
+                      tip: str | None, conflict_live: dict[int, dict],
+                      merged: list | None = None) -> str | None:
     """A conflicted review-only PR's next step for its notice, or None when there is nothing to
-    say: the host merged the base in (``review_only_update``), or it is only behind."""
+    say: the host merged the base in (``review_only_update``; the head it pushed is appended to
+    ``merged``, #3015), or it is only behind."""
     # The cause, the files and the commands (a dry merge on the host, nothing pushed);
     # with review_only_update on, a clean merge is pushed first, once, under a lease.
     tried = ""
@@ -182,6 +184,7 @@ def _review_only_next(loop: dict, st: state_mod.LoopState, number: int, head: st
             behind_declined.notify(loop, st, number, head, key[2],         # #2621, cached too
                                    f"{loop['base']} {safe_push.WORKFLOWS}")
         if pushed:
+            merged is not None and merged.append(pushed)
             base_merge.carry_grant(loop, st, number, head, pushed)
             log(f"#{number} @ {head[:7]} merged {loop['base']} in: {pushed[:7]}")
             observer.notify(loop, st, "updated", number, pushed, identity="updated",
