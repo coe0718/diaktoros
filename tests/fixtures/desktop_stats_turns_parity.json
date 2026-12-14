@@ -1,0 +1,621 @@
+{
+ "24h": {
+  "full": {
+   "cache_turns": [],
+   "findings_missed": 0,
+   "loop": "widgets",
+   "repo": "acme/widgets",
+   "revisions": {
+    "model": {
+     "unknown": {
+      "rounds": {
+       "max": 1,
+       "mean": 1,
+       "median": 1.0,
+       "n": 6,
+       "p90": 1
+      },
+      "seats": {
+       "fixer": 1,
+       "issue_fixer": 1,
+       "reviewer": 4
+      },
+      "turns": 6,
+      "verdicts": {}
+     }
+    },
+    "prompt_rev": {
+     "unknown": {
+      "rounds": {
+       "max": 1,
+       "mean": 1,
+       "median": 1.0,
+       "n": 6,
+       "p90": 1
+      },
+      "seats": {
+       "fixer": 1,
+       "issue_fixer": 1,
+       "reviewer": 4
+      },
+      "turns": 6,
+      "verdicts": {}
+     }
+    },
+    "thinking": {
+     "unknown": {
+      "rounds": {
+       "max": 1,
+       "mean": 1,
+       "median": 1.0,
+       "n": 6,
+       "p90": 1
+      },
+      "seats": {
+       "fixer": 1,
+       "issue_fixer": 1,
+       "reviewer": 4
+      },
+      "turns": 6,
+      "verdicts": {}
+     }
+    }
+   },
+   "since": 1799913600.0,
+   "turns": {
+    "fixer": {
+     "held": 1,
+     "ran": null,
+     "retried": 1,
+     "states": {
+      "waiting": 1
+     },
+     "turns": 1,
+     "waited": null
+    },
+    "issue_fixer": {
+     "held": 0,
+     "ran": {
+      "max": 900.0,
+      "mean": 900.0,
+      "median": 900.0,
+      "n": 1,
+      "p90": 900.0
+     },
+     "retried": 1,
+     "states": {
+      "succeeded": 1
+     },
+     "turns": 1,
+     "waited": {
+      "max": 30.0,
+      "mean": 30.0,
+      "median": 30.0,
+      "n": 1,
+      "p90": 30.0
+     }
+    },
+    "reviewer": {
+     "held": 0,
+     "ran": {
+      "max": 610.0,
+      "mean": 366.6666666666667,
+      "median": 300.0,
+      "n": 3,
+      "p90": 610.0
+     },
+     "retried": 2,
+     "states": {
+      "failed": 1,
+      "succeeded": 3
+     },
+     "turns": 4,
+     "waited": {
+      "max": 40.0,
+      "mean": 17.5,
+      "median": 12.5,
+      "n": 4,
+      "p90": 40.0
+     }
+    }
+   },
+   "until": 1800000000.0,
+   "usage": []
+  },
+  "turns": {
+   "loop": "widgets",
+   "repo": "acme/widgets",
+   "since": 1799913600.0,
+   "turns": {
+    "fixer": {
+     "held": 1,
+     "ran": null,
+     "retried": 1,
+     "states": {
+      "waiting": 1
+     },
+     "turns": 1,
+     "waited": null
+    },
+    "issue_fixer": {
+     "held": 0,
+     "ran": {
+      "max": 900.0,
+      "mean": 900.0,
+      "median": 900.0,
+      "n": 1,
+      "p90": 900.0
+     },
+     "retried": 1,
+     "states": {
+      "succeeded": 1
+     },
+     "turns": 1,
+     "waited": {
+      "max": 30.0,
+      "mean": 30.0,
+      "median": 30.0,
+      "n": 1,
+      "p90": 30.0
+     }
+    },
+    "reviewer": {
+     "held": 0,
+     "ran": {
+      "max": 610.0,
+      "mean": 366.6666666666667,
+      "median": 300.0,
+      "n": 3,
+      "p90": 610.0
+     },
+     "retried": 2,
+     "states": {
+      "failed": 1,
+      "succeeded": 3
+     },
+     "turns": 4,
+     "waited": {
+      "max": 40.0,
+      "mean": 17.5,
+      "median": 12.5,
+      "n": 4,
+      "p90": 40.0
+     }
+    }
+   },
+   "until": 1800000000.0
+  }
+ },
+ "30d": {
+  "full": {
+   "cache_turns": [],
+   "findings_missed": 0,
+   "loop": "widgets",
+   "repo": "acme/widgets",
+   "revisions": {
+    "model": {
+     "unknown": {
+      "rounds": {
+       "max": 1,
+       "mean": 1,
+       "median": 1.0,
+       "n": 14,
+       "p90": 1
+      },
+      "seats": {
+       "fixer": 5,
+       "issue_fixer": 2,
+       "reviewer": 7
+      },
+      "turns": 14,
+      "verdicts": {}
+     }
+    },
+    "prompt_rev": {
+     "unknown": {
+      "rounds": {
+       "max": 1,
+       "mean": 1,
+       "median": 1.0,
+       "n": 14,
+       "p90": 1
+      },
+      "seats": {
+       "fixer": 5,
+       "issue_fixer": 2,
+       "reviewer": 7
+      },
+      "turns": 14,
+      "verdicts": {}
+     }
+    },
+    "thinking": {
+     "unknown": {
+      "rounds": {
+       "max": 1,
+       "mean": 1,
+       "median": 1.0,
+       "n": 14,
+       "p90": 1
+      },
+      "seats": {
+       "fixer": 5,
+       "issue_fixer": 2,
+       "reviewer": 7
+      },
+      "turns": 14,
+      "verdicts": {}
+     }
+    }
+   },
+   "since": 1797408000.0,
+   "turns": {
+    "fixer": {
+     "held": 1,
+     "ran": {
+      "max": 1500.0,
+      "mean": 700.0,
+      "median": 300.0,
+      "n": 3,
+      "p90": 1500.0
+     },
+     "retried": 4,
+     "states": {
+      "failed": 1,
+      "succeeded": 3,
+      "waiting": 1
+     },
+     "turns": 5,
+     "waited": {
+      "max": 120.0,
+      "mean": 52.5,
+      "median": 37.5,
+      "n": 4,
+      "p90": 120.0
+     }
+    },
+    "issue_fixer": {
+     "held": 0,
+     "ran": {
+      "max": 2400.0,
+      "mean": 1650.0,
+      "median": 1650.0,
+      "n": 2,
+      "p90": 2400.0
+     },
+     "retried": 1,
+     "states": {
+      "succeeded": 2
+     },
+     "turns": 2,
+     "waited": {
+      "max": 300.0,
+      "mean": 165.0,
+      "median": 165.0,
+      "n": 2,
+      "p90": 300.0
+     }
+    },
+    "reviewer": {
+     "held": 0,
+     "ran": {
+      "max": 610.0,
+      "mean": 340.0,
+      "median": 300.0,
+      "n": 5,
+      "p90": 610.0
+     },
+     "retried": 2,
+     "states": {
+      "cancelled": 1,
+      "failed": 1,
+      "succeeded": 5
+     },
+     "turns": 7,
+     "waited": {
+      "max": 40.0,
+      "mean": 17.142857142857142,
+      "median": 15.0,
+      "n": 7,
+      "p90": 20.0
+     }
+    }
+   },
+   "until": 1800000000.0,
+   "usage": []
+  },
+  "turns": {
+   "loop": "widgets",
+   "repo": "acme/widgets",
+   "since": 1797408000.0,
+   "turns": {
+    "fixer": {
+     "held": 1,
+     "ran": {
+      "max": 1500.0,
+      "mean": 700.0,
+      "median": 300.0,
+      "n": 3,
+      "p90": 1500.0
+     },
+     "retried": 4,
+     "states": {
+      "failed": 1,
+      "succeeded": 3,
+      "waiting": 1
+     },
+     "turns": 5,
+     "waited": {
+      "max": 120.0,
+      "mean": 52.5,
+      "median": 37.5,
+      "n": 4,
+      "p90": 120.0
+     }
+    },
+    "issue_fixer": {
+     "held": 0,
+     "ran": {
+      "max": 2400.0,
+      "mean": 1650.0,
+      "median": 1650.0,
+      "n": 2,
+      "p90": 2400.0
+     },
+     "retried": 1,
+     "states": {
+      "succeeded": 2
+     },
+     "turns": 2,
+     "waited": {
+      "max": 300.0,
+      "mean": 165.0,
+      "median": 165.0,
+      "n": 2,
+      "p90": 300.0
+     }
+    },
+    "reviewer": {
+     "held": 0,
+     "ran": {
+      "max": 610.0,
+      "mean": 340.0,
+      "median": 300.0,
+      "n": 5,
+      "p90": 610.0
+     },
+     "retried": 2,
+     "states": {
+      "cancelled": 1,
+      "failed": 1,
+      "succeeded": 5
+     },
+     "turns": 7,
+     "waited": {
+      "max": 40.0,
+      "mean": 17.142857142857142,
+      "median": 15.0,
+      "n": 7,
+      "p90": 20.0
+     }
+    }
+   },
+   "until": 1800000000.0
+  }
+ },
+ "7d": {
+  "full": {
+   "cache_turns": [],
+   "findings_missed": 0,
+   "loop": "widgets",
+   "repo": "acme/widgets",
+   "revisions": {
+    "model": {
+     "unknown": {
+      "rounds": {
+       "max": 1,
+       "mean": 1,
+       "median": 1.0,
+       "n": 10,
+       "p90": 1
+      },
+      "seats": {
+       "fixer": 3,
+       "issue_fixer": 1,
+       "reviewer": 6
+      },
+      "turns": 10,
+      "verdicts": {}
+     }
+    },
+    "prompt_rev": {
+     "unknown": {
+      "rounds": {
+       "max": 1,
+       "mean": 1,
+       "median": 1.0,
+       "n": 10,
+       "p90": 1
+      },
+      "seats": {
+       "fixer": 3,
+       "issue_fixer": 1,
+       "reviewer": 6
+      },
+      "turns": 10,
+      "verdicts": {}
+     }
+    },
+    "thinking": {
+     "unknown": {
+      "rounds": {
+       "max": 1,
+       "mean": 1,
+       "median": 1.0,
+       "n": 10,
+       "p90": 1
+      },
+      "seats": {
+       "fixer": 3,
+       "issue_fixer": 1,
+       "reviewer": 6
+      },
+      "turns": 10,
+      "verdicts": {}
+     }
+    }
+   },
+   "since": 1799395200.0,
+   "turns": {
+    "fixer": {
+     "held": 1,
+     "ran": {
+      "max": 1500.0,
+      "mean": 900.0,
+      "median": 900.0,
+      "n": 2,
+      "p90": 1500.0
+     },
+     "retried": 2,
+     "states": {
+      "succeeded": 2,
+      "waiting": 1
+     },
+     "turns": 3,
+     "waited": {
+      "max": 120.0,
+      "mean": 67.5,
+      "median": 67.5,
+      "n": 2,
+      "p90": 120.0
+     }
+    },
+    "issue_fixer": {
+     "held": 0,
+     "ran": {
+      "max": 900.0,
+      "mean": 900.0,
+      "median": 900.0,
+      "n": 1,
+      "p90": 900.0
+     },
+     "retried": 1,
+     "states": {
+      "succeeded": 1
+     },
+     "turns": 1,
+     "waited": {
+      "max": 30.0,
+      "mean": 30.0,
+      "median": 30.0,
+      "n": 1,
+      "p90": 30.0
+     }
+    },
+    "reviewer": {
+     "held": 0,
+     "ran": {
+      "max": 610.0,
+      "mean": 350.0,
+      "median": 300.0,
+      "n": 4,
+      "p90": 610.0
+     },
+     "retried": 2,
+     "states": {
+      "cancelled": 1,
+      "failed": 1,
+      "succeeded": 4
+     },
+     "turns": 6,
+     "waited": {
+      "max": 40.0,
+      "mean": 17.5,
+      "median": 15.0,
+      "n": 6,
+      "p90": 20.0
+     }
+    }
+   },
+   "until": 1800000000.0,
+   "usage": []
+  },
+  "turns": {
+   "loop": "widgets",
+   "repo": "acme/widgets",
+   "since": 1799395200.0,
+   "turns": {
+    "fixer": {
+     "held": 1,
+     "ran": {
+      "max": 1500.0,
+      "mean": 900.0,
+      "median": 900.0,
+      "n": 2,
+      "p90": 1500.0
+     },
+     "retried": 2,
+     "states": {
+      "succeeded": 2,
+      "waiting": 1
+     },
+     "turns": 3,
+     "waited": {
+      "max": 120.0,
+      "mean": 67.5,
+      "median": 67.5,
+      "n": 2,
+      "p90": 120.0
+     }
+    },
+    "issue_fixer": {
+     "held": 0,
+     "ran": {
+      "max": 900.0,
+      "mean": 900.0,
+      "median": 900.0,
+      "n": 1,
+      "p90": 900.0
+     },
+     "retried": 1,
+     "states": {
+      "succeeded": 1
+     },
+     "turns": 1,
+     "waited": {
+      "max": 30.0,
+      "mean": 30.0,
+      "median": 30.0,
+      "n": 1,
+      "p90": 30.0
+     }
+    },
+    "reviewer": {
+     "held": 0,
+     "ran": {
+      "max": 610.0,
+      "mean": 350.0,
+      "median": 300.0,
+      "n": 4,
+      "p90": 610.0
+     },
+     "retried": 2,
+     "states": {
+      "cancelled": 1,
+      "failed": 1,
+      "succeeded": 4
+     },
+     "turns": 6,
+     "waited": {
+      "max": 40.0,
+      "mean": 17.5,
+      "median": 15.0,
+      "n": 6,
+      "p90": 20.0
+     }
+    }
+   },
+   "until": 1800000000.0
+  }
+ }
+}

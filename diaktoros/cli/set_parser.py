@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from .. import observer
-from . import seat_flags
+from . import seat_flags, setup_steps
 from . import set_command
 from ..config.ingress import INGRESS_HELP
 from ..config import prices
@@ -38,19 +38,7 @@ def _set_capacity_flags(change) -> None:  # noqa: ANN001
 
 def _set_switch_flags(change) -> None:  # noqa: ANN001
     """``set``: the clone, the base, the loop's clocks, and its on/off switches."""
-    change.add_argument("--clone", help="local clone the runs isolate from")
-    change.add_argument("--base", help="base branch the loop watches")
-    change.add_argument("--grace-min", type=int, help="quiet minutes before the watchdog speaks")
-    change.add_argument("--marker-grace-min", type=int,
-                        help="minutes an adjudication may sit claimed with no live run before "
-                             "the watchdog reports it")
-    change.add_argument("--ttl-min", type=int, help="how long a run may hold its slot")
-    change.add_argument("--inflight-ttl-min", type=int,
-                        help="minutes an in-flight mark blocks a second run at the same head")
-    change.add_argument("--turn-budget", type=int,
-                        help="seconds one isolated seat turn may run (loop default)")
-    change.add_argument("--reply-settle-seconds", type=int, metavar="N",
-                        help="seconds a fix turn a maintainer's reply woke waits first (0 = at once)")
+    _set_clock_flags(change)
     for flag, text in (
             ("--attribution", "sign what the loop posts ('Automated by Diaktoros'); off stops it"),
             ("--review-only-update", "push a clean merge of the base into a review-only "
@@ -82,9 +70,27 @@ def _set_switch_flags(change) -> None:  # noqa: ANN001
             ("--adjudicator-ruled-round", "an unfinished-work REJECT gets one ruled fix round; off stops it"),
             ("--change-proof", "run each reviewed head's changed tests on its merge base and at the head, and show the reviewer; off stops it"),
             ("--main-flake-rerun", "rerun main's failed CI jobs once when they look like a flake, before a red-main notice; off stops it"),
+            ("--pr-infra-rerun", "rerun a PR's jobs red before any test ran, once a head"),
             ("--update-behind", "merge the base into a loop PR that fell behind, keeping its approval when the merge touches nothing the PR changed; needs unattended fixer pushes; off stops it"),
             ("--review-only-rerequest-grants", "a maintainer's GitHub re-request of the reviewer at a review-only PR's cap grants one more verdict, as `review --another-round` does; off leaves only `--another-round`")):
         change.add_argument(flag, choices=("on", "off"), default=None, help=text)
+
+
+def _set_clock_flags(change) -> None:  # noqa: ANN001
+    """``set``: the clone, the base and the loop's clocks."""
+    change.add_argument("--clone", help="local clone the runs isolate from")
+    change.add_argument("--base", help="base branch the loop watches")
+    change.add_argument("--grace-min", type=int, help="quiet minutes before the watchdog speaks")
+    change.add_argument("--marker-grace-min", type=int,
+                        help="minutes an adjudication may sit claimed with no live run before "
+                             "the watchdog reports it")
+    change.add_argument("--ttl-min", type=int, help="how long a run may hold its slot")
+    change.add_argument("--inflight-ttl-min", type=int,
+                        help="minutes an in-flight mark blocks a second run at the same head")
+    change.add_argument("--turn-budget", type=int,
+                        help="seconds one isolated seat turn may run (loop default)")
+    change.add_argument("--reply-settle-seconds", type=int, metavar="N",
+                        help="seconds a fix turn a maintainer's reply woke waits first (0 = at once)")
 
 
 def _set_review_only_flags(change) -> None:  # noqa: ANN001
@@ -135,6 +141,7 @@ def _set_check_flags(change) -> None:  # noqa: ANN001
                           help="a check run or status context that gates an approval, exactly as GitHub names it (repeat it; none = every check gates); replaces the list")
     required.add_argument("--no-required-checks", action="store_true",
                           help="clear the list: every check gates again")
+    setup_steps.add(change, replaces=True)
     shadows = change.add_mutually_exclusive_group()
     shadows.add_argument("--shadow-profile", default=None,
                          help="the Hermes profile shadow reviews run as (#218): a second reviewer "

@@ -68,7 +68,9 @@ While it runs, the turn's progress line begins with `proving the changed tests`.
    each in the seat's network-less bubblewrap sandbox, each bounded at 180 seconds.
 4. **Judge and keep.** Each test gets a verdict, the PR gets an overall verdict, and the result is
    kept in the run ledger (table `change_proofs`) for that exact head. The first proof for a head
-   stands. A shadow review or a re-review of the same head reads it instead of running it again.
+   stands. A shadow review or a re-review of the same head reads it instead of running it again,
+   except a proof kept before test-only PRs were marked (#3073): it lacks the `scope` field, so the
+   head is proved again and the new proof replaces it, keeping the time it was first kept.
 
 Three cases skip the run:
 
@@ -169,7 +171,14 @@ to the base along with the tests, so the base run already has the change, and it
 **WEAK** however much they depend on it. Keep such code off the test paths, as the source scans
 in `tools/` are (`tools/submodule_shadows.py`, `tools/env_reads.py`; #1973, #2536): the base run
 then has the base's copy, or none, and the head's tests fail there. Otherwise prove such a change
-by hand: run the head's test classes against the base's implementation. Each of the two
+by hand: run the head's test classes against the base's implementation. When every file a PR
+adds, changes or deletes is on a test path (bytes, executable bit and symlink target compared),
+the base run is the head, so its rows read **WEAK** for want of any possible base failure: the
+proof marks the PR test-only and tells the reviewer so, and to judge the tests by mutation
+instead, in place of the missing-test rule (#3073). Symlinks, submodules and `.gitmodules`
+are not exported, so whether the PR changes one is unseen: when either export left one out
+off the test paths, the note says how many, and leaves the reviewer to read the diff: if it
+changes none of them, judge by mutation; if it changes one, the missing-test rule holds. Each of the two
 runs is bounded at 180 seconds. A run that overruns ends the proof as **NOT RUN** (unavailable,
 with the reason `TimeoutExpired`), nothing is kept, and the next reviewer turn at that head tries
 again.
@@ -180,6 +189,7 @@ again.
 | --- | --- |
 | `diaktoros/change_proof.py` | Finding the changed tests, staging the base, verdicts, the reviewer's text |
 | `diaktoros/repro_proof.py` | The shared runner output parser and per-test judging |
+| `diaktoros/change_scope.py` | `test_only`: whether a PR changes nothing outside its test paths |
 | `diaktoros/trusted_turn.py` | `change_proof_parts`: when a reviewer turn runs the proof |
 | `diaktoros/run_supervisor/records.py` | `record_change_proof` / `change_proof_at`: the per-head record |
 | `tests/test_change_proof.py` | The behaviour above, pinned |

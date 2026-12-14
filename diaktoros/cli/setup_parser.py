@@ -3,7 +3,7 @@ size limit, as ``set_parser`` was from ``set_command``).
 """
 from __future__ import annotations
 
-from . import seat_flags
+from . import seat_flags, setup_steps
 from . import setup_command
 from ..config.ingress import INGRESS_HELP
 from ..config import prices
@@ -110,6 +110,7 @@ def _setup_review_flags(first) -> None:  # noqa: ANN001
     """``setup``: what gates and informs a review: required checks, the shadow, reserved paths."""
     first.add_argument("--required-check", action="append", default=None,
                        help="a check run or status context that gates an approval, exactly as GitHub names it (repeat it; none = every check gates) (default: the plugin setting)")
+    setup_steps.add(first)
     first.add_argument("--shadow-profile", default=None,
                       help="the Hermes profile shadow reviews run as (#218): a second reviewer model whose verdicts are recorded, never posted (default: the plugin setting, else none)")
     first.add_argument("--shadow-every", type=int, default=None,
@@ -173,6 +174,7 @@ def _setup_switch_flags(first) -> None:  # noqa: ANN001
             ("--adjudicator-ruled-round", "grant one more fixer round on an unfinished-work REJECT, from the ruling's must-do list, once per PR", "on"),
             ("--change-proof", "run each reviewed head's changed tests on its merge base and at the head, and show the reviewer", "off"),
             ("--main-flake-rerun", "rerun main's failed CI jobs once when they look like a flake, before a red-main notice", "off"),
+            ("--pr-infra-rerun", "rerun a PR's required jobs once per head when they failed before any test ran (a setup step, or no runner), instead of a CI fix", "on"),
             ("--update-behind", "merge the base into a loop PR that fell behind, keeping its approval when the merge touches nothing the PR changed", "off"),
             ("--review-only-rerequest-grants", "a maintainer's GitHub re-request at a review-only PR's cap grants one more verdict", "off"),
             ("--attribution", "sign what the loop posts with 'Automated by Diaktoros'", "on")):

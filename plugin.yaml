@@ -399,6 +399,16 @@ config_schema:
     type: bool
     default: false
     description: "On: before a red-main notice, the watchdog reruns main's failed CI jobs once when they look like a flake (every failing test passed in a sibling job of the same head, or every failure is a timeout), as the first maintainer whose token the loop holds, never a seat (#1784). A rerun that passes sends a routine main_flaked notice naming the test; a second red sends main_red, saying a rerun was tried. Never on a PR. Off: every red main is a main_red notice."
+  pr_infra_rerun:
+    label: "Rerun a PR's infrastructure failure once"
+    type: bool
+    default: true
+    description: "On: when every failed required check on a PR stopped before any test ran (it never got a runner, or failed in a setup step, with no test step before it: GitHub's own, a checkout, setup-* or cache action, or a step named exactly in ci_setup_steps; a step's name is never guessed from), it is infrastructure, not the PR: no CI-fix turn is spent, and the watchdog reruns its failed jobs once per head as the first maintainer whose token the loop holds, never a seat (#670). Each failed job is one ci_failed notice. A rerun that fails in setup again waits for you; one that fails in a test goes to the fixer. Classified by the job's steps, never its log. Off: no rerun; still no CI-fix turn, the head waits for you."
+  ci_setup_steps:
+    label: "Setup steps (exact names, comma-separated)"
+    type: str
+    default: ""
+    description: "The workflow steps, named exactly as GitHub shows them, that count as setup for the infrastructure rerun (pr_infra_rerun), besides GitHub's own (Set up job, Initialize containers) and the checkout, setup-* and cache actions, e.g. 'Install bubblewrap'. A failure in any other step, whatever its name, is a test failure and goes to the fixer (#670). Blank = not set here: the loop keeps its own list (default: none)"
   update_behind:
     label: "Bring a behind loop PR up to date"
     type: bool

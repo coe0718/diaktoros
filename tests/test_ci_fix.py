@@ -226,6 +226,37 @@ class Worker(sm.Worker):
         runs = ci_fix.rows("acme/widgets", 7, self.root / "ledger.sqlite")
         self.assertEqual((len(runs), ci_fix.spent(runs)), (1, 0))
 
+    def launch_at(self, step: str):
+        """A CI-fix launch at RED, whose job 55 stopped in ``step`` after ``Set up job``."""
+        job = {"head_sha": sm.HEAD, "run_id": 900, "run_attempt": 1, "status": "completed",
+               "conclusion": "failure", "runner_name": "GitHub Actions 7",
+               "steps": [{"name": "Set up job", "conclusion": "success", "number": 1},
+                         {"name": step, "conclusion": "failure", "number": 2}]}
+        run = {"head_sha": sm.HEAD, "head_repository": {"full_name": "acme/widgets"}}
+        pr = {"number": 7, "head": {"sha": sm.HEAD, "ref": "fix-7"}}
+
+        def api(_loop, path, **_kw):
+            return (job if path.endswith("/actions/jobs/55") else
+                    run if path.endswith("/actions/runs/900") else pr)
+        return self.fix_run(RED, github=(api, {}))
+
+    def test_a_head_red_before_any_test_ran_ends_the_turn_unspent(self):
+        # #670 (review of #3092, F2): queued while the head read as a test failure, the turn
+        # finds every failed check red in setup at launch. It runs nothing, spends no CI fix,
+        # and is no turn at this head: a test failure there later is admitted afresh, under a
+        # key of its own. A test-step failure at launch still runs the fix.
+        seen, row, _ = self.launch_at("Run actions/checkout@v7")   # setup in any loop (F7)
+        self.assertEqual((seen, row[0]), ({}, "failed"))
+        self.assertIn(ci_fix.INFRA_ENDED, row[1])
+        runs = ci_fix.rows("acme/widgets", 7, self.root / "ledger.sqlite")
+        self.assertEqual((len(runs), ci_fix.spent(runs), ci_fix.at_head(runs, sm.HEAD)),
+                         (1, 0, []))
+        self.assertEqual(ci_fix.turn_key(runs, sm.HEAD), ci_fix.KEY + "infra-1")
+        self.setUp()
+        seen, row, _ = self.launch_at("Loop tests")
+        self.assertEqual(row[0], "succeeded")
+        self.assertIn("prompt", seen)
+
     def test_the_setting_is_rechecked_before_launch(self):
         seen, row, _ = self.fix_run(RED, {"fix_ci": False})
         self.assertEqual((seen, row[0]), ({}, "failed"))

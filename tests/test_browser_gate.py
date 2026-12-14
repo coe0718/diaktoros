@@ -140,9 +140,19 @@ class PosterDefect(unittest.TestCase):
     PLACEHOLDER = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
     WEBP = "http://127.0.0.1:1/docs/assets/diaktoros-poster.webp"
 
+    # #3044's own entries, kept here after #3051 fixed it and the suite dropped them, so the
+    # gate still proves a known defect passes only on its own marker.
+    KNOWN = {
+        "test_the_poster_keeps_its_space_with_javascript_off":
+            ("#3044 (fixed by #3051)",
+             "the poster is drawn square, not in its 2:1 space (src data:image/gif"),
+        "test_the_poster_is_a_plain_webp_the_page_requests_directly":
+            ("#3044 (fixed by #3051)",
+             "the poster's src is a data-GIF placeholder, not a WebP the page requests"),
+    }
+
     def known(self, name):
-        import test_site_browser as suite
-        return suite.KNOWN_DEFECTS[name]
+        return self.KNOWN[name]
 
     def run_webp(self, src, answer, width=1206):
         case = browser_site.SiteCase()

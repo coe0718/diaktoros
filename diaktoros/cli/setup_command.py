@@ -16,7 +16,7 @@ import sys
 from .. import config, onboarding, toolchains, util
 from ..doctor import sweep_wait
 from . import checks as cli_checks
-from . import common as cli_common
+from . import common as cli_common, setup_steps
 from . import install as cli_install
 from . import seat_flags
 from . import setup_add_fixer
@@ -290,7 +290,7 @@ def _setup_setting_argv(args, d: dict, interactive: bool) -> list[str]:
                           "fixer_scope_lock", "bounce_before_review",
                           "adjudicator_approves",
                           "adjudicator_file_issues", "adjudicator_ruled_round", "change_proof",
-                          "main_flake_rerun",
+                          "main_flake_rerun", "pr_infra_rerun",
                           "update_behind", "review_only_rerequest_grants"))
     if getattr(args, "acknowledge_branch_push", False):
         argv.append("--acknowledge-branch-push")
@@ -325,6 +325,7 @@ def _setup_check_argv(args, d: dict, interactive: bool) -> list[str]:
                     "the CI checks that must pass before an approval, comma-separated, exactly as "
                     "GitHub names them (blank: every check)", d["required_checks"], interactive)))
     argv += [f"--required-check={name}" for name in required]
+    argv += setup_steps.setup_argv(args, d)              # #670
     humans = (args.human_path if getattr(args, "human_path", None) is not None else
               lists.split_human_paths(_ask(
                   "glob patterns for paths only a human may approve, comma-separated "
