@@ -848,6 +848,7 @@ keeps an existing loop; it does not automatically repair every missing hook/rout
 | `--maintainer` | `MAINTAINER` (repeatable) |  | a GitHub login trusted to direct the loop, triage on or off: its comments reach the seats and its re-request starts a fresh review (repeat it, or comma-separated) (default: the plugin setting) |
 | `--operator-agent` | `OPERATOR_AGENT` (repeatable) |  | a GitHub login of an agent that posts as the operator's own account; its comments reach the seats as maintainer data, labelled operator agent (repeat it, or comma-separated) (default: the plugin setting) |
 | `--required-check` | `REQUIRED_CHECK` (repeatable) |  | a check run or status context that gates an approval, exactly as GitHub names it (repeat it; none = every check gates) (default: the plugin setting) |
+| `--ci-setup-step` | `NAME` (repeatable) |  | a workflow step, named exactly as GitHub shows it, that counts as setup: a PR job that failed there before any test ran is infrastructure, rerun once (#670); a step not listed is a test step, whatever its name (repeat it) (default: the plugin setting, else none) |
 | `--shadow-profile` | `SHADOW_PROFILE` |  | the Hermes profile shadow reviews run as (#218): a second reviewer model whose verdicts are recorded, never posted (default: the plugin setting, else none) |
 | `--shadow-every` | `SHADOW_EVERY` |  | shadow one in this many reviewer turns, 1-1000 (default: the plugin setting, else 5) |
 | `--shadow-escalate` | `on` \| `off` |  | on: a PR is not ready to merge while its shadow review is running, or after it requested changes (#1004); needs --shadow-every 1 or a --shadow-always-path (default: the plugin setting, else off) |
@@ -877,6 +878,7 @@ keeps an existing loop; it does not automatically repair every missing hook/rout
 | `--adjudicator-ruled-round` | `on` \| `off` |  | grant one more fixer round on an unfinished-work REJECT, from the ruling's must-do list, once per PR (default: the plugin setting, on) |
 | `--change-proof` | `on` \| `off` |  | run each reviewed head's changed tests on its merge base and at the head, and show the reviewer (default: the plugin setting, off) |
 | `--main-flake-rerun` | `on` \| `off` |  | rerun main's failed CI jobs once when they look like a flake, before a red-main notice (default: the plugin setting, off) |
+| `--pr-infra-rerun` | `on` \| `off` |  | rerun a PR's required jobs once per head when they failed before any test ran (a setup step, or no runner), instead of a CI fix (default: the plugin setting, on) |
 | `--update-behind` | `on` \| `off` |  | merge the base into a loop PR that fell behind, keeping its approval when the merge touches nothing the PR changed (default: the plugin setting, off) |
 | `--review-only-rerequest-grants` | `on` \| `off` |  | a maintainer's GitHub re-request at a review-only PR's cap grants one more verdict (default: the plugin setting, off) |
 | `--attribution` | `on` \| `off` |  | sign what the loop posts with 'Automated by Diaktoros' (default: the plugin setting, on) |
@@ -1051,6 +1053,7 @@ check sequence. New loops always start with unattended fixer pushes off.
 | `--adjudicator-ruled-round` | `on` \| `off` |  | grant one more fixer round on an unfinished-work REJECT, from the ruling's must-do list, once per PR (default on) |
 | `--change-proof` | `on` \| `off` |  | run each reviewed head's changed tests on its merge base and at the head, and show the reviewer (default off) |
 | `--main-flake-rerun` | `on` \| `off` |  | rerun main's failed CI jobs once when they look like a flake, before a red-main notice (default off) |
+| `--pr-infra-rerun` | `on` \| `off` |  | rerun a PR's jobs red before any test ran, once a head (default on) |
 | `--update-behind` | `on` \| `off` |  | merge the base into a loop PR that fell behind, keeping its approval when the merge touches nothing the PR changed (default off) |
 | `--review-only-rerequest-grants` | `on` \| `off` |  | a maintainer's GitHub re-request of the reviewer at a review-only PR's cap grants one more verdict, as `review --another-round` does (default off) |
 | `--attribution` | `on` \| `off` |  | sign what the loop posts with 'Automated by Diaktoros' (default on) |
@@ -1063,6 +1066,7 @@ check sequence. New loops always start with unattended fixer pushes off.
 | `--maintainer` | `MAINTAINER` (repeatable) |  | a GitHub login trusted to direct the loop, triage on or off: its comments reach the seats and its re-request starts a fresh review (repeat it, or comma-separated) (default: the plugin setting) |
 | `--operator-agent` | `OPERATOR_AGENT` (repeatable) |  | a GitHub login of an agent that posts as the operator's own account; its comments reach the seats as maintainer data, labelled operator agent (repeat it, or comma-separated) (default: the plugin setting) |
 | `--required-check` | `REQUIRED_CHECK` (repeatable) |  | a check run or status context that gates an approval, exactly as GitHub names it (repeat it; none = every check gates) (default: the plugin setting) |
+| `--ci-setup-step` | `NAME` (repeatable) |  | a workflow step, named exactly as GitHub shows it, that counts as setup: a PR job that failed there before any test ran is infrastructure, rerun once (#670); a step not listed is a test step, whatever its name (repeat it) (default: the plugin setting, else none) |
 | `--shadow-profile` | `SHADOW_PROFILE` |  | the Hermes profile shadow reviews run as (#218): a second reviewer model whose verdicts are recorded, never posted (default: the plugin setting, else none) |
 | `--shadow-every` | `SHADOW_EVERY` |  | shadow one in this many reviewer turns, 1-1000 (default: the plugin setting, else 5) |
 | `--shadow-escalate` | `on` \| `off` |  | on: a PR is not ready to merge while its shadow review is running, or after it requested changes (#1004); needs --shadow-every 1 or a --shadow-always-path (default: the plugin setting, else off) |
@@ -1173,6 +1177,7 @@ accepts these combinations, and the handler applies flags in order (unmute wins 
 | `--adjudicator-ruled-round` | `on` \| `off` |  | an unfinished-work REJECT gets one ruled fix round; off stops it |
 | `--change-proof` | `on` \| `off` |  | run each reviewed head's changed tests on its merge base and at the head, and show the reviewer; off stops it |
 | `--main-flake-rerun` | `on` \| `off` |  | rerun main's failed CI jobs once when they look like a flake, before a red-main notice; off stops it |
+| `--pr-infra-rerun` | `on` \| `off` |  | rerun a PR's jobs red before any test ran, once a head |
 | `--update-behind` | `on` \| `off` |  | merge the base into a loop PR that fell behind, keeping its approval when the merge touches nothing the PR changed; needs unattended fixer pushes; off stops it |
 | `--review-only-rerequest-grants` | `on` \| `off` |  | a maintainer's GitHub re-request of the reviewer at a review-only PR's cap grants one more verdict, as `review --another-round` does; off leaves only `--another-round` |
 | `--acknowledge-branch-push` |  |  | accept that the host pushes to a branch the loop does not own; required to turn --review-only-update on |
@@ -1191,6 +1196,8 @@ accepts these combinations, and the handler applies flags in order (unmute wins 
 | `--no-waived-toolchains` |  |  | clear the waived-toolchains list (one of `--waive-toolchain`, `--no-waived-toolchains`) |
 | `--required-check` | `REQUIRED_CHECK` (repeatable) |  | a check run or status context that gates an approval, exactly as GitHub names it (repeat it; none = every check gates); replaces the list (one of `--required-check`, `--no-required-checks`) |
 | `--no-required-checks` |  |  | clear the list: every check gates again (one of `--required-check`, `--no-required-checks`) |
+| `--ci-setup-step` | `NAME` (repeatable) |  | a workflow step, named exactly as GitHub shows it, that counts as setup: a PR job that failed there before any test ran is infrastructure, rerun once (#670); a step not listed is a test step, whatever its name (repeat it); replaces the list (one of `--ci-setup-step`, `--no-ci-setup-steps`) |
+| `--no-ci-setup-steps` |  |  | clear the list: only GitHub's own steps and the checkout, setup-* and cache actions count as setup (one of `--ci-setup-step`, `--no-ci-setup-steps`) |
 | `--shadow-profile` | `SHADOW_PROFILE` |  | the Hermes profile shadow reviews run as (#218): a second reviewer model whose verdicts are recorded, never posted; 'off' turns them off (one of `--shadow-profile`, `--no-shadow`) |
 | `--no-shadow` |  |  | turn shadow reviews off (one of `--shadow-profile`, `--no-shadow`) |
 | `--shadow-every` | `SHADOW_EVERY` |  | shadow one in this many reviewer turns, 1-1000 (needs a shadow profile) |
@@ -2574,7 +2581,11 @@ route would, and its outcome is the last line. When a triage still looks wrong, 
 
 Runs a failed turn again. A turn that failed **before writing anything** retries on its own:
 four attempts in all, waiting 2, 4 and 8 minutes between them, then it ends as `failed`. A shadow
-turn is the exception: it gets one attempt and ends as `failed` without an automatic retry.
+turn is the exception: it gets one attempt and ends as `failed` without an automatic retry. A
+turn its model provider refused (Hermes's safety-filter answer ending the turn's output, #3025;
+the same words quoted in a tool's output don't count) gets two attempts, its `error` naming the
+refusal (`the model provider refused the turn (…)`): the same diff usually draws the same refusal
+again.
 `retry` re-arms it once more, for example after you raised its turn budget or fixed its model.
 
 ```bash

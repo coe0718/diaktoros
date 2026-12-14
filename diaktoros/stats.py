@@ -463,13 +463,20 @@ def github(loop: dict, since: float) -> dict:
             "partial": partial, "capped": capped}
 
 
+def turns_report(loop: dict, db: Path, since: float, now: float | None = None) -> dict:
+    """The window and its seat turns alone: what Desktop's Seat turns section reads (#3035).
+    ``collect`` starts from this, so both give the same rows; None turns means no ledger."""
+    now = time.time() if now is None else now
+    return {"repo": loop["repo"], "loop": loop.get("id", ""), "since": since, "until": now,
+            "turns": ledger(db, loop["repo"], since)}
+
+
 def collect(loop: dict, db: Path, since: float, with_github: bool,
             now: float | None = None) -> dict:
-    now = time.time() if now is None else now
-    report = {"repo": loop["repo"], "loop": loop.get("id", ""), "since": since, "until": now,
-              "turns": ledger(db, loop["repo"], since),
-              "revisions": revisions(db, loop["repo"], since),
-              "usage": usage(db, loop["repo"], since)}
+    report = turns_report(loop, db, since, now)
+    now = report["until"]
+    report.update({"revisions": revisions(db, loop["repo"], since),
+                   "usage": usage(db, loop["repo"], since)})
     table = prices.prices(loop)
     for row in report["usage"] or []:    # #1790: no provider reports a cost; the operator's prices
         row["estimate"] = prices.estimate(row, table)

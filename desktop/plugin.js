@@ -1841,11 +1841,12 @@ function PassiveReadStatus({ query, state, label, noLedger = false }) {
 }
 
 // The seat-turn window for one loop: its own /stats read and presentation. Page keeps the window
-// selector and the loop selection and passes both in, so the query key is unchanged.
+// selector and the loop selection and passes both in, so the query key is unchanged. It asks for
+// the turns view only (#3035): the full report's usage, prices and cache would be read for nothing.
 function SeatTurns({ loop, since }) {
   const stats = useQuery({
     queryKey: [ID, 'stats', loop, since],
-    queryFn: () => readView('/stats?since=' + since + '&loop=' + encodeURIComponent(loop), 'stats'),
+    queryFn: () => readView('/stats?view=turns&since=' + since + '&loop=' + encodeURIComponent(loop), 'stats'),
     refetchInterval: 60000,
     enabled: !!loop
   })

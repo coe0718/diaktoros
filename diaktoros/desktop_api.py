@@ -639,10 +639,21 @@ def records_view(loop_id: str | None) -> dict:
     return {'loop': loop['id'], 'repo': loop['repo'], 'read_at': time.time(), **sections}
 
 
-def stats_view(loop_id: str | None, since: str = "7d") -> dict:
+STATS_VIEWS = ("full", "turns")
+
+
+def stats_view(loop_id: str | None, since: str = "7d", view: str = "full") -> dict:
+    """``/stats``: the whole local report, or with ``view=turns`` only the window and its seat
+    turns, which is all the Seat turns section shows (#3035): no revisions, usage, prices, cache
+    or findings are read for it."""
     if since not in SINCE_CHOICES:
         raise BadRequest(f"since must be one of {', '.join(SINCE_CHOICES)}")
+    if view not in STATS_VIEWS:
+        raise BadRequest(f"view must be one of {', '.join(STATS_VIEWS)}")
     loop = _loop(loop_id)
+    if view == "turns":
+        return stats.turns_report(loop, run_supervisor.production_ledger(),
+                                  stats.parse_since(since))
     return stats.collect(loop, run_supervisor.production_ledger(), stats.parse_since(since),
                          with_github=False)
 

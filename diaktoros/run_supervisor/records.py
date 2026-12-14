@@ -411,11 +411,15 @@ class LedgerRecords(ShadowIssueRecords):
             return None
         return (proof, row[1] or '') if isinstance(proof, dict) else None
 
-    def record_change_proof(self, repo: str, number: int, head: str, proof: str) -> None:
-        """Keep the host's change proof for a PR head (#1782); the first one stands."""
+    def record_change_proof(self, repo: str, number: int, head: str, proof: str,
+                            replace: bool = False) -> None:
+        """Keep the host's change proof for a PR head (#1782); the first one stands, unless
+        ``replace``: a proof kept before its fields were complete is proved again (#3073)."""
         with self._connect() as con:
-            con.execute('INSERT OR IGNORE INTO change_proofs(repo,number,head,proof,created) '
-                        'VALUES(?,?,?,?,?)', (repo, number, head, proof, time.time()))
+            con.execute('INSERT INTO change_proofs(repo,number,head,proof,created) '
+                        'VALUES(?,?,?,?,?) ON CONFLICT(repo,number,head) DO '
+                        + ('UPDATE SET proof=excluded.proof' if replace else 'NOTHING'),
+                        (repo, number, head, proof, time.time()))
 
     def change_proof_at(self, repo: str, number: int, head: str) -> dict | None:
         """The change proof kept for this PR head, else None (none, or unreadable JSON)."""
