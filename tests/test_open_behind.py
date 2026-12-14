@@ -45,9 +45,10 @@ class Base(unittest.TestCase):
                      "seats": {"reviewer": {"login": "reviewer", "route": "r"}}, "cap": 3}
         self.st = state_mod.LoopState(self.loop)
         self.spawned = []
-        patch = mock.patch.object(open_behind, "WAIT_S", 0)
-        patch.start()
-        self.addCleanup(patch.stop)
+        for name in ("WAIT_S", "OWE_RETRY_S"):
+            patch = mock.patch.object(open_behind, name, 0 if name == "WAIT_S" else (0, 0, 0))
+            patch.start()
+            self.addCleanup(patch.stop)
         for target, name, kw in (
                 (open_behind, "_spawn", {"side_effect": lambda loop, n, h: self.spawned.append((n, h)) or True}),
                 (review_kick, "owe", {"return_value": "tok"}),
@@ -378,7 +379,36 @@ class Step(Base):
                 self.captured_log() as logged:
             self.assertEqual(self.step(pr(), pr(NEW, state="clean")), NEW)
         self.kick.assert_not_called()
+        self.assertEqual(self.owe.call_count, 4)                # once, then after each wait
+        self.assertIn("after 4 tries", logged.getvalue())
         self.assertIn("hermes dk review", logged.getvalue())
+
+    def test_a_passing_failure_to_record_the_debt_still_gets_the_merged_head_reviewed(self):
+        # Review on #3068 (round 3, F7): one failed write of the merged head's debt left only the
+        # old head's, which the sweep never delivers, so the review was lost. The write is tried
+        # again; once it lands the request is made, and one not delivered stays the sweep's.
+        for sent in (True, False):
+            with self.subTest(sent=sent):
+                tries = []
+
+                def flaky(loop, number, head):
+                    tries.append(head)
+                    if len(tries) == 1:
+                        raise OSError("disk busy")
+                    return self.real_owe(loop, number, head)
+
+                self.owe.side_effect = flaky
+                self.real_owe(self.loop, 7, OLD)                 # the gate's, at hand-off
+                open_behind._mark(self.st, 7, OLD)
+                self.kick.reset_mock()
+                self.kick.return_value = sent
+                with mock.patch.object(base_merge, "update", return_value=NEW), \
+                        self.captured_log():
+                    self.assertEqual(self.step(pr(), None), NEW)
+                self.assertEqual(tries, [NEW, NEW])
+                self.assertEqual(self.kick.call_args.args[2], NEW)
+                self.assertTrue(review_kick.owed(self.loop, 7, NEW))
+                self.assertFalse(review_kick.owed(self.loop, 7, OLD))
 
     def test_a_moved_or_unreadable_pr_is_left_to_the_sweep(self):
         for live in (None, pr(NEW)):

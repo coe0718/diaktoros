@@ -47,6 +47,9 @@ ACTIONS = frozenset({"opened", "ready_for_review", "reopened"})
 MARKS = "open-behind.json"
 MARK_S = 300.0                     # a step not done by then no longer holds the PR's requests
 WAIT_S = 5.0                       # GitHub's mergeability, once more, after this
+# The merged head's review is recorded as owed before it is asked for; a write that fails is tried
+# again after each of these (seconds, about two minutes in all), the step being detached (#3068 F7).
+OWE_RETRY_S = (2.0, 5.0, 15.0, 30.0, 60.0)
 UNSETTLED = (None, "unknown")
 
 
@@ -228,15 +231,27 @@ def _now(loop: dict, number: int, head: str, merged: str, live: dict) -> dict:
     return {**live, "head": {**(live.get("head") or {}), "sha": merged or head}}
 
 
+def _owe(loop: dict, number: int, target: str) -> bool:
+    """Record the review owed at ``target``, trying again after each ``OWE_RETRY_S`` wait; False,
+    logged with the command that asks for one, when every attempt failed."""
+    for wait in (0.0, *OWE_RETRY_S):
+        time.sleep(wait)
+        try:
+            review_kick.owe(loop, number, target)
+            return True
+        except Exception as exc:
+            failure = f"{type(exc).__name__}: {exc}"
+    log(f"#{number} @ {target[:7]}: review not asked for: it could not be recorded as owed after "
+        f"{1 + len(OWE_RETRY_S)} tries ({failure}); `hermes dk review --loop {loop['id']} --pr "
+        f"{number}` asks for one")
+    return False
+
+
 def _deliver(loop: dict, live: dict, number: int, target: str, author: str) -> None:
     """Ask for the review at ``target``, recorded as owed there first: the head change keeps
-    it, and a request not delivered is the sweep's (F7)."""
-    try:
-        review_kick.owe(loop, number, target)
-    except Exception as exc:
-        log(f"#{number} @ {target[:7]}: review not asked for: it could not be recorded as owed "
-            f"({type(exc).__name__}: {exc}); `hermes dk review --loop {loop['id']} --pr "
-            f"{number}` asks for one")
+    it, and a request not delivered is the sweep's (F7). A record that can't be written is tried
+    again (``OWE_RETRY_S``), so a passing storage failure loses no review."""
+    if not _owe(loop, number, target):
         return
     try:
         sent = review_kick.kick(loop, live, target, author, "open-behind", recovered=True)
