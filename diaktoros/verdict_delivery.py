@@ -95,6 +95,25 @@ def waiting(loop: dict, number: object, review_id: object, head: str) -> bool:
     return _entry(entry) and entry[:2] == [review_id, head] and entry[4]
 
 
+def _wait_over(st, path, entry: list) -> None:
+    """The fix this verdict waited for is over. Its time owed starts again here: the wait was
+    not the gate failing, and what follows it is owed a decision as promptly as a first
+    delivery is. Under the state lock."""
+    st.kv_set_strict(path, [*entry[:3], time.time(), False])
+
+
+def wait_over(loop: dict, number: object, review_id: object, head: str) -> None:
+    """The sweep's word that the fix the gate said it was waiting for is no longer out (review
+    of #3084, F12). The gate's answer is no longer believed, whether or not a gate ever runs
+    again to say so. Raises when it cannot be written."""
+    from . import state as state_mod
+    st, path = state_mod.state_for(loop), _path(loop, number)
+    with st.locked():
+        entry = st.kv_get(path, None)
+        if _entry(entry) and entry[:2] == [review_id, head] and entry[4]:
+            _wait_over(st, path, entry)
+
+
 def owed_minutes(loop: dict, number: object, review_id: object, head: str,
                  now: float | None = None) -> float | None:
     """How long this verdict at this head has been owed a decision, from its first delivery;
@@ -152,8 +171,10 @@ def concluded(loop: dict, number: object, token: object, *, decided: bool = True
                 return
             if decided:
                 path.unlink()
-            elif entry[4] != now_waiting:
-                st.kv_set_strict(path, [*entry[:4], now_waiting])
+            elif now_waiting and not entry[4]:
+                st.kv_set_strict(path, [*entry[:4], True])
+            elif entry[4] and not now_waiting:
+                _wait_over(st, path, entry)
     except Exception as exc:
         log(f"#{number}: its verdict's delivery not recorded as decided: "
             f"{type(exc).__name__}: {exc}")

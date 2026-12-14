@@ -38,13 +38,66 @@ class Waits(gated.TheGateDecides):
         self.decided(verdict(), owed=True)
         self.assertIn(f"a fix run for head {fg.HEAD[:7]} is already out", self.said)
         self.assertTrue(verdict_delivery.waiting(self.loop, 7, 5, fg.HEAD))
-        path = verdict_delivery._path(self.loop, 7)
-        entry = json.loads(path.read_text())
-        path.write_text(json.dumps([*entry[:3], entry[3] - 3600, entry[4]]))    # an hour on
+        self.aged(3600)                             # an hour on
         said = self.swept(self.reviews, grace_s=36000)
         self.assertNotIn("not decided after", said)
         self.assertEqual((len(self.sent), self.queued), (2, []))
         self.enqueue.assert_not_called()
+
+    def aged(self, seconds: float) -> list:
+        path = verdict_delivery._path(self.loop, 7)
+        entry = json.loads(path.read_text())
+        path.write_text(json.dumps([*entry[:3], entry[3] - seconds, entry[4]]))
+        return entry
+
+    def no_gate_after_the_fix(self, taken: bool):
+        """Review of #3084, F12. The gate said it was waiting; the fix ended; no gate runs
+        again. Its old answer is not believed past the fix's own mark, and the verdict is owed
+        a decision from then: said once that has gone on fifteen minutes, not at once for the
+        hour the fix ran."""
+        key = self.out()
+        self.decided(verdict(), owed=True)
+        self.st.inflight_clear(key)
+        self.aged(3600)
+        self.fire = lambda *a, **k: taken
+        self.assertNotIn("not decided after", self.swept(self.reviews, grace_s=36000))
+        self.assertFalse(verdict_delivery.waiting(self.loop, 7, 5, fg.HEAD))
+        self.assertLess(verdict_delivery.owed_minutes(self.loop, 7, 5, fg.HEAD), 1)
+        self.aged(16 * 60)
+        self.assertIn("not decided after", self.swept(self.reviews, grace_s=36000))
+        self.assertTrue(verdict_delivery.owed(self.loop, 7, 5, fg.HEAD))
+
+    def test_the_wait_ends_with_the_fix_when_the_gateway_refuses_from_then_on(self):
+        self.no_gate_after_the_fix(taken=False)
+
+    def test_the_wait_ends_with_the_fix_when_the_gateway_takes_and_loses_it(self):
+        self.no_gate_after_the_fix(taken=True)
+
+    def test_a_wait_that_cannot_be_recorded_as_over_is_not_believed_either(self):
+        key = self.out()
+        self.decided(verdict(), owed=True)
+        self.st.inflight_clear(key)
+        self.aged(3600)
+        self.fire = lambda *a, **k: False
+        with mock.patch.object(verdict_delivery, "wait_over", side_effect=OSError("disk full")):
+            self.assertIn("not decided after", self.swept(self.reviews, grace_s=36000))
+
+    def test_a_gate_that_stops_waiting_without_deciding_starts_the_time_owed_again(self):
+        token = verdict_delivery.owe(self.loop, 7, 5, fg.HEAD)
+        verdict_delivery.concluded(self.loop, 7, token, decided=False, now_waiting=True)
+        since = self.aged(3600)[3]
+        verdict_delivery.concluded(self.loop, 7, token, decided=False, now_waiting=True)
+        self.assertGreater(verdict_delivery.owed_minutes(self.loop, 7, 5, fg.HEAD), 59)
+        verdict_delivery.wait_over(self.loop, 7, 6, fg.HEAD)        # another verdict's: not its
+        self.assertTrue(verdict_delivery.waiting(self.loop, 7, 5, fg.HEAD))
+        verdict_delivery.concluded(self.loop, 7, token, decided=False)   # say GitHub was down
+        self.assertLess(verdict_delivery.owed_minutes(self.loop, 7, 5, fg.HEAD), 1)
+        self.aged(600)
+        verdict_delivery.concluded(self.loop, 7, token, decided=False)   # and again: no restart
+        verdict_delivery.wait_over(self.loop, 7, 5, fg.HEAD)             # nor by a late sweep
+        self.assertGreater(verdict_delivery.owed_minutes(self.loop, 7, 5, fg.HEAD), 9)
+        self.assertGreaterEqual(json.loads(verdict_delivery._path(self.loop, 7).read_text())[3],
+                                since - 600 - 1)
 
     def test_a_verdict_waited_on_is_checked_for_a_ruling_once_that_fix_has_ended(self):
         """F10: a new verdict at the head of a fix that is still out names the PR's own work.

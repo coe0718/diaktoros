@@ -276,8 +276,10 @@ def deliver_verdict(sweep, pr: dict, number: int, head: str, reviews: list,
 
     None when the sweep goes on to its own look at the pull request (``watchdog._stall_kind``):
     another kind of loop, no change request at the head, one the gate has decided, or one the
-    gate is holding for a fix that is already out, which is delivered again here first so the
-    gate looks at it in full when that fix has ended. Otherwise a string, and the sweep does
+    gate is holding for a fix that is out, which is delivered again here first so the gate
+    looks at it in full when that fix has ended. That answer of the gate's holds only while
+    the fix's in-flight mark does (review of #3084, F12): once the mark is gone the verdict
+    is owed a decision like any other, timed from then. Otherwise a string, and the sweep does
     nothing else with the pull request: the verdict is delivered now, or was delivered before
     and is not decided yet, in which case it is delivered again. The string is ``""``, or the
     stall to raise: an undecided verdict is safe and silent only for so long (review of #3084,
@@ -315,7 +317,13 @@ def deliver_verdict(sweep, pr: dict, number: int, head: str, reviews: list,
         sent[str(number)] = [rid, head]
         sweep.watch[VERDICTS] = sent
     if verdict_delivery.waiting(loop, number, rid, head):
-        return None                          # a fix is out: the sweep's live-turn look is due
+        if sweep.st.inflight(f"fix:{number}:{head}"):
+            return None                      # a fix is out: the sweep's live-turn look is due
+        try:                                 # F12: that fix is over, so the gate's answer is too
+            verdict_delivery.wait_over(loop, number, rid, head)
+        except Exception as exc:
+            log(f"#{number}: its verdict's wait for a fix not recorded as over: "
+                f"{type(exc).__name__}: {exc}")
     owed = verdict_delivery.owed_minutes(loop, number, rid, head)   # refused: owed still
     return UNDECIDED if owed is not None and owed >= UNDECIDED_AFTER_MIN else ""
 
