@@ -767,8 +767,10 @@ def _rescued_fix(c: _Sweep, number: int, head: str, mins: float | None, latest: 
     key, so a late webhook or a later sweep is the same turn. True when one was scheduled."""
     seen = c.current_heads[str(number)].get("first_seen_at")
     seen = seen if seen is not None else watch_mode.valid_clock(c.watch.get("armed_since"), c.now)
-    if not (watch_mode.TEST or (past(mins, KICK_AFTER_MIN) and seen is not None
-                                and (c.now - seen) / 60 >= KICK_AFTER_MIN)):
+    swept = watch_sweep_ingress.fix_now(c)     # #2966: a sweep loop has no webhook to wait for
+    if swept is False or (swept is None and not (
+            watch_mode.TEST or (past(mins, KICK_AFTER_MIN) and seen is not None
+                                and (c.now - seen) / 60 >= KICK_AFTER_MIN))):
         return False
     if fix_rescue.owed(c.loop, config.host_path("ledger"), number, head, latest) is not True:
         return False

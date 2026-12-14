@@ -213,9 +213,16 @@ Three things differ from a webhook loop:
   writes the cleared flag and the new arming time as one file, so the loop is never armed with
   the time of before its pause; if that write fails it says so and the loop stays paused. A
   pause that lands while a sweep is running stops that sweep's remaining deliveries.
-- **The fixer is not woken yet.** A posted review still reaches the fixer only through a
-  webhook, so today this mode suits a review-only loop. Delivering the rest from the sweep is
-  tracked with the wizard's next steps (#2966).
+- **A change request reaches the fixer from the sweep too** (#2966). When the loop has a fixer
+  and unattended fixer pushes are on, the sweep queues the fix turn for a change request at a
+  pull request's head that has none, at the first sweep that sees the verdict: the fifteen
+  minutes a webhook loop's sweep gives the verdict's own event do not apply, since none is
+  coming. It is the same turn, under the same key, the fixer's gate would have queued, so it
+  is queued once; a paused loop queues nothing. The review after the fix arrives as any
+  requested review does, above. The sweep also runs its checks for a red required check
+  (`fix_ci`), a maintainer's comment that re-arms a fix, and issue triage on every loop;
+  those were built as a backstop behind webhooks, and how promptly each acts with no webhook
+  at all has not been measured.
 
 Moving a loop onto the sweep with `set --ingress sweep` leaves any repo hooks it had. A head a
 hook and the sweep both deliver is reviewed once, and a paused loop acts on neither; delete

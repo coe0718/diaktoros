@@ -229,6 +229,17 @@ def asked(sweep, pr: dict, number: int, fresh: bool, head_postdates_arming: bool
                             or _owed(sweep, number, head))
 
 
+def fix_now(sweep) -> bool | None:
+    """For ``watchdog._rescued_fix``, which queues the fix turn a change request is owed when
+    no webhook queued one (#2759). None on a webhook loop: its own wait decides, the time the
+    verdict's webhook is given to arrive. On a loop the sweep is the only ears of (#2966) no
+    webhook is coming, so there is no wait, as for a review (``due``): True, or False when the
+    loop does not read as armed at this moment (a pause that landed since this sweep began)."""
+    if not config.sweep_ingress(sweep.loop):
+        return None
+    return snapshot(sweep.st)[0] is False
+
+
 def _owed(sweep, number: int, head: str) -> bool:
     """Whether the host owes the gate a delivery at ``head``: recorded there (``review_kick.owe``),
     or recorded at the head the host handed over to be brought up to date when its merge has
