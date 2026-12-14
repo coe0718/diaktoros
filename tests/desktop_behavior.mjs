@@ -15,6 +15,9 @@ const holdWriterFixtures = JSON.parse(await readFile(new URL('./fixtures/desktop
 const holdWriterFixture = holdWriterFixtures.run_waiting
 const missingLedgerPr = JSON.parse(await readFile(new URL('./fixtures/desktop_missing_ledger_pr.json', import.meta.url), 'utf8'))
 const noLedgerStats = JSON.parse(await readFile(new URL('./fixtures/desktop_no_ledger_stats.json', import.meta.url), 'utf8'))
+// Per window, the full /stats report and /stats?view=turns from one fixed-clock ledger (#3035);
+// test_desktop_stats_turns.py checks both against the real views.
+const turnsParity = JSON.parse(await readFile(new URL('./fixtures/desktop_stats_turns_parity.json', import.meta.url), 'utf8'))
 
 // One loop of an /overview read, for synthetic fixtures. needs_you defaults to its uncertain run
 // count, as the host view derives it; an unavailable or failed loop carries no counts.
@@ -1482,6 +1485,34 @@ test('real missing-ledger stats payload is unavailable, not malformed or verifie
   h.render('page')
   assert.match(statsText(), /verified-empty.*0 seat turns.*No turns in this window/)
   assert.doesNotMatch(statsText(), /No run ledger available/)
+})
+
+test('Seat turns renders the same from the turns view as from the full report, every window (#3035)', async () => {
+  const h = await harness()
+  const section = () => h.flatten(h.tree()).find(n => n.type === 'section' &&
+    n.children.some(c => c.type === 'h2' && /^Seat turns \(/.test(h.text([c]))))
+  const shown = data => {
+    h.queries.stats = h.good(data)
+    h.render('page')
+    return h.text([section()])
+  }
+  // Cards, then a seat row: seat, turns, ok, failed, waiting, other, retried, ran median/max, waited.
+  const expected = {
+    '24h': ['6 seat turns', '5.0 min median reviewer turn', 'reviewer 4 3 1 0 — 2 5.0 min 10.2 min 13 s'],
+    '7d': ['10 seat turns', 'fixer 3 2 0 1 — 2 15.0 min 25.0 min 68 s'],
+    '30d': ['14 seat turns', 'fixer 5 3 1 1 — 4 5.0 min 25.0 min 38 s'],
+  }
+  assert.deepEqual(Object.keys(turnsParity).sort(), ['24h', '30d', '7d'])
+  for (const [since, { full, turns }] of Object.entries(turnsParity)) {
+    const fromTurns = shown(turns)
+    // Every character the section draws from the payload: the cards (total and per-seat
+    // median) and the seat rows with their states, retries and duration summaries.
+    assert.equal(fromTurns, shown(full), since)
+    for (const piece of expected[since]) assert.ok(fromTurns.includes(piece), since + ': ' + fromTurns)
+    assert.match(fromTurns, /median reviewer turn/)
+  }
+  // The windows really differ, so this is not one window's answer three times.
+  assert.notEqual(shown(turnsParity['24h'].turns), shown(turnsParity['30d'].turns))
 })
 
 test('chip: loading, unavailable, cached failure, recovery, timestamps and retry', async () => {

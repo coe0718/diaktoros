@@ -20,7 +20,7 @@ from unittest import mock
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from hermes_prereqs import skip_or_fail  # noqa: E402
-from diaktoros import config, desktop_api, run_supervisor  # noqa: E402
+from diaktoros import config, desktop_api, run_supervisor, stats  # noqa: E402
 
 
 class ReadRoutes(unittest.TestCase):
@@ -88,6 +88,14 @@ class ReadRoutes(unittest.TestCase):
             response = self.get(path)
             self.assertEqual(response.status_code, 503, response.text[:200])
             self.assertEqual(response.json(), {'detail': 'Desktop read unavailable; retry the read.'})
+        # #3086 review F3: the turns view is its own read, not the full report's. With the full
+        # collector answering, /stats is 200 while /stats?view=turns still reads the corrupt
+        # ledger itself and answers 503: a route that ignored ``view`` would answer 200 twice.
+        with mock.patch.object(stats, 'collect', return_value={'turns': {}, 'full': True}):
+            self.assertEqual(self.get('/stats?loop=widgets').json(), {'turns': {}, 'full': True})
+            response = self.get('/stats?view=turns&loop=widgets')
+        self.assertEqual(response.status_code, 503, response.text[:200])
+        self.assertEqual(response.json(), {'detail': 'Desktop read unavailable; retry the read.'})
         # Overview keeps its established per-loop error isolation contract.
         entry = self.get('/overview').json()['loops'][0]
         self.assertFalse(entry['available'])
