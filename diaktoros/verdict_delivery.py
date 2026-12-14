@@ -27,9 +27,30 @@ def _path(loop: dict, number: object):
 
 
 def _entry(entry) -> bool:
-    """Whether a record is one ``owe`` wrote: ``[review id, head, token]``."""
-    return isinstance(entry, list) and len(entry) == 3 and isinstance(entry[2], str) and bool(
-        entry[2])
+    """Whether a record is one ``owe`` wrote: ``[review id, head, token, owed since]``."""
+    return (isinstance(entry, list) and len(entry) == 4 and isinstance(entry[2], str)
+            and bool(entry[2]) and isinstance(entry[3], (int, float))
+            and not isinstance(entry[3], bool))
+
+
+_SETTLED = [False]      # this process, a gate: it reached a decision on the verdict it was sent
+
+
+def begin() -> None:
+    """A gate starts on an event: nothing is settled yet."""
+    _SETTLED[0] = False
+
+
+def settle() -> None:
+    """The gate has established that the verdict is the live one at the head, so what it does
+    from here is its decision on it (a fix turn, a ruling, a hand-back, a hold). Before this
+    point a silence may be the gate not knowing: receipts it could not read, a state it could
+    not verify. That is not a decision, and the delivery stays owed (review of #3084, F6)."""
+    _SETTLED[0] = True
+
+
+def settled() -> bool:
+    return _SETTLED[0]
 
 
 def owe(loop: dict, number: object, review_id: object, head: str) -> str:
@@ -50,8 +71,21 @@ def owe(loop: dict, number: object, review_id: object, head: str) -> str:
         if _entry(entry) and entry[:2] == [review_id, head]:
             return entry[2]
         token = f"{time.time_ns():x}"
-        st.kv_set_strict(path, [review_id, head, token])
+        st.kv_set_strict(path, [review_id, head, token, time.time()])
     return token
+
+
+def owed_minutes(loop: dict, number: object, review_id: object, head: str,
+                 now: float | None = None) -> float | None:
+    """How long this verdict at this head has been owed a decision, from its first delivery;
+    None when it is not owed, or its record cannot say."""
+    try:
+        entry = json.loads(_path(loop, number).read_text())
+    except Exception:
+        return None
+    if not (_entry(entry) and entry[:2] == [review_id, head]):
+        return None
+    return max(0.0, ((time.time() if now is None else now) - entry[3]) / 60)
 
 
 def owed(loop: dict, number: object, review_id: object, head: str) -> bool:

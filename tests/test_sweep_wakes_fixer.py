@@ -184,11 +184,11 @@ class Delivered(Base):
         self.swept()
         path = verdict_delivery._path(self.loop, 7)
         path.parent.mkdir(parents=True, exist_ok=True)
-        for junk in ("{not json", "[5]", json.dumps([5, fg.HEAD, 9])):
+        for junk in ("{not json", "[5]", f'[5, "{fg.HEAD}", 9, 1.0]', f'[5, "{fg.HEAD}", "t"]'):
             path.write_text(junk)
             self.assertTrue(verdict_delivery.owed(self.loop, 7, 5, fg.HEAD), junk)
         self.assertIsInstance(verdict_delivery.owe(self.loop, 7, 5, fg.HEAD), str)  # not its 9
-        path.write_text(json.dumps([4, fg.HEAD, "t"]))              # another verdict's
+        path.write_text(json.dumps([4, fg.HEAD, "t", 1.0]))         # another verdict's
         self.assertFalse(verdict_delivery.owed(self.loop, 7, 5, fg.HEAD))
         verdict_delivery.concluded(self.loop, 7, "not-its-token")   # only its own delivery's
         self.assertTrue(path.exists())

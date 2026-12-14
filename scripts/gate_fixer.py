@@ -391,6 +391,7 @@ def main() -> None:
     """Read a review webhook from stdin and decide: an approval's notice and merge handoff, or
     a changes-requested verdict's fixer turn, ruling or hand-back. Every other path silences."""
     payload = json.load(sys.stdin)
+    verdict_delivery.begin()
     loop, st = gate.context(payload)
     try:
         _decide(loop, st, payload)
@@ -402,13 +403,15 @@ def main() -> None:
 
 
 def _concluded(loop: dict, payload: dict) -> None:
-    """This event was decided, whatever the decision: when it is a verdict the sweep handed
-    over (#2966), it is owed no longer (``verdict_delivery``). Reached only past
-    ``gate.context``, which is where an event that arrives while the loop is paused is
-    dropped; not after a crash, and not when a GitHub read failed, which the gate's runner
-    records as a failure of this event whatever was printed."""
+    """The gate ended cleanly on this event. When it is a verdict the sweep handed over
+    (#2966) and the gate got as far as deciding it, it is owed no longer
+    (``verdict_delivery``). Not decided, and still owed: an event dropped because the loop was
+    paused (``gate.context``), a crash, a GitHub read that failed (the gate's runner records
+    that as a failure whatever was printed), and any silence before the verdict was
+    established as the live one at the head (``settle``), which includes the gate not being
+    able to tell: host receipts it could not read, a state it could not verify."""
     token = payload.get(verdict_delivery.FIELD)
-    if token and not verdict_delivery.reads_failed():
+    if token and verdict_delivery.settled() and not verdict_delivery.reads_failed():
         verdict_delivery.concluded(loop, gate.number_of(payload, gate.pr_of(payload)), token)
 
 
@@ -435,6 +438,7 @@ def _decide(loop: dict, st, payload: dict) -> None:
     if state != "CHANGES_REQUESTED":
         silence(f"verdict state {review.get('state')!r} needs no fix")
     pr_head, prior = _live_rejection(loop, st, number, pr, review)
+    verdict_delivery.settle()             # from here, whatever happens is its decision on it
 
     # A verdict landed: the reviewer's turn is over, and anything queued behind it can start.
     if st.release_if("reviewer", key):

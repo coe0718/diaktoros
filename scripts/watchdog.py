@@ -619,8 +619,11 @@ def _judge_pr(c: _Sweep, pr: dict, number: int, head: str, author: str) -> None:
             log(f"#{number} @ {head[:7]} ruled round granted: the fixer works the ruling's list")
     except Exception as exc:
         log(f"#{number} ruled round check failed: {type(exc).__name__}: {exc}")
-    if watch_sweep_ingress.deliver_verdict(c, pr, number, head, reviews, latest):
-        return                                    # #2966: the fixer's gate has it, and decides
+    owed = watch_sweep_ingress.deliver_verdict(c, pr, number, head, reviews, latest)
+    if owed is not None:                          # #2966: the fixer's gate has it, and decides
+        if owed and c.due(stall_key(number, head, owed)):
+            c.alerts.append((number, owed, (pr.get("title") or "")[:60]))
+        return
     kind = _stall_kind(c, pr, number, head, author, reviews, latest, boundary)
     if kind and c.due(stall_key(number, head, kind)):
         c.alerts.append((number, kind, (pr.get("title") or "")[:60]))

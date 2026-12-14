@@ -34,7 +34,7 @@ class TheGateDecides(delivery.Base):
         self.enqueue = mock.Mock(return_value="enqueued")
         self.breach = mock.Mock(return_value="new")
         self.fetch = mock.Mock(side_effect=lambda *a, **k: self.reviews)
-        self.said, self.woken, self.reads = "", False, []
+        self.said, self.woken, self.reads, self.receipts = "", False, [], None
 
     def fire(self, route, event, payload, tag, host=None, **_):
         super().fire(route, event, payload, tag)
@@ -46,6 +46,8 @@ class TheGateDecides(delivery.Base):
                 mock.patch.object(gate_fixer.gh, "pr", return_value=fg.LIVE), \
                 mock.patch.object(gate_fixer.gate, "fetch_reviews", self.fetch), \
                 mock.patch.object(gate_fixer.gate, "drain_seat"), \
+                mock.patch.object(gate_fixer.transition, "effective_reviews",
+                                  self.receipts or gate_fixer.transition.effective_reviews), \
                 mock.patch.object(gate, "enqueue_isolated", self.enqueue), \
                 mock.patch.object(gate, "breach", self.breach), \
                 mock.patch.object(gate_fixer.observer, "notify"), \
@@ -111,6 +113,37 @@ class TheGateDecides(delivery.Base):
         self.reads = [("GET", "/repos/acme/widgets/issues/9", "HTTP 404 Not Found")]   # a fact
         self.swept(self.reviews, grace_s=36000)
         self.assertFalse(verdict_delivery.owed(self.loop, 7, 5, fg.HEAD))
+
+    def test_a_gate_that_could_not_tell_has_not_decided(self):
+        """Review of #3084, F6: the host's review receipts were unreadable, so the gate
+        silenced before it looked at the operator's pending escalation. No GitHub read
+        failed. Had that counted as a decision, the sweep's own enqueue would wake the fixer
+        around the escalation once the receipts could be read again."""
+        escalate_pending.record(self.st, 7, reason="stuck on scope", head=fg.HEAD)
+        self.receipts = mock.Mock(return_value=None)
+        self.decided(verdict(), owed=True)
+        self.assertIn("host review receipts unreadable", self.said)
+        self.assertIsNotNone(escalate_pending.get(self.st, 7))
+        self.receipts = None                        # they can be read again
+        self.swept(self.reviews)                    # TEST mode: no wait on the backstop
+        self.assertEqual((len(self.sent), self.queued), (2, []))
+        self.enqueue.assert_not_called()            # the escalation came first
+        self.assertEqual(self.breach.call_args.args[5], "escalated: stuck on scope")
+        self.assertIsNone(escalate_pending.get(self.st, 7))
+        self.assertFalse(verdict_delivery.owed(self.loop, 7, 5, fg.HEAD))
+
+    def test_a_verdict_the_gate_finds_superseded_is_not_called_decided_either(self):
+        """A silence before the verdict is established as the live one settles nothing."""
+        stale = {**verdict(), "commit_id": "c" * 40}
+        self.reviews = [verdict()]
+        real = self.fire
+
+        def older_head(route, event, payload, tag, host=None, **_):
+            return real(route, event, {**payload, "review": stale}, tag)
+        self.fire = older_head
+        self.swept(self.reviews)
+        self.assertIn("older head", self.said)
+        self.assertTrue(verdict_delivery.owed(self.loop, 7, 5, fg.HEAD))
 
     def test_a_gate_that_crashed_has_not_decided(self):
         self.fetch.side_effect = RuntimeError("boom")       # before it decided anything

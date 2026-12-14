@@ -224,8 +224,11 @@ Three things differ from a webhook loop:
   while fixer pushes are off. The gateway taking the event is not the gate deciding it, so
   the delivery stays owed until the gate records that it decided, and every sweep delivers it
   again until then: after a gate that crashed, ran out of time, could not read GitHub, or
-  dropped the event because the loop was paused when it ran. The review after the fix arrives
-  as any requested review does, above.
+  dropped the event because the loop was paused when it ran, or could not tell (host review
+  receipts it could not read). A change request still undecided fifteen minutes after its
+  first delivery is raised as that pull request's stall, since a gateway that refuses or loses
+  the event runs no gate and so records no gate failure. The review after the fix arrives as
+  any requested review does, above.
 - **The sweep's own fix turns stay a backstop.** As on any loop, a change request that still
   has no fix turn fifteen minutes on is queued by the sweep itself, and a turn that ran out of
   steps gets its one retry. On a sweep loop neither is queued for a verdict the gate has not
