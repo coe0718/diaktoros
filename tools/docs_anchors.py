@@ -18,7 +18,7 @@ LINK = re.compile(r"\]\(#([^)\s]+)(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*\)"
 
 def prose(text: str) -> str:
     """``text`` without its code blocks: fenced (closed by the same character, at least as long)
-    and indented (after a blank line, outside a list)."""
+    and indented (at the start or after a blank line, outside a list)."""
     kept, fence, indented, last = [], None, False, ""
     for line in text.splitlines():
         match = FENCE.match(line)
@@ -30,7 +30,7 @@ def prose(text: str) -> str:
         if indented and (INDENTED.match(line) or not line.strip()):
             continue
         indented = False
-        if INDENTED.match(line) and kept and not kept[-1].strip() and not in_list(last):
+        if INDENTED.match(line) and (not kept or not kept[-1].strip()) and not in_list(last):
             indented = True
             continue
         if match:
