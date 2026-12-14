@@ -13,7 +13,7 @@ from __future__ import annotations
 import sqlite3
 import time
 
-from .. import ruled_round, run_supervisor
+from .. import provider_refusal, ruled_round, run_supervisor
 from . import views
 
 
@@ -492,7 +492,7 @@ class OperatorNotices:
                 when = (time.strftime("%H:%M", time.localtime(row["retry_at"]))
                         if row["retry_at"] else "soon")
                 outcome = (f"{row['seat']} attempt 1 failed: {row['error']} — retrying at "
-                           f"{when}, up to {run_supervisor.MAX_RETRIES} attempts")
+                           f"{when}, up to {provider_refusal.attempts(row['error'])} attempts")
                 kind = "first"
             else:
                 outcome = f"{row['seat']} {state}: {row['error']}"
