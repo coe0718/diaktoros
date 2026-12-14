@@ -34,6 +34,11 @@ REFUSED = ("⚠️ custom's safety filter refused this request, so the model did
            "has been left out of this conversation, so you're not stuck.\n\n"
            "Provider said: This content was flagged for possible cybersecurity risk.\n")
 REASON = "safety filter: This content was flagged for possible cybersecurity risk."
+# What Hermes writes last on stderr as it exits after printing its answer (cli_single_query.py,
+# gateway_chat_view.py ``_print_exit_ids``), and a provider's explanation of several lines (F4).
+EXITED = "\nsession_id: 20261214_101500_ab12cd\n"
+MULTI = REFUSED.replace("cybersecurity risk.", "cybersecurity risk.\n\nCategory: cyber\r\n  Detail: probe")
+MULTI_REASON = REASON + " Category: cyber Detail: probe"
 
 
 class Classify(unittest.TestCase):
@@ -56,10 +61,34 @@ class Classify(unittest.TestCase):
                 REFUSED + "Traceback (most recent call last):\n  boom\n",       # answer, then more
                 "│ " + REFUSED,                                              # a quoted preview line
                 REFUSED.replace("⚠️ ", "quoted: "),                            # not a line's start
-                REFUSED.replace("cybersecurity risk.", "cybersecurity\nrisk."),  # a summary of 2 lines
+                REFUSED.replace("cybersecurity risk.", "cybersecurity\nrisk."),  # 2 lines, no exit line (F4)
                 REFUSED.replace("\n\nProvider said:", "\nProvider said:")):  # not Hermes's framing
             with self.subTest(text=text):
                 self.assertIsNone(provider_refusal.classify(text))
+
+    def test_words_of_several_lines_count_when_hermes_exited_after_its_answer(self):
+        # Review of #3091, F4: Hermes passes the provider's explanation on with its newlines.
+        # Its lines are joined; they count only when stderr ends with Hermes's exit line.
+        for stderr in (EXITED, "⚠️ The model declined to respond (safety refusal)." + EXITED):
+            with self.subTest(stderr=stderr[:20]):
+                self.assertEqual(provider_refusal.classify(PREVIEWS + MULTI, stderr), MULTI_REASON)
+        self.assertEqual(provider_refusal.classify("│ " + REFUSED + PREVIEWS + MULTI, EXITED),
+                         MULTI_REASON)                       # the last answer, not a quote of it
+        self.assertEqual(provider_refusal.classify(REFUSED, EXITED), REASON)
+        long = MULTI.replace("Category", "\n".join(["y" * 50] * 6))
+        self.assertLessEqual(len(provider_refusal.classify(long, EXITED)), len("safety filter: ") + 120)
+        token = "ghp_" + "C" * 36                                       # GitHub-shaped, synthetic
+        got = provider_refusal.classify(MULTI.replace("probe", f"\nBearer {token}"), EXITED)
+        self.assertNotIn(token[:12], got)
+        for stdout, stderr in (
+                (MULTI, None), (MULTI, ""),
+                (MULTI, "Traceback (most recent call last):\n  boom\n"),       # a crash
+                (MULTI, EXITED + "Traceback (most recent call last):\n  boom\n"),
+                (MULTI, "session_id: x is quoted here, then more"),
+                (REFUSED + "Traceback (most recent call last):\n  boom\n",
+                 "RuntimeError: boom\n")):
+            with self.subTest(stdout=stdout[-20:], stderr=stderr):
+                self.assertIsNone(provider_refusal.classify(stdout, stderr))
 
     def test_the_providers_words_are_redacted_before_they_are_cut(self):
         # Review of #3091, F1: a credential the provider echoed never reaches the error whole.
@@ -205,6 +234,37 @@ class Finish(unittest.TestCase):
                 self.assertEqual(got["state"], "waiting")
                 self.assertEqual(got["error"], "turn exited with status 1")
                 self.assertEqual(got["retries"], retries + 1)
+
+    def test_a_refusal_of_several_lines_is_named_and_retried_once(self):
+        # Review of #3091, F4: through ``_observe_exit`` and the real finish, a refusal whose
+        # provider explanation runs to several lines is named at the first attempt and fails
+        # with its reason after its retry; quoted copy followed by a crash keeps its retries.
+        def observed(stdout, stderr, last_error="HTTP 400: flagged"):
+            seen = {}
+            trusted_turn._observe_exit(
+                seen, SimpleNamespace(last_error=last_error),
+                SimpleNamespace(returncode=1, stdout=stdout, stderr=stderr),
+                SimpleNamespace(recorded=[]))
+            return seen
+        for last_error in ("", "HTTP 400: flagged"):
+            for retries, state in ((0, "waiting"), (provider_refusal.RETRIES, "failed")):
+                with self.subTest(last_error=last_error, retries=retries):
+                    got = self.finish(self.row(retries=retries),
+                                      observed=observed(PREVIEWS + MULTI, EXITED, last_error))
+                    self.assertEqual(got["state"], state)
+                    self.assertTrue(got["error"].startswith(
+                        f"the model provider refused the turn ({MULTI_REASON})"), got["error"])
+                    self.assertEqual(got["retries"], retries + (state == "waiting"))
+        self.assertIn("up to 2 attempts", self.notices[0])
+        crash = "Traceback (most recent call last):\n  File \"x.py\", line 1\nRuntimeError: boom\n"
+        for out, err in ((PREVIEWS + MULTI, crash), (PREVIEWS + REFUSED + crash, ""),
+                         (PREVIEWS + REFUSED + PREVIEWS, crash)):
+            for retries in (0, provider_refusal.RETRIES):
+                with self.subTest(out=out[-20:], err=err[:20], retries=retries):
+                    got = self.finish(self.row(retries=retries), observed=observed(out, err))
+                    self.assertEqual(got["state"], "waiting")
+                    self.assertEqual(got["error"], "turn exited with status 1")
+                    self.assertEqual(got["retries"], retries + 1)
 
     def test_a_kills_note_is_no_part_of_the_answer(self):
         # F3, the other note the host appends: a killed turn's last activity. ``answer``

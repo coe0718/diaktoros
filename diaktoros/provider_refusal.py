@@ -14,24 +14,34 @@ stdout *ending* with the refusal copy, its first line starting a line, and a one
 said:``. The same words quoted in a tool's output, a diff or a test, with anything after them, are
 not a refusal; nor is anything on stderr, where Hermes never prints this answer. What the host
 appends after the turn's stdout (the proxy's last provider error) is not part of that answer (F3).
-A provider's words are redacted like the run's ``detail`` before they are clipped and kept (F1).
+Hermes passes the provider's explanation on unchanged, so it may run to several lines (F4): those
+count only when the turn's stderr ends with ``session_id: <id>``, the line Hermes writes there
+after printing its answer as it exits, so stdout's last write was that answer. A crash ends stderr
+with its traceback instead, and quoted refusal copy followed by more output stays an ordinary
+failure. A provider's words are redacted like the run's ``detail`` before they are clipped and kept
+(F1), their lines joined by spaces.
 A turn whose work was already recorded (#1361), or that has an error of its own, is left alone.
 """
 from __future__ import annotations
 
 import re
 
-# (what refused, the pattern its whole answer matches at the end of stdout). Hermes answers a
-# content-policy refusal with "⚠️ " + "<provider>'s safety filter refused this request, so the
-# model didn't answer. <next steps>" + "\n\nProvider said: <the provider's text>" (agent/
-# turn_failure_copy.py ``content_policy_copy``, from turn_truncation and turn_recovery), and
-# ``-Q`` prints that answer last (hermes_cli/cli_single_query.py). A provider's text that runs to
-# more lines than one is not matched: the turn then ends as an ordinary failure, as before.
+# (what refused, the pattern of its answer up to the provider's text, which runs to the end of
+# stdout). Hermes answers a content-policy refusal with "⚠️ " + "<provider>'s safety filter refused
+# this request, so the model didn't answer. <next steps>" + "\n\nProvider said: <the provider's
+# text>" (agent/turn_failure_copy.py ``content_policy_copy``, from turn_truncation and
+# turn_recovery; the text is the response's content, reasoning or stop_details explanation, its
+# newlines kept), and ``-Q`` prints that answer last (hermes_cli/cli_single_query.py
+# ``_run_quiet_single_query``, hermes_cli/gateway_chat_view.py ``run``).
 MARKERS = (
     ("safety filter", re.compile(
         r"(?:\A|\n)⚠️ ?[^\n]*?'s safety filter refused this request, so the model didn't "
-        r"answer\.[^\n]*\n\nProvider said:[ \t]*(?P<said>[^\n]*)\Z")),
+        r"answer\.[^\n]*\n\nProvider said:[ \t]*")),
 )
+# What Hermes writes last on stderr when it exits after printing its answer: the same two sites
+# print f"\nsession_id: {id}" to stderr right after it. A provider's text of several lines counts
+# only then (F4).
+EXITED = re.compile(r"(?:\A|\n)session_id: \S*\Z")
 SAID_MAX = 120      # the provider's words kept in the error, so a notice line stays readable
 PREFIX = "the model provider refused the turn"
 # A refused turn is tried this many more times: once, in case the refusal was a one-off. The
@@ -39,17 +49,21 @@ PREFIX = "the model provider refused the turn"
 RETRIES = 1
 
 
-def classify(stdout: object) -> str | None:
+def classify(stdout: object, stderr: object = None) -> str | None:
     """The refusal Hermes answered with, ``"safety filter: <provider's words>"``, or None: only
-    when ``stdout`` ends with the answer (see the module). The words are redacted before the cut."""
+    when ``stdout`` ends with the answer, and, for words of several lines, ``stderr`` ends with
+    Hermes's exit line (see the module). The words are redacted before the cut."""
     if not isinstance(stdout, str):
         return None
     text = stdout.replace("\r\n", "\n").rstrip()
+    exited = isinstance(stderr, str) and EXITED.search(stderr.replace("\r\n", "\n").rstrip())
     for kind, pattern in MARKERS:
-        if (found := pattern.search(text)) is None:
+        heads = list(pattern.finditer(text))
+        said = text[heads[-1].end():] if heads else ""
+        if not heads or ("\n" in said and not exited):
             continue
         from . import selftest
-        said = selftest.Redactor()(found.group("said")).strip()
+        said = selftest.Redactor()(" ".join(said.split())).strip()
         if not said:
             return kind
         return f"{kind}: {said if len(said) <= SAID_MAX else said[:SAID_MAX - 1] + '…'}"
@@ -100,7 +114,7 @@ def settle(supervisor, turn) -> None:
     #1361) and whose output carries a ``MARKERS`` refusal is touched."""
     if turn.rc in (None, 0) or turn.error is not None or turn.row is None:
         return
-    reason = classify(answer(turn.observed or {}))
+    reason = classify(answer(turn.observed or {}), (turn.observed or {}).get("stderr"))
     if reason is None:
         return
     try:
