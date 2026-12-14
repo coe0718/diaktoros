@@ -30,7 +30,12 @@ reviewer's verdict on a head that was no longer the PR's, and the review started
 * **The review follows the head the merge made.** The step records the review as owed at that
   head before it asks, so the head change never loses it: a request that is not delivered stays
   owed there, and the watchdog's sweep delivers it, on a hooked loop too. A read of the PR that
-  fails after the merge does not send the request to the old head (F7).
+  fails after the merge does not send the request to the old head (F7). A record that cannot be
+  written, however long that lasts, leaves the debt at the head handed over: once the host's
+  merge has moved the PR on from it, the sweep reads that debt as owed at the PR's head
+  (``carried``) and delivers it there, as soon as a delivery can be recorded again.
+* **The step's lines go to the loop's ``watchdog.log``** (``st.note``), as its stderr is
+  discarded: a review it could not ask for is said where the operator looks.
 """
 from __future__ import annotations
 
@@ -51,6 +56,9 @@ WAIT_S = 5.0                       # GitHub's mergeability, once more, after thi
 # again after each of these (seconds, about two minutes in all), the step being detached (#3068 F7).
 OWE_RETRY_S = (2.0, 5.0, 15.0, 30.0, 60.0)
 UNSETTLED = (None, "unknown")
+# A debt left at a head handed over is carried to the merge's head for this long (seconds) after
+# its mark: past it, a moved PR's old debt costs the sweep no more commit reads (review F7).
+CARRY_S = 86400.0
 
 
 def _state(live) -> object:
@@ -85,27 +93,58 @@ def pending(st, number: int, head: str) -> bool:
     return entry is not None and entry["fresh"] and not entry.get("settled")
 
 
-def _mark(st, number: int, head: str | None, settled: bool = False) -> None:
+def _mark(st, number: int, head: str | None, settled: bool = False, came: str = "") -> None:
     """Mark PR ``number`` (None: unmark it), or raise: a mark the gate relies on is written or
-    nothing is handed over (review on #3068, F4)."""
+    nothing is handed over (review on #3068, F4). ``came``: the head handed over, when the step
+    settles the one its merge made (``carried`` reads it)."""
     with st.locked():
         marks = st.kv_get(st.dir / MARKS, {})
         marks = marks if isinstance(marks, dict) else {}
         if head is None:
             marks.pop(str(number), None)
         else:
-            marks[str(number)] = {"head": head, "at": time.time(), "settled": settled}
+            marks[str(number)] = {"head": head, "at": time.time(), "settled": settled,
+                                  **({"from": came} if came else {})}
         st.kv_set_strict(st.dir / MARKS, marks)
 
 
-def _settle(st, number: int, head: str) -> None:
+def _settle(st, number: int, head: str, came: str = "") -> None:
     """Mark ``head`` settled: a request there is reviewed as it is. A write that fails leaves the
     step's own mark to lapse after ``MARK_S``; the head is never handed over again (F6)."""
     try:
-        _mark(st, number, head, settled=True)
+        _mark(st, number, head, settled=True, came=came)
     except Exception as exc:
-        log(f"#{number} @ {head[:7]}: not marked settled ({type(exc).__name__}: {exc}); its "
-            f"review waits up to {int(MARK_S)}s for the mark to lapse")
+        _say(st, f"#{number} @ {head[:7]}: not marked settled ({type(exc).__name__}: {exc}); its "
+             f"review waits up to {int(MARK_S)}s for the mark to lapse")
+
+
+def _say(st, message: str) -> None:
+    """A line of the detached step: its stderr is discarded, so it goes to the loop's
+    ``watchdog.log`` too (``st.note``; review on #3068, F7)."""
+    log(message)
+    st.note(f"open-behind: {message}")
+
+
+def carried(loop: dict, st, number: int, head: str) -> bool:
+    """Whether PR ``number``'s review is owed at ``head`` though its debt names another head:
+    one this module handed over (its mark names it, under ``CARRY_S`` ago) and that the host's
+    merge moved on from (``head``'s first parent, a merge). The step's own record at the merged
+    head is what normally moves the debt; this is the sweep's way when that record could not be
+    written (review on #3068, F7). A debt with no such mark is read as before."""
+    old = review_kick.owed_head(loop, number)
+    if not old or old == head:
+        return False
+    try:
+        mark = (st.kv_get(st.dir / MARKS, {}) or {}).get(str(number))
+        if (not isinstance(mark, dict) or old not in (mark.get("head"), mark.get("from"))
+                or time.time() - float(mark.get("at") or 0) >= CARRY_S):
+            return False
+    except Exception:
+        return False
+    commit = gh.api(loop, f"/repos/{loop['repo']}/commits/{head}", login=loop.get("read_token"))
+    parents = commit.get("parents") if isinstance(commit, dict) else None
+    return (isinstance(parents, list) and len(parents) == 2 and isinstance(parents[0], dict)
+            and parents[0].get("sha") == old)
 
 
 def _asked(loop: dict, payload: dict) -> bool:
@@ -231,9 +270,9 @@ def _now(loop: dict, number: int, head: str, merged: str, live: dict) -> dict:
     return {**live, "head": {**(live.get("head") or {}), "sha": merged or head}}
 
 
-def _owe(loop: dict, number: int, target: str) -> bool:
-    """Record the review owed at ``target``, trying again after each ``OWE_RETRY_S`` wait; False,
-    logged with the command that asks for one, when every attempt failed."""
+def _owe(loop: dict, st, number: int, target: str) -> bool:
+    """Record the review owed at ``target``, trying again after each ``OWE_RETRY_S`` wait; False
+    when every attempt failed, the debt then left at the head handed over (``carried``)."""
     for wait in (0.0, *OWE_RETRY_S):
         time.sleep(wait)
         try:
@@ -241,26 +280,26 @@ def _owe(loop: dict, number: int, target: str) -> bool:
             return True
         except Exception as exc:
             failure = f"{type(exc).__name__}: {exc}"
-    log(f"#{number} @ {target[:7]}: review not asked for: it could not be recorded as owed after "
-        f"{1 + len(OWE_RETRY_S)} tries ({failure}); `hermes dk review --loop {loop['id']} --pr "
-        f"{number}` asks for one")
+    _say(st, f"#{number} @ {target[:7]}: review not asked for: it could not be recorded as owed "
+         f"after {1 + len(OWE_RETRY_S)} tries ({failure}); the watchdog's sweep asks for it once "
+         f"a delivery can be recorded, or `hermes dk review --loop {loop['id']} --pr {number}`")
     return False
 
 
-def _deliver(loop: dict, live: dict, number: int, target: str, author: str) -> None:
+def _deliver(loop: dict, st, live: dict, number: int, target: str, author: str) -> None:
     """Ask for the review at ``target``, recorded as owed there first: the head change keeps
     it, and a request not delivered is the sweep's (F7). A record that can't be written is tried
     again (``OWE_RETRY_S``), so a passing storage failure loses no review."""
-    if not _owe(loop, number, target):
+    if not _owe(loop, st, number, target):
         return
     try:
         sent = review_kick.kick(loop, live, target, author, "open-behind", recovered=True)
     except Exception as exc:
         sent = False
-        log(f"#{number} @ {target[:7]}: review request failed: {type(exc).__name__}: {exc}")
+        _say(st, f"#{number} @ {target[:7]}: review request failed: {type(exc).__name__}: {exc}")
     if not sent:
-        log(f"#{number} @ {target[:7]}: review request not delivered; it stays owed, and the "
-            "watchdog's sweep delivers it")
+        _say(st, f"#{number} @ {target[:7]}: review request not delivered; it stays owed, and the "
+             "watchdog's sweep delivers it")
 
 
 def run(loop: dict, st, number: int, head: str) -> str:
@@ -269,7 +308,7 @@ def run(loop: dict, st, number: int, head: str) -> str:
     way out settles a mark, or leaves the step's own to lapse: the head is handed over once."""
     live = _settled(loop, number, head)
     if live is None:
-        log(f"#{number} @ {head[:7]}: moved or unreadable; its owed review is the sweep's")
+        _say(st, f"#{number} @ {head[:7]}: moved or unreadable; its owed review is the sweep's")
         _settle(st, number, head)
         return ""
     author = str((live.get("user") or {}).get("login") or "").lower()
@@ -278,11 +317,11 @@ def run(loop: dict, st, number: int, head: str) -> str:
         try:
             merged = _merge(loop, st, number, head, live, author)
         except Exception as exc:
-            log(f"#{number} @ {head[:7]} not brought up to date: {type(exc).__name__}: {exc}")
+            _say(st, f"#{number} @ {head[:7]} not brought up to date: {type(exc).__name__}: {exc}")
         live = _now(loop, number, head, merged, live)
     target = str((live.get("head") or {}).get("sha") or head)
-    _settle(st, number, target)
-    _deliver(loop, live, number, target, author)
+    _settle(st, number, target, came=head if target != head else "")
+    _deliver(loop, st, live, number, target, author)
     return target
 
 

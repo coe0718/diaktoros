@@ -894,7 +894,7 @@ the base, or a check that never ran, is still caught by the regular sweep. One c
 time and stops after about five minutes (half the watchdog's GitHub budget); a merge after that
 starts another.
 
-A PR that opens behind is brought up to date before its first review (#3015): the reviewer gate hands it to `watchdog.py --loop <id> --open-behind <pr>:<head>`, started detached, which makes the same merge (`update_behind`, or `review_only_update` for a review-only PR) and then asks for the review at the PR's new head. `docs/configuration.md` (`update_behind`) has the rules.
+A PR that opens behind is brought up to date before its first review (#3015): the reviewer gate hands it to `watchdog.py --loop <id> --open-behind <pr>:<head>`, started detached, which makes the same merge (`update_behind`, or `review_only_update` for a review-only PR) and then asks for the review at the PR's new head. Its stderr is discarded; what it says (a merge that failed, a review it could not ask for) is in the loop's `watchdog.log`, on lines starting `open-behind:`. `docs/configuration.md` (`update_behind`) has the rules.
 
 The loop does not resolve, and hands to you instead (the run ends `failed` with
 `conflict needs a person: …`):

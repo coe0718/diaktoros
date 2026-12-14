@@ -212,6 +212,64 @@ class SweepDeliversIt(fg.Base):
         self.sweep([])
         self.assertEqual(len(self.kicks), 1, "decided: not delivered again")
 
+    def carried_sweep(self, parent=OLD, marked=True, fire=None):
+        """One sweep after the open-behind step merged the base into OLD (the PR is now at
+        ``fg.HEAD``, a merge whose first parent is ``parent``) and could not record the review
+        owed there: the only debt is the gate's, at OLD."""
+        from diaktoros import open_behind
+        real_api = gh.api
+
+        def api(loop, path, *a, **k):
+            if path.endswith(f"/commits/{fg.HEAD}"):
+                return {"sha": fg.HEAD, "parents": [{"sha": parent}, {"sha": "b" * 40}]}
+            return real_api(loop, path, *a, **k)
+        if marked:
+            open_behind._mark(self.st, 7, OLD)
+        with mock.patch.object(gh, "api", side_effect=api):
+            return self.sweep([], fire=fire)
+
+    def test_a_review_the_merge_step_could_not_record_is_delivered_at_the_merged_head(self):
+        # Review on #3068 (round 4, F7): every write of the merged head's debt failed, so only
+        # the gate's debt at the head handed over remains. Once a delivery can be recorded the
+        # sweep reads it as owed at the merged head, with no requested reviewer on a hooked loop;
+        # the delivery records it there, and once decided nothing more is delivered.
+        from diaktoros import review_kick
+        self.arm()
+        self.observed_long_ago()
+        review_kick.owe(self.loop, 7, OLD)
+        fired = []
+        self.carried_sweep(fire=lambda *a, **k: fired.append(a) or True)
+        self.assertEqual(len(fired), 1)
+        self.assertEqual(review_kick.owed_head(self.loop, 7), fg.HEAD)
+        # The gate decides that delivery: nothing is owed or carried, so nothing more is sent.
+        token = self.st.kv_get(review_kick._owed_path(self.loop, 7), None)[1]
+        review_kick.concluded(self.loop, 7, fg.HEAD, token)
+        self.carried_sweep(fire=lambda *a, **k: fired.append(a) or True)
+        self.assertEqual(len(fired), 1, "decided: not delivered again")
+
+    def test_an_old_debt_is_carried_only_over_the_hosts_own_merge_of_a_handed_over_head(self):
+        # Controls: a debt at a head this module never handed over, and a head that did not come
+        # from a merge onto the one handed over (an author's push), are read as before.
+        from diaktoros import review_kick
+        for parent, marked in ((OLD, False), ("d" * 40, True)):
+            with self.subTest(parent=parent, marked=marked):
+                self.kicks.clear()
+                self.st.kv_set(self.st.dir / "open-behind.json", {})
+                self.arm()
+                self.observed_long_ago()
+                review_kick.owe(self.loop, 7, OLD)
+                self.carried_sweep(parent=parent, marked=marked)
+                self.assertEqual(self.kicks, [])
+
+    def test_a_sweep_only_loop_delivers_the_carried_review_too(self):
+        from diaktoros import review_kick
+        self.loop["ingress"] = "sweep"
+        self.arm()
+        self.kicks.clear()
+        review_kick.owe(self.loop, 7, OLD)
+        self.carried_sweep()
+        self.assertEqual(self.kicks, [(7, fg.HEAD, "sweep-review-7")])
+
     def test_a_merge_only_head_after_a_change_request_is_not_asked_again(self):
         # #2743 (#2700): the change request at the head before still stands at a head that only
         # merged the base, so the fixer owes the answer and no review is delivered to repeat it.

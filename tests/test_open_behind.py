@@ -382,6 +382,13 @@ class Step(Base):
         self.assertEqual(self.owe.call_count, 4)                # once, then after each wait
         self.assertIn("after 4 tries", logged.getvalue())
         self.assertIn("hermes dk review", logged.getvalue())
+        # Review on #3068 (round 4, F7): the settled mark keeps the head handed over, which is
+        # how the sweep carries that head's debt to the merged one, and the step's stderr being
+        # discarded, the operator reads the line in the loop's watchdog.log.
+        mark = self.st.kv_get(self.st.dir / open_behind.MARKS, {})["7"]
+        self.assertEqual((mark["head"], mark.get("from"), mark["settled"]), (NEW, OLD, True))
+        self.assertIn("open-behind: #7 @ bbbbbbb: review not asked for", self.st.log.read_text())
+        self.assertIn("the watchdog's sweep asks for it", self.st.log.read_text())
 
     def test_a_passing_failure_to_record_the_debt_still_gets_the_merged_head_reviewed(self):
         # Review on #3068 (round 3, F7): one failed write of the merged head's debt left only the
@@ -409,6 +416,33 @@ class Step(Base):
                 self.assertEqual(self.kick.call_args.args[2], NEW)
                 self.assertTrue(review_kick.owed(self.loop, 7, NEW))
                 self.assertFalse(review_kick.owed(self.loop, 7, OLD))
+
+    def test_the_debt_at_a_head_handed_over_is_carried_to_the_merge_made_on_it(self):
+        # Review on #3068 (round 4, F7): ``carried`` is the sweep's way to the merged head when
+        # the step could not record the review owed there.
+        merge = {"sha": NEW, "parents": [{"sha": OLD}, {"sha": "c" * 40}]}
+        self.real_owe(self.loop, 7, OLD)
+        with mock.patch.object(open_behind.gh, "api", return_value=merge) as api:
+            for mark in ({"head": OLD}, {"head": NEW, "from": OLD}):      # step died / settled
+                with self.subTest(mark=mark):
+                    self.st.kv_set(self.st.dir / open_behind.MARKS, {"7": {**mark, "at": time.time()}})
+                    self.assertTrue(open_behind.carried(self.loop, self.st, 7, NEW))
+                    self.assertFalse(open_behind.carried(self.loop, self.st, 7, OLD))  # owed there
+            self.st.kv_set(self.st.dir / open_behind.MARKS,
+                           {"7": {"head": OLD, "at": time.time() - open_behind.CARRY_S - 1}})
+            self.assertFalse(open_behind.carried(self.loop, self.st, 7, NEW), "past CARRY_S")
+            self.st.kv_set(self.st.dir / open_behind.MARKS, {"8": {"head": OLD, "at": time.time()}})
+            self.assertFalse(open_behind.carried(self.loop, self.st, 7, NEW), "another PR's mark")
+            self.st.kv_set(self.st.dir / open_behind.MARKS,
+                           {"7": {"head": NEW, "from": "e" * 40, "at": time.time()}})
+            self.assertFalse(open_behind.carried(self.loop, self.st, 7, NEW), "another head's mark")
+            calls = api.call_count
+        self.st.kv_set(self.st.dir / open_behind.MARKS, {"7": {"head": OLD, "at": time.time()}})
+        for commit in (None, {"parents": [{"sha": OLD}]}, {"parents": [{"sha": NEW}, {"sha": OLD}]}):
+            with self.subTest(commit=commit), \
+                    mock.patch.object(open_behind.gh, "api", return_value=commit):
+                self.assertFalse(open_behind.carried(self.loop, self.st, 7, NEW))
+        self.assertEqual(calls, 2, "no commit read without a mark naming the debt's head")
 
     def test_a_moved_or_unreadable_pr_is_left_to_the_sweep(self):
         for live in (None, pr(NEW)):
