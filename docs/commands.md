@@ -191,8 +191,12 @@ hermes dk start
   it installed only if it is exactly the one it asked for: no fixer, on the sweep, that
   reader, that reviewer and no other, that author's pull requests and nobody else's, those
   token files. Only then does it start the loop, with `arm`: `setup` leaves a new loop on the
-  sweep held, and the step never arms a loop `setup` merely kept. If `arm` is not confirmed
-  it says the loop is installed and held, and how to start it.
+  sweep held, and the step never arms a loop `setup` merely kept. If `arm` is not confirmed,
+  it reads the loop again and says what it finds. Only when the loop is still this step's own
+  install, still held, does it say the loop is installed and held, and how to start it. A loop
+  that was started or installed again by someone else since is not called its install: the
+  step says it did not start it and whether it is paused or live. If the loop or its pause
+  flag cannot be read, it says so, and that the loop may be live.
 - **It promises no deadline.** A review starts at the watchdog job's next run. `setup`
   schedules one every 2 minutes only when this host has none, and keeps one that is there.
   So after the install the step says what `doctor` can vouch for: the job's own interval
