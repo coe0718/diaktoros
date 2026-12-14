@@ -1136,7 +1136,8 @@ The page shows:
   discovery reorder/removal; without a readable selected identity the page says not read and
   offers no records Retry. No other surface's Retry behavior changes.
 - **Seat turns** for the last 24 hours, 7 days or 30 days: the run ledger's half of
-  [`stats`](commands.md#stats).
+  [`stats`](commands.md#stats). The section reads `/stats?view=turns`, which returns the window
+  and its seat turns only; plain `/stats` is still the whole local report (#3035).
 - **Health:** [`doctor`](commands.md#doctor)'s checks for this loop, including the GitHub half,
   read automatically when the page opens: the selected loop requests the probed set with its own
   tokens, from this machine only (a forwarded or non-local caller is refused). What is broken

@@ -3322,7 +3322,7 @@ test('health rejects wrong-loop, malformed nested checks and dishonest counts', 
 const READ_LABELS = { health: 'Health', stats: 'Seat turns · 7d', settings: 'Settings',
   records: 'Local records', hooks: 'Webhook delivery', overview: 'Across all loops' }
 const READ_ENDPOINTS = { health: '/health?loop=fixture-loop&probe=1',
-  stats: '/stats?since=7d&loop=fixture-loop', settings: '/settings',
+  stats: '/stats?view=turns&since=7d&loop=fixture-loop', settings: '/settings',
   records: '/records?loop=fixture-loop', hooks: '/hooks?loop=fixture-loop', overview: '/overview' }
 for (const kind of Object.keys(READ_ENDPOINTS)) {
   test('read Retry invokes its own REST read (no click-only panel): ' + kind, async () => {
@@ -3494,7 +3494,7 @@ if (process.env.DIAKTOROS_QUERY_CORE) {
 
   const LABELS = { health: 'Health', stats: 'Seat turns · 7d', settings: 'Settings', records: 'Local records', hooks: 'Webhook delivery', overview: 'Across all loops' }
   for (const [kind, endpoint] of Object.entries({ health: '/health?loop=fixture-loop&probe=1',
-    stats: '/stats?since=7d&loop=fixture-loop', settings: '/settings',
+    stats: '/stats?view=turns&since=7d&loop=fixture-loop', settings: '/settings',
     records: '/records?loop=fixture-loop', hooks: '/hooks?loop=fixture-loop', overview: '/overview' })) {
     test('read Retry real REST endpoint: ' + kind, async () => {
       const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } })
