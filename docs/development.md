@@ -243,9 +243,12 @@ mark a browser test `unittest.expectedFailure`: that passes any error, and the g
 
 A reviewer's sandbox has no browser driver, so a requirement that needs a browser is met by a
 test here passing in the `browser` job, which the reviewer cites from the loop's `ci_coverage`
-map. Only a check no test can make, such as a look on a real phone, belongs under the issue's
-`Manual checks` (#3065).
+map. That holds once #3074 adds `browser` to `required_checks` as well: until then
+`diaktoros/ci.py` reports a mapped check that is not required as "not a required check, so it
+is not cited". Only a check no test
+can make, such as a look on a real phone, belongs under the issue's `Manual checks` (#3065).
 
+## Installed-mode checks
 
 Some behavior changes when Hermes is importable: model resolution and stored cron-expression checks use actual Hermes code. CI therefore repeats the harness with the pinned Hermes checkout on the interpreter path. This lane is **not** a full native Hermes install: its Python 3.14 job installs only the pinned resolver prerequisites, `croniter==6.0.0` and `ruamel.yaml==0.18.16`.
 
