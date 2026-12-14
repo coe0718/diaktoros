@@ -8,20 +8,29 @@ here, before that fallback: a refused turn's ``error`` names the refusal, and it
 most ``RETRIES`` times before it fails with that reason and a next step.
 
 ``MARKERS`` is data, not code: each entry is the kind of refusal it names and a pattern for the
-text that says so. A provider's own words come from its ``Provider said:`` line. A turn whose
-work was already recorded (#1361), or that has an error of its own, is left alone.
+answer Hermes prints for it. Only Hermes's own answer counts (review of #3091, F2): ``hermes chat
+-Q`` prints its tool previews to stdout as the turn goes and its final answer last, so a refusal is
+stdout *ending* with the refusal copy, its first line starting a line, and a one-line ``Provider
+said:``. The same words quoted in a tool's output, a diff or a test, with anything after them, are
+not a refusal; nor is anything on stderr, where Hermes never prints this answer. A provider's words
+are redacted like the run's ``detail`` before they are clipped and kept (F1). A turn whose work was
+already recorded (#1361), or that has an error of its own, is left alone.
 """
 from __future__ import annotations
 
 import re
 
-# (what refused, the pattern its message matches). Hermes writes a content-policy refusal as
-# "<provider>'s safety filter refused this request, so the model didn't answer." (agent/
-# turn_failure_copy.py, ``content_policy_copy``), then "Provider said: <the provider's text>".
+# (what refused, the pattern its whole answer matches at the end of stdout). Hermes answers a
+# content-policy refusal with "⚠️ " + "<provider>'s safety filter refused this request, so the
+# model didn't answer. <next steps>" + "\n\nProvider said: <the provider's text>" (agent/
+# turn_failure_copy.py ``content_policy_copy``, from turn_truncation and turn_recovery), and
+# ``-Q`` prints that answer last (hermes_cli/cli_single_query.py). A provider's text that runs to
+# more lines than one is not matched: the turn then ends as an ordinary failure, as before.
 MARKERS = (
-    ("safety filter", re.compile(r"safety filter refused this request", re.IGNORECASE)),
+    ("safety filter", re.compile(
+        r"(?:\A|\n)⚠️ ?[^\n]*?'s safety filter refused this request, so the model didn't "
+        r"answer\.[^\n]*\n\nProvider said:[ \t]*(?P<said>[^\n]*)\Z")),
 )
-_SAID = re.compile(r"Provider said:[ \t]*(?P<said>[^\r\n]+)")
 SAID_MAX = 120      # the provider's words kept in the error, so a notice line stays readable
 PREFIX = "the model provider refused the turn"
 # A refused turn is tried this many more times: once, in case the refusal was a one-off. The
@@ -29,17 +38,21 @@ PREFIX = "the model provider refused the turn"
 RETRIES = 1
 
 
-def classify(*texts: object) -> str | None:
-    """The refusal a turn's output records, ``"safety filter: <provider's words>"``, or None."""
-    text = "\n".join(t for t in texts if isinstance(t, str))
-    kind = next((name for name, pattern in MARKERS if pattern.search(text)), None)
-    if kind is None:
+def classify(stdout: object) -> str | None:
+    """The refusal Hermes answered with, ``"safety filter: <provider's words>"``, or None: only
+    when ``stdout`` ends with the answer (see the module). The words are redacted before the cut."""
+    if not isinstance(stdout, str):
         return None
-    said = [m.group("said").strip() for m in _SAID.finditer(text) if m.group("said").strip()]
-    if not said:
-        return kind
-    words = said[-1] if len(said[-1]) <= SAID_MAX else said[-1][:SAID_MAX - 1] + "…"
-    return f"{kind}: {words}"
+    text = stdout.replace("\r\n", "\n").rstrip()
+    for kind, pattern in MARKERS:
+        if (found := pattern.search(text)) is None:
+            continue
+        from . import selftest
+        said = selftest.Redactor()(found.group("said")).strip()
+        if not said:
+            return kind
+        return f"{kind}: {said if len(said) <= SAID_MAX else said[:SAID_MAX - 1] + '…'}"
+    return None
 
 
 def error(reason: str) -> str:
@@ -74,7 +87,7 @@ def settle(supervisor, turn) -> None:
     if turn.rc in (None, 0) or turn.error is not None or turn.row is None:
         return
     observed = turn.observed or {}
-    reason = classify(observed.get("stdout"), observed.get("stderr"))
+    reason = classify(observed.get("stdout"))
     if reason is None:
         return
     try:

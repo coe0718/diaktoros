@@ -11,6 +11,8 @@ from __future__ import annotations
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import pathlib
 import sys
+import contextlib
+import io
 import tempfile
 import unittest
 from unittest import mock
@@ -23,28 +25,51 @@ from diaktoros.state import ledger  # noqa: E402
 
 REPO = "acme/widgets"
 HEAD = "a" * 40
-# Hermes's content-policy failure (agent/turn_failure_copy.py ``content_policy_copy``), as the
-# turn on #3016 printed it.
-REFUSED = ("custom's safety filter refused this request, so the model didn't answer. That message "
+# Hermes's content-policy answer (agent/turn_failure_copy.py ``content_policy_copy``, "⚠️ "-led),
+# as ``hermes chat -Q`` prints it: last on stdout, after the turn's tool previews (#3016).
+PREVIEWS = "│ tests/test_x.py\n│ @@ -1,2 +1,3 @@\n│ +def test_x(): ...\n"
+REFUSED = ("⚠️ custom's safety filter refused this request, so the model didn't answer. That message "
            "has been left out of this conversation, so you're not stuck.\n\n"
            "Provider said: This content was flagged for possible cybersecurity risk.\n")
 REASON = "safety filter: This content was flagged for possible cybersecurity risk."
 
 
 class Classify(unittest.TestCase):
-    def test_a_refusal_is_read_from_the_turns_output_with_the_providers_words(self):
-        self.assertEqual(provider_refusal.classify("", REFUSED), REASON)
-        self.assertEqual(provider_refusal.classify(REFUSED, None), REASON)
-        self.assertEqual(provider_refusal.classify("x's safety filter refused this request."),
-                         "safety filter")
+    def test_a_refusal_is_hermess_answer_ending_stdout_with_the_providers_words(self):
+        self.assertEqual(provider_refusal.classify(REFUSED), REASON)
+        self.assertEqual(provider_refusal.classify(PREVIEWS + REFUSED), REASON)
+        self.assertEqual(provider_refusal.classify(PREVIEWS + REFUSED.replace("\n", "\r\n")), REASON)
+        self.assertEqual(provider_refusal.classify(
+            REFUSED.replace("This content was flagged for possible cybersecurity risk.", "")),
+            "safety filter")
         long = REFUSED.replace("This content", "x" * 300)
         self.assertLessEqual(len(provider_refusal.classify(long)), len("safety filter: ") + 120)
 
-    def test_other_output_is_no_refusal(self):
-        for text in ("", "Traceback: boom", "Provider said: rate limited",
-                     "the reviewer refused this request"):
+    def test_the_words_quoted_anywhere_but_as_the_answer_are_no_refusal(self):
+        # Review of #3091, F2: a quote in a tool's output, a diff or a test is not Hermes's answer.
+        for text in (
+                "", None, "Traceback: boom", "Provider said: rate limited",
+                "the reviewer refused this request",
+                "test output: x safety filter refused this request\nTraceback: unrelated crash\n",
+                REFUSED + "Traceback (most recent call last):\n  boom\n",       # answer, then more
+                "│ " + REFUSED,                                              # a quoted preview line
+                REFUSED.replace("⚠️ ", "quoted: "),                            # not a line's start
+                REFUSED.replace("cybersecurity risk.", "cybersecurity\nrisk."),  # a summary of 2 lines
+                REFUSED.replace("\n\nProvider said:", "\nProvider said:")):  # not Hermes's framing
             with self.subTest(text=text):
-                self.assertIsNone(provider_refusal.classify(text, text))
+                self.assertIsNone(provider_refusal.classify(text))
+
+    def test_the_providers_words_are_redacted_before_they_are_cut(self):
+        # Review of #3091, F1: a credential the provider echoed never reaches the error whole.
+        token = "ghp_" + "A" * 36                                       # GitHub-shaped, synthetic
+        # the last: a cut before the redaction would leave 19 of its characters
+        for words in (token, f"flagged: Bearer {token} in the prompt", "x" * 100 + token):
+            with self.subTest(words=words[:20]):
+                got = provider_refusal.classify(REFUSED.replace(
+                    "This content was flagged for possible cybersecurity risk.", words))
+                self.assertNotIn(token, got)
+                self.assertNotIn(token[:12], got)
+                self.assertIn("safety filter: ", got)
 
 
 class Finish(unittest.TestCase):
@@ -62,7 +87,7 @@ class Finish(unittest.TestCase):
                       "fixer": {"profile": "fix", "route": "f", "login": "fixer"}}})
         self.db = root / "runs.sqlite"
         self.sup = Supervisor(self.db)
-        self.notices = []
+        self.notices, self.calls, self.stderr = [], [], io.StringIO()
 
     def row(self, seat="reviewer", retries=0):
         self.rows = getattr(self, "rows", 0) + 1            # each row its own head: no dedupe
@@ -77,8 +102,9 @@ class Finish(unittest.TestCase):
         turn = turns._Turn(row["id"], "w", 60, rc=rc, retry=retry, row=row, loop=self.loop,
                            observed={"stdout": out, "stderr": err})
         with mock.patch.object(config, "by_repo", return_value=self.loop), \
-                mock.patch.object(observer, "notify",
-                                  side_effect=lambda *a, **k: self.notices.append(k["outcome"])), \
+                mock.patch.object(observer, "notify", side_effect=lambda *a, **k: (
+                    self.notices.append(k["outcome"]), self.calls.append(repr((a, k))))), \
+                contextlib.redirect_stderr(self.stderr), \
                 mock.patch.object(self.sup, "_refresh_check"), \
                 mock.patch.object(self.sup, "recover"), \
                 mock.patch.object(self.sup, "_shadow_verdict_recorded", return_value=recorded), \
@@ -87,7 +113,7 @@ class Finish(unittest.TestCase):
         return self.sup.get(row["delivery"])
 
     def test_a_refused_turn_is_named_and_retried_once(self):
-        got = self.finish(self.row(), err=REFUSED)
+        got = self.finish(self.row(), out=PREVIEWS + REFUSED)
         self.assertEqual(got["state"], "waiting")
         self.assertEqual(got["error"], f"the model provider refused the turn ({REASON})")
         self.assertEqual(got["retries"], 1)
@@ -111,19 +137,51 @@ class Finish(unittest.TestCase):
                 self.assertEqual(got["error"], "turn exited with status 1")
         self.assertIn(f"up to {MAX_RETRIES} attempts", self.notices[0])
 
+    def test_an_ordinary_exit_quoting_the_refusal_keeps_its_error_and_its_retries(self):
+        # Review of #3091, F2: the marker quoted in stdout, or on stderr before a crash, is an
+        # ordinary failure with the usual retries, at every attempt a refusal would have ended.
+        quoted = "test output: x safety filter refused this request\nTraceback: unrelated crash\n"
+        for out, err in ((PREVIEWS + "│ " + REFUSED, "Traceback: boom"),
+                         (quoted, ""), ("", REFUSED + "Traceback: unrelated crash\n"),
+                         ("", REFUSED)):
+            for retries in (0, provider_refusal.RETRIES):
+                with self.subTest(out=out[:30], err=err[:30], retries=retries):
+                    got = self.finish(self.row(retries=retries), out=out, err=err)
+                    self.assertEqual(got["state"], "waiting")
+                    self.assertEqual(got["error"], "turn exited with status 1")
+                    self.assertEqual(got["retries"], retries + 1)
+        self.assertIn(f"up to {MAX_RETRIES} attempts", self.notices[0])
+
+    def test_a_credential_in_the_providers_words_reaches_no_record_whole(self):
+        # Review of #3091, F1: the ledger's error and detail, every notice and the worker's
+        # stderr (its log) show the provider's words redacted, the first refusal and the last.
+        token = "ghp_" + "B" * 36                                       # GitHub-shaped, synthetic
+        out = PREVIEWS + REFUSED.replace("This content", f"Echoed {token}: this content")
+        rows = [self.finish(self.row(), out=out),
+                self.finish(self.row(retries=provider_refusal.RETRIES), out=out)]
+        self.assertEqual([r["state"] for r in rows], ["waiting", "failed"])
+        for got in rows:
+            self.assertIn("the model provider refused the turn (safety filter: Echoed [REDACTED]",
+                          got["error"])
+            self.assertNotIn(token, got["error"] + (got["detail"] or ""))
+        self.assertEqual(len(self.calls), 2)
+        for text in (*self.calls, self.stderr.getvalue()):
+            self.assertNotIn(token, text)
+            self.assertNotIn(token[4:20], text)
+
     def test_a_refusal_after_a_recorded_verdict_still_succeeds(self):
         # #1361: the shadow's verdict was written before the refusal ended the turn.
-        got = self.finish(self.row(seat="shadow"), err=REFUSED, retry=False, recorded=True)
+        got = self.finish(self.row(seat="shadow"), out=REFUSED, retry=False, recorded=True)
         self.assertEqual(got["state"], "succeeded")
         self.assertIn("verdict recorded, then the turn exited with status 1", got["error"])
 
     def test_a_turn_with_an_error_of_its_own_or_a_clean_exit_is_left_alone(self):
         turn = turns._Turn("x", "w", 60, rc=1, error="child timeout", row=self.row(),
-                           loop=self.loop, observed={"stderr": REFUSED})
+                           loop=self.loop, observed={"stdout": REFUSED})
         provider_refusal.settle(self.sup, turn)
         self.assertEqual(turn.error, "child timeout")
         clean = turns._Turn("x", "w", 60, rc=0, row=self.row("fixer"), loop=self.loop,
-                            observed={"stderr": REFUSED})
+                            observed={"stdout": REFUSED})
         provider_refusal.settle(self.sup, clean)
         self.assertIsNone(clean.error)
 
