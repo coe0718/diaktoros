@@ -54,7 +54,7 @@ from .util import atomic_write, log, now_iso, register_lock
 EVENTS = ("opened", "handoff", "verdict", "approved", "escalation", "ruling", "stall", "closed",
           "triaged", "fixing", "fixed", "failed", "held", "conflict", "ci_failed", "updated",
           "main_red", "stale_approval", "human_paths", "ready_set", "protection", "ci_declined",
-          "main_flaked", "granted", "retargeted", "shadow")
+          "main_flaked", "granted", "retargeted", "shadow", "config_refused", "config_loaded")
 # The issue-side events (#231) name an issue, not a PR: their link is /issues/N and they carry no
 # head. ``failed`` (any isolated run's first failed attempt, and its final state) names whichever
 # the run was about.
@@ -72,9 +72,11 @@ OUTCOME_KINDS = {"fixing": ("queued", "held"), "ci_declined": ("ci", "conflict")
 # progress and is batched when ``digest_min`` is set. The tier is fixed per event, here; an
 # ``uncertain`` outcome is urgent whatever its event. ``stall`` and ``conflict`` ask the
 # operator to act ("next: you"), so they are urgent too, and so is ``granted``: a maintainer's
-# GitHub re-request bought a review past the cap (#2496), which no digest may hold back.
+# GitHub re-request bought a review past the cap (#2496), which no digest may hold back. So is
+# ``config_refused``: every gate for a repository declines until a person fixes its config (#3085).
 URGENT_EVENTS = frozenset({"failed", "held", "escalation", "ruling", "stall", "conflict", "main_red",
-                         "stale_approval", "human_paths", "protection", "ci_declined", "granted"})
+                         "stale_approval", "human_paths", "protection", "ci_declined", "granted",
+                         "config_refused"})
 ROUTINE_EVENTS = frozenset(EVENTS) - URGENT_EVENTS
 # The outcome kinds of a routine event that the operator acts on all the same (#1424): a shadow
 # review that disagrees with an approval, or ends with no verdict, while ``shadow.escalate`` holds
@@ -103,7 +105,7 @@ EMOJI = {"opened": "📬", "handoff": "🔧", "verdict": "🔍", "approved": "�
          "conflict": "🔀", "ci_failed": "🔴", "updated": "🔁", "main_red": "🚨",
          "stale_approval": "🕸", "human_paths": "🧑", "ready_set": "🚦", "protection": "🛡",
          "ci_declined": "🙅", "main_flaked": "🎲", "granted": "🎟", "retargeted": "↪️",
-         "shadow": "🌗"}
+         "shadow": "🌗", "config_refused": "⛔", "config_loaded": "🟢"}
 LABEL = {"opened": "opened — first look", "handoff": "fix pushed · review requested",
          "verdict": "review posted", "approved": "approved",
          "escalation": "loop stopped — a ruling is needed", "ruling": "adjudicator ruled",
@@ -115,7 +117,9 @@ LABEL = {"opened": "opened — first look", "handoff": "fix pushed · review req
          "ready_set": "ready-to-merge set changed", "protection": "base protection changed",
          "ci_declined": "CI fix declined, no push", "main_flaked": "main flaked — rerun green",
          "retargeted": "retargeted to its base — fresh review queued",
-         "shadow": "shadow review of the approved head"}
+         "shadow": "shadow review of the approved head",
+         "config_refused": "loop config refused — every gate for it declines",
+         "config_loaded": "loop config loads again"}
 KIND_LABEL = {("ci_declined", "conflict"): "conflict resolution declined, no push"}
 
 # A stale claim may have reached the gateway before its sender died. Never replay it:

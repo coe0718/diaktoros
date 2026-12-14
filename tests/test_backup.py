@@ -1053,6 +1053,8 @@ class LockInventory(unittest.TestCase):
             "the host's route rebind lock (#1419), beside the route registry",
         ("diaktoros.pacing", "_locked", 'f".{file.stem}.lock"'):
             "the pacing file's lock, in the host's pacing directory",
+        ("diaktoros.config_refused", "_locked", 'f".{file.stem}.lock"'):
+            "the config-refusal record's lock (#3085), beside it in the home's state/ root",
         ("diaktoros.app_tokens", "held", 'f".{_file(key).name}.lock"'):
             "the app-token cache's locks, in state/diaktoros-app-tokens",
         ("diaktoros.route_intent", "<module>", 'INTENT_FILE + ".lock"'):

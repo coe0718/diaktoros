@@ -59,6 +59,8 @@ def main() -> None:
     try:
         loop = config.loop_for_repo(full, warn=log)
     except config.ConfigError as exc:
+        from diaktoros import config_refused     # #3085: kept for the watchdog's notice
+        config_refused.record_gate(full, payload, str(exc), name)
         _quiet(f"app events: loop config refused for {full or 'an unknown repository'}: {exc}")
     if not loop:
         _quiet(f"app events: no loop configured for {full or 'an unknown repository'}")
