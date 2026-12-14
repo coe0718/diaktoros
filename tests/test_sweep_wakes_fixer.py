@@ -80,6 +80,27 @@ class Delivered(Base):
         self.swept()                                # decided: not delivered again, and from
         self.assertEqual((len(self.sent), len(self.queued)), (3, 1))   # here the sweep's own
 
+    def test_a_gate_one_sweep_behind_still_clears_the_verdict(self):
+        """Round 3 F5: a verdict delivered again keeps its token, so the gate that decides the
+        earlier delivery after the next one went out has decided it. Its fix turn was not
+        queued (say the enqueue failed): the backstop is the sweep's again, as promised."""
+        self.swept()
+        first = self.token
+        self.swept()                                # again, before the first gate finished
+        self.assertEqual(self.token, first)
+        verdict_delivery.concluded(self.loop, 7, first)
+        self.assertFalse(verdict_delivery.owed(self.loop, 7, 5, fg.HEAD))
+        self.swept()
+        self.assertEqual((len(self.sent), len(self.queued)), (2, 1))
+
+    def test_an_old_verdicts_late_decision_does_not_clear_a_newer_one(self):
+        self.swept()
+        old, _ = self.token, self.swept([verdict(rid=6)])
+        self.assertNotEqual(self.token, old)
+        verdict_delivery.concluded(self.loop, 7, old)
+        self.assertTrue(verdict_delivery.owed(self.loop, 7, 6, fg.HEAD))
+        self.assertNotEqual(verdict_delivery.owe(self.loop, 7, 6, "b" * 40), self.token)  # a head
+
     def test_a_gate_that_decides_at_once_is_delivered_once(self):
         self.gate_runs = True
         self.swept(grace_s=36000)
@@ -166,6 +187,7 @@ class Delivered(Base):
         for junk in ("{not json", "[5]", json.dumps([5, fg.HEAD, 9])):
             path.write_text(junk)
             self.assertTrue(verdict_delivery.owed(self.loop, 7, 5, fg.HEAD), junk)
+        self.assertIsInstance(verdict_delivery.owe(self.loop, 7, 5, fg.HEAD), str)  # not its 9
         path.write_text(json.dumps([4, fg.HEAD, "t"]))              # another verdict's
         self.assertFalse(verdict_delivery.owed(self.loop, 7, 5, fg.HEAD))
         verdict_delivery.concluded(self.loop, 7, "not-its-token")   # only its own delivery's

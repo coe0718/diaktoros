@@ -26,15 +26,31 @@ def _path(loop: dict, number: object):
     return state_mod.state_for(loop).dir / OWED / f"{int(number)}.json"
 
 
+def _entry(entry) -> bool:
+    """Whether a record is one ``owe`` wrote: ``[review id, head, token]``."""
+    return isinstance(entry, list) and len(entry) == 3 and isinstance(entry[2], str) and bool(
+        entry[2])
+
+
 def owe(loop: dict, number: object, review_id: object, head: str) -> str:
     """Record, before the delivery, that the fixer's gate owes this verdict at this head a
-    decision; returns the token the event carries. It replaces the pull request's earlier
-    record: this is the delivery that counts now. Raises when it cannot be written, and a
-    delivery with no record is not made."""
+    decision; returns the token the event carries. Raises when it cannot be written, and a
+    delivery with no record is not made.
+
+    A verdict delivered again at the same head keeps its token (review of #3084, round 3 F5):
+    the sweep redelivers while it is owed, and a gate that decides an earlier delivery of it
+    after the next one went out has decided this verdict. A new token each time would leave
+    that decision unable to clear the record, and a gate one sweep behind would never clear
+    it. Another verdict, or another head, replaces the record with a token of its own, so an
+    old verdict's late decision cannot clear a newer one."""
     from . import state as state_mod
-    st, token = state_mod.state_for(loop), f"{time.time_ns():x}"
+    st, path = state_mod.state_for(loop), _path(loop, number)
     with st.locked():
-        st.kv_set_strict(_path(loop, number), [review_id, head, token])
+        entry = st.kv_get(path, None)
+        if _entry(entry) and entry[:2] == [review_id, head]:
+            return entry[2]
+        token = f"{time.time_ns():x}"
+        st.kv_set_strict(path, [review_id, head, token])
     return token
 
 
@@ -47,9 +63,7 @@ def owed(loop: dict, number: object, review_id: object, head: str) -> bool:
         return False
     except Exception:
         return True
-    if not (isinstance(entry, list) and len(entry) == 3 and isinstance(entry[2], str)):
-        return True
-    return entry[:2] == [review_id, head]
+    return not _entry(entry) or entry[:2] == [review_id, head]
 
 
 def reads_failed() -> bool:
@@ -71,7 +85,7 @@ def concluded(loop: dict, number: object, token: object) -> None:
         st, path = state_mod.state_for(loop), _path(loop, number)
         with st.locked():
             entry = st.kv_get(path, None)
-            if isinstance(entry, list) and len(entry) == 3 and entry[2] == token:
+            if _entry(entry) and entry[2] == token:
                 path.unlink()
     except Exception as exc:
         log(f"#{number}: its verdict's delivery not recorded as decided: "
