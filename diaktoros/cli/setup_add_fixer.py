@@ -164,6 +164,5 @@ def run(args, repo: str, loop_id: str, interactive: bool) -> int:
               "loop goes on only reviewing meanwhile.")
         return 1
     print(f"\nThe fixer seat is in place and the checks pass. Fixer pushes are OFF, so nothing "
-          f"is fixed yet. To turn them on: hermes dk fixer-push --loop {loop_id} --enable "
-          "--acknowledge-pr-race")
+          f"is fixed yet. To turn them on: {config.fixer_push_enable_command(loop_id)}")
     return 0
