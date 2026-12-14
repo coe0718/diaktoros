@@ -27,7 +27,7 @@ LINK = re.compile(r"\]\(#([^)\s]+)(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*\)"
 
 def prose(text: str) -> str:
     """``text`` without its code blocks: fenced (closed by the same character, at least as long)
-    and indented (after a blank line, outside a list)."""
+    and indented (at the start or after a blank line, outside a list)."""
     kept, fence, indented, last = [], None, False, ""
     for line in text.splitlines():
         match = FENCE.match(line)
@@ -39,7 +39,7 @@ def prose(text: str) -> str:
         if indented and (INDENTED.match(line) or not line.strip()):
             continue
         indented = False
-        if INDENTED.match(line) and kept and not kept[-1].strip() and not in_list(last):
+        if INDENTED.match(line) and (not kept or not kept[-1].strip()) and not in_list(last):
             indented = True
             continue
         if match:
@@ -104,6 +104,8 @@ class SamePageLinks(unittest.TestCase):
         self.assertEqual(links(inline), [])
         indented = prose("Example:\n\n    [example](#placeholder)\n    # Ghost\n\nAfter [real](#r)\n")
         self.assertEqual((links(indented), anchors(indented)), (["r"], set()))
+        first = prose("    [example](#placeholder)\n    # Ghost\n")  # #3089: at the very start
+        self.assertEqual((links(first), anchors(first)), ([], set()))
         listed = prose("- item\n\n    continued [see](#kept)\n")
         self.assertEqual(links(listed), ["kept"])
 
