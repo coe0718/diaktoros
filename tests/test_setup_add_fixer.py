@@ -160,6 +160,18 @@ class Adds(AddFixer):
         self.unchanged(out)
 
 
+    def test_the_identity_refusal_names_this_loop_for_add_fixer(self):
+        """#3099, with an id that is not the repository's name: the command it prints,
+        split as a shell would, is for the loop it refused."""
+        rc, out = t.run_cli(t.parser_for(None).parse_args(
+            ["identity", "--loop", base.LOOP_ID, "--seat", "fixer",
+             "--pat", f"{t.FIXER}={t.SEAT_PATS[1]}"]))
+        self.assertEqual(rc, 2, out)
+        printed = shlex.split(re.search(r"`hermes dk setup (--add-fixer [^`]+)`", out).group(1))
+        self.assertEqual(printed, ["--add-fixer", "--repo", t.REPO, "--id", base.LOOP_ID])
+        self.assertNotEqual(base.LOOP_ID, t.REPO.split("/")[-1])
+
+
 class Refuses(AddFixer):
     def refused(self, why: str, *extra, **how):
         rc, out = self.add(*extra, **how)
