@@ -31,6 +31,10 @@ def _setup_run_flags(first) -> None:  # noqa: ANN001
                        help="no questions: the flags and the plugin settings are the answers, "
                             "and every confirmation is yes (arming still needs --arm)")
     first.add_argument("--dry-run", action="store_true", help="show every step, write nothing")
+    first.add_argument("--add-fixer", action="store_true",
+                       help="give an installed loop that only reviews its fixer seat, in place: "
+                            "--fixer, --fixer-profile and --fixer-token (or asked), then doctor "
+                            "and selftest. A loop on --ingress sweep; fixer pushes stay off")
     first.add_argument("--new", action="store_true",
                        help="install the loop or stop: one that is already there is refused, "
                             "not kept. `hermes dk start` passes this")

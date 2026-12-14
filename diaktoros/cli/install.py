@@ -1140,7 +1140,7 @@ def _init_seat_flags(init, d) -> None:  # noqa: ANN001
     init.add_argument("--no-fixer", action="store_true",
                       help="install a loop that only reviews: no fixer seat, login or profile. "
                            "It reviews the pull requests of its --review-only authors and "
-                           "nothing is ever pushed. A fixer cannot be added to it yet")
+                           "nothing is ever pushed. `setup --add-fixer` adds one later")
     init.add_argument("--reviewer", action="append", default=[],
                       help="GitHub login that may review (repeatable; default: the plugin setting)")
     init.add_argument("--reviewer-seat", help="the login the reviewer route serves")

@@ -295,8 +295,25 @@ App). `--ingress sweep` suits it: nothing GitHub has to reach, and no hooks at a
   refuses a fixer flag passed beside it, whether or not its value is also the form's.
 - **`status`, `list`, `show`, `doctor` and `explain` say it has no fixer seat** and run no
   fixer check.
-- **A fixer cannot be added to an installed loop yet.** Install a loop with one (`init --fixer
-  ... --fixer-profile ...`) when you want the fix leg.
+- **`setup --add-fixer` gives it a fixer seat in place** (#2966), when the loop is on the
+  sweep:
+
+  ```bash
+  hermes dk setup --add-fixer --repo "<owner>/<repo>" \
+    --fixer "<fixer-login>" --fixer-profile "<fixer-profile>" --fixer-token "<token-file>"
+  ```
+
+  It checks the three as `init` checks a new loop's (a token file that is private, a profile
+  and a login that are nobody else's in the loop, a route and a gate shim that are free), shows
+  the change, writes the config, the fixer's route and its record as one change that is taken
+  back together if any part fails, and then runs `doctor` and `selftest`. Run again, it keeps
+  the seat and runs only the checks. The fixer serves the pull requests its own account opens;
+  the logins the loop reviews for today stay review-only. **Fixer pushes stay off**, so nothing
+  is fixed until `hermes dk fixer-push --loop <id> --enable --acknowledge-pr-race`: that is
+  its own decision, and until it is made the loop goes on only reviewing, which is why this
+  command does not pause it. A loop on repo hooks or an App's webhook is refused: a fixer
+  there needs its route wired to GitHub, which this does not do; move it onto the sweep first
+  (`set --ingress sweep`) or install a loop with a fixer.
 
 ## Upgrading from hermes-review-loop
 
