@@ -27,7 +27,8 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 SCRIPT = ROOT / "tools" / "apt_install.sh"
 
 # apt-get update / install and apt-cache policy, by their verb (the -o options come before it).
-# The SourceParts directory apt was given is listed into ``parts`` while it still exists.
+# The SourceParts directory apt was given is listed into ``parts`` while it still exists, and
+# everything apt was given to read (its SourceList, then each part) is appended to ``read``.
 SUDO = r"""#!/usr/bin/env bash
 echo "$*" >> "$STUB_DIR/calls"
 verb="" rest=()
@@ -35,7 +36,12 @@ for arg in "$@"; do
   if [ -n "$verb" ]; then rest+=("$arg"); continue; fi
   case "$arg" in
     update|install|policy) verb=$arg ;;
-    Dir::Etc::SourceParts=*) echo "$(ls "${arg#*=}" | tr '\n' ' ')" >> "$STUB_DIR/parts" ;;
+    Dir::Etc::SourceList=*) { echo "== $verb sources.list"; cat "${arg#*=}"; } >> "$STUB_DIR/read" ;;
+    Dir::Etc::SourceParts=*)
+      echo "$(ls "${arg#*=}" | tr '\n' ' ')" >> "$STUB_DIR/parts"
+      for part in "${arg#*=}"/*; do
+        [ -f "$part" ] && { echo "== part ${part##*/}"; cat "$part"; } >> "$STUB_DIR/read"
+      done ;;
   esac
 done
 count="$STUB_DIR/$verb.count"
@@ -43,6 +49,7 @@ n=$(( $(cat "$count" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$count"
 case "$verb" in
   policy)
+    [ "${#rest[@]}" -eq 0 ] && { echo "Package files:"; echo " 100 /var/lib/dpkg/status"; exit 0; }
     candidate=2.0
     [ "$n" -le "${NO_CANDIDATE:-0}" ] && candidate="(none)"
     for pkg in "${rest[@]}"; do
@@ -53,7 +60,8 @@ case "$verb" in
 esac
 exit 0
 """
-# timeout -k K DURATION CMD...: records DURATION; the first HANG_UPDATE updates "hang" (124).
+# timeout -k K DURATION CMD...: records DURATION; the first HANG_UPDATE updates and the first
+# HANG_POLICY policy calls "hang" (124).
 TIMEOUT = r"""#!/usr/bin/env bash
 while [ "${1#-}" != "$1" ]; do [ "$1" = -k ] && shift; shift; done
 echo "$1" >> "$STUB_DIR/timeouts"
@@ -63,6 +71,10 @@ case " $* " in
     n=$(( $(cat "$STUB_DIR/hang.count" 2>/dev/null || echo 0) + 1 ))
     echo "$n" > "$STUB_DIR/hang.count"
     [ "$n" -le "${HANG_UPDATE:-0}" ] && exit 124 ;;
+  *" policy"*)
+    n=$(( $(cat "$STUB_DIR/hangp.count" 2>/dev/null || echo 0) + 1 ))
+    echo "$n" > "$STUB_DIR/hangp.count"
+    [ "$n" -le "${HANG_POLICY:-0}" ] && exit 124 ;;
 esac
 exec "$@"
 """
@@ -88,6 +100,13 @@ Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 """
 MICROSOFT = "deb [arch=amd64] https://packages.microsoft.com/ubuntu/24.04/prod noble main\n"
 MIRRORED = "deb mirror+file:/etc/apt/apt-mirrors.txt noble main restricted universe\n"
+UBUNTU_LINE = "deb http://archive.ubuntu.com/ubuntu noble main universe\n"
+MICROSOFT_SOURCES = """Types: deb
+URIs: https://packages.microsoft.com/ubuntu/24.04/prod
+Suites: noble
+Components: main
+Signed-By: /usr/share/keyrings/microsoft-prod.gpg
+"""
 
 
 def apt_etc(root, main="", **parts):
@@ -198,14 +217,15 @@ class Script(unittest.TestCase):
         return path.read_text().splitlines() if path.exists() else []
 
     def run_script(self, *packages, fail_update=0, fail_install=0, no_candidate=0, hang_update=0,
-                   etc=None):
-        for name in ("calls", "sleeps", "parts", "timeouts", "update.count", "install.count",
-                     "policy.count", "hang.count"):
+                   hang_policy=0, etc=None):
+        for name in ("calls", "sleeps", "parts", "read", "timeouts", "update.count",
+                     "install.count", "policy.count", "hang.count", "hangp.count"):
             (self.stubs / name).unlink(missing_ok=True)
         env = {**os.environ, "PATH": f"{self.stubs}:{os.environ.get('PATH', '/usr/bin:/bin')}",
                "STUB_DIR": str(self.stubs), "FAIL_UPDATE": str(fail_update),
                "FAIL_INSTALL": str(fail_install), "NO_CANDIDATE": str(no_candidate),
-               "HANG_UPDATE": str(hang_update), "APT_ETC": str(etc or self.etc)}
+               "HANG_UPDATE": str(hang_update), "HANG_POLICY": str(hang_policy),
+               "APT_ETC": str(etc or self.etc)}
         done = subprocess.run(["bash", str(SCRIPT), *packages], env=env, capture_output=True,
                               text=True, timeout=30)
         return done.returncode, done.stdout + done.stderr, self.lines("calls"), self.lines("sleeps")
@@ -226,7 +246,11 @@ class Script(unittest.TestCase):
             for option in ("Acquire::http::Timeout=30", "Acquire::https::Timeout=30",
                            "Acquire::Retries=2"):
                 self.assertIn(option, call)
-        self.assertEqual(self.lines("timeouts"), ["300", "300"])      # the update and the install
+        # Every apt and apt-cache call, the candidate check included (review of #3079, F3).
+        self.assertEqual(self.lines("timeouts"), ["300"] * 3)       # update, policy, install
+        self.assertEqual(len(self.lines("timeouts")), len(calls))
+        _, _, calls, _ = self.run_script("bubblewrap", no_candidate=3)
+        self.assertEqual(len(self.lines("timeouts")), len(calls))   # the evidence's policy too
 
     def test_a_source_that_fails_the_update_fails_nothing_when_the_packages_resolve(self):
         # #2856: packages.microsoft.com answered 403, ``apt-get update`` exited 100 three times, and
@@ -265,25 +289,29 @@ class Script(unittest.TestCase):
                 self.assertEqual((rc, sleeps), (1, ["15", "45"]))
                 self.assertEqual(out.count("::warning::apt attempt"), 2, out)
                 self.assertIn("::error::apt failed 3 times", out)
-                # What apt saw is in the log: the sources it read and left out, and its policy.
-                self.assertIn("apt evidence: sources used: sources.list ubuntu.sources; left out: "
-                              "microsoft-prod.list", out)
-                self.assertEqual(verbs(calls)[-1], "policy")
-                self.assertLess(out.index("Candidate:", out.index("apt evidence")),
-                                out.index("::error::"))
+                # What apt saw is in the log: the sources it read, with their entries, what was
+                # left out, and its source-wide and per-package policy (review of #3079, F2).
+                evidence = out[out.index("apt evidence"):out.index("::error::")]
+                self.assertIn("apt evidence: sources used: ubuntu.sources; left out: "
+                              "microsoft-prod.list (1 of 1). apt read:", evidence)
+                self.assertIn("URIs: http://archive.ubuntu.com/ubuntu/", evidence)
+                self.assertNotIn("packages.microsoft.com", evidence)
+                self.assertIn("Package files:", evidence)
+                self.assertIn("Candidate:", evidence)
+                self.assertEqual(verbs(calls)[-2:], ["policy", "policy"])
 
     def test_apt_reads_only_the_ubuntu_sources(self):
         rc, out, _, _ = self.run_script("bubblewrap")
         self.assertEqual(rc, 0)
         self.assertEqual(self.lines("parts"), ["ubuntu.sources "] * 3)   # update, policy, install
-        self.assertIn("left out: microsoft-prod.list", out)
+        self.assertIn("left out: microsoft-prod.list (1 of 1)", out)
         # The runner's archive through its mirror list in the main sources.list: no part needed.
         etc = apt_etc(self.stubs / "mirrored", main=MIRRORED, microsoft_prod_list=MICROSOFT,
                       commented_list="# deb http://archive.ubuntu.com/ubuntu noble main\n")
         rc, out, _, _ = self.run_script("bubblewrap", etc=etc)
         self.assertEqual(rc, 0)
         self.assertEqual(self.lines("parts"), [""] * 3)
-        self.assertIn("left out: commented.list microsoft-prod.list", out)
+        self.assertIn("used sources.list; left out: microsoft-prod.list (1 of 1)", out)
         self.assertNotIn("::warning::", out)
 
     def test_with_no_ubuntu_source_found_apt_reads_all_of_its_own(self):
@@ -291,7 +319,51 @@ class Script(unittest.TestCase):
         rc, out, calls, _ = self.run_script("bubblewrap", etc=etc)
         self.assertEqual(rc, 0)
         self.assertIn("::warning::no Ubuntu apt source found", out)
-        self.assertFalse(any("SourceParts" in call for call in calls), calls)
+        self.assertFalse(any("SourceParts" in call or "SourceList" in call for call in calls), calls)
+        # Exhausted in the fallback, the evidence says apt read everything and shows it
+        # (review of #3079, F2: it used to call the sources it read "left out").
+        rc, out, _, _ = self.run_script("bubblewrap", no_candidate=3, etc=etc)
+        self.assertEqual(rc, 1)
+        evidence = out[out.index("apt evidence"):out.index("::error::")]
+        self.assertIn("apt evidence: no Ubuntu source found; apt used all of its sources:", evidence)
+        self.assertIn("packages.microsoft.com", evidence)
+        self.assertNotIn("left out", evidence)
+        self.assertIn("Package files:", evidence)
+
+    def test_a_file_mixing_sources_gives_apt_only_its_ubuntu_entries(self):
+        # Review of #3079, F1: a file was kept or dropped whole, so a .list holding an Ubuntu line
+        # and a Microsoft line, or a Microsoft line in sources.list itself, still reached apt.
+        etc = apt_etc(self.stubs / "mixed", main=MICROSOFT + "# " + UBUNTU_LINE + MIRRORED,
+                      combined_list=UBUNTU_LINE + MICROSOFT + "# " + MICROSOFT,
+                      both_sources=MICROSOFT_SOURCES + "\n" + UBUNTU_SOURCES,
+                      microsoft_sources=MICROSOFT_SOURCES)
+        rc, out, _, _ = self.run_script("bubblewrap", etc=etc)
+        self.assertEqual(rc, 0, out)
+        read = (self.stubs / "read").read_text()
+        self.assertNotIn("packages.microsoft.com", read)
+        self.assertNotIn("# ", read)                                    # no comment is an entry
+        self.assertEqual(read.count(MIRRORED.strip()), 3)              # sources.list, each call
+        self.assertEqual(read.count(UBUNTU_LINE.strip()), 3)           # combined.list's own line
+        self.assertEqual(read.count("URIs: http://archive.ubuntu.com/ubuntu/"), 3)
+        self.assertEqual(read.count("Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg"), 3)
+        self.assertEqual(self.lines("parts"), ["both.sources combined.list "] * 3)
+        self.assertIn("apt sources: used sources.list combined.list both.sources; left out: "
+                      "sources.list (1 of 2) combined.list (1 of 2) both.sources (1 of 2) "
+                      "microsoft.sources (1 of 1)", out)
+
+    def test_a_hung_policy_fails_the_attempt_and_never_hangs_the_step(self):
+        # Review of #3079, F3: apt-cache policy ran without a bound, in the candidate check and in
+        # the evidence. A hung check is a failed attempt; a hung evidence call is said, and the
+        # step still fails.
+        rc, out, calls, sleeps = self.run_script("bubblewrap", hang_policy=1)
+        self.assertEqual((rc, sleeps), (0, ["15"]))
+        self.assertIn("::warning::apt-cache policy did not finish within 300s", out)
+        rc, out, calls, sleeps = self.run_script("bubblewrap", hang_policy=5)
+        self.assertEqual((rc, sleeps), (1, ["15", "45"]))
+        self.assertEqual(out.count("::warning::apt-cache policy did not finish"), 3, out)
+        self.assertIn("apt-cache policy (source-wide) did not finish within 300s", out)
+        self.assertIn("apt-cache policy bubblewrap did not finish within 300s", out)
+        self.assertIn("::error::apt failed 3 times", out)
 
     def test_no_package_is_a_usage_error_before_any_apt_call(self):
         rc, out, calls, _ = self.run_script()
