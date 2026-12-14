@@ -148,6 +148,7 @@ class Refuses(Base):
         out = self.cli("identity", "--loop", "widgets", "--seat", "fixer",
                        "--pat", f"{tfs.FIX}={self.pats['fix']}", rc=2)
         self.assertIn(f"refused: {NO_SEAT}, so there is no fixer identity to move", out)
+        self.assertIn("`hermes dk setup --add-fixer --repo acme/widgets --id widgets`", out)  # #3099
         self.assert_unwritten()
 
     def test_no_model_runs_as_a_fixer(self):

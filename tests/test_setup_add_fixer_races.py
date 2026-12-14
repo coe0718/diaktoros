@@ -9,6 +9,7 @@ changed is left as it is. tests/test_setup_add_fixer.py has the command itself.
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import fcntl
 import json
 import pathlib
 import sys
@@ -74,6 +75,28 @@ class ChangedMeanwhile(adds.AddFixer):
 
 
 class TakenBack(adds.AddFixer):
+    def test_no_config_write_can_land_between_the_write_and_a_rollback(self):
+        """Round 2, F4: the config lock is held to the end of the change. A write that waited
+        for it would otherwise be put back to the old file with the rest when the route fails."""
+        held = []
+
+        def routes_fail(*args, **kwargs):
+            lock = config.config_dir() / ".fixer-push-policy.lock"
+            with lock.open("a+b") as other:                  # another writer's own open file
+                try:
+                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    held.append(False)
+                    fcntl.flock(other, fcntl.LOCK_UN)
+                except BlockingIOError:
+                    held.append(True)
+            raise OSError("disk full")
+        with mock.patch.object(cli_common, "_install_routes", routes_fail):
+            rc, out = self.add()
+        self.assertEqual((rc, held), (2, [True]), out)
+        self.unchanged(out)
+        with config.push_policy_lock():                      # and it is let go afterwards
+            pass
+
     def test_a_gate_shim_that_cannot_be_written_is_said_and_stops_before_the_checks(self):
         with mock.patch.object(cli_common, "_install_shims", return_value=False):
             rc, out = self.add()

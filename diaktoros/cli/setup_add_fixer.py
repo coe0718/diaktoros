@@ -95,27 +95,30 @@ def _commit(loop: dict, updated: dict, seen: bytes) -> int:
             cli_common._verify_routes(updated, {"fixer"})
         except config.ConfigError as exc:
             return _refused(f"{exc} (it was free when the change was shown)")
-        previous_config, previous_route = seen, {route: routes.route(route)}
-        try:
-            with config.push_policy_lock():
-                if path.read_bytes() != seen:
-                    return _refused(f"[{loop['id']}] was changed by something else while this "
-                                    "was being confirmed, and what was shown is no longer the "
-                                    "change that would be made. Run it again")
+        previous_route = {route: routes.route(route)}
+        # The config lock is held from the comparison to the end of the change, a rollback
+        # included (round 2, F4): released after the write, a config change that landed before
+        # a route failure would be put back to ``seen`` with the rest and lost.
+        with config.push_policy_lock():
+            if path.read_bytes() != seen:
+                return _refused(f"[{loop['id']}] was changed by something else while this "
+                                "was being confirmed, and what was shown is no longer the "
+                                "change that would be made. Run it again")
+            try:
                 # The push switch is as the file has it, which is off: config refuses to load
                 # a loop with no fixer seat and the switch on.
                 cli_common._write_config_locked(updated)
-            cli_common._install_routes(updated, roles=("fixer",))
-            route_intent.record_live(updated, [route])
-        except Exception as exc:
-            try:
-                routes.restore_entries(previous_route)
-                cli_common._restore_config(path, previous_config)
-            except Exception as rollback_exc:
-                print(f"ROLLBACK FAILED: {rollback_exc} — inspect {path} and route {route}")
+                cli_common._install_routes(updated, roles=("fixer",))
+                route_intent.record_live(updated, [route])
+            except Exception as exc:
+                try:
+                    routes.restore_entries(previous_route)
+                    cli_common._restore_config_locked(path, seen)    # no one wrote since
+                except Exception as rollback_exc:
+                    print(f"ROLLBACK FAILED: {rollback_exc} — inspect {path} and route {route}")
+                    return 2
+                print(f"adding the fixer seat FAILED: {exc}; config and route restored")
                 return 2
-            print(f"adding the fixer seat FAILED: {exc}; config and route restored")
-            return 2
     print(f"   ✅ fixer seat added: {updated['seats']['fixer']['login']}, profile "
           f"{updated['seats']['fixer']['profile']}, route {route}")
     return 0 if cli_common._install_shims(updated) else 1

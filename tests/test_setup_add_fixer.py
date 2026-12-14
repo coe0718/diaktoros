@@ -9,6 +9,8 @@ from __future__ import annotations
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import json
 import pathlib
+import re
+import shlex
 import sys
 import unittest
 
@@ -20,7 +22,6 @@ from diaktoros.gate import shims as gate_shims  # noqa: E402
 
 t = base.t
 ROUTE = f"{base.LOOP_ID}-fix"
-RERUN = ("--add-fixer", "--repo", t.REPO, "--id", base.LOOP_ID)
 OFF = ("Fixer pushes are OFF, so nothing is fixed yet and the loop goes on only reviewing. To "
        f"turn them on: hermes dk fixer-push --loop {base.LOOP_ID} --enable --acknowledge-pr-race")
 
@@ -109,9 +110,33 @@ class Adds(AddFixer):
         self.assertIn(f"re-run `hermes dk setup --add-fixer --repo {t.REPO} --id {base.LOOP_ID}` "
                       f"— the seat is kept. {OFF}", out)
         self.assertNotIn("the checks pass", out)
-        self.fail_check, self.ran[:] = None, []              # and that line, run as written,
-        rc, out = self.setup_cli("--yes", *RERUN)            # is this loop's (#3097)
+        self.rerun_as_printed(out, base.LOOP_ID)
+
+    def rerun_as_printed(self, out: str, loop_id: str):
+        """#3097: the line it prints, taken from its output and run, is that loop's."""
+        printed = shlex.split(re.search(r"re-run `hermes dk setup ([^`]+)`", out).group(1))
+        self.assertEqual(printed[printed.index("--id") + 1], loop_id)
+        self.fail_check, self.ran[:] = None, []
+        rc, out = self.setup_cli("--yes", *printed)
         self.assertEqual((rc, self.ran), (0, ["doctor", "selftest"]), out)
+        self.assertIn(f"[{loop_id}] has its fixer seat", out)
+
+    def test_the_rerun_line_for_a_loop_named_after_its_repository(self):
+        """The default id, where leaving --id out would have worked by luck."""
+        self.assertEqual(
+            t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", base.LOOP_ID]))[0], 0)
+        default = "widgets"
+        argv = [part for part in self.flags("--ingress", "sweep")]
+        del argv[argv.index("--id"):argv.index("--id") + 2]
+        rc, out = self.setup_cli(*argv)
+        self.assertEqual(rc, 0, out)
+        self.fail_check, self.ran[:] = "doctor", []
+        rc, out = self.setup_cli("--yes", "--add-fixer", "--repo", t.REPO, "--fixer", t.FIXER,
+                                 "--fixer-profile", "fixer-profile",
+                                 "--fixer-token", str(t.SEAT_PATS[1]))
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"--repo {t.REPO} --id {default}` — the seat is kept", out)
+        self.rerun_as_printed(out, default)
 
     def test_a_kept_seat_whose_pushes_are_on_is_not_called_off(self):
         """Review of #3096, F3: run again on a loop whose pushes were turned on since."""
