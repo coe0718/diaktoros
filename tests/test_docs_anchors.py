@@ -52,6 +52,8 @@ class SamePageLinks(unittest.TestCase):
         self.assertEqual(links(inline), [])
         indented = prose("Example:\n\n    [example](#placeholder)\n    # Ghost\n\nAfter [real](#r)\n")
         self.assertEqual((links(indented), anchors(indented)), (["r"], set()))
+        first = prose("    [example](#placeholder)\n    # Ghost\n")  # #3089: at the very start
+        self.assertEqual((links(first), anchors(first)), ([], set()))
         listed = prose("- item\n\n    continued [see](#kept)\n")
         self.assertEqual(links(listed), ["kept"])
 
