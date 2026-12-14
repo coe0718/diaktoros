@@ -90,6 +90,7 @@ def _switches(loop: dict, schema, rows: list, enable: str) -> None:
             ("adjudicator_ruled_round", "an unfinished-work REJECT waits for you", pushes),
             ("change_proof", "the reviewer proves the changed tests by hand", ""),
             ("main_flake_rerun", "every red main is a main_red notice", ""),
+            ("pr_infra_rerun", "a PR job red before any test ran waits for you", ""),
             ("update_behind", "a behind loop PR waits for a person or the fixer", pushes),
             ("review_only_rerequest_grants", "only `review --another-round` lifts a review-only "
                                              "cap", asks)):
@@ -244,6 +245,9 @@ def _rows_settings(schema, rows, enable, loop) -> None:  # noqa: ANN001
            off="nothing the loop posts is signed")
     schema("required_checks", ("required_checks",), list(loop.get("required_checks") or []),
            on=bool(loop.get("required_checks")), off="every check gates an approval")
+    schema("ci_setup_steps", ("ci_setup_steps",), list(loop.get("ci_setup_steps") or []),
+           on=bool(loop.get("ci_setup_steps")),
+           off="only GitHub's own steps and the checkout, setup-* and cache actions are setup")
     schema("human_paths", ("human_paths",), list(loop.get("human_paths") or []),
            on=bool(loop.get("human_paths")), off="no path is reserved for a person")
     schema("generated", ("generated",), lists.generated_text(loop.get("generated")) or _UNSET,

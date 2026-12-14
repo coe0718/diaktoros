@@ -277,6 +277,61 @@ class Api(unittest.TestCase):
         with self.loops(self.LOOPS[:1]), self.assertRaises(desktop_api.BadRequest):
             desktop_api.stats_view("widgets", "1y")
 
+    def test_the_turns_view_reads_the_seat_turns_alone(self):
+        # #3035: Seat turns asks for ``view=turns``; it gets the window and the same turn rows the
+        # full report gives, and nothing else is read: no revisions, usage, prices, cache or
+        # findings. An unknown view is refused like an unknown window.
+        now = 1_800_000_000.0
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as temp:
+            db = pathlib.Path(temp) / "runs.sqlite"
+            sup = Supervisor(db)
+            for n, seat in enumerate(("reviewer", "reviewer", "fixer"), start=1):
+                with mock.patch.object(sup, "_spawn"):
+                    sup.enqueue(f"d{n}", REPO, n, f"{n:040x}", seat)
+            with ledger.connect(db) as con:
+                con.execute("UPDATE runs SET state='succeeded', created=?, launch_intent=?, "
+                            "finished=?, updated=?", (now - 300, now - 290, now - 100, now - 100))
+                # One turn exactly at the window's start: both views must draw the same edge.
+                con.execute("UPDATE runs SET created=? WHERE delivery='d2'",
+                            (stats.parse_since("7d", now),))
+            loop = self.LOOPS[0]
+            with self.loops([loop]), \
+                 mock.patch.object(run_supervisor, "production_ledger", return_value=db), \
+                 mock.patch.object(stats.time, "time", return_value=now):
+                full = desktop_api.stats_view("widgets", "7d")
+                for name in ("revisions", "usage", "cache_by_turn", "request_cache", "collect"):
+                    stack = mock.patch.object(stats, name, side_effect=AssertionError(name))
+                    stack.start()
+                    self.addCleanup(stack.stop)
+                with mock.patch.object(stats.prices, "prices", side_effect=AssertionError("prices")):
+                    turns = desktop_api.stats_view("widgets", "7d", "turns")
+            self.assertEqual(set(turns), {"repo", "loop", "since", "until", "turns"})
+            self.assertEqual(turns, {key: full[key] for key in turns})
+            self.assertEqual(turns["turns"]["reviewer"]["turns"], 2)         # the edge row counts
+            self.assertEqual(turns["turns"]["fixer"]["ran"]["median"], 190)
+            for bad in ("all", "", "TURNS"):
+                with self.subTest(view=bad), self.loops([loop]), \
+                        self.assertRaises(desktop_api.BadRequest):
+                    desktop_api.stats_view("widgets", "7d", bad)
+
+    def test_the_turns_view_tells_no_ledger_from_an_empty_one(self):
+        loop = self.LOOPS[0]
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as temp:
+            missing, empty = pathlib.Path(temp) / "missing.sqlite", pathlib.Path(temp) / "runs.sqlite"
+            Supervisor(empty)
+            for db, expected in ((missing, None), (empty, {})):
+                with self.subTest(db=db.name), self.loops([loop]), \
+                     mock.patch.object(run_supervisor, "production_ledger", return_value=db):
+                    self.assertEqual(desktop_api.stats_view("widgets", "24h", "turns")["turns"],
+                                     expected)
+            self.assertFalse(missing.exists())
+            corrupt = pathlib.Path(temp) / "corrupt.sqlite"
+            corrupt.write_bytes(b"not a SQLite database")
+            with self.loops([loop]), \
+                 mock.patch.object(run_supervisor, "production_ledger", return_value=corrupt), \
+                 self.assertRaises(sqlite3.DatabaseError):     # the route answers 503, never empty
+                desktop_api.stats_view("widgets", "7d", "turns")
+
     def test_missing_ledger_stats_matches_pinned_desktop_payload(self):
         expected = json.loads((ROOT / "tests/fixtures/desktop_no_ledger_stats.json").read_text())
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as temp:

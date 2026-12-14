@@ -63,7 +63,7 @@ def next_step(c) -> tuple[str, str] | None:
     step is to merge the base in (#2775)."""
     if not c.red_hold:
         return None
-    from . import ci_fix, run_supervisor
+    from . import ci_fix, ci_infra, run_supervisor
     if c.red_now == "conflict":
         return "operator", (f"merge {_base(c)} into the branch: the PR conflicts with it, so "
                             "GitHub runs no CI on it and the worker holds the review until the "
@@ -84,6 +84,11 @@ def next_step(c) -> tuple[str, str] | None:
         # a re-run or a push of the PR does not turn it green, the base's fix does.
         return "operator", (f"the base: {ci_fix.base_red_why(base, c.red_failed)} — at head "
                             f"{c.short}, the reviewer's turn is held, nothing spent; CI read now")
+    if c.red_now == "red" and (infra := ci_infra.hold(c.loop, c.number, c.head,
+                                                     c.facts.get("ci"), c.red_failed)):
+        # #670: every failed check stopped before any test ran; the sweep re-runs it once.
+        return ("operator" if infra[0] else "wait"), (
+            f"{infra[1]} — at head {c.short}, the reviewer's turn is held, nothing spent")
     return "operator", (f"{ci_fix.red_hold_step(c.red_failed)} at head {c.short}: the reviewer's "
                         f"turn is held, nothing spent — {_source(c)}")
 

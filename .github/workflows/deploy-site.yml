@@ -96,7 +96,11 @@ jobs:
           mkdir site
           cp -R _jekyll/. site/
           cp -R docs/site/. site/
-          test -f site/index.html && test -f site/poster.js && test -f site/docs/commands.html
+          test -f site/index.html && test -f site/docs/assets/diaktoros-poster.webp && test -f site/docs/commands.html
+      # The same check CI's site-artifact job runs on every PR (#3044): the poster as a browser
+      # reaches it under /diaktoros/, with the old payload's bytes, and the old script gone.
+      - name: The artifact serves the poster under /diaktoros/
+        run: python3 tools/site_artifact.py site
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

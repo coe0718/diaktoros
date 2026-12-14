@@ -6,7 +6,8 @@ keyed by the head, so a flaky job cannot loop it. CI-fix turns have their own bu
 ``ci_fix_cap`` per PR, outside the verdict cap; once it is spent the red head waits for you (#1110).
 The worker re-reads CI right before launch and hands the fixer the failing jobs' log tails as
 data. The edge it never crosses: re-running jobs, editing workflows (the broker refuses
-``.github/``), merging.
+``.github/``), merging. A red that is infrastructure (a job that failed before any test ran) is
+never the fixer's: ``ci_infra`` holds it and the host re-runs it once (#670).
 """
 from __future__ import annotations
 
@@ -23,6 +24,10 @@ LIVE = ("pending", "claimed", "launching", "running", "waiting", "uncertain")
 # The error of a CI-fix turn the launch ended because the base it merged turned red on the same
 # checks while it waited (#2743 review, F1): it ran nothing, so it spends none of the budget.
 BASE_ENDED = "CI red on the base this head only merged: the base's failure, not a CI fix"
+# The error of a CI-fix turn the launch ended because every failed check at its head failed
+# before any test ran (``ci_infra``, #670; review of #3092, F2): infrastructure, not the PR's red,
+# so it spends none of the budget, and a test failure at the same head later is admitted afresh.
+INFRA_ENDED = "CI red before any test ran: infrastructure the host re-runs, not a CI fix"
 # The ``ci_failed`` notice's identity when the red is the merged base's (``base_red``).
 BASE_IDENTITY = "ci_failed:base"
 JOBS_MAX = 3            # failing jobs whose logs are fetched for one turn
@@ -62,9 +67,28 @@ def ended_on_base(row) -> bool:
     return BASE_ENDED in str((row["error"] if "error" in row.keys() else "") or "")
 
 
+def ended_on_infra(row) -> bool:
+    """Whether this CI-fix run was ended at launch as infrastructure (``INFRA_ENDED``)."""
+    return INFRA_ENDED in str((row["error"] if "error" in row.keys() else "") or "")
+
+
 def spent(rows_: list) -> int:
-    """The CI fixes of ``ci_fix_cap`` these runs spent: all but those ended on the base's red."""
-    return sum(1 for r in rows_ if not ended_on_base(r))
+    """The CI fixes of ``ci_fix_cap`` these runs spent: all but those ended at launch on the
+    base's red or as infrastructure."""
+    return sum(1 for r in rows_ if not ended_on_base(r) and not ended_on_infra(r))
+
+
+def at_head(rows_: list, head: str) -> list:
+    """This head's CI-fix runs that count as its turn: all but those ended as infrastructure,
+    after which a test failure at the same head is admitted afresh (``turn_key``)."""
+    return [r for r in rows_ if r["head"] == head and not ended_on_infra(r)]
+
+
+def turn_key(rows_: list, head: str) -> str:
+    """The turn key of this head's next CI-fix turn: ``KEY``, or one per turn ended as
+    infrastructure before it (the ledger keeps one row per head and key)."""
+    ended = sum(1 for r in rows_ if r["head"] == head and ended_on_infra(r))
+    return f"{KEY}infra-{ended}" if ended else KEY
 
 
 def failing(state: ci.CIState | None, required) -> list[str]:
@@ -126,27 +150,37 @@ def decide(loop: dict, *, used: int) -> tuple[str, str]:
 
 
 def fixer_first(loop: dict, *, number: int, head: str, author: str, failed: list[str],
-                db=None, log=lambda _msg: None) -> bool:
+                db=None, log=lambda _msg: None, state: ci.CIState | None = None) -> bool:
     """Whether this red head goes to the fixer before any review (#539), queueing its CI-fix
     turn now if the budget allows (the watchdog's sweep is only the backstop).
 
     True while a CI-fix turn for this head is pending or running, or one was just queued. False
     once this head's turn has finished without a new head (the fixer found nothing to push), or
     the budget is spent: the review then waits for green or a new head (#1110), and the
-    ``ci_failed`` notice tells the operator.
+    ``ci_failed`` notice tells the operator. False too when every failed check failed before any
+    test ran (``ci_infra``, #670): infrastructure, which the sweep re-runs; no CI fix is spent,
+    and a turn already queued for this head ends at its launch. A turn ended that way is no turn
+    at this head: a test failure there later is admitted afresh (``at_head``).
+    ``state`` is the head's CI as the caller read it (read here when None).
     """
     if not failed or not fixable(loop, author):
         return False
     earlier = rows(loop["repo"], number, db)
-    at_head = [r for r in earlier if r["head"] == head]
-    if at_head:
-        return any(r["state"] in LIVE for r in at_head)
+    mine = at_head(earlier, head)
+    if mine and not any(r["state"] in LIVE for r in mine):
+        return False
+    from . import ci_infra       # a turn queued before the head read as infrastructure ends at
+    if ci_infra.classify(loop, head, ci.read(loop, head) if state is None else state, failed):
+        return False             # its launch (INFRA_ENDED, F2); the review waits meanwhile
+    if mine:
+        return True
     action, why = decide(loop, used=spent(earlier))
     if action != "queue":
         return False
     from . import gate
     try:
-        result = gate.enqueue_isolated(loop, "fixer", number, head, turn_key=KEY)
+        result = gate.enqueue_isolated(loop, "fixer", number, head,
+                                       turn_key=turn_key(earlier, head))
         log(f"#{number} @ {head[:7]} red CI goes to the fixer first ({why}): {result}")
     except Exception as exc:              # the sweep retries; no review is spent meanwhile
         log(f"#{number} @ {head[:7]} CI-fix turn not queued yet: {type(exc).__name__}: {exc}")
@@ -315,9 +349,10 @@ def sweep(loop: dict, st, prs: list, log=lambda _msg: None) -> None:
 
     A required check red at a PR's current head is one ``ci_failed`` notice per head. With
     ``fix_ci`` on, a fixer-authored PR also gets one CI-fix turn per head, unless the bounds hold
-    it for the operator (the notice says so).
+    it for the operator (the notice says so). A head red only from jobs that failed before any
+    test ran is ``ci_infra``'s instead (#670): re-run once, one notice per job, no CI-fix turn.
     """
-    from . import gate, observer
+    from . import ci_infra, gate, observer
     required = config.required_checks(loop)
     from . import review_grant
     for pr in prs:
@@ -327,6 +362,9 @@ def sweep(loop: dict, st, prs: list, log=lambda _msg: None) -> None:
         state = ci.read(loop, head)               # unreadable CI is no notice
         failed = failing(state, required)
         if not failed:
+            continue
+        if found := ci_infra.classify(loop, head, state, failed):     # #670: not the PR's red
+            ci_infra.handle(loop, st, number, head, state, found, log)
             continue
         can_fix = fixable(loop, author)
         action, why = _plan(loop, number, head, failed) if can_fix else ("", "")
@@ -348,7 +386,8 @@ def sweep(loop: dict, st, prs: list, log=lambda _msg: None) -> None:
                         outcome=outcome[:400], next_turn=nxt)
         if action == "queue":
             try:
-                result = gate.enqueue_isolated(loop, "fixer", number, head, turn_key=KEY)
+                result = gate.enqueue_isolated(loop, "fixer", number, head,
+                                               turn_key=turn_key(rows(loop["repo"], number), head))
                 log(f"#{number} @ {head[:7]} CI failed: fixer {result}")
             except Exception as exc:
                 log(f"#{number} @ {head[:7]} CI-fix turn not queued: {type(exc).__name__}: {exc}")
@@ -392,7 +431,7 @@ def _plan(loop: dict, number: int, head: str, failed: list[str]) -> tuple[str, s
     if base := base_red(loop, head, failed):
         return "base", base_red_why(base, failed)
     earlier = rows(loop["repo"], number)
-    if any(r["head"] == head for r in earlier):
+    if at_head(earlier, head):
         return "", ""                              # one turn per head, whatever came of it
     return decide(loop, used=spent(earlier))
 

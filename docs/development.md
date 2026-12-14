@@ -116,7 +116,7 @@ Hermes frontend/Electron dependency tree. Run the same two commands above from
 the plugin root in a disposable development checkout. Installation needs registry
 access; execution uses local fixtures only. The runner sets the ESM entry itself,
 ignores ambient package/plugin overrides and Node injection options, and requires
-266 executed passes (14 of them named real-cache cases), zero skips/TODOs,
+267 executed passes (14 of them named real-cache cases), zero skips/TODOs,
 and matching TAP plan/summary counts. A mounted-page SDK adapter connects the
 production Health/useHealth call directly to QueryObserver subscriptions: concurrent
 pages, fresh remounts, loop selection, fallback and Retry run without injecting a
@@ -249,6 +249,14 @@ gate. The poster check loads the page with JavaScript off and requires a plain W
 itself requests (`image/webp`, not a data URL or a script's swap); fixture pages in
 `tests/browser/fixtures/` show it passes that and refuses the rest. The server lays the
 repository's `docs/` over the site at `/docs/`, as the deployed artifact does.
+
+That server is the source tree, not the built site. CI's `site-artifact` job builds the Pages
+artifact the way `deploy-site.yml` does (the same Jekyll action and the same lay-over step,
+which `tests/test_site_deploy.py` keeps identical) and runs `tools/site_artifact.py` on it. That
+check serves the artifact under `/diaktoros/` and resolves the poster's `src` the way a browser
+does. It fails unless the poster answers `200 image/webp` with the bytes `poster.js` used to
+carry (#3044), and it fails if a `poster.js` is still in the artifact or named by the page. The
+deploy runs the same check before it uploads.
 
 A site defect the suite finds before its fix lands goes in `KNOWN_DEFECTS` in
 `tests/browser/test_site_browser.py`: the test's name, the issue, and the text its failing
