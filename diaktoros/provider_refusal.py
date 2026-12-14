@@ -8,23 +8,29 @@ here, before that fallback: a refused turn's ``error`` names the refusal, and it
 most ``RETRIES`` times before it fails with that reason and a next step.
 
 ``MARKERS`` is data, not code: each entry is the kind of refusal it names and a pattern for the
-answer Hermes prints for it. Only Hermes's own answer counts (review of #3091, F2, F5): ``hermes
-chat -Q`` writes nothing to stdout but its tool previews, every line of them led by ``│``, and
-then its final answer (Hermes's ``_configure_quiet_agent`` neutralizes every other stdout
-writer, and the gateway view prints nothing else when quiet; no recorded turn has another line
-before a preview). So the final answer is what follows the previews, and a refusal is a final
-answer that *begins* with the refusal copy and ends stdout with the provider's words. The same
-words quoted in a preview, in output before the answer, or after anything else in the answer are
-not a refusal, and nor is text a preview follows; nor is anything on stderr, where Hermes never
-prints this answer. What the host appends after the turn's stdout (the proxy's last provider
-error) is not part of that answer (F3); a stdout the host kept only the end of starts at the
-answer only when the cut fell inside the previews. Hermes passes the provider's explanation on
-unchanged, so it may run to several lines (F4): those count only when stderr ends with
-``session_id: <id>``, the line Hermes writes there after printing its answer as it exits. A
-crash ends stderr with its traceback instead. What no output can tell apart (F5): a final answer
-that itself begins with Hermes's exact refusal copy, a model quoting it word for word, reads as
-that refusal. A provider's words are redacted like the run's ``detail`` before they are clipped
-and kept (F1), their lines joined by spaces.
+answer Hermes prints for it. Only Hermes's own answer counts (review of #3091, F2, F5, F6):
+``hermes chat -Q`` writes nothing to stdout but its tool previews and then its final answer
+(Hermes's ``_configure_quiet_agent`` neutralizes every other stdout writer, and the gateway view prints
+nothing else when quiet). The previews are inline diffs printed through prompt_toolkit
+(``_cprint``, behind a ``│`` gutter in the modern layout, ``gateway_agent``), which ends every
+line with CRLF; the answer is one ``print(response)``, which ends its lines with LF
+(every one of ~97,000 recorded ``│`` lines ends with CR). So the final answer starts at the
+first line that is not CR-ended (or blank), and runs to the end of stdout whatever its lines
+hold: a provider line of its own that starts with ``│`` is still the answer (F6). A refusal is a
+final answer that *begins* with the refusal copy and ends stdout with the provider's words. The
+same words quoted in a preview, in output before the answer, or after anything else in the
+answer are not a refusal, nor is an answer a ``│`` preview line follows; nor is anything on
+stderr, where Hermes never prints this answer. What the host appends after the turn's stdout
+(the proxy's last provider error) is not part of that answer (F3); a stdout the host kept only
+the end of starts at the answer only when the cut fell inside the previews. Hermes passes the
+provider's explanation on unchanged, so it may run to several lines (F4): those count only when
+stderr ends with ``session_id: <id>``, the line Hermes writes there after printing its answer
+as it exits. A crash ends stderr with its traceback instead. What no output can tell apart
+(F5): a final answer that itself begins with Hermes's exact refusal copy, a model quoting it
+word for word, reads as that refusal; and a provider line that is both ``│``-led and
+CRLF-ended reads as a preview, so that refusal keeps the usual retries.
+A provider's words are redacted like the run's ``detail`` before they are clipped and kept
+(F1), their lines joined by spaces.
 A turn whose work was already recorded (#1361), or that has an error of its own, is left alone.
 """
 from __future__ import annotations
@@ -44,8 +50,9 @@ MARKERS = (
         r"⚠️ ?[^\n]*?'s safety filter refused this request, so the model didn't "
         r"answer\.[^\n]*\n\nProvider said:[ \t]*")),
 )
-# How every line of a tool preview starts on ``-Q`` stdout (the final answer follows them, F5).
-PREVIEW = "│"
+# How every line of a tool preview ends on ``-Q`` stdout, as prompt_toolkit writes it, and how
+# a modern-layout preview line starts (the final answer follows them and ends with "\n", F5, F6).
+PRINTED, PREVIEW = "\r", "│"
 # What Hermes writes last on stderr when it exits after printing its answer: the same two sites
 # print f"\nsession_id: {id}" to stderr right after it. A provider's text of several lines counts
 # only then (F4).
@@ -64,7 +71,8 @@ def classify(stdout: object, stderr: object = None, cut: bool = False) -> str | 
     line (see the module). The words are redacted before the cut."""
     if not isinstance(stdout, str):
         return None
-    text = final_answer(stdout.replace("\r\n", "\n").rstrip(), cut)
+    text = final_answer(stdout.rstrip(), cut)
+    text = text.replace("\r\n", "\n") if text else text
     exited = isinstance(stderr, str) and EXITED.search(stderr.replace("\r\n", "\n").rstrip())
     for kind, pattern in MARKERS:
         head = pattern.match(text) if text else None
@@ -80,19 +88,18 @@ def classify(stdout: object, stderr: object = None, cut: bool = False) -> str | 
 
 
 def final_answer(text: str, cut: bool = False) -> str | None:
-    """Hermes's final answer on a ``-Q`` turn's stdout ``text``: what follows its ``PREVIEW``
-    lines (and blank ones), or None when it is not known. A preview after other text means that
-    text was not the final answer. A ``cut`` stdout starts mid-line, so its first line is dropped,
-    and its answer's start is known only when the next line is still a preview."""
+    """Hermes's final answer on a ``-Q`` turn's stdout ``text``: what follows its previews (lines
+    ending in ``PRINTED``, and blank ones), whatever its own lines hold (F6), or None when it is
+    not known. A ``PREVIEW`` line printed after it means that text was not the final answer. A
+    ``cut`` stdout starts mid-line, so its answer's start is known only when the cut fell in a
+    preview: a ``PRINTED`` line comes before it."""
     lines = text.split("\n")
-    if cut:
-        lines = lines[1:]
-        if not lines or not lines[0].startswith(PREVIEW):
-            return None
     first = 0
-    while first < len(lines) and (lines[first].startswith(PREVIEW) or not lines[first].strip()):
+    while first < len(lines) and (lines[first].endswith(PRINTED) or not lines[first].strip()):
         first += 1
-    if any(line.startswith(PREVIEW) for line in lines[first:]):
+    if cut and not any(line.endswith(PRINTED) for line in lines[:first]):
+        return None
+    if any(line.startswith(PREVIEW) and line.endswith(PRINTED) for line in lines[first:]):
         return None
     return "\n".join(lines[first:])
 

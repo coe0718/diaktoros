@@ -28,8 +28,12 @@ from diaktoros.state import ledger  # noqa: E402
 REPO = "acme/widgets"
 HEAD = "a" * 40
 # Hermes's content-policy answer (agent/turn_failure_copy.py ``content_policy_copy``, "⚠️ "-led),
-# as ``hermes chat -Q`` prints it: last on stdout, after the turn's tool previews (#3016).
-PREVIEWS = "│ tests/test_x.py\n│ @@ -1,2 +1,3 @@\n│ +def test_x(): ...\n"
+# as ``hermes chat -Q`` prints it: last on stdout, after the turn's tool previews (#3016). The
+# previews are inline diffs prompt_toolkit prints (``_cprint``), every line CRLF-ended, behind a
+# "│" gutter in the modern layout (hermes_cli/cli_modern_layout.py ``gutter_print``) and bare in
+# the classic one; the answer is one ``print``, its lines LF-ended (review of #3091, F6).
+PREVIEWS = "│ tests/test_x.py\r\n│ @@ -1,2 +1,3 @@\r\n│ +def test_x(): ...\r\n│\r\n"
+CLASSIC = "  ┊ review diff\r\na/tests/test_x.py → b/tests/test_x.py\r\n@@ -1 +1,2 @@\r\n+x = 1\r\n"
 REFUSED = ("⚠️ custom's safety filter refused this request, so the model didn't answer. That message "
            "has been left out of this conversation, so you're not stuck.\n\n"
            "Provider said: This content was flagged for possible cybersecurity risk.\n")
@@ -40,16 +44,20 @@ EXITED = "\nsession_id: 20261214_101500_ab12cd\n"
 MULTI = REFUSED.replace("cybersecurity risk.", "cybersecurity risk.\n\nCategory: cyber\r\n  Detail: probe")
 MULTI_REASON = REASON + " Category: cyber Detail: probe"
 # The copy quoted in a tool's preview (a diff of a file holding it): every line "│"-led (F5).
-QUOTED = "".join(f"│ +{line}\n" for line in REFUSED.splitlines())
+QUOTED = "".join(f"│ +{line}\r\n" for line in REFUSED.splitlines())
 # Review of #3091, F5: refusal copy, then the turn's ordinary final answer.
 ORDINARY = "ordinary final answer: could not finish\n"
+# Review of #3091, F6: a provider's explanation with a "│"-led line of its own, which Hermes
+# prints in its answer (LF-ended), unlike a preview's gutter line (CRLF-ended).
+BOXED = REFUSED.replace("risk.\n", "risk.\n│ category: safety\n")
+BOXED_REASON = REASON + " │ category: safety"
 
 
 class Classify(unittest.TestCase):
     def test_a_refusal_is_hermess_answer_ending_stdout_with_the_providers_words(self):
         self.assertEqual(provider_refusal.classify(REFUSED), REASON)
         self.assertEqual(provider_refusal.classify(PREVIEWS + REFUSED), REASON)
-        self.assertEqual(provider_refusal.classify(PREVIEWS + REFUSED.replace("\n", "\r\n")), REASON)
+        self.assertEqual(provider_refusal.classify(CLASSIC + PREVIEWS + REFUSED), REASON)
         self.assertEqual(provider_refusal.classify(
             REFUSED.replace("This content was flagged for possible cybersecurity risk.", "")),
             "safety filter")
@@ -106,13 +114,29 @@ class Classify(unittest.TestCase):
                     self.assertIsNone(provider_refusal.classify(stdout, stderr))
         self.assertEqual(provider_refusal.classify(PREVIEWS + "\n" + REFUSED, EXITED), REASON)
 
+    def test_a_line_of_the_answer_is_no_preview_whatever_it_starts_with(self):
+        # Review of #3091, F6: a preview line is one prompt_toolkit printed (CRLF-ended); a line
+        # of the answer that starts with "│" is still the answer. A gutter preview after the
+        # answer started, or an ordinary answer with such a line, is still no refusal.
+        for stdout in (BOXED, PREVIEWS + BOXED, CLASSIC + BOXED):
+            with self.subTest(stdout=stdout[:30]):
+                self.assertEqual(provider_refusal.classify(stdout, EXITED), BOXED_REASON)
+                self.assertIsNone(provider_refusal.classify(stdout))      # several lines, no exit
+        for stdout in (PREVIEWS + ORDINARY + "│ category: safety\n" + REFUSED,
+                       PREVIEWS + "│ category: safety\n" + REFUSED,
+                       PREVIEWS + BOXED + "│ +later preview\r\n" + ORDINARY,
+                       # the limitation the module names: a "│"-led CRLF line in the words
+                       PREVIEWS + REFUSED.replace("risk.\n", "risk.\r\n│ x\r\nmore\n")):
+            with self.subTest(stdout=stdout[-30:]):
+                self.assertIsNone(provider_refusal.classify(stdout, EXITED))
+
     def test_a_cut_stdout_has_an_answer_start_only_when_cut_in_the_previews(self):
         # A long turn's stdout is kept from its end (trusted_turn._kept): its first line is part
-        # of a line, so the answer's start is known only when a preview line follows it.
-        self.assertEqual(provider_refusal.classify("f a preview\n" + PREVIEWS + MULTI, EXITED,
+        # of a line, so the answer's start is known only when the cut fell in a preview (CRLF-ended).
+        self.assertEqual(provider_refusal.classify("f a preview\r\n" + PREVIEWS + MULTI, EXITED,
                                                    cut=True), MULTI_REASON)
         for stdout in ("of an answer line\n" + MULTI, MULTI, REFUSED,
-                       "│ cut preview\n" + ORDINARY + REFUSED):
+                       "│ cut preview\r\n" + ORDINARY + REFUSED):
             with self.subTest(stdout=stdout[:30]):
                 self.assertIsNone(provider_refusal.classify(stdout, EXITED, cut=True))
 
@@ -320,6 +344,34 @@ class Finish(unittest.TestCase):
         self.assertEqual(got["state"], "failed")
         self.assertTrue(got["error"].startswith(
             f"the model provider refused the turn ({MULTI_REASON})"), got["error"])
+
+    def test_a_providers_line_led_like_a_preview_is_still_its_refusal(self):
+        # Review of #3091, F6, the reviewer's probe through ``_observe_exit`` and the real finish:
+        # a refusal whose provider explanation has "│ category: safety" as its second line, with
+        # one earlier retry and Hermes's exit line, fails with the refusal's reason; the same
+        # line in an ordinary answer, or a gutter preview printed after the answer, does not.
+        def observed(stdout, stderr=EXITED):
+            seen = {}
+            trusted_turn._observe_exit(
+                seen, SimpleNamespace(last_error="HTTP 400: flagged"),
+                SimpleNamespace(returncode=1, stdout=stdout, stderr=stderr),
+                SimpleNamespace(recorded=[]))
+            return seen
+        for out in (BOXED, PREVIEWS + BOXED, CLASSIC + BOXED):
+            with self.subTest(out=out[:30]):
+                got = self.finish(self.row(retries=provider_refusal.RETRIES), observed=observed(out))
+                self.assertEqual(got["state"], "failed")
+                self.assertTrue(got["error"].startswith(
+                    f"the model provider refused the turn ({BOXED_REASON})"), got["error"])
+        for out in (PREVIEWS + ORDINARY + "│ category: safety\n",
+                    PREVIEWS + "│ category: safety\n" + REFUSED,
+                    PREVIEWS + BOXED + "│ +later preview\r\n" + ORDINARY):
+            for retries in (0, provider_refusal.RETRIES):
+                with self.subTest(out=out[-30:], retries=retries):
+                    got = self.finish(self.row(retries=retries), observed=observed(out))
+                    self.assertEqual(got["state"], "waiting")
+                    self.assertEqual(got["error"], "turn exited with status 1")
+                    self.assertEqual(got["retries"], retries + 1)
 
     def test_a_kills_note_is_no_part_of_the_answer(self):
         # F3, the other note the host appends: a killed turn's last activity. ``answer``
