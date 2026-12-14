@@ -19,13 +19,23 @@ def arm_step(args, loop: dict, interactive: bool, verb) -> int | None:
     if not config.sweep_ingress(loop):
         return None
     lid = loop["id"]
-    if not app_ingress.paused(state_mod.state_for(loop)):
+    flag = app_ingress.pause_flag(state_mod.state_for(loop))
+    if flag is False:
         # Installed by `init` itself (armed at birth), or armed since: nothing to ask.
         print("   ✅ live already: the watchdog's next run delivers this loop's pull requests "
               f"(`hermes dk arm --loop {lid} --pause` holds it)")
         return 0
+    if flag is None:
+        # Unreadable or malformed (#3062): the sweep drops deliveries (fails closed), but this is
+        # damaged state, not a pause, so it is not called held and setup does not end as done.
+        print(f"   ⚠️ the pause flag ({app_ingress.FILE}) cannot be read or is malformed: nothing "
+              "is delivered, but the loop is not known to be held")
     if not (args.arm or _agree("Start the loop now? The watchdog's next run delivers its pull "
                                "requests.", False, interactive, False)):
+        if flag is None:
+            print(f"   not started. `hermes dk arm --loop {lid}` rewrites the flag and starts "
+                  f"the loop; `hermes dk arm --loop {lid} --pause` rewrites it held")
+            return 1
         print(f"   held: paused, so nothing is delivered. When ready: hermes dk arm --loop {lid}")
         return 0
     rc = verb("arm", f"--loop={lid}")
