@@ -178,13 +178,16 @@ def _observe_exit(observed: dict, inference, result, broker) -> None:
     """What a sandbox that exited leaves for the supervisor: its usage, its output, what it
     asked the broker for, and what the proxy saw of the provider."""
     failed = bool(result.returncode)
+    note = _provider_note(inference) if failed else ''
     observed['thinking'] = getattr(inference, 'thinking', None)
     observed.update(usage_of(inference))
     observed.update(returncode=result.returncode,
                     # A failed turn names the provider's own error (#281: Hermes
                     # reported only "HTTP 400 — Error response").
-                    stdout=_kept(result.stdout, 'stdout', cut := [])
-                    + (_provider_note(inference) if failed else ''),
+                    stdout=_kept(result.stdout, 'stdout', cut := []) + note,
+                    # What the host added after the turn's own stdout, so a reader of what
+                    # Hermes printed (provider_refusal.answer, #3091 F3) can leave it out.
+                    host_note=note,
                     stderr=_kept(result.stderr, 'stderr', cut), detail_cut=cut,
                     # The same error as a host fact, apart from the turn's own output: a run
                     # of them holds the account (#1155).
@@ -960,10 +963,9 @@ def _observe_kill(observed: dict | None, inference, exc, what: str, note: str = 
     doing = getattr(inference, 'last_activity', '')
     observed['thinking'] = getattr(inference, 'thinking', None)
     observed.update(usage_of(inference))
-    observed.update(
-        stdout=_kept(exc.output, 'stdout', cut := [])
-        + (f"\n[last agent activity before the {what}] {doing}" if doing else "") + note,
-        stderr=_kept(exc.stderr, 'stderr', cut), detail_cut=cut)
+    note = (f"\n[last agent activity before the {what}] {doing}" if doing else "") + note
+    observed.update(stdout=_kept(exc.output, 'stdout', cut := []) + note, host_note=note,
+                    stderr=_kept(exc.stderr, 'stderr', cut), detail_cut=cut)
 
 
 def _run_sandbox(native: bool, *, inference, observed, timeout, stop, workspace, **launch):

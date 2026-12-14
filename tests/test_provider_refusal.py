@@ -19,7 +19,9 @@ from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from diaktoros import config, observer, provider_refusal  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+from diaktoros import config, observer, provider_refusal, trusted_turn  # noqa: E402
 from diaktoros.run_supervisor import MAX_RETRIES, Supervisor, claims, turns  # noqa: E402
 from diaktoros.state import ledger  # noqa: E402
 
@@ -98,9 +100,10 @@ class Finish(unittest.TestCase):
                         "WHERE delivery=?", (retries, delivery))
         return self.sup.get(delivery)
 
-    def finish(self, row, *, rc=1, out="", err="", retry=True, recorded=False):
+    def finish(self, row, *, rc=1, out="", err="", retry=True, recorded=False, observed=None):
+        observed = {"stdout": out, "stderr": err} if observed is None else observed
         turn = turns._Turn(row["id"], "w", 60, rc=rc, retry=retry, row=row, loop=self.loop,
-                           observed={"stdout": out, "stderr": err})
+                           observed=observed)
         with mock.patch.object(config, "by_repo", return_value=self.loop), \
                 mock.patch.object(observer, "notify", side_effect=lambda *a, **k: (
                     self.notices.append(k["outcome"]), self.calls.append(repr((a, k))))), \
@@ -168,6 +171,53 @@ class Finish(unittest.TestCase):
         for text in (*self.calls, self.stderr.getvalue()):
             self.assertNotIn(token, text)
             self.assertNotIn(token[4:20], text)
+
+    def test_the_hosts_provider_error_after_the_answer_does_not_hide_it(self):
+        # Review of #3091, F3: production observes a failed turn through ``_observe_exit``,
+        # which appends the proxy's last provider error to stdout (#281). Hermes's answer is
+        # still what the turn printed: a refusal is named whatever the proxy recorded, at the
+        # first attempt and the last, and an ordinary crash with a provider error stays one.
+        def observed(stdout, last_error):
+            seen = {}
+            trusted_turn._observe_exit(
+                seen, SimpleNamespace(last_error=last_error),
+                SimpleNamespace(returncode=1, stdout=stdout, stderr=""),
+                SimpleNamespace(recorded=[]))
+            return seen
+        flagged = "HTTP 400: This content was flagged for possible cybersecurity risk."
+        for last_error in ("", flagged, "HTTP 502: Bad Gateway (an earlier call this turn)"):
+            for retries, state in ((0, "waiting"), (provider_refusal.RETRIES, "failed")):
+                with self.subTest(last_error=last_error, retries=retries):
+                    seen = observed(PREVIEWS + REFUSED, last_error)
+                    if last_error:                      # the run's detail still keeps it (#281)
+                        self.assertTrue(seen["stdout"].endswith(
+                            f"[last provider error] {last_error}"))
+                    got = self.finish(self.row(retries=retries), observed=seen)
+                    self.assertEqual(got["state"], state)
+                    self.assertTrue(got["error"].startswith(
+                        f"the model provider refused the turn ({REASON})"), got["error"])
+                    if last_error:
+                        self.assertIn(f"[last provider error] {last_error}", got["detail"])
+        for retries in (0, provider_refusal.RETRIES):
+            with self.subTest(crash=True, retries=retries):
+                seen = observed(PREVIEWS + "Traceback: unrelated crash\n", flagged)
+                got = self.finish(self.row(retries=retries), observed=seen)
+                self.assertEqual(got["state"], "waiting")
+                self.assertEqual(got["error"], "turn exited with status 1")
+                self.assertEqual(got["retries"], retries + 1)
+
+    def test_a_kills_note_is_no_part_of_the_answer(self):
+        # F3, the other note the host appends: a killed turn's last activity. ``answer``
+        # leaves it out; a note that is not the stdout's end is never cut from it.
+        seen = {}
+        trusted_turn._observe_kill(seen, SimpleNamespace(last_activity="calling the model"),
+                                   SimpleNamespace(output=REFUSED, stderr=""), "kill",
+                                   "\n[last provider error] HTTP 400")
+        self.assertNotEqual(seen["stdout"], REFUSED)
+        self.assertEqual(provider_refusal.answer(seen), REFUSED)
+        self.assertEqual(provider_refusal.classify(provider_refusal.answer(seen)), REASON)
+        self.assertEqual(provider_refusal.answer({"stdout": "x", "host_note": "y"}), "x")
+        self.assertEqual(provider_refusal.answer({"stdout": REFUSED}), REFUSED)
 
     def test_a_refusal_after_a_recorded_verdict_still_succeeds(self):
         # #1361: the shadow's verdict was written before the refusal ended the turn.

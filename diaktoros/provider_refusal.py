@@ -12,9 +12,10 @@ answer Hermes prints for it. Only Hermes's own answer counts (review of #3091, F
 -Q`` prints its tool previews to stdout as the turn goes and its final answer last, so a refusal is
 stdout *ending* with the refusal copy, its first line starting a line, and a one-line ``Provider
 said:``. The same words quoted in a tool's output, a diff or a test, with anything after them, are
-not a refusal; nor is anything on stderr, where Hermes never prints this answer. A provider's words
-are redacted like the run's ``detail`` before they are clipped and kept (F1). A turn whose work was
-already recorded (#1361), or that has an error of its own, is left alone.
+not a refusal; nor is anything on stderr, where Hermes never prints this answer. What the host
+appends after the turn's stdout (the proxy's last provider error) is not part of that answer (F3).
+A provider's words are redacted like the run's ``detail`` before they are clipped and kept (F1).
+A turn whose work was already recorded (#1361), or that has an error of its own, is left alone.
 """
 from __future__ import annotations
 
@@ -55,6 +56,19 @@ def classify(stdout: object) -> str | None:
     return None
 
 
+def answer(observed: object) -> object:
+    """What the turn itself printed on stdout: the observed ``stdout`` without the diagnostics
+    the host appends after it (``host_note``: the proxy's last provider error, #281, or a kill's
+    last activity). Those would otherwise end stdout and hide Hermes's answer (review of #3091,
+    F3); the run's ``detail`` still keeps them."""
+    if not isinstance(observed, dict):
+        return None
+    stdout, note = observed.get("stdout"), observed.get("host_note")
+    if isinstance(stdout, str) and isinstance(note, str) and note and stdout.endswith(note):
+        return stdout[:-len(note)]
+    return stdout
+
+
 def error(reason: str) -> str:
     """The run's ``error`` for a refused turn."""
     return f"{PREFIX} ({reason})"
@@ -86,8 +100,7 @@ def settle(supervisor, turn) -> None:
     #1361) and whose output carries a ``MARKERS`` refusal is touched."""
     if turn.rc in (None, 0) or turn.error is not None or turn.row is None:
         return
-    observed = turn.observed or {}
-    reason = classify(observed.get("stdout"))
+    reason = classify(answer(turn.observed or {}))
     if reason is None:
         return
     try:
