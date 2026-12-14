@@ -105,10 +105,11 @@ def changed_tests(base: Path, head: Path, files: list[str] | None = None) -> lis
     return ids
 
 
-def prove(base: Path, head: Path, run, bound: int = config.CHANGE_PROOF_MAX_DEFAULT) -> dict:
+def prove(base: Path, head: Path, run, bound: int = config.CHANGE_PROOF_MAX_DEFAULT,
+          omitted=()) -> dict:
     """Run the first ``bound`` changed tests on the base (with the PR's test paths,
     ``apply_tests``) and at the head. ``run(tree, ids, pythonpath)`` returns the runner's combined
-    output (the sandbox in production)."""
+    output (the sandbox in production). ``omitted``: paths the exports left out (#3073)."""
     files = changed_files(base, head)
     every = changed_tests(base, head, files)
     if not every:
@@ -133,13 +134,13 @@ def prove(base: Path, head: Path, run, bound: int = config.CHANGE_PROOF_MAX_DEFA
     proof["overall"] = repro_proof.overall(proof["ids"])
     if len(every) > len(ids):
         proof["total"] = len(every)
-    if test_only(base, head):
+    if test_only(base, head, omitted):
         proof["test_only"] = True
     return proof
 
 
 def for_head(loop: dict, scope, head_tree: Path, base_root: Path, run,
-             log=lambda _m: None) -> tuple[str, str]:
+             log=lambda _m: None, not_exported=()) -> tuple[str, str]:
     """``(note, rows)`` for this turn's head (``section``), from the kept proof or one proved now
     and kept; ``("", "")`` when an issue fixer's named reproduction covers the head (#484) or the
     ledger can't be read. Never raises."""
@@ -158,11 +159,13 @@ def for_head(loop: dict, scope, head_tree: Path, base_root: Path, run,
         # can carry the PR's paths (a test file's name), so it goes to the host's log only.
         step = "the merge base could not be staged"
         try:
+            omitted = list(not_exported)       # both exports' left-out paths (#3073)
             base, sha = trusted_fetch.stage_merge_base(
                 loop, repo=scope.repo, number=scope.number, head=scope.head, ref=scope.branch,
-                role=scope.role, sandbox_root=base_root)
+                role=scope.role, sandbox_root=base_root, not_exported=omitted)
             step = "the tests could not be applied to the merge base or run"
-            kept = {**prove(base, head_tree, run, config.change_proof_max(loop)), "base": sha}
+            kept = {**prove(base, head_tree, run, config.change_proof_max(loop), omitted),
+                    "base": sha}
         except Exception as exc:
             log(f"#{scope.number}: change proof not run: {step}: {type(exc).__name__}: {exc}")
             return section(repro_proof.unavailable(f"{step} ({type(exc).__name__})"))

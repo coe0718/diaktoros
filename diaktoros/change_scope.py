@@ -19,9 +19,13 @@ def _same(a: Path, b: Path) -> bool:
     return (a.stat().st_mode & 0o100) == (b.stat().st_mode & 0o100) and filecmp.cmp(a, b, False)
 
 
-def test_only(base: Path, head: Path) -> bool:
+def test_only(base: Path, head: Path, omitted=()) -> bool:
     """Whether every file the head adds, changes or deletes is under a test path (#3073): the
-    base with the head's tests applied is then the head, so no base failure is attainable."""
+    base with the head's tests applied is then the head, so no base failure is attainable.
+    ``omitted``: paths either export left out (symlinks, submodules, ``.gitmodules``). One off
+    the test paths may have changed unseen, so the answer is then no (review on #3077)."""
+    if any(not ci_fix.TEST_PATH.search(str(rel)) for rel in omitted):
+        return False
     def files(root: Path) -> set[str]:
         return {p.relative_to(root).as_posix() for p in root.rglob("*")
                 if ".git" not in p.relative_to(root).parts and (p.is_file() or p.is_symlink())}

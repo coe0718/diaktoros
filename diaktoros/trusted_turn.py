@@ -114,10 +114,12 @@ def query_text(prompt: str, role: str, prefetched, not_exported: list[str],
             + tool_instructions(role, layout=layout) + '\n')
 
 
-def change_proof_parts(loop: dict, scope, checkout: Path, root: Path, progress, **sandbox) -> tuple[str, str]:
+def change_proof_parts(loop: dict, scope, checkout: Path, root: Path, progress, not_exported=(),
+                       **sandbox) -> tuple[str, str]:
     """A reviewer turn's change proof (#1782), when the loop has it on: ``(note, rows)`` from
     ``change_proof.for_head``, run before the turn budget starts, like the prefetch. ``("", "")``
-    for any other seat or with it off. Its runs mount an empty query: they run tests, not a seat."""
+    for any other seat or with it off. Its runs mount an empty query: they run tests, not a seat.
+    ``not_exported``: what the head's export left out (#3073)."""
     if scope.role != 'reviewer' or not config.change_proof(loop):
         return '', ''
     from . import change_proof
@@ -127,7 +129,8 @@ def change_proof_parts(loop: dict, scope, checkout: Path, root: Path, progress, 
     blank.write_text('')
     run = unittest_runner(query=blank, timeout=change_proof.RUN_TIMEOUT_S,
                           ledger_db=getattr(scope, 'ledger_db', None), **sandbox)
-    return change_proof.for_head(loop, scope, checkout, root / 'merge-base', run, log=util.log)
+    return change_proof.for_head(loop, scope, checkout, root / 'merge-base', run, log=util.log,
+                                 not_exported=not_exported)
 
 
 def not_exported_section(paths: list[str], limit: int = 50) -> str:
@@ -905,7 +908,7 @@ def _write_query(query: Path, loop: dict, scope, *, prompt, checkout, root, pref
         _report(progress, "nothing to prefetch (no supported dependency manifest)")
     if observed is not None:
         observed['dependencies'] = [(r.ecosystem, r.status, r.reason) for r in prefetched]
-    proof = change_proof_parts(loop, scope, checkout, root, progress, **sandbox)
+    proof = change_proof_parts(loop, scope, checkout, root, progress, not_exported, **sandbox)
     from . import toolchain_notes
     runtimes = "" if scope.role == "triage" else toolchain_notes.seat_note(
         loop, checkout, {"rust": sandbox.get("rust"), **dict(mounted)}, scope.role)

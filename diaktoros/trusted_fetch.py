@@ -570,9 +570,11 @@ def _stage(loop: dict, *, repo: str, number: int, head: str, ref: str,
 
 
 def stage_merge_base(loop: dict, *, repo: str, number: int, head: str, ref: str,
-                     role: str, sandbox_root: pathlib.Path) -> tuple[pathlib.Path, str]:
+                     role: str, sandbox_root: pathlib.Path,
+                     not_exported: list | None = None) -> tuple[pathlib.Path, str]:
     """Stage the merge base of an exact PR head and the loop's base branch (#1782): the tree the
-    PR's diff is against. Returns ``(checkout, merge_base_sha)``; refuses as ``stage`` does."""
+    PR's diff is against. Returns ``(checkout, merge_base_sha)``; refuses as ``stage`` does, and
+    lists what it leaves out in ``not_exported`` as ``stage`` does."""
     reader = _identity(loop, repo, number, head, ref, role)
     compare = _json(loop, f"/repos/{repo}/compare/{loop.get('base')}...{head}?per_page=1", reader)
     base = ((compare.get("merge_base_commit") or {}).get("sha")
@@ -580,7 +582,8 @@ def stage_merge_base(loop: dict, *, repo: str, number: int, head: str, ref: str,
     if not isinstance(base, str) or not _SHA.fullmatch(base):
         raise FetchDenied("merge base unreadable")
     return _stage(loop, repo=repo, number=number, head=head, ref=ref, role=role,
-                  sandbox_root=sandbox_root, commit=base, reader=reader), base
+                  sandbox_root=sandbox_root, commit=base, reader=reader,
+                  not_exported=not_exported), base
 
 
 def stage(loop: dict, *, repo: str, number: int, head: str, ref: str,

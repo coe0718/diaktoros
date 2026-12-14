@@ -239,6 +239,27 @@ class ForHead(Trees):
         with mock.patch.object(trusted_fetch, "stage_merge_base", side_effect=stage or self.stage):
             return change_proof.for_head({"repo": REPO, **loop}, self.scope, self.head, root, run)
 
+    def test_a_path_either_export_left_out_off_the_test_paths_withholds_the_test_only_mark(self):
+        """Review on #3077: a symlink or submodule is not exported, so a change to one is unseen;
+        off the test paths it may be the change, and the PR is not called test-only."""
+        (self.head / "widget.py").write_text(BASE_CODE)          # the trees differ only in tests
+        self.head_tests("\n    def test_one(self):\n        self.assertEqual(widget.value(), 1)\n")
+
+        def stage(loop, *, sandbox_root, not_exported, **kw):
+            not_exported.append(skipped)
+            return self.stage(loop, sandbox_root=sandbox_root, **kw)
+        for skipped, head_skipped, marked in (("runtime-link", (), False), ("tests/link", (), True),
+                                              ("tests/link", ("vendor/lib",), False)):
+            with self.subTest(base=skipped, head=head_skipped), \
+                    mock.patch.object(trusted_fetch, "stage_merge_base", side_effect=stage):
+                note, _rows = change_proof.for_head(
+                    {"repo": REPO}, self.scope, self.head, self.base.parent / f"mb-{self.staged}",
+                    local_run, not_exported=list(head_skipped))
+                self.assertEqual("TEST-ONLY PR" in note, marked, note)
+                self.assertEqual("is a missing test, unless" in note, not marked, note)
+            with closing(sqlite3.connect(self.db)) as con, con:
+                con.execute("DELETE FROM change_proofs")
+
     def test_past_the_bound_proven_covers_only_the_tests_run(self):
         """Review on #1925: the test the bound leaves out passes on the base; the note never says
         every changed test fails there."""
@@ -338,7 +359,7 @@ class StageMergeBase(tf.TrustedFetchTests):
 
     BASE = "c" * 40
 
-    def merge_base(self, compare=None):
+    def merge_base(self, compare=None, **extra):
         import urllib.request  # noqa: F401
         from _tarball_redirect_fixture import ApiServer
         api = ApiServer(location=f"{self._codeload.base}/acme-widgets-{self.BASE}.tar.gz")
@@ -359,7 +380,18 @@ class StageMergeBase(tf.TrustedFetchTests):
              mock.patch.object(trusted_fetch.gh, "API", api.base), \
              mock.patch.object(trusted_fetch, "_TARBALL_REDIRECT", ("http", "127.0.0.1")), \
              mock.patch.object(trusted_fetch, "_request", side_effect=request):
-            return trusted_fetch.stage_merge_base(self.loop, **self.kw)
+            return trusted_fetch.stage_merge_base(self.loop, **self.kw, **extra)
+
+    def test_a_symlink_the_merge_base_leaves_out_is_named_for_the_caller(self):
+        """#3073 (review on #3077): what the base's export skips is listed, as the head's is, so
+        a test-only mark is never given over a change the export could not see."""
+        self.tree["tree"].append({"path": "link", "mode": "120000", "type": "blob",
+                                  "sha": self.oid, "size": 11})
+        self.tarball = self._tarball({"hello.txt": self.blob}, symlink="link")
+        skipped = []
+        checkout, _sha = self.merge_base(not_exported=skipped)
+        self.assertEqual(skipped, ["link"])
+        self.assertFalse((checkout / "link").exists() or (checkout / "link").is_symlink())
 
     def test_the_merge_base_tree_is_exported_and_the_pr_head_still_checked(self):
         checkout, sha = self.merge_base()
