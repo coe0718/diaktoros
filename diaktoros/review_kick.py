@@ -227,6 +227,18 @@ def owed(loop: dict, number: object, head: str) -> bool:
     return not well_formed or entry[0] == head
 
 
+def owed_head(loop: dict, number: object) -> str:
+    """The head PR ``number``'s recorded delivery is owed at (``owe``), or '' when there is none
+    or it cannot be read or is malformed (``owed`` reads those as owed at every head)."""
+    try:
+        entry = json.loads(_owed_path(loop, number).read_text())
+    except Exception:
+        return ""
+    well_formed = (isinstance(entry, list) and len(entry) == 2
+                   and all(isinstance(part, str) and part for part in entry))
+    return entry[0] if well_formed else ""
+
+
 def concluded(loop: dict, number: object, head: str, token: object) -> None:
     """The reviewer gate decided the recovered delivery ``token`` of ``head``: it is owed no
     longer (``owe``). A later delivery's record is left to its own event. Best effort: a removal

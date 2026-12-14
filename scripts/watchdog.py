@@ -72,6 +72,7 @@ from diaktoros import (  # noqa: E402
     main_check,
     ready,
     observer,
+    open_behind,
     pr_hold,
     route_intent,
     routes,  # noqa: F401 - tests patch routes.fire as watchdog.routes
@@ -1222,6 +1223,8 @@ def main() -> None:
     ap.add_argument("--seat", default="reviewer", choices=["reviewer", "fixer"])
     ap.add_argument("--conflicts", action="store_true",
                     help="wait for a requested conflict scan (after a merge) and run only that")
+    ap.add_argument("--open-behind", metavar="PR:HEAD",
+                    help="bring a PR that opened behind up to date, then ask for its review (#3015)")
     args = ap.parse_args()
     from diaktoros import gh_cache
     gh_cache.enable_writes()           # #1646: a writer process keeps the GET cache
@@ -1330,6 +1333,10 @@ def run(args: argparse.Namespace, budget: float) -> None:
             sys.exit(1)
     else:
         loops, refused = config.readable_loops()
+
+    if getattr(args, "open_behind", None):       # `dk drain` passes a namespace without it
+        open_behind.from_watchdog(loops, args.open_behind)
+        return
 
     if args.conflicts:
         from diaktoros import conflict_scan
