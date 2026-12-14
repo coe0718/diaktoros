@@ -619,6 +619,8 @@ def _judge_pr(c: _Sweep, pr: dict, number: int, head: str, author: str) -> None:
             log(f"#{number} @ {head[:7]} ruled round granted: the fixer works the ruling's list")
     except Exception as exc:
         log(f"#{number} ruled round check failed: {type(exc).__name__}: {exc}")
+    if watch_sweep_ingress.deliver_verdict(c, pr, number, head, reviews, latest):
+        return                                    # #2966: the fixer's gate has it, and decides
     kind = _stall_kind(c, pr, number, head, author, reviews, latest, boundary)
     if kind and c.due(stall_key(number, head, kind)):
         c.alerts.append((number, kind, (pr.get("title") or "")[:60]))
@@ -767,15 +769,19 @@ def _rescued_fix(c: _Sweep, number: int, head: str, mins: float | None, latest: 
     key, so a late webhook or a later sweep is the same turn. True when one was scheduled."""
     seen = c.current_heads[str(number)].get("first_seen_at")
     seen = seen if seen is not None else watch_mode.valid_clock(c.watch.get("armed_since"), c.now)
-    swept = watch_sweep_ingress.fix_now(c)     # #2966: a sweep loop has no webhook to wait for
-    if swept is False or (swept is None and not (
-            watch_mode.TEST or (past(mins, KICK_AFTER_MIN) and seen is not None
-                                and (c.now - seen) / 60 >= KICK_AFTER_MIN))):
+    if not (watch_mode.TEST or (past(mins, KICK_AFTER_MIN) and seen is not None
+                                and (c.now - seen) / 60 >= KICK_AFTER_MIN)):
+        return False
+    # #2966: on a sweep loop the gate is handed the verdict first (`_stall_kind`); a verdict it
+    # has not had is not queued around it.
+    if config.sweep_ingress(c.loop) and not watch_sweep_ingress.verdict_sent(
+            c, number, head, latest):
         return False
     if fix_rescue.owed(c.loop, config.host_path("ledger"), number, head, latest) is not True:
         return False
     try:
-        outcome = fix_rescue.queue(c.loop, number, head)
+        outcome = watch_sweep_ingress.while_armed(
+            c, lambda: fix_rescue.queue(c.loop, number, head))
     except Exception as exc:
         log(f"#{number} @ {head[:7]}: the owed fix turn was not queued: "
             f"{type(exc).__name__}: {exc}")
@@ -796,7 +802,8 @@ def _retried_fix(c: _Sweep, number: int, head: str, latest: dict) -> bool:
             "fixer's daily turn cap is reached")
         return False
     try:
-        outcome = fix_retry.queue(c.loop, number, head, latest)
+        outcome = watch_sweep_ingress.while_armed(
+            c, lambda: fix_retry.queue(c.loop, number, head, latest))
     except Exception as exc:
         log(f"#{number} @ {head[:7]}: the fix turn's retry was not queued: "
             f"{type(exc).__name__}: {exc}")

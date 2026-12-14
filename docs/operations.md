@@ -216,16 +216,23 @@ Three things differ from a webhook loop:
   writes the cleared flag and the new arming time as one file, so the loop is never armed with
   the time of before its pause; if that write fails it says so and the loop stays paused. A
   pause that lands while a sweep is running stops that sweep's remaining deliveries.
-- **A change request reaches the fixer from the sweep too** (#2966). When the loop has a fixer
-  and unattended fixer pushes are on, the sweep queues the fix turn for a change request at a
-  pull request's head that has none, at the first sweep that sees the verdict: the fifteen
-  minutes a webhook loop's sweep gives the verdict's own event do not apply, since none is
-  coming. It is the same turn, under the same key, the fixer's gate would have queued, so it
-  is queued once; a paused loop queues nothing. The review after the fix arrives as any
-  requested review does, above. The sweep also runs its checks for a red required check
-  (`fix_ci`), a maintainer's comment that re-arms a fix, and issue triage on every loop;
-  those were built as a backstop behind webhooks, and how promptly each acts with no webhook
-  at all has not been measured.
+- **A change request reaches the fixer's gate from the sweep too** (#2966). When the loop has
+  a fixer, the sweep hands its gate the change request at a pull request's head, as the event
+  GitHub would have sent, at the first sweep that sees the verdict, once per verdict and head.
+  The gate decides everything it decides for a webhook: a fix turn, a ruling in its place (an
+  operator's pending escalation, a finding that names the pull request's own work), the cap,
+  the hold while fixer pushes are off, and it decides nothing while the loop is paused; a
+  delivery from before the last `arm` is made again. The review after the fix arrives as any
+  requested review does, above.
+- **The sweep's own fix turns stay a backstop.** As on any loop, a change request that still
+  has no fix turn fifteen minutes on is queued by the sweep itself, and a turn that ran out of
+  steps gets its one retry. On a sweep loop neither is queued for a verdict the gate has not
+  been handed, and on a loop whose pause is a flag (the sweep, an App's webhook) neither is
+  queued while it is paused: the flag is read and the turn queued in one step that
+  `arm --pause` waits for.
+- The sweep also runs its checks for a red required check (`fix_ci`), a maintainer's comment
+  that re-arms a fix, and issue triage on every loop. Those were built as a backstop behind
+  webhooks; how promptly each acts with no webhook at all has not been measured.
 
 Moving a loop onto the sweep with `set --ingress sweep` leaves any repo hooks it had. A head a
 hook and the sweep both deliver is reviewed once, and a paused loop acts on neither; delete
