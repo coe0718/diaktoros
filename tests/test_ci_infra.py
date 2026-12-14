@@ -182,6 +182,7 @@ class Sweep(unittest.TestCase):
         self.jobs, self.posts, self.sent, self.queued = {}, [], [], []
         self.post = None              # what a POST does besides being counted (F1)
         self.run_attempts = {}        # a workflow run's own run_attempt, when the test sets one
+        self.base = None              # the base commit a merge-only head merged (#3103)
 
     def sweep(self, state, refused="", pr=PR, now=None, **extra):
         runs = {run: {"head_sha": pr["head"]["sha"], "head_repository": {"full_name": "acme/widgets"},
@@ -203,7 +204,7 @@ class Sweep(unittest.TestCase):
                 mock.patch.object(gh, "last_error", return_value=refused), \
                 mock.patch.object(ci, "read", return_value=state), \
                 mock.patch.object(ci_fix, "rows", return_value=[]), \
-                mock.patch("diaktoros.merge_only.merged_base", return_value=None), \
+                mock.patch("diaktoros.merge_only.merged_base", return_value=self.base), \
                 mock.patch.multiple(observer, configured=mock.Mock(return_value=""),
                                     subscribes=mock.Mock(return_value=True),
                                     verified_turn=lambda loop, st, n, h, claim: claim,
@@ -212,14 +213,15 @@ class Sweep(unittest.TestCase):
                            side_effect=lambda *a, **kw: self.queued.append(a) or "enqueued"):
             ci_fix.sweep({**self.loop, **extra}, self.st, [pr])
 
-    def post_of(self, run):
-        return (f"/repos/acme/widgets/actions/runs/{run}/rerun-failed-jobs", "boss")
+    def post_of(self, job_id):
+        """A run with one infrastructure job re-runs that job alone (#3104)."""
+        return (f"/repos/acme/widgets/actions/jobs/{job_id}/rerun", "boss")
 
     def test_infrastructure_red_is_rerun_once_per_head_with_no_ci_fix_turn(self):
         self.jobs = {55: INSTALL}
         self.sweep(red({TESTS: 55}))
         self.assertEqual(self.queued, [])                         # no CI-fix turn
-        self.assertEqual(self.posts, [self.post_of(900)])
+        self.assertEqual(self.posts, [self.post_of(55)])
         self.assertEqual(len(self.sent), 1, self.sent)
         self.assertIn("failed in setup step 'Install bubblewrap' before any test ran", self.sent[0])
         self.assertIn("re-ran the failed job(s) once as boss", self.sent[0])
@@ -230,10 +232,33 @@ class Sweep(unittest.TestCase):
     def test_one_notice_per_failed_job(self):
         self.jobs = {55: INSTALL, 56: INSTALL}
         self.sweep(red({TESTS: 55, LINT: 56}))
-        self.assertEqual(len(self.posts), 1)                      # one workflow run, one POST
+        # One workflow run, one POST: its failed jobs, as GitHub takes no second job's re-run
+        # while the first's attempt runs (#3104).
+        self.assertEqual(self.posts, [("/repos/acme/widgets/actions/runs/900/rerun-failed-jobs",
+                                       "boss")])
         self.assertEqual(len(self.sent), 2, self.sent)
         self.sweep(red({TESTS: 55, LINT: 56}))
         self.assertEqual(len(self.sent), 2)
+
+    def test_an_optional_test_failure_in_the_same_run_is_not_rerun(self):
+        # #3104: the required job failed in setup; an optional job of the same workflow run
+        # failed in a test step. Only the infrastructure job is re-run, once.
+        self.jobs = {55: INSTALL, 59: IN_TEST}
+        for _ in range(2):
+            self.sweep(red({TESTS: 55, "docs": 59}))
+        self.assertEqual(self.posts, [self.post_of(55)])
+        self.assertEqual(self.queued, [])
+
+    def test_a_base_red_on_the_same_checks_is_the_bases_not_rerun(self):
+        # #3103: a merge-only head whose base is red on the same checks is the base's, as
+        # launch, explain and the held line say: no infrastructure re-run, the base's notice.
+        self.jobs = {55: INSTALL}
+        self.base = "b" * 40
+        self.sweep(red({TESTS: 55}))
+        self.assertEqual((self.posts, self.queued), ([], []))
+        self.assertEqual(len(self.sent), 1, self.sent)
+        self.assertIn("also red on bbbbbbb", self.sent[0])
+        self.assertNotIn("re-ran the failed job(s)", self.sent[0])
 
     def test_a_repeat_setup_failure_after_the_rerun_waits_for_a_person(self):
         # The re-run's own job: the same workflow run, its next attempt, red in setup again.
@@ -251,7 +276,7 @@ class Sweep(unittest.TestCase):
         self.jobs = {55: INSTALL, 56: job(SETUP + [("Install ruff", "failure")], run=901)}
         self.sweep(red({TESTS: 55}))
         self.sweep(red({LINT: 56}))
-        self.assertEqual(self.posts, [self.post_of(900), self.post_of(901)])
+        self.assertEqual(self.posts, [self.post_of(55), self.post_of(56)])
         self.assertEqual(len(self.sent), 2, self.sent)
         self.assertNotIn("failed in setup again", self.sent[1])
         self.assertIn("re-ran the failed job(s) once as boss", self.sent[1])
@@ -278,7 +303,7 @@ class Sweep(unittest.TestCase):
         self.sweep(red({TESTS: 56}), pr=head_b)
         self.sweep(red({TESTS: 55}))
         self.sweep(red({TESTS: 56}), pr=head_b)
-        self.assertEqual(self.posts, [self.post_of(900), self.post_of(901)])
+        self.assertEqual(self.posts, [self.post_of(55), self.post_of(56)])
         self.assertEqual(set(ci_infra.record(self.loop, 7, HEAD, self.st)["runs"]), {"900"})
         self.assertEqual(set(ci_infra.record(self.loop, 7, "n" * 40, self.st)["runs"]), {"901"})
 
@@ -308,7 +333,7 @@ class Sweep(unittest.TestCase):
         self.run_attempts[900] = 2
         self.jobs[57] = {k: v for k, v in INSTALL.items() if k != "run_attempt"}
         self.sweep(red({TESTS: 57}))
-        self.assertEqual(self.posts, [self.post_of(900)])
+        self.assertEqual(self.posts, [self.post_of(55)])
         self.assertIn("GitHub did not say which attempt of the workflow run failed", self.sent[-1])
         self.assertEqual(self.hold(57), (True, "did not say which attempt"))
         self.jobs[57] = {**INSTALL, "run_attempt": 2}               # GitHub gives it now
@@ -320,7 +345,7 @@ class Sweep(unittest.TestCase):
         self.jobs[60] = {k: v for k, v in job(SETUP + [("Install ruff", "failure")], run=901).items()
                          if k != "run_attempt"}
         self.sweep(red({LINT: 60}))
-        self.assertEqual(self.posts, [self.post_of(900), self.post_of(901)])
+        self.assertEqual(self.posts, [self.post_of(55), self.post_of(60)])
 
     def test_a_first_read_with_no_attempt_in_a_rerun_run_posts_nothing(self):
         # F8: the first the host sees of run 900 is a job without run_attempt, and the run is at
@@ -371,7 +396,7 @@ class Sweep(unittest.TestCase):
         self.st.fail_writes = False
         self.sweep(red({TESTS: 55}))
         self.sweep(red({TESTS: 55}))
-        self.assertEqual(self.posts, [self.post_of(900)])
+        self.assertEqual(self.posts, [self.post_of(55)])
 
     def test_a_post_with_no_recorded_outcome_is_never_posted_again(self):
         # F1: the process died, or the call raised, between the reservation and the outcome:
@@ -386,7 +411,7 @@ class Sweep(unittest.TestCase):
         self.sweep(red({TESTS: 55}), now=t0)
         self.post = None
         self.sweep(red({TESTS: 55}), now=t0 + 60)
-        self.assertEqual(self.posts, [self.post_of(900)])
+        self.assertEqual(self.posts, [self.post_of(55)])
         self.assertIn("the host is re-running the failed job(s) as boss", self.sent[0])
         later = t0 + ci_infra.RESERVE_S + 1
         self.sweep(red({TESTS: 55}), now=later)
@@ -551,7 +576,7 @@ class Sweep(unittest.TestCase):
             self.sweep(red({TESTS: 55}), now=at)
             for other in others:
                 self.sweep(red({TESTS: 56}), pr=other, now=at)
-        self.assertEqual(self.posts, [self.post_of(900)] + [self.post_of(901)] * 2)
+        self.assertEqual(self.posts, [self.post_of(55)] + [self.post_of(56)] * 2)
         self.assertEqual(set(ci_infra.record(self.loop, 7, HEAD, self.st)["runs"]), {"900"})
         sts = ci_infra.statuses(ci_infra.record(self.loop, 7, HEAD, self.st),
                                 {TESTS: {"job": 55, "run": 900, "attempt": 1}}, t0 + 10 * month)

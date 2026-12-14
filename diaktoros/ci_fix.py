@@ -363,11 +363,14 @@ def sweep(loop: dict, st, prs: list, log=lambda _msg: None) -> None:
         failed = failing(state, required)
         if not failed:
             continue
-        if found := ci_infra.classify(loop, head, state, failed):     # #670: not the PR's red
+        can_fix = fixable(loop, author)
+        # The base first (#3103), as launch, ``explain`` and the held line decide a red head: a
+        # base red on the same checks explains this head's red, so it is not rerun as infrastructure.
+        base = base_red(loop, head, failed) if can_fix else ""
+        if not base and (found := ci_infra.classify(loop, head, state, failed)):   # #670
             ci_infra.handle(loop, st, number, head, state, found, log)
             continue
-        can_fix = fixable(loop, author)
-        action, why = _plan(loop, number, head, failed) if can_fix else ("", "")
+        action, why = _plan(loop, number, head, failed, base) if can_fix else ("", "")
         outcome = f"required check(s) failed: {ci._names(failed)}"
         link = state.urls.get(failed[0], "")
         if link:
@@ -423,12 +426,12 @@ def _identity(loop: dict, st, number: int, head: str, base: bool) -> str:
     return seen[-1] if seen[-1].partition("#")[0] == want else f"{want}#{n + 1}"
 
 
-def _plan(loop: dict, number: int, head: str, failed: list[str]) -> tuple[str, str]:
+def _plan(loop: dict, number: int, head: str, failed: list[str], base: str) -> tuple[str, str]:
     """``("queue"|"review"|"base"|"", why)`` for this red head: ``""`` when its turn already
-    exists, ``"base"`` when the base is red on the same checks (``base_red``)."""
+    exists, ``"base"`` when the base is red on the same checks (``base``, from ``base_red``)."""
     # The base first (#2743): its red is the base's whatever turn this head has, queued, held or
     # ended, so the notice names it even while a turn queued before it went red still waits (F5).
-    if base := base_red(loop, head, failed):
+    if base:
         return "base", base_red_why(base, failed)
     earlier = rows(loop["repo"], number)
     if at_head(earlier, head):
