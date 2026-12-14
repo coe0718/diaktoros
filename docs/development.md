@@ -116,7 +116,7 @@ Hermes frontend/Electron dependency tree. Run the same two commands above from
 the plugin root in a disposable development checkout. Installation needs registry
 access; execution uses local fixtures only. The runner sets the ESM entry itself,
 ignores ambient package/plugin overrides and Node injection options, and requires
-260 executed passes (13 of them named real-cache cases), zero skips/TODOs,
+261 executed passes (13 of them named real-cache cases), zero skips/TODOs,
 and matching TAP plan/summary counts. A mounted-page SDK adapter connects the
 production Health/useHealth call directly to QueryObserver subscriptions: concurrent
 pages, fresh remounts, loop selection, fallback and Retry run without injecting a
@@ -153,6 +153,15 @@ only `{"event":"invalidate","version":1}` (including once on each connection).
 It never sends replacement view data: the existing validated REST readers fetch
 again. Only server-query namespaces are invalidated; the client-only focus key
 is untouched. SDK reconnect/backoff and profile switching remain host-owned.
+
+What a hint refreshes depends on the view (#3036). Live views (`now`, `overview`,
+`pr`, `records`) refresh on every hint. Config views (`loops`, `settings`, `hooks`)
+refresh on the first hint and then at most once per 30 seconds (`HINT_GAP_MS`);
+a hint inside that gap is refreshed when it ends, so a config edit still shows
+within 30 seconds and none is dropped. `stats` is never hint-refreshed: its
+60-second poll and Refresh button cover it. A worker writing steadily sends one
+hint per 5 seconds, so over two minutes the config views now refresh 5 times
+instead of 24 and stats 0 times instead of 24.
 
 While at least one socket is connected, one scanner per app/home samples file
 metadata every second: ledger and WAL (not reader-mutated SHM), loop configs,

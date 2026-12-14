@@ -3158,24 +3158,46 @@ test('socket: one registration validates hints, excludes client focus and cleans
     { ...invalidation(), data: { runs: [] } }]) h.sockets[0].callback(message)
   assert.equal(h.calls.length, 0)
   h.sockets[0].callback(invalidation())
-  assert.equal(h.calls.length, 1)
-  const filter = h.calls[0]
-  assert.equal(JSON.stringify(filter.queryKey), '["diaktoros"]')
-  for (const kind of ['now', 'overview', 'loops', 'pr', 'stats', 'settings', 'hooks', 'records']) {
-    assert.equal(filter.predicate({ queryKey: ['diaktoros', kind, 'loop', 647] }), true)
-  }
-  for (const kind of ['focus', 'unknown', 'actions', 'health']) {
-    assert.equal(filter.predicate({ queryKey: ['diaktoros', kind] }), false)
-  }
+  // #3036: two refreshes, the views a run changes and, as this is the first hint, the gapped ones.
+  assert.equal(h.calls.length, 2)
+  const [hinted, gapped] = h.calls
+  for (const filter of [hinted, gapped]) assert.equal(JSON.stringify(filter.queryKey), '["diaktoros"]')
+  const takes = filter => ['now', 'overview', 'loops', 'pr', 'stats', 'settings', 'hooks', 'records',
+    'focus', 'unknown', 'actions', 'health'].filter(kind => filter.predicate({ queryKey: ['diaktoros', kind, 'loop', 647] }))
+  assert.deepEqual(takes(hinted), ['now', 'overview', 'pr', 'records'])
+  assert.deepEqual(takes(gapped), ['loops', 'settings', 'hooks'])
   assert.equal(h.options.now.refetchInterval, 30000)
   assert.equal(h.options.overview.refetchInterval, 30000)
   h.dispose()
   h.sockets[0].callback(invalidation())
   h.dispose()
-  assert.equal(h.calls.length, 1)
+  assert.equal(h.calls.length, 2)
   assert.equal(h.sockets[0].closed, 1)
   assert.equal(h.listenerCount(), 0)
   assert.equal(h.timerCount(), 0)
+})
+
+// #3036: a worker sends a hint every 5 s. The views a run changes follow each one; loops,
+// settings and hooks are refreshed at once and then once per 30 s, a hint inside the gap
+// answered when it ends; stats is left to its minute poll. Counted over a two-minute run.
+test('socket: a burst of hints refreshes config, settings and hooks once per 30 s, stats never', async () => {
+  const h = await harness()
+  h.render('page')
+  const kinds = () => h.calls.filter(call => call && call.predicate).map(call =>
+    ['now', 'loops', 'stats'].filter(kind => call.predicate({ queryKey: ['diaktoros', kind] })).join())
+  for (let second = 0; second < 120; second += 5) { h.sockets[0].callback(invalidation()); h.advance(5000) }
+  const counted = kinds()
+  assert.equal(counted.filter(k => k === 'now').length, 24, 'every hint refreshes the live views')
+  // At 0 s (the first hint), then at 30, 60, 90 and 120 s: each the end of a gap with hints
+  // inside it, answered then, not dropped. Before #3036 it was one refresh per hint, 24.
+  assert.equal(counted.filter(k => k === 'loops').length, 5)
+  assert.ok(!counted.some(k => k.includes('stats')), 'stats is never hint-refreshed')
+  h.advance(60000)                     // no hint since the last answer: nothing more
+  assert.equal(kinds().filter(k => k === 'loops').length, 5)
+  h.sockets[0].callback(invalidation())  // quiet for a gap: the next hint refreshes them at once
+  assert.equal(kinds().filter(k => k === 'loops').length, 6)
+  h.dispose()
+  assert.equal(h.timerCount(), 0, 'dispose clears the gap')
 })
 
 test('socket: re-register closes the previous subscription and old disposal cannot clear the new REST', async () => {
@@ -3189,7 +3211,7 @@ test('socket: re-register closes the previous subscription and old disposal cann
   assert.equal(h.calls.length, 0)
   oldDispose()
   h.sockets[1].callback(invalidation())
-  assert.equal(h.calls.length, 1)
+  assert.equal(h.calls.length, 2)     // the hinted views and, first hint, the gapped ones (#3036)
   h.render(PANE)
   h.respond(stalled([]))
   await h.options.now.queryFn()

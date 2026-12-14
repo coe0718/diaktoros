@@ -58,9 +58,14 @@ const DEPS_ACTIONS = ['depends', 'waive']
 let rest = null
 let storage = null
 let disposeRegistration = null
-// Cheap server reads only. Never invalidate the client focus handoff or the expensive doctor
-// sweep: local socket changes are not a reason to repeat token/GitHub diagnostics.
-const SERVER_QUERIES = ['now', 'overview', 'loops', 'pr', 'stats', 'settings', 'hooks', 'records']
+// What a socket hint refreshes (#3036). The hint does not say what changed, and while a worker
+// runs one comes every 5 s. The views a run changes follow every hint. Config, settings and
+// hooks change rarely: a hint refreshes them at once, then at most once per HINT_GAP_MS, with a
+// hint inside that gap answered when it ends, never dropped. Stats has its minute poll and
+// Refresh. Never the client focus handoff or the doctor sweep (token/GitHub diagnostics).
+const HINT_QUERIES = ['now', 'overview', 'pr', 'records']
+const GAPPED_QUERIES = ['loops', 'settings', 'hooks']
+const HINT_GAP_MS = 30000
 // The status chip reports the loop it highlights and the page must open that loop, but the SDK
 // hands a route's render no location. Both halves live in this one file and share the app's query
 // cache, so the chip writes the loop here and the page observes it: the handoff works when the
@@ -1694,7 +1699,7 @@ function waiverRows(waivers) {
 
 function Dependencies({ loop, known }) {
   // Its own key and policy: GitHub is read per prerequisite, so no polling, no socket
-  // invalidation (not in SERVER_QUERIES) and no focus refetch; Refresh asks again.
+  // invalidation (not in HINT_QUERIES or GAPPED_QUERIES) and no focus refetch; Refresh asks again.
   const query = useQuery(depsQuery(loop, !!loop && known))
   const data = known && query.data?.loop === loop ? query.data : null
   const state = useViewState(query, !!data && data.available && data.total === 0, DEPS_STALE_MS)
@@ -2184,15 +2189,27 @@ export default {
     // The SDK owns reconnect/backoff and is a no-op on OAuth remotes. Polling remains enabled.
     // The server sends this same hint on every connect, repairing changes missed while offline.
     // No view data comes over the socket: active observers re-read their validated REST queries.
+    let gap = null
+    let gapHint = false
+    const refresh = kinds => queryClient.invalidateQueries({ queryKey: [ID],
+      predicate: query => kinds.includes(query.queryKey[1]) })
+    const refreshGapped = () => {
+      gapHint = false
+      refresh(GAPPED_QUERIES)
+      gap = setTimeout(() => { gap = null; if (gapHint && !disposed) refreshGapped() }, HINT_GAP_MS)
+    }
     const closeSocket = ctx.socket('/events', message => {
       if (disposed || !message || typeof message !== 'object' || Array.isArray(message) ||
           message.event !== 'invalidate' || message.version !== 1 || Object.keys(message).length !== 2) return
-      queryClient.invalidateQueries({ queryKey: [ID],
-        predicate: query => SERVER_QUERIES.includes(query.queryKey[1]) })
+      refresh(HINT_QUERIES)
+      if (gap === null) refreshGapped()
+      else gapHint = true
     })
     const dispose = () => {
       if (disposed) return
       disposed = true
+      clearTimeout(gap)
+      gap = null
       closeSocket()
       unsubscribe()
       freshness = new WeakMap()
