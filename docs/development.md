@@ -116,7 +116,7 @@ Hermes frontend/Electron dependency tree. Run the same two commands above from
 the plugin root in a disposable development checkout. Installation needs registry
 access; execution uses local fixtures only. The runner sets the ESM entry itself,
 ignores ambient package/plugin overrides and Node injection options, and requires
-263 executed passes (14 of them named real-cache cases), zero skips/TODOs,
+266 executed passes (14 of them named real-cache cases), zero skips/TODOs,
 and matching TAP plan/summary counts. A mounted-page SDK adapter connects the
 production Health/useHealth call directly to QueryObserver subscriptions: concurrent
 pages, fresh remounts, loop selection, fallback and Retry run without injecting a
@@ -156,7 +156,8 @@ is untouched. SDK reconnect/backoff and profile switching remain host-owned.
 
 What a hint refreshes depends on the view (#3036). Live views (`now`, `overview`,
 `pr`, `records`) and loop discovery (`loops`) refresh on every hint: a hint may be
-a removed or broken loop, and controls must not act on the old discovery read.
+a removed or broken loop, and no write control (Retry, actions, hooks) acts on
+the old discovery read or while it is read again.
 `settings` and `hooks` refresh on the first hint and then at most once per 30
 seconds (`HINT_GAP_MS`); a hint inside that gap is refreshed when it ends, so an
 edit still shows within 30 seconds and none is dropped. `stats` is never

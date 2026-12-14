@@ -2206,6 +2206,32 @@ test('page: every click confirms first, and cancel sends nothing', async () => {
   assert.doesNotMatch(h.text(h.tree()), /Re-armed/)
 })
 
+// #3036 review F4: Retry is a write like the hook and action controls, so it waits for current
+// discovery too: a failed or in-flight loop re-read, or a read that no longer names the loop.
+for (const discovery of ['error', 'reading', 'removed']) {
+  test(`page: Retry cannot open or confirm on stale discovery (${discovery})`, async () => {
+    const h = await harness()
+    h.queries.now = h.good(stalled([retrying()]))
+    h.render('page')
+    retryButtons(h)[0].props.onClick()
+    const confirm = dialogOf(h).props.onConfirm
+    if (discovery === 'error') h.queries.loops = h.fail(h.queries.loops.data)
+    if (discovery === 'reading') h.queries.loops = { ...h.queries.loops, isFetching: true }
+    if (discovery === 'removed') h.queries.loops = h.good({ loops: [{ id: 'other-loop' }] })
+    h.render('page')
+    // The open dialog sends nothing once discovery is no longer current.
+    await assert.rejects(confirm(), /loop list is being read again/)
+    assert.equal(h.retryCalls.length, 0)
+    dialogOf(h)?.props.onClose()
+    // And the row's Retry, still drawn so the row does not jump, cannot open a new one.
+    const [button] = retryButtons(h)
+    assert.equal(button.props.disabled, true)
+    button.props.onClick()
+    assert.equal(dialogOf(h), undefined)
+    assert.equal(h.retryCalls.length, 0)
+  })
+}
+
 test('page: confirming posts the exact target, then shows the answer and the state read back', async () => {
   const h = await harness()
   h.queries.now = h.good(stalled([retrying()]))

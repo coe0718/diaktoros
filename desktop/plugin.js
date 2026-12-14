@@ -640,7 +640,7 @@ function Muted({ text }) {
  *  backend says retry would re-arm carries the page's one write control (issue 371). The page decides
  *  nothing about eligibility itself: the verdict, the target head and the reason a row has no
  *  button all come from the backend, and the reason is shown on hover rather than invented. */
-function RunRow({ run, onOpen, onRetry }) {
+function RunRow({ run, onOpen, onRetry, retryBlocked = false }) {
   const retry = run.retry
   const canRetry = !!(retry && retry.eligible)
   return jsxs('div', {
@@ -670,6 +670,7 @@ function RunRow({ run, onOpen, onRetry }) {
             size: 'xs',
             variant: 'ghost',
             title: 'Re-arm this run — you will be asked to confirm',
+            disabled: retryBlocked,
             onClick: () => onRetry(run),
             children: 'Retry'
           })
@@ -1940,13 +1941,19 @@ function Page() {
   // never a verified-empty "nothing running".
   const nowNoLedger = now.data?.available === false
   const nowDisplayState = nowNoLedger ? 'unavailable' : nowState
+  // Every write control acts only on a verified loop read that still names the selected loop, and
+  // not while discovery is read again (#3036): a hint may mean the loop was removed or broke.
+  const discoveryCurrent = loopsState === 'verified' && list.some(item => item.id === loop)
+  const discoveryOk = discoveryCurrent && !loops.isFetching
+  const retryDiscovery = useRef(false)
+  retryDiscovery.current = discoveryOk
 
   // Every Retry click goes through the SDK's ConfirmDialog, which names the real target: the loop,
   // PR, seat and head the backend would re-arm. The handler throws the backend's own refusal so the
   // dialog keeps it in view; on success the page shows the host's answer and the state read back,
   // and invalidates the reads that are now out of date.
   const askRetry = run => {
-    if (!run.retry || !run.retry.eligible) return
+    if (!run.retry || !run.retry.eligible || !retryDiscovery.current) return
     retrySeq.current++
     setRetryAnswer(null)
     const target = { loop, pr: run.pr, seat: run.seat, head: run.retry.head, state: run.state,
@@ -1964,6 +1971,8 @@ function Page() {
     // A dialog a stale callback still holds, closed, replaced or left by a loop switch, sends
     // nothing, also after a return to its loop (#3037).
     if (!target || target !== openRetry.current || retryInFlight.current) return
+    // Discovery changed or is being read again since the dialog opened: send nothing (#3036).
+    if (!retryDiscovery.current) throw new Error('The loop list is being read again. Confirm once it has loaded.')
     retryInFlight.current = true
     const attempt = ++retrySeq.current
     const answered = (kind, text, runs = '') => {
@@ -2115,7 +2124,8 @@ function Page() {
                   children: runs.map(run => jsx(RunRow, {
                     run,
                     onOpen: pr => setOpenPr({ loop, pr }),
-                    onRetry: askRetry
+                    onRetry: askRetry,
+                    retryBlocked: !discoveryOk
                   }, run.pr + run.seat + run.head + run.state))
                 }),
                 jsx(Muted, { text: 'Click a row for what would move it. Retry re-arms a failed run that never wrote; it asks first.' })
@@ -2126,8 +2136,8 @@ function Page() {
         })
       }),
       jsx(SeatTurns, { loop, since }),
-      jsx(ActionsControl, { loop, discoveryCurrent: loopsState === 'verified' && list.some(item => item.id === loop), discoveryReading: !!loops.isFetching }),
-      jsx(HooksControl, { loop, discoveryCurrent: loopsState === 'verified' && list.some(item => item.id === loop), discoveryReading: !!loops.isFetching }),
+      jsx(ActionsControl, { loop, discoveryCurrent, discoveryReading: !!loops.isFetching }),
+      jsx(HooksControl, { loop, discoveryCurrent, discoveryReading: !!loops.isFetching }),
       jsx(Health, { loop }),
       jsx(Muted, { text: 'Writes require confirmation: Retry re-arms a run that never wrote; Pause/Resume changes webhook delivery only; escalation, cancel and issue dependencies (declare or waive) use an exact host preview. Re-review and drain are not wired to this page yet (host CLI only). Data is this machine\'s run ledger; for PRs and reviews from GitHub, run: hermes dk stats --github' })
     ]
