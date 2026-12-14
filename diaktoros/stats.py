@@ -18,7 +18,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import config, findings as findings_mod, gate, run_supervisor, stats_shadow
+from . import config, findings as findings_mod, gate, provider_refusal, run_supervisor, stats_shadow
 from .config import prices
 from .state.ledger import read_only
 from .util import plain_number
@@ -78,12 +78,14 @@ def ledger(db: Path, repo: str, since: float, until: float | None = None) -> dic
     ran, waited = defaultdict(list), defaultdict(list)
     for row in rows:
         seat = seats.setdefault(row["seat"], {"turns": 0, "states": Counter(), "retried": 0,
-                                              "held": 0})
+                                              "held": 0, "refused": 0})
         seat["turns"] += 1
         seat["states"][row["state"]] += 1
         seat["retried"] += 1 if (row["retries"] or 0) > 0 else 0
         if row["state"] == "waiting" and str(row["error"] or "").startswith("held:"):
             seat["held"] += 1
+        # A turn whose last error is a model provider's refusal (#3025), so stats names it (#3094).
+        seat["refused"] += 1 if provider_refusal.refused(row["error"]) else 0
         start = row["launch_intent"]
         if start is None:
             continue
@@ -311,6 +313,10 @@ def _why(state: str, error) -> str:
     text = str(error or "")
     if state == "waiting" and text.startswith("held:"):
         return _clip(text, WHY_MAX)
+    if state in ("waiting", "failed") and provider_refusal.refused(text):
+        # #3094: the refusal is named, not the provider's words (``explain`` has those).
+        return ("waiting to retry: the model provider refused the turn" if state == "waiting"
+                else "failed: the model provider refused the turn — see explain")
     return {"waiting": "waiting to retry", "uncertain": "needs an operator: may have written",
             "failed": "failed: see explain", "pending": "queued", "claimed": "starting",
             "launching": "starting", "running": "running",
@@ -1090,6 +1096,21 @@ def _shadow_lines(data: dict) -> list[str]:
     return out
 
 
+def _turns_lines(turns: dict, was) -> list[str]:
+    """The digest's turns line and its table per seat: turns, failed, held and the turns a model
+    provider refused (#3094; an older report has no ``refused``)."""
+    out = [f"turns: {_trend(_total(turns), _total(was))} · failed "
+           f"{_trend(_total(turns, 'failed'), _total(was, 'failed'))} · "
+           f"held {sum(s['held'] for s in turns.values())} · "
+           f"refused {sum(s.get('refused', 0) for s in turns.values())}"]
+    if turns:
+        out += ["", *_table(["seat", "turns", "failed", "held", "refused"],
+                            [[seat, str(d["turns"]), str(d["states"].get("failed", 0)),
+                              str(d["held"]), str(d.get("refused", 0))]
+                             for seat, d in sorted(turns.items())])]
+    return out
+
+
 def report_text(data: dict) -> str:
     days = (data["until"] - data["since"]) / 86400
     out = [f"{data['repo']} (loop {data['loop']}) · {_day(data['since'])} → "
@@ -1169,14 +1190,7 @@ def report_text(data: dict) -> str:
             out.append(f"hunk check: {hunk['unguarded']} unguarded hunk(s) in "
                        f"{hunk['fixes_unguarded']} fix(es) · guarded {hunk['guarded']}"
                        f" · not checked {hunk['not checked']}")
-    turns, was = data["turns"] or {}, data["turns_before"]
-    out.append(f"turns: {_trend(_total(turns), _total(was))} · failed "
-               f"{_trend(_total(turns, 'failed'), _total(was, 'failed'))} · "
-               f"held {sum(s['held'] for s in turns.values())}")
-    if turns:
-        out += ["", *_table(["seat", "turns", "failed", "held"],
-                            [[seat, str(d["turns"]), str(d["states"].get("failed", 0)),
-                              str(d["held"])] for seat, d in sorted(turns.items())])]
+    out += _turns_lines(data["turns"] or {}, data["turns_before"])
     if found and found["models"]:
         rows = [[name, str(g["raised"]), str(g["fixed"]), str(g["withdrawn"]),
                  str(g["overruled"]), str(g["upheld"]),
