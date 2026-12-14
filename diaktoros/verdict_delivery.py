@@ -27,19 +27,20 @@ def _path(loop: dict, number: object):
 
 
 def _entry(entry) -> bool:
-    """Whether a record is one ``owe`` wrote: ``[review id, head, token, owed since]``."""
-    return (isinstance(entry, list) and len(entry) == 4 and isinstance(entry[2], str)
+    """Whether a record is one ``owe`` wrote: ``[review id, head, token, owed since, waiting]``,
+    the last being whether the gate's last answer was that a fix is already out."""
+    return (isinstance(entry, list) and len(entry) == 5 and isinstance(entry[2], str)
             and bool(entry[2]) and isinstance(entry[3], (int, float))
-            and not isinstance(entry[3], bool))
+            and not isinstance(entry[3], bool) and isinstance(entry[4], bool))
 
 
-_SETTLED = [False]      # this process, a gate: it reached a decision on the verdict it was sent
+_GATE = {"settled": False, "waiting": False}     # this process, a gate, on the event it has
 
 
 def begin() -> None:
     """A gate starts on an event: nothing is settled yet. Also what a gate calls when the
     decision it reached did not take effect (a ruling whose breach parked nothing)."""
-    _SETTLED[0] = False
+    _GATE.update(settled=False, waiting=False)
 
 
 def settle() -> None:
@@ -47,11 +48,19 @@ def settle() -> None:
     from here is its decision on it (a fix turn, a ruling, a hand-back, a hold). Before this
     point a silence may be the gate not knowing: receipts it could not read, a state it could
     not verify. That is not a decision, and the delivery stays owed (review of #3084, F6)."""
-    _SETTLED[0] = True
+    _GATE["settled"] = True
+
+
+def wait() -> None:
+    """The gate found a fix already out at this head and looked no further. Not a decision:
+    it has not checked this verdict for a ruling, so it must see it again once that fix has
+    ended (F10). Not a failure either: the record says the gate is waiting, so the sweep does
+    not report a gate that is not deciding (F9)."""
+    _GATE["waiting"] = True
 
 
 def settled() -> bool:
-    return _SETTLED[0]
+    return _GATE["settled"]
 
 
 def owe(loop: dict, number: object, review_id: object, head: str) -> str:
@@ -72,8 +81,18 @@ def owe(loop: dict, number: object, review_id: object, head: str) -> str:
         if _entry(entry) and entry[:2] == [review_id, head]:
             return entry[2]
         token = f"{time.time_ns():x}"
-        st.kv_set_strict(path, [review_id, head, token, time.time()])
+        st.kv_set_strict(path, [review_id, head, token, time.time(), False])
     return token
+
+
+def waiting(loop: dict, number: object, review_id: object, head: str) -> bool:
+    """Whether the gate's last answer to this verdict at this head was that a fix is already
+    out: owed still, and nothing is wrong."""
+    try:
+        entry = json.loads(_path(loop, number).read_text())
+    except Exception:
+        return False
+    return _entry(entry) and entry[:2] == [review_id, head] and entry[4]
 
 
 def owed_minutes(loop: dict, number: object, review_id: object, head: str,
@@ -110,18 +129,31 @@ def reads_failed() -> bool:
     return any(not failures._FACT_ERRORS.match(error[2]) for error in gh.failed_calls())
 
 
-def concluded(loop: dict, number: object, token: object) -> None:
-    """The fixer's gate decided the delivery ``token``: it is owed no longer. A later
-    delivery's record is left to its own event. Best effort: a removal that fails leaves the
-    verdict to be delivered again, which the gate answers again."""
+def answered(loop: dict, number: object, token: object) -> None:
+    """The fixer's gate ended cleanly on the delivery ``token``. Decided (``settle``, with no
+    failed read): the record goes, and it is owed no longer. Otherwise it stays owed, and says
+    whether the gate is waiting on a fix that is out (``wait``) or simply did not decide. A
+    later delivery's record is left to its own event. Best effort: a write that fails leaves
+    the verdict to be delivered again, which the gate answers again."""
+    concluded(loop, number, token,
+              decided=_GATE["settled"] and not reads_failed(), now_waiting=_GATE["waiting"])
+
+
+def concluded(loop: dict, number: object, token: object, *, decided: bool = True,
+              now_waiting: bool = False) -> None:
+    """``answered``, with the gate's answer given (a test's gate stand-in calls this)."""
     from . import state as state_mod
     from .util import log
     try:
         st, path = state_mod.state_for(loop), _path(loop, number)
         with st.locked():
             entry = st.kv_get(path, None)
-            if _entry(entry) and entry[2] == token:
+            if not (_entry(entry) and entry[2] == token):
+                return
+            if decided:
                 path.unlink()
+            elif entry[4] != now_waiting:
+                st.kv_set_strict(path, [*entry[:4], now_waiting])
     except Exception as exc:
         log(f"#{number}: its verdict's delivery not recorded as decided: "
             f"{type(exc).__name__}: {exc}")

@@ -775,10 +775,10 @@ def _rescued_fix(c: _Sweep, number: int, head: str, mins: float | None, latest: 
     if not (watch_mode.TEST or (past(mins, KICK_AFTER_MIN) and seen is not None
                                 and (c.now - seen) / 60 >= KICK_AFTER_MIN)):
         return False
-    if not watch_sweep_ingress.verdict_decided(c, number, head, latest):
-        return False                # #2966: on a sweep loop, never around the fixer's gate
     if fix_rescue.owed(c.loop, config.host_path("ledger"), number, head, latest) is not True:
         return False
+    if watch_sweep_ingress.back_to_the_gate(c, number, head):
+        return False                # #2966: on a sweep loop the gate queues it, never the sweep
     try:
         outcome = watch_sweep_ingress.while_armed(
             c, lambda: fix_rescue.queue(c.loop, number, head))
@@ -794,9 +794,11 @@ def _retried_fix(c: _Sweep, number: int, head: str, latest: dict) -> bool:
     """#2789: a fix turn at this head that ran out of steps and wrote nothing gets its one retry
     (``fix_retry``), pinned to the change request it answered, while that is still the latest
     verdict here and the fixer's daily cap has room. True when one was scheduled."""
+    if config.sweep_ingress(c.loop):
+        return False                # #2966: no fix turn is the sweep's own to queue there
     run_id = fix_retry.owed(c.loop, config.host_path("ledger"), number, head, latest)
-    if not (run_id and watch_sweep_ingress.verdict_decided(c, number, head, latest)):
-        return False                # #2966: on a sweep loop, never around the fixer's gate
+    if not run_id:
+        return False
     if not fix_retry.cap_room(c.loop):
         log(f"#{number} @ {head[:7]}: the fix turn that ran out of steps is not retried — the "
             "fixer's daily turn cap is reached")

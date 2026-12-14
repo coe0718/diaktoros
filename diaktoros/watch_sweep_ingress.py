@@ -59,8 +59,7 @@ import json
 import math
 import time
 
-from . import app_ingress, config, escalate_pending, review_kick, routes, verdict_delivery
-from . import watch_mode
+from . import app_ingress, config, review_kick, routes, verdict_delivery, watch_mode
 from .util import iso_epoch, log
 
 KEY = "sweep_armed_at"            # in the pause flag's file: epoch seconds of the arming
@@ -233,28 +232,32 @@ def asked(sweep, pr: dict, number: int, fresh: bool, head_postdates_arming: bool
 VERDICTS = "verdicts_delivered"    # in the watch: PR -> [review id, head] the gateway took
 
 
-def _verdict(sweep, number: int, head: str, latest: dict) -> tuple[bool, bool]:
-    """``(the gateway has taken this verdict at this head, the gate still owes it a decision)``."""
-    sent = (sweep.watch.get(VERDICTS) or {}).get(str(number))
-    return (isinstance(sent, list) and sent[:2] == [latest.get("id"), head],
-            verdict_delivery.owed(sweep.loop, number, latest.get("id"), head))
-
-
 def verdict_decided(sweep, number: int, head: str, latest: dict) -> bool:
-    """Whether the sweep's own enqueues of a fix turn may act on this change request (the owed
-    turn and the retry, ``watchdog._rescued_fix`` and ``_retried_fix``). On a webhook loop,
-    yes: they are a backstop behind GitHub's event. On a sweep loop, only once the fixer's gate
-    has had the verdict at this head and decided it. The gateway taking the event is not that:
-    the gate removes the delivery's record when it has decided (``verdict_delivery``), and not
-    when it crashed, ran out of time, could not read GitHub, or dropped the event because the
-    loop was paused."""
+    """Whether the fixer's gate has had this change request at this head and decided it: the
+    gateway took the event, and the gate removed the delivery's record (``verdict_delivery``).
+    Not when the gate crashed, ran out of time, could not read GitHub or tell, dropped the
+    event because the loop was paused, chose a ruling that did not park, or found a fix
+    already out, which it will look at again when that fix has ended."""
+    sent = (sweep.watch.get(VERDICTS) or {}).get(str(number))
+    return (isinstance(sent, list) and sent[:2] == [latest.get("id"), head]
+            and not verdict_delivery.owed(sweep.loop, number, latest.get("id"), head))
+
+
+def back_to_the_gate(sweep, number: int, head: str) -> bool:
+    """For ``watchdog._rescued_fix``, which has found a change request with no fix turn at the
+    head and nothing parked. False on a webhook loop: the sweep queues the turn itself, a
+    backstop behind GitHub's event (#2759). True on a sweep loop, where no fix turn is the
+    sweep's own to queue (review of #3084: each such enqueue skips a decision the gate makes).
+    The gate decided this verdict and no turn came of it, so its delivery is forgotten and the
+    next sweep hands the verdict to the gate again."""
     if not config.sweep_ingress(sweep.loop):
-        return True
-    taken, owed = _verdict(sweep, number, head, latest)
-    # An operator's pending escalation is the gate's to take at this verdict, however the
-    # gate answered an earlier delivery: "a fix is already out" is a decision, and if that fix
-    # ends without a push the retry must not be what answers the same verdict (F9).
-    return taken and not owed and not escalate_pending.get(sweep.st, number)
+        return False
+    sent = dict(sweep.watch.get(VERDICTS) or {})
+    if sent.pop(str(number), None) is not None:
+        sweep.watch[VERDICTS] = sent
+        log(f"#{number} @ {head[:7]}: decided by the fixer's gate, and no fix turn or ruling "
+            "came of it: handed to the gate again at the next sweep")
+    return True
 
 
 UNDECIDED_AFTER_MIN = 15     # owed this long, an undecided verdict is said as a stall
@@ -271,13 +274,14 @@ def deliver_verdict(sweep, pr: dict, number: int, head: str, reviews: list,
     """On a loop the sweep is the only ears of, hand the fixer's gate the change request at
     this head: the ``pull_request_review`` event GitHub would have sent (#2966).
 
-    None when the pull request is not the gate's to decide: another kind of loop, no change
-    request at the head, or one the gate has decided. From there it is in the sweep's hands as
-    on any loop (``watchdog._rescued_fix``). Otherwise a string, and the sweep does nothing
-    else with the pull request: the verdict is delivered now, or was delivered before and is
-    not decided yet, in which case it is delivered again. The string is ``""``, or the stall
-    to raise: an undecided verdict is safe and silent only for so long (review of #3084, F7),
-    since a gateway that refuses or loses the event runs no gate and so records no failure.
+    None when the sweep goes on to its own look at the pull request (``watchdog._stall_kind``):
+    another kind of loop, no change request at the head, one the gate has decided, or one the
+    gate is holding for a fix that is already out, which is delivered again here first so the
+    gate looks at it in full when that fix has ended. Otherwise a string, and the sweep does
+    nothing else with the pull request: the verdict is delivered now, or was delivered before
+    and is not decided yet, in which case it is delivered again. The string is ``""``, or the
+    stall to raise: an undecided verdict is safe and silent only for so long (review of #3084,
+    F7), since a gateway that refuses or loses the event runs no gate and so records no failure.
 
     The gate decides everything, as it does for a webhook: a ruling in place of a fix (an
     operator's pending escalation, a finding that names the PR's own work), the cap, a hold
@@ -310,6 +314,8 @@ def deliver_verdict(sweep, pr: dict, number: int, head: str, reviews: list,
                 if key in sweep.current_heads}   # open pull requests only
         sent[str(number)] = [rid, head]
         sweep.watch[VERDICTS] = sent
+    if verdict_delivery.waiting(loop, number, rid, head):
+        return None                          # a fix is out: the sweep's live-turn look is due
     owed = verdict_delivery.owed_minutes(loop, number, rid, head)   # refused: owed still
     return UNDECIDED if owed is not None and owed >= UNDECIDED_AFTER_MIN else ""
 

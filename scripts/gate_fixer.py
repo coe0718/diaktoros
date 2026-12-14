@@ -338,9 +338,7 @@ def _live_rejection(loop: dict, st, number: int, pr: dict, review: dict) -> tupl
                    if transition.hold(st, number, pr_head) else ""))
     prior = len(gate.verdicts(reviews, loop, exclude_id=review.get("id")))
     if st.inflight(f"fix:{number}:{pr_head}"):
-        # The verdict is established as the live one, and this is the gate's answer to it:
-        # decided, where a sweep delivered it (#2966; review of #3084, F9).
-        verdict_delivery.settle()
+        verdict_delivery.wait()       # #2966: not decided, not failing; seen again afterwards
         silence(f"a fix run for head {pr_head[:7]} is already out")
     return pr_head, prior
 
@@ -419,12 +417,13 @@ def _concluded(loop: dict, payload: dict) -> None:
     (#2966) and the gate got as far as deciding it, it is owed no longer
     (``verdict_delivery``). Not decided, and still owed: an event dropped because the loop was
     paused (``gate.context``), a crash, a GitHub read that failed (the gate's runner records
-    that as a failure whatever was printed), and any silence before the verdict was
-    established as the live one at the head (``settle``), which includes the gate not being
-    able to tell: host receipts it could not read, a state it could not verify."""
+    that as a failure whatever was printed), any silence before the verdict was established
+    as the live one at the head (``settle``), which includes the gate not being able to tell
+    (host receipts it could not read, a state it could not verify), a ruling that did not park
+    (``_unparked``), and a fix already out, which the record then says it is waiting on."""
     token = payload.get(verdict_delivery.FIELD)
-    if token and verdict_delivery.settled() and not verdict_delivery.reads_failed():
-        verdict_delivery.concluded(loop, gate.number_of(payload, gate.pr_of(payload)), token)
+    if token:
+        verdict_delivery.answered(loop, gate.number_of(payload, gate.pr_of(payload)), token)
 
 
 def _decide(loop: dict, st, payload: dict) -> None:

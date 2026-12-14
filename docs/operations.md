@@ -229,12 +229,19 @@ Three things differ from a webhook loop:
   first delivery is raised as that pull request's stall, since a gateway that refuses or loses
   the event runs no gate and so records no gate failure. The review after the fix arrives as
   any requested review does, above.
-- **The sweep's own fix turns stay a backstop.** As on any loop, a change request that still
-  has no fix turn fifteen minutes on is queued by the sweep itself, and a turn that ran out of
-  steps gets its one retry. On a sweep loop neither is queued for a verdict the gate has not
-  decided, and on a loop whose pause is a flag (the sweep, an App's webhook) neither is
-  queued while it is paused: the flag is read and the turn queued in one step that
-  `arm --pause` waits for.
+- **On a sweep loop only the gate queues a fix turn.** Elsewhere the sweep queues two itself,
+  as a backstop behind GitHub's event: the turn a change request still lacks fifteen minutes
+  on, and the one retry of a turn that ran out of steps. Both skip the gate's decisions, so a
+  sweep loop has neither. A change request the gate decided that has no fix turn fifteen
+  minutes on goes back to the gate, which decides again with whatever has changed since (an
+  escalation asked for in between is taken, not bypassed). While a fix turn is out at the
+  head, the gate looks no further and says so; the sweep keeps handing it the change request
+  until that turn has ended and the gate has decided, and reports no stall of the gate
+  meanwhile (the fixer's own stall, a turn that never pushes, is still raised). The retry of a
+  turn that ran out of steps is not made on a sweep loop yet.
+- **The sweep's own fix turns wait for a pause.** On a loop on an App's webhook, whose pause
+  is a flag as the sweep's is, neither of those two turns is queued while the loop is paused:
+  the flag is read and the turn queued in one step that `arm --pause` waits for.
 - The sweep also runs its checks for a red required check (`fix_ci`), a maintainer's comment
   that re-arms a fix, and issue triage on every loop. Those were built as a backstop behind
   webhooks; how promptly each acts with no webhook at all has not been measured.
