@@ -8,36 +8,44 @@ here, before that fallback: a refused turn's ``error`` names the refusal, and it
 most ``RETRIES`` times before it fails with that reason and a next step.
 
 ``MARKERS`` is data, not code: each entry is the kind of refusal it names and a pattern for the
-answer Hermes prints for it. Only Hermes's own answer counts (review of #3091, F2): ``hermes chat
--Q`` prints its tool previews to stdout as the turn goes and its final answer last, so a refusal is
-stdout *ending* with the refusal copy, its first line starting a line, and a one-line ``Provider
-said:``. The same words quoted in a tool's output, a diff or a test, with anything after them, are
-not a refusal; nor is anything on stderr, where Hermes never prints this answer. What the host
-appends after the turn's stdout (the proxy's last provider error) is not part of that answer (F3).
-Hermes passes the provider's explanation on unchanged, so it may run to several lines (F4): those
-count only when the turn's stderr ends with ``session_id: <id>``, the line Hermes writes there
-after printing its answer as it exits, so stdout's last write was that answer. A crash ends stderr
-with its traceback instead, and quoted refusal copy followed by more output stays an ordinary
-failure. A provider's words are redacted like the run's ``detail`` before they are clipped and kept
-(F1), their lines joined by spaces.
+answer Hermes prints for it. Only Hermes's own answer counts (review of #3091, F2, F5): ``hermes
+chat -Q`` writes nothing to stdout but its tool previews, every line of them led by ``│``, and
+then its final answer (Hermes's ``_configure_quiet_agent`` neutralizes every other stdout
+writer, and the gateway view prints nothing else when quiet; no recorded turn has another line
+before a preview). So the final answer is what follows the previews, and a refusal is a final
+answer that *begins* with the refusal copy and ends stdout with the provider's words. The same
+words quoted in a preview, in output before the answer, or after anything else in the answer are
+not a refusal, and nor is text a preview follows; nor is anything on stderr, where Hermes never
+prints this answer. What the host appends after the turn's stdout (the proxy's last provider
+error) is not part of that answer (F3); a stdout the host kept only the end of starts at the
+answer only when the cut fell inside the previews. Hermes passes the provider's explanation on
+unchanged, so it may run to several lines (F4): those count only when stderr ends with
+``session_id: <id>``, the line Hermes writes there after printing its answer as it exits. A
+crash ends stderr with its traceback instead. What no output can tell apart (F5): a final answer
+that itself begins with Hermes's exact refusal copy, a model quoting it word for word, reads as
+that refusal. A provider's words are redacted like the run's ``detail`` before they are clipped
+and kept (F1), their lines joined by spaces.
 A turn whose work was already recorded (#1361), or that has an error of its own, is left alone.
 """
 from __future__ import annotations
 
 import re
 
-# (what refused, the pattern of its answer up to the provider's text, which runs to the end of
-# stdout). Hermes answers a content-policy refusal with "⚠️ " + "<provider>'s safety filter refused
-# this request, so the model didn't answer. <next steps>" + "\n\nProvider said: <the provider's
-# text>" (agent/turn_failure_copy.py ``content_policy_copy``, from turn_truncation and
-# turn_recovery; the text is the response's content, reasoning or stop_details explanation, its
-# newlines kept), and ``-Q`` prints that answer last (hermes_cli/cli_single_query.py
-# ``_run_quiet_single_query``, hermes_cli/gateway_chat_view.py ``run``).
+# (what refused, the pattern of the start of its answer up to the provider's text, which runs to
+# the end of stdout). Hermes answers a content-policy refusal with "⚠️ " + "<provider>'s safety
+# filter refused this request, so the model didn't answer. <next steps>" + "\n\nProvider said:
+# <the provider's text>" (agent/turn_failure_copy.py ``content_policy_copy``, from
+# turn_truncation and turn_recovery; the text is the response's content, reasoning or
+# stop_details explanation, its newlines kept), and ``-Q`` prints that answer last
+# (hermes_cli/cli_single_query.py ``_run_quiet_single_query``, hermes_cli/gateway_chat_view.py
+# ``run``).
 MARKERS = (
     ("safety filter", re.compile(
-        r"(?:\A|\n)⚠️ ?[^\n]*?'s safety filter refused this request, so the model didn't "
+        r"⚠️ ?[^\n]*?'s safety filter refused this request, so the model didn't "
         r"answer\.[^\n]*\n\nProvider said:[ \t]*")),
 )
+# How every line of a tool preview starts on ``-Q`` stdout (the final answer follows them, F5).
+PREVIEW = "│"
 # What Hermes writes last on stderr when it exits after printing its answer: the same two sites
 # print f"\nsession_id: {id}" to stderr right after it. A provider's text of several lines counts
 # only then (F4).
@@ -49,18 +57,19 @@ PREFIX = "the model provider refused the turn"
 RETRIES = 1
 
 
-def classify(stdout: object, stderr: object = None) -> str | None:
+def classify(stdout: object, stderr: object = None, cut: bool = False) -> str | None:
     """The refusal Hermes answered with, ``"safety filter: <provider's words>"``, or None: only
-    when ``stdout`` ends with the answer, and, for words of several lines, ``stderr`` ends with
-    Hermes's exit line (see the module). The words are redacted before the cut."""
+    when the final answer on ``stdout`` (``cut``: only its end was kept) begins with the refusal
+    and ends with its words, and, for words of several lines, ``stderr`` ends with Hermes's exit
+    line (see the module). The words are redacted before the cut."""
     if not isinstance(stdout, str):
         return None
-    text = stdout.replace("\r\n", "\n").rstrip()
+    text = final_answer(stdout.replace("\r\n", "\n").rstrip(), cut)
     exited = isinstance(stderr, str) and EXITED.search(stderr.replace("\r\n", "\n").rstrip())
     for kind, pattern in MARKERS:
-        heads = list(pattern.finditer(text))
-        said = text[heads[-1].end():] if heads else ""
-        if not heads or ("\n" in said and not exited):
+        head = pattern.match(text) if text else None
+        said = text[head.end():] if head else ""
+        if not head or ("\n" in said and not exited):
             continue
         from . import selftest
         said = selftest.Redactor()(" ".join(said.split())).strip()
@@ -68,6 +77,24 @@ def classify(stdout: object, stderr: object = None) -> str | None:
             return kind
         return f"{kind}: {said if len(said) <= SAID_MAX else said[:SAID_MAX - 1] + '…'}"
     return None
+
+
+def final_answer(text: str, cut: bool = False) -> str | None:
+    """Hermes's final answer on a ``-Q`` turn's stdout ``text``: what follows its ``PREVIEW``
+    lines (and blank ones), or None when it is not known. A preview after other text means that
+    text was not the final answer. A ``cut`` stdout starts mid-line, so its first line is dropped,
+    and its answer's start is known only when the next line is still a preview."""
+    lines = text.split("\n")
+    if cut:
+        lines = lines[1:]
+        if not lines or not lines[0].startswith(PREVIEW):
+            return None
+    first = 0
+    while first < len(lines) and (lines[first].startswith(PREVIEW) or not lines[first].strip()):
+        first += 1
+    if any(line.startswith(PREVIEW) for line in lines[first:]):
+        return None
+    return "\n".join(lines[first:])
 
 
 def answer(observed: object) -> object:
@@ -114,7 +141,9 @@ def settle(supervisor, turn) -> None:
     #1361) and whose output carries a ``MARKERS`` refusal is touched."""
     if turn.rc in (None, 0) or turn.error is not None or turn.row is None:
         return
-    reason = classify(answer(turn.observed or {}), (turn.observed or {}).get("stderr"))
+    observed = turn.observed or {}
+    reason = classify(answer(observed), observed.get("stderr"),
+                      cut="stdout" in (observed.get("detail_cut") or ()))
     if reason is None:
         return
     try:

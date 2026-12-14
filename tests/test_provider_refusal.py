@@ -39,6 +39,10 @@ REASON = "safety filter: This content was flagged for possible cybersecurity ris
 EXITED = "\nsession_id: 20261214_101500_ab12cd\n"
 MULTI = REFUSED.replace("cybersecurity risk.", "cybersecurity risk.\n\nCategory: cyber\r\n  Detail: probe")
 MULTI_REASON = REASON + " Category: cyber Detail: probe"
+# The copy quoted in a tool's preview (a diff of a file holding it): every line "│"-led (F5).
+QUOTED = "".join(f"│ +{line}\n" for line in REFUSED.splitlines())
+# Review of #3091, F5: refusal copy, then the turn's ordinary final answer.
+ORDINARY = "ordinary final answer: could not finish\n"
 
 
 class Classify(unittest.TestCase):
@@ -72,8 +76,8 @@ class Classify(unittest.TestCase):
         for stderr in (EXITED, "⚠️ The model declined to respond (safety refusal)." + EXITED):
             with self.subTest(stderr=stderr[:20]):
                 self.assertEqual(provider_refusal.classify(PREVIEWS + MULTI, stderr), MULTI_REASON)
-        self.assertEqual(provider_refusal.classify("│ " + REFUSED + PREVIEWS + MULTI, EXITED),
-                         MULTI_REASON)                       # the last answer, not a quote of it
+        self.assertEqual(provider_refusal.classify(QUOTED + PREVIEWS + MULTI, EXITED),
+                         MULTI_REASON)                       # the answer, not a quote of it
         self.assertEqual(provider_refusal.classify(REFUSED, EXITED), REASON)
         long = MULTI.replace("Category", "\n".join(["y" * 50] * 6))
         self.assertLessEqual(len(provider_refusal.classify(long, EXITED)), len("safety filter: ") + 120)
@@ -89,6 +93,28 @@ class Classify(unittest.TestCase):
                  "RuntimeError: boom\n")):
             with self.subTest(stdout=stdout[-20:], stderr=stderr):
                 self.assertIsNone(provider_refusal.classify(stdout, stderr))
+
+    def test_only_a_final_answer_that_begins_with_the_refusal_is_one(self):
+        # Review of #3091, F5: Hermes's -Q stdout is its "│" tool previews, then its final answer;
+        # refusal copy anywhere but at that answer's start is output before it or quoted in it.
+        for stdout in (REFUSED + PREVIEWS + ORDINARY, PREVIEWS + REFUSED + PREVIEWS + ORDINARY,
+                       REFUSED + "\n" + PREVIEWS + MULTI.replace("⚠️ ", "quoted: "),
+                       QUOTED + ORDINARY, ORDINARY + REFUSED, PREVIEWS + ORDINARY + MULTI,
+                       PREVIEWS + "\n" + QUOTED):
+            for stderr in (EXITED, None):
+                with self.subTest(stdout=stdout[:30], stderr=stderr):
+                    self.assertIsNone(provider_refusal.classify(stdout, stderr))
+        self.assertEqual(provider_refusal.classify(PREVIEWS + "\n" + REFUSED, EXITED), REASON)
+
+    def test_a_cut_stdout_has_an_answer_start_only_when_cut_in_the_previews(self):
+        # A long turn's stdout is kept from its end (trusted_turn._kept): its first line is part
+        # of a line, so the answer's start is known only when a preview line follows it.
+        self.assertEqual(provider_refusal.classify("f a preview\n" + PREVIEWS + MULTI, EXITED,
+                                                   cut=True), MULTI_REASON)
+        for stdout in ("of an answer line\n" + MULTI, MULTI, REFUSED,
+                       "│ cut preview\n" + ORDINARY + REFUSED):
+            with self.subTest(stdout=stdout[:30]):
+                self.assertIsNone(provider_refusal.classify(stdout, EXITED, cut=True))
 
     def test_the_providers_words_are_redacted_before_they_are_cut(self):
         # Review of #3091, F1: a credential the provider echoed never reaches the error whole.
@@ -265,6 +291,35 @@ class Finish(unittest.TestCase):
                     self.assertEqual(got["state"], "waiting")
                     self.assertEqual(got["error"], "turn exited with status 1")
                     self.assertEqual(got["retries"], retries + 1)
+
+    def test_refusal_copy_before_an_ordinary_final_answer_keeps_its_retries(self):
+        # Review of #3091, F5, the reviewer's probe through ``_observe_exit`` and the real finish:
+        # refusal copy, then an ordinary final answer, with Hermes's exit line on stderr. A
+        # session_id says Hermes exited after its answer, not where the answer began, so the copy
+        # is not the answer and the exit keeps today's error and retries. A refusal after previews
+        # too long to keep whole is still named.
+        def observed(stdout, stderr=EXITED):
+            seen = {}
+            trusted_turn._observe_exit(
+                seen, SimpleNamespace(last_error=""),
+                SimpleNamespace(returncode=1, stdout=stdout, stderr=stderr),
+                SimpleNamespace(recorded=[]))
+            return seen
+        for out in (REFUSED + PREVIEWS + ORDINARY, PREVIEWS + MULTI + PREVIEWS + ORDINARY,
+                    QUOTED + ORDINARY, PREVIEWS + ORDINARY + REFUSED):
+            for retries in (0, provider_refusal.RETRIES):
+                with self.subTest(out=out[:30], retries=retries):
+                    got = self.finish(self.row(retries=retries), observed=observed(out))
+                    self.assertEqual(got["state"], "waiting")
+                    self.assertEqual(got["error"], "turn exited with status 1")
+                    self.assertEqual(got["retries"], retries + 1)
+        long = PREVIEWS * (40_000 // len(PREVIEWS)) + MULTI
+        seen = observed(long)
+        self.assertEqual(seen["detail_cut"], ["stdout"])            # only the end was kept
+        got = self.finish(self.row(retries=provider_refusal.RETRIES), observed=seen)
+        self.assertEqual(got["state"], "failed")
+        self.assertTrue(got["error"].startswith(
+            f"the model provider refused the turn ({MULTI_REASON})"), got["error"])
 
     def test_a_kills_note_is_no_part_of_the_answer(self):
         # F3, the other note the host appends: a killed turn's last activity. ``answer``
