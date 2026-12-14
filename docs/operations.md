@@ -218,16 +218,18 @@ Three things differ from a webhook loop:
   pause that lands while a sweep is running stops that sweep's remaining deliveries.
 - **A change request reaches the fixer's gate from the sweep too** (#2966). When the loop has
   a fixer, the sweep hands its gate the change request at a pull request's head, as the event
-  GitHub would have sent, at the first sweep that sees the verdict, once per verdict and head.
-  The gate decides everything it decides for a webhook: a fix turn, a ruling in its place (an
-  operator's pending escalation, a finding that names the pull request's own work), the cap,
-  the hold while fixer pushes are off, and it decides nothing while the loop is paused; a
-  delivery from before the last `arm` is made again. The review after the fix arrives as any
-  requested review does, above.
+  GitHub would have sent, at the first sweep that sees the verdict. The gate decides
+  everything it decides for a webhook: a fix turn, a ruling in its place (an operator's
+  pending escalation, a finding that names the pull request's own work), the cap, the hold
+  while fixer pushes are off. The gateway taking the event is not the gate deciding it, so
+  the delivery stays owed until the gate records that it decided, and every sweep delivers it
+  again until then: after a gate that crashed, ran out of time, could not read GitHub, or
+  dropped the event because the loop was paused when it ran. The review after the fix arrives
+  as any requested review does, above.
 - **The sweep's own fix turns stay a backstop.** As on any loop, a change request that still
   has no fix turn fifteen minutes on is queued by the sweep itself, and a turn that ran out of
   steps gets its one retry. On a sweep loop neither is queued for a verdict the gate has not
-  been handed, and on a loop whose pause is a flag (the sweep, an App's webhook) neither is
+  decided, and on a loop whose pause is a flag (the sweep, an App's webhook) neither is
   queued while it is paused: the flag is read and the turn queued in one step that
   `arm --pause` waits for.
 - The sweep also runs its checks for a red required check (`fix_ci`), a maintainer's comment

@@ -59,8 +59,8 @@ import json
 import math
 import time
 
-from . import app_ingress, config, review_kick, routes, watch_mode
-from .util import iso_epoch
+from . import app_ingress, config, review_kick, routes, verdict_delivery, watch_mode
+from .util import iso_epoch, log
 
 KEY = "sweep_armed_at"            # in the pause flag's file: epoch seconds of the arming
 
@@ -229,29 +229,41 @@ def asked(sweep, pr: dict, number: int, fresh: bool, head_postdates_arming: bool
                             or _owed(sweep, number, head))
 
 
-VERDICTS = "verdicts_delivered"    # in the watch: PR -> [review id, head, when]
+VERDICTS = "verdicts_delivered"    # in the watch: PR -> [review id, head] the gateway took
 
 
-def verdict_sent(sweep, number: int, head: str, latest: dict) -> bool:
-    """Whether the fixer's gate has been delivered this change request at this head, and the
-    loop has not been armed again since: a delivery the gate got while the loop was paused
-    decided nothing (``app_ingress.redrive_held``), so it is owed again after the ``arm``."""
+def _verdict(sweep, number: int, head: str, latest: dict) -> tuple[bool, bool]:
+    """``(the gateway has taken this verdict at this head, the gate still owes it a decision)``."""
     sent = (sweep.watch.get(VERDICTS) or {}).get(str(number))
-    if not (isinstance(sent, list) and sent[:2] == [latest.get("id"), head]):
-        return False
-    armed_at = snapshot(sweep.st)[1]
-    return armed_at is None or not isinstance(sent[2], (int, float)) or sent[2] >= armed_at
+    return (isinstance(sent, list) and sent[:2] == [latest.get("id"), head],
+            verdict_delivery.owed(sweep.loop, number, latest.get("id"), head))
+
+
+def verdict_decided(sweep, number: int, head: str, latest: dict) -> bool:
+    """Whether the sweep's own enqueues of a fix turn may act on this change request (the owed
+    turn and the retry, ``watchdog._rescued_fix`` and ``_retried_fix``). On a webhook loop,
+    yes: they are a backstop behind GitHub's event. On a sweep loop, only once the fixer's gate
+    has had the verdict at this head and decided it. The gateway taking the event is not that:
+    the gate removes the delivery's record when it has decided (``verdict_delivery``), and not
+    when it crashed, ran out of time, could not read GitHub, or dropped the event because the
+    loop was paused."""
+    if not config.sweep_ingress(sweep.loop):
+        return True
+    taken, owed = _verdict(sweep, number, head, latest)
+    return taken and not owed
 
 
 def deliver_verdict(sweep, pr: dict, number: int, head: str, reviews: list,
                     latest: dict | None) -> bool:
     """On a loop the sweep is the only ears of, hand the fixer's gate the change request at
-    this head: the ``pull_request_review`` event GitHub would have sent (#2966). True when the
-    gateway took it now. The gate decides everything, as it does for a webhook: a ruling in
-    place of a fix (an operator's pending escalation, a finding that names the PR's own work),
-    the cap, a hold while fixer pushes are off, the author's own turn on a review-only pull
-    request, and whether the loop is paused when it runs. Once per verdict and head; after
-    that the pull request is in the sweep's hands as on any loop (``watchdog._rescued_fix``)."""
+    this head: the ``pull_request_review`` event GitHub would have sent (#2966). True while the
+    verdict is the gate's to decide, so the sweep does nothing else with the pull request:
+    delivered now, or delivered before and not decided yet, in which case it is delivered
+    again. The gate decides everything, as it does for a webhook: a ruling in place of a fix
+    (an operator's pending escalation, a finding that names the PR's own work), the cap, a
+    hold while fixer pushes are off, the author's own turn on a review-only pull request, and
+    whether the loop is paused when it runs. False once it has decided: from there the pull
+    request is in the sweep's hands as on any loop (``watchdog._rescued_fix``)."""
     from . import gate, gh                # here: gate imports much more than this module needs
     loop = sweep.loop
     route = ((loop.get("seats") or {}).get("fixer") or {}).get("route")
@@ -259,20 +271,26 @@ def deliver_verdict(sweep, pr: dict, number: int, head: str, reviews: list,
             and gh.review_state(latest) == "CHANGES_REQUESTED"
             and gate.changes_at_head(reviews, loop, head)):
         return False
-    if verdict_sent(sweep, number, head, latest):
+    if verdict_decided(sweep, number, head, latest):
         return False
     if snapshot(sweep.st)[0] is not False:   # paused since this sweep began: nothing is sent
-        return False
+        return True
+    try:
+        token = verdict_delivery.owe(loop, number, latest.get("id"), head)
+    except Exception as exc:
+        log(f"#{number}: verdict not delivered to the fixer's gate, its record could not be "
+            f"written: {type(exc).__name__}: {exc}")
+        return True
     payload = {"repository": {"full_name": loop["repo"]}, "action": "submitted",
-               "review": latest, "pull_request": pr, "sender": latest.get("user") or {}}
-    if not routes.fire(route, "pull_request_review", payload, f"sweep-verdict-{number}",
-                       loop.get("host")):
-        return False                         # not recorded: the next sweep delivers it
-    sent = {key: value for key, value in (sweep.watch.get(VERDICTS) or {}).items()
-            if key in sweep.current_heads}   # open pull requests only
-    sent[str(number)] = [latest.get("id"), head, time.time()]
-    sweep.watch[VERDICTS] = sent
-    return True
+               "review": latest, "pull_request": pr, "sender": latest.get("user") or {},
+               verdict_delivery.FIELD: token}
+    if routes.fire(route, "pull_request_review", payload, f"sweep-verdict-{number}",
+                   loop.get("host")):
+        sent = {key: value for key, value in (sweep.watch.get(VERDICTS) or {}).items()
+                if key in sweep.current_heads}   # open pull requests only
+        sent[str(number)] = [latest.get("id"), head]
+        sweep.watch[VERDICTS] = sent
+    return True                              # refused: owed still, and the next sweep's
 
 
 def while_armed(sweep, queue):

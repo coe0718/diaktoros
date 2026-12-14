@@ -38,6 +38,7 @@ from diaktoros import (  # noqa: E402
     review_grant,
     ruled_round,
     transition,
+    verdict_delivery,
 )
 from diaktoros.util import log, silence  # noqa: E402
 
@@ -391,6 +392,27 @@ def main() -> None:
     a changes-requested verdict's fixer turn, ruling or hand-back. Every other path silences."""
     payload = json.load(sys.stdin)
     loop, st = gate.context(payload)
+    try:
+        _decide(loop, st, payload)
+    except SystemExit as stop:
+        if stop.code in (None, 0):
+            _concluded(loop, payload)
+        raise
+    _concluded(loop, payload)
+
+
+def _concluded(loop: dict, payload: dict) -> None:
+    """This event was decided, whatever the decision: when it is a verdict the sweep handed
+    over (#2966), it is owed no longer (``verdict_delivery``). Reached only past
+    ``gate.context``, which is where an event that arrives while the loop is paused is
+    dropped; not after a crash, and not when a GitHub read failed, which the gate's runner
+    records as a failure of this event whatever was printed."""
+    token = payload.get(verdict_delivery.FIELD)
+    if token and not verdict_delivery.reads_failed():
+        verdict_delivery.concluded(loop, gate.number_of(payload, gate.pr_of(payload)), token)
+
+
+def _decide(loop: dict, st, payload: dict) -> None:
     if isinstance(payload.get("check_suite"), dict):   # #681: a finished CI run, on its own path
         from diaktoros import ci_event
         ci_event.gate(loop, st, payload)

@@ -1,0 +1,78 @@
+"""A change request the sweep handed the fixer's gate, and whether the gate has decided it
+(#2966; the reviewer's half is ``review_kick.owe``, #2832).
+
+On a loop the sweep is the only ears of, the sweep delivers the verdict's event to the fixer's
+gate itself (``watch_sweep_ingress.deliver_verdict``). The gateway taking the event is not the
+gate deciding it: the gate may run later, crash, run out of its budget, or drop the event
+because the loop was paused when it ran. So the sweep records the delivery as owed before it
+sends it, the event carries the record's token, and the gate removes the record when it has
+decided, whatever it decided. Until then the sweep delivers again, and queues no fix turn of
+its own for that verdict: those enqueues skip the gate's decisions (review of #3084).
+
+One file per pull request, as ``review_kick`` keeps its own: one record's damage is not
+another's.
+"""
+from __future__ import annotations
+
+import json
+import time
+
+OWED = "verdict-owed"                    # under the loop's state directory
+FIELD = "diaktoros_verdict_delivery"     # in the event: this delivery's token
+
+
+def _path(loop: dict, number: object):
+    from . import state as state_mod      # here: state imports much more than this module needs
+    return state_mod.state_for(loop).dir / OWED / f"{int(number)}.json"
+
+
+def owe(loop: dict, number: object, review_id: object, head: str) -> str:
+    """Record, before the delivery, that the fixer's gate owes this verdict at this head a
+    decision; returns the token the event carries. It replaces the pull request's earlier
+    record: this is the delivery that counts now. Raises when it cannot be written, and a
+    delivery with no record is not made."""
+    from . import state as state_mod
+    st, token = state_mod.state_for(loop), f"{time.time_ns():x}"
+    with st.locked():
+        st.kv_set_strict(_path(loop, number), [review_id, head, token])
+    return token
+
+
+def owed(loop: dict, number: object, review_id: object, head: str) -> bool:
+    """Whether a delivery of this verdict at this head is still owed a decision. A record that
+    cannot be read or is malformed is: it is delivered again, and that ``owe`` replaces it."""
+    try:
+        entry = json.loads(_path(loop, number).read_text())
+    except FileNotFoundError:
+        return False
+    except Exception:
+        return True
+    if not (isinstance(entry, list) and len(entry) == 3 and isinstance(entry[2], str)):
+        return True
+    return entry[:2] == [review_id, head]
+
+
+def reads_failed() -> bool:
+    """Whether the gate running now has made a GitHub read that failed, as its runner will
+    judge it at the end (``gate.failures.run``, "incomplete"): a failure, not a fact such as a
+    404. Such an event is recorded as failed whatever the gate printed, so it is not decided."""
+    from . import gh
+    from .gate import failures
+    return any(not failures._FACT_ERRORS.match(error[2]) for error in gh.failed_calls())
+
+
+def concluded(loop: dict, number: object, token: object) -> None:
+    """The fixer's gate decided the delivery ``token``: it is owed no longer. A later
+    delivery's record is left to its own event. Best effort: a removal that fails leaves the
+    verdict to be delivered again, which the gate answers again."""
+    from . import state as state_mod
+    from .util import log
+    try:
+        st, path = state_mod.state_for(loop), _path(loop, number)
+        with st.locked():
+            entry = st.kv_get(path, None)
+            if isinstance(entry, list) and len(entry) == 3 and entry[2] == token:
+                path.unlink()
+    except Exception as exc:
+        log(f"#{number}: its verdict's delivery not recorded as decided: "
+            f"{type(exc).__name__}: {exc}")
