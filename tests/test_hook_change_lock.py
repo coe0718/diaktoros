@@ -11,6 +11,7 @@ Disposable config/state only.
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import errno
 import fcntl
+import os
 import subprocess
 import sys
 import threading
@@ -197,6 +198,52 @@ class HookChangeLockTests(unittest.TestCase):
                 arm_action.confirmed_perform(loop, "pause", confirmation)
         self.assertEqual([c for c in fake.calls if c[0] != "GET"], [])
         self.assertEqual(self.stored(), stored)
+
+    def lock_unopenable(self, where: str):
+        """The lock file can't be opened (ENOSPC), or its state directory can't be made."""
+        if where == "open":
+            def no_space(*_a, **_k):
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return patch.object(onboarding_record, "os", types.SimpleNamespace(
+                open=no_space, close=os.close, O_CREAT=os.O_CREAT, O_RDWR=os.O_RDWR))
+
+        def denied(*_a, **_k):
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return patch.object(onboarding_record.hostdirs, "ensure", denied)
+
+    def test_a_lock_that_cannot_be_opened_is_a_refusal_everywhere(self):
+        """#2124 review round 6, F5: ENOSPC opening the lock file, or EACCES making the state
+        directory, used to escape as a raw OSError. Every caller now gets the no-change
+        refusal: the CLI arm and pause exit 1, Desktop answers HookChangeUnlocked (409),
+        hook creation raises it (a ConfigError init reports), and nothing is written."""
+        for where in ("open", "state directory"):
+            with self.subTest(where):
+                fake = self.blind_arm()
+                stored = self.stored()
+                active = [h["active"] for h in fake.hooks.values()]
+                loop = config.load_id("widgets")
+
+                def as_owner(lp, login=None, _plan=arm_action.plan):
+                    return _plan(lp, "owner")
+                with patch.object(gh, "fetch", fake.fetch), \
+                        patch.object(arm_action, "plan", as_owner):
+                    confirmation = arm_action.plan(loop)["confirmation"]
+                fake.calls.clear()
+                with self.lock_unopenable(where):
+                    for pause in (False, True):
+                        rc, out = self.arm(fake, pause=pause, admin_token="owner")
+                        self.assertEqual(rc, 1, out)
+                        self.assertIn("hook-change lock for loop widgets could not be taken", out)
+                    with patch.object(gh, "fetch", fake.fetch), \
+                            patch.object(arm_action, "plan", as_owner), \
+                            self.assertRaises(onboarding_record.HookChangeUnlocked):
+                        arm_action.confirmed_perform(loop, "pause", confirmation)
+                    with patch.object(gh, "fetch", fake.fetch), \
+                            self.assertRaises(config.ConfigError):
+                        cli_common._install_hooks(loop, "owner")
+                self.assertEqual([c for c in fake.calls if c[0] != "GET"], [])
+                self.assertEqual(self.stored(), stored)
+                self.assertEqual([h["active"] for h in fake.hooks.values()], active)
 
     def hold(self) -> subprocess.Popen:
         """Another process holding widgets' hook-change lock until ``release``."""

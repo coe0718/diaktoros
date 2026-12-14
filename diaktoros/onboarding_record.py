@@ -261,15 +261,20 @@ def hook_change_lock(loop: dict):
     A concurrent change waits up to ``HOOK_CHANGE_WAIT_S``, then ``HookChangeBusy``: nothing
     was changed. A change nested in one this thread already holds could never get the lock, so
     it is refused at once. The record's own lock is taken inside this one, never around it.
-    A lock that can't be taken for any other reason (no ``flock``, ``ENOLCK``) is
-    ``HookChangeUnlocked``: nothing is changed unserialized. The generation token stays as a
+    A lock that can't be prepared, opened or taken for any other reason (no ``flock``,
+    ``ENOLCK``, ``ENOSPC``, a permission error) is ``HookChangeUnlocked``: nothing is changed unserialized. The generation token stays as a
     second guard. The lock file is empty and is left in place."""
-    root = hostdirs.ensure(config.state_dir(loop), 0o700)
-    lock = str(root / HOOK_CHANGE_LOCK)
+    try:                                 # #2124 review round 6, F5: no raw OSError escapes
+        lock = str(hostdirs.ensure(config.state_dir(loop), 0o700) / HOOK_CHANGE_LOCK)
+    except Exception as exc:  # noqa: BLE001 - any failure: refuse before anything changes
+        raise _unlocked(loop, exc) from None
     held = _HELD.paths
     if lock in held:
         raise HookChangeBusy(_busy(loop, "this command is already changing them"))
-    fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError as exc:               # ENOSPC, EACCES, a read-only state directory, ...
+        raise _unlocked(loop, exc) from None
     try:                                 # closing the descriptor releases the lock
         _take(fd, loop)
         held.add(lock)
@@ -294,12 +299,17 @@ def _take(fd: int, loop: dict) -> None:
                                      ) from None
             time.sleep(0.05)
         except OSError as exc:  # ENOLCK, no flock on this filesystem, ...: refuse (round 5, F1)
-            raise HookChangeUnlocked(
-                f"the hook-change lock for loop {loop.get('id') or '?'} could not be taken "
-                f"({type(exc).__name__}: {exc.strerror or exc}); no hook was changed. Without it "
-                "an earlier pause could land after a later arm's confirmation. Fix the loop's "
-                "state directory (a local filesystem with flock), then run the command again"
-            ) from None
+            raise _unlocked(loop, exc) from None
+
+
+def _unlocked(loop: dict, exc: Exception) -> HookChangeUnlocked:
+    """The refusal when the hook-change lock can't be prepared, opened or taken."""
+    why = getattr(exc, "strerror", None) or str(exc)
+    return HookChangeUnlocked(
+        f"the hook-change lock for loop {loop.get('id') or '?'} could not be taken "
+        f"({type(exc).__name__}: {why}); no hook was changed. Without it an earlier pause could "
+        "land after a later arm's confirmation. Fix the loop's state directory (a local, "
+        "writable filesystem with flock), then run the command again")
 
 
 def _busy(loop: dict, how: str) -> str:

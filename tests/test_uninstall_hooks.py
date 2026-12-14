@@ -303,6 +303,29 @@ class UninstallRefusalTest(Base):
         self.assertEqual(record.read_text(), stored)
         self.assertIn("hermes dk uninstall --loop widgets", out)
 
+    def test_a_hook_lock_that_cannot_be_opened_refuses_the_uninstall(self):
+        """#2124 review round 6, F5: ENOSPC opening the hook-change lock is a refusal (exit 2,
+        nothing deleted, the record untouched), not a raw OSError out of uninstall."""
+        import os as real_os
+        import types
+        from unittest.mock import patch
+        from diaktoros import onboarding_record
+        record = self.recorded_arm()
+        stored, ids = record.read_text(), sorted(hook["id"] for hook in self.hooks())
+
+        def no_space(*_a, **_k):
+            raise OSError(28, "No space left on device")
+        fake_os = types.SimpleNamespace(open=no_space, close=real_os.close, O_CREAT=real_os.O_CREAT,
+                                        O_RDWR=real_os.O_RDWR)
+        with patch.object(onboarding_record, "os", fake_os):
+            rc, out = self.cli("uninstall", "--loop", "widgets")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("hook-change lock for loop widgets could not be taken", out)
+        self.assertIn("No space left on device", out)
+        self.assertEqual(sorted(hook["id"] for hook in self.hooks()), ids)
+        self.assertTrue(LOOP_FILE.exists())
+        self.assertEqual(record.read_text(), stored)
+
     def test_an_arm_started_inside_an_uninstall_changes_nothing(self):
         """#2124 review round 4, F1: uninstall supersedes the record, then deletes the hooks.
         An arm begun in between (here at the start of the deletion) is refused before it
