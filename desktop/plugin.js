@@ -58,9 +58,16 @@ const DEPS_ACTIONS = ['depends', 'waive']
 let rest = null
 let storage = null
 let disposeRegistration = null
-// Cheap server reads only. Never invalidate the client focus handoff or the expensive doctor
-// sweep: local socket changes are not a reason to repeat token/GitHub diagnostics.
-const SERVER_QUERIES = ['now', 'overview', 'loops', 'pr', 'stats', 'settings', 'hooks', 'records']
+// What a socket hint refreshes (#3036). The hint does not say what changed, and while a worker
+// runs one comes every 5 s. The views a run changes follow every hint, and so does loop
+// discovery: a hint may be a removed or broken loop, and controls must not act on the old read.
+// Settings and hooks change rarely: a hint refreshes them at once, then at most once per
+// HINT_GAP_MS, with a hint inside that gap answered when it ends, never dropped. Stats has its
+// minute poll and Refresh. Loops and settings also poll, for a client with no socket.
+// Never the client focus handoff or the doctor sweep (token/GitHub diagnostics).
+const HINT_QUERIES = ['now', 'overview', 'pr', 'records', 'loops']
+const GAPPED_QUERIES = ['settings', 'hooks']
+const HINT_GAP_MS = 30000
 // The status chip reports the loop it highlights and the page must open that loop, but the SDK
 // hands a route's render no location. Both halves live in this one file and share the app's query
 // cache, so the chip writes the loop here and the page observes it: the handoff works when the
@@ -84,7 +91,7 @@ function useLoops() {
     if (!Array.isArray(data?.loops) || data.loops.some(loop => !loop || typeof loop.id !== 'string' || !loop.id ||
       (loop.unreadable !== undefined && typeof loop.unreadable !== 'boolean'))) throw invalidResponse('loops')
     return data
-  }, staleTime: 60000 })
+  }, staleTime: 60000, refetchInterval: 60000 })
 }
 
 function useNow(loop) {
@@ -633,7 +640,7 @@ function Muted({ text }) {
  *  backend says retry would re-arm carries the page's one write control (issue 371). The page decides
  *  nothing about eligibility itself: the verdict, the target head and the reason a row has no
  *  button all come from the backend, and the reason is shown on hover rather than invented. */
-function RunRow({ run, onOpen, onRetry }) {
+function RunRow({ run, onOpen, onRetry, retryBlocked = false }) {
   const retry = run.retry
   const canRetry = !!(retry && retry.eligible)
   return jsxs('div', {
@@ -663,6 +670,7 @@ function RunRow({ run, onOpen, onRetry }) {
             size: 'xs',
             variant: 'ghost',
             title: 'Re-arm this run — you will be asked to confirm',
+            disabled: retryBlocked,
             onClick: () => onRetry(run),
             children: 'Retry'
           })
@@ -1205,7 +1213,7 @@ function settingValue(key, value) {
 
 function Settings() {
   const query = useQuery({ queryKey: [ID, 'settings'], queryFn: async () => validateSettings(await call('/settings')),
-    staleTime: 120000, refetchOnWindowFocus: false })
+    staleTime: 120000, refetchInterval: 120000, refetchOnWindowFocus: false })
   const state = useViewState(query, !!query.data && !Object.keys(query.data.plugin.schema).length && !query.data.loops.length)
   const p = query.data?.plugin
   const row = (label, value) => jsxs('div', { className: 'flex min-w-0 flex-col gap-1', children: [
@@ -1694,7 +1702,7 @@ function waiverRows(waivers) {
 
 function Dependencies({ loop, known }) {
   // Its own key and policy: GitHub is read per prerequisite, so no polling, no socket
-  // invalidation (not in SERVER_QUERIES) and no focus refetch; Refresh asks again.
+  // invalidation (not in HINT_QUERIES or GAPPED_QUERIES) and no focus refetch; Refresh asks again.
   const query = useQuery(depsQuery(loop, !!loop && known))
   const data = known && query.data?.loop === loop ? query.data : null
   const state = useViewState(query, !!data && data.available && data.total === 0, DEPS_STALE_MS)
@@ -1934,13 +1942,19 @@ function Page() {
   // never a verified-empty "nothing running".
   const nowNoLedger = now.data?.available === false
   const nowDisplayState = nowNoLedger ? 'unavailable' : nowState
+  // Every write control acts only on a verified loop read that still names the selected loop, and
+  // not while discovery is read again (#3036): a hint may mean the loop was removed or broke.
+  const discoveryCurrent = loopsState === 'verified' && list.some(item => item.id === loop)
+  const discoveryOk = discoveryCurrent && !loops.isFetching
+  const retryDiscovery = useRef(false)
+  retryDiscovery.current = discoveryOk
 
   // Every Retry click goes through the SDK's ConfirmDialog, which names the real target: the loop,
   // PR, seat and head the backend would re-arm. The handler throws the backend's own refusal so the
   // dialog keeps it in view; on success the page shows the host's answer and the state read back,
   // and invalidates the reads that are now out of date.
   const askRetry = run => {
-    if (!run.retry || !run.retry.eligible) return
+    if (!run.retry || !run.retry.eligible || !retryDiscovery.current) return
     retrySeq.current++
     setRetryAnswer(null)
     const target = { loop, pr: run.pr, seat: run.seat, head: run.retry.head, state: run.state,
@@ -1958,6 +1972,8 @@ function Page() {
     // A dialog a stale callback still holds, closed, replaced or left by a loop switch, sends
     // nothing, also after a return to its loop (#3037).
     if (!target || target !== openRetry.current || retryInFlight.current) return
+    // Discovery changed or is being read again since the dialog opened: send nothing (#3036).
+    if (!retryDiscovery.current) throw new Error('The loop list is being read again. Confirm once it has loaded.')
     retryInFlight.current = true
     const attempt = ++retrySeq.current
     const answered = (kind, text, runs = '') => {
@@ -2109,7 +2125,8 @@ function Page() {
                   children: runs.map(run => jsx(RunRow, {
                     run,
                     onOpen: pr => setOpenPr({ loop, pr }),
-                    onRetry: askRetry
+                    onRetry: askRetry,
+                    retryBlocked: !discoveryOk
                   }, run.pr + run.seat + run.head + run.state))
                 }),
                 jsx(Muted, { text: 'Click a row for what would move it. Retry re-arms a failed run that never wrote; it asks first.' })
@@ -2120,8 +2137,8 @@ function Page() {
         })
       }),
       jsx(SeatTurns, { loop, since }),
-      jsx(ActionsControl, { loop, discoveryCurrent: loopsState === 'verified' && list.some(item => item.id === loop), discoveryReading: !!loops.isFetching }),
-      jsx(HooksControl, { loop, discoveryCurrent: loopsState === 'verified' && list.some(item => item.id === loop), discoveryReading: !!loops.isFetching }),
+      jsx(ActionsControl, { loop, discoveryCurrent, discoveryReading: !!loops.isFetching }),
+      jsx(HooksControl, { loop, discoveryCurrent, discoveryReading: !!loops.isFetching }),
       jsx(Health, { loop }),
       jsx(Muted, { text: 'Writes require confirmation: Retry re-arms a run that never wrote; Pause/Resume changes webhook delivery only; escalation, cancel and issue dependencies (declare or waive) use an exact host preview. Re-review and drain are not wired to this page yet (host CLI only). Data is this machine\'s run ledger; for PRs and reviews from GitHub, run: hermes dk stats --github' })
     ]
@@ -2185,15 +2202,27 @@ export default {
     // The SDK owns reconnect/backoff and is a no-op on OAuth remotes. Polling remains enabled.
     // The server sends this same hint on every connect, repairing changes missed while offline.
     // No view data comes over the socket: active observers re-read their validated REST queries.
+    let gap = null
+    let gapHint = false
+    const refresh = kinds => queryClient.invalidateQueries({ queryKey: [ID],
+      predicate: query => kinds.includes(query.queryKey[1]) })
+    const refreshGapped = () => {
+      gapHint = false
+      refresh(GAPPED_QUERIES)
+      gap = setTimeout(() => { gap = null; if (gapHint && !disposed) refreshGapped() }, HINT_GAP_MS)
+    }
     const closeSocket = ctx.socket('/events', message => {
       if (disposed || !message || typeof message !== 'object' || Array.isArray(message) ||
           message.event !== 'invalidate' || message.version !== 1 || Object.keys(message).length !== 2) return
-      queryClient.invalidateQueries({ queryKey: [ID],
-        predicate: query => SERVER_QUERIES.includes(query.queryKey[1]) })
+      refresh(HINT_QUERIES)
+      if (gap === null) refreshGapped()
+      else gapHint = true
     })
     const dispose = () => {
       if (disposed) return
       disposed = true
+      clearTimeout(gap)
+      gap = null
       closeSocket()
       unsubscribe()
       freshness = new WeakMap()
