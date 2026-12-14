@@ -1,11 +1,15 @@
 """CI's apt installs retry a bad mirror answer before failing the job (#2678). On 2026-11-24 two
 jobs went red at "Install bubblewrap" with apt exit 100 before any test ran (#2674's verticals,
-#2655's unit 3.14 2/3).
+#2655's unit 3.14 2/3). The runner's own extra sources then failed it three more ways (#2856): an
+update that read only packages.microsoft.com, one that hung, and that source refusing with 403.
+So apt reads only the runner's Ubuntu sources, an attempt is judged by whether the packages have a
+candidate and install, and each attempt is bounded by ``timeout``.
 
 Every install goes through ``tools/apt_install.sh``, and that script is run here for real with a
-stubbed ``sudo`` (failing the first N updates or installs with apt's exit 100) and a stubbed
-``sleep`` (recording its delay), so retries, delay, warnings and exhaustion are all observed, with
-no network and no wait. The workflows are read as text, like test_ci_timeouts, and each step
+stubbed ``sudo`` (failing the first N updates or installs with apt's exit 100, or answering
+``apt-cache policy`` with no candidate), a stubbed ``timeout`` (reporting a hung update as 124) and
+a stubbed ``sleep`` (recording its delay), against a fixture ``APT_ETC``, so sources, retries,
+delays, warnings and exhaustion are all observed, with no network and no wait. The workflows are read as text, like test_ci_timeouts, and each step
 that runs the script has its ``run:`` block executed as GitHub runs it, so a step that masks the
 script's failure (``|| true``, ``set +e``, ``continue-on-error``) fails here (review of #2679, F3).
 """
@@ -22,28 +26,80 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 SCRIPT = ROOT / "tools" / "apt_install.sh"
 
-SUDO = """#!/usr/bin/env bash
+# apt-get update / install and apt-cache policy, by their verb (the -o options come before it).
+# The SourceParts directory apt was given is listed into ``parts`` while it still exists.
+SUDO = r"""#!/usr/bin/env bash
 echo "$*" >> "$STUB_DIR/calls"
-kind=$2
-count="$STUB_DIR/$kind.count"
+verb="" rest=()
+for arg in "$@"; do
+  if [ -n "$verb" ]; then rest+=("$arg"); continue; fi
+  case "$arg" in
+    update|install|policy) verb=$arg ;;
+    Dir::Etc::SourceParts=*) echo "$(ls "${arg#*=}" | tr '\n' ' ')" >> "$STUB_DIR/parts" ;;
+  esac
+done
+count="$STUB_DIR/$verb.count"
 n=$(( $(cat "$count" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$count"
-limit_var="FAIL_${kind^^}"
-[ "$n" -le "${!limit_var:-0}" ] && exit 100
+case "$verb" in
+  policy)
+    candidate=2.0
+    [ "$n" -le "${NO_CANDIDATE:-0}" ] && candidate="(none)"
+    for pkg in "${rest[@]}"; do
+      printf '%s:\n  Installed: (none)\n  Candidate: %s\n' "$pkg" "$candidate"
+    done ;;
+  update) [ "$n" -le "${FAIL_UPDATE:-0}" ] && exit 100 ;;
+  install) [ "$n" -le "${FAIL_INSTALL:-0}" ] && exit 100 ;;
+esac
 exit 0
+"""
+# timeout -k K DURATION CMD...: records DURATION; the first HANG_UPDATE updates "hang" (124).
+TIMEOUT = r"""#!/usr/bin/env bash
+while [ "${1#-}" != "$1" ]; do [ "$1" = -k ] && shift; shift; done
+echo "$1" >> "$STUB_DIR/timeouts"
+shift
+case " $* " in
+  *" update "*)
+    n=$(( $(cat "$STUB_DIR/hang.count" 2>/dev/null || echo 0) + 1 ))
+    echo "$n" > "$STUB_DIR/hang.count"
+    [ "$n" -le "${HANG_UPDATE:-0}" ] && exit 124 ;;
+esac
+exec "$@"
 """
 SLEEP = """#!/usr/bin/env bash
 echo "$1" >> "$STUB_DIR/sleeps"
 """
 # For a workflow step: apt always fails (or always succeeds with APT_OK=1); any other sudo command
 # (the step's sysctl lines) is recorded, which shows the step went on after the install.
-STEP_SUDO = """#!/usr/bin/env bash
-if [ "$1" = apt-get ]; then
-  [ "${APT_OK:-0}" = 1 ] && exit 0
-  exit 100
-fi
+STEP_SUDO = r"""#!/usr/bin/env bash
+case "$1" in
+  apt-get) [ "${APT_OK:-0}" = 1 ] && exit 0; exit 100 ;;
+  apt-cache)
+    [ "${APT_OK:-0}" = 1 ] && printf 'bubblewrap:\n  Candidate: 2.0\n'
+    exit 0 ;;
+esac
 echo "$*" >> "$STUB_DIR/after"
 """
+UBUNTU_SOURCES = """Types: deb
+URIs: http://archive.ubuntu.com/ubuntu/
+Suites: noble noble-updates
+Components: main universe
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+"""
+MICROSOFT = "deb [arch=amd64] https://packages.microsoft.com/ubuntu/24.04/prod noble main\n"
+MIRRORED = "deb mirror+file:/etc/apt/apt-mirrors.txt noble main restricted universe\n"
+
+
+def apt_etc(root, main="", **parts):
+    """A fixture /etc/apt: ``sources.list`` holding ``main``, and each ``parts`` file under
+    sources.list.d (``ubuntu_sources`` names ``ubuntu.sources``)."""
+    etc = pathlib.Path(root) / "etc-apt"
+    (etc / "sources.list.d").mkdir(parents=True, exist_ok=True)
+    (etc / "sources.list").write_text(main)
+    for name, body in parts.items():
+        name = name.replace("_list", ".list").replace("_sources", ".sources").replace("_", "-")
+        (etc / "sources.list.d" / name).write_text(body)
+    return etc
 STEP_ITEM = re.compile(r"^(\s*)- ")
 
 
@@ -123,55 +179,119 @@ class Workflows(unittest.TestCase):
                             self.assertFalse(ran_on, f"{where}: went on past a failed install")
 
 
+def verbs(calls):
+    return [next(w for w in call.split() if w in ("update", "install", "policy")) for call in calls]
+
+
 class Script(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
         self.addCleanup(temp.cleanup)
         self.stubs = pathlib.Path(temp.name)
-        for name, body in (("sudo", SUDO), ("sleep", SLEEP)):
+        for name, body in (("sudo", SUDO), ("sleep", SLEEP), ("timeout", TIMEOUT)):
             (self.stubs / name).write_text(body)
             (self.stubs / name).chmod(0o755)
+        self.etc = apt_etc(self.stubs, ubuntu_sources=UBUNTU_SOURCES, microsoft_prod_list=MICROSOFT)
 
-    def run_script(self, *packages, fail_update=0, fail_install=0):
+    def lines(self, name):
+        path = self.stubs / name
+        return path.read_text().splitlines() if path.exists() else []
+
+    def run_script(self, *packages, fail_update=0, fail_install=0, no_candidate=0, hang_update=0,
+                   etc=None):
+        for name in ("calls", "sleeps", "parts", "timeouts", "update.count", "install.count",
+                     "policy.count", "hang.count"):
+            (self.stubs / name).unlink(missing_ok=True)
         env = {**os.environ, "PATH": f"{self.stubs}:{os.environ.get('PATH', '/usr/bin:/bin')}",
                "STUB_DIR": str(self.stubs), "FAIL_UPDATE": str(fail_update),
-               "FAIL_INSTALL": str(fail_install)}
+               "FAIL_INSTALL": str(fail_install), "NO_CANDIDATE": str(no_candidate),
+               "HANG_UPDATE": str(hang_update), "APT_ETC": str(etc or self.etc)}
         done = subprocess.run(["bash", str(SCRIPT), *packages], env=env, capture_output=True,
                               text=True, timeout=30)
-
-        def lines(name):
-            path = self.stubs / name
-            return path.read_text().splitlines() if path.exists() else []
-        return done.returncode, done.stdout + done.stderr, lines("calls"), lines("sleeps")
+        return done.returncode, done.stdout + done.stderr, self.lines("calls"), self.lines("sleeps")
 
     def test_a_first_success_installs_once_with_no_wait(self):
         rc, out, calls, sleeps = self.run_script("bubblewrap", "jq")
         self.assertEqual((rc, sleeps), (0, []))
-        self.assertEqual(calls, ["apt-get update -q", "apt-get install -yq bubblewrap jq"])
+        self.assertEqual(verbs(calls), ["update", "policy", "install"])
+        self.assertTrue(calls[2].endswith("install -yq bubblewrap jq"), calls)
+        self.assertTrue(calls[1].endswith("policy bubblewrap jq"), calls)
         self.assertNotIn("::warning::", out)
 
-    def test_two_failed_updates_are_retried_after_the_delay(self):
-        rc, out, calls, sleeps = self.run_script("bubblewrap", fail_update=2)
-        self.assertEqual((rc, sleeps), (0, ["15", "15"]))
-        self.assertEqual(out.count("::warning::"), 2, out)
-        self.assertEqual([c.split()[1] for c in calls], ["update", "update", "update", "install"])
+    def test_each_apt_call_is_bounded(self):
+        # #2856: a hung update ran into the job's 30-minute limit; now apt gives up on a mirror
+        # itself, and ``timeout`` ends a command that still hangs.
+        _, _, calls, _ = self.run_script("bubblewrap")
+        for call in calls:
+            for option in ("Acquire::http::Timeout=30", "Acquire::https::Timeout=30",
+                           "Acquire::Retries=2"):
+                self.assertIn(option, call)
+        self.assertEqual(self.lines("timeouts"), ["300", "300"])      # the update and the install
+
+    def test_a_source_that_fails_the_update_fails_nothing_when_the_packages_resolve(self):
+        # #2856: packages.microsoft.com answered 403, ``apt-get update`` exited 100 three times, and
+        # the job failed though the Ubuntu archive had updated every time.
+        rc, out, calls, sleeps = self.run_script("bubblewrap", fail_update=3)
+        self.assertEqual((rc, sleeps), (0, []))
+        self.assertEqual(verbs(calls), ["update", "policy", "install"])
+        self.assertIn("::warning::apt-get update exited 100", out)
+        self.assertNotIn("::error::", out)
+
+    def test_an_index_without_the_archive_is_said_and_retried_with_a_growing_wait(self):
+        # #2856: ``apt-get update`` exited 0 having read only packages.microsoft.com, and the
+        # install said "Unable to locate package bubblewrap".
+        rc, out, calls, sleeps = self.run_script("bubblewrap", no_candidate=2)
+        self.assertEqual((rc, sleeps), (0, ["15", "45"]))
+        self.assertEqual(out.count("the package index does not hold the Ubuntu archive: no "
+                                   "candidate for bubblewrap"), 2, out)
+        self.assertEqual(verbs(calls), ["update", "policy"] * 2 + ["update", "policy", "install"])
+
+    def test_a_hung_update_is_a_failed_attempt_that_is_retried(self):
+        rc, out, calls, sleeps = self.run_script("bubblewrap", hang_update=1)
+        self.assertEqual((rc, sleeps), (0, ["15"]))
+        self.assertIn("::warning::apt-get update did not finish within 300s", out)
+        self.assertEqual(verbs(calls), ["update", "policy", "install"])   # the hung one never ran
 
     def test_two_failed_installs_are_retried_with_a_fresh_update_each_time(self):
         rc, out, calls, sleeps = self.run_script("bubblewrap", fail_install=2)
-        self.assertEqual((rc, sleeps), (0, ["15", "15"]))
-        self.assertEqual(out.count("::warning::"), 2, out)
-        self.assertEqual([c.split()[1] for c in calls], ["update", "install"] * 3)
+        self.assertEqual((rc, sleeps), (0, ["15", "45"]))
+        self.assertEqual(out.count("::warning::apt attempt"), 2, out)
+        self.assertEqual(verbs(calls), ["update", "policy", "install"] * 3)
 
-    def test_the_third_failure_fails_the_step_without_a_last_wait(self):
-        for kind in ("update", "install"):
+    def test_the_third_failure_fails_the_step_with_the_evidence_and_no_last_wait(self):
+        for kind in ("no_candidate", "fail_install", "hang_update"):
             with self.subTest(kind=kind):
-                for name in ("calls", "sleeps", "update.count", "install.count"):
-                    (self.stubs / name).unlink(missing_ok=True)
-                rc, out, calls, sleeps = self.run_script("bubblewrap", **{f"fail_{kind}": 3})
-                self.assertEqual((rc, sleeps), (1, ["15", "15"]))
-                self.assertEqual(out.count("::warning::"), 2, out)
+                rc, out, calls, sleeps = self.run_script("bubblewrap", **{kind: 3})
+                self.assertEqual((rc, sleeps), (1, ["15", "45"]))
+                self.assertEqual(out.count("::warning::apt attempt"), 2, out)
                 self.assertIn("::error::apt failed 3 times", out)
-                self.assertEqual(sum(c.split()[1] == kind for c in calls), 3)
+                # What apt saw is in the log: the sources it read and left out, and its policy.
+                self.assertIn("apt evidence: sources used: sources.list ubuntu.sources; left out: "
+                              "microsoft-prod.list", out)
+                self.assertEqual(verbs(calls)[-1], "policy")
+                self.assertLess(out.index("Candidate:", out.index("apt evidence")),
+                                out.index("::error::"))
+
+    def test_apt_reads_only_the_ubuntu_sources(self):
+        rc, out, _, _ = self.run_script("bubblewrap")
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.lines("parts"), ["ubuntu.sources "] * 3)   # update, policy, install
+        self.assertIn("left out: microsoft-prod.list", out)
+        # The runner's archive through its mirror list in the main sources.list: no part needed.
+        etc = apt_etc(self.stubs / "mirrored", main=MIRRORED, microsoft_prod_list=MICROSOFT,
+                      commented_list="# deb http://archive.ubuntu.com/ubuntu noble main\n")
+        rc, out, _, _ = self.run_script("bubblewrap", etc=etc)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.lines("parts"), [""] * 3)
+        self.assertIn("left out: commented.list microsoft-prod.list", out)
+        self.assertNotIn("::warning::", out)
+
+    def test_with_no_ubuntu_source_found_apt_reads_all_of_its_own(self):
+        etc = apt_etc(self.stubs / "bare", main="# nothing here\n", microsoft_prod_list=MICROSOFT)
+        rc, out, calls, _ = self.run_script("bubblewrap", etc=etc)
+        self.assertEqual(rc, 0)
+        self.assertIn("::warning::no Ubuntu apt source found", out)
+        self.assertFalse(any("SourceParts" in call for call in calls), calls)
 
     def test_no_package_is_a_usage_error_before_any_apt_call(self):
         rc, out, calls, _ = self.run_script()
