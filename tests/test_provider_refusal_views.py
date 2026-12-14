@@ -105,6 +105,19 @@ class Stats(Ledger):
                          if line.startswith("seat") and "refused" in line)
         self.assertEqual(row.split()[-1], "1", (head, row))
 
+    def test_dk_stats_text_and_html_show_the_refused_column(self):
+        # Vex on #3108, F1: ``dk stats`` prints ``stats.text`` and writes ``stats.as_html``.
+        self.run_row("failed", FINAL)
+        self.run_row("failed", CRASH, head="b" * 40)
+        report = stats.collect({"repo": REPO, "id": "widgets"}, self.db, time.time() - 86400,
+                               False)
+        lines = stats.text(report).splitlines()
+        head = next(i for i, line in enumerate(lines) if line.startswith("seat") and "retried" in line)
+        cells = dict(zip(lines[head].split(), lines[head + 1].split()))
+        self.assertEqual((cells["refused"], cells["failed"]), ("1", "2"), lines[head:head + 2])
+        html = stats.as_html(report)
+        self.assertIn("<th>refused</th>", html)
+
 
 if __name__ == "__main__":
     unittest.main()

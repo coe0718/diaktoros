@@ -1239,12 +1239,13 @@ def _turn_rows(report: dict) -> list[list[str]]:
         ran, waited = data.get("ran"), data.get("waited")
         rows.append([seat, str(data["turns"]),
                      *(str(states.get(s, 0)) for s in STATES), str(other), str(data["retried"]),
+                     str(data.get("refused", 0)),          # the provider refused it (#3094)
                      duration(ran and ran["median"]), duration(ran and ran["mean"]),
                      duration(ran and ran["max"]), duration(waited and waited["median"])])
     return rows
 
 
-TURN_HEAD = ["seat", "turns", *STATES, "other", "retried", "ran (median)", "ran (mean)",
+TURN_HEAD = ["seat", "turns", *STATES, "other", "retried", "refused", "ran (median)", "ran (mean)",
              "ran (max)", "waited (median)"]
 
 
