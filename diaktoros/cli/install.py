@@ -85,9 +85,15 @@ def _observer_args(args, loop_id: str) -> dict:
                     "profile": args.observer_profile or "default",
                     "deliver": args.observer_deliver}
     if args.observer_events:
-        # Checked by ``_init_limits`` before anything is written; 'all' is no list.
-        if str(args.observer_events).strip().lower() != "all":
-            observer_cfg["events"] = args.observer_events
+        # Stored as the check returns it, as ``set`` does (#3059): every spelling it reads as
+        # 'all' ('all,', 'ALL, ,') is no list, not a raw string the loader makes ['all'], which
+        # matches no event. A value it refuses is refused by ``_init_limits``, before any write.
+        try:
+            events = settings_form.observer_events_flag(args.observer_events, "init")
+        except config.ConfigError:
+            events = args.observer_events
+        if events is not None:
+            observer_cfg["events"] = events
     else:
         # The settings form's list (#2773 review 2), when the flag is not given; 'all' is none.
         # A bad form value is refused by ``_init_limits``, before anything is written.

@@ -134,7 +134,10 @@ What it reviews is what a webhook loop would, and no more:
   `setup` is the exception: it arms only after `doctor` and `selftest` pass, so the `init` it
   runs installs the loop held (`init --held`: paused, nothing delivered) and its last step
   starts it, when you say so or with `--arm`. A `setup` that stopped at a failed check leaves
-  the loop paused; `hermes dk arm --loop <id>` starts it once the check is fixed.
+  the loop paused; `hermes dk arm --loop <id>` starts it once the check is fixed. If the
+  loop's pause flag cannot be read or is malformed, that last step says so instead of calling
+  the loop held, and unless you start it there, `setup` exits 1: nothing is delivered, but the
+  state is damaged. `arm` rewrites the flag and starts the loop; `arm --pause` rewrites it held.
   The pause is part of that install: it is written before the install finishes, while
   nothing runs the loop yet, and an `init --held` that cannot write it takes the whole install
   back and exits 2, so `setup` stops there with nothing installed. `setup --new` installs the
