@@ -78,17 +78,33 @@ def _updated(args, loop: dict, login: str, profile: str, file: str) -> dict:
     return updated
 
 
-def _commit(loop: dict, updated: dict) -> int:
+def _commit(loop: dict, updated: dict, seen: bytes) -> int:
     """Write the config, the fixer's route and its intent record as one change: a failure puts
     the config and the registry back (as ``set`` adds an adjudicator, ``set_adjudication``).
-    Then the gate shim, whose failure is reported and leaves the rest."""
+    Then the gate shim, whose failure is reported and leaves the rest.
+
+    ``updated`` was built, checked and shown before the person said yes, from the config whose
+    bytes are ``seen``. Both are checked again here, where nothing can change between the
+    check and the write (review of #3096, F1 and F2): the route's ownership under the lock
+    every route claim takes, and the config's bytes under the lock every config write takes.
+    A loop that changed meanwhile is refused, not written over; a route somebody claimed
+    meanwhile is theirs."""
     path, route = config.config_dir() / f"{loop['id']}.json", updated["seats"]["fixer"]["route"]
     with route_rebind.rebinding(updated):
-        previous_config, previous_route = path.read_bytes(), {route: routes.route(route)}
         try:
-            # A plain write keeps the push switch as the file has it, which is off: config
-            # refuses to load a loop with no fixer seat and the switch on.
-            cli_common._write_config(updated)
+            cli_common._verify_routes(updated, {"fixer"})
+        except config.ConfigError as exc:
+            return _refused(f"{exc} (it was free when the change was shown)")
+        previous_config, previous_route = seen, {route: routes.route(route)}
+        try:
+            with config.push_policy_lock():
+                if path.read_bytes() != seen:
+                    return _refused(f"[{loop['id']}] was changed by something else while this "
+                                    "was being confirmed, and what was shown is no longer the "
+                                    "change that would be made. Run it again")
+                # The push switch is as the file has it, which is off: config refuses to load
+                # a loop with no fixer seat and the switch on.
+                cli_common._write_config_locked(updated)
             cli_common._install_routes(updated, roles=("fixer",))
             route_intent.record_live(updated, [route])
         except Exception as exc:
@@ -105,7 +121,7 @@ def _commit(loop: dict, updated: dict) -> int:
     return 0 if cli_common._install_shims(updated) else 1
 
 
-def _seat(args, loop: dict, interactive: bool) -> int | None:
+def _seat(args, loop: dict, interactive: bool, seen: bytes) -> int | None:
     """Step 1 for a loop with no fixer yet: ask, check, show, confirm, write. None: go on."""
     if not config.sweep_ingress(loop):
         return _refused(
@@ -133,7 +149,7 @@ def _seat(args, loop: dict, interactive: bool) -> int | None:
     if not _agree("Add the fixer seat?", True, interactive, True):
         print("   not added; nothing written")
         return 0
-    return _commit(loop, updated) or None
+    return _commit(loop, updated, seen) or None
 
 
 def run(args, repo: str, loop_id: str, interactive: bool) -> int:
@@ -143,26 +159,47 @@ def run(args, repo: str, loop_id: str, interactive: bool) -> int:
         return _refused(f"{conflict(args)} is about installing a loop, and --add-fixer changes "
                         "one that is installed: drop one or the other")
     print("\n1. The fixer seat")
+    path = config.config_dir() / f"{loop_id}.json"
     try:
+        seen = path.read_bytes() if path.is_file() else b""
         loop = config.load_id(loop_id)
-    except config.ConfigError as exc:
+        if path.read_bytes() != seen:               # written between the two reads
+            return _refused(f"[{loop_id}] is being changed by something else. Run it again")
+    except (config.ConfigError, OSError) as exc:
         return _refused(f"loop {loop_id!r} cannot be used ({exc})")
     if loop["repo"].lower() != repo.lower():
         return _refused(f"loop {loop_id!r} is for {loop['repo']}, not {repo}")
     if config.has_fixer(loop):
         print(f"   ✅ [{loop_id}] has its fixer seat "
               f"({(loop['seats'].get('fixer') or {}).get('login') or '?'}): kept, nothing asked")
-    elif (rc := _seat(args, loop, interactive)) is not None:
+    elif (rc := _seat(args, loop, interactive, seen)) is not None:
         return rc
     print("\n2. Checks")
     failed = (setup_command._verb("doctor", f"--loop={loop_id}")
               or setup_command._verb("selftest", f"--loop={loop_id}", "--no-model"))
-    again = f"hermes dk setup --add-fixer --repo {shlex.quote(repo)}"
+    # The id too (#3097): without it `setup` takes the repository's name for the loop's.
+    again = (f"hermes dk setup --add-fixer --repo {shlex.quote(repo)} "
+             f"--id {shlex.quote(loop_id)}")
+    pushes = _pushes(loop_id)
     if failed:
         print(f"\nsetup --add-fixer stopped at the checks: fix each ❌ above (its fix line says "
-              f"how), then re-run `{again}` — the seat is kept. Fixer pushes are off, so the "
-              "loop goes on only reviewing meanwhile.")
+              f"how), then re-run `{again}` — the seat is kept. {pushes}")
         return 1
-    print(f"\nThe fixer seat is in place and the checks pass. Fixer pushes are OFF, so nothing "
-          f"is fixed yet. To turn them on: {config.fixer_push_enable_command(loop_id)}")
+    print(f"\nThe fixer seat is in place and the checks pass. {pushes}")
     return 0
+
+
+def _pushes(loop_id: str) -> str:
+    """What is true of fixer pushes now, read from the loop as it is (review of #3096, F3): a
+    seat this command kept may belong to a loop whose pushes were turned on long ago."""
+    try:
+        on = config.unattended_fixer_push_enabled(config.load_id(loop_id))
+    except config.ConfigError as exc:
+        return (f"Whether fixer pushes are on could not be read ({exc}): "
+                f"`hermes dk status --loop {loop_id}` says.")
+    enable = config.fixer_push_enable_command(loop_id)       # the one spelling of the command
+    if on:
+        return ("Fixer pushes are ON for this loop: the fixer runs and pushes to the pull "
+                f"requests it serves. To turn them off: {enable.split(' --enable')[0]} --disable")
+    return ("Fixer pushes are OFF, so nothing is fixed yet and the loop goes on only reviewing. "
+            f"To turn them on: {enable}")

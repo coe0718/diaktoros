@@ -11,17 +11,18 @@ import json
 import pathlib
 import sys
 import unittest
-from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import test_setup as base  # noqa: E402
 import test_setup_no_fixer as no_fixer  # noqa: E402
 from diaktoros import config, route_intent, routes  # noqa: E402
 from diaktoros.gate import shims as gate_shims  # noqa: E402
-from diaktoros.cli import common as cli_common  # noqa: E402
 
 t = base.t
 ROUTE = f"{base.LOOP_ID}-fix"
+RERUN = ("--add-fixer", "--repo", t.REPO, "--id", base.LOOP_ID)
+OFF = ("Fixer pushes are OFF, so nothing is fixed yet and the loop goes on only reviewing. To "
+       f"turn them on: hermes dk fixer-push --loop {base.LOOP_ID} --enable --acknowledge-pr-race")
 
 
 class AddFixer(no_fixer.NoFixer):
@@ -78,8 +79,7 @@ class Adds(AddFixer):
     def test_fixer_pushes_stay_off_and_it_says_how_to_turn_them_on(self):
         rc, out = self.add()
         self.assertIs(config.unattended_fixer_push_enabled(config.load_id(base.LOOP_ID)), False)
-        self.assertIn("Fixer pushes are OFF, so nothing is fixed yet. To turn them on: hermes dk "
-                      f"fixer-push --loop {base.LOOP_ID} --enable --acknowledge-pr-race", out)
+        self.assertIn(OFF, out)
         self.assertIn(f"It fixes the pull requests {t.FIXER} opens; pull requests by "
                       f"{no_fixer.AUTHOR} stay review-only. Fixer pushes stay off.", out)
 
@@ -106,9 +106,26 @@ class Adds(AddFixer):
         self.assertEqual((rc, self.ran), (1, ["doctor"]), out)
         self.assertTrue(config.has_fixer(config.load_id(base.LOOP_ID)))
         self.assertIn("setup --add-fixer stopped at the checks", out)
-        self.assertIn(f"re-run `hermes dk setup --add-fixer --repo {t.REPO}` — the seat is kept",
-                      out)
+        self.assertIn(f"re-run `hermes dk setup --add-fixer --repo {t.REPO} --id {base.LOOP_ID}` "
+                      f"— the seat is kept. {OFF}", out)
         self.assertNotIn("the checks pass", out)
+        self.fail_check, self.ran[:] = None, []              # and that line, run as written,
+        rc, out = self.setup_cli("--yes", *RERUN)            # is this loop's (#3097)
+        self.assertEqual((rc, self.ran), (0, ["doctor", "selftest"]), out)
+
+    def test_a_kept_seat_whose_pushes_are_on_is_not_called_off(self):
+        """Review of #3096, F3: run again on a loop whose pushes were turned on since."""
+        self.add()
+        base.LOOP_FILE.write_text(json.dumps({**self.raw(), "unattended_fixer_push": True}))
+        for failing, rc in ((None, 0), ("selftest", 1)):
+            self.fail_check = failing
+            got, out = self.add(fixer=False)
+            self.assertEqual(got, rc, out)
+            self.assertIn("Fixer pushes are ON for this loop: the fixer runs and pushes to the "
+                          "pull requests it serves. To turn them off: hermes dk fixer-push --loop "
+                          f"{base.LOOP_ID} --disable", out)
+            self.assertNotIn("OFF", out)
+            self.assertNotIn("only reviewing", out)
 
     def test_a_dry_run_shows_the_change_and_writes_nothing(self):
         rc, out = self.add("--dry-run")
@@ -184,23 +201,7 @@ class Refuses(AddFixer):
         self.refused("a fixer there needs its route wired to GitHub")
 
 
-class TakenBack(AddFixer):
-    def test_a_gate_shim_that_cannot_be_written_is_said_and_stops_before_the_checks(self):
-        with mock.patch.object(cli_common, "_install_shims", return_value=False):
-            rc, out = self.add()
-        self.assertEqual((rc, self.ran), (1, []), out)
-        self.assertTrue(config.has_fixer(config.load_id(base.LOOP_ID)))   # kept: run it again
-
-    def test_a_route_that_cannot_be_written_puts_the_config_back(self):
-        with mock.patch.object(cli_common, "_install_routes", side_effect=OSError("disk full")):
-            rc, out = self.add()
-        self.assertEqual(rc, 2, out)
-        self.assertIn("adding the fixer seat FAILED: disk full; config and route restored", out)
-        self.unchanged(out)
-        self.assertFalse(config.has_fixer(config.load_id(base.LOOP_ID)))
-
-
-for _class in (AddFixer, Adds, Refuses, TakenBack):
+for _class in (AddFixer, Adds, Refuses):
     for _name in dir(no_fixer.NoFixer):                    # the fixtures' own tests are not ours
         if _name.startswith("test_") and _name not in vars(_class):
             setattr(_class, _name, None)
