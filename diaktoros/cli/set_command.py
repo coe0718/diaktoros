@@ -17,7 +17,7 @@ from .. import (
 )
 from . import common as cli_common
 from . import identity_command, merge_check_off
-from . import set_adjudication, set_routes
+from . import set_adjudication, set_routes, setup_steps
 from . import triage_command
 from ..config import credentials
 from ..config import lists
@@ -141,6 +141,11 @@ def _list_changes(args, loop: dict, changes: dict) -> None:
             raise _Refused
         if names != (loop.get("required_checks") or []):
             changes["required_checks"] = names
+    try:
+        setup_steps.set_change(args, loop, changes)       # #670
+    except config.ConfigError as exc:
+        print(f"refused: {exc}")
+        raise _Refused
     if getattr(args, "human_path", None) is not None or getattr(args, "no_human_paths", False):
         try:
             names = lists.check_human_paths(

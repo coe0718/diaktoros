@@ -15,6 +15,7 @@ def _check_lists_and_modes(loop: dict, where: str) -> None:
     """The list settings, ``ingress`` (and its App) and ``merge_check``."""
     loop["fixer_check"] = lists.check_fixer_check(loop["fixer_check"], where)
     loop["required_checks"] = lists.check_required_checks(loop["required_checks"], where)
+    loop["ci_setup_steps"] = lists.check_ci_setup_steps(loop.get("ci_setup_steps"), where)
     loop["human_paths"] = lists.check_human_paths(loop["human_paths"], where)
     loop["generated"] = lists.check_generated(loop["generated"], where)
     loop["toolchains_waived"] = toolchains.check_waived(loop.get("toolchains_waived"), where)

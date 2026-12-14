@@ -100,6 +100,7 @@ PUSHES = {
     "change_proof": True,
     "main_flake_rerun": True,
     "pr_infra_rerun": False,
+    "ci_setup_steps": "Install bubblewrap, Install ruff",
     "update_behind": True,
     "change_proof_max": "7",
     "provider_breaker_failures": "0",

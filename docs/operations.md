@@ -536,9 +536,12 @@ fixer, the host reads each failed required check's job from GitHub's jobs API an
 by its **steps**, never its log text: it is infrastructure when it failed with no steps and no
 runner (or a `startup_failure`), or when the step it stopped in is a setup step and every step
 before it is one too. Setup steps are GitHub's `Set up job` and `Initialize containers`, the
-checkout, `setup-*` and cache actions (named, or unnamed as `Run actions/checkout@v7`), and any
-step whose name starts `Install` or `Set up`; every other step is a test step, so a test step
-that ran first makes a later setup failure the PR's. Only a job proven to have run at that head
+checkout, `setup-*` and cache actions at a ref (`Run actions/checkout@v7`), and the steps whose
+**exact** names the loop lists in `ci_setup_steps` (default none; `set --ci-setup-step NAME`,
+repeatable, replaces the list). A name is never guessed from: a step called `Install tests` that
+is not listed is a test step, as is any unlisted step, so a test step that ran first makes a
+later setup failure the PR's. List your workflow's install steps (`Install bubblewrap`, …) for
+their failures to count. Only a job proven to have run at that head
 in this repository counts; a status, a fork's run, or anything unreadable goes to the fixer as
 before. A head is infrastructure-red only when **every** failed required check is: one failed
 test step is the fixer's.
@@ -549,8 +552,10 @@ admitted afresh). Its review is held as any red head's is, whether or not the fi
 PR's red: with `fix_ci` off too, and past the CI wait. With `pr_infra_rerun` on (the default),
 the watchdog's sweep reruns the failed jobs of each workflow run once, as the first listed
 `maintainers` login the loop holds a token for, never a seat (as `main_flake_rerun` does on main).
-The rerun is kept per workflow run and the attempt that failed: a second workflow that fails in
-setup later gets its own rerun. It is reserved in the loop's state before it is posted, so two
+The rerun is kept per head, workflow run and the attempt that failed: a second workflow that fails
+in setup later gets its own rerun, and a sweep still reading an older head never erases a newer
+head's record. When GitHub does not say which attempt of a re-run workflow run a job ran in, the
+host does not guess: nothing is posted and the head waits for you. It is reserved in the loop's state before it is posted, so two
 sweeps never post it twice, and one whose outcome went unrecorded (the call failed, the process
 died) is never posted again: after 10 minutes it is *uncertain* and waits for you.
 

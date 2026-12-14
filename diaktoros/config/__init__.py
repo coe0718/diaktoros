@@ -239,9 +239,8 @@ DEFAULTS: dict = {
     "clone": "",
     "roots": [],
     "concurrency": 1,         # runs allowed at once per seat; >1 requires isolation
-    # How long a quiet head may sit before the watchdog speaks. It must cover a whole default
-    # turn — 300 s prefetch + 900 s budget + 30 s kill grace + 600 s broker drain = 1830 s — so a
-    # fresh install's healthy turn is never a "stall" (doctor checks it); 35 leaves a sweep's slack.
+    # How long a quiet head sits before the watchdog speaks: a whole default turn (300 s
+    # prefetch + 900 s budget + 30 s kill grace + 600 s drain = 1830 s; doctor checks it) + slack.
     "grace_min": 35,
     "marker_grace_min": 60,
     "cooldown_h": 6,
@@ -282,6 +281,7 @@ DEFAULTS: dict = {
     "change_proof": False,    # the host proves each reviewed head's changed tests (#1782)
     "main_flake_rerun": False,  # main's flaky red is rerun once before its notice (#1784)
     "pr_infra_rerun": True,   # a PR red in setup reruns once (#670)
+    "ci_setup_steps": [],     # exact step names that count as setup (#670)
     "update_behind": False,   # the host merges the base into a behind loop PR (#1785)
     "change_proof_max": None, # changed tests it runs per head; None = 20
     # provider-killed turns in a row that hold the account; None = 3, 0 = off (#1155)

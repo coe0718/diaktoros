@@ -848,6 +848,7 @@ keeps an existing loop; it does not automatically repair every missing hook/rout
 | `--maintainer` | `MAINTAINER` (repeatable) |  | a GitHub login trusted to direct the loop, triage on or off: its comments reach the seats and its re-request starts a fresh review (repeat it, or comma-separated) (default: the plugin setting) |
 | `--operator-agent` | `OPERATOR_AGENT` (repeatable) |  | a GitHub login of an agent that posts as the operator's own account; its comments reach the seats as maintainer data, labelled operator agent (repeat it, or comma-separated) (default: the plugin setting) |
 | `--required-check` | `REQUIRED_CHECK` (repeatable) |  | a check run or status context that gates an approval, exactly as GitHub names it (repeat it; none = every check gates) (default: the plugin setting) |
+| `--ci-setup-step` | `NAME` (repeatable) |  | a workflow step, named exactly as GitHub shows it, that counts as setup: a PR job that failed there before any test ran is infrastructure, rerun once (#670); a step not listed is a test step, whatever its name (repeat it) (default: the plugin setting, else none) |
 | `--shadow-profile` | `SHADOW_PROFILE` |  | the Hermes profile shadow reviews run as (#218): a second reviewer model whose verdicts are recorded, never posted (default: the plugin setting, else none) |
 | `--shadow-every` | `SHADOW_EVERY` |  | shadow one in this many reviewer turns, 1-1000 (default: the plugin setting, else 5) |
 | `--shadow-escalate` | `on` \| `off` |  | on: a PR is not ready to merge while its shadow review is running, or after it requested changes (#1004); needs --shadow-every 1 or a --shadow-always-path (default: the plugin setting, else off) |
@@ -1065,6 +1066,7 @@ check sequence. New loops always start with unattended fixer pushes off.
 | `--maintainer` | `MAINTAINER` (repeatable) |  | a GitHub login trusted to direct the loop, triage on or off: its comments reach the seats and its re-request starts a fresh review (repeat it, or comma-separated) (default: the plugin setting) |
 | `--operator-agent` | `OPERATOR_AGENT` (repeatable) |  | a GitHub login of an agent that posts as the operator's own account; its comments reach the seats as maintainer data, labelled operator agent (repeat it, or comma-separated) (default: the plugin setting) |
 | `--required-check` | `REQUIRED_CHECK` (repeatable) |  | a check run or status context that gates an approval, exactly as GitHub names it (repeat it; none = every check gates) (default: the plugin setting) |
+| `--ci-setup-step` | `NAME` (repeatable) |  | a workflow step, named exactly as GitHub shows it, that counts as setup: a PR job that failed there before any test ran is infrastructure, rerun once (#670); a step not listed is a test step, whatever its name (repeat it) (default: the plugin setting, else none) |
 | `--shadow-profile` | `SHADOW_PROFILE` |  | the Hermes profile shadow reviews run as (#218): a second reviewer model whose verdicts are recorded, never posted (default: the plugin setting, else none) |
 | `--shadow-every` | `SHADOW_EVERY` |  | shadow one in this many reviewer turns, 1-1000 (default: the plugin setting, else 5) |
 | `--shadow-escalate` | `on` \| `off` |  | on: a PR is not ready to merge while its shadow review is running, or after it requested changes (#1004); needs --shadow-every 1 or a --shadow-always-path (default: the plugin setting, else off) |
@@ -1194,6 +1196,8 @@ accepts these combinations, and the handler applies flags in order (unmute wins 
 | `--no-waived-toolchains` |  |  | clear the waived-toolchains list (one of `--waive-toolchain`, `--no-waived-toolchains`) |
 | `--required-check` | `REQUIRED_CHECK` (repeatable) |  | a check run or status context that gates an approval, exactly as GitHub names it (repeat it; none = every check gates); replaces the list (one of `--required-check`, `--no-required-checks`) |
 | `--no-required-checks` |  |  | clear the list: every check gates again (one of `--required-check`, `--no-required-checks`) |
+| `--ci-setup-step` | `NAME` (repeatable) |  | a workflow step, named exactly as GitHub shows it, that counts as setup: a PR job that failed there before any test ran is infrastructure, rerun once (#670); a step not listed is a test step, whatever its name (repeat it); replaces the list (one of `--ci-setup-step`, `--no-ci-setup-steps`) |
+| `--no-ci-setup-steps` |  |  | clear the list: only GitHub's own steps and the checkout, setup-* and cache actions count as setup (one of `--ci-setup-step`, `--no-ci-setup-steps`) |
 | `--shadow-profile` | `SHADOW_PROFILE` |  | the Hermes profile shadow reviews run as (#218): a second reviewer model whose verdicts are recorded, never posted; 'off' turns them off (one of `--shadow-profile`, `--no-shadow`) |
 | `--no-shadow` |  |  | turn shadow reviews off (one of `--shadow-profile`, `--no-shadow`) |
 | `--shadow-every` | `SHADOW_EVERY` |  | shadow one in this many reviewer turns, 1-1000 (needs a shadow profile) |

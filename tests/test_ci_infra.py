@@ -40,6 +40,8 @@ def job(steps, *, run=900, attempt=1, head=HEAD, conclusion="failure",
                       for i, (n, c) in enumerate(steps)]}
 
 
+# The loop's ``ci_setup_steps``: setup steps are named, never guessed (review of #3092, F7).
+NAMES = ("Install bubblewrap", "Install Playwright and headless Chromium", "Install ruff")
 INSTALL = job(SETUP + [("Install bubblewrap", "failure"), ("Loop tests", "skipped"),
                        ("Post Run actions/checkout@v7", "success")])
 IN_TEST = job(SETUP + [("Install bubblewrap", "success"), ("Loop tests", "failure")])
@@ -75,13 +77,37 @@ def red(ids):
 
 class Classify(unittest.TestCase):
     def test_a_setup_step_before_any_test_step_is_infrastructure(self):
-        self.assertEqual(ci_infra.setup_failure(INSTALL), "Install bubblewrap")
+        self.assertEqual(ci_infra.setup_failure(INSTALL, NAMES), "Install bubblewrap")
         unnamed = job([("Set up job", "success"), ("Run actions/checkout@v7", "failure")])
         self.assertEqual(ci_infra.setup_failure(unnamed), "Run actions/checkout@v7")
         timed_out = job(SETUP + [("Install Playwright and headless Chromium", "cancelled")],
                         conclusion="timed_out")
-        self.assertEqual(ci_infra.setup_failure(timed_out),
+        self.assertEqual(ci_infra.setup_failure(timed_out, NAMES),
                          "Install Playwright and headless Chromium")
+
+    def test_a_step_is_setup_by_its_exact_listed_name_never_a_guess(self):
+        # #3092 review F7: a failed test step named like an install is the PR's unless the loop
+        # lists that exact name; an unnamed run step that runs a setup-ish script is a test step.
+        tests = job(SETUP + [("Install tests", "failure")])
+        self.assertIsNone(ci_infra.setup_failure(tests, NAMES))
+        self.assertIsNone(ci_infra.setup_failure(INSTALL))           # listed by no loop
+        self.assertEqual(ci_infra.setup_failure(tests, ("Install tests",)), "Install tests")
+        for near in ("install bubblewrap", "Install bubblewrap and more", "Install bubble",
+                     "Set up bubblewrap"):
+            with self.subTest(near=near):
+                self.assertIsNone(ci_infra.setup_failure(job(SETUP + [(near, "failure")]), NAMES))
+        for script in ("Run scripts/setup-db.sh", "Run tests/cache/warm.sh", "Run ./setup-env"):
+            with self.subTest(script=script):
+                self.assertIsNone(ci_infra.setup_failure(job(SETUP + [(script, "failure")]), NAMES))
+        for action in ("Run actions/setup-node@v7", "Run actions/cache/restore@v5",
+                       "Pre Run actions/cache@v5", "Initialize containers"):
+            with self.subTest(action=action):
+                self.assertEqual(ci_infra.setup_failure(job(SETUP + [(action, "failure")])), action)
+        # Through the loop: classify reads ``ci_setup_steps`` from the loop.
+        state = red({TESTS: 55})
+        self.assertIsNone(self.classify({55: tests}, state, {}))
+        self.assertIsNone(self.classify({55: INSTALL}, state, {}, loop={**LOOP, "ci_setup_steps": []}))
+        self.assertTrue(self.classify({55: INSTALL}, state, {}))
 
     def test_a_job_that_never_got_a_runner_is_infrastructure(self):
         self.assertEqual(ci_infra.setup_failure(job([], runner="")), ci_infra.NO_RUNNER)
@@ -90,18 +116,18 @@ class Classify(unittest.TestCase):
         self.assertIsNone(ci_infra.setup_failure(job([])))     # a runner, and no steps read
 
     def test_a_test_step_failure_is_never_infrastructure(self):
-        self.assertIsNone(ci_infra.setup_failure(IN_TEST))
+        self.assertIsNone(ci_infra.setup_failure(IN_TEST, NAMES))
         # A setup step after a test step ran is the PR's too.
         late = job(SETUP + [("Compile every file", "success"), ("Install extras", "failure")])
-        self.assertIsNone(ci_infra.setup_failure(late))
+        self.assertIsNone(ci_infra.setup_failure(late, NAMES + ("Install extras",)))
         # A post step that failed after the tests ran.
         post = job(SETUP + [("Loop tests", "success"), ("Post Run actions/checkout@v7", "failure")])
         self.assertIsNone(ci_infra.setup_failure(post))
         for other in ({**INSTALL, "status": "in_progress"}, {**INSTALL, "conclusion": "success"},
                       None, "x"):
-            self.assertIsNone(ci_infra.setup_failure(other))
+            self.assertIsNone(ci_infra.setup_failure(other, NAMES))
 
-    def classify(self, jobs, state, logs):
+    def classify(self, jobs, state, logs, loop=None):
         runs = {900: {"head_sha": HEAD, "head_repository": {"full_name": "acme/widgets"}}}
 
         def api(_loop, path, **_kw):
@@ -110,7 +136,7 @@ class Classify(unittest.TestCase):
         read = mock.Mock(side_effect=lambda _l, path, **_kw: logs.get(int(path.split("/")[-2])))
         with mock.patch.object(gh, "api", side_effect=api), \
                 mock.patch.object(gh_text, "read_text", read):
-            found = ci_infra.classify(LOOP, HEAD, state, list(state.failed))
+            found = ci_infra.classify(loop or LOOP, HEAD, state, list(state.failed))
         self.assertFalse(read.called)                    # the step, never the log text
         return found
 
@@ -136,6 +162,7 @@ class Classify(unittest.TestCase):
 LOOP = {"id": "w", "repo": "acme/widgets", "base": "main", "cap": 3, "read_token": "reader",
         "fixers": ["fix-bot"], "reviewers": ["review-bot"], "review_only": [],
         "fix_ci": True, "unattended_fixer_push": True, "required_checks": [TESTS, LINT],
+        "ci_setup_steps": list(NAMES),
         "triage": {"maintainers": ["Boss"]},
         "tokens": {"fix-bot": "/t/fix", "boss": "/t/boss", "reader": "/t/read"},
         "seats": {"fixer": {"login": "fix-bot"}, "reviewer": {"login": "review-bot"}}}
@@ -154,10 +181,12 @@ class Sweep(unittest.TestCase):
         self.loop = {**LOOP, "state_dir": tmp.name}
         self.jobs, self.posts, self.sent, self.queued = {}, [], [], []
         self.post = None              # what a POST does besides being counted (F1)
+        self.run_attempts = {}        # a workflow run's own run_attempt, when the test sets one
 
     def sweep(self, state, refused="", pr=PR, now=None, **extra):
-        runs = {run: {"head_sha": pr["head"]["sha"],
-                      "head_repository": {"full_name": "acme/widgets"}} for run in (900, 901)}
+        runs = {run: {"head_sha": pr["head"]["sha"], "head_repository": {"full_name": "acme/widgets"},
+                      **({"run_attempt": self.run_attempts[run]} if run in self.run_attempts else {})}
+                for run in (900, 901)}
 
         def api(_loop, path, method="GET", login=None, **_kw):
             if method == "POST":
@@ -238,6 +267,71 @@ class Sweep(unittest.TestCase):
         self.sweep(red({TESTS: 57}))
         self.assertEqual(len(self.queued), 1)
         self.assertIn("the fixer takes the failure", self.sent[-1])
+
+    def test_a_stale_sweep_for_an_older_head_erases_no_newer_heads_reservation(self):
+        # #3092 round 2, F1: head A's run 900 re-run, then head B's run 901; a sweep still
+        # reading head A comes after, then B's again. Each run is posted once: A's late write
+        # keeps B's reservation, and B's keeps A's.
+        head_b = {**PR, "head": {"sha": "n" * 40}}
+        self.jobs = {55: INSTALL, 56: job(SETUP + [("Install ruff", "failure")], run=901)}
+        self.sweep(red({TESTS: 55}))
+        self.sweep(red({TESTS: 56}), pr=head_b)
+        self.sweep(red({TESTS: 55}))
+        self.sweep(red({TESTS: 56}), pr=head_b)
+        self.assertEqual(self.posts, [self.post_of(900), self.post_of(901)])
+        self.assertEqual(set(ci_infra.record(self.loop, 7, HEAD, self.st)["runs"]), {"900"})
+        self.assertEqual(set(ci_infra.record(self.loop, 7, "n" * 40, self.st)["runs"]), {"901"})
+
+    def hold(self, job_id):
+        """``(for a person, the words' part that names why)`` of the review hold at HEAD, with
+        GitHub answering from ``self.jobs`` and ``self.run_attempts``."""
+        def api(_loop, path, **_kw):
+            if "/jobs/" in path:
+                return self.jobs[int(path.rsplit("/", 1)[1])]
+            run = int(path.rsplit("/", 1)[1])
+            return {"head_sha": HEAD, "head_repository": {"full_name": "acme/widgets"},
+                    **({"run_attempt": self.run_attempts[run]} if run in self.run_attempts else {})}
+        with mock.patch.object(gh, "api", side_effect=api):
+            for_person, words = ci_infra.hold(self.loop, 7, HEAD, red({TESTS: job_id}), [TESTS])
+        for why in ("did not say which attempt", "failed in setup again after the host re-ran it"):
+            if why in words:
+                return for_person, why
+        return for_person, words
+
+    def test_a_job_whose_attempt_is_not_given_is_never_taken_for_the_first(self):
+        # #3092 round 2, F8: the re-run's job comes back without run_attempt, in a run GitHub
+        # says is at attempt 2. It is not read as attempt 1 (which would say the re-run is still
+        # to come, and later that it stalled): it is unknown, for a person, nothing is posted,
+        # and it is not kept, so the attempt GitHub gives later is read.
+        self.jobs = {55: INSTALL}
+        self.sweep(red({TESTS: 55}))
+        self.run_attempts[900] = 2
+        self.jobs[57] = {k: v for k, v in INSTALL.items() if k != "run_attempt"}
+        self.sweep(red({TESTS: 57}))
+        self.assertEqual(self.posts, [self.post_of(900)])
+        self.assertIn("GitHub did not say which attempt of the workflow run failed", self.sent[-1])
+        self.assertEqual(self.hold(57), (True, "did not say which attempt"))
+        self.jobs[57] = {**INSTALL, "run_attempt": 2}               # GitHub gives it now
+        self.sweep(red({TESTS: 57}))
+        self.assertEqual(len(self.posts), 1)
+        self.assertEqual(self.hold(57), (True, "failed in setup again after the host re-ran it"))
+        # A run never re-run (its own attempt 1) needs no field: its job is attempt 1.
+        self.run_attempts[901] = 1
+        self.jobs[60] = {k: v for k, v in job(SETUP + [("Install ruff", "failure")], run=901).items()
+                         if k != "run_attempt"}
+        self.sweep(red({LINT: 60}))
+        self.assertEqual(self.posts, [self.post_of(900), self.post_of(901)])
+
+    def test_a_first_read_with_no_attempt_in_a_rerun_run_posts_nothing(self):
+        # F8: the first the host sees of run 900 is a job without run_attempt, and the run is at
+        # attempt 3 (someone re-ran it on GitHub). Which attempt failed is not known, so the host
+        # posts nothing and the head waits for a person; nothing is reserved for later either.
+        self.run_attempts[900] = 3
+        self.jobs = {55: {k: v for k, v in INSTALL.items() if k != "run_attempt"}}
+        self.sweep(red({TESTS: 55}))
+        self.assertEqual(self.posts, [])
+        self.assertIsNone(ci_infra.record(self.loop, 7, HEAD, self.st))
+        self.assertEqual(self.hold(55), (True, "did not say which attempt"))
 
     def test_a_new_head_is_rerun_again(self):
         self.jobs = {55: INSTALL}

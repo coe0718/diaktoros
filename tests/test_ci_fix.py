@@ -245,7 +245,7 @@ class Worker(sm.Worker):
         # finds every failed check red in setup at launch. It runs nothing, spends no CI fix,
         # and is no turn at this head: a test failure there later is admitted afresh, under a
         # key of its own. A test-step failure at launch still runs the fix.
-        seen, row, _ = self.launch_at("Install bubblewrap")
+        seen, row, _ = self.launch_at("Run actions/checkout@v7")   # setup in any loop (F7)
         self.assertEqual((seen, row[0]), ({}, "failed"))
         self.assertIn(ci_fix.INFRA_ENDED, row[1])
         runs = ci_fix.rows("acme/widgets", 7, self.root / "ledger.sqlite")

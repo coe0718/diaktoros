@@ -3,7 +3,7 @@ size limit, as ``set_parser`` was from ``set_command``).
 """
 from __future__ import annotations
 
-from . import seat_flags
+from . import seat_flags, setup_steps
 from . import setup_command
 from ..config.ingress import INGRESS_HELP
 from ..config import prices
@@ -106,6 +106,7 @@ def _setup_review_flags(first) -> None:  # noqa: ANN001
     """``setup``: what gates and informs a review: required checks, the shadow, reserved paths."""
     first.add_argument("--required-check", action="append", default=None,
                        help="a check run or status context that gates an approval, exactly as GitHub names it (repeat it; none = every check gates) (default: the plugin setting)")
+    setup_steps.add(first)
     first.add_argument("--shadow-profile", default=None,
                       help="the Hermes profile shadow reviews run as (#218): a second reviewer model whose verdicts are recorded, never posted (default: the plugin setting, else none)")
     first.add_argument("--shadow-every", type=int, default=None,

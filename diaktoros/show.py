@@ -245,6 +245,9 @@ def _rows_settings(schema, rows, enable, loop) -> None:  # noqa: ANN001
            off="nothing the loop posts is signed")
     schema("required_checks", ("required_checks",), list(loop.get("required_checks") or []),
            on=bool(loop.get("required_checks")), off="every check gates an approval")
+    schema("ci_setup_steps", ("ci_setup_steps",), list(loop.get("ci_setup_steps") or []),
+           on=bool(loop.get("ci_setup_steps")),
+           off="only GitHub's own steps and the checkout, setup-* and cache actions are setup")
     schema("human_paths", ("human_paths",), list(loop.get("human_paths") or []),
            on=bool(loop.get("human_paths")), off="no path is reserved for a person")
     schema("generated", ("generated",), lists.generated_text(loop.get("generated")) or _UNSET,

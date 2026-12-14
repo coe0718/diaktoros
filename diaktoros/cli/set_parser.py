@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from .. import observer
-from . import seat_flags
+from . import seat_flags, setup_steps
 from . import set_command
 from ..config.ingress import INGRESS_HELP
 from ..config import prices
@@ -141,6 +141,7 @@ def _set_check_flags(change) -> None:  # noqa: ANN001
                           help="a check run or status context that gates an approval, exactly as GitHub names it (repeat it; none = every check gates); replaces the list")
     required.add_argument("--no-required-checks", action="store_true",
                           help="clear the list: every check gates again")
+    setup_steps.add(change, replaces=True)
     shadows = change.add_mutually_exclusive_group()
     shadows.add_argument("--shadow-profile", default=None,
                          help="the Hermes profile shadow reviews run as (#218): a second reviewer "
