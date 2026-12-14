@@ -619,6 +619,11 @@ def _judge_pr(c: _Sweep, pr: dict, number: int, head: str, author: str) -> None:
             log(f"#{number} @ {head[:7]} ruled round granted: the fixer works the ruling's list")
     except Exception as exc:
         log(f"#{number} ruled round check failed: {type(exc).__name__}: {exc}")
+    owed = watch_sweep_ingress.deliver_verdict(c, pr, number, head, reviews, latest)
+    if owed is not None:                          # #2966: the fixer's gate has it, and decides
+        if owed and c.due(stall_key(number, head, owed)):
+            c.alerts.append((number, owed, (pr.get("title") or "")[:60]))
+        return
     kind = _stall_kind(c, pr, number, head, author, reviews, latest, boundary)
     if kind and c.due(stall_key(number, head, kind)):
         c.alerts.append((number, kind, (pr.get("title") or "")[:60]))
@@ -772,8 +777,11 @@ def _rescued_fix(c: _Sweep, number: int, head: str, mins: float | None, latest: 
         return False
     if fix_rescue.owed(c.loop, config.host_path("ledger"), number, head, latest) is not True:
         return False
+    if watch_sweep_ingress.back_to_the_gate(c, number, head):
+        return False                # #2966: on a sweep loop the gate queues it, never the sweep
     try:
-        outcome = fix_rescue.queue(c.loop, number, head)
+        outcome = watch_sweep_ingress.while_armed(
+            c, lambda: fix_rescue.queue(c.loop, number, head))
     except Exception as exc:
         log(f"#{number} @ {head[:7]}: the owed fix turn was not queued: "
             f"{type(exc).__name__}: {exc}")
@@ -786,6 +794,8 @@ def _retried_fix(c: _Sweep, number: int, head: str, latest: dict) -> bool:
     """#2789: a fix turn at this head that ran out of steps and wrote nothing gets its one retry
     (``fix_retry``), pinned to the change request it answered, while that is still the latest
     verdict here and the fixer's daily cap has room. True when one was scheduled."""
+    if config.sweep_ingress(c.loop):
+        return False                # #2966: no fix turn is the sweep's own to queue there
     run_id = fix_retry.owed(c.loop, config.host_path("ledger"), number, head, latest)
     if not run_id:
         return False
@@ -794,7 +804,8 @@ def _retried_fix(c: _Sweep, number: int, head: str, latest: dict) -> bool:
             "fixer's daily turn cap is reached")
         return False
     try:
-        outcome = fix_retry.queue(c.loop, number, head, latest)
+        outcome = watch_sweep_ingress.while_armed(
+            c, lambda: fix_retry.queue(c.loop, number, head, latest))
     except Exception as exc:
         log(f"#{number} @ {head[:7]}: the fix turn's retry was not queued: "
             f"{type(exc).__name__}: {exc}")

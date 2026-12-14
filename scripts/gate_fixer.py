@@ -38,11 +38,21 @@ from diaktoros import (  # noqa: E402
     review_grant,
     ruled_round,
     transition,
+    verdict_delivery,
 )
 from diaktoros.util import log, silence  # noqa: E402
 
 # The breach outcomes that leave the head parked for a ruling (``stale`` parks nothing).
 PARKED = gate.BREACH_PARKED
+
+
+def _unparked(message: str) -> NoReturn:
+    """Silence because a ruling was owed and its breach parked nothing (the PR went stale
+    under the breach's lock). The gate chose the ruling and did not get it, so this verdict is
+    not decided: a sweep that delivered it delivers it again, and queues no fix turn around
+    the ruling that is still owed (#2966; review of #3084, F8)."""
+    verdict_delivery.begin()
+    silence(message)
 
 
 def _take_pending_escalation(loop: dict, st, number: int, pr_head: str, prior: int,
@@ -61,8 +71,8 @@ def _take_pending_escalation(loop: dict, st, number: int, pr_head: str, prior: i
     if outcome not in PARKED:
         # #1264: nothing was parked (the head moved under the breach lock), so the request
         # stands for the next changes-requested verdict, and the log says what happened.
-        silence(f"#{number} @ {pr_head[:7]} pending escalation not taken: the breach was "
-                f"{outcome}; it stays pending for the next verdict")
+        _unparked(f"#{number} @ {pr_head[:7]} pending escalation not taken: the breach was "
+                  f"{outcome}; it stays pending for the next verdict")
     escalate_pending.take(st, number)
     silence(f"#{number} @ {pr_head[:7]} pending escalation taken at verdict {prior + 1} — "
             "handed to adjudication instead of a fix", "accepted")
@@ -93,8 +103,8 @@ def _escalate_instead(loop: dict, st, number: int, pr_head: str, prior: int, pr:
                           escalated={"by": gate.CYCLE_ESCALATION, "at": now_iso(), "reason": why,
                                      "operation_id": secrets.token_hex(16)})
     if outcome not in PARKED:
-        silence(f"#{number} @ {pr_head[:7]} finding cites the PR's own work, but the breach was "
-                f"{outcome}: nothing parked, no fix queued")
+        _unparked(f"#{number} @ {pr_head[:7]} finding cites the PR's own work, but the breach "
+                  f"was {outcome}: nothing parked, no fix queued")
     silence(f"#{number} @ {pr_head[:7]} {why} — handed to adjudication instead of a fix",
             "accepted")
 
@@ -328,6 +338,7 @@ def _live_rejection(loop: dict, st, number: int, pr: dict, review: dict) -> tupl
                    if transition.hold(st, number, pr_head) else ""))
     prior = len(gate.verdicts(reviews, loop, exclude_id=review.get("id")))
     if st.inflight(f"fix:{number}:{pr_head}"):
+        verdict_delivery.wait()       # #2966: not decided, not failing; seen again afterwards
         silence(f"a fix run for head {pr_head[:7]} is already out")
     return pr_head, prior
 
@@ -360,8 +371,8 @@ def _adjudicated_instead(loop: dict, st, number: int, pr_head: str, prior: int) 
                               f"({cap} reviews / {cap - 1} fixes)")
         if outcome not in PARKED:
             # Shadow on #1265: nothing was parked, so the log must not say it was handed over.
-            silence(f"cap reached on #{number} — but the breach was {outcome}: nothing parked, "
-                    "no fix queued; the next verdict tries again")
+            _unparked(f"cap reached on #{number} — but the breach was {outcome}: nothing "
+                      "parked, no fix queued; the next verdict tries again")
         escalate_pending.take(st, number)          # the cap's breach is the ruling (#1246)
         silence(f"cap reached on #{number} — handed to adjudication instead of a fix")
 
@@ -390,7 +401,32 @@ def main() -> None:
     """Read a review webhook from stdin and decide: an approval's notice and merge handoff, or
     a changes-requested verdict's fixer turn, ruling or hand-back. Every other path silences."""
     payload = json.load(sys.stdin)
+    verdict_delivery.begin()
     loop, st = gate.context(payload)
+    try:
+        _decide(loop, st, payload)
+    except SystemExit as stop:
+        if stop.code in (None, 0):
+            _concluded(loop, payload)
+        raise
+    _concluded(loop, payload)
+
+
+def _concluded(loop: dict, payload: dict) -> None:
+    """The gate ended cleanly on this event. When it is a verdict the sweep handed over
+    (#2966) and the gate got as far as deciding it, it is owed no longer
+    (``verdict_delivery``). Not decided, and still owed: an event dropped because the loop was
+    paused (``gate.context``), a crash, a GitHub read that failed (the gate's runner records
+    that as a failure whatever was printed), any silence before the verdict was established
+    as the live one at the head (``settle``), which includes the gate not being able to tell
+    (host receipts it could not read, a state it could not verify), a ruling that did not park
+    (``_unparked``), and a fix already out, which the record then says it is waiting on."""
+    token = payload.get(verdict_delivery.FIELD)
+    if token:
+        verdict_delivery.answered(loop, gate.number_of(payload, gate.pr_of(payload)), token)
+
+
+def _decide(loop: dict, st, payload: dict) -> None:
     if isinstance(payload.get("check_suite"), dict):   # #681: a finished CI run, on its own path
         from diaktoros import ci_event
         ci_event.gate(loop, st, payload)
@@ -413,6 +449,7 @@ def main() -> None:
     if state != "CHANGES_REQUESTED":
         silence(f"verdict state {review.get('state')!r} needs no fix")
     pr_head, prior = _live_rejection(loop, st, number, pr, review)
+    verdict_delivery.settle()             # from here, whatever happens is its decision on it
 
     # A verdict landed: the reviewer's turn is over, and anything queued behind it can start.
     if st.release_if("reviewer", key):

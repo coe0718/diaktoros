@@ -59,8 +59,8 @@ import json
 import math
 import time
 
-from . import app_ingress, config, review_kick, watch_mode
-from .util import iso_epoch
+from . import app_ingress, config, review_kick, routes, verdict_delivery, watch_mode
+from .util import iso_epoch, log
 
 KEY = "sweep_armed_at"            # in the pause flag's file: epoch seconds of the arming
 
@@ -227,6 +227,118 @@ def asked(sweep, pr: dict, number: int, fresh: bool, head_postdates_arming: bool
     head = str((pr.get("head") or {}).get("sha") or "")
     return due_after_wait, (review_kick.already_requested(loop, pr) or config.reviewer_is_app(loop)
                             or _owed(sweep, number, head))
+
+
+VERDICTS = "verdicts_delivered"    # in the watch: PR -> [review id, head] the gateway took
+
+
+def verdict_decided(sweep, number: int, head: str, latest: dict) -> bool:
+    """Whether the fixer's gate has had this change request at this head and decided it: the
+    gateway took the event, and the gate removed the delivery's record (``verdict_delivery``).
+    Not when the gate crashed, ran out of time, could not read GitHub or tell, dropped the
+    event because the loop was paused, chose a ruling that did not park, or found a fix
+    already out, which it will look at again when that fix has ended."""
+    sent = (sweep.watch.get(VERDICTS) or {}).get(str(number))
+    return (isinstance(sent, list) and sent[:2] == [latest.get("id"), head]
+            and not verdict_delivery.owed(sweep.loop, number, latest.get("id"), head))
+
+
+def back_to_the_gate(sweep, number: int, head: str) -> bool:
+    """For ``watchdog._rescued_fix``, which has found a change request with no fix turn at the
+    head and nothing parked. False on a webhook loop: the sweep queues the turn itself, a
+    backstop behind GitHub's event (#2759). True on a sweep loop, where no fix turn is the
+    sweep's own to queue (review of #3084: each such enqueue skips a decision the gate makes).
+    The gate decided this verdict and no turn came of it, so its delivery is forgotten and the
+    next sweep hands the verdict to the gate again."""
+    if not config.sweep_ingress(sweep.loop):
+        return False
+    sent = dict(sweep.watch.get(VERDICTS) or {})
+    if sent.pop(str(number), None) is not None:
+        sweep.watch[VERDICTS] = sent
+        log(f"#{number} @ {head[:7]}: decided by the fixer's gate, and no fix turn or ruling "
+            "came of it: handed to the gate again at the next sweep")
+    return True
+
+
+UNDECIDED_AFTER_MIN = 15     # owed this long, an undecided verdict is said as a stall
+UNDECIDED = ("change request delivered to the fixer's gate by the sweep and not decided after "
+             f"{UNDECIDED_AFTER_MIN} minutes: the gateway is refusing or losing the event, or the "
+             "gate is failing (`hermes dk doctor`, the gateway's log). Nothing is fixed until it "
+             "decides; the sweep keeps delivering")
+UNRECORDED = ("change request not delivered to the fixer's gate: the sweep cannot write its "
+              "delivery record in the loop's state directory, so nothing is fixed")
+
+
+def deliver_verdict(sweep, pr: dict, number: int, head: str, reviews: list,
+                    latest: dict | None) -> str | None:
+    """On a loop the sweep is the only ears of, hand the fixer's gate the change request at
+    this head: the ``pull_request_review`` event GitHub would have sent (#2966).
+
+    None when the sweep goes on to its own look at the pull request (``watchdog._stall_kind``):
+    another kind of loop, no change request at the head, one the gate has decided, or one the
+    gate is holding for a fix that is out, which is delivered again here first so the gate
+    looks at it in full when that fix has ended. That answer of the gate's holds only while
+    the fix's in-flight mark does (review of #3084, F12): once the mark is gone the verdict
+    is owed a decision like any other, timed from then. Otherwise a string, and the sweep does
+    nothing else with the pull request: the verdict is delivered now, or was delivered before
+    and is not decided yet, in which case it is delivered again. The string is ``""``, or the
+    stall to raise: an undecided verdict is safe and silent only for so long (review of #3084,
+    F7), since a gateway that refuses or loses the event runs no gate and so records no failure.
+
+    The gate decides everything, as it does for a webhook: a ruling in place of a fix (an
+    operator's pending escalation, a finding that names the PR's own work), the cap, a hold
+    while fixer pushes are off, the author's own turn on a review-only pull request, and
+    whether the loop is paused when it runs."""
+    from . import gate, gh                # here: gate imports much more than this module needs
+    loop = sweep.loop
+    route = ((loop.get("seats") or {}).get("fixer") or {}).get("route")
+    if not (config.sweep_ingress(loop) and route and latest is not None
+            and gh.review_state(latest) == "CHANGES_REQUESTED"
+            and gate.changes_at_head(reviews, loop, head)):
+        return None
+    if verdict_decided(sweep, number, head, latest):
+        return None
+    if snapshot(sweep.st)[0] is not False:   # paused since this sweep began: nothing is sent
+        return ""
+    rid = latest.get("id")
+    try:
+        token = verdict_delivery.owe(loop, number, rid, head)
+    except Exception as exc:
+        log(f"#{number}: verdict not delivered to the fixer's gate, its record could not be "
+            f"written: {type(exc).__name__}: {exc}")
+        return UNRECORDED
+    payload = {"repository": {"full_name": loop["repo"]}, "action": "submitted",
+               "review": latest, "pull_request": pr, "sender": latest.get("user") or {},
+               verdict_delivery.FIELD: token}
+    if routes.fire(route, "pull_request_review", payload, f"sweep-verdict-{number}",
+                   loop.get("host")):
+        sent = {key: value for key, value in (sweep.watch.get(VERDICTS) or {}).items()
+                if key in sweep.current_heads}   # open pull requests only
+        sent[str(number)] = [rid, head]
+        sweep.watch[VERDICTS] = sent
+    if verdict_delivery.waiting(loop, number, rid, head):
+        if sweep.st.inflight(f"fix:{number}:{head}"):
+            return None                      # a fix is out: the sweep's live-turn look is due
+        try:                                 # F12: that fix is over, so the gate's answer is too
+            verdict_delivery.wait_over(loop, number, rid, head)
+        except Exception as exc:
+            log(f"#{number}: its verdict's wait for a fix not recorded as over: "
+                f"{type(exc).__name__}: {exc}")
+    owed = verdict_delivery.owed_minutes(loop, number, rid, head)   # refused: owed still
+    return UNDECIDED if owed is not None and owed >= UNDECIDED_AFTER_MIN else ""
+
+
+def while_armed(sweep, queue):
+    """Run ``queue()``, one of the sweep's own enqueues of a fix turn, only while the loop is
+    armed: its outcome, or a line saying it was not queued when a hookless loop does not read
+    as armed. The read and the
+    enqueue are one step to ``arm --pause``, which takes the same state lock to write the flag
+    (review of #3084, F2), so a pause either lands first and nothing is queued, or waits for
+    the turn that was already being queued. A loop on repo hooks has no flag: ``queue()``."""
+    if not config.hookless(sweep.loop):
+        return queue()
+    with sweep.st.locked():
+        return queue() if snapshot(sweep.st)[0] is False else "not queued: the loop is paused"
 
 
 def _owed(sweep, number: int, head: str) -> bool:

@@ -216,9 +216,38 @@ Three things differ from a webhook loop:
   writes the cleared flag and the new arming time as one file, so the loop is never armed with
   the time of before its pause; if that write fails it says so and the loop stays paused. A
   pause that lands while a sweep is running stops that sweep's remaining deliveries.
-- **The fixer is not woken yet.** A posted review still reaches the fixer only through a
-  webhook, so today this mode suits a review-only loop. Delivering the rest from the sweep is
-  tracked with the wizard's next steps (#2966).
+- **A change request reaches the fixer's gate from the sweep too** (#2966). When the loop has
+  a fixer, the sweep hands its gate the change request at a pull request's head, as the event
+  GitHub would have sent, at the first sweep that sees the verdict. The gate decides
+  everything it decides for a webhook: a fix turn, a ruling in its place (an operator's
+  pending escalation, a finding that names the pull request's own work), the cap, the hold
+  while fixer pushes are off. The gateway taking the event is not the gate deciding it, so
+  the delivery stays owed until the gate records that it decided, and every sweep delivers it
+  again until then: after a gate that crashed, ran out of time, could not read GitHub, or
+  dropped the event because the loop was paused when it ran, or could not tell (host review
+  receipts it could not read). A change request still undecided fifteen minutes after its
+  first delivery is raised as that pull request's stall, since a gateway that refuses or loses
+  the event runs no gate and so records no gate failure. The review after the fix arrives as
+  any requested review does, above.
+- **On a sweep loop only the gate queues a fix turn.** Elsewhere the sweep queues two itself,
+  as a backstop behind GitHub's event: the turn a change request still lacks fifteen minutes
+  on, and the one retry of a turn that ran out of steps. Both skip the gate's decisions, so a
+  sweep loop has neither. A change request the gate decided that has no fix turn fifteen
+  minutes on goes back to the gate, which decides again with whatever has changed since (an
+  escalation asked for in between is taken, not bypassed). While a fix turn is out at the
+  head, the gate looks no further and says so; the sweep keeps handing it the change request
+  until that turn has ended and the gate has decided, and reports no stall of the gate
+  meanwhile (the fixer's own stall, a turn that never pushes, is still raised). That wait
+  lasts only as long as the turn's own in-flight mark: once it is gone the change request is
+  owed a decision again, and fifteen minutes without one is raised as above, whether or not
+  a gate ever runs to say the wait is over. The retry of a
+  turn that ran out of steps is not made on a sweep loop yet.
+- **The sweep's own fix turns wait for a pause.** On a loop on an App's webhook, whose pause
+  is a flag as the sweep's is, neither of those two turns is queued while the loop is paused:
+  the flag is read and the turn queued in one step that `arm --pause` waits for.
+- The sweep also runs its checks for a red required check (`fix_ci`), a maintainer's comment
+  that re-arms a fix, and issue triage on every loop. Those were built as a backstop behind
+  webhooks; how promptly each acts with no webhook at all has not been measured.
 
 Moving a loop onto the sweep with `set --ingress sweep` leaves any repo hooks it had. A head a
 hook and the sweep both deliver is reviewed once, and a paused loop acts on neither; delete
