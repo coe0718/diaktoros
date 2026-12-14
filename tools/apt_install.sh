@@ -3,12 +3,13 @@
 #
 # The runner's image ships sources we never install from (packages.microsoft.com and the like). One
 # of them refusing, hanging or answering alone used to fail the job before any test ran (#2856), so:
-# - apt reads only the runner's Ubuntu source entries: each `deb`/`deb-src` line of sources.list and
-#   the sources.list.d `.list` files, and each deb822 stanza of the `.sources` files, whose URI names
-#   the Ubuntu archive or its mirror list. They are copied, filtered, into a temporary
-#   Dir::Etc::SourceList and Dir::Etc::SourceParts; a file mixing an Ubuntu entry with another
-#   keeps only the Ubuntu one (review of #3079, F1). Nothing under /etc/apt is changed. With no
-#   Ubuntu entry found at all, apt reads all of its own sources, as before, and says so.
+# - apt reads only the runner's Ubuntu source entries. tools/apt_sources.py copies them into a
+#   temporary Dir::Etc::SourceList and Dir::Etc::SourceParts, judging each URI by its real host
+#   (ubuntu.com or under it) or the runner's apt-mirrors.txt mirror list: a `deb` line of
+#   sources.list or a `.list` file is kept or left out, and a deb822 stanza keeps only its Ubuntu
+#   URIs, so a file or a stanza mixing an Ubuntu source with another gives apt the Ubuntu one alone
+#   (review of #3079, F1). Nothing under /etc/apt is changed. With no Ubuntu entry found at all,
+#   apt reads all of its own sources, as before, and says so.
 # - An attempt is judged by the packages: every one has a candidate after the update, and the
 #   install succeeds. An update that exits nonzero only warns; one that times out fails the attempt.
 # - Each attempt is bounded: apt's own timeouts and retries, and `timeout` around every apt and
@@ -23,65 +24,34 @@ ATTEMPTS=3
 DELAYS=(15 45)
 APT_ETC=${APT_ETC:-/etc/apt}
 APT_TIMEOUT=${APT_TIMEOUT:-300}
-UBUNTU='ubuntu\.com|apt-mirrors\.txt'
 
 if [ "$#" -eq 0 ]; then
   echo "usage: apt_install.sh PACKAGE..." >&2
   exit 2
 fi
 
-one_line_entries() {   # the Ubuntu `deb`/`deb-src` lines of a one-line-style file, comments aside
-  UBUNTU_RE=$UBUNTU awk '
-    BEGIN { ubuntu = ENVIRON["UBUNTU_RE"] }
-    /^[[:space:]]*#/ { next }
-    { line = $0; sub(/\[[^]]*\]/, "", line); n = split(line, f, /[[:space:]]+/); i = (f[1] == "") ? 2 : 1 }
-    (f[i] == "deb" || f[i] == "deb-src") && f[i + 1] ~ ubuntu { print }' "$1"
-}
-
-deb822_entries() {   # the stanzas of a deb822 file whose URIs name Ubuntu, each kept whole
-  UBUNTU_RE=$UBUNTU awk '
-    BEGIN { ubuntu = ENVIRON["UBUNTU_RE"] }
-    function flush() { if (keep && body != "") printf "%s\n", body; body = ""; keep = 0 }
-    /^[[:space:]]*$/ { flush(); next }
-    /^[[:space:]]*#/ { next }
-    { body = body $0 "\n" }
-    tolower($1) == "uris:" && $0 ~ ubuntu { keep = 1 }
-    END { flush() }' "$1"
-}
-
-entries() {   # how many entries a source file holds: a line, or a stanza in a `.sources` file
-  case "$1" in
-    *.sources) awk '/^[[:space:]]*#/ { next } /^[[:space:]]*$/ { gap = 1; next }
-                    { if (gap || !n) { n++; gap = 0 } } END { print n + 0 }' "$1" ;;
-    *) grep -Ecv '^[[:space:]]*(#|$)' "$1" ;;
-  esac
-}
-
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/parts"
-used=() left=() kept=0
-for file in "$APT_ETC/sources.list" "$APT_ETC"/sources.list.d/*.list "$APT_ETC"/sources.list.d/*.sources; do
-  [ -f "$file" ] || continue
-  name=${file##*/}
-  out="$work/parts/$name"
-  [ "$file" = "$APT_ETC/sources.list" ] && out="$work/sources.list"
-  case "$name" in
-    *.sources) deb822_entries "$file" > "$out" ;;
-    *) one_line_entries "$file" > "$out" ;;
-  esac
-  have=$(entries "$file") took=$(entries "$out")
-  [ "$took" -gt 0 ] && used+=("$name") && kept=$((kept + took))
-  [ "$took" -lt "$have" ] && left+=("$name ($((have - took)) of $have)")
-  [ "$took" -gt 0 ] || rm -f "$out"
-done
-touch "$work/sources.list"
+used="" left="" kept=0
+# tools/apt_sources.py copies the Ubuntu entries, judged by each URI's real host, into $work.
+if summary=$(python3 "$(dirname "$0")/apt_sources.py" "$APT_ETC" "$work"); then
+  while IFS= read -r line; do
+    case "$line" in
+      "used: "*) used=${line#used: } ;;
+      "left: "*) left=${line#left: } ;;
+      "kept: "*) kept=${line#kept: } ;;
+    esac
+  done <<< "$summary"
+else
+  echo "::warning::the apt sources could not be filtered"
+  kept=0
+fi
 
 opts=(-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=2)
 if [ "$kept" -gt 0 ]; then
   chmod -R a+rX "$work"
   opts+=(-o "Dir::Etc::SourceList=$work/sources.list" -o "Dir::Etc::SourceParts=$work/parts")
-  echo "apt sources: used ${used[*]}; left out: ${left[*]:-none}"
+  echo "apt sources: used $used; left out: ${left:-none}"
 else
   echo "::warning::no Ubuntu apt source found under $APT_ETC; apt uses all of its sources"
 fi
@@ -145,7 +115,7 @@ show_sources() {   # each source file apt read, with what it holds
 evidence() {   # what apt read and what it made of it, each policy call bounded
   local rc
   if [ "$kept" -gt 0 ]; then
-    echo "apt evidence: sources used: ${used[*]}; left out: ${left[*]:-none}. apt read:"
+    echo "apt evidence: sources used: $used; left out: ${left:-none}. apt read:"
     show_sources "$work/sources.list" "$work"/parts/*
   else
     echo "apt evidence: no Ubuntu source found; apt used all of its sources:"

@@ -14,6 +14,7 @@ that runs the script has its ``run:`` block executed as GitHub runs it, so a ste
 script's failure (``|| true``, ``set +e``, ``continue-on-error``) fails here (review of #2679, F3).
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import importlib.util
 import os
 import pathlib
 import re
@@ -25,6 +26,9 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 SCRIPT = ROOT / "tools" / "apt_install.sh"
+_spec = importlib.util.spec_from_file_location("apt_sources", ROOT / "tools" / "apt_sources.py")
+apt_sources = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(apt_sources)
 
 # apt-get update / install and apt-cache policy, by their verb (the -o options come before it).
 # The SourceParts directory apt was given is listed into ``parts`` while it still exists, and
@@ -107,6 +111,20 @@ Suites: noble
 Components: main
 Signed-By: /usr/share/keyrings/microsoft-prod.gpg
 """
+# Review of #3079 round 2, F1: one stanza naming the archive and Microsoft in a folded URIs list,
+# with an inline key; and a decoy whose path, not its host, says ubuntu.com.
+MULTI_SOURCES = """Types: deb
+uris: http://archive.ubuntu.com/ubuntu
+ https://packages.microsoft.com/ubuntu/24.04/prod
+Suites: noble noble-updates
+Components: main
+Signed-By:
+ -----BEGIN PGP PUBLIC KEY BLOCK-----
+ .
+ mQINBFzq
+ -----END PGP PUBLIC KEY BLOCK-----
+"""
+DECOY = "deb https://example.org/ubuntu.com/noble noble main\n"
 
 
 def apt_etc(root, main="", **parts):
@@ -351,6 +369,23 @@ class Script(unittest.TestCase):
                       "sources.list (1 of 2) combined.list (1 of 2) both.sources (1 of 2) "
                       "microsoft.sources (1 of 1)", out)
 
+    def test_a_stanza_gives_apt_only_its_ubuntu_uris_and_a_host_is_read_not_a_path(self):
+        # Review of #3079 round 2, F1: a stanza was kept whole when one of its URIs matched, so
+        # apt still read packages.microsoft.com; and "ubuntu.com" anywhere in a URI matched.
+        etc = apt_etc(self.stubs / "multi", main=DECOY, multi_sources=MULTI_SOURCES,
+                      fake_list=DECOY)
+        rc, out, _, _ = self.run_script("bubblewrap", etc=etc)
+        self.assertEqual(rc, 0, out)
+        read = (self.stubs / "read").read_text()
+        self.assertNotIn("microsoft", read)
+        self.assertNotIn("example.org", read)
+        self.assertEqual(read.count("uris: http://archive.ubuntu.com/ubuntu\n"), 3)
+        for kept in ("Suites: noble noble-updates", " mQINBFzq", " -----END PGP PUBLIC KEY"):
+            self.assertEqual(read.count(kept), 3, kept)
+        self.assertEqual(self.lines("parts"), ["multi.sources "] * 3)
+        self.assertIn("apt sources: used multi.sources; left out: sources.list (1 of 1) "
+                      "fake.list (1 of 1) multi.sources (1 of 2)", out)
+
     def test_a_hung_policy_fails_the_attempt_and_never_hangs_the_step(self):
         # Review of #3079, F3: apt-cache policy ran without a bound, in the candidate check and in
         # the evidence. A hung check is a failed attempt; a hung evidence call is said, and the
@@ -369,6 +404,47 @@ class Script(unittest.TestCase):
         rc, out, calls, _ = self.run_script()
         self.assertEqual((rc, calls), (2, []))
         self.assertIn("usage", out)
+
+
+class Sources(unittest.TestCase):
+    """tools/apt_sources.py, which the script runs to copy the Ubuntu entries (round 2, F1)."""
+
+    def test_a_uri_is_ubuntu_by_its_host_or_the_runners_mirror_list(self):
+        for uri in ("http://archive.ubuntu.com/ubuntu", "http://azure.archive.ubuntu.com/ubuntu/",
+                    "https://security.ubuntu.com/ubuntu", "http://ubuntu.com/x",
+                    "http://user@ARCHIVE.Ubuntu.com:80/ubuntu", "mirror+file:/etc/apt/apt-mirrors.txt",
+                    "mirror+http://archive.ubuntu.com/mirrors.txt", "mirror://mirrors.ubuntu.com/m.txt"):
+            with self.subTest(uri=uri):
+                self.assertTrue(apt_sources.is_ubuntu(uri))
+        for uri in ("https://example.org/ubuntu.com/noble", "https://packages.microsoft.com/ubuntu",
+                    "http://notubuntu.com/ubuntu", "http://ubuntu.com.evil.example/ubuntu",
+                    "http://evil.example/?ubuntu.com", "mirror+file:/etc/apt/other-mirrors.txt",
+                    "mirror+http://example.org/apt-mirrors.txt", "file:/ubuntu.com",
+                    "cdrom:[Ubuntu]/", "http://[::1/ubuntu.com"):
+            with self.subTest(uri=uri):
+                self.assertFalse(apt_sources.is_ubuntu(uri))
+
+    def test_a_one_line_entry_is_read_past_its_options(self):
+        text = ("deb [arch=amd64 signed-by=/usr/share/keyrings/a.gpg] "
+                "http://archive.ubuntu.com/ubuntu noble main\n"
+                "deb [ arch=amd64 signed-by=/k.gpg ] http://archive.ubuntu.com/ubuntu noble main\n"
+                "deb [signed-by=/k.gpg] https://packages.microsoft.com/ubuntu/24.04/prod noble main\n"
+                "deb-src http://archive.ubuntu.com/ubuntu noble main  # inline comment\n"
+                "# deb http://archive.ubuntu.com/ubuntu noble main\n\n"
+                "deb-foo http://archive.ubuntu.com/ubuntu noble main\n")
+        body, have, took = apt_sources.one_line(text)
+        self.assertEqual((have, took), (5, 3))
+        self.assertEqual(body.splitlines(), text.splitlines()[:2] + [text.splitlines()[3]])
+
+    def test_a_stanza_keeps_its_ubuntu_uris_and_every_other_field(self):
+        text = MULTI_SOURCES + "\n# a comment\n" + MICROSOFT_SOURCES + "\n" + (
+            "Types: deb\nURIs: http://archive.ubuntu.com/ubuntu\nSuites: noble\nEnabled: no\n")
+        body, have, took = apt_sources.deb822(text)
+        self.assertEqual((have, took), (3, 1))          # the disabled stanza is no entry
+        self.assertEqual(body, MULTI_SOURCES.replace(
+            "uris: http://archive.ubuntu.com/ubuntu\n https://packages.microsoft.com/ubuntu/24.04/prod",
+            "uris: http://archive.ubuntu.com/ubuntu"))
+        self.assertEqual(apt_sources.deb822(MICROSOFT_SOURCES), ("", 1, 0))
 
 
 if __name__ == "__main__":
