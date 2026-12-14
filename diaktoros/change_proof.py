@@ -12,7 +12,8 @@ before each reviewer turn instead:
   under the PR's test paths applied, fixtures and deletions included (they should fail), and
   against the head (they should pass), judged as ``repro_proof`` judges a named reproduction;
 - the record: kept per PR head in the ledger (``change_proofs``), so the shadow review and a
-  re-review of the same head read it instead of running it again.
+  re-review of the same head read it instead of running it again (one kept before #3073 has no
+  ``scope`` field, so its test-only mark was never decided: that head is proved again).
 
 It informs and never blocks: whether the tests cover the right behaviour stays the reviewer's.
 What it can't see: a changed fixture or ``setUp`` (no test method changed), a test inherited by a
@@ -152,6 +153,8 @@ def for_head(loop: dict, scope, head_tree: Path, base_root: Path, run,
     try:
         sup = Supervisor(scope.ledger_db, create=False)
         kept = sup.change_proof_at(scope.repo, scope.number, scope.head)
+        stale = kept is not None and "scope" not in kept   # kept before #3073: prove it again
+        kept = None if stale else kept
         if kept is None and _named_repro_covers(sup, scope):
             return "", ""
     except Exception as exc:
@@ -168,12 +171,13 @@ def for_head(loop: dict, scope, head_tree: Path, base_root: Path, run,
                 role=scope.role, sandbox_root=base_root, not_exported=omitted)
             step = "the tests could not be applied to the merge base or run"
             kept = {**prove(base, head_tree, run, config.change_proof_max(loop), omitted),
-                    "base": sha}
+                    "base": sha, "scope": 1}       # test_only and unseen are decided (#3073)
         except Exception as exc:
             log(f"#{scope.number}: change proof not run: {step}: {type(exc).__name__}: {exc}")
             return section(repro_proof.unavailable(f"{step} ({type(exc).__name__})"))
         try:
-            sup.record_change_proof(scope.repo, scope.number, scope.head, json.dumps(kept))
+            sup.record_change_proof(scope.repo, scope.number, scope.head, json.dumps(kept),
+                                    replace=stale)
         except Exception as exc:
             log(f"#{scope.number}: change proof not recorded: {type(exc).__name__}")
     return section(kept)

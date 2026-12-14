@@ -271,6 +271,30 @@ class ForHead(Trees):
             with closing(sqlite3.connect(self.db)) as con, con:
                 con.execute("DELETE FROM change_proofs")
 
+    def test_a_proof_kept_before_the_test_only_mark_is_proved_again_and_replaced(self):
+        """Review on #3077 (F6): a proof kept before #3073 has no ``scope`` field, so whether its
+        PR is test-only was never decided; a re-review of that head proves it again, keeps the
+        new proof in its place, and from then on reads it as it does any other."""
+        (self.head / "widget.py").write_text(BASE_CODE)          # the trees differ only in tests
+        self.head_tests("\n    def test_one(self):\n        self.assertEqual(widget.value(), 1)\n")
+        old = {"overall": repro_proof.WEAK, "base": "c" * 40, "rows": [
+            {"id": "tests.test_widget.W.test_one", "base": "ok", "head": "ok"}]}
+        sup = Supervisor(self.db, create=False)
+        sup.record_change_proof(REPO, 7, HEAD, json.dumps(old))
+        with closing(sqlite3.connect(self.db)) as con:
+            created = con.execute("SELECT created FROM change_proofs").fetchone()[0]
+        note, _rows = self.for_head()
+        self.assertEqual(self.staged, 1)
+        self.assertIn("TEST-ONLY PR (#3073)", note)
+        self.assertNotIn("is a missing test, unless", note)
+        kept = sup.change_proof_at(REPO, 7, HEAD)
+        self.assertEqual((kept["scope"], kept["test_only"]), (1, True))
+        with closing(sqlite3.connect(self.db)) as con:   # one row, still counted when first kept
+            self.assertEqual(con.execute("SELECT created FROM change_proofs").fetchall(),
+                             [(created,)])
+        again = self.for_head(run=mock.Mock(side_effect=AssertionError("ran twice")))
+        self.assertEqual((again[0], self.staged), (note, 1))
+
     def test_past_the_bound_proven_covers_only_the_tests_run(self):
         """Review on #1925: the test the bound leaves out passes on the base; the note never says
         every changed test fails there."""

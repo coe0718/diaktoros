@@ -68,7 +68,9 @@ While it runs, the turn's progress line begins with `proving the changed tests`.
    each in the seat's network-less bubblewrap sandbox, each bounded at 180 seconds.
 4. **Judge and keep.** Each test gets a verdict, the PR gets an overall verdict, and the result is
    kept in the run ledger (table `change_proofs`) for that exact head. The first proof for a head
-   stands. A shadow review or a re-review of the same head reads it instead of running it again.
+   stands. A shadow review or a re-review of the same head reads it instead of running it again,
+   except a proof kept before test-only PRs were marked (#3073): it lacks the `scope` field, so the
+   head is proved again and the new proof replaces it, keeping the time it was first kept.
 
 Three cases skip the run:
 
