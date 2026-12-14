@@ -882,8 +882,9 @@ class ClaimAndLaunch(ClaimReads, TurnHolds):
             if recorded:
                 turn.error = (f"verdict recorded, then the turn exited with status {turn.rc} "
                               "(its output is in the run's detail)")
-        from .. import fix_retry
+        from .. import fix_retry, provider_refusal
         fix_retry.settle(turn)      # #2789
+        provider_refusal.settle(self, turn)     # a provider's refusal, named (#3025)
         state = self.complete_uncertain(
             run_id, owner, turn.rc, turn.error, stopped=turn.stopped, retry=turn.retry,
             detail=run_supervisor.output_detail(observed.get('stdout'), observed.get('stderr'),
