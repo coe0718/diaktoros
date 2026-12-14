@@ -20,7 +20,7 @@ from unittest import mock
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from hermes_prereqs import skip_or_fail  # noqa: E402
-from diaktoros import config, desktop_api, run_supervisor  # noqa: E402
+from diaktoros import config, desktop_api, run_supervisor, stats  # noqa: E402
 
 
 class ReadRoutes(unittest.TestCase):
@@ -72,6 +72,9 @@ class ReadRoutes(unittest.TestCase):
                 self.assertEqual(response.status_code, 200, response.text[:200])
                 self.assertIsInstance(response.json(), dict)
         self.assertEqual(self.get('/stats?loop=widgets').json()['repo'], 'acme/widgets')
+        turns = self.get('/stats?view=turns&since=24h&loop=widgets').json()       # #3035
+        self.assertEqual((set(turns), turns['turns']),
+                         ({'repo', 'loop', 'since', 'until', 'turns'}, {}))
         self.assertEqual(self.get('/overview').json()['loops'][0]['id'], 'widgets')
         # No dependency declared: a verified empty list, read without any GitHub call (#1301).
         deps = self.get('/deps?loop=widgets').json()
@@ -81,7 +84,16 @@ class ReadRoutes(unittest.TestCase):
 
     def test_corrupt_real_ledger_is_safe_unavailable_not_500_or_empty_stats(self):
         self.db.write_bytes(b'not a SQLite database')
-        response = self.get('/stats?loop=widgets')
+        for path in ('/stats?loop=widgets', '/stats?view=turns&loop=widgets'):
+            response = self.get(path)
+            self.assertEqual(response.status_code, 503, response.text[:200])
+            self.assertEqual(response.json(), {'detail': 'Desktop read unavailable; retry the read.'})
+        # #3086 review F3: the turns view is its own read, not the full report's. With the full
+        # collector answering, /stats is 200 while /stats?view=turns still reads the corrupt
+        # ledger itself and answers 503: a route that ignored ``view`` would answer 200 twice.
+        with mock.patch.object(stats, 'collect', return_value={'turns': {}, 'full': True}):
+            self.assertEqual(self.get('/stats?loop=widgets').json(), {'turns': {}, 'full': True})
+            response = self.get('/stats?view=turns&loop=widgets')
         self.assertEqual(response.status_code, 503, response.text[:200])
         self.assertEqual(response.json(), {'detail': 'Desktop read unavailable; retry the read.'})
         # Overview keeps its established per-loop error isolation contract.
@@ -244,6 +256,7 @@ print('HOST_READS=' + json.dumps(results))
     def test_expected_selection_and_probe_refusals_keep_their_status(self):
         self.assertEqual(self.get('/stats?loop=absent').status_code, 404)
         self.assertEqual(self.get('/stats?loop=widgets&since=never').status_code, 400)
+        self.assertEqual(self.get('/stats?loop=widgets&view=everything').status_code, 400)
         self.assertEqual(self.get('/health?loop=widgets&probe=1').status_code, 403)
 
 
