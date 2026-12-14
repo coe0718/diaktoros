@@ -66,8 +66,8 @@ CALLERS = {
     "diaktoros/cli/common.py::_restore_config_locked",
     "diaktoros/gate/shims.py::_write", "diaktoros/gate/shims.py::heal_watchdog_shim",
     "diaktoros/gh_cache.py::store", "diaktoros/gh_calls.py::flush",
-    "diaktoros/observer.py::_save", "diaktoros/onboarding.py::_store",
-    "diaktoros/onboarding.py::supersede_armed",  # #2124: strict, before a hook change
+    "diaktoros/observer.py::_save",
+    "diaktoros/onboarding.py::_write",  # #2124: _store and the strict supersede_armed
     "diaktoros/pacing.py::_save",
     "diaktoros/route_intent.py::_put_back", "diaktoros/route_intent.py::_write",
     "diaktoros/run_supervisor/__init__.py::Supervisor.__init__",

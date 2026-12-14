@@ -33,6 +33,7 @@ import contextlib
 import fcntl
 import hashlib
 import json
+from secrets import token_hex
 from pathlib import Path
 
 from . import config, hostdirs, prompts, util
@@ -424,7 +425,7 @@ def _redactor(loop: dict, runtime_file: Path, seats: dict, stage: str, secrets=(
 def record(loop: dict, stage: str, status: str, command: str, summary: str, *,
            checks=None, pr: tuple | None = None, runtime_file: Path | None = None,
            resolver=None, hook_state=None, secrets=(), inputs: str | None = None,
-           confirmed_as: str = "") -> dict:
+           confirmed_as: str = "", generation: str | None = None) -> dict:
     """Store ``stage``'s result with the fingerprint of its inputs as they are now.
 
     ``inputs`` is the fingerprint the caller took before its checks ran (``fingerprint_now``);
@@ -442,7 +443,7 @@ def record(loop: dict, stage: str, status: str, command: str, summary: str, *,
     ``failed`` (never ``passed``) with a fingerprint that matches nothing, and so is a ``model``
     result when any seat's model does not resolve. Recording a stage
     against other inputs than its previous entry (or with no fingerprint) marks the later
-    entries ``invalidated``; a stage's first record does not.
+    entries ``invalidated``; a stage's first record does not. For ``generation`` see ``_store``.
     Returns the stored entry.
     """
     if stage not in STAGES:
@@ -479,43 +480,78 @@ def record(loop: dict, stage: str, status: str, command: str, summary: str, *,
         entry["pr"] = int(pr[0])
     if stage == "armed" and confirmed_as:
         entry["confirmed_as"] = _one_line(confirmed_as, redact, withheld)[:100]
-    _store(loop, stage, entry)
+    _store(loop, stage, entry, generation)
     return entry
 
 
-def supersede_armed(loop: dict, why: str) -> bool:
+GENERATION = "arm_generation"    # the record's top-level token, renewed before every hook change
+
+
+class ArmSuperseded(Exception):
+    """An ``armed`` result whose hooks changed again after its own ``supersede_armed``: another
+    arm, a pause or a hook creation began meanwhile, so the result is not stored (#2124 r3 F1)."""
+
+
+def supersede_armed(loop: dict, why: str) -> str:
     """Before a hook change: store a recorded ``armed`` as ``failed``, naming ``why``, so no
-    earlier confirmation outlives the change (#2124 review F1, F3). Strict, unlike ``record``'s
-    callers: a record that exists but can't be read, or this write failing, raises, and the
-    caller changes no hook. A missing or malformed record (read as nothing recorded) is left as
-    it is; True when an entry was superseded. ``armed`` is the last stage: nothing after it."""
+    earlier confirmation outlives the change (#2124 review F1, F3), and renew the record's
+    ``GENERATION``; returns the new token. ``record(..., generation=token)`` stores ``armed``
+    only while the token is still the record's, so an arm whose fresh read raced a later pause
+    (or arm) never overwrites that change's supersede (#2124 round 3 F1). Strict, unlike
+    ``record``'s callers: a record that exists but can't be read, or this write failing,
+    raises, and the caller changes no hook. A missing or malformed record is written anew with
+    no stage. ``armed`` is the last stage: nothing after it."""
+    token = token_hex(16)
     with _locked(loop):
         try:
             data = json.loads(path(loop).read_text())
         except (FileNotFoundError, ValueError):
-            return False
+            data = {}
         stages = data.get("stages") if isinstance(data, dict) else None
-        before = stages.get("armed") if isinstance(stages, dict) else None
-        if not isinstance(before, dict):
-            return False
-        stages["armed"] = {**{k: v for k, v in before.items() if k != "confirmed_as"},
-                           "status": FAILED, "at": util.now_iso(), "fingerprint": "",
-                           "command": f"hermes dk arm --loop {loop.get('id') or '<id>'}",
-                           "summary": " ".join(f"superseded: {why} after the arm recorded at "
-                                               f"{before.get('at') or '?'}".split())[:_SUMMARY_MAX]}
-        util.atomic_write(path(loop), json.dumps({"version": 1, "stages": stages},
-                                                 indent=2, sort_keys=True) + "\n", mode=0o600)
-    return True
+        stages = stages if isinstance(stages, dict) else {}
+        before = stages.get("armed")
+        if isinstance(before, dict):
+            stages["armed"] = {
+                **{k: v for k, v in before.items() if k != "confirmed_as"},
+                "status": FAILED, "at": util.now_iso(), "fingerprint": "",
+                "command": f"hermes dk arm --loop {loop.get('id') or '<id>'}",
+                "summary": " ".join(f"superseded: {why} after the arm recorded at "
+                                    f"{before.get('at') or '?'}".split())[:_SUMMARY_MAX]}
+        _write(loop, stages, token)
+    return token
 
 
-def _store(loop: dict, stage: str, entry: dict) -> None:
+def _write(loop: dict, stages: dict, generation) -> None:
+    """The record's file: ``stages``, and ``generation`` (``GENERATION``) when there is one."""
+    data = {"version": 1, "stages": stages}
+    if isinstance(generation, str) and generation:
+        data[GENERATION] = generation
+    util.atomic_write(path(loop), json.dumps(data, indent=2, sort_keys=True) + "\n", mode=0o600)
+
+
+def _generation(loop: dict):
+    """The record's current ``GENERATION``; ``None`` when there is none or it can't be read."""
+    try:
+        data = json.loads(path(loop).read_text())
+    except (OSError, ValueError):
+        return None
+    return data.get(GENERATION) if isinstance(data, dict) else None
+
+
+def _store(loop: dict, stage: str, entry: dict, generation: str | None = None) -> None:
     """Write ``entry`` as ``stage``'s result, under the record's lock.
 
     When the entry has no fingerprint, or one other than the stage's previous entry, every
     later stage's entry is marked ``invalidated``; a stage's first record invalidates nothing.
+    With ``generation`` (``supersede_armed``'s token), raises ``ArmSuperseded`` and writes
+    nothing unless it is still the record's. The record's own token is kept either way.
     """
     prints = entry["fingerprint"]
     with _locked(loop):
+        current = _generation(loop)
+        if generation is not None and current != generation:
+            raise ArmSuperseded("the hooks were changed again (another arm, a pause or a hook "
+                                "creation) after this arm began, so its read is not current")
         stages = _load(loop)
         before = stages.get(stage)
         stages[stage] = entry
@@ -525,8 +561,7 @@ def _store(loop: dict, stage: str, entry: dict) -> None:
             for later in STAGES[STAGES.index(stage) + 1:]:
                 if isinstance(stages.get(later), dict):
                     stages[later]["invalidated"] = True
-        util.atomic_write(path(loop), json.dumps({"version": 1, "stages": stages},
-                                                 indent=2, sort_keys=True) + "\n", mode=0o600)
+        _write(loop, stages, current)
     return entry
 
 

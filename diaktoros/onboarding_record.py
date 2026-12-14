@@ -205,14 +205,16 @@ class ArmRecordUnwritable(config.ConfigError):
     the change was not made (#2124 review F1)."""
 
 
-def invalidate_arm(loop: dict, why: str) -> bool:
+def invalidate_arm(loop: dict, why: str) -> str:
     """Before anything changes the loop's hooks (or its sweep pause flag): store a recorded
     ``armed`` as ``failed``, naming ``why``, so neither ``onboard`` nor ``setup`` takes an
     earlier arm's confirmation as current once the hooks have changed (#2124 review F1, F3).
     Only an ``arm`` whose fresh read confirms every hook active records ``passed`` again.
 
     Strict: raises ``ArmRecordUnwritable`` when the record exists and can't be read, or the
-    write fails, and the caller must then change nothing. True when an entry was superseded."""
+    write fails, and the caller must then change nothing. Returns the record's new generation
+    token: ``record_arm(generation=...)`` records ``passed`` only while no later hook change
+    (another arm, a pause, a hook creation) has renewed it (#2124 review round 3, F1)."""
     try:
         return onboarding.supersede_armed(loop, why)
     except Exception as exc:       # noqa: BLE001 - any failure leaves the old record trusted
@@ -222,7 +224,8 @@ def invalidate_arm(loop: dict, why: str) -> bool:
             "directory, then run the command again") from None
 
 
-def record_arm(loop: dict, *, say, pause: bool, ok: bool, login: str | None = None) -> bool:
+def record_arm(loop: dict, *, say, pause: bool, ok: bool, login: str | None = None,
+               generation: str | None = None) -> bool:
     """Record ``armed`` after ``arm`` for one loop; True when written.
 
     Only for a confirmed arm: not ``--pause``, ``perform`` ok, and a fresh plan whose state is
@@ -230,7 +233,9 @@ def record_arm(loop: dict, *, say, pause: bool, ok: bool, login: str | None = No
     (``arm --admin-token``), else as the reader. Nothing is recorded otherwise; a confirmed arm
     whose fresh plan is not ``armed`` says why. Any earlier record was already superseded
     before the hooks changed (``invalidate_arm``), so a pause, an arm GitHub did not confirm,
-    or one whose fresh read is not ``armed`` leaves it ``failed``.
+    or one whose fresh read is not ``armed`` leaves it ``failed``. ``generation`` is this arm's
+    ``invalidate_arm`` token: once a later change has renewed it, the fresh read may predate
+    that change, so nothing is recorded (``onboarding.ArmSuperseded``, said as any failed write).
     """
     if pause or not ok:
         return False
@@ -250,4 +255,4 @@ def record_arm(loop: dict, *, say, pause: bool, ok: bool, login: str | None = No
     return attempt(say, loop, "armed", onboarding.PASSED, f"hermes dk arm --loop {loop['id']}",
                    "GitHub confirmed every loop hook active (read back)",
                    checks=[("arm:hooks", PASS)], hook_state=lambda _loop: state,
-                   confirmed_as=login or "the reader")
+                   confirmed_as=login or "the reader", generation=generation)

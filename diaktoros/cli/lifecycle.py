@@ -987,11 +987,11 @@ def _uninstall_hooks(loop: dict, args, admin: str, keep_hooks: bool,
         return None
     if not str(loop.get("host") or "").strip():
         return _uninstall_hostless_hooks(loop, args, admin)
-    try:     # #2124 F1: a refused uninstall leaves no recorded arm trusted; never blocks removal
+    try:     # #2124 F1, round 3 F4: no recorded arm outlives a partial uninstall, so a record
+        # that can't be superseded refuses before any hook is deleted (as `arm` does)
         onboarding_record.invalidate_arm(loop, "`uninstall` deleted the hooks")
-    except onboarding_record.ArmRecordUnwritable:
-        print("note: the onboarding record could not be updated before the hooks are deleted; "
-              "uninstall goes on")
+    except onboarding_record.ArmRecordUnwritable as exc:
+        return _uninstall_refused(loop, [str(exc)], [], args)
     done, failures, left, accepted_unread = _delete_loop_hooks(loop, admin or None)
     for line in done:
         print(line)

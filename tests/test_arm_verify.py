@@ -897,6 +897,62 @@ class ArmRecordsOnboardingTests(unittest.TestCase):
         self.assertEqual((rc, self.stored()["armed"]["status"]), (0, "passed"), out)
         self.assertEqual(self.stored()["armed"]["confirmed_as"], "owner")
 
+    def arm_with_interleaved(self, fake, between):
+        """An admin-token ``arm`` that runs ``between()`` after its fresh read of the hooks has
+        come back ``armed`` and before it records that read (#2124 review round 3, F1)."""
+        from diaktoros import arm_action
+        real, ran = arm_action.plan, []
+
+        def plan(loop, login=None):
+            snapshot = real(loop, login)
+            if not ran:
+                ran.append(snapshot["state"])
+                between()
+            return snapshot
+        with patch.object(arm_action, "plan", plan):
+            rc, out = self.arm(fake, admin_token="owner")
+        self.assertEqual(ran, ["armed"])
+        return rc, out
+
+    def test_a_pause_during_an_arms_fresh_read_is_not_overwritten(self):
+        """#2124 review round 3, F1: a pause that supersedes the record after an arm's fresh read
+        but before the arm records it wins: the arm's generation is no longer the record's, so
+        its `passed` is not written; onboard names `arm` and setup arms again."""
+        from diaktoros import onboarding
+        from diaktoros.cli import setup_command
+        fake = self.reader_blind(FakeGitHub(hooks(False)))
+        paused = []
+
+        def pause():
+            paused.append(self.arm(fake, pause=True, admin_token="owner"))
+        rc, out = self.arm_with_interleaved(fake, pause)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(paused[0][0], 0, paused[0][1])
+        self.assertEqual([h["active"] for h in fake.hooks.values()], [False, False, False])
+        self.assertNotEqual(self.stored().get("armed", {}).get("status"), onboarding.PASSED,
+                            self.stored())
+        self.assertIn("ArmSuperseded", out)
+        rows, (stage, command, _) = self.onboard_rows(fake)
+        self.assertFalse(rows["armed"].get("unverified"), rows["armed"])
+        self.assertEqual(stage, "armed")
+        self.assertIn("hermes dk arm --loop widgets", command)
+        self.assertFalse(setup_command._armed_current(rows))
+
+    def test_another_stages_record_during_an_arm_keeps_its_generation(self):
+        """#2124 review round 3, F1: recording another stage (a selftest) between an arm's
+        supersede and its record changes no hook: the record keeps the arm's generation, so the
+        arm's confirmed read is still recorded `passed`."""
+        from diaktoros import onboarding
+        fake = FakeGitHub(hooks(False))
+
+        def selftest():
+            onboarding._store(config.load_id("widgets"), "identities",
+                              {"status": "passed", "fingerprint": "f", "at": "now"})
+        rc, out = self.arm_with_interleaved(fake, selftest)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.stored()["armed"]["status"], onboarding.PASSED, out)
+        self.assertEqual(self.stored()["identities"]["status"], onboarding.PASSED)
+
     def test_hooks_created_by_init_or_a_route_repair_supersede_a_recorded_arm(self):
         """#2124 review round 2: `_install_hooks` (init --hooks, apply's route repair) creates
         hooks, paused unless asked; an earlier arm's confirmation does not outlive them, and a

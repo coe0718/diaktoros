@@ -202,7 +202,7 @@ def cmd_arm(args) -> int:
     failed = []
     for loop in loops:
         try:                        # #2124 review F1: before the hooks change, never after
-            onboarding_record.invalidate_arm(
+            generation = onboarding_record.invalidate_arm(
                 loop, f"`arm{' --pause' if args.pause else ''}` changed the hooks")
         except onboarding_record.ArmRecordUnwritable as exc:
             print(f"[{loop['id']}] not {'paused' if args.pause else 'armed'}: {exc}")
@@ -215,7 +215,7 @@ def cmd_arm(args) -> int:
         if not ok:
             failed.append(loop["id"])
         onboarding_record.record_arm(
-            loop, pause=args.pause, ok=ok, login=args.admin_token or None,
+            loop, pause=args.pause, ok=ok, login=args.admin_token or None, generation=generation,
             say=lambda text, lid=loop["id"]: print(f"[{lid}] {text.strip()}"))
     if failed:
         print(f"{'pause' if args.pause else 'arm'} NOT confirmed for: {', '.join(failed)} "
