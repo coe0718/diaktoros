@@ -124,7 +124,9 @@ class TurnHolds:
         if checks is not None and (
                 fixing or red
                 or _turns.unsettled_ci(checks, after_ci)):
-            why = self._red_why(row, loop, base, checks) if red and not review_only else ""
+            # A review-only PR's red is no fixer's, unless the base explains it (#3103).
+            why = self._red_why(row, loop, base, checks) if red and (
+                base or not review_only) else ""
             return _turns._ci_hold_text(row['head'], checks, fixing, red, review_only, why)
         return None
 

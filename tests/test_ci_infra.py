@@ -666,16 +666,34 @@ class BaseFirst(unittest.TestCase):
                 mock.patch("diaktoros.merge_only.merged_base", return_value=self.BASE):
             return explain_red_ci.next_step(c)
 
+    def reads(self):
+        stack = contextlib.ExitStack()
+        for patch in (self.sweeps.api_reads(),
+                      mock.patch.object(ci, "read", return_value=red({TESTS: 55})),
+                      mock.patch.object(ci_fix, "rows", return_value=[]),
+                      mock.patch("diaktoros.merge_only.merged_base", return_value=self.BASE)):
+            stack.enter_context(patch)
+        return stack
+
     def held(self, loop: dict, author: str):
+        """The worker's held line for the review at HEAD, and ``_red_head``'s decision."""
         holds = turn_holds.TurnHolds.__new__(turn_holds.TurnHolds)
         holds.db = None
-        row = {"pr": 7, "head": HEAD, "repo": "acme/widgets"}
-        with self.sweeps.api_reads(), \
-                mock.patch.object(ci, "read", return_value=red({TESTS: 55})), \
-                mock.patch.object(ci_fix, "rows", return_value=[]), \
-                mock.patch("diaktoros.merge_only.merged_base", return_value=self.BASE):
-            return holds._red_head(row, loop, author, red({TESTS: 55}), False,
-                                   ci_fix.fixable(loop, author) or author in loop["review_only"])
+        row = {"seat": "reviewer", "pr": 7, "head": HEAD, "repo": "acme/widgets"}
+        queued = {**PR, "user": {"login": author}, "state": "open", "mergeable": True}
+        review_only = author in loop["review_only"]
+        with self.reads(), mock.patch("diaktoros.review_grant.review_only_at",
+                                      return_value=review_only):
+            return (holds._ci_hold_reason(row, loop, queued, False),
+                    holds._red_head(row, loop, author, red({TESTS: 55}), False,
+                                    ci_fix.fixable(loop, author) or review_only))
+
+    def ready(self, loop: dict, author: str) -> str:
+        from diaktoros import ready
+        from diaktoros.run_supervisor import views
+        with self.reads(), mock.patch.object(views, "red_ci_hold", return_value=True), \
+                mock.patch("diaktoros.run_supervisor.production_ledger", return_value=None):
+            return ready._ci_reasons(loop, None, 7, HEAD, red({TESTS: 55}), author)[0][1]
 
     def test_an_infrastructure_head_on_a_red_base_is_the_bases_on_every_path(self):
         for name, extra, author in (("a fixer's PR", {}, "fix-bot"),
@@ -696,11 +714,18 @@ class BaseFirst(unittest.TestCase):
                 kind, step = self.explain(loop, author)
                 self.assertEqual(kind, "operator")
                 self.assertTrue(step.startswith("the base: "), step)
-                base, fixing, held = self.held(loop, author)
+                line, (base, fixing, held) = self.held(loop, author)
                 # Held red where someone takes the red (the fixer's PR waits for the base's fix,
-                # the review-only PR for green); with CI fixes off the review runs, as for any
-                # red head there: no host re-run is coming to wait for.
+                # the review-only PR for green), and the held line names the base; with CI fixes
+                # off the review runs, as for any red head there: no host re-run is coming.
                 self.assertEqual((base, fixing, held), (self.BASE, False, name != "CI fixes off"))
+                if held:
+                    self.assertIn("also red on eeeeeee", line)
+                    self.assertNotIn("no fixer takes", line)
+                else:
+                    self.assertIsNone(line)
+                said = self.ready(loop, author)
+                self.assertIn("the review is held: the base: ", said)
         import test_ci_fix                              # the launch, through the real worker
         launch = test_ci_fix.Worker("test_a_head_that_went_green_is_not_fixed")
         launch.setUp()
