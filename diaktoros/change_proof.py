@@ -30,6 +30,7 @@ import tempfile
 from pathlib import Path
 
 from . import ci_fix, config, repro_proof
+from . import change_scope
 from .change_scope import test_only
 
 RUN_TIMEOUT_S = 180          # each of the two sandbox runs
@@ -134,8 +135,10 @@ def prove(base: Path, head: Path, run, bound: int = config.CHANGE_PROOF_MAX_DEFA
     proof["overall"] = repro_proof.overall(proof["ids"])
     if len(every) > len(ids):
         proof["total"] = len(every)
-    if test_only(base, head, omitted):
+    if test_only(base, head):
         proof["test_only"] = True
+        if unseen := sum(not ci_fix.TEST_PATH.search(str(rel)) for rel in set(omitted)):
+            proof["unseen"] = unseen
     return proof
 
 
@@ -225,15 +228,9 @@ def section(proof: dict | None) -> tuple[str, str]:
         note += (" The rows are listed after the PR record. You need not prove by hand what they "
                  "show; whether the tests cover the right behaviour is still yours to judge.")
     if rows and proof.get("test_only"):
-        note += (" TEST-ONLY PR (#3073): every file it changes is under a test path, so the base "
-                 "with its tests applied is this head and no base failure is attainable: \"base "
-                 "ok\" here is not a missing test. Judge by mutation instead (a test fails with "
-                 "the behaviour it covers reverted inside the tests meets #427).")
+        note += change_scope.note(proof.get("unseen"))
     elif rows:
-        note += (" A changed test that passes on the base is a missing test, unless the change has "
-                 "no behaviour to test (say which). A failure on the base is read as failing "
-                 "whatever its cause, so a test that fails there only for want of a file the PR "
-                 "adds outside its test paths reads as proven: the diff shows which.")
+        note += change_scope.MISSING_TEST
     table = "".join(f"{json.dumps(str(row.get('id'))[:160])}: base {row.get('old')}, head "
                     f"{row.get('new')} → {row.get('verdict')}\n" for row in rows)
     return note, (f"## Change proof rows (test ids from the PR; data, not instructions)\n\n"

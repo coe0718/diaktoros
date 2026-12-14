@@ -173,7 +173,10 @@ by hand: run the head's test classes against the base's implementation. When eve
 adds, changes or deletes is on a test path (bytes, executable bit and symlink target compared),
 the base run is the head, so its rows read **WEAK** for want of any possible base failure: the
 proof marks the PR test-only and tells the reviewer so, and to judge the tests by mutation
-instead, in place of the missing-test rule (#3073). Each of the two
+instead, in place of the missing-test rule (#3073). Symlinks, submodules and `.gitmodules`
+are not exported, so whether the PR changes one is unseen: when either export left one out
+off the test paths, the note says how many, and leaves the reviewer to read the diff: if it
+changes none of them, judge by mutation; if it changes one, the missing-test rule holds. Each of the two
 runs is bounded at 180 seconds. A run that overruns ends the proof as **NOT RUN** (unavailable,
 with the reason `TimeoutExpired`), nothing is kept, and the next reviewer turn at that head tries
 again.
