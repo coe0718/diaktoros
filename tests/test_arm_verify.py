@@ -915,11 +915,11 @@ class ArmRecordsOnboardingTests(unittest.TestCase):
         return rc, out
 
     def test_a_pause_during_an_arms_fresh_read_is_not_overwritten(self):
-        """#2124 review round 3, F1: a pause that supersedes the record after an arm's fresh read
-        but before the arm records it wins: the arm's generation is no longer the record's, so
-        its `passed` is not written; onboard names `arm` and setup arms again."""
+        """#2124 review round 3, F1, under round 4's lock: a pause begun after an arm's fresh
+        read and before its record can't interleave. The arm holds the loop's hook change, so
+        the pause is refused at once and changes nothing; the arm's `passed` describes hooks
+        that are still active."""
         from diaktoros import onboarding
-        from diaktoros.cli import setup_command
         fake = self.reader_blind(FakeGitHub(hooks(False)))
         paused = []
 
@@ -927,8 +927,24 @@ class ArmRecordsOnboardingTests(unittest.TestCase):
             paused.append(self.arm(fake, pause=True, admin_token="owner"))
         rc, out = self.arm_with_interleaved(fake, pause)
         self.assertEqual(rc, 0, out)
-        self.assertEqual(paused[0][0], 0, paused[0][1])
-        self.assertEqual([h["active"] for h in fake.hooks.values()], [False, False, False])
+        self.assertEqual(paused[0][0], 1, paused[0][1])
+        self.assertIn("another hook change for loop widgets is in progress", paused[0][1])
+        self.assertIn("no hook was changed", paused[0][1])
+        self.assertEqual([fake.hooks[1]["active"], fake.hooks[2]["active"]], [True, True])
+        self.assertEqual(self.stored()["armed"]["status"], onboarding.PASSED, out)
+
+    def test_a_supersede_during_an_arms_fresh_read_still_wins(self):
+        """#2124 review round 3, F1's generation token, kept behind round 4's lock: a supersede
+        that took no lock (as on a filesystem without ``flock``) between an arm's fresh read
+        and its record still keeps that read from being recorded; onboard names `arm`."""
+        from diaktoros import onboarding, onboarding_record
+        from diaktoros.cli import setup_command
+        fake = self.reader_blind(FakeGitHub(hooks(False)))
+
+        def supersede():
+            onboarding_record.invalidate_arm(config.load_id("widgets"), "a pause elsewhere")
+        rc, out = self.arm_with_interleaved(fake, supersede)
+        self.assertEqual(rc, 0, out)
         self.assertNotEqual(self.stored().get("armed", {}).get("status"), onboarding.PASSED,
                             self.stored())
         self.assertIn("ArmSuperseded", out)

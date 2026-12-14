@@ -303,6 +303,27 @@ class UninstallRefusalTest(Base):
         self.assertEqual(record.read_text(), stored)
         self.assertIn("hermes dk uninstall --loop widgets", out)
 
+    def test_an_arm_started_inside_an_uninstall_changes_nothing(self):
+        """#2124 review round 4, F1: uninstall supersedes the record, then deletes the hooks.
+        An arm begun in between (here at the start of the deletion) is refused before it
+        writes anything, so it can't record `passed` over hooks about to be deleted."""
+        from unittest.mock import patch
+        record = self.recorded_arm()
+        real, nested = cli_lifecycle._delete_loop_hooks, []
+
+        def delete(loop, login):
+            nested.append(self.cli("arm", "--loop", "widgets"))
+            nested.append(json.loads(record.read_text())["stages"]["armed"]["status"])
+            return real(loop, login)
+        with patch.object(cli_lifecycle, "_delete_loop_hooks", delete):
+            rc, out = self.cli("uninstall", "--loop", "widgets")
+        self.assertEqual(rc, 0, out)
+        (arm_rc, arm_out), status = nested
+        self.assertEqual(arm_rc, 1, arm_out)
+        self.assertIn("another hook change for loop widgets is in progress", arm_out)
+        self.assertEqual(status, "failed")         # the uninstall's supersede, untouched
+        self.assertEqual(self.hooks(), [])
+
     def test_the_honest_branch_is_keyed_on_structure_not_prose(self):
         # #131(1): _uninstall_refused chose its remedy by pattern-matching the reason's *wording*
         # (``reason.startswith("could not confirm the deletion of hook")``). Rewording the emitter

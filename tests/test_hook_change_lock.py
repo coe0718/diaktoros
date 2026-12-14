@@ -1,0 +1,187 @@
+"""One hook change of a loop at a time (#2124 review round 4, F1).
+
+A pause that superseded the onboarding record first and changed the hooks last left a later
+arm's ``passed`` over paused hooks: the generation token caught a change that began *after* an
+arm, not one that began *before* it and finished after. Every hook changing path now holds the
+loop's hook-change lock from its supersede through its writes, fresh read and record. These
+tests replay the reverse interleaving through the real commands: an arm started inside a pause,
+a hook creation and an uninstall, and an arm while another process holds the lock.
+Disposable config/state only.
+"""
+import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import subprocess
+import sys
+import time
+import unittest
+from unittest.mock import patch
+
+from diaktoros import arm_action, config, gh, onboarding, onboarding_record
+from diaktoros.cli import common as cli_common
+from diaktoros.cli import setup_command
+
+import test_arm_verify as av
+
+BUSY = "another hook change for loop widgets is in progress"
+HOLD = ("import fcntl, sys, time\n"
+        "fd = open(sys.argv[1], 'a+b')\n"
+        "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+        "print('held', flush=True)\n"
+        "time.sleep(float(sys.argv[2]))\n")
+
+
+class CreatingGitHub(av.FakeGitHub):
+    """``FakeGitHub`` that also creates hooks (POST), as ``_install_hooks`` does."""
+
+    def fetch(self, loop, path, method="GET", body=None, login=None):
+        if method == "POST" and path.endswith("/hooks"):
+            self.calls.append((method, path, login))
+            hook_id = max(self.hooks, default=0) + 1
+            self.hooks[hook_id] = {"id": hook_id, "active": body["active"],
+                                   "events": body["events"],
+                                   "config": {"url": body["config"]["url"],
+                                              "content_type": "json"}}
+            return dict(self.hooks[hook_id]), ""
+        return super().fetch(loop, path, method=method, body=body, login=login)
+
+
+class HookChangeLockTests(unittest.TestCase):
+    setUp = av.ArmVerifyTests.setUp
+    write_registry = av.ArmVerifyTests.write_registry
+    arm = av.ArmVerifyTests.arm
+    stored = av.ArmRecordsOnboardingTests.stored
+    reader_blind = av.ArmRecordsOnboardingTests.reader_blind
+    onboard_rows = av.ArmRecordsOnboardingTests.onboard_rows
+    blind_arm = av.ArmRecordsOnboardingTests.blind_arm
+
+    def assert_never_passed_over_inactive(self, fake):
+        """The invariant the finding broke: no `passed` while a loop hook is inactive."""
+        loop_hooks = [fake.hooks[1]["active"], fake.hooks[2]["active"]]
+        if not all(loop_hooks):
+            self.assertNotEqual(self.stored().get("armed", {}).get("status"), onboarding.PASSED,
+                                (loop_hooks, self.stored()))
+
+    def test_an_arm_started_inside_a_pause_after_its_supersede_changes_nothing(self):
+        """Vex's probe: a real arm injected at the start of the pause's perform, after the
+        pause superseded the record. The arm is refused before it supersedes or writes, the
+        pause finishes, and the record is `failed`: onboard names `arm`, setup arms."""
+        fake = self.blind_arm()
+        real, nested = arm_action.perform, []
+
+        def perform(loop, arm, *args, **kwargs):
+            if not arm and not nested:
+                calls = len(fake.calls)
+                nested.append(self.arm(fake, admin_token="owner"))
+                nested.append([c for c in fake.calls[calls:] if c[0] != "GET"])
+            return real(loop, arm, *args, **kwargs)
+        with patch.object(arm_action, "perform", perform):
+            rc, out = self.arm(fake, pause=True, admin_token="owner")
+        (nested_rc, nested_out), writes = nested
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(nested_rc, 1, nested_out)
+        self.assertIn(BUSY, nested_out)
+        self.assertEqual(writes, [])                       # the nested arm wrote no hook
+        self.assertEqual([fake.hooks[1]["active"], fake.hooks[2]["active"]], [False, False])
+        self.assert_never_passed_over_inactive(fake)
+        entry = self.stored()["armed"]
+        self.assertEqual(entry["status"], onboarding.FAILED, entry)
+        self.assertIn("superseded: `arm --pause` changed the hooks", entry["summary"])
+        rows, (stage, command, _) = self.onboard_rows(fake)
+        self.assertFalse(rows["armed"].get("unverified"), rows["armed"])
+        self.assertEqual(stage, "armed")
+        self.assertIn("hermes dk arm --loop widgets", command)
+        self.assertFalse(setup_command._armed_current(rows))
+
+    def test_an_arm_started_inside_a_desktop_pause_changes_nothing(self):
+        """The same probe through Desktop's confirmed pause."""
+        fake = self.blind_arm()
+        loop = config.load_id("widgets")
+        real, nested = arm_action.perform, []
+
+        def perform(lp, arm, *args, **kwargs):
+            if not arm and not nested:
+                nested.append(self.arm(fake, admin_token="owner"))
+            return real(lp, arm, *args, **kwargs)
+
+        def as_owner(lp, login=None, _plan=arm_action.plan):
+            return _plan(lp, "owner")
+        with patch.object(gh, "fetch", fake.fetch), \
+                patch.object(cli_common, "_ping_loop_hooks", lambda *a, **k: True), \
+                patch.object(arm_action, "plan", as_owner), \
+                patch.object(arm_action, "perform", perform):
+            confirmation = arm_action.plan(loop)["confirmation"]
+            answer = arm_action.confirmed_perform(loop, "pause", confirmation)
+        self.assertTrue(answer["ok"], answer)
+        self.assertEqual(nested[0][0], 1, nested[0][1])
+        self.assertIn(BUSY, nested[0][1])
+        self.assert_never_passed_over_inactive(fake)
+        self.assertEqual(self.stored()["armed"]["status"], onboarding.FAILED)
+
+    def test_an_arm_started_inside_a_hook_creation_changes_nothing(self):
+        """Hook creation (init, a route repair) supersedes, then POSTs paused hooks. An arm
+        begun before the first POST is refused, so its `passed` can't sit over the new
+        paused hooks."""
+        fake = CreatingGitHub(av.hooks(False))
+        rc, out = self.arm(fake, admin_token="owner")
+        self.assertEqual((rc, self.stored()["armed"]["status"]), (0, onboarding.PASSED), out)
+        nested = []
+
+        def fetch(loop, path, method="GET", body=None, login=None):
+            if method == "POST" and not nested:
+                nested.append(self.arm(fake, admin_token="owner"))
+            return fake_fetch(loop, path, method=method, body=body, login=login)
+        fake_fetch = fake.fetch
+        with patch.object(gh, "fetch", fetch):
+            lines = cli_common._install_hooks(config.load_id("widgets"), "owner",
+                                              seats=["reviewer"])
+        self.assertEqual(len(lines), 1, lines)
+        self.assertEqual(nested[0][0], 1, nested[0][1])
+        self.assertIn(BUSY, nested[0][1])
+        self.assertFalse(fake.hooks[4]["active"])                   # created paused
+        entry = self.stored()["armed"]
+        self.assertEqual(entry["status"], onboarding.FAILED, entry)
+        self.assertIn("superseded: hooks were created", entry["summary"])
+
+    def hold(self, seconds: float) -> subprocess.Popen:
+        """Another process holding widgets' hook-change lock for ``seconds``."""
+        loop = config.load_id("widgets")
+        lock = config.state_dir(loop) / onboarding_record.HOOK_CHANGE_LOCK
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        holder = subprocess.Popen([sys.executable, "-c", HOLD, str(lock), str(seconds)],
+                                  stdout=subprocess.PIPE, text=True)
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        self.assertEqual(holder.stdout.readline().strip(), "held")
+        holder.stdout.close()
+        return holder
+
+    def test_an_arm_waits_for_another_processes_change_then_refuses(self):
+        """Past ``HOOK_CHANGE_WAIT_S`` an arm refuses before any write: no supersede, no PATCH,
+        exit 1 with the reason."""
+        fake = self.blind_arm()
+        fake.hooks[1]["active"] = False
+        stored = self.stored()
+        self.hold(30)
+        fake.calls.clear()
+        started = time.monotonic()
+        with patch.object(onboarding_record, "HOOK_CHANGE_WAIT_S", 0.4):
+            rc, out = self.arm(fake, admin_token="owner")
+        self.assertGreaterEqual(time.monotonic() - started, 0.4)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(BUSY, out)
+        self.assertIn("still running after 0.4s", out)
+        self.assertEqual(fake.calls, [])
+        self.assertEqual(self.stored(), stored)
+
+    def test_an_arm_waits_for_another_processes_change_to_finish(self):
+        """A change that lets go in time is waited for, not refused."""
+        fake = av.FakeGitHub(av.hooks(False))
+        self.hold(0.5)
+        started = time.monotonic()
+        rc, out = self.arm(fake, admin_token="owner")
+        self.assertGreaterEqual(time.monotonic() - started, 0.3, "ran while the lock was held")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.stored()["armed"]["status"], onboarding.PASSED, out)
+
+
+if __name__ == "__main__":
+    unittest.main()

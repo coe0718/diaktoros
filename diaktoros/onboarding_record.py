@@ -14,9 +14,14 @@ through ``attempt``, which prints that the stage could not be recorded and carri
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
+import os
 from pathlib import Path
+import threading
+import time
 
-from . import config, gh, onboarding
+from . import config, gh, hostdirs, onboarding, util
 
 PASS, FAIL, SKIP = "pass", "fail", "skip"      # selftest's status words
 TURN_CHECK = "turn:reviewer"                   # reported only once a turn has started
@@ -200,9 +205,84 @@ def _report_downgraded(report, loop: dict, stages: list) -> None:
                "token, key or setting is no longer changing")
 
 
-class ArmRecordUnwritable(config.ConfigError):
+class HookChangeRefused(config.ConfigError):
+    """A hook change that was not started, so no hook was changed (#2124)."""
+
+
+class ArmRecordUnwritable(HookChangeRefused):
     """The onboarding record's ``armed`` entry could not be superseded before a hook change, so
     the change was not made (#2124 review F1)."""
+
+
+class HookChangeBusy(HookChangeRefused):
+    """Another hook change for the loop held ``HOOK_CHANGE_LOCK`` past ``HOOK_CHANGE_WAIT_S``,
+    or this thread already holds it, so this one was not started (#2124 review round 4, F1)."""
+
+
+HOOK_CHANGE_LOCK = util.register_lock(".hook-change.lock")   # beside the onboarding record
+HOOK_CHANGE_WAIT_S = 60.0       # an operator action: a few GitHub calls, then it lets go
+_HELD = threading.local()       # the lock paths this thread holds: a nested change can't wait
+
+
+@contextlib.contextmanager
+def hook_change(loop: dict, why: str, *, create: bool = False):
+    """One local hook change of ``loop``, whole: hold ``hook_change_lock`` from the supersede
+    (``invalidate_arm``, whose token this yields) through the hook writes, the fresh read and
+    the record, so no other arm, pause, hook creation or uninstall of the loop starts in
+    between or finishes after (#2124 review round 4, F1: a pause that superseded first and
+    changed the hooks last left a later arm's ``passed`` over paused hooks)."""
+    with hook_change_lock(loop):
+        yield invalidate_arm(loop, why, create=create)
+
+
+@contextlib.contextmanager
+def hook_change_lock(loop: dict):
+    """Hold the loop's ``HOOK_CHANGE_LOCK``. Every hook changing path takes it, around its
+    supersede and everything after: ``arm`` and ``arm --pause``, Desktop's confirmed pause or
+    resume, ``_install_hooks`` (init, a route repair) and ``uninstall``'s hook removal.
+
+    A concurrent change waits up to ``HOOK_CHANGE_WAIT_S``, then ``HookChangeBusy``: nothing
+    was changed. A change nested in one this thread already holds could never get the lock, so
+    it is refused at once. The record's own lock is taken inside this one, never around it.
+    The generation token stays as a second guard (a filesystem without ``flock`` serializes
+    nothing here). The lock file is empty and is left in place."""
+    root = hostdirs.ensure(config.state_dir(loop), 0o700)
+    lock = str(root / HOOK_CHANGE_LOCK)
+    held = _HELD.__dict__.setdefault("paths", set())
+    if lock in held:
+        raise HookChangeBusy(_busy(loop, "this command is already changing them"))
+    fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
+    try:                                 # closing the descriptor releases the lock
+        _take(fd, loop)
+        held.add(lock)
+        try:
+            yield
+        finally:
+            held.discard(lock)
+    finally:
+        os.close(fd)
+
+
+def _take(fd: int, loop: dict) -> None:
+    """``flock`` ``fd`` exclusively, waiting up to ``HOOK_CHANGE_WAIT_S``."""
+    until = time.monotonic() + HOOK_CHANGE_WAIT_S
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= until:
+                raise HookChangeBusy(_busy(loop, f"still running after {HOOK_CHANGE_WAIT_S:g}s")
+                                     ) from None
+            time.sleep(0.05)
+        except OSError:
+            return              # no flock on this filesystem: the generation token guards alone
+
+
+def _busy(loop: dict, how: str) -> str:
+    return (f"another hook change for loop {loop.get('id') or '?'} is in progress (an arm, a "
+            f"pause, an init, a route repair or an uninstall; {how}); no hook was changed. "
+            "Let it finish, then run the command again")
 
 
 def invalidate_arm(loop: dict, why: str, *, create: bool = False) -> str:

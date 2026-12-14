@@ -201,28 +201,34 @@ def cmd_arm(args) -> int:
         return 2
     failed = []
     for loop in loops:
-        try:                        # #2124 review F1: before the hooks change, never after
-            generation = onboarding_record.invalidate_arm(
-                loop, f"`arm{' --pause' if args.pause else ''}` changed the hooks",
-                create=not args.pause)
-        except onboarding_record.ArmRecordUnwritable as exc:
+        try:
+            if not _arm_one(args, loop):
+                failed.append(loop["id"])
+        except onboarding_record.HookChangeRefused as exc:     # nothing was changed
             print(f"[{loop['id']}] not {'paused' if args.pause else 'armed'}: {exc}")
             failed.append(loop["id"])
-            continue
-        lines, ok = arm_action.perform(loop, not args.pause, args.admin_token,
-                                       held_as=getattr(args, "held_as", "") or "")
-        for line in lines:
-            print(f"[{loop['id']}] {line}")
-        if not ok:
-            failed.append(loop["id"])
-        onboarding_record.record_arm(
-            loop, pause=args.pause, ok=ok, login=args.admin_token or None, generation=generation,
-            say=lambda text, lid=loop["id"]: print(f"[{lid}] {text.strip()}"))
     if failed:
         print(f"{'pause' if args.pause else 'arm'} NOT confirmed for: {', '.join(failed)} "
               "— the lines above show what GitHub reports now")
         return 1
     return 0
+
+
+def _arm_one(args, loop: dict) -> bool:
+    """Arm or pause one loop as one hook change (#2124 review round 4, F1): its supersede
+    before the hooks change (never after), the PATCHes, and the fresh read it records, with no
+    other hook change of the loop in between. True when GitHub confirmed it."""
+    with onboarding_record.hook_change(
+            loop, f"`arm{' --pause' if args.pause else ''}` changed the hooks",
+            create=not args.pause) as generation:
+        lines, ok = arm_action.perform(loop, not args.pause, args.admin_token,
+                                       held_as=getattr(args, "held_as", "") or "")
+        for line in lines:
+            print(f"[{loop['id']}] {line}")
+        onboarding_record.record_arm(
+            loop, pause=args.pause, ok=ok, login=args.admin_token or None, generation=generation,
+            say=lambda text, lid=loop["id"]: print(f"[{lid}] {text.strip()}"))
+    return ok
 
 
 def cmd_protect(args) -> int:

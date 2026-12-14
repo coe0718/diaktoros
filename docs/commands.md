@@ -1852,7 +1852,10 @@ hermes dk onboard --loop "<loop-id>" --pr 12
   reads the hooks as the reader only. When the reader can't list the hooks at all, a confirmed
   `armed` stage reads `confirmed, unverified`: `onboard` says who confirmed it and when, and names
   no command (`setup` doesn't arm it again) instead of sending you back to `arm` (#2124). Hooks the
-  reader sees missing, mixed or paused still read `stale` and name `arm`.
+  reader sees missing, mixed or paused still read `stale` and name `arm`. One hook change of a loop
+  runs at a time (`arm`, `arm --pause`, Desktop's pause or resume, `init --hooks` or a route repair,
+  `uninstall`): a second one waits up to 60s, then stops with "another hook change for loop … is in
+  progress" and changes nothing.
   A stage recorded for the first time leaves the later stages as they are; re-recording it against
   other inputs (for `identities`: the repo, a token or App mapping, or the login the reader, a seat
   or the adjudicator points at) makes them stale.
