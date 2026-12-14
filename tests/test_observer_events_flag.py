@@ -62,6 +62,18 @@ class InitObserverEventsFlag(tgs.Base):
         self.assertEqual(rc, 0, out)
         self.assertNotIn("events", config.load_id("widgets")["observer"])
 
+    def test_every_spelling_the_check_reads_as_all_stores_no_list(self):
+        """#3059: the check accepts 'all,' and the like as 'all'; init used to store the raw
+        string, which the loader made ['all'], and the feed then matched no event."""
+        for n, value in enumerate(("all,", "ALL, ,", "all all")):
+            with self.subTest(value=value):
+                rc, out = self.run_cli(self.init_argv(f"acme/all{n}", "--observer-profile",
+                                                      "arbiter", "--observer-events", value))
+                self.assertEqual(rc, 0, out)
+                loop = config.load_id(f"all{n}")
+                self.assertNotIn("events", loop["observer"])
+                self.assertTrue(observer.subscribes(loop, "shadow"))
+
 
 class SetObserverEventsFlag(tgs.Base):
     def setUp(self):
@@ -89,7 +101,8 @@ class SetObserverEventsFlag(tgs.Base):
 
     def test_blank_and_all_reset_to_every_event(self):
         # " " and ",,," name no event: the reset they were before this PR (#3055 review 2, F3).
-        for value in ("", "all", " ", ",,,"):
+        # 'all,' and 'ALL, ,' are 'all' to the check, so they reset too (#3059).
+        for value in ("", "all", " ", ",,,", "all,", "ALL, ,"):
             with self.subTest(value=value):
                 self.assertEqual(self.set("verdict")[0], 0)
                 rc, out = self.set(value)
