@@ -37,7 +37,8 @@ _SETTLED = [False]      # this process, a gate: it reached a decision on the ver
 
 
 def begin() -> None:
-    """A gate starts on an event: nothing is settled yet."""
+    """A gate starts on an event: nothing is settled yet. Also what a gate calls when the
+    decision it reached did not take effect (a ruling whose breach parked nothing)."""
     _SETTLED[0] = False
 
 

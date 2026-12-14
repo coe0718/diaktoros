@@ -46,6 +46,15 @@ from diaktoros.util import log, silence  # noqa: E402
 PARKED = gate.BREACH_PARKED
 
 
+def _unparked(message: str) -> NoReturn:
+    """Silence because a ruling was owed and its breach parked nothing (the PR went stale
+    under the breach's lock). The gate chose the ruling and did not get it, so this verdict is
+    not decided: a sweep that delivered it delivers it again, and queues no fix turn around
+    the ruling that is still owed (#2966; review of #3084, F8)."""
+    verdict_delivery.begin()
+    silence(message)
+
+
 def _take_pending_escalation(loop: dict, st, number: int, pr_head: str, prior: int,
                              pending: dict) -> NoReturn:
     """Act on a pending escalation (#1246) at this changes-requested verdict: the operator asked
@@ -62,8 +71,8 @@ def _take_pending_escalation(loop: dict, st, number: int, pr_head: str, prior: i
     if outcome not in PARKED:
         # #1264: nothing was parked (the head moved under the breach lock), so the request
         # stands for the next changes-requested verdict, and the log says what happened.
-        silence(f"#{number} @ {pr_head[:7]} pending escalation not taken: the breach was "
-                f"{outcome}; it stays pending for the next verdict")
+        _unparked(f"#{number} @ {pr_head[:7]} pending escalation not taken: the breach was "
+                  f"{outcome}; it stays pending for the next verdict")
     escalate_pending.take(st, number)
     silence(f"#{number} @ {pr_head[:7]} pending escalation taken at verdict {prior + 1} — "
             "handed to adjudication instead of a fix", "accepted")
@@ -94,8 +103,8 @@ def _escalate_instead(loop: dict, st, number: int, pr_head: str, prior: int, pr:
                           escalated={"by": gate.CYCLE_ESCALATION, "at": now_iso(), "reason": why,
                                      "operation_id": secrets.token_hex(16)})
     if outcome not in PARKED:
-        silence(f"#{number} @ {pr_head[:7]} finding cites the PR's own work, but the breach was "
-                f"{outcome}: nothing parked, no fix queued")
+        _unparked(f"#{number} @ {pr_head[:7]} finding cites the PR's own work, but the breach "
+                  f"was {outcome}: nothing parked, no fix queued")
     silence(f"#{number} @ {pr_head[:7]} {why} — handed to adjudication instead of a fix",
             "accepted")
 
@@ -361,8 +370,8 @@ def _adjudicated_instead(loop: dict, st, number: int, pr_head: str, prior: int) 
                               f"({cap} reviews / {cap - 1} fixes)")
         if outcome not in PARKED:
             # Shadow on #1265: nothing was parked, so the log must not say it was handed over.
-            silence(f"cap reached on #{number} — but the breach was {outcome}: nothing parked, "
-                    "no fix queued; the next verdict tries again")
+            _unparked(f"cap reached on #{number} — but the breach was {outcome}: nothing "
+                      "parked, no fix queued; the next verdict tries again")
         escalate_pending.take(st, number)          # the cap's breach is the ruling (#1246)
         silence(f"cap reached on #{number} — handed to adjudication instead of a fix")
 

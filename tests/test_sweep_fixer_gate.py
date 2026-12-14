@@ -145,6 +145,32 @@ class TheGateDecides(delivery.Base):
         self.assertIn("older head", self.said)
         self.assertTrue(verdict_delivery.owed(self.loop, 7, 5, fg.HEAD))
 
+    def unparked_then_parked(self, review: dict, why: str):
+        """Review of #3084, F8: the gate chose a ruling and its breach parked nothing (the PR
+        was stale under the breach's lock for a moment). Not decided: delivered again, the
+        ruling is parked then, and at no point does the sweep queue a fix around it."""
+        self.breach.return_value = "stale"
+        self.decided(review, owed=True)
+        self.assertIn(why, self.said)
+        self.breach.return_value = "new"            # the PR is eligible again
+        self.swept(self.reviews)                    # TEST mode: no wait on the backstop
+        self.assertEqual((len(self.sent), self.queued, self.breach.call_count), (2, [], 2))
+        self.enqueue.assert_not_called()
+        self.assertFalse(verdict_delivery.owed(self.loop, 7, 5, fg.HEAD))
+
+    def test_a_pending_escalation_whose_breach_parked_nothing_is_tried_again(self):
+        escalate_pending.record(self.st, 7, reason="stuck on scope", head=fg.HEAD)
+        self.unparked_then_parked(verdict(), "pending escalation not taken: the breach was stale")
+        self.assertIsNone(escalate_pending.get(self.st, 7))
+
+    def test_an_own_work_ruling_whose_breach_parked_nothing_is_tried_again(self):
+        self.unparked_then_parked(verdict("F1: needs a PR first: #7 must land before this can\n"),
+                                  "finding cites the PR's own work, but the breach was stale")
+
+    def test_a_cap_whose_breach_parked_nothing_is_tried_again(self):
+        with mock.patch.object(gate_fixer.ruled_round, "cap", return_value=1):
+            self.unparked_then_parked(verdict(), "cap reached on #7 — but the breach was stale")
+
     def test_a_gate_that_crashed_has_not_decided(self):
         self.fetch.side_effect = RuntimeError("boom")       # before it decided anything
         self.decided(verdict(), owed=True)
