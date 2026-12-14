@@ -431,6 +431,86 @@ class Sweep(unittest.TestCase):
             other.join(5)
         self.assertEqual(posts, [900])
 
+    FOUND = {TESTS: {"job": 55, "run": 900, "attempt": 1, "step": "Install bubblewrap"}}
+
+    def two_prs_rerun(self):
+        """PR 7 and PR 8 each re-run once through the sweep; the record file is the real one."""
+        self.jobs = {55: INSTALL}
+        self.sweep(red({TESTS: 55}))
+        self.sweep(red({TESTS: 55}), pr={**PR, "number": 8, "head": {"sha": "e" * 40}})
+        self.assertEqual(len(self.posts), 2)
+        return Path(self.loop["state_dir"]) / ci_infra.FILE
+
+    def test_an_unreadable_record_posts_nothing_and_is_never_overwritten(self):
+        # F9: a record that is there but unreadable, or not a record, is never read as "no
+        # re-run yet": the same sweep posts nothing, writes nothing (PR 8's entry stays as it
+        # was), every run is for a person, and the notice names the file to repair.
+        path = self.two_prs_rerun()
+        good = path.read_text()
+        bad_shape = good.replace('"heads": {', '"heads": [], "was": {', 1)
+        for name, broken in (("torn", good[:len(good) // 2]), ("not json", "{"),
+                             ("a list", "[]"), ("wrong shape", bad_shape),
+                             ("an entry with no time", '{"8": {"heads": {}}}'),
+                             ("dangling link", None)):
+            with self.subTest(name):
+                path.unlink()
+                if broken is None:
+                    path.symlink_to(path.with_name("gone.json"))
+                else:
+                    path.write_text(broken)
+                logged = []
+                self.sweep(red({TESTS: 55}))
+                sts = ci_infra.act(self.loop, self.st, 7, HEAD, self.FOUND, log=logged.append)
+                self.assertEqual(len(self.posts), 2)                       # no further POST
+                self.assertEqual(path.is_symlink(), broken is None)
+                if broken is not None:
+                    self.assertEqual(path.read_text(), broken)             # nothing written
+                self.assertEqual([s for s, _e in sts.values()], ["unreadable"])
+                self.assertTrue(ci_infra.for_person(self.loop, sts))
+                self.assertTrue(any(str(path) in m and "repair or remove it" in m
+                                    for m in logged), logged)
+                with self.api_reads():
+                    person, words = ci_infra.hold(self.loop, 7, HEAD, red({TESTS: 55}), [TESTS])
+                self.assertTrue(person)
+                self.assertIn("re-runs nothing for any PR", words)
+                self.assertIn(str(path), words)
+        self.assertIn("re-run of workflow run 900 is unreadable", self.sent[-1])
+        self.assertIn(str(path), self.sent[-1])
+        path.unlink()
+        path.write_text(good)                         # repaired: still never posted twice
+        self.sweep(red({TESTS: 55}))
+        self.assertEqual(len(self.posts), 2)
+        self.assertEqual(set(ci_infra.record(self.loop, 8, "e" * 40, self.st)["runs"]), {"900"})
+
+    def test_a_write_never_replaces_an_unreadable_record(self):
+        # F9: the write reads strictly too (a file another process broke after the check).
+        path = self.two_prs_rerun()
+        path.write_text('{"8": []}')
+        with self.assertRaises(ci_infra.Unreadable):
+            ci_infra._store(self.st, 7, HEAD, 901, {"at": 1.0}, time.time())
+        self.assertEqual(path.read_text(), '{"8": []}')
+
+    def test_no_record_yet_or_another_prs_only_proceeds(self):
+        # F9: a record file that is not there, or holds only other PRs, is "no re-run yet".
+        path = Path(self.loop["state_dir"]) / ci_infra.FILE
+        self.assertFalse(path.exists())
+        self.two_prs_rerun()                                      # one POST each, both kept
+        self.assertEqual(set(ci_infra.record(self.loop, 7, HEAD, self.st)["runs"]), {"900"})
+        self.assertEqual(set(ci_infra.record(self.loop, 8, "e" * 40, self.st)["runs"]), {"900"})
+
+    def test_the_review_hold_fails_closed_on_an_unreadable_record(self):
+        # F9: the worker's held line reads the record too: unreadable holds, never crashes.
+        path = self.two_prs_rerun()
+        path.write_text("{")
+        holds = turn_holds.TurnHolds.__new__(turn_holds.TurnHolds)
+        holds.db = None
+        row = {"pr": 7, "head": HEAD, "repo": "acme/widgets"}
+        with self.api_reads(), mock.patch.object(ci_fix, "rows", return_value=[]), \
+                mock.patch("diaktoros.merge_only.merged_base", return_value=None):
+            line = holds._red_why(row, self.loop, "", red({TESTS: 55}))
+        self.assertIn("infrastructure, not the PR", line)
+        self.assertIn("can't be read", line)
+
     def test_a_rerun_that_never_starts_stalls_for_a_person(self):
         # F5: the POST went through, but the run shows no new attempt: the same failed job.
         # Within STALL_S the re-run is awaited; past it, it is stalled: one notice, and explain

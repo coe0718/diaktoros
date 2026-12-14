@@ -35,7 +35,10 @@ loop's state lock and with a write that raises (F1): no reservation written, no 
 second sweep finds the reservation and never posts again. A reservation whose POST has no
 recorded outcome (the process died, or the call raised) is never replayed: past ``RESERVE_S``
 it is *uncertain*, for a person. A re-run that went through but whose run shows no new attempt
-within ``STALL_S`` is *stalled* (F5), for a person, with its own notice.
+within ``STALL_S`` is *stalled* (F5), for a person, with its own notice. A record file that
+is there but can't be read, or is not a record (F9), is never read as "no re-run yet" and never
+overwritten: nothing is posted or written for any PR, every run reads *unreadable*, for a person,
+and the notice names the file to repair.
 
 A re-run that passes ends the hold; one that fails in a test step goes to the fixer as any red
 does; one that fails in setup again, an uncertain or stalled one, and one that is off, has no
@@ -49,6 +52,8 @@ run attempt GitHub does not give, in a run already re-run, is never taken for th
 from __future__ import annotations
 
 import json
+import os
+import pathlib
 import re
 import time
 
@@ -155,22 +160,49 @@ def classify(loop: dict, head: str, state: ci.CIState | None,
     return found
 
 
+class Unreadable(Exception):
+    """``FILE`` is there but is not a readable record (F9): whether a run was re-run is unknown,
+    never "not yet", so nothing is posted and nothing is written over it."""
+
+
+def _stamped(item) -> bool:
+    return isinstance(item, dict) and isinstance(item.get("at"), (int, float))
+
+
+def _ledger(path) -> dict:
+    """The record file at ``path``, ``{}`` when there is none; ``Unreadable`` when it is there
+    (a link whose target is gone too) but can't be read or is not ``{pr: {"at", "heads": {head:
+    {"at", "runs": {run: {...}}}}}}``. Never read as empty: a write over it would drop every
+    PR's reservations, and the next sweep would post again."""
+    try:
+        if not os.path.lexists(path):
+            return {}
+        data = json.loads(pathlib.Path(path).read_text())
+    except (OSError, ValueError) as exc:
+        raise Unreadable(f"{path} is unreadable ({type(exc).__name__}); repair or remove it "
+                         "(no infrastructure re-run is posted until then)") from None
+    ok = isinstance(data, dict) and all(
+        _stamped(pr) and isinstance(pr.get("heads"), dict) and all(
+            _stamped(rec) and isinstance(rec.get("runs"), dict)
+            and all(isinstance(e, dict) for e in rec["runs"].values())
+            for rec in pr["heads"].values())
+        for pr in data.values())
+    if not ok:
+        raise Unreadable(f"{path} is not an infrastructure re-run record; repair or remove it "
+                         "(no infrastructure re-run is posted until then)")
+    return data
+
+
+def _path(loop: dict, st=None):
+    return (st.dir if st is not None else config.state_dir(loop)) / FILE
+
+
 def record(loop: dict, number: int, head: str, st=None) -> dict | None:
     """The re-run record of PR ``number`` at ``head``, else None: ``{"head", "at", "runs": {run
-    id: entry}}``. Read through the loop state ``st`` when given (the sweep), else from the
-    loop's state directory. Each head has its own (``_store``)."""
-    try:
-        data = (st.kv_get(st.dir / FILE, {}) if st is not None
-                else json.loads((config.state_dir(loop) / FILE).read_text()))
-    except Exception:  # noqa: BLE001 - missing or unreadable: no re-run is known
-        return None
-    pr = data.get(str(number)) if isinstance(data, dict) else None
-    heads = pr.get("heads") if isinstance(pr, dict) else None
-    rec = heads.get(head) if isinstance(heads, dict) else None
-    if not isinstance(rec, dict):
-        return None
-    runs = rec.get("runs") if isinstance(rec.get("runs"), dict) else {}
-    return {**rec, "head": head, "runs": {k: v for k, v in runs.items() if isinstance(v, dict)}}
+    id: entry}}``, from the loop state ``st``'s directory when given (the sweep), else the
+    loop's. Each head has its own (``_store``). ``Unreadable`` when the file is (``_ledger``)."""
+    rec = ((_ledger(_path(loop, st)).get(str(number)) or {}).get("heads") or {}).get(head)
+    return None if rec is None else {**rec, "head": head, "runs": dict(rec["runs"])}
 
 
 def _runs(found: dict) -> dict[int, dict]:
@@ -207,11 +239,23 @@ def status(entry, attempt: int | None, now: float) -> str:
     return "uncertain" if now - at > RESERVE_S else "reserved"
 
 
-PERSON = ("repeat", "stalled", "uncertain", "refused", "unknown")
+PERSON = ("repeat", "stalled", "uncertain", "refused", "unknown", "unreadable")
+NOTICED = ("stalled", "uncertain", "unreadable")   # a run's own notice besides its jobs'
+
+
+def _view(loop: dict, number: int, head: str, st=None):
+    """``record``, or its ``Unreadable`` (for ``statuses``) instead of raising."""
+    try:
+        return record(loop, number, head, st)
+    except Unreadable as exc:
+        return exc
 
 
 def statuses(rec: dict | None, found: dict, now: float) -> dict[int, tuple[str, dict]]:
     """``{run id: (status, its record entry)}`` for every failed workflow run of ``found``."""
+    if isinstance(rec, Unreadable):            # F9: every run is unknown, for a person
+        return {run: ("unreadable", {"attempt": failed["attempt"], "why": str(rec)})
+                for run, failed in sorted(_runs(found).items())}
     runs = (rec or {}).get("runs") or {}
     return {run: (status(runs.get(str(run)), failed["attempt"], now), runs.get(str(run)) or {})
             for run, failed in sorted(_runs(found).items())}
@@ -229,7 +273,7 @@ def _store(st, number: int, head: str, run: int, entry: dict, now: float) -> Non
     head keeps its own runs (F1): a stale sweep's write for an older head leaves a newer head's
     reservations standing. PRs and heads not written for ``KEEP_S`` are dropped."""
     path = st.dir / FILE
-    data = _fresh(st.kv_get(path, {}), now)
+    data = _fresh(_ledger(path), now)           # Unreadable: nothing is written (F9)
     heads = _fresh((data.get(str(number)) or {}).get("heads"), now)
     runs = dict((heads.get(head) or {}).get("runs") or {})
     runs[str(run)] = entry
@@ -253,14 +297,17 @@ def _reserve(loop: dict, st, number: int, head: str, run: int, failed: dict, now
     login to POST as, or '' when nothing is to be posted: the run already has a record, the
     re-run is refused up front (``_refusal``, recorded), or the reservation was not written."""
     with st.locked():
-        rec = record(loop, number, head, st)
-        if rec is not None and str(run) in rec["runs"]:
-            return ""
-        who, why = _refusal(loop)
-        entry = {"attempt": failed["attempt"], "jobs": failed["jobs"], "at": now, "by": who,
-                 "state": "refused" if why else "reserved", "why": why}
         try:
+            rec = record(loop, number, head, st)
+            if rec is not None and str(run) in rec["runs"]:
+                return ""
+            who, why = _refusal(loop)
+            entry = {"attempt": failed["attempt"], "jobs": failed["jobs"], "at": now, "by": who,
+                     "state": "refused" if why else "reserved", "why": why}
             _store(st, number, head, run, entry, now)
+        except Unreadable as exc:   # F9: not "no re-run yet"; a person repairs the file
+            log(f"#{number} @ {head[:7]} infrastructure re-run of run {run} not posted: {exc}")
+            return ""
         except Exception as exc:  # noqa: BLE001 - nothing reserved: no POST; the next sweep tries
             log(f"#{number} @ {head[:7]} infrastructure re-run of run {run} not reserved "
                 f"({type(exc).__name__}: {exc}); nothing posted")
@@ -281,13 +328,13 @@ def _post(loop: dict, st, number: int, head: str, run: int, who: str, now: float
             f"({type(exc).__name__}: {exc}); never posted again")
         return
     with st.locked():
-        entry = ((record(loop, number, head, st) or {}).get("runs") or {}).get(str(run))
-        if entry is None:
-            return
-        entry = {**entry, "state": "refused" if error else "posted", "at": now,
-                 "why": (f"the re-run of run {run} as {who} was refused: {error[:120]}"
-                         if error else "")}
         try:
+            entry = ((record(loop, number, head, st) or {}).get("runs") or {}).get(str(run))
+            if entry is None:
+                return
+            entry = {**entry, "state": "refused" if error else "posted", "at": now,
+                     "why": (f"the re-run of run {run} as {who} was refused: {error[:120]}"
+                             if error else "")}
             _store(st, number, head, run, entry, now)
         except Exception as exc:  # noqa: BLE001
             log(f"#{number} @ {head[:7]} re-run of run {run}: outcome not recorded "
@@ -307,7 +354,7 @@ def act(loop: dict, st, number: int, head: str, found: dict, now: float | None =
             continue                     # not known which attempt failed: nothing posted (F8)
         if who := _reserve(loop, st, number, head, run, failed, now, log):
             _post(loop, st, number, head, run, who, now, log)
-    return statuses(record(loop, number, head, st), found, now)
+    return statuses(_view(loop, number, head, st), found, now)
 
 
 def step_words(check: str, step: str) -> str:
@@ -337,6 +384,9 @@ def _run_words(loop: dict, stat: str, entry: dict) -> str:
     if stat == "unknown":
         return (f"you: GitHub did not say which attempt of the workflow run failed, so the host "
                 f"can't tell a first failure from a repeat and re-runs nothing — {_YOURS}")
+    if stat == "unreadable":
+        return (f"you: the host's re-run record can't be read, so it re-runs nothing for any PR "
+                f"— {entry.get('why') or FILE}; meanwhile {_YOURS}")
     if stat == "uncertain":
         return (f"you: the host's re-run as {by} has no recorded outcome (it may not have gone "
                 f"through) and is never posted twice — {_YOURS}")
@@ -355,8 +405,8 @@ def next_words(loop: dict, sts: dict[int, tuple[str, dict]]) -> str:
 
 
 def for_person(loop: dict, sts: dict[int, tuple[str, dict]]) -> bool:
-    """Whether the head is left to a person: some run's re-run is refused, uncertain, stalled
-    or failed again, or none is owed that the host can make (off, or no one to run it)."""
+    """Whether the head is left to a person: some run's re-run is refused, uncertain, stalled,
+    unreadable or failed again, or none is owed that the host can make (off, or no one to run it)."""
     return any(stat in PERSON or (stat == "owed" and _refusal(loop)[1])
                for stat, _entry in sts.values())
 
@@ -368,7 +418,7 @@ def hold(loop: dict, number: int, head: str, state: ci.CIState | None,
     found = classify(loop, head, state, failed)
     if not found:
         return None
-    sts = statuses(record(loop, number, head), found, time.time() if now is None else now)
+    sts = statuses(_view(loop, number, head), found, time.time() if now is None else now)
     what = "; ".join(step_words(name, job["step"]) for name, job in found.items())
     return for_person(loop, sts), f"infrastructure, not the PR: {what} — {next_words(loop, sts)}"
 
@@ -384,7 +434,7 @@ def handle(loop: dict, st, number: int, head: str, state: ci.CIState, found: dic
            log=lambda _msg: None, now: float | None = None) -> None:
     """The sweep's turn at an infrastructure red head: each workflow run's once-only re-run
     (``act``), then one ``ci_failed`` notice per failed job, keyed by the job, and one more per
-    run whose re-run is stalled or uncertain, keyed by the run and its attempt."""
+    run whose re-run is stalled, uncertain or unreadable, keyed by the run and its attempt."""
     from . import observer
     sts = act(loop, st, number, head, found, now, log)
     words = next_words(loop, sts)
@@ -396,9 +446,9 @@ def handle(loop: dict, st, number: int, head: str, state: ci.CIState, found: dic
                         identity=f"ci_failed:infra:{job['job']}", outcome=outcome[:400],
                         next_turn=words)
     for run, (stat, entry) in sts.items():
-        if stat in ("stalled", "uncertain"):
+        if stat in NOTICED:
             observer.notify(loop, st, "ci_failed", number, head,
                             identity=f"ci_failed:infra:{stat}:{run}:{entry.get('attempt')}",
                             outcome=(f"infrastructure, not the PR: the host's re-run of workflow "
-                                     f"run {run} is {stat}"),
+                                     f"run {run} is {stat}")[:400],
                             next_turn=_run_words(loop, stat, entry))
