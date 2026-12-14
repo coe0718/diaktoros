@@ -1,15 +1,19 @@
 """#670: a required check on a PR that failed before any test ran is infrastructure, not the PR.
 
 Classified by the job's steps from the jobs API, never its log: no CI-fix turn, the failed jobs
-re-run once per head as a maintainer (``pr_infra_rerun``, on by default), a repeat setup failure
-held for a person, a test-step failure still the fixer's, one notice per (head, job), and the
-hold's words in the worker's held line and ``explain``.
+of each workflow run re-run once as a maintainer (``pr_infra_rerun``, on by default), reserved
+before the POST and never posted twice, a repeat setup failure, a stalled or an uncertain re-run
+held for a person, a test-step failure still the fixer's, one notice per job, and the hold's
+words in the worker's held line and ``explain``.
 """
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import contextlib
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,9 +32,10 @@ APT_LOG = "E: Failed to fetch http://azure.archive.ubuntu.com/ubuntu/pool/main/b
 TEST_LOG = "FAIL: test_probe (tests.test_probe.Probe)\nAssertionError: no\n"
 
 
-def job(steps, *, run=900, head=HEAD, conclusion="failure", runner="GitHub Actions 7"):
-    return {"head_sha": head, "run_id": run, "status": "completed", "conclusion": conclusion,
-            "runner_name": runner,
+def job(steps, *, run=900, attempt=1, head=HEAD, conclusion="failure",
+        runner="GitHub Actions 7"):
+    return {"head_sha": head, "run_id": run, "run_attempt": attempt, "status": "completed",
+            "conclusion": conclusion, "runner_name": runner,
             "steps": [{"name": n, "conclusion": c, "number": i + 1}
                       for i, (n, c) in enumerate(steps)]}
 
@@ -38,6 +43,27 @@ def job(steps, *, run=900, head=HEAD, conclusion="failure", runner="GitHub Actio
 INSTALL = job(SETUP + [("Install bubblewrap", "failure"), ("Loop tests", "skipped"),
                        ("Post Run actions/checkout@v7", "success")])
 IN_TEST = job(SETUP + [("Install bubblewrap", "success"), ("Loop tests", "failure")])
+
+
+class State(FakeState):
+    """The loop state the sweep is given: a strict write that can be made to fail, and the
+    state lock as a real (reentrant) lock."""
+
+    def __init__(self, path):
+        super().__init__(path)
+        self.fail_writes = False
+        self.lock = threading.RLock()
+
+    def kv_set_strict(self, path, data):
+        if self.fail_writes:
+            raise OSError("disk full")
+        from diaktoros import state as state_mod
+        state_mod.LoopState.kv_set_strict(self._real, path, data)
+
+    @contextlib.contextmanager
+    def locked(self):
+        with self.lock:
+            yield
 
 
 def red(ids):
@@ -93,7 +119,8 @@ class Classify(unittest.TestCase):
         # and a setup failure whose log names a failing test is still infrastructure.
         self.assertIsNone(self.classify({55: IN_TEST}, red({TESTS: 55}), {55: APT_LOG}))
         found = self.classify({55: INSTALL}, red({TESTS: 55}), {55: TEST_LOG})
-        self.assertEqual(found, {TESTS: {"job": 55, "run": 900, "step": "Install bubblewrap"}})
+        self.assertEqual(found, {TESTS: {"job": 55, "run": 900, "attempt": 1,
+                                         "step": "Install bubblewrap"}})
 
     def test_every_failed_check_must_be_infrastructure(self):
         state = red({TESTS: 55, LINT: 56})
@@ -122,23 +149,28 @@ class Sweep(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.st = FakeState(tmp.name)
+        self.st = State(tmp.name)
         self.st.observations = Path(tmp.name) / "observations.json"
         self.loop = {**LOOP, "state_dir": tmp.name}
         self.jobs, self.posts, self.sent, self.queued = {}, [], [], []
+        self.post = None              # what a POST does besides being counted (F1)
 
-    def sweep(self, state, refused="", pr=PR, **extra):
-        runs = {900: {"head_sha": pr["head"]["sha"],
-                      "head_repository": {"full_name": "acme/widgets"}}}
+    def sweep(self, state, refused="", pr=PR, now=None, **extra):
+        runs = {run: {"head_sha": pr["head"]["sha"],
+                      "head_repository": {"full_name": "acme/widgets"}} for run in (900, 901)}
 
         def api(_loop, path, method="GET", login=None, **_kw):
             if method == "POST":
                 self.posts.append((path, login))
+                if self.post:
+                    self.post()
                 return None
             tail = int(path.rsplit("/", 1)[1])
             found = self.jobs.get(tail) if "/jobs/" in path else runs.get(tail)
             return {**found, "head_sha": pr["head"]["sha"]} if found else None
-        with mock.patch.object(gh, "api", side_effect=api), \
+        clock = mock.patch.object(ci_infra.time, "time", return_value=now) if now else \
+            contextlib.nullcontext()
+        with mock.patch.object(gh, "api", side_effect=api), clock, \
                 mock.patch.object(gh, "last_error", return_value=refused), \
                 mock.patch.object(ci, "read", return_value=state), \
                 mock.patch.object(ci_fix, "rows", return_value=[]), \
@@ -151,12 +183,14 @@ class Sweep(unittest.TestCase):
                            side_effect=lambda *a, **kw: self.queued.append(a) or "enqueued"):
             ci_fix.sweep({**self.loop, **extra}, self.st, [pr])
 
+    def post_of(self, run):
+        return (f"/repos/acme/widgets/actions/runs/{run}/rerun-failed-jobs", "boss")
+
     def test_infrastructure_red_is_rerun_once_per_head_with_no_ci_fix_turn(self):
         self.jobs = {55: INSTALL}
         self.sweep(red({TESTS: 55}))
         self.assertEqual(self.queued, [])                         # no CI-fix turn
-        self.assertEqual(self.posts, [("/repos/acme/widgets/actions/runs/900/rerun-failed-jobs",
-                                       "boss")])
+        self.assertEqual(self.posts, [self.post_of(900)])
         self.assertEqual(len(self.sent), 1, self.sent)
         self.assertIn("failed in setup step 'Install bubblewrap' before any test ran", self.sent[0])
         self.assertIn("re-ran the failed job(s) once as boss", self.sent[0])
@@ -173,15 +207,33 @@ class Sweep(unittest.TestCase):
         self.assertEqual(len(self.sent), 2)
 
     def test_a_repeat_setup_failure_after_the_rerun_waits_for_a_person(self):
-        self.jobs = {55: INSTALL, 57: INSTALL}
+        # The re-run's own job: the same workflow run, its next attempt, red in setup again.
+        self.jobs = {55: INSTALL, 57: {**INSTALL, "run_attempt": 2}}
         self.sweep(red({TESTS: 55}))
-        self.sweep(red({TESTS: 57}))                              # the re-run's own job
+        self.sweep(red({TESTS: 57}))
         self.assertEqual((len(self.posts), self.queued), (1, []))
         self.assertEqual(len(self.sent), 2, self.sent)
         self.assertIn("you: it failed in setup again after the host re-ran it", self.sent[1])
 
+    def test_a_later_independent_workflow_gets_its_own_rerun(self):
+        # F3: lint was still running at the first sweep; its own workflow run fails in setup
+        # later. It is no repeat of the tests re-run: it is re-run once too, and nothing says
+        # the host re-ran it before.
+        self.jobs = {55: INSTALL, 56: job(SETUP + [("Install ruff", "failure")], run=901)}
+        self.sweep(red({TESTS: 55}))
+        self.sweep(red({LINT: 56}))
+        self.assertEqual(self.posts, [self.post_of(900), self.post_of(901)])
+        self.assertEqual(len(self.sent), 2, self.sent)
+        self.assertNotIn("failed in setup again", self.sent[1])
+        self.assertIn("re-ran the failed job(s) once as boss", self.sent[1])
+        # Its own repeat is still told apart: run 901's second attempt red in setup again.
+        self.jobs[58] = {**self.jobs[56], "run_attempt": 2}
+        self.sweep(red({LINT: 58}))
+        self.assertEqual(len(self.posts), 2)
+        self.assertIn("failed in setup again", self.sent[-1])
+
     def test_a_test_step_failure_after_the_rerun_goes_to_the_fixer(self):
-        self.jobs = {55: INSTALL, 57: IN_TEST}
+        self.jobs = {55: INSTALL, 57: {**IN_TEST, "run_attempt": 2}}
         self.sweep(red({TESTS: 55}))
         self.sweep(red({TESTS: 57}))
         self.assertEqual(len(self.queued), 1)
@@ -194,7 +246,6 @@ class Sweep(unittest.TestCase):
         self.assertEqual(len(self.posts), 2)
 
     def test_off_no_token_or_refused_holds_for_a_person(self):
-        self.jobs = {55: INSTALL}
         for extra, refused, said in (({"pr_infra_rerun": False}, "", "pr_infra_rerun is off"),
                                      ({"triage": {"maintainers": []}}, "", "no maintainer token"),
                                      ({}, "HTTP 403", "was refused: HTTP 403")):
@@ -204,7 +255,8 @@ class Sweep(unittest.TestCase):
                 self.sweep(red({TESTS: 55}), refused=refused, **extra)
                 self.assertEqual(self.queued, [])
                 self.assertEqual(len(self.sent), 1)
-                self.assertIn("you: re-run the failed job(s) on GitHub or push", self.sent[0])
+                self.assertIn("you: ", self.sent[0])
+                self.assertIn("re-run the failed job(s) on GitHub or push", self.sent[0])
                 self.assertIn(said, self.sent[0])
                 self.sweep(red({TESTS: 55}), refused=refused, **extra)
                 self.assertLessEqual(len(self.posts), 1)          # never tried twice
@@ -214,6 +266,112 @@ class Sweep(unittest.TestCase):
         self.sweep(red({TESTS: 55}))
         self.assertEqual((len(self.queued), self.posts), (1, []))
 
+    def test_no_reservation_written_no_post(self):
+        # F1: the reservation is a write that raises; when it fails nothing is posted, and the
+        # next sweep, with the state writable again, re-runs it once.
+        self.jobs = {55: INSTALL}
+        self.st.fail_writes = True
+        self.sweep(red({TESTS: 55}))
+        self.assertEqual(self.posts, [])
+        self.assertIsNone(ci_infra.record(self.loop, 7, HEAD, self.st))
+        self.st.fail_writes = False
+        self.sweep(red({TESTS: 55}))
+        self.sweep(red({TESTS: 55}))
+        self.assertEqual(self.posts, [self.post_of(900)])
+
+    def test_a_post_with_no_recorded_outcome_is_never_posted_again(self):
+        # F1: the process died, or the call raised, between the reservation and the outcome:
+        # nothing is posted again. Within RESERVE_S it reads under way; past it, uncertain, for
+        # a person, with one notice of its own.
+        self.jobs = {55: INSTALL}
+        t0 = 1_000_000.0
+
+        def crash():
+            raise RuntimeError("connection reset")
+        self.post = crash
+        self.sweep(red({TESTS: 55}), now=t0)
+        self.post = None
+        self.sweep(red({TESTS: 55}), now=t0 + 60)
+        self.assertEqual(self.posts, [self.post_of(900)])
+        self.assertIn("the host is re-running the failed job(s) as boss", self.sent[0])
+        later = t0 + ci_infra.RESERVE_S + 1
+        self.sweep(red({TESTS: 55}), now=later)
+        self.sweep(red({TESTS: 55}), now=later + 60)
+        self.assertEqual(len(self.posts), 1)
+        self.assertEqual(len(self.sent), 2, self.sent)
+        self.assertIn("re-run of workflow run 900 is uncertain", self.sent[1])
+        self.assertIn("never posted twice", self.sent[1])
+        with mock.patch.object(ci_infra.time, "time", return_value=later), self.api_reads():
+            person, words = ci_infra.hold(self.loop, 7, HEAD, red({TESTS: 55}), [TESTS])
+        self.assertTrue(person)
+
+    def api_reads(self):
+        runs = {900: {"head_sha": HEAD, "head_repository": {"full_name": "acme/widgets"}}}
+        return mock.patch.object(gh, "api", side_effect=lambda _l, path, **_kw: (
+            (self.jobs if "/jobs/" in path else runs).get(int(path.rsplit("/", 1)[1]))))
+
+    def test_two_sweeps_at_once_post_once(self):
+        # F1: the reservation is checked and written under the state lock, so a second sweep
+        # that reads the record while the first is between its read and its write waits, then
+        # finds the reservation.
+        self.jobs = {55: INSTALL}
+        real = ci_infra.record
+        first_inside = threading.Event()
+
+        def slow(*a, **kw):
+            rec = real(*a, **kw)
+            if threading.current_thread() is not threading.main_thread():
+                first_inside.set()
+                time.sleep(0.2)
+            return rec
+        found = {TESTS: {"job": 55, "run": 900, "attempt": 1, "step": "Install bubblewrap"}}
+        posts = []
+        with mock.patch.object(ci_infra, "record", side_effect=slow), \
+                mock.patch.object(ci_infra, "_post",
+                                  side_effect=lambda *a, **kw: posts.append(a[4])):
+            other = threading.Thread(target=ci_infra.act,
+                                     args=(self.loop, self.st, 7, HEAD, found))
+            other.start()
+            first_inside.wait(5)
+            ci_infra.act(self.loop, self.st, 7, HEAD, found)
+            other.join(5)
+        self.assertEqual(posts, [900])
+
+    def test_a_rerun_that_never_starts_stalls_for_a_person(self):
+        # F5: the POST went through, but the run shows no new attempt: the same failed job.
+        # Within STALL_S the re-run is awaited; past it, it is stalled: one notice, and explain
+        # sends it to a person.
+        self.jobs = {55: INSTALL}
+        t0 = 1_000_000.0
+        self.sweep(red({TESTS: 55}), now=t0)
+        self.sweep(red({TESTS: 55}), now=t0 + ci_infra.STALL_S - 1)
+        self.assertEqual(len(self.sent), 1)
+        late = t0 + ci_infra.STALL_S + 1
+        for at in (late, late + 99_999_999):
+            self.sweep(red({TESTS: 55}), now=at)
+        self.assertEqual((len(self.posts), len(self.sent)), (1, 2), self.sent)
+        self.assertIn("re-run of workflow run 900 is stalled", self.sent[1])
+        self.assertIn("no new attempt has started in 30 min", self.sent[1])
+        with mock.patch.object(ci_infra.time, "time", return_value=late), self.api_reads():
+            person, words = ci_infra.hold(self.loop, 7, HEAD, red({TESTS: 55}), [TESTS])
+        self.assertTrue(person)
+        self.assertIn("no new attempt has started", words)
+
+    def test_before_the_first_sweep_the_hold_says_who_reruns(self):
+        # F5: before any sweep, the hold promises the sweep's re-run only when it can make one.
+        self.jobs = {55: INSTALL}
+        for extra, person, said in (
+                ({}, False, "the watchdog's next sweep re-runs its failed jobs once"),
+                ({"pr_infra_rerun": False}, True, "you: pr_infra_rerun is off"),
+                ({"triage": {"maintainers": []}}, True,
+                 "you: the loop holds no maintainer token")):
+            with self.subTest(said=said), self.api_reads():
+                got = ci_infra.hold({**self.loop, **extra}, 7, HEAD, red({TESTS: 55}), [TESTS])
+                self.assertEqual(got[0], person)
+                self.assertIn(said, got[1])
+                if person:
+                    self.assertNotIn("next sweep re-runs", got[1])
+
 
 class Worker(unittest.TestCase):
     """The worker's admission (``fixer_first``), its held line, and ``explain``'s step."""
@@ -222,7 +380,7 @@ class Worker(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.loop = {**LOOP, "state_dir": tmp.name}
-        self.st = FakeState(tmp.name)
+        self.st = State(tmp.name)
 
     def api(self, jobs):
         runs = {900: {"head_sha": HEAD, "head_repository": {"full_name": "acme/widgets"}}}
@@ -230,11 +388,11 @@ class Worker(unittest.TestCase):
             None if method == "POST" else
             (jobs if "/jobs/" in path else runs).get(int(path.rsplit("/", 1)[1]))))
 
-    def fixer_first(self, job_id, jobs):
+    def fixer_first(self, job_id, jobs, rows=()):
         queued = []
-        with self.api(jobs), mock.patch.object(ci_fix, "rows", return_value=[]), \
+        with self.api(jobs), mock.patch.object(ci_fix, "rows", return_value=list(rows)), \
                 mock.patch("diaktoros.gate.enqueue_isolated",
-                           side_effect=lambda *a, **kw: queued.append(a) or "enqueued"):
+                           side_effect=lambda *a, **kw: queued.append((a, kw)) or "enqueued"):
             took = ci_fix.fixer_first(self.loop, number=7, head=HEAD, author="fix-bot",
                                       failed=[TESTS], state=red({TESTS: job_id}))
         return took, queued
@@ -245,6 +403,25 @@ class Worker(unittest.TestCase):
         self.assertTrue(took)
         self.assertEqual(len(queued), 1)
 
+    def test_a_queued_turn_at_an_infrastructure_head_holds_no_review_for_the_fixer(self):
+        # F2: a CI-fix turn queued while the head read as a test failure is no longer the
+        # fixer's to wait for once the head reads as infrastructure; a live one at a test
+        # failure still is.
+        queued = [{"head": HEAD, "state": "pending", "error": ""}]
+        self.assertEqual(self.fixer_first(55, {55: INSTALL}, queued), (False, []))
+        self.assertEqual(self.fixer_first(58, {58: IN_TEST}, queued), (True, []))
+
+    def test_a_turn_ended_as_infrastructure_spends_nothing_and_a_test_failure_is_admitted(self):
+        # F2: the launch ended the queued turn as infrastructure; the head's test failure after
+        # the re-run is admitted afresh, under a key of its own, and the budget is untouched.
+        ended = {"head": HEAD, "state": "failed", "error": f"ValueError: {ci_fix.INFRA_ENDED}"}
+        self.assertEqual(ci_fix.spent([ended]), 0)
+        took, queued = self.fixer_first(58, {58: IN_TEST}, [ended])
+        self.assertTrue(took)
+        self.assertEqual(queued[0][1]["turn_key"], f"{ci_fix.KEY}infra-1")
+        spent = {"head": HEAD, "state": "succeeded", "error": ""}
+        self.assertEqual(self.fixer_first(58, {58: IN_TEST}, [ended, spent]), (False, []))
+
     def test_held_line_and_explain_say_infrastructure_and_who_acts(self):
         holds = turn_holds.TurnHolds.__new__(turn_holds.TurnHolds)
         holds.db = None
@@ -252,7 +429,8 @@ class Worker(unittest.TestCase):
         c = SimpleNamespace(loop=self.loop, number=7, head=HEAD, short=HEAD[:7], author="fix-bot",
                             red_hold="held", red_now="red", red_failed=[TESTS],
                             facts={"ci": red({TESTS: 55})})
-        with self.api({55: INSTALL, 57: INSTALL}), \
+        again = {**INSTALL, "run_attempt": 2}
+        with self.api({55: INSTALL, 57: again}), \
                 mock.patch.object(ci_fix, "rows", return_value=[]), \
                 mock.patch("diaktoros.merge_only.merged_base", return_value=None):
             line = holds._red_why(row, self.loop, "", red({TESTS: 55}))
@@ -261,7 +439,8 @@ class Worker(unittest.TestCase):
             self.assertEqual(explain_red_ci.next_step(c)[0], "wait")
             with mock.patch.object(gh, "last_error", return_value=""):
                 ci_infra.act(self.loop, self.st, 7, HEAD,
-                             {TESTS: {"job": 55, "run": 900, "step": "Install bubblewrap"}})
+                             {TESTS: {"job": 55, "run": 900, "attempt": 1,
+                                      "step": "Install bubblewrap"}})
             kind, step = explain_red_ci.next_step(c)
             self.assertEqual(kind, "wait")
             self.assertIn("re-ran the failed job(s) once as boss", step)
@@ -272,6 +451,28 @@ class Worker(unittest.TestCase):
         with self.api({58: IN_TEST}), mock.patch.object(ci_fix, "rows", return_value=[]):
             self.assertNotIn("infrastructure", holds._red_why(row, self.loop, "",
                                                               red({TESTS: 58})))
+
+    def test_the_review_waits_for_the_rerun_with_ci_fixes_off(self):
+        # F4: on a fixer's PR with fix_ci off, a test failure lets the review run (it is how the
+        # fixer hears of it), but infrastructure holds it for the re-run, past the CI wait too.
+        loop = {**self.loop, "fix_ci": False}
+        queued = {**PR, "state": "open", "mergeable": True}
+        row = {"seat": "reviewer", "repo": "acme/widgets", "pr": 7, "head": HEAD}
+
+        def held(job_id, jobs, expired):
+            with self.api(jobs), mock.patch.object(ci, "read", return_value=red({TESTS: job_id})), \
+                    mock.patch.object(ci_fix, "rows", return_value=[]), \
+                    mock.patch("diaktoros.review_grant.review_only_at", return_value=False):
+                holds = turn_holds.TurnHolds()
+                holds.db = None
+                return holds._ci_hold_reason(row, loop, queued, expired)
+        for expired in (False, True):
+            with self.subTest(expired=expired):
+                self.assertIsNone(held(58, {58: IN_TEST}, expired))
+                line = held(55, {55: INSTALL}, expired)
+                self.assertIsNotNone(line)
+                self.assertIn("infrastructure, not the PR", line)
+                self.assertIn("the watchdog's next sweep re-runs", line)
 
 
 if __name__ == "__main__":

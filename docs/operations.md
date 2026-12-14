@@ -543,14 +543,23 @@ in this repository counts; a status, a fork's run, or anything unreadable goes t
 before. A head is infrastructure-red only when **every** failed required check is: one failed
 test step is the fixer's.
 
-Such a head gets no CI-fix turn (none is spent), and its review is held as any red head's is.
-With `pr_infra_rerun` on (the default), the watchdog's sweep reruns the failed jobs of each
-workflow run once per head, as the first listed `maintainers` login the loop holds a token for,
-never a seat (as `main_flake_rerun` does on main). A rerun that passes lifts the hold; one that
-fails in a test step goes to the fixer like any red; one that fails in setup again waits for you,
-as does a head whose rerun is off, has no maintainer token, or was refused. Each failed job is one
-`ci_failed` notice, keyed by the head and the job, naming the step it stopped in and who acts
-next; the worker's held line and `explain` say the same. A new head starts over.
+Such a head gets no CI-fix turn (none is spent; one queued before the head read as
+infrastructure ends at its launch, spending nothing, and a test failure at that head later is
+admitted afresh). Its review is held as any red head's is, whether or not the fixer takes the
+PR's red: with `fix_ci` off too, and past the CI wait. With `pr_infra_rerun` on (the default),
+the watchdog's sweep reruns the failed jobs of each workflow run once, as the first listed
+`maintainers` login the loop holds a token for, never a seat (as `main_flake_rerun` does on main).
+The rerun is kept per workflow run and the attempt that failed: a second workflow that fails in
+setup later gets its own rerun. It is reserved in the loop's state before it is posted, so two
+sweeps never post it twice, and one whose outcome went unrecorded (the call failed, the process
+died) is never posted again: after 10 minutes it is *uncertain* and waits for you.
+
+A rerun that passes lifts the hold; one that fails in a test step goes to the fixer like any red;
+one that fails in setup again waits for you, as does one whose run shows no new attempt within
+30 minutes (*stalled*), and a head whose rerun is off, has no maintainer token, or was refused.
+Each failed job is one `ci_failed` notice, keyed by the job, naming the step it stopped in and
+who acts next, and a stalled or uncertain rerun is one more; the worker's held line and `explain`
+say the same. A new head starts over.
 
 Fixer answers
 are published as a bounded PR comment before a fresh review request; a final model

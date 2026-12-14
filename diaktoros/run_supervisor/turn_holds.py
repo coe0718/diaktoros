@@ -92,7 +92,9 @@ class TurnHolds:
         checks pass (a rerun) or a new head supersedes it (#1110): a verdict that only says
         "CI failed" would spend a round and close the head to re-review. Only where CI fixes
         are off for a fixer's PR does the review run, since it is how the fixer hears of the
-        failure. ``expired``: past ``run_supervisor.CI_WAIT_MAX_S`` only that red hold remains."""
+        failure; not when every failed check failed before any test ran (``ci_infra``, #670),
+        which waits for the host's re-run there too. ``expired``: past
+        ``run_supervisor.CI_WAIT_MAX_S`` only that red hold remains."""
         from .. import ci, ci_fix, config
         # A PR that conflicts with its base gets no pull_request CI from GitHub, so the
         # required checks could never report: hold, nothing spent. The merge push makes
@@ -109,28 +111,13 @@ class TurnHolds:
         review_only = review_grant.review_only_at(loop, row['pr'], author.lower())   # #2607
         # Red CI no review answers: no fixer pushes here, or the fixer's CI fixes are done.
         holdable = review_only or ci_fix.fixable(loop, author)
-        if expired and not holdable:
-            return None                 # past the wait, only that red hold remains
         after_ci = config.review_after_ci(loop)
         # Only the required checks hold it, when the loop names them (#368).
         checks = ci.gating(ci.read(loop, row['head']), config.required_checks(loop))
-        # #306/#539/#579: a red head goes to the fixer first while its CI-fix budget
-        # lasts, whatever review_after_ci says (queued right here, not left to the next
-        # sweep): no review verdict is spent on code that does not build. Budget spent, or this head's turn
-        # done without a new head: it waits for green or a new head, like a review-only PR's (#1110).
-        # #2743: red on the base commit a merge-only head merged is the base's failure: no
-        # CI-fix turn, and the review waits for green as a spent budget's would. Read past the
-        # CI wait too, so the held line still names the base (#2791).
-        base = (ci_fix.base_red(loop, row['head'], checks.failed)
-                if checks is not None and checks.failed
-                and ci_fix.fixable(loop, author) else "")
-        fixing = bool(checks is not None and checks.failed and not expired and not base
-                      and ci_fix.fixer_first(loop, number=row['pr'], head=row['head'],
-                                             author=author, failed=checks.failed,
-                                             db=self.db, log=util.log, state=checks))
-        red = bool(checks is not None and checks.failed and holdable and not fixing)
-        if expired and not red:
-            return None
+        red_head = self._red_head(row, loop, author, checks, expired, holdable)
+        if red_head is None:
+            return None                 # past the wait, only a red hold remains, and none does
+        base, fixing, red = red_head
         # #374: a failure releases the cancelled/missing holds only (the review would
         # otherwise go unreported); the pending wait survives it, so one review names
         # every failure once CI finishes.
@@ -140,6 +127,32 @@ class TurnHolds:
             why = self._red_why(row, loop, base, checks) if red and not review_only else ""
             return _turns._ci_hold_text(row['head'], checks, fixing, red, review_only, why)
         return None
+
+    def _red_head(self, row, loop: dict, author: str, checks, expired: bool, holdable: bool):
+        """``(base, fixing, red)`` of a head's failed checks for ``_ci_hold_reason``: the merged
+        base they are red on too (or ''), whether the fixer takes them first, and whether they
+        hold the review red. None past the CI wait when nothing holds it red."""
+        from .. import ci_fix, ci_infra
+        # #670 (review of #3092, F4): a head red only before any test ran holds the review for
+        # the host's re-run whoever takes a PR's red, CI fixes on or off, past the wait too.
+        failed = list(checks.failed) if checks is not None else []
+        infra = bool(failed and ci_infra.classify(loop, row['head'], checks, failed))
+        if expired and not holdable and not infra:
+            return None
+        # #306/#539/#579: a red head goes to the fixer first while its CI-fix budget lasts,
+        # whatever review_after_ci says (queued right here, not left to the next sweep): no
+        # review verdict is spent on code that does not build. Budget spent, or this head's turn
+        # done without a new head: it waits for green or a new head, like a review-only PR's
+        # (#1110). #2743: red on the base commit a merge-only head merged is the base's failure:
+        # no CI-fix turn, and the review waits for green as a spent budget's would. Read past
+        # the CI wait too, so the held line still names the base (#2791).
+        base = ci_fix.base_red(loop, row['head'], failed) if failed and ci_fix.fixable(
+            loop, author) else ""
+        fixing = bool(failed and not expired and not base and ci_fix.fixer_first(
+            loop, number=row['pr'], head=row['head'], author=author, failed=failed,
+            db=self.db, log=util.log, state=checks))
+        red = bool(failed and (holdable or infra) and not fixing)
+        return None if expired and not red else (base, fixing, red)
 
     def _red_why(self, row, loop: dict, base: str, checks=None) -> str:
         """Why a red fixer's head is not the fixer's, for the held line (#2791): the merged
@@ -155,7 +168,7 @@ class TurnHolds:
                 loop, row['pr'], row['head'], checks, list(checks.failed))):
             return infra
         runs = ci_fix.rows(loop['repo'], row['pr'], self.db)
-        at_head = [r for r in runs if r['head'] == row['head']]
+        at_head = ci_fix.at_head(runs, row['head'])        # infrastructure-ended: no turn
         if any(r['state'] in ci_fix.LIVE for r in at_head):
             return "this head's CI fix is still to run"
         if (ci_fix.spent(runs) >= config.ci_fix_cap(loop)

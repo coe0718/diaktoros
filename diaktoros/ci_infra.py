@@ -20,15 +20,28 @@ repository (``ci_tests._job_at_head``); a check that is not an Actions job, a fo
 anything unreadable is not, and goes to the fixer as before. The head is infrastructure-red only
 when **every** failed required check is: one red test step is the fixer's.
 
-Then no CI-fix turn is queued (``ci_fix.fixer_first`` and the sweep's plan), the review is held
-as for any red head, and the watchdog's sweep (``handle``) re-runs the failed jobs of each
-workflow run once per head (``POST /actions/runs/{id}/rerun-failed-jobs``), as the first
-maintainer whose token the loop holds and never a seat (``main_flake.rerun_login``), with
-``pr_infra_rerun`` on (the default). A re-run that passes ends the hold; one that fails in a test
-step goes to the fixer as any red does; one that fails in setup again is held for a person, as is
-a re-run that is off, has no one to run it, or is refused. Each failed job is one ``ci_failed``
-notice, keyed by the head and the job, so a repeat (a new job id) is a new notice and a re-read
-is not. A new head starts over: the record is kept per PR, for its current head only.
+Then no CI-fix turn is queued (``ci_fix.fixer_first`` and the sweep's plan; a CI-fix turn queued
+before the head read as infrastructure ends at launch, ``ci_fix.INFRA_ENDED``, spending none of
+the budget), the review is held as for any red head whether or not the fixer takes the PR's red,
+and the watchdog's sweep (``handle``) re-runs the failed jobs of each workflow run once
+(``POST /actions/runs/{id}/rerun-failed-jobs``), as the first maintainer whose token the loop
+holds and never a seat (``main_flake.rerun_login``), with ``pr_infra_rerun`` on (the default).
+
+The record is per workflow run, by its id and the attempt that failed (review of #3092, F3): a
+second workflow that fails in setup later gets its own once-only re-run, and a *repeat* is a
+failure at a later attempt of a run the host re-ran. Each re-run is reserved first, under the
+loop's state lock and with a write that raises (F1): no reservation written, no POST, and a
+second sweep finds the reservation and never posts again. A reservation whose POST has no
+recorded outcome (the process died, or the call raised) is never replayed: past ``RESERVE_S``
+it is *uncertain*, for a person. A re-run that went through but whose run shows no new attempt
+within ``STALL_S`` is *stalled* (F5), for a person, with its own notice.
+
+A re-run that passes ends the hold; one that fails in a test step goes to the fixer as any red
+does; one that fails in setup again, an uncertain or stalled one, and one that is off, has no
+one to run it, or is refused are held for a person. Each failed job is one ``ci_failed`` notice,
+keyed by the job, so a repeat (a new job id) is a new notice and a re-read is not; a stall or an
+uncertain re-run is one more. A new head starts over: the record is kept per PR, for its
+current head only.
 """
 from __future__ import annotations
 
@@ -41,6 +54,8 @@ from . import ci, ci_cache, ci_tests, config, gh
 FILE = "pr-infra-reruns.json"
 STEP_MAX = 120
 KEEP_S = 30 * 86400          # a PR's record outlives its head by at most this
+RESERVE_S = 600              # a reserved re-run with no recorded POST outcome is uncertain after
+STALL_S = 1800               # a re-run whose run shows no new attempt is stalled after this
 NO_RUNNER = "(no runner)"    # the step name of a job that never got a runner
 SETUP = re.compile(r"^(?:set up job|initialize containers"
                    r"|(?:run |pre run )?[\w.-]+/(?:checkout|setup-[\w.-]+|cache(?:/restore)?)"
@@ -81,17 +96,20 @@ def setup_failure(job) -> str | None:
 
 
 def _job(loop: dict, job_id: int, head: str, runs: dict) -> dict | None:
-    """``{"run": id, "step": str|None}`` for a failed job at ``head``, or None when it did not
-    run there or is unreadable. A completed job never changes, so its answer is kept on disk."""
-    key = ("infra-job", head, job_id, SETUP.pattern)
+    """``{"run": id, "attempt": n, "step": str|None}`` for a failed job at ``head``, or None when
+    it did not run there or is unreadable. A completed job never changes, so its answer is kept
+    on disk. ``attempt`` is the workflow run's attempt the job ran in (1 when GitHub omits it)."""
+    key = ("infra-job", head, job_id, SETUP.pattern, 2)
     hit = ci_cache.load(loop, *key)
-    if hit and type(hit.get("run")) is int and (hit.get("step") is None
-                                                 or isinstance(hit.get("step"), str)):
+    if (hit and type(hit.get("run")) is int and type(hit.get("attempt")) is int
+            and (hit.get("step") is None or isinstance(hit.get("step"), str))):
         return hit
     job = ci_tests._job_at_head(loop, job_id, head, runs)
     if job is None:
         return None
-    found = {"run": job["run_id"], "step": setup_failure(job)}
+    attempt = job.get("run_attempt")
+    found = {"run": job["run_id"], "attempt": attempt if type(attempt) is int else 1,
+             "step": setup_failure(job)}
     if job.get("status") == "completed":
         ci_cache.save(loop, *key, value=found)
     return found
@@ -99,7 +117,7 @@ def _job(loop: dict, job_id: int, head: str, runs: dict) -> dict | None:
 
 def classify(loop: dict, head: str, state: ci.CIState | None,
              failed: list[str]) -> dict[str, dict] | None:
-    """``{check: {"job", "run", "step"}}`` when every one of the ``failed`` required checks at
+    """``{check: {"job", "run", "attempt", "step"}}`` when every one of the ``failed`` required checks at
     ``head`` is infrastructure, else None (see the module)."""
     if not failed or state is None:
         return None
@@ -111,64 +129,150 @@ def classify(loop: dict, head: str, state: ci.CIState | None,
         job = _job(loop, job_id, head, runs)
         if job is None or job["step"] is None:
             return None
-        found[name] = {"job": job_id, "run": job["run"], "step": job["step"]}
+        found[name] = {"job": job_id, "run": job["run"], "attempt": job["attempt"],
+                       "step": job["step"]}
     return found
 
 
 def record(loop: dict, number: int, head: str, st=None) -> dict | None:
-    """The re-run record of PR ``number`` when it is for ``head``, else None. Read through the
-    loop state ``st`` when given (the sweep), else from the loop's state directory."""
+    """The re-run record of PR ``number`` when it is for ``head``, else None: ``{"head", "at",
+    "runs": {run id: entry}}``. Read through the loop state ``st`` when given (the sweep), else
+    from the loop's state directory."""
     try:
         data = (st.kv_get(st.dir / FILE, {}) if st is not None
                 else json.loads((config.state_dir(loop) / FILE).read_text()))
     except Exception:  # noqa: BLE001 - missing or unreadable: no re-run is known
         return None
     rec = data.get(str(number)) if isinstance(data, dict) else None
-    return rec if isinstance(rec, dict) and rec.get("head") == head else None
+    if not isinstance(rec, dict) or rec.get("head") != head:
+        return None
+    runs = rec.get("runs") if isinstance(rec.get("runs"), dict) else {}
+    return {**rec, "runs": {k: v for k, v in runs.items() if isinstance(v, dict)}}
 
 
-def _rerun(loop: dict, found: dict) -> tuple[str, str]:
-    """Re-run the failed jobs of each workflow run in ``found``: ``(who, "")`` when every POST
-    went through, else ``(who, why not)``."""
+def _runs(found: dict) -> dict[int, dict]:
+    """The failed workflow runs of ``found``: ``{run id: {"attempt", "jobs"}}``."""
+    out: dict[int, dict] = {}
+    for job in found.values():
+        entry = out.setdefault(job["run"], {"attempt": 0, "jobs": []})
+        entry["attempt"] = max(entry["attempt"], job.get("attempt") or 1)
+        entry["jobs"] = sorted(entry["jobs"] + [job["job"]])
+    return out
+
+
+def status(entry, attempt: int, now: float) -> str:
+    """What became of one workflow run's re-run, from its record ``entry`` and the ``attempt``
+    failing now: ``owed`` (none yet), ``refused``, ``reserved`` (its POST under way), ``uncertain``
+    (reserved, no outcome recorded past ``RESERVE_S``), ``rerun`` (posted, the new attempt still
+    to come), ``stalled`` (no new attempt past ``STALL_S``) or ``repeat`` (a later attempt of the
+    run the host re-ran failed in setup again)."""
+    if not isinstance(entry, dict):
+        return "owed"
+    if entry.get("state") == "refused":
+        return "refused"
+    done = entry.get("attempt")
+    if type(done) is int and attempt > done:
+        return "repeat"
+    at = entry.get("at") if isinstance(entry.get("at"), (int, float)) else 0
+    if entry.get("state") == "posted":
+        return "stalled" if now - at > STALL_S else "rerun"
+    return "uncertain" if now - at > RESERVE_S else "reserved"
+
+
+PERSON = ("repeat", "stalled", "uncertain", "refused")
+
+
+def statuses(rec: dict | None, found: dict, now: float) -> dict[int, tuple[str, dict]]:
+    """``{run id: (status, its record entry)}`` for every failed workflow run of ``found``."""
+    runs = (rec or {}).get("runs") or {}
+    return {run: (status(runs.get(str(run)), failed["attempt"], now), runs.get(str(run)) or {})
+            for run, failed in sorted(_runs(found).items())}
+
+
+def _store(st, number: int, head: str, run: int, entry: dict, now: float) -> None:
+    """Write ``entry`` as PR ``number``'s record of workflow ``run`` at ``head``, or raise (one
+    head per PR; records past ``KEEP_S`` are dropped)."""
+    path = st.dir / FILE
+    data = st.kv_get(path, {})
+    data = {k: v for k, v in (data.items() if isinstance(data, dict) else ())
+            if isinstance(v, dict) and isinstance(v.get("at"), (int, float))
+            and v["at"] > now - KEEP_S}
+    rec = data.get(str(number))
+    runs = (dict(rec["runs"]) if isinstance(rec, dict) and rec.get("head") == head
+            and isinstance(rec.get("runs"), dict) else {})
+    runs[str(run)] = entry
+    data[str(number)] = {"head": head, "at": now, "runs": runs}
+    st.kv_set_strict(path, data)
+
+
+def _refusal(loop: dict) -> tuple[str, str]:
+    """``(who re-runs, "")``, or ``("", why no one does)``: off, or no maintainer token."""
     if not enabled(loop):
         return "", "pr_infra_rerun is off"
     from . import main_flake
     who = main_flake.rerun_login(loop)
-    if not who:
-        return "", "the loop holds no maintainer token that is not a seat's"
-    for run_id in sorted({job["run"] for job in found.values()}):
-        gh.api(loop, f"/repos/{loop['repo']}/actions/runs/{run_id}/rerun-failed-jobs",
+    return (who, "") if who else ("", "the loop holds no maintainer token that is not a seat's")
+
+
+def _reserve(loop: dict, st, number: int, head: str, run: int, failed: dict, now: float,
+             log) -> str:
+    """Reserve workflow ``run``'s re-run under the state lock, with a write that raises: the
+    login to POST as, or '' when nothing is to be posted: the run already has a record, the
+    re-run is refused up front (``_refusal``, recorded), or the reservation was not written."""
+    with st.locked():
+        rec = record(loop, number, head, st)
+        if rec is not None and str(run) in rec["runs"]:
+            return ""
+        who, why = _refusal(loop)
+        entry = {"attempt": failed["attempt"], "jobs": failed["jobs"], "at": now, "by": who,
+                 "state": "refused" if why else "reserved", "why": why}
+        try:
+            _store(st, number, head, run, entry, now)
+        except Exception as exc:  # noqa: BLE001 - nothing reserved: no POST; the next sweep tries
+            log(f"#{number} @ {head[:7]} infrastructure re-run of run {run} not reserved "
+                f"({type(exc).__name__}: {exc}); nothing posted")
+            return ""
+    return who
+
+
+def _post(loop: dict, st, number: int, head: str, run: int, who: str, now: float, log) -> None:
+    """POST reserved workflow ``run``'s re-run as ``who``, then record what came of it. A POST
+    that raises, or an outcome that can't be written, leaves the reservation standing: the
+    outcome is unknown, so it is never posted again (``status`` turns it ``uncertain``)."""
+    try:
+        gh.api(loop, f"/repos/{loop['repo']}/actions/runs/{run}/rerun-failed-jobs",
                method="POST", login=who)
-        if gh.last_error():
-            return who, f"the re-run of run {run_id} as {who} was refused: {gh.last_error()[:120]}"
-    return who, ""
+        error = gh.last_error()
+    except Exception as exc:  # noqa: BLE001
+        log(f"#{number} @ {head[:7]} re-run of run {run} as {who}: outcome unknown "
+            f"({type(exc).__name__}: {exc}); never posted again")
+        return
+    with st.locked():
+        entry = ((record(loop, number, head, st) or {}).get("runs") or {}).get(str(run))
+        if entry is None:
+            return
+        entry = {**entry, "state": "refused" if error else "posted", "at": now,
+                 "why": (f"the re-run of run {run} as {who} was refused: {error[:120]}"
+                         if error else "")}
+        try:
+            _store(st, number, head, run, entry, now)
+        except Exception as exc:  # noqa: BLE001
+            log(f"#{number} @ {head[:7]} re-run of run {run}: outcome not recorded "
+                f"({type(exc).__name__}: {exc}); never posted again")
+            return
+    if not error:
+        log(f"#{number} @ {head[:7]} infrastructure red: run {run}'s failed jobs re-run as {who}")
 
 
-def _remember(st, number: int, rec: dict) -> None:
-    """Keep PR ``number``'s record (one head per PR), dropping records past ``KEEP_S``."""
-    path = st.dir / FILE
-    data = st.kv_get(path, {})
-    data = data if isinstance(data, dict) else {}
-    cutoff = rec["at"] - KEEP_S
-    data = {k: v for k, v in data.items()
-            if isinstance(v, dict) and isinstance(v.get("at"), (int, float)) and v["at"] > cutoff}
-    data[str(number)] = rec
-    st.kv_set(path, data)
-
-
-def act(loop: dict, st, number: int, head: str, found: dict, now: float | None = None) -> dict:
-    """This head's re-run record, re-running its failed jobs first when none exists yet (once
-    per head). A record after a re-run lists the jobs it re-ran; any other failed job is the
-    re-run's own: ``repeat`` then names them, and nothing is re-run again."""
-    rec = record(loop, number, head, st)
-    if rec is None:
-        who, why = _rerun(loop, found)
-        rec = {"head": head, "jobs": sorted(job["job"] for job in found.values()),
-               "at": time.time() if now is None else now, "by": who, "refused": why}
-        _remember(st, number, rec)
-        return rec
-    old = set(rec.get("jobs") or ())
-    return {**rec, "repeat": sorted(j["job"] for j in found.values() if j["job"] not in old)}
+def act(loop: dict, st, number: int, head: str, found: dict, now: float | None = None,
+        log=lambda _msg: None) -> dict[int, tuple[str, dict]]:
+    """Re-run each failed workflow run of ``found`` once (reserved first, ``_reserve``), and
+    return what became of each (``statuses``)."""
+    now = time.time() if now is None else now
+    for run, failed in sorted(_runs(found).items()):
+        if who := _reserve(loop, st, number, head, run, failed, now, log):
+            _post(loop, st, number, head, run, who, now, log)
+    return statuses(record(loop, number, head, st), found, now)
 
 
 def step_words(check: str, step: str) -> str:
@@ -178,38 +282,57 @@ def step_words(check: str, step: str) -> str:
     return f"{ci._names([check])} failed in setup step {step!r} before any test ran"
 
 
-def next_words(rec: dict | None) -> str:
-    """Who takes an infrastructure red head next, from its re-run record (None: none yet)."""
-    if rec is None:
-        return "the watchdog's next sweep re-runs its failed jobs once (no CI-fix turn)"
-    if rec.get("refused"):
-        return (f"you: re-run the failed job(s) on GitHub or push ({rec['refused']}); no CI-fix "
-                "turn is spent on it")
-    if rec.get("repeat"):
-        return ("you: it failed in setup again after the host re-ran it at this head — re-run "
-                "it on GitHub or push; no CI-fix turn is spent on it")
-    return (f"the re-run: the host re-ran the failed job(s) once as {rec.get('by')}; a setup "
-            "failure again waits for you, a test failure goes to the fixer")
+_YOURS = "re-run the failed job(s) on GitHub or push; no CI-fix turn is spent on it"
 
 
-def for_person(rec: dict | None) -> bool:
-    """Whether the re-run record leaves the head to a person: refused, or failed again."""
-    return bool(rec and (rec.get("refused") or rec.get("repeat")))
+def _run_words(loop: dict, stat: str, entry: dict) -> str:
+    """Who takes one workflow run's infrastructure red next, from its re-run ``stat``."""
+    by = entry.get("by") or "a maintainer"
+    if stat == "owed":
+        why = _refusal(loop)[1]
+        return (f"you: {why} — {_YOURS}" if why else
+                "the watchdog's next sweep re-runs its failed jobs once (no CI-fix turn)")
+    if stat == "refused":
+        return f"you: {_YOURS} ({entry.get('why') or 'the re-run was refused'})"
+    if stat == "repeat":
+        return f"you: it failed in setup again after the host re-ran it at this head — {_YOURS}"
+    if stat == "stalled":
+        return (f"you: the host re-ran the failed job(s) as {by}, but no new attempt has started "
+                f"in {STALL_S // 60} min — {_YOURS}")
+    if stat == "uncertain":
+        return (f"you: the host's re-run as {by} has no recorded outcome (it may not have gone "
+                f"through) and is never posted twice — {_YOURS}")
+    if stat == "reserved":
+        return f"the re-run: the host is re-running the failed job(s) as {by}"
+    return (f"the re-run: the host re-ran the failed job(s) once as {by}; a setup failure again "
+            "waits for you, a test failure goes to the fixer")
+
+
+def next_words(loop: dict, sts: dict[int, tuple[str, dict]]) -> str:
+    """Who takes an infrastructure red head next: one run's words, or each run's by its id."""
+    words = {run: _run_words(loop, stat, entry) for run, (stat, entry) in sts.items()}
+    if len(set(words.values())) <= 1:
+        return next(iter(words.values()), "")
+    return "; ".join(f"workflow run {run}: {text}" for run, text in words.items())
+
+
+def for_person(loop: dict, sts: dict[int, tuple[str, dict]]) -> bool:
+    """Whether the head is left to a person: some run's re-run is refused, uncertain, stalled
+    or failed again, or none is owed that the host can make (off, or no one to run it)."""
+    return any(stat in PERSON or (stat == "owed" and _refusal(loop)[1])
+               for stat, _entry in sts.values())
 
 
 def hold(loop: dict, number: int, head: str, state: ci.CIState | None,
-         failed: list[str]) -> tuple[bool, str] | None:
+         failed: list[str], now: float | None = None) -> tuple[bool, str] | None:
     """``(for a person, words)`` of the review hold at an infrastructure red head
-    (``classify``), None when it is not one. A repeat is told from the jobs now failing."""
+    (``classify``), None when it is not one."""
     found = classify(loop, head, state, failed)
     if not found:
         return None
-    rec = record(loop, number, head)
-    if rec is not None:
-        rec = {**rec, "repeat": [j["job"] for j in found.values()
-                                 if j["job"] not in set(rec.get("jobs") or ())]}
+    sts = statuses(record(loop, number, head), found, time.time() if now is None else now)
     what = "; ".join(step_words(name, job["step"]) for name, job in found.items())
-    return for_person(rec), f"infrastructure, not the PR: {what} — {next_words(rec)}"
+    return for_person(loop, sts), f"infrastructure, not the PR: {what} — {next_words(loop, sts)}"
 
 
 def held_line(loop: dict, number: int, head: str, state: ci.CIState | None,
@@ -220,17 +343,24 @@ def held_line(loop: dict, number: int, head: str, state: ci.CIState | None,
 
 
 def handle(loop: dict, st, number: int, head: str, state: ci.CIState, found: dict,
-           log=lambda _msg: None) -> None:
-    """The sweep's turn at an infrastructure red head: the once-per-head re-run (``act``), then
-    one ``ci_failed`` notice per failed job, keyed by the head and the job."""
+           log=lambda _msg: None, now: float | None = None) -> None:
+    """The sweep's turn at an infrastructure red head: each workflow run's once-only re-run
+    (``act``), then one ``ci_failed`` notice per failed job, keyed by the job, and one more per
+    run whose re-run is stalled or uncertain, keyed by the run and its attempt."""
     from . import observer
-    rec = act(loop, st, number, head, found)
-    if not rec.get("repeat") and rec.get("by") and not rec.get("refused"):
-        log(f"#{number} @ {head[:7]} infrastructure red: failed jobs re-run as {rec['by']}")
+    sts = act(loop, st, number, head, found, now, log)
+    words = next_words(loop, sts)
     for name, job in found.items():
         outcome = f"infrastructure, not the PR: {step_words(name, job['step'])}"
         if link := state.urls.get(name, ""):
             outcome += f" — {link}"
         observer.notify(loop, st, "ci_failed", number, head,
                         identity=f"ci_failed:infra:{job['job']}", outcome=outcome[:400],
-                        next_turn=next_words(rec))
+                        next_turn=words)
+    for run, (stat, entry) in sts.items():
+        if stat in ("stalled", "uncertain"):
+            observer.notify(loop, st, "ci_failed", number, head,
+                            identity=f"ci_failed:infra:{stat}:{run}:{entry.get('attempt')}",
+                            outcome=(f"infrastructure, not the PR: the host's re-run of workflow "
+                                     f"run {run} is {stat}"),
+                            next_turn=_run_words(loop, stat, entry))
