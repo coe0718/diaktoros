@@ -601,11 +601,13 @@ admitted afresh). Its review is held as any red head's is, whether or not the fi
 PR's red: with `fix_ci` off too, and past the CI wait. With `pr_infra_rerun` on (the default),
 the watchdog's sweep reruns each workflow run's infrastructure jobs once, as the first listed
 `maintainers` login the loop holds a token for, never a seat (as `main_flake_rerun` does on main).
-A run with one such job reruns that job alone, so an optional job of the same run that failed in a
-test step is not rerun with it; a run with several reruns its failed jobs, optional ones included,
-since GitHub takes one job's rerun or all of a run's failed jobs. A head whose base is red on the
-same checks is the base's, not infrastructure: it is not rerun, and its notice names the base, as
-`explain` and the held line do.
+A run whose one such job is its only failure, besides jobs that failed in a test step, reruns that
+job alone, so an optional job of the same run that failed in a test step is not rerun with it. Any
+other run reruns its failed jobs, optional ones included: one with several such jobs (GitHub takes
+one job's rerun or all of a run's failed jobs), or with a job cancelled or still running, or whose
+job list can't be read, so no job that failed in setup is left out. A head whose base is red on the
+same checks is the base's, not infrastructure, whoever takes the PR's red: it is not rerun, and its
+notice names the base, as the launch, `explain` and the held line do.
 The rerun is kept per head, workflow run and the attempt that failed: a second workflow that fails
 in setup later gets its own rerun, and a sweep still reading an older head never erases a newer
 head's record. When GitHub does not say which attempt of a re-run workflow run a job ran in, the

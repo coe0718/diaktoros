@@ -26,12 +26,14 @@ before the head read as infrastructure ends at launch, ``ci_fix.INFRA_ENDED``, s
 the budget), the review is held as for any red head whether or not the fixer takes the PR's red,
 and the watchdog's sweep (``handle``) re-runs each workflow run's infrastructure jobs once, as the
 first maintainer whose token the loop holds and never a seat (``main_flake.rerun_login``), with
-``pr_infra_rerun`` on (the default). A run with one such job re-runs that job alone (``POST
-/actions/jobs/{id}/rerun``, which also re-runs the jobs that need it), so an optional job that
-failed in a test step in the same run is not re-run with it (#3104). A run with several re-runs
-its failed jobs (``POST /actions/runs/{id}/rerun-failed-jobs``), optional ones included: GitHub
-re-runs one job of a run, or all its failed jobs, and a second job's re-run cannot be posted
-while the first one's attempt is running.
+``pr_infra_rerun`` on (the default). A run whose one infrastructure job is its only failure but
+for jobs that failed in a test step re-runs that job alone (``POST /actions/jobs/{id}/rerun``,
+which also re-runs the jobs that need it; ``alone``), so an optional job that failed in a test
+step in the same run is not re-run with it (#3104). Any other run re-runs its failed jobs
+(``POST /actions/runs/{id}/rerun-failed-jobs``), optional ones included: one with several
+infrastructure jobs (GitHub re-runs one job of a run, or all its failed jobs, and a second job's
+re-run cannot be posted while the first one's attempt is running), or a cancelled or unfinished
+job, or a job list that can't be read, so no job that failed in setup is left out.
 
 The record is per workflow run, by its id and the attempt that failed (review of #3092, F3): a
 second workflow that fails in setup later gets its own once-only re-run, and a *repeat* is a
@@ -316,9 +318,38 @@ def _reserve(loop: dict, st, number: int, head: str, run: int, failed: dict, now
     return who
 
 
+def alone(loop: dict, run: int, attempt: int, jobs: list[int]) -> list[int]:
+    """``jobs`` when workflow ``run``'s one infrastructure job can be re-run alone (#3104): GitHub
+    lists every job of that ``attempt``, all completed, and each other one passed, was skipped
+    or failed in a test step. Else ``[]``, and the run's failed jobs are re-run: a second job
+    that failed in setup, was cancelled, or has not finished (its check not read yet when the
+    sweep classified the head) is never left out of the re-run (review of #3110, F2)."""
+    if len(jobs) != 1:
+        return []
+    try:
+        listed = gh.api(loop, f"/repos/{loop['repo']}/actions/runs/{run}/attempts/{attempt}"
+                        "/jobs?per_page=100", login=loop.get("read_token"))
+    except Exception:  # noqa: BLE001 - unread: the run's failed jobs, as before
+        return []
+    found = listed.get("jobs") if isinstance(listed, dict) else None
+    if (not isinstance(found, list) or listed.get("total_count") != len(found)
+            or jobs[0] not in [j.get("id") for j in found if isinstance(j, dict)]):
+        return []
+    names = setup_names(loop)
+    for job in found:
+        if not isinstance(job, dict) or job.get("status") != "completed":
+            return []
+        if job.get("id") == jobs[0] or job.get("conclusion") in ("success", "skipped", "neutral"):
+            continue
+        if (job.get("conclusion") != "failure" or not job.get("steps")
+                or setup_failure(job, names) is not None):
+            return []
+    return list(jobs)
+
+
 def rerun_path(loop: dict, run: int, jobs: list[int]) -> str:
-    """The POST that re-runs workflow ``run``'s infrastructure ``jobs``: that job alone when there
-    is one, else the run's failed jobs (see the module, #3104)."""
+    """The POST that re-runs workflow ``run``: its one job in ``jobs`` alone (``alone``), else
+    the run's failed jobs (see the module, #3104)."""
     if len(jobs) == 1:
         return f"/repos/{loop['repo']}/actions/jobs/{jobs[0]}/rerun"
     return f"/repos/{loop['repo']}/actions/runs/{run}/rerun-failed-jobs"
@@ -351,8 +382,8 @@ def _post(loop: dict, st, number: int, head: str, run: int, jobs: list[int], who
                 f"({type(exc).__name__}: {exc}); never posted again")
             return
     if not error:
-        log(f"#{number} @ {head[:7]} infrastructure red: run {run}'s job(s) "
-            f"{', '.join(map(str, jobs))} re-run as {who}")
+        log(f"#{number} @ {head[:7]} infrastructure red: run {run}'s "
+            + (f"job {jobs[0]}" if jobs else "failed jobs") + f" re-run as {who}")
 
 
 def act(loop: dict, st, number: int, head: str, found: dict, now: float | None = None,
@@ -364,7 +395,8 @@ def act(loop: dict, st, number: int, head: str, found: dict, now: float | None =
         if failed["attempt"] is None:
             continue                     # not known which attempt failed: nothing posted (F8)
         if who := _reserve(loop, st, number, head, run, failed, now, log):
-            _post(loop, st, number, head, run, failed["jobs"], who, now, log)
+            jobs = alone(loop, run, failed["attempt"], failed["jobs"])
+            _post(loop, st, number, head, run, jobs, who, now, log)
     return statuses(_view(loop, number, head, st), found, now)
 
 

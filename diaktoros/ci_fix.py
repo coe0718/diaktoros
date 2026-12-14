@@ -364,13 +364,16 @@ def sweep(loop: dict, st, prs: list, log=lambda _msg: None) -> None:
         if not failed:
             continue
         can_fix = fixable(loop, author)
-        # The base first (#3103), as launch, ``explain`` and the held line decide a red head: a
-        # base red on the same checks explains this head's red, so it is not rerun as infrastructure.
-        base = base_red(loop, head, failed) if can_fix else ""
-        if not base and (found := ci_infra.classify(loop, head, state, failed)):   # #670
+        # The base first (#3103), as launch, ``explain`` and the held line decide a red head,
+        # whoever takes the PR's red: a base red on the same checks explains this head's red, so
+        # it is not rerun as infrastructure (#670).
+        found = ci_infra.classify(loop, head, state, failed)
+        base = base_red(loop, head, failed) if can_fix or found else ""
+        if found and not base:
             ci_infra.handle(loop, st, number, head, state, found, log)
             continue
-        action, why = _plan(loop, number, head, failed, base) if can_fix else ("", "")
+        action, why = (_plan(loop, number, head, failed, base) if can_fix else
+                       ("base", base_red_why(base, failed)) if base else ("", ""))
         outcome = f"required check(s) failed: {ci._names(failed)}"
         link = state.urls.get(failed[0], "")
         if link:

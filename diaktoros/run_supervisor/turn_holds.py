@@ -137,6 +137,11 @@ class TurnHolds:
         # the host's re-run whoever takes a PR's red, CI fixes on or off, past the wait too.
         failed = list(checks.failed) if checks is not None else []
         infra = bool(failed and ci_infra.classify(loop, row['head'], checks, failed))
+        # The base first (#3103): a head red on the base it merged is the base's, not
+        # infrastructure, whoever takes the PR's red; no host re-run comes for it.
+        base = ci_fix.base_red(loop, row['head'], failed) if failed and (
+            infra or ci_fix.fixable(loop, author)) else ""
+        infra = infra and not base
         if expired and not holdable and not infra:
             return None
         # #306/#539/#579: a red head goes to the fixer first while its CI-fix budget lasts,
@@ -146,8 +151,6 @@ class TurnHolds:
         # (#1110). #2743: red on the base commit a merge-only head merged is the base's failure:
         # no CI-fix turn, and the review waits for green as a spent budget's would. Read past
         # the CI wait too, so the held line still names the base (#2791).
-        base = ci_fix.base_red(loop, row['head'], failed) if failed and ci_fix.fixable(
-            loop, author) else ""
         fixing = bool(failed and not expired and not base and ci_fix.fixer_first(
             loop, number=row['pr'], head=row['head'], author=author, failed=failed,
             db=self.db, log=util.log, state=checks))
