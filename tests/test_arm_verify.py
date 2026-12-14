@@ -810,6 +810,123 @@ class ArmRecordsOnboardingTests(unittest.TestCase):
         self.assertEqual(entry["status"], "failed", entry)
         self.assertIn("superseded: a Desktop pause", entry["summary"])
 
+    def blind_arm(self):
+        """An admin-token arm read by a reader that can't list the hooks: recorded `passed`,
+        read `confirmed, unverified` (the #2124 baseline)."""
+        fake = self.reader_blind(FakeGitHub(hooks(False)))
+        rc, out = self.arm(fake, admin_token="owner")
+        self.assertEqual(rc, 0, out)
+        rows, _ = self.onboard_rows(fake)
+        self.assertTrue(rows["armed"].get("unverified"), rows["armed"])
+        return fake
+
+    def test_no_hook_changes_when_the_recorded_arm_cannot_be_superseded(self):
+        """#2124 review round 2, F1: the earlier arm is superseded *before* the hooks change. When
+        that write fails, or the record can't be read, nothing is changed: the CLI exits 1 with
+        the reason, Desktop answers its Conflict, and the old `passed` still describes hooks
+        nobody touched."""
+        import types
+        from diaktoros import arm_action, desktop_api, onboarding
+        from diaktoros import util as real_util
+
+        def refused(*_a, **_k):
+            raise OSError(28, "No space left on device")
+        failures = {
+            "write": lambda: patch.object(onboarding, "util", types.SimpleNamespace(
+                now_iso=real_util.now_iso, atomic_write=refused)),
+            "read": lambda: patch.object(onboarding, "path", lambda loop: config.state_dir(loop)),
+        }
+        for failure, broken in failures.items():
+            for how in ("pause", "arm", "desktop pause"):
+                with self.subTest(failure=failure, how=how):
+                    onboarding.path(config.load_id("widgets")).unlink(missing_ok=True)
+                    fake = self.blind_arm()
+                    if how == "arm":
+                        fake.hooks[1]["active"] = False          # an arm that has work to do
+                    before = {k: h["active"] for k, h in fake.hooks.items()}
+                    stored = self.stored()["armed"]
+                    fake.calls.clear()
+                    loop = config.load_id("widgets")
+                    with broken():
+                        if how == "desktop pause":
+                            with patch.object(gh, "fetch", fake.fetch):
+                                confirmation = arm_action.plan(loop, "owner")["confirmation"]
+                            with patch.object(gh, "fetch", fake.fetch), \
+                                    patch.object(arm_action, "plan",
+                                                 lambda lp, login=None, _p=arm_action.plan:
+                                                 _p(lp, "owner")), \
+                                    self.assertRaises(desktop_api.Conflict) as caught:
+                                desktop_api.hooks_action_view("widgets", "pause", confirmation)
+                            self.assertIn("no hook was changed", str(caught.exception))
+                        else:
+                            rc, out = self.arm(fake, pause=how == "pause", admin_token="owner")
+                            self.assertEqual(rc, 1, out)
+                            self.assertIn("could not be updated before changing the hooks", out)
+                            self.assertIn("no hook was changed", out)
+                    self.assertEqual([c for c in fake.calls if c[0] != "GET"], [])
+                    self.assertEqual({k: h["active"] for k, h in fake.hooks.items()}, before)
+                    self.assertEqual(self.stored()["armed"], stored)   # still true: no change
+
+    def test_a_later_arm_not_read_back_armed_leaves_no_earlier_confirmation(self):
+        """#2124 review round 2, F3: a later `arm` whose own write succeeds but whose fresh read
+        is not `armed` (a concurrent pause) or fails leaves `armed` failed, superseded before
+        the hooks changed: onboard is not unverified and names `arm`, and setup arms again."""
+        from diaktoros import arm_action, onboarding
+        from diaktoros.cli import setup_command
+        fresh = {"paused": lambda loop, login=None: {"state": "paused", "reason": "a pause"},
+                 "unknown": lambda loop, login=None: {"state": "unknown", "reason": "?"},
+                 "raises": lambda loop, login=None: (_ for _ in ()).throw(OSError("read"))}
+        for name, plan in fresh.items():
+            with self.subTest(fresh=name):
+                onboarding.path(config.load_id("widgets")).unlink(missing_ok=True)
+                fake = self.blind_arm()
+                with patch.object(arm_action, "plan", plan):
+                    rc, out = self.arm(fake, admin_token="owner")
+                self.assertEqual(rc, 0, out)                      # GitHub confirmed the PATCHes
+                self.assertEqual(self.stored()["armed"]["status"], "failed")
+                self.assertIn("superseded: `arm` changed the hooks", self.stored()["armed"]["summary"])
+                self.assertNotIn("confirmed_as", self.stored()["armed"])
+                rows, (stage, command, _) = self.onboard_rows(fake)
+                self.assertFalse(rows["armed"].get("unverified"), rows["armed"])
+                self.assertEqual(stage, "armed")
+                self.assertIn("hermes dk arm --loop widgets", command)
+                self.assertFalse(setup_command._armed_current(rows))
+        onboarding.path(config.load_id("widgets")).unlink(missing_ok=True)
+        fake = self.blind_arm()                                   # and a confirmed one records
+        rc, out = self.arm(fake, admin_token="owner")
+        self.assertEqual((rc, self.stored()["armed"]["status"]), (0, "passed"), out)
+        self.assertEqual(self.stored()["armed"]["confirmed_as"], "owner")
+
+    def test_hooks_created_by_init_or_a_route_repair_supersede_a_recorded_arm(self):
+        """#2124 review round 2: `_install_hooks` (init --hooks, apply's route repair) creates
+        hooks, paused unless asked; an earlier arm's confirmation does not outlive them, and a
+        record that can't be superseded refuses the install before any hook is created."""
+        import types
+        from diaktoros import onboarding
+        from diaktoros import util as real_util
+        self.blind_arm()
+        loop = config.load_id("widgets")
+        with patch.object(cli_common, "_hook_listing",
+                          side_effect=AssertionError("listed after a refused supersede")), \
+                patch.object(onboarding, "util", types.SimpleNamespace(
+                    now_iso=real_util.now_iso,
+                    atomic_write=lambda *a, **k: (_ for _ in ()).throw(OSError("ro")))), \
+                self.assertRaises(config.ConfigError) as caught:
+            cli_common._install_hooks(loop, "owner")
+        self.assertIn("no hook was changed", str(caught.exception))
+        self.assertEqual(self.stored()["armed"]["status"], "passed")
+        posted = []
+        with patch.object(cli_common, "_hook_listing", lambda *a, **k: []), \
+                patch.object(gh, "api", lambda loop, path, **k: posted.append(path) or {"id": 9}):
+            try:
+                cli_common._install_hooks(loop, "owner")
+            except Exception:              # noqa: BLE001 - only the record before the POST matters
+                pass
+        self.assertTrue(posted)
+        entry = self.stored()["armed"]
+        self.assertEqual(entry["status"], "failed", entry)
+        self.assertIn("superseded: hooks were created", entry["summary"])
+
     def test_only_a_failed_hook_listing_reads_unverified(self):
         """#2124 review F2, through the real plan: a listing the reader could not get (404, 403,
         a transport error) marks the plan and reads `confirmed, unverified`; a listing it did

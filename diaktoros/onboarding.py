@@ -483,6 +483,31 @@ def record(loop: dict, stage: str, status: str, command: str, summary: str, *,
     return entry
 
 
+def supersede_armed(loop: dict, why: str) -> bool:
+    """Before a hook change: store a recorded ``armed`` as ``failed``, naming ``why``, so no
+    earlier confirmation outlives the change (#2124 review F1, F3). Strict, unlike ``record``'s
+    callers: a record that exists but can't be read, or this write failing, raises, and the
+    caller changes no hook. A missing or malformed record (read as nothing recorded) is left as
+    it is; True when an entry was superseded. ``armed`` is the last stage: nothing after it."""
+    with _locked(loop):
+        try:
+            data = json.loads(path(loop).read_text())
+        except (FileNotFoundError, ValueError):
+            return False
+        stages = data.get("stages") if isinstance(data, dict) else None
+        before = stages.get("armed") if isinstance(stages, dict) else None
+        if not isinstance(before, dict):
+            return False
+        stages["armed"] = {**{k: v for k, v in before.items() if k != "confirmed_as"},
+                           "status": FAILED, "at": util.now_iso(), "fingerprint": "",
+                           "command": f"hermes dk arm --loop {loop.get('id') or '<id>'}",
+                           "summary": " ".join(f"superseded: {why} after the arm recorded at "
+                                               f"{before.get('at') or '?'}".split())[:_SUMMARY_MAX]}
+        util.atomic_write(path(loop), json.dumps({"version": 1, "stages": stages},
+                                                 indent=2, sort_keys=True) + "\n", mode=0o600)
+    return True
+
+
 def _store(loop: dict, stage: str, entry: dict) -> None:
     """Write ``entry`` as ``stage``'s result, under the record's lock.
 

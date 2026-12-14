@@ -201,6 +201,13 @@ def cmd_arm(args) -> int:
         return 2
     failed = []
     for loop in loops:
+        try:                        # #2124 review F1: before the hooks change, never after
+            onboarding_record.invalidate_arm(
+                loop, f"`arm{' --pause' if args.pause else ''}` changed the hooks")
+        except onboarding_record.ArmRecordUnwritable as exc:
+            print(f"[{loop['id']}] not {'paused' if args.pause else 'armed'}: {exc}")
+            failed.append(loop["id"])
+            continue
         lines, ok = arm_action.perform(loop, not args.pause, args.admin_token,
                                        held_as=getattr(args, "held_as", "") or "")
         for line in lines:

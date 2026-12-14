@@ -356,6 +356,10 @@ def confirmed_perform(loop: dict, action: str, confirmation: str) -> dict:
             not hmac.compare_digest(expected, confirmation) or
             action != ('pause' if before['state'] == 'armed' else 'resume')):
         raise StaleConfirmation('Hook confirmation is stale or unavailable; read hook state again.')
+    from . import onboarding_record
+    # #2124 review F1: an earlier arm's confirmation is superseded before the hooks change; if
+    # that can't be written, ArmRecordUnwritable reaches the caller and no hook is changed.
+    onboarding_record.invalidate_arm(loop, f'a Desktop {action} changed the hooks')
     ok = False
     try:
         _, ok = perform(loop, action == 'resume', hooks=before['_hooks'])
@@ -365,11 +369,6 @@ def confirmed_perform(loop: dict, action: str, confirmation: str) -> dict:
     after = public_plan(plan(loop))
     desired = 'paused' if action == 'pause' else 'armed'
     ok = bool(ok and after['state'] == desired)
-    if action == 'pause' or not ok:     # #2124 review F1: an earlier arm no longer holds
-        from . import onboarding_record
-        onboarding_record.supersede_arm(
-            loop, lambda _text: None, 'a Desktop pause' if ok else
-            f'a Desktop {action} that was not fully confirmed')
     # Once a write/read-back could not be confirmed, even a subsequent listing is not enough
     # to offer another action automatically. Reconciliation requires a fresh explicit read.
     if not ok:

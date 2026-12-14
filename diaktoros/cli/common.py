@@ -457,6 +457,8 @@ def _install_hooks(loop: dict, token_login: str | None, active: bool = False,
         if not url or not secret:
             raise config.ConfigError(f"route {route_name!r} needs a valid webhook URL and secret before installing hooks")
         hooks.append((events, url, secret))
+    from .. import onboarding_record    # #2124 F1: no recorded arm outlives a hook it didn't see
+    onboarding_record.invalidate_arm(loop, "hooks were created (init or a route repair)")
     baseline = _hook_listing(loop, token_login, require_active=False)
     created = []
     try:

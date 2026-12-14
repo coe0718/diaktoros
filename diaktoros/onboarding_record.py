@@ -200,21 +200,26 @@ def _report_downgraded(report, loop: dict, stages: list) -> None:
                "token, key or setting is no longer changing")
 
 
-def supersede_arm(loop: dict, say, why: str) -> bool:
-    """A hook change after a recorded ``armed`` (a pause, or an arm or pause GitHub did not
-    confirm) supersedes it: ``armed`` is stored ``failed``, naming ``why``, so neither ``onboard``
-    nor ``setup`` takes an earlier arm's confirmation as current (#2124 review F1); a later
-    change replaces an earlier one's words. Nothing is recorded where no ``armed`` entry is;
-    True when one was superseded."""
+class ArmRecordUnwritable(config.ConfigError):
+    """The onboarding record's ``armed`` entry could not be superseded before a hook change, so
+    the change was not made (#2124 review F1)."""
+
+
+def invalidate_arm(loop: dict, why: str) -> bool:
+    """Before anything changes the loop's hooks (or its sweep pause flag): store a recorded
+    ``armed`` as ``failed``, naming ``why``, so neither ``onboard`` nor ``setup`` takes an
+    earlier arm's confirmation as current once the hooks have changed (#2124 review F1, F3).
+    Only an ``arm`` whose fresh read confirms every hook active records ``passed`` again.
+
+    Strict: raises ``ArmRecordUnwritable`` when the record exists and can't be read, or the
+    write fails, and the caller must then change nothing. True when an entry was superseded."""
     try:
-        before = onboarding._load(loop).get("armed")
-    except Exception:              # noqa: BLE001 - an unreadable record has nothing to keep
-        before = None
-    if not isinstance(before, dict):
-        return False
-    return attempt(say, loop, "armed", onboarding.FAILED, f"hermes dk arm --loop {loop['id']}",
-                   f"superseded: {why} after the arm recorded at {before.get('at') or '?'}",
-                   hook_state=lambda _loop: "unknown")
+        return onboarding.supersede_armed(loop, why)
+    except Exception as exc:       # noqa: BLE001 - any failure leaves the old record trusted
+        raise ArmRecordUnwritable(
+            f"the onboarding record ({onboarding.FILE}) could not be updated before changing "
+            f"the hooks ({type(exc).__name__}); no hook was changed. Fix the loop's state "
+            "directory, then run the command again") from None
 
 
 def record_arm(loop: dict, *, say, pause: bool, ok: bool, login: str | None = None) -> bool:
@@ -223,13 +228,11 @@ def record_arm(loop: dict, *, say, pause: bool, ok: bool, login: str | None = No
     Only for a confirmed arm: not ``--pause``, ``perform`` ok, and a fresh plan whose state is
     ``armed`` (which is also the ``hook_state`` stored). The plan reads the hooks as ``login``
     (``arm --admin-token``), else as the reader. Nothing is recorded otherwise; a confirmed arm
-    whose fresh plan is not ``armed`` says why. A pause, or an arm GitHub did not confirm,
-    supersedes an earlier ``passed`` record (``supersede_arm``).
+    whose fresh plan is not ``armed`` says why. Any earlier record was already superseded
+    before the hooks changed (``invalidate_arm``), so a pause, an arm GitHub did not confirm,
+    or one whose fresh read is not ``armed`` leaves it ``failed``.
     """
     if pause or not ok:
-        supersede_arm(loop, say, "`arm --pause` paused the hooks" if pause and ok else
-                      f"an `arm{' --pause' if pause else ''}` GitHub did not confirm may have "
-                      "left the hooks partly changed")
         return False
     try:
         from . import arm_action
