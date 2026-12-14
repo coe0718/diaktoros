@@ -26,6 +26,7 @@ from . import init_held
 from . import init_interrupt
 from . import init_routes
 from . import seat_flags
+from . import setup_steps
 from ..config import credentials
 from ..config.ingress import INGRESS_HELP, loop_form
 from ..config import install_marker
@@ -205,15 +206,15 @@ def _install_schedule(loop: dict, schedule: str, deliver: str) -> tuple[list[str
 def _stale_hooks_refusal(loop: dict, admin: str | None) -> str:
     """Why ``init --hooks`` must not create hooks yet, or ``""`` when the routes have none.
 
-    Only hooks at this loop's route URLs collide; the same route name at another origin, profile
-    or path is printed as information (the gateway never delivers it to these routes).
+    Only hooks at this loop's route URLs collide; the same route name elsewhere (origin, profile,
+    path) is printed as information: the gateway never delivers it to these routes.
 
     Refuse, never adopt. Adopting would mean PATCHing a new secret onto hooks this install did not
     create: GitHub never returns a hook's secret, so nothing can prove whose they are or which of
     several is current, and an adopted hook keeps its old ``active`` state — an armed leftover
     would arm a loop that has not passed doctor/selftest. Refusing writes nothing, and the fix is
-    one pasteable command per hook. ``uninstall`` is no route here: init gets this far only when
-    the loop has no config, and uninstall needs one. The commands run as the operator's own ``gh``
+    one pasteable command per hook. ``uninstall`` can't help: init gets here only for a loop
+    with no config, which uninstall needs. The commands run as the operator's own ``gh``
     login, so they say which login needs hook access: a GitHub App key cannot stand in for it.
     """
     hooks, foreign, error = cli_common._classify_hooks(loop, admin)
@@ -327,6 +328,7 @@ def _init_settings(args, d: dict) -> dict:
         "required_checks": (lists.split_check_names(d["required_checks"])
                             if getattr(args, "required_check", None) is None
                             else [name for name in args.required_check if name.strip()]),
+        "ci_setup_steps": setup_steps.init_value(args, d),    # setup, by exact name (#670)
         # Paths only a human may approve (#478).
         "human_paths": (lists.split_human_paths(d["human_paths"])
                         if getattr(args, "human_path", None) is None
@@ -989,17 +991,17 @@ def _init_install(args, raw: dict) -> tuple | int:
     Run inside ``install_marker.held()``, and that is why the checks are made here, again,
     though ``cmd_init`` has made them once (#2938 review F12): whether the loop exists and who
     owns its routes is only true while no other install or removal can run. Checked only
-    before the lock, another ``init`` could finish in between, and this one would then write
-    over it and, if a later step failed, take the other's config "back".
+    before the lock, another ``init`` could finish in between and be written over, or "taken
+    back" by this one's failure.
 
     The loop is marked as installing from before the first write until the hooks are in
     (``config.install_marker``, #2923), so a run that dies between those steps leaves a loop
-    every reader refuses, not one that looks installed. What follows this (the arming ping, the
-    watchdog job) reports its own failure and is redone by ``setup`` or by hand.
+    every reader refuses, not one that looks installed. What follows (the arming ping, the
+    watchdog job) reports its own failure; ``setup`` or a person redoes it.
 
-    Ctrl-C between those steps is not a death: everything written is taken back and the
-    interrupt goes on to the caller (``init_interrupt``, #2920). Once the marker is gone the
-    install has finished, and nothing is taken back."""
+    Ctrl-C between those steps is no death: what was written is taken back and the interrupt
+    goes on (``init_interrupt``, #2920). With the marker gone the install is done; nothing is
+    taken back."""
     if isinstance(verified := _init_verify(args, raw), int):
         return verified
     loop, _shim_lines = verified
@@ -1225,18 +1227,7 @@ def _init_route_flags(init) -> None:  # noqa: ANN001
 
 def _init_switch_flags(init, d) -> None:  # noqa: ANN001
     """``init``: the gateway, the loop's clocks, and its on/off switches."""
-    init.add_argument("--host", default=d["host"],
-                      help="your gateway webhook origin (required unless set in plugin settings)")
-    init.add_argument("--grace-min", type=int, default=d["grace_min"],
-                      help="minutes a PR may sit quiet before the watchdog reports a stall")
-    init.add_argument("--ttl-min", type=int, default=d["ttl_min"],
-                      help="how long a run may hold its seat slot")
-    init.add_argument("--inflight-ttl-min", type=int, default=d["inflight_ttl_min"],
-                      help="how long an in-flight mark blocks a second run at the same head")
-    init.add_argument("--reply-settle-seconds", type=int, default=d["reply_settle_seconds"],
-                      metavar="N", help="seconds a fix turn a maintainer's reply woke waits "
-                                        "before it starts, 0-3600, 0 = at once (default: the "
-                                        "plugin setting, else 120)")
+    _init_clock_flags(init, d)
     init.add_argument("--review-only-update", choices=("on", "off"), default=None,
                       help="push a clean merge of the base into a review-only author's PR "
                            "branch (same repository only; off by default; turning it on "
@@ -1268,12 +1259,29 @@ def _init_switch_flags(init, d) -> None:  # noqa: ANN001
             ("--adjudicator-ruled-round", "grant one more fixer round on an unfinished-work REJECT, from the ruling's must-do list, once per PR"),
             ("--change-proof", "run each reviewed head's changed tests on its merge base and at the head, and show the reviewer"),
             ("--main-flake-rerun", "rerun main's failed CI jobs once when they look like a flake, before a red-main notice"),
+            ("--pr-infra-rerun", "rerun a PR's jobs red before any test ran, once a head"),
             ("--update-behind", "merge the base into a loop PR that fell behind, keeping its approval when the merge touches nothing the PR changed"),
             ("--review-only-rerequest-grants", "a maintainer's GitHub re-request of the reviewer at a review-only PR's cap grants one more verdict, as `review --another-round` does"),
             ("--attribution", "sign what the loop posts with 'Automated by Diaktoros'")):
         on = d[flag[2:].replace("-", "_")]
         init.add_argument(flag, choices=("on", "off"), default=None,
                           help=f"{text} (default {'on' if on else 'off'})")
+
+
+def _init_clock_flags(init, d) -> None:  # noqa: ANN001
+    """``init``: the gateway and the loop's clocks."""
+    init.add_argument("--host", default=d["host"],
+                      help="your gateway webhook origin (required unless set in plugin settings)")
+    init.add_argument("--grace-min", type=int, default=d["grace_min"],
+                      help="minutes a PR may sit quiet before the watchdog reports a stall")
+    init.add_argument("--ttl-min", type=int, default=d["ttl_min"],
+                      help="how long a run may hold its seat slot")
+    init.add_argument("--inflight-ttl-min", type=int, default=d["inflight_ttl_min"],
+                      help="how long an in-flight mark blocks a second run at the same head")
+    init.add_argument("--reply-settle-seconds", type=int, default=d["reply_settle_seconds"],
+                      metavar="N", help="seconds a fix turn a maintainer's reply woke waits "
+                                        "before it starts, 0-3600, 0 = at once (default: the "
+                                        "plugin setting, else 120)")
 
 
 def _init_review_only_flags(init) -> None:  # noqa: ANN001
@@ -1305,6 +1313,7 @@ def _init_review_flags(init) -> None:  # noqa: ANN001
     """``init``: what gates and informs a review: required checks, the shadow, reserved paths."""
     init.add_argument("--required-check", action="append", default=None,
                       help="a check run or status context that gates an approval, exactly as GitHub names it (repeat it; none = every check gates) (default: the plugin setting)")
+    setup_steps.add(init)
     init.add_argument("--shadow-profile", default=None,
                      help="the Hermes profile shadow reviews run as (#218): a second reviewer model whose verdicts are recorded, never posted (default: the plugin setting, else none)")
     init.add_argument("--shadow-every", type=int, default=None,

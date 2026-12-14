@@ -468,8 +468,9 @@ The fixer then asks for the next review. If the reviewer is still requested from
 verdict yet), GitHub sends no event for that, so the host delivers the request to the
 reviewer gate itself. The watchdog backs this up: a head with a pending review request, no
 verdict and no review started gets that delivery once, after one sweep interval.
-The fixer may propose a scoped patch through the normal broker; the loop does not rerun
-GitHub Actions, modify `.github/` workflow files or merge the PR. A green result on a later
+The fixer may propose a scoped patch through the normal broker; the fixer does not rerun
+GitHub Actions (only the host does, once, for an infrastructure failure: below), modify
+`.github/` workflow files or merge the PR. A green result on a later
 head ends the repair path naturally.
 
 Some failures are not the fixer's to push a fix for: a flaky job, an outage or a workflow
@@ -526,6 +527,47 @@ is shown them, with the test files each changed, and blocks one that weakened, s
 removed a test. `explain` shows `CI fixes N/CAP`. Normal fixer capacity, pacing, checks and
 push safety still apply. See [configuration](configuration.md#write-policy-and-attribution)
 for `fix_ci` and [observer](observer.md#events-and-meaning) for the `ci_failed` notice.
+
+#### Infrastructure failures on a PR
+
+A job that never got a runner, or that died in `Install bubblewrap` because an apt mirror was
+down, says nothing about the PR, and no commit fixes it (#670). Before a red head goes to the
+fixer, the host reads each failed required check's job from GitHub's jobs API and classifies it
+by its **steps**, never its log text: it is infrastructure when it failed with no steps and no
+runner (or a `startup_failure`), or when the step it stopped in is a setup step and every step
+before it is one too. Setup steps are GitHub's `Set up job` and `Initialize containers`, the
+checkout, `setup-*` and cache actions at a ref (`Run actions/checkout@v7`), and the steps whose
+**exact** names the loop lists in `ci_setup_steps` (default none; `set --ci-setup-step NAME`,
+repeatable, replaces the list). A name is never guessed from: a step called `Install tests` that
+is not listed is a test step, as is any unlisted step, so a test step that ran first makes a
+later setup failure the PR's. List your workflow's install steps (`Install bubblewrap`, …) for
+their failures to count. This repository's own loop lists `Install bubblewrap`, `Install
+bubblewrap and allow unprivileged user namespaces` and `Install locked Desktop cache test
+dependency (no lifecycle scripts)`; `tests/test_ci_infra_setting.py` fails if ci.yml renames one
+or adds an apt install step that is not listed. Only a job proven to have run at that head
+in this repository counts; a status, a fork's run, or anything unreadable goes to the fixer as
+before. A head is infrastructure-red only when **every** failed required check is: one failed
+test step is the fixer's.
+
+Such a head gets no CI-fix turn (none is spent; one queued before the head read as
+infrastructure ends at its launch, spending nothing, and a test failure at that head later is
+admitted afresh). Its review is held as any red head's is, whether or not the fixer takes the
+PR's red: with `fix_ci` off too, and past the CI wait. With `pr_infra_rerun` on (the default),
+the watchdog's sweep reruns the failed jobs of each workflow run once, as the first listed
+`maintainers` login the loop holds a token for, never a seat (as `main_flake_rerun` does on main).
+The rerun is kept per head, workflow run and the attempt that failed: a second workflow that fails
+in setup later gets its own rerun, and a sweep still reading an older head never erases a newer
+head's record. When GitHub does not say which attempt of a re-run workflow run a job ran in, the
+host does not guess: nothing is posted and the head waits for you. It is reserved in the loop's state before it is posted, so two
+sweeps never post it twice, and one whose outcome went unrecorded (the call failed, the process
+died) is never posted again: after 10 minutes it is *uncertain* and waits for you.
+
+A rerun that passes lifts the hold; one that fails in a test step goes to the fixer like any red;
+one that fails in setup again waits for you, as does one whose run shows no new attempt within
+30 minutes (*stalled*), and a head whose rerun is off, has no maintainer token, or was refused.
+Each failed job is one `ci_failed` notice, keyed by the job, naming the step it stopped in and
+who acts next, and a stalled or uncertain rerun is one more; the worker's held line and `explain`
+say the same. A new head starts over.
 
 Fixer answers
 are published as a bounded PR comment before a fresh review request; a final model

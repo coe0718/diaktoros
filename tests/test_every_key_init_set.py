@@ -57,6 +57,7 @@ FLAGS.update({
     "shadow_always_paths": _each("--shadow-always-path", PUSHES["shadow_always_paths"]),
     "shadow_never_paths": _each("--shadow-never-path", PUSHES["shadow_never_paths"]),
     "ci_coverage": ["--ci-covers", PUSHES["ci_coverage"]],
+    "ci_setup_steps": _each("--ci-setup-step", PUSHES["ci_setup_steps"]),  # cli/setup_steps.py
     "prices": ["--price", PUSHES["prices"]],
     "review_only_update": ["--review-only-update", "on", "--acknowledge-branch-push"],
     "ingress": ["--ingress", "app-webhook", "--ingress-app", APP],

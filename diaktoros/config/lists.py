@@ -46,6 +46,28 @@ def check_required_checks(value, where: str) -> list[str]:
     return names
 
 
+CI_SETUP_STEPS_MAX = 50
+
+
+def check_ci_setup_steps(value, where: str) -> list[str]:
+    """``ci_setup_steps`` (#670, review of #3092 F7): the exact names of the workflow steps that
+    count as setup besides GitHub's own and the checkout, setup-* and cache actions. A step's
+    name is never guessed from: one not listed is a test step. Unique, printable, one-line
+    names, as GitHub shows them; [] (the default) lists none."""
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(name, str) for name in value):
+        raise config.ConfigError(f"{where}: 'ci_setup_steps' must be a list of step names")
+    names = [name.strip() for name in value]
+    if (len(names) > CI_SETUP_STEPS_MAX or len(set(names)) != len(names)
+            or not all(0 < len(name) <= REQUIRED_CHECK_NAME_MAX and name.isprintable()
+                       for name in names)):
+        raise config.ConfigError(f"{where}: 'ci_setup_steps' must be at most {CI_SETUP_STEPS_MAX} "
+                                 f"unique step names, each one printable line of "
+                                 f"1-{REQUIRED_CHECK_NAME_MAX} characters")
+    return names
+
+
 CI_COVERAGE_MAX = 50
 
 
