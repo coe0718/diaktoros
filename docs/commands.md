@@ -1855,7 +1855,8 @@ hermes dk onboard --loop "<loop-id>" --pr 12
   reader sees missing, mixed or paused still read `stale` and name `arm`. One hook change of a loop
   runs at a time (`arm`, `arm --pause`, Desktop's pause or resume, `init --hooks` or a route repair,
   `uninstall`): a second one waits up to 60s, then stops with "another hook change for loop … is in
-  progress" and changes nothing.
+  progress" and changes nothing. If the lock can't be taken at all (a state directory on a
+  filesystem without `flock`), the change stops the same way, naming the lock.
   A stage recorded for the first time leaves the later stages as they are; re-recording it against
   other inputs (for `identities`: the repo, a token or App mapping, or the login the reader, a seat
   or the adjudicator points at) makes them stale.

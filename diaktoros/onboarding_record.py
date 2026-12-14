@@ -219,6 +219,13 @@ class HookChangeBusy(HookChangeRefused):
     or this thread already holds it, so this one was not started (#2124 review round 4, F1)."""
 
 
+class HookChangeUnlocked(HookChangeRefused):
+    """``HOOK_CHANGE_LOCK`` could not be taken for a reason other than another holder (no
+    ``flock`` on the state directory's filesystem, ``ENOLCK``, ...), so the change was not
+    started: the generation token alone does not order a pause that superseded first and
+    changes the hooks last (#2124 review round 5, F1)."""
+
+
 HOOK_CHANGE_LOCK = util.register_lock(".hook-change.lock")   # beside the onboarding record
 HOOK_CHANGE_WAIT_S = 60.0       # an operator action: a few GitHub calls, then it lets go
 
@@ -254,8 +261,9 @@ def hook_change_lock(loop: dict):
     A concurrent change waits up to ``HOOK_CHANGE_WAIT_S``, then ``HookChangeBusy``: nothing
     was changed. A change nested in one this thread already holds could never get the lock, so
     it is refused at once. The record's own lock is taken inside this one, never around it.
-    The generation token stays as a second guard (a filesystem without ``flock`` serializes
-    nothing here). The lock file is empty and is left in place."""
+    A lock that can't be taken for any other reason (no ``flock``, ``ENOLCK``) is
+    ``HookChangeUnlocked``: nothing is changed unserialized. The generation token stays as a
+    second guard. The lock file is empty and is left in place."""
     root = hostdirs.ensure(config.state_dir(loop), 0o700)
     lock = str(root / HOOK_CHANGE_LOCK)
     held = _HELD.paths
@@ -285,8 +293,13 @@ def _take(fd: int, loop: dict) -> None:
                 raise HookChangeBusy(_busy(loop, f"still running after {HOOK_CHANGE_WAIT_S:g}s")
                                      ) from None
             time.sleep(0.05)
-        except OSError:
-            return              # no flock on this filesystem: the generation token guards alone
+        except OSError as exc:  # ENOLCK, no flock on this filesystem, ...: refuse (round 5, F1)
+            raise HookChangeUnlocked(
+                f"the hook-change lock for loop {loop.get('id') or '?'} could not be taken "
+                f"({type(exc).__name__}: {exc.strerror or exc}); no hook was changed. Without it "
+                "an earlier pause could land after a later arm's confirmation. Fix the loop's "
+                "state directory (a local filesystem with flock), then run the command again"
+            ) from None
 
 
 def _busy(loop: dict, how: str) -> str:

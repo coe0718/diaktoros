@@ -9,6 +9,8 @@ a hook creation and an uninstall, and an arm while another process holds the loc
 Disposable config/state only.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import errno
+import fcntl
 import subprocess
 import sys
 import threading
@@ -144,6 +146,57 @@ class HookChangeLockTests(unittest.TestCase):
         entry = self.stored()["armed"]
         self.assertEqual(entry["status"], onboarding.FAILED, entry)
         self.assertIn("superseded: hooks were created", entry["summary"])
+
+    def no_flock(self):
+        """The hook-change lock's ``flock`` fails as on a filesystem without it (ENOLCK)."""
+        def flock(fd, op):
+            raise OSError(errno.ENOLCK, "No locks available")
+        fake_fcntl = types.SimpleNamespace(flock=flock, LOCK_EX=fcntl.LOCK_EX, LOCK_NB=fcntl.LOCK_NB)
+        return patch.object(onboarding_record, "fcntl", fake_fcntl)
+
+    def test_a_lock_that_cannot_be_taken_changes_nothing(self):
+        """#2124 review round 5, F1: a lock error other than another holder used to be taken as
+        the lock, so a pause that superseded first could land after a later arm's `passed`.
+        Now every hook change refuses before it supersedes or writes: Vex's interleaving (an
+        arm inside a pause) leaves both refused, the hooks and the record as they were."""
+        fake = self.blind_arm()
+        stored, active = self.stored(), [h["active"] for h in fake.hooks.values()]
+        real, nested = arm_action.perform, []
+
+        def perform(loop, arm, *args, **kwargs):
+            if not arm and not nested:
+                nested.append(self.arm(fake, admin_token="owner"))
+            return real(loop, arm, *args, **kwargs)
+        fake.calls.clear()
+        with self.no_flock(), patch.object(arm_action, "perform", perform):
+            pause_rc, pause_out = self.arm(fake, pause=True, admin_token="owner")
+            arm_rc, arm_out = self.arm(fake, admin_token="owner")
+        for rc, out in ((pause_rc, pause_out), (arm_rc, arm_out)):
+            self.assertEqual(rc, 1, out)
+            self.assertIn("hook-change lock for loop widgets could not be taken", out)
+            self.assertIn("No locks available", out)
+        self.assertEqual(nested, [])                         # the pause never reached its perform
+        self.assertEqual([c for c in fake.calls if c[0] != "GET"], [])
+        self.assertEqual(self.stored(), stored)
+        self.assertEqual([h["active"] for h in fake.hooks.values()], active)
+        self.assert_never_passed_over_inactive(fake)
+
+    def test_a_desktop_change_without_the_lock_is_refused(self):
+        """Desktop's confirmed pause refuses the same way, before anything changes."""
+        fake = self.blind_arm()
+        loop = config.load_id("widgets")
+        stored = self.stored()
+
+        def as_owner(lp, login=None, _plan=arm_action.plan):
+            return _plan(lp, "owner")
+        with patch.object(gh, "fetch", fake.fetch), \
+                patch.object(arm_action, "plan", as_owner):
+            confirmation = arm_action.plan(loop)["confirmation"]
+            fake.calls.clear()
+            with self.no_flock(), self.assertRaises(onboarding_record.HookChangeUnlocked):
+                arm_action.confirmed_perform(loop, "pause", confirmation)
+        self.assertEqual([c for c in fake.calls if c[0] != "GET"], [])
+        self.assertEqual(self.stored(), stored)
 
     def hold(self) -> subprocess.Popen:
         """Another process holding widgets' hook-change lock until ``release``."""

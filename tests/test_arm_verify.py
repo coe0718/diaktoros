@@ -935,7 +935,7 @@ class ArmRecordsOnboardingTests(unittest.TestCase):
 
     def test_a_supersede_during_an_arms_fresh_read_still_wins(self):
         """#2124 review round 3, F1's generation token, kept behind round 4's lock: a supersede
-        that took no lock (as on a filesystem without ``flock``) between an arm's fresh read
+        that took no lock (a supersede outside every hook change) between an arm's fresh read
         and its record still keeps that read from being recorded; onboard names `arm`."""
         from diaktoros import onboarding, onboarding_record
         from diaktoros.cli import setup_command
