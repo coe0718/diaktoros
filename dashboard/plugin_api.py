@@ -75,8 +75,8 @@ def loops():
 
 
 @router.get("/stats")
-def stats(loop: str | None = None, since: str = "7d"):
-    return _read_answer(desktop_api.stats_view, loop, since)
+def stats(loop: str | None = None, since: str = "7d", view: str = "full"):
+    return _read_answer(desktop_api.stats_view, loop, since, view)
 
 
 @router.get("/now")

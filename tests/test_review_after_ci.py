@@ -92,7 +92,9 @@ class Hold(sm.Worker):
                 self.assertEqual(row[0], "succeeded")
         with mock.patch.object(run_supervisor, "CI_WAIT_MAX_S", 0):
             seen, row, reads, _ = self.held()
-        self.assertEqual((seen["role"], row[0], reads), ("reviewer", "succeeded", []))
+        # Past the wait CI is read once more, only to see whether its red is infrastructure,
+        # which still holds the review for the host's rerun (#670, review of #3092 F4).
+        self.assertEqual((seen["role"], row[0], reads), ("reviewer", "succeeded", [sm.HEAD]))
 
     def test_off_running_checks_review_now_and_another_seat_never_reads_ci(self):
         seen, row, reads, _ = self.held(loop=self.loop)
@@ -155,7 +157,9 @@ class Hold(sm.Worker):
         # checks no longer hold the turn, though neither event (CI settling, a new head) came.
         with mock.patch.object(run_supervisor, "CI_WAIT_MAX_S", 0):
             seen, row, reads, _ = self.held()
-        self.assertEqual((seen["role"], row[0], reads), ("reviewer", "succeeded", []))
+        # Past the wait CI is read once more, only to see whether its red is infrastructure,
+        # which still holds the review for the host's rerun (#670, review of #3092 F4).
+        self.assertEqual((seen["role"], row[0], reads), ("reviewer", "succeeded", [sm.HEAD]))
 
 
 class ConflictHold(Hold):

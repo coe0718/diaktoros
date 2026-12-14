@@ -192,7 +192,7 @@ class Sites(trg.Grants):
     # -- CI, ready, unstick, a fresh review
 
     def test_red_ci_on_a_granted_pr_is_its_authors(self):
-        red = SimpleNamespace(urls={})
+        red = SimpleNamespace(urls={}, ids={})       # a CIState with no Actions job ids (#670)
         with mock.patch.object(ci, "read", return_value=red), \
                 mock.patch.object(ci_fix, "failing", return_value=["tests"]), \
                 mock.patch.object(ci_fix, "base_red", return_value=""), \
