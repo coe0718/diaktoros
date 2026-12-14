@@ -19,6 +19,7 @@ from . import checks as cli_checks
 from . import common as cli_common
 from . import install as cli_install
 from . import seat_flags
+from . import setup_add_fixer
 from . import setup_fixer
 from . import setup_sweep
 from .prompts import HALF_INSTALLED, STOPPED, _agree, _ask
@@ -379,6 +380,8 @@ def _setup(args) -> int:
 
     if _maintainers_refused(args, loop_id) or setup_fixer.refused(args):
         return 2
+    if setup_add_fixer.wanted(args):              # #2966: an installed loop gets its fixer seat
+        return setup_add_fixer.run(args, repo, loop_id, interactive)
     runtime_ok = _setup_runtime(args, interactive)
     if sys.platform == "darwin" and not runtime_ok:
         return 1

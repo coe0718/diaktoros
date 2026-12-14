@@ -178,8 +178,8 @@ def _no_such_identity(loop: dict, seat: str) -> bool:
     lid = loop["id"]
     if seat == "fixer" and not config.has_fixer(loop):
         print(f"refused: [{lid}] has no fixer seat (it only reviews), so there is no fixer "
-              "identity to move. A fixer cannot be added to an installed loop yet: a loop with "
-              "one is installed with `hermes dk init --fixer LOGIN --fixer-profile PROFILE`")
+              "identity to move. To give it one: `hermes dk setup --add-fixer --repo "
+              f"{loop['repo']}` (a loop on the sweep), or install a loop with one")
         return True
     if seat == "adjudicator" and not (loop.get("adjudicator") or {}).get("route"):
         print("refused: this loop has no adjudicator route, so the adjudicator posts nothing — turn "

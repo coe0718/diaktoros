@@ -819,6 +819,7 @@ keeps an existing loop; it does not automatically repair every missing hook/rout
 | `--id` | `ID` |  | loop id (default: the repository name) |
 | `--yes` |  |  | no questions: the flags and the plugin settings are the answers, and every confirmation is yes (arming still needs --arm) |
 | `--dry-run` |  |  | show every step, write nothing |
+| `--add-fixer` |  |  | give an installed loop that only reviews its fixer seat, in place: --fixer, --fixer-profile and --fixer-token (or asked), then doctor and selftest. A loop on --ingress sweep; fixer pushes stay off |
 | `--new` |  |  | install the loop or stop: one that is already there is refused, not kept. `hermes dk start` passes this |
 | `--held-as` | `ID` |  | hold the new loop under this id, so that `arm --held-as ID` starts the loop this run installed and no other. `hermes dk start` passes this |
 | `--no-fixer` |  |  | install a loop that only reviews (`init --no-fixer`): nothing about a fixer is asked, and it needs --review-only |
