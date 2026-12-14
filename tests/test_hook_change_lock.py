@@ -11,7 +11,9 @@ Disposable config/state only.
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import subprocess
 import sys
+import threading
 import time
+import types
 import unittest
 from unittest.mock import patch
 
@@ -22,11 +24,13 @@ from diaktoros.cli import setup_command
 import test_arm_verify as av
 
 BUSY = "another hook change for loop widgets is in progress"
-HOLD = ("import fcntl, sys, time\n"
-        "fd = open(sys.argv[1], 'a+b')\n"
-        "fcntl.flock(fd, fcntl.LOCK_EX)\n"
-        "print('held', flush=True)\n"
-        "time.sleep(float(sys.argv[2]))\n")
+# Another process holds the lock until its stdin closes: the test lets go when it chooses, not
+# after a sleep, and the file is closed on the way out (a child's leak fails the run).
+HOLD = ("import fcntl, sys\n"
+        "with open(sys.argv[1], 'a+b') as fd:\n"
+        "    fcntl.flock(fd, fcntl.LOCK_EX)\n"
+        "    print('held', flush=True)\n"
+        "    sys.stdin.read()\n")
 
 
 class CreatingGitHub(av.FakeGitHub):
@@ -141,18 +145,28 @@ class HookChangeLockTests(unittest.TestCase):
         self.assertEqual(entry["status"], onboarding.FAILED, entry)
         self.assertIn("superseded: hooks were created", entry["summary"])
 
-    def hold(self, seconds: float) -> subprocess.Popen:
-        """Another process holding widgets' hook-change lock for ``seconds``."""
+    def hold(self) -> subprocess.Popen:
+        """Another process holding widgets' hook-change lock until ``release``."""
         loop = config.load_id("widgets")
         lock = config.state_dir(loop) / onboarding_record.HOOK_CHANGE_LOCK
         lock.parent.mkdir(parents=True, exist_ok=True)
-        holder = subprocess.Popen([sys.executable, "-c", HOLD, str(lock), str(seconds)],
-                                  stdout=subprocess.PIPE, text=True)
-        self.addCleanup(holder.wait)
-        self.addCleanup(holder.kill)
+        holder = subprocess.Popen([sys.executable, "-c", HOLD, str(lock)],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(self.release, holder)
         self.assertEqual(holder.stdout.readline().strip(), "held")
         holder.stdout.close()
         return holder
+
+    @staticmethod
+    def release(holder: subprocess.Popen) -> None:
+        """Let the holder go (it unlocks and exits); kill it only if it doesn't."""
+        if not holder.stdin.closed:
+            holder.stdin.close()
+        try:
+            holder.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            holder.kill()
+            holder.wait()
 
     def test_an_arm_waits_for_another_processes_change_then_refuses(self):
         """Past ``HOOK_CHANGE_WAIT_S`` an arm refuses before any write: no supersede, no PATCH,
@@ -160,7 +174,7 @@ class HookChangeLockTests(unittest.TestCase):
         fake = self.blind_arm()
         fake.hooks[1]["active"] = False
         stored = self.stored()
-        self.hold(30)
+        self.hold()
         fake.calls.clear()
         started = time.monotonic()
         with patch.object(onboarding_record, "HOOK_CHANGE_WAIT_S", 0.4):
@@ -173,15 +187,33 @@ class HookChangeLockTests(unittest.TestCase):
         self.assertEqual(self.stored(), stored)
 
     def test_an_arm_waits_for_another_processes_change_to_finish(self):
-        """A change that lets go in time is waited for, not refused."""
+        """A change that lets go in time is waited for, not refused: the arm is seen waiting
+        on the held lock having written nothing, and once the holder lets go it arms."""
         fake = av.FakeGitHub(av.hooks(False))
-        self.hold(0.5)
-        started = time.monotonic()
-        rc, out = self.arm(fake, admin_token="owner")
-        self.assertGreaterEqual(time.monotonic() - started, 0.3, "ran while the lock was held")
+        holder = self.hold()
+        waiting, result = threading.Event(), []
+
+        def sleep(seconds):                 # ``_take``'s retry: the lock was found held
+            waiting.set()
+            time.sleep(seconds)
+        clock = types.SimpleNamespace(monotonic=time.monotonic, sleep=sleep)
+        with patch.object(onboarding_record, "time", clock):
+            arm = threading.Thread(
+                target=lambda: result.append(self.arm(fake, admin_token="owner")))
+            arm.start()
+            try:
+                self.assertTrue(waiting.wait(30), "the arm never found the lock held")
+                self.assertEqual([c for c in fake.calls if c[0] != "GET"], [])
+                self.assertNotEqual(self.stored().get("armed", {}).get("status"),
+                                    onboarding.PASSED)
+            finally:
+                self.release(holder)
+                arm.join(60)
+        self.assertFalse(arm.is_alive(), "the arm never finished after the lock was let go")
+        [(rc, out)] = result
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.stored()["armed"]["status"], onboarding.PASSED, out)
-
+        self.assertTrue(fake.hooks[1]["active"] and fake.hooks[2]["active"], fake.hooks)
 
 if __name__ == "__main__":
     unittest.main()

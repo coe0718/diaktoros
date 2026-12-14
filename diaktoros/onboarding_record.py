@@ -221,7 +221,17 @@ class HookChangeBusy(HookChangeRefused):
 
 HOOK_CHANGE_LOCK = util.register_lock(".hook-change.lock")   # beside the onboarding record
 HOOK_CHANGE_WAIT_S = 60.0       # an operator action: a few GitHub calls, then it lets go
-_HELD = threading.local()       # the lock paths this thread holds: a nested change can't wait
+
+
+class _Held(threading.local):
+    """The lock paths this thread holds: a nested change can't wait. A plain attribute, not a
+    ``__dict__`` write the vocabulary audit can't read (``tools/audit_args.module_bindings``)."""
+
+    def __init__(self):
+        self.paths: set = set()
+
+
+_HELD = _Held()
 
 
 @contextlib.contextmanager
@@ -248,7 +258,7 @@ def hook_change_lock(loop: dict):
     nothing here). The lock file is empty and is left in place."""
     root = hostdirs.ensure(config.state_dir(loop), 0o700)
     lock = str(root / HOOK_CHANGE_LOCK)
-    held = _HELD.__dict__.setdefault("paths", set())
+    held = _HELD.paths
     if lock in held:
         raise HookChangeBusy(_busy(loop, "this command is already changing them"))
     fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
