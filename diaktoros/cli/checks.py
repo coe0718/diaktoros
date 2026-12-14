@@ -110,13 +110,14 @@ def print_onboarding(loop: dict, rows: dict, pr: int | None = None) -> None:
     Shared by ``onboard`` and the end of ``setup`` (#1618); it reads, runs and writes nothing."""
     print(f"[{loop['id']}] onboarding for {loop['repo']} (read-only: nothing was checked or written)")
     for stage, row in rows.items():
-        print(f"  {stage:<10} {row['status']}")
+        print(f"  {stage:<10} " + ("confirmed, unverified" if row.get("unverified")
+                                   else row["status"]))
         if row["at"] or row["command"]:
             print(f"      recorded {row['at'] or '(no time)'} by `{row['command'] or '(no command)'}`")
         if row["summary"]:
             print(f"      {row['summary']}")
         if row["reason"]:
-            print(f"      changed: {row['reason']}")
+            print(f"      {'note' if row.get('unverified') else 'changed'}: {row['reason']}")
     step = onboarding.next_step(loop, rows, pr)
     if step is None:
         print("next: nothing, every stage passed")

@@ -728,6 +728,19 @@ class ArmRecordsOnboardingTests(unittest.TestCase):
         rc, out = self.arm(fake, admin_token="owner")
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.stored()["armed"]["status"], "passed", out)
+        # #2124: the arm records who confirmed it, and onboard, reading as the reader that
+        # can't list the hooks, names that confirmation instead of `arm`.
+        self.assertEqual(self.stored()["armed"]["confirmed_as"], "owner")
+        from diaktoros import onboarding
+        loop = config.load_id("widgets")
+        with patch.object(gh, "fetch", fake.fetch):
+            rows = onboarding.inspect(loop)
+        self.assertTrue(rows["armed"].get("unverified"), rows["armed"])
+        self.assertIn("arm was confirmed as owner at ", rows["armed"]["reason"])
+        stage, command, _ = onboarding.next_step(loop, {**rows, **{
+            s: dict(rows[s], status="passed") for s in onboarding.STAGES[:-1]}})
+        self.assertEqual(stage, "armed")
+        self.assertNotIn("hermes dk arm", command)
 
     def test_a_failed_record_write_keeps_the_exit_code_and_says_so(self):
         from diaktoros import onboarding

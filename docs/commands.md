@@ -1844,8 +1844,11 @@ hermes dk onboard --loop "<loop-id>" --pr 12
   `live_turn` only when `--pr N --live-turn` ran a turn. `arm` writes `armed`, only for a confirmed
   arm: not `--pause`, the hook write read back ok, and a fresh read of the hooks that says `armed`
   (read as the `--admin-token` login when given, else as the reader; when that read does not say
-  `armed`, `arm` prints why and records nothing). `onboard` itself reads the hooks as the reader
-  only: a reader without hook read access shows a recorded `armed` stage as `stale`.
+  `armed`, `arm` prints why and records nothing), with the login that confirmed it. `onboard` itself
+  reads the hooks as the reader only. When the reader can't list the hooks at all, a confirmed
+  `armed` stage reads `confirmed, unverified`: `onboard` says who confirmed it and when, and names
+  no command (`setup` doesn't arm it again) instead of sending you back to `arm` (#2124). Hooks the
+  reader sees missing, mixed or paused still read `stale` and name `arm`.
   A stage recorded for the first time leaves the later stages as they are; re-recording it against
   other inputs (for `identities`: the repo, a token or App mapping, or the login the reader, a seat
   or the adjudicator points at) makes them stale.

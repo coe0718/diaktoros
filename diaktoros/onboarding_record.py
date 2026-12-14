@@ -225,4 +225,5 @@ def record_arm(loop: dict, *, say, pause: bool, ok: bool, login: str | None = No
         return False
     return attempt(say, loop, "armed", onboarding.PASSED, f"hermes dk arm --loop {loop['id']}",
                    "GitHub confirmed every loop hook active (read back)",
-                   checks=[("arm:hooks", PASS)], hook_state=lambda _loop: state)
+                   checks=[("arm:hooks", PASS)], hook_state=lambda _loop: state,
+                   confirmed_as=login or "the reader")

@@ -661,8 +661,8 @@ def _armed_current(rows: dict) -> bool:
     state, still matches (#1713). A new PR head says nothing about the hooks; any other
     earlier stale stage, an invalidated entry or changed hooks still re-asks for arming."""
     row = rows.get("armed") or {}
-    if _status(rows, "armed") == onboarding.PASSED:
-        return True
+    if _status(rows, "armed") == onboarding.PASSED or row.get("unverified"):
+        return True                     # unverified: confirmed, the reader can't see it (#2124)
     return (_status(rows, "armed") == onboarding.STALE and row.get("cause") == "live_turn"
             and row.get("own") == onboarding.PASSED)
 
@@ -674,8 +674,9 @@ def _arm_step(args, loop_id: str, admin: str, interactive: bool) -> int:
         return swept
     rows = _resume_rows(loop)
     if _armed_current(rows):
-        print("   ⏭  skipped arm: armed in the onboarding record, and the hooks are still "
-              "as recorded")
+        print("   ⏭  skipped arm: " + (rows["armed"]["reason"] if rows["armed"].get("unverified")
+                                       else "armed in the onboarding record, and the hooks are "
+                                            "still as recorded"))
         return 0
     if _status(rows, "armed") == onboarding.STALE:
         print(f"   starting at the armed stage (stale: {rows['armed']['reason']})")

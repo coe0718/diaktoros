@@ -1745,6 +1745,21 @@ print(json.dumps({{"uninstall": removed, "init": installed[0], "said": said + in
         self.assertEqual(self.ran, ["arm"], out)
         self.assertIn("starting at the armed stage (stale: ", out)
 
+    def test_a_confirmed_arm_the_reader_cannot_see_is_not_armed_again(self):
+        """#2124: setup re-armed on every run when the reader couldn't list the hooks."""
+        from diaktoros import onboarding
+        loop = self.installed()
+        self.record_checks(loop)
+        self.record(loop, "armed")
+        self.hooks = {"state": "unknown", "reason": onboarding.UNREADABLE}
+        rc, out = self.setup_cli(*self.flags("--arm"))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.ran, [], out)
+        self.assertIn("skipped arm: arm was confirmed as ", out)
+        self.hooks = {"state": "unknown", "reason": "Required loop hooks are missing."}
+        rc, out = self.setup_cli(*self.flags("--arm"))
+        self.assertEqual(self.ran, ["arm"], out)
+
     def _record_live_turn_then_armed(self):
         """identities/loop/model, ``live_turn`` at PR 7 head ``aaaa``, then ``armed``; the PR
         head is read through ``self.head`` (#1713)."""
