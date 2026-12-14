@@ -541,7 +541,10 @@ checkout, `setup-*` and cache actions at a ref (`Run actions/checkout@v7`), and 
 repeatable, replaces the list). A name is never guessed from: a step called `Install tests` that
 is not listed is a test step, as is any unlisted step, so a test step that ran first makes a
 later setup failure the PR's. List your workflow's install steps (`Install bubblewrap`, …) for
-their failures to count. Only a job proven to have run at that head
+their failures to count. This repository's own loop lists `Install bubblewrap`, `Install
+bubblewrap and allow unprivileged user namespaces` and `Install locked Desktop cache test
+dependency (no lifecycle scripts)`; `tests/test_ci_infra_setting.py` fails if ci.yml renames one
+or adds an apt install step that is not listed. Only a job proven to have run at that head
 in this repository counts; a status, a fork's run, or anything unreadable goes to the fixer as
 before. A head is infrastructure-red only when **every** failed required check is: one failed
 test step is the fixer's.

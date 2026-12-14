@@ -191,5 +191,51 @@ class SetupWritesTheLoop(unittest.TestCase):
         self.assertEqual(posts(self, loop), 0)
         self.assertTrue(setup_red(loop))
 
+# This repository's own loop (diaktoros) sets ``ci_setup_steps`` to these, by the maintainer's
+# decision on #670 (review of #3092, F7, F11): the install steps ci.yml runs before any test.
+THIS_LOOP = ("Install bubblewrap",
+             "Install bubblewrap and allow unprivileged user namespaces",
+             "Install locked Desktop cache test dependency (no lifecycle scripts)")
+
+
+class ThisRepositorysLoop(unittest.TestCase):
+    """The names this loop is set to are ci.yml's real install steps, letter for letter, and
+    every step that installs from apt is one of them: a renamed step fails here, not silently
+    in the classifier."""
+
+    def setUp(self):
+        text = (pathlib.Path(__file__).resolve().parents[1] / ".github" / "workflows"
+                / "ci.yml").read_text()
+        self.steps = []
+        for block in text.split("\n      - ")[1:]:
+            if block.startswith("name: "):
+                self.steps.append((block.splitlines()[0][len("name: "):].strip(), block))
+
+    def test_every_listed_name_is_a_ci_step_exactly(self):
+        names = {name for name, _ in self.steps}
+        for name in THIS_LOOP:
+            self.assertIn(name, names)
+
+    def test_every_apt_install_step_is_listed(self):
+        apt = {name for name, block in self.steps if "tools/apt_install.sh" in block}
+        self.assertTrue(apt)
+        self.assertLessEqual(apt, set(THIS_LOOP))
+
+    def test_the_listed_steps_only_install(self):
+        for name, block in self.steps:
+            if name in THIS_LOOP:
+                run = block.split("run:", 1)[1]
+                self.assertRegex(run, r"tools/apt_install\.sh|npm ci --ignore-scripts", name)
+                self.assertNotRegex(run, r"unittest|run_tests|pytest|run_desktop", name)
+
+    def test_the_form_value_reads_back_as_this_list(self):
+        # As the settings form and the loop-file check read it, the comma-separated value and
+        # the list both come back as exactly these three names.
+        from diaktoros.config import lists
+        self.assertEqual(lists.check_ci_setup_steps(
+            lists.split_check_names(", ".join(THIS_LOOP)), "settings"), list(THIS_LOOP))
+        self.assertEqual(lists.check_ci_setup_steps(list(THIS_LOOP), "loop"), list(THIS_LOOP))
+
+
 if __name__ == "__main__":
     unittest.main()
