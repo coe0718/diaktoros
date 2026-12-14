@@ -338,6 +338,9 @@ def _live_rejection(loop: dict, st, number: int, pr: dict, review: dict) -> tupl
                    if transition.hold(st, number, pr_head) else ""))
     prior = len(gate.verdicts(reviews, loop, exclude_id=review.get("id")))
     if st.inflight(f"fix:{number}:{pr_head}"):
+        # The verdict is established as the live one, and this is the gate's answer to it:
+        # decided, where a sweep delivered it (#2966; review of #3084, F9).
+        verdict_delivery.settle()
         silence(f"a fix run for head {pr_head[:7]} is already out")
     return pr_head, prior
 

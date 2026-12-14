@@ -76,6 +76,7 @@ class Delivered(Base):
             self.swept()
             self.assertEqual((len(self.sent), self.queued), (sweeps, []))
         self.assertIsNotNone(escalate_pending.get(self.st, 7))
+        escalate_pending.take(self.st, 7)           # the gate runs at last, and takes it
         self.decide()
         self.swept()                                # decided: not delivered again, and from
         self.assertEqual((len(self.sent), len(self.queued)), (3, 1))   # here the sweep's own
@@ -84,8 +85,7 @@ class Delivered(Base):
         """Round 3 F5: a verdict delivered again keeps its token, so the gate that decides the
         earlier delivery after the next one went out has decided it. Its fix turn was not
         queued (say the enqueue failed): the backstop is the sweep's again, as promised."""
-        self.swept()
-        first = self.token
+        first = (self.swept(), self.token)[1]
         self.swept()                                # again, before the first gate finished
         self.assertEqual(self.token, first)
         verdict_delivery.concluded(self.loop, 7, first)

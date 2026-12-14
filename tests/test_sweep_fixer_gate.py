@@ -20,7 +20,8 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import test_fixer_gating as fg  # noqa: E402
 import test_sweep_wakes_fixer as delivery  # noqa: E402
-from diaktoros import app_ingress, escalate_pending, gate, gh, verdict_delivery  # noqa: E402
+from diaktoros import app_ingress, escalate_pending, fix_retry, gate, gh  # noqa: E402
+from diaktoros import verdict_delivery  # noqa: E402
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
 import gate_fixer  # noqa: E402
@@ -170,6 +171,39 @@ class TheGateDecides(delivery.Base):
     def test_a_cap_whose_breach_parked_nothing_is_tried_again(self):
         with mock.patch.object(gate_fixer.ruled_round, "cap", return_value=1):
             self.unparked_then_parked(verdict(), "cap reached on #7 — but the breach was stale")
+
+    def test_a_fix_already_out_is_the_gates_answer_and_not_a_stall(self):
+        """Review of #3084, F9: a long-running fix at this head. The gate establishes the
+        verdict and finds the fix out; that is decided, not a gate that is failing."""
+        self.st.inflight(f"fix:7:{fg.HEAD}", record=True)
+        self.decided(verdict())
+        self.assertIn(f"a fix run for head {fg.HEAD[:7]} is already out", self.said)
+        self.enqueue.assert_not_called()
+        for _sweep in range(2):
+            said = self.swept(self.reviews, grace_s=36000)
+            self.assertNotIn("not decided after", said)
+        self.assertEqual(len(self.sent), 1)         # and not delivered again
+
+    def test_a_fix_already_out_does_not_let_an_escalation_be_retried_around(self):
+        """The escalation was asked for while that fix ran, and waits for the gate. If the fix
+        ends with no push, the sweep's retry is not what answers the verdict: the gate is."""
+        key = f"fix:7:{fg.HEAD}"
+        self.st.inflight(key, record=True)
+        escalate_pending.record(self.st, 7, reason="stuck on scope", head=fg.HEAD)
+        self.reviews = [verdict()]
+        with mock.patch.object(fix_retry, "owed", return_value="run-1"), \
+                mock.patch.object(fix_retry, "cap_room", return_value=True), \
+                mock.patch.object(fix_retry, "queue", return_value="enqueued") as retry:
+            self.swept(self.reviews)                # TEST mode: no wait on either backstop
+            self.swept(self.reviews)
+            self.assertEqual((len(self.sent), self.queued, retry.call_count), (2, [], 0))
+            self.assertIsNotNone(escalate_pending.get(self.st, 7))
+            self.st.inflight_clear(key)             # the fix ended without a push
+            self.swept(self.reviews)
+            self.assertEqual((self.queued, retry.call_count), ([], 0))
+        self.enqueue.assert_not_called()
+        self.assertEqual(self.breach.call_args.args[5], "escalated: stuck on scope")
+        self.assertIsNone(escalate_pending.get(self.st, 7))
 
     def test_a_gate_that_crashed_has_not_decided(self):
         self.fetch.side_effect = RuntimeError("boom")       # before it decided anything

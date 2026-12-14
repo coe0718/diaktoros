@@ -59,7 +59,8 @@ import json
 import math
 import time
 
-from . import app_ingress, config, review_kick, routes, verdict_delivery, watch_mode
+from . import app_ingress, config, escalate_pending, review_kick, routes, verdict_delivery
+from . import watch_mode
 from .util import iso_epoch, log
 
 KEY = "sweep_armed_at"            # in the pause flag's file: epoch seconds of the arming
@@ -250,7 +251,10 @@ def verdict_decided(sweep, number: int, head: str, latest: dict) -> bool:
     if not config.sweep_ingress(sweep.loop):
         return True
     taken, owed = _verdict(sweep, number, head, latest)
-    return taken and not owed
+    # An operator's pending escalation is the gate's to take at this verdict, however the
+    # gate answered an earlier delivery: "a fix is already out" is a decision, and if that fix
+    # ends without a push the retry must not be what answers the same verdict (F9).
+    return taken and not owed and not escalate_pending.get(sweep.st, number)
 
 
 UNDECIDED_AFTER_MIN = 15     # owed this long, an undecided verdict is said as a stall
