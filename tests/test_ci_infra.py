@@ -531,6 +531,46 @@ class Sweep(unittest.TestCase):
         self.assertTrue(person)
         self.assertIn("no new attempt has started", words)
 
+    def outlive_another_prs_write(self, outcome):
+        """PR 7's run 900 re-run at t0 (its POST ``outcome``: through, or no outcome recorded);
+        a month and more later PR 8, and PR 7 itself at another head, re-run run 901, writing the
+        real record file; then PR 7, still (or back) at the first head, is swept again.
+        ``(PR 7's status at that head, held for a person)``."""
+        self.jobs = {55: INSTALL, 56: job(SETUP + [("Install ruff", "failure")], run=901)}
+        t0, month = 1_000_000.0, 31 * 86400
+
+        def crash():
+            raise RuntimeError("connection reset")
+        self.post = crash if outcome == "none" else None
+        self.sweep(red({TESTS: 55}), now=t0)
+        self.post = None
+        others = ({**PR, "number": 8, "head": {"sha": "e" * 40}}, {**PR, "head": {"sha": "n" * 40}})
+        for other in others:
+            self.sweep(red({TESTS: 56}), pr=other, now=t0 + month)
+        for at in (t0 + month + 60, t0 + 10 * month):
+            self.sweep(red({TESTS: 55}), now=at)
+            for other in others:
+                self.sweep(red({TESTS: 56}), pr=other, now=at)
+        self.assertEqual(self.posts, [self.post_of(900)] + [self.post_of(901)] * 2)
+        self.assertEqual(set(ci_infra.record(self.loop, 7, HEAD, self.st)["runs"]), {"900"})
+        sts = ci_infra.statuses(ci_infra.record(self.loop, 7, HEAD, self.st),
+                                {TESTS: {"job": 55, "run": 900, "attempt": 1}}, t0 + 10 * month)
+        with mock.patch.object(ci_infra.time, "time", return_value=t0 + 10 * month), \
+                self.api_reads():
+            person, _words = ci_infra.hold(self.loop, 7, HEAD, red({TESTS: 55}), [TESTS])
+        return sts[900][0], person
+
+    def test_a_stalled_rerun_outlives_age_and_another_prs_write(self):
+        # F10 (round 3): the record is never pruned by age. A month on, another PR's write
+        # leaves PR 7's stalled re-run standing: never posted again, still for a person.
+        self.assertEqual(self.outlive_another_prs_write("posted"), ("stalled", True))
+        self.assertIn("re-run of workflow run 900 is stalled", " ".join(self.sent))
+
+    def test_an_uncertain_rerun_outlives_age_and_another_prs_write(self):
+        # F10: the same for a reservation whose POST has no recorded outcome.
+        self.assertEqual(self.outlive_another_prs_write("none"), ("uncertain", True))
+        self.assertIn("re-run of workflow run 900 is uncertain", " ".join(self.sent))
+
     def test_before_the_first_sweep_the_hold_says_who_reruns(self):
         # F5: before any sweep, the hold promises the sweep's re-run only when it can make one.
         self.jobs = {55: INSTALL}

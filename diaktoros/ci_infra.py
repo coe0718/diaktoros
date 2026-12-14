@@ -35,7 +35,10 @@ loop's state lock and with a write that raises (F1): no reservation written, no 
 second sweep finds the reservation and never posts again. A reservation whose POST has no
 recorded outcome (the process died, or the call raised) is never replayed: past ``RESERVE_S``
 it is *uncertain*, for a person. A re-run that went through but whose run shows no new attempt
-within ``STALL_S`` is *stalled* (F5), for a person, with its own notice. A record file that
+within ``STALL_S`` is *stalled* (F5), for a person, with its own notice. Nothing is ever
+dropped from the record by age (F10): a reservation forgotten while its PR still sat at that head
+would be posted again, so every run's entry is kept. It stays small: one entry of a few hundred
+bytes per workflow run that failed in setup and was re-run or refused. A record file that
 is there but can't be read, or is not a record (F9), is never read as "no re-run yet" and never
 overwritten: nothing is posted or written for any PR, every run reads *unreadable*, for a person,
 and the notice names the file to repair.
@@ -61,7 +64,6 @@ from . import ci, ci_cache, ci_tests, config, gh
 
 FILE = "pr-infra-reruns.json"
 STEP_MAX = 120
-KEEP_S = 30 * 86400          # a PR's record outlives its head by at most this
 RESERVE_S = 600              # a reserved re-run with no recorded POST outcome is uncertain after
 STALL_S = 1800               # a re-run whose run shows no new attempt is stalled after this
 NO_RUNNER = "(no runner)"    # the step name of a job that never got a runner
@@ -261,20 +263,14 @@ def statuses(rec: dict | None, found: dict, now: float) -> dict[int, tuple[str, 
             for run, failed in sorted(_runs(found).items())}
 
 
-def _fresh(items, now: float) -> dict:
-    """The entries of ``items`` (a dict) written within ``KEEP_S``."""
-    return {k: v for k, v in (items.items() if isinstance(items, dict) else ())
-            if isinstance(v, dict) and isinstance(v.get("at"), (int, float))
-            and v["at"] > now - KEEP_S}
-
-
 def _store(st, number: int, head: str, run: int, entry: dict, now: float) -> None:
     """Write ``entry`` as PR ``number``'s record of workflow ``run`` at ``head``, or raise. Every
     head keeps its own runs (F1): a stale sweep's write for an older head leaves a newer head's
-    reservations standing. PRs and heads not written for ``KEEP_S`` are dropped."""
+    reservations standing. Nothing is dropped by age (F10): an entry forgotten while its PR
+    still sits at that head would read "no re-run yet", and the next sweep would post again."""
     path = st.dir / FILE
-    data = _fresh(_ledger(path), now)           # Unreadable: nothing is written (F9)
-    heads = _fresh((data.get(str(number)) or {}).get("heads"), now)
+    data = _ledger(path)                        # Unreadable: nothing is written (F9)
+    heads = dict((data.get(str(number)) or {}).get("heads") or {})
     runs = dict((heads.get(head) or {}).get("runs") or {})
     runs[str(run)] = entry
     heads[head] = {"at": now, "runs": runs}
