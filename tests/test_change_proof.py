@@ -179,6 +179,8 @@ class TestOnly(Trees):
         note = change_proof.section(proof)[0]
         self.assertIn("TEST-ONLY PR (#3073)", note)
         self.assertIn("no base failure is attainable", note)
+        # Review on #3077: the rule it replaces is not also given, which would contradict it.
+        self.assertNotIn("is a missing test, unless", note)
 
     def test_a_change_added_or_deleted_outside_the_test_paths_is_not_test_only(self):
         self.assertTrue(change_proof.test_only(self.base, self.head))
@@ -194,11 +196,26 @@ class TestOnly(Trees):
         (self.head / "widget.py").write_text(BASE_CODE)
         self.assertTrue(change_proof.test_only(self.base, self.head))
 
+    def test_an_executable_bit_or_symlink_changed_outside_the_test_paths_is_not_test_only(self):
+        """Review on #3077: Git keeps a file's executable bit and a symlink's target, and either
+        can be the behaviour a test covers."""
+        (self.head / "widget.py").chmod(0o755)
+        self.assertFalse(change_proof.test_only(self.base, self.head))
+        (self.head / "widget.py").chmod(0o644)
+        (self.base / "link").symlink_to("widget.py")
+        (self.head / "link").symlink_to("tests")
+        self.assertFalse(change_proof.test_only(self.base, self.head))
+        (self.head / "link").unlink()
+        (self.head / "link").symlink_to("widget.py")
+        self.assertTrue(change_proof.test_only(self.base, self.head))
+
     def test_a_pr_that_changes_code_carries_no_test_only_mark(self):
         (self.head / "widget.py").write_text(HEAD_CODE)
         proof = change_proof.prove(self.base, self.head, local_run)
         self.assertNotIn("test_only", proof)
-        self.assertNotIn("TEST-ONLY", change_proof.section(proof)[0])
+        note = change_proof.section(proof)[0]
+        self.assertNotIn("TEST-ONLY", note)
+        self.assertIn("A changed test that passes on the base is a missing test, unless", note)
 
 
 class ForHead(Trees):

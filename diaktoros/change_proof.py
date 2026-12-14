@@ -30,6 +30,7 @@ import tempfile
 from pathlib import Path
 
 from . import ci_fix, config, repro_proof
+from .change_scope import test_only
 
 RUN_TIMEOUT_S = 180          # each of the two sandbox runs
 NONE_CHANGED = "none_changed"
@@ -53,18 +54,6 @@ def changed_files(base: Path, head: Path) -> list[str]:
         if not old.is_file() or not filecmp.cmp(old, path, shallow=False):
             found.append(rel)
     return found
-
-
-def test_only(base: Path, head: Path) -> bool:
-    """Whether every file the head adds, changes or deletes is under a test path (#3073): the
-    base with the head's tests applied is then the head, so no base failure is attainable."""
-    def files(root: Path) -> set[str]:
-        return {p.relative_to(root).as_posix() for p in root.rglob("*")
-                if ".git" not in p.relative_to(root).parts and (p.is_file() or p.is_symlink())}
-    old, new = files(base), files(head)
-    return all(ci_fix.TEST_PATH.search(rel) for rel in old ^ new) and all(
-        ci_fix.TEST_PATH.search(rel) or filecmp.cmp(base / rel, head / rel, shallow=False)
-        for rel in old & new)
 
 
 def apply_tests(tree: Path, head: Path) -> None:
@@ -227,17 +216,18 @@ def section(proof: dict | None) -> tuple[str, str]:
         note += (" A test module did not import on the base, so its tests ran nowhere there; that "
                  "counts as failing on the base. Check the cause: it should be what this PR adds, "
                  "not an unrelated import that breaks.")
-    if proof.get("test_only"):
-        note += (" TEST-ONLY PR (#3073): every file it changes is under a test path, so the base "
-                 "with its tests applied is this head and no base failure is attainable: \"base "
-                 "ok\" here is not a missing test. Judge by mutation instead (a test fails with "
-                 "the behaviour it covers reverted inside the tests meets #427).")
     if proof.get("why"):
         note += f" Reason: {str(proof['why'])[:200]}."      # host words (``for_head``)
     if rows:
         note += (" The rows are listed after the PR record. You need not prove by hand what they "
-                 "show; whether the tests cover the right behaviour is still yours to judge. A "
-                 "changed test that passes on the base is a missing test, unless the change has "
+                 "show; whether the tests cover the right behaviour is still yours to judge.")
+    if rows and proof.get("test_only"):
+        note += (" TEST-ONLY PR (#3073): every file it changes is under a test path, so the base "
+                 "with its tests applied is this head and no base failure is attainable: \"base "
+                 "ok\" here is not a missing test. Judge by mutation instead (a test fails with "
+                 "the behaviour it covers reverted inside the tests meets #427).")
+    elif rows:
+        note += (" A changed test that passes on the base is a missing test, unless the change has "
                  "no behaviour to test (say which). A failure on the base is read as failing "
                  "whatever its cause, so a test that fails there only for want of a file the PR "
                  "adds outside its test paths reads as proven: the diff shows which.")
