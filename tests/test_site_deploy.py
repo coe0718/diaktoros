@@ -6,6 +6,8 @@ so the fallback version only moved when someone ran the script. Read as text: th
 stdlib-only, so no YAML parser.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import base64
+import hashlib
 import pathlib
 import re
 import unittest
@@ -44,6 +46,8 @@ def step(job: str, name: str) -> str:
     return "\n".join(out)
 
 
+# The payload docs/site/poster.js held before #3044 (tools/site_artifact.py pins the same).
+POSTER_SHA256 = "c6bf9b937be8d94c70c960f54194984d91bdfd315dea49fa334214418abec5cf"
 REFRESH = "Refresh the launch page's release and statistics snapshot"
 
 
@@ -129,6 +133,62 @@ class DeploySite(unittest.TestCase):
     def test_one_deploy_at_a_time(self):
         self.assertEqual(top(self.text, "concurrency"),
                          ["  group: pages", "  cancel-in-progress: false"])
+
+    def test_the_poster_is_a_plain_webp_the_artifact_requires(self):
+        # #3044: the image the page used to unpack from base64 in poster.js, byte for byte. The
+        # pinned hash is that payload's, at this PR's base; this prints it:
+        # git show 3d47ca4d4d9a:docs/site/poster.js | python3 -c 'import sys, re, base64, hashlib;
+        # print(hashlib.sha256(base64.b64decode(re.search("base64,([A-Za-z0-9+/=]+)",
+        # sys.stdin.read())[1])).hexdigest())'
+        site = WORKFLOW.parents[2] / "docs" / "site"
+        webp = (site.parent / "assets" / "diaktoros-poster.webp").read_bytes()
+        self.assertEqual((webp[:4], webp[8:12], len(webp)), (b"RIFF", b"WEBP", 90072))
+        self.assertEqual(hashlib.sha256(webp).hexdigest(), POSTER_SHA256)
+        page = (site / "index.html").read_text()
+        self.assertRegex(page, r'<img src="docs/assets/diaktoros-poster\.webp" width="1206" height="603" [^>]*alt="Diaktoros poster')
+        self.assertIn("test -f site/docs/assets/diaktoros-poster.webp",
+                      step(self.jobs["build"], "Lay the launch page over the docs"))
+        self.assertFalse((site / "poster.js").exists())
+        for text in (page, self.text):
+            self.assertNotRegex(text, r'poster\.js|DIAKTOROS_POSTER|id="diaktoros-poster"')
+
+    def test_the_pinned_hash_is_the_old_posters_payload(self):
+        # #3044, checked where poster.js still exists: the change proof runs this test on the
+        # PR's base, which still has it, so the base run itself shows the pin is that payload's.
+        # At head and later poster.js is gone, and there is nothing left to compare.
+        old = WORKFLOW.parents[2] / "docs" / "site" / "poster.js"
+        if not old.exists():
+            self.skipTest("poster.js is gone here; the base run compares its payload to the pin")
+        payload = base64.b64decode(re.search(r"base64,([A-Za-z0-9+/=]+)", old.read_text())[1])
+        self.assertEqual(hashlib.sha256(payload).hexdigest(), POSTER_SHA256)
+
+    def test_ci_checks_the_artifact_the_deploy_builds(self):
+        # #3044: CI's site-artifact job builds and lays over exactly as the deploy does, then
+        # fetches the poster under /diaktoros/; the deploy runs the same check before uploading.
+        ci = {name: "\n".join(lines)
+              for name, lines in jobs((WORKFLOW.parent / "ci.yml").read_text()).items()}["site-artifact"]
+        lay, check = "Lay the launch page over the docs", "The artifact serves the poster under /diaktoros/"
+        self.assertEqual(step(ci, lay), step(self.jobs["build"], lay))
+        for job in (ci, self.jobs["build"]):
+            self.assertIn("run: python3 tools/site_artifact.py site", step(job, check))
+            self.assertLess(job.find("- name: " + lay), job.find("- name: " + check))
+        self.assertLess(ci.find("uses: actions/jekyll-build-pages@v1"), ci.find("- name: " + lay))
+
+    def test_the_poster_holds_its_space_without_script_or_a_fast_connection(self):
+        # #3044: the size attributes give the box its 2:1 shape before a byte arrives; CSS only
+        # scales it (width 100%, height auto), so nothing moves when it loads, and no script is
+        # needed to show it, its alt text or its caption.
+        page = (WORKFLOW.parents[2] / "docs" / "site" / "index.html").read_text()
+        figure = re.search(r'<figure class="shell poster-wrap">(.*?)</figure>', page, re.S)[1]
+        img = re.search(r"<img [^>]*>", figure)[0]
+        self.assertIn('width="1206" height="603"', img)
+        self.assertNotIn("loading=", img)                 # never deferred past the first view
+        self.assertRegex(img, r'alt="Diaktoros poster: [^"]+"')
+        self.assertIn('<figcaption class="poster-caption">', figure)
+        self.assertNotIn("<script", figure)
+        rule = re.search(r"\.poster-wrap img \{([^}]*)\}", page)[1]
+        self.assertIn("width: 100%;", rule)
+        self.assertIn("height: auto;", rule)
 
 
 if __name__ == "__main__":

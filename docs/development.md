@@ -250,6 +250,14 @@ itself requests (`image/webp`, not a data URL or a script's swap); fixture pages
 `tests/browser/fixtures/` show it passes that and refuses the rest. The server lays the
 repository's `docs/` over the site at `/docs/`, as the deployed artifact does.
 
+That server is the source tree, not the built site. CI's `site-artifact` job builds the Pages
+artifact the way `deploy-site.yml` does (the same Jekyll action and the same lay-over step,
+which `tests/test_site_deploy.py` keeps identical) and runs `tools/site_artifact.py` on it. That
+check serves the artifact under `/diaktoros/` and resolves the poster's `src` the way a browser
+does. It fails unless the poster answers `200 image/webp` with the bytes `poster.js` used to
+carry (#3044), and it fails if a `poster.js` is still in the artifact or named by the page. The
+deploy runs the same check before it uploads.
+
 A site defect the suite finds before its fix lands goes in `KNOWN_DEFECTS` in
 `tests/browser/test_site_browser.py`: the test's name, the issue, and the text its failing
 assertion carries. That test then passes only while it fails for that reason at both widths. Any

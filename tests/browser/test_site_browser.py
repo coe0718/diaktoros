@@ -20,18 +20,7 @@ POSTER_ALT = "Diaktoros poster"
 # the failing assertion must carry). Such a test passes only while it fails for that reason at
 # both widths; any other error fails it, and once the fix lands it fails until its entry goes.
 # Never use unittest.expectedFailure here: it passes any error, and the gate refuses it.
-KNOWN_DEFECTS = {
-    # #3044: without script the poster is poster.js's 1x1 placeholder GIF, drawn as a square as
-    # wide as the column rather than in the poster's 2:1 space. #3051 makes it a plain WebP.
-    # Each marker is that placeholder's own failure: a poster that 404s, comes back as another
-    # type or doesn't decode fails with a different message and is not this defect (#3067 F4).
-    "test_the_poster_keeps_its_space_with_javascript_off":
-        ("#3044 (fixed by #3051)",
-         "the poster is drawn square, not in its 2:1 space (src data:image/gif"),
-    "test_the_poster_is_a_plain_webp_the_page_requests_directly":
-        ("#3044 (fixed by #3051)",
-         "the poster's src is a data-GIF placeholder, not a WebP the page requests"),
-}
+KNOWN_DEFECTS = {}
 CYCLE = json.loads((harness.SITE / "history" / "1955.json").read_text())
 
 
