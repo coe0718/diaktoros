@@ -177,6 +177,9 @@ def run(args, repo: str, loop_id: str, interactive: bool) -> int:
               f"({(loop['seats'].get('fixer') or {}).get('login') or '?'}): kept, nothing asked")
     elif (rc := _seat(args, loop, interactive, seen)) is not None:
         return rc
+    if args.dry_run:          # review of #3096, F7: selftest records stages; a dry run writes nothing
+        print("   dry run: the checks (doctor, selftest) are not run; nothing written")
+        return 0
     print("\n2. Checks")
     failed = (setup_command._verb("doctor", f"--loop={loop_id}")
               or setup_command._verb("selftest", f"--loop={loop_id}", "--no-model"))

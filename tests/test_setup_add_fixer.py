@@ -17,7 +17,7 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import test_setup as base  # noqa: E402
 import test_setup_no_fixer as no_fixer  # noqa: E402
-from diaktoros import config, route_intent, routes  # noqa: E402
+from diaktoros import config, onboarding, route_intent, routes  # noqa: E402
 from diaktoros.gate import shims as gate_shims  # noqa: E402
 
 t = base.t
@@ -159,6 +159,21 @@ class Adds(AddFixer):
         self.assertIn("dry run: nothing written", out)
         self.unchanged(out)
 
+
+    def test_a_dry_run_with_the_seat_in_place_runs_no_check(self):
+        """Review of #3096, F7: with the seat already there, a dry run used to run doctor and
+        selftest, and selftest writes onboarding stage records. It now stops before the
+        checks: no check runs, and the loop file and the onboarding record are unchanged."""
+        self.assertEqual(self.add()[0], 0)
+        record = config.state_dir(config.load_id(base.LOOP_ID)) / onboarding.FILE
+        loop_file, self.ran[:] = base.LOOP_FILE.read_bytes(), []
+        kept = record.read_bytes() if record.exists() else None
+        rc, out = self.add("--dry-run", fixer=False)
+        self.assertEqual((rc, self.ran), (0, []), out)
+        self.assertIn(f"has its fixer seat ({t.FIXER}): kept, nothing asked", out)
+        self.assertIn("the checks (doctor, selftest) are not run; nothing written", out)
+        self.assertEqual(base.LOOP_FILE.read_bytes(), loop_file)
+        self.assertEqual(record.read_bytes() if record.exists() else None, kept)
 
     def test_the_identity_refusal_names_this_loop_for_add_fixer(self):
         """#3099, with an id that is not the repository's name: the command it prints,
