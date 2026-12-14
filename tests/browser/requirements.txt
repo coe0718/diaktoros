@@ -1,0 +1,3 @@
+# The browser suite (#3064): CI's `browser` job installs exactly this. Bump deliberately; the
+# Chromium it installs is tied to this release.
+playwright==1.66.0

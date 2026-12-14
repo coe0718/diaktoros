@@ -75,6 +75,27 @@ jobs:
           DIAKTOROS_REQUIRE_RUFF: "1"
         run: python -m unittest discover -s tests -p test_lint_job.py
 
+  # The site in a real browser (#3064): layout at desktop and mobile widths, JavaScript off, a slow
+  # connection and the run viewer from the keyboard, which a reviewer's sandbox can't check (it has
+  # no browser driver). The reviewer cites this job through the loop's ci_coverage. Not in the
+  # unit shards: tests/shard.py reads tests/test_*.py only, and these need Playwright.
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Install Playwright and headless Chromium
+        run: |
+          python -m pip install -q -r tests/browser/requirements.txt
+          python -m playwright install --with-deps chromium-headless-shell
+      # The gate runs the suite and refuses a run of zero tests, any skip (Playwright missing),
+      # any failure, and expected failures: a known defect is named in KNOWN_DEFECTS instead.
+      - name: The site in a browser
+        run: python tools/browser_gate.py tests/browser
+
   # The unit suite in three shards per Python (#850), about 3 minutes each instead of 9 in one
   # job. tests/shard.py deals every tests/test_*.py into exactly one shard, balanced by
   # tests/shard_weights.json; test_shard.py fails if a module is in no shard or in two. The shard

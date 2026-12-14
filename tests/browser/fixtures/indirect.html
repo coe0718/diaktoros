@@ -1,0 +1,9 @@
+<!doctype html>
+<!-- The form #3044 replaces: a 1x1 GIF placeholder that a script swaps for the WebP. The
+     browser suite's direct-WebP check must refuse it. -->
+<html lang="en"><head><meta charset="utf-8"><title>indirect poster</title></head>
+<body><figure class="poster-wrap">
+<img id="diaktoros-poster" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" width="400" height="200" alt="Diaktoros poster">
+</figure>
+<script>document.getElementById("diaktoros-poster").src = "docs/assets/diaktoros-logo.webp";</script>
+</body></html>
