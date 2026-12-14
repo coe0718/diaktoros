@@ -281,6 +281,7 @@ DEFAULTS: dict = {
     "adjudicator_ruled_round": True,  # an unfinished-work REJECT grants one more round (#2793)
     "change_proof": False,    # the host proves each reviewed head's changed tests (#1782)
     "main_flake_rerun": False,  # main's flaky red is rerun once before its notice (#1784)
+    "pr_infra_rerun": True,   # a PR red in setup reruns once (#670)
     "update_behind": False,   # the host merges the base into a behind loop PR (#1785)
     "change_proof_max": None, # changed tests it runs per head; None = 20
     # provider-killed turns in a row that hold the account; None = 3, 0 = off (#1155)
@@ -1423,8 +1424,7 @@ def provider_breaker_failures(loop: dict) -> int:
 
 
 def main_flake_rerun(loop: dict) -> bool:
-    """Whether a red main head that looks like a flake has its failed jobs rerun once before the
-    ``main_red`` notice (#1784, ``main_flake``). Off unless set."""
+    """Whether main's flaky red is rerun once first (#1784, ``main_flake``). Off unless set."""
     return loop.get("main_flake_rerun") is True
 
 

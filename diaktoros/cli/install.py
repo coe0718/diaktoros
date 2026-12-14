@@ -1219,18 +1219,7 @@ def _init_route_flags(init) -> None:  # noqa: ANN001
 
 def _init_switch_flags(init, d) -> None:  # noqa: ANN001
     """``init``: the gateway, the loop's clocks, and its on/off switches."""
-    init.add_argument("--host", default=d["host"],
-                      help="your gateway webhook origin (required unless set in plugin settings)")
-    init.add_argument("--grace-min", type=int, default=d["grace_min"],
-                      help="minutes a PR may sit quiet before the watchdog reports a stall")
-    init.add_argument("--ttl-min", type=int, default=d["ttl_min"],
-                      help="how long a run may hold its seat slot")
-    init.add_argument("--inflight-ttl-min", type=int, default=d["inflight_ttl_min"],
-                      help="how long an in-flight mark blocks a second run at the same head")
-    init.add_argument("--reply-settle-seconds", type=int, default=d["reply_settle_seconds"],
-                      metavar="N", help="seconds a fix turn a maintainer's reply woke waits "
-                                        "before it starts, 0-3600, 0 = at once (default: the "
-                                        "plugin setting, else 120)")
+    _init_clock_flags(init, d)
     init.add_argument("--review-only-update", choices=("on", "off"), default=None,
                       help="push a clean merge of the base into a review-only author's PR "
                            "branch (same repository only; off by default; turning it on "
@@ -1262,12 +1251,29 @@ def _init_switch_flags(init, d) -> None:  # noqa: ANN001
             ("--adjudicator-ruled-round", "grant one more fixer round on an unfinished-work REJECT, from the ruling's must-do list, once per PR"),
             ("--change-proof", "run each reviewed head's changed tests on its merge base and at the head, and show the reviewer"),
             ("--main-flake-rerun", "rerun main's failed CI jobs once when they look like a flake, before a red-main notice"),
+            ("--pr-infra-rerun", "rerun a PR's jobs red before any test ran, once a head"),
             ("--update-behind", "merge the base into a loop PR that fell behind, keeping its approval when the merge touches nothing the PR changed"),
             ("--review-only-rerequest-grants", "a maintainer's GitHub re-request of the reviewer at a review-only PR's cap grants one more verdict, as `review --another-round` does"),
             ("--attribution", "sign what the loop posts with 'Automated by Diaktoros'")):
         on = d[flag[2:].replace("-", "_")]
         init.add_argument(flag, choices=("on", "off"), default=None,
                           help=f"{text} (default {'on' if on else 'off'})")
+
+
+def _init_clock_flags(init, d) -> None:  # noqa: ANN001
+    """``init``: the gateway and the loop's clocks."""
+    init.add_argument("--host", default=d["host"],
+                      help="your gateway webhook origin (required unless set in plugin settings)")
+    init.add_argument("--grace-min", type=int, default=d["grace_min"],
+                      help="minutes a PR may sit quiet before the watchdog reports a stall")
+    init.add_argument("--ttl-min", type=int, default=d["ttl_min"],
+                      help="how long a run may hold its seat slot")
+    init.add_argument("--inflight-ttl-min", type=int, default=d["inflight_ttl_min"],
+                      help="how long an in-flight mark blocks a second run at the same head")
+    init.add_argument("--reply-settle-seconds", type=int, default=d["reply_settle_seconds"],
+                      metavar="N", help="seconds a fix turn a maintainer's reply woke waits "
+                                        "before it starts, 0-3600, 0 = at once (default: the "
+                                        "plugin setting, else 120)")
 
 
 def _init_review_only_flags(init) -> None:  # noqa: ANN001

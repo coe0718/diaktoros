@@ -90,6 +90,7 @@ def _switches(loop: dict, schema, rows: list, enable: str) -> None:
             ("adjudicator_ruled_round", "an unfinished-work REJECT waits for you", pushes),
             ("change_proof", "the reviewer proves the changed tests by hand", ""),
             ("main_flake_rerun", "every red main is a main_red notice", ""),
+            ("pr_infra_rerun", "a PR job red before any test ran waits for you", ""),
             ("update_behind", "a behind loop PR waits for a person or the fixer", pushes),
             ("review_only_rerequest_grants", "only `review --another-round` lifts a review-only "
                                              "cap", asks)):

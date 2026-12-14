@@ -289,7 +289,7 @@ def _setup_setting_argv(args, d: dict, interactive: bool) -> list[str]:
                           "fixer_scope_lock", "bounce_before_review",
                           "adjudicator_approves",
                           "adjudicator_file_issues", "adjudicator_ruled_round", "change_proof",
-                          "main_flake_rerun",
+                          "main_flake_rerun", "pr_infra_rerun",
                           "update_behind", "review_only_rerequest_grants"))
     if getattr(args, "acknowledge_branch_push", False):
         argv.append("--acknowledge-branch-push")

@@ -873,6 +873,7 @@ keeps an existing loop; it does not automatically repair every missing hook/rout
 | `--adjudicator-ruled-round` | `on` \| `off` |  | grant one more fixer round on an unfinished-work REJECT, from the ruling's must-do list, once per PR (default: the plugin setting, on) |
 | `--change-proof` | `on` \| `off` |  | run each reviewed head's changed tests on its merge base and at the head, and show the reviewer (default: the plugin setting, off) |
 | `--main-flake-rerun` | `on` \| `off` |  | rerun main's failed CI jobs once when they look like a flake, before a red-main notice (default: the plugin setting, off) |
+| `--pr-infra-rerun` | `on` \| `off` |  | rerun a PR's required jobs once per head when they failed before any test ran (a setup step, or no runner), instead of a CI fix (default: the plugin setting, on) |
 | `--update-behind` | `on` \| `off` |  | merge the base into a loop PR that fell behind, keeping its approval when the merge touches nothing the PR changed (default: the plugin setting, off) |
 | `--review-only-rerequest-grants` | `on` \| `off` |  | a maintainer's GitHub re-request at a review-only PR's cap grants one more verdict (default: the plugin setting, off) |
 | `--attribution` | `on` \| `off` |  | sign what the loop posts with 'Automated by Diaktoros' (default: the plugin setting, on) |
@@ -1047,6 +1048,7 @@ check sequence. New loops always start with unattended fixer pushes off.
 | `--adjudicator-ruled-round` | `on` \| `off` |  | grant one more fixer round on an unfinished-work REJECT, from the ruling's must-do list, once per PR (default on) |
 | `--change-proof` | `on` \| `off` |  | run each reviewed head's changed tests on its merge base and at the head, and show the reviewer (default off) |
 | `--main-flake-rerun` | `on` \| `off` |  | rerun main's failed CI jobs once when they look like a flake, before a red-main notice (default off) |
+| `--pr-infra-rerun` | `on` \| `off` |  | rerun a PR's jobs red before any test ran, once a head (default on) |
 | `--update-behind` | `on` \| `off` |  | merge the base into a loop PR that fell behind, keeping its approval when the merge touches nothing the PR changed (default off) |
 | `--review-only-rerequest-grants` | `on` \| `off` |  | a maintainer's GitHub re-request of the reviewer at a review-only PR's cap grants one more verdict, as `review --another-round` does (default off) |
 | `--attribution` | `on` \| `off` |  | sign what the loop posts with 'Automated by Diaktoros' (default on) |
@@ -1169,6 +1171,7 @@ accepts these combinations, and the handler applies flags in order (unmute wins 
 | `--adjudicator-ruled-round` | `on` \| `off` |  | an unfinished-work REJECT gets one ruled fix round; off stops it |
 | `--change-proof` | `on` \| `off` |  | run each reviewed head's changed tests on its merge base and at the head, and show the reviewer; off stops it |
 | `--main-flake-rerun` | `on` \| `off` |  | rerun main's failed CI jobs once when they look like a flake, before a red-main notice; off stops it |
+| `--pr-infra-rerun` | `on` \| `off` |  | rerun a PR's jobs red before any test ran, once a head |
 | `--update-behind` | `on` \| `off` |  | merge the base into a loop PR that fell behind, keeping its approval when the merge touches nothing the PR changed; needs unattended fixer pushes; off stops it |
 | `--review-only-rerequest-grants` | `on` \| `off` |  | a maintainer's GitHub re-request of the reviewer at a review-only PR's cap grants one more verdict, as `review --another-round` does; off leaves only `--another-round` |
 | `--acknowledge-branch-push` |  |  | accept that the host pushes to a branch the loop does not own; required to turn --review-only-update on |

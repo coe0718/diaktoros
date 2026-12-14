@@ -399,6 +399,11 @@ config_schema:
     type: bool
     default: false
     description: "On: before a red-main notice, the watchdog reruns main's failed CI jobs once when they look like a flake (every failing test passed in a sibling job of the same head, or every failure is a timeout), as the first maintainer whose token the loop holds, never a seat (#1784). A rerun that passes sends a routine main_flaked notice naming the test; a second red sends main_red, saying a rerun was tried. Never on a PR. Off: every red main is a main_red notice."
+  pr_infra_rerun:
+    label: "Rerun a PR's infrastructure failure once"
+    type: bool
+    default: true
+    description: "On: when every failed required check on a PR stopped before any test ran (it never got a runner, or failed in a setup step such as checkout, setup-python or an Install step, with no test step before it), it is infrastructure, not the PR: no CI-fix turn is spent, and the watchdog reruns its failed jobs once per head as the first maintainer whose token the loop holds, never a seat (#670). Each failed job is one ci_failed notice. A rerun that fails in setup again waits for you; one that fails in a test goes to the fixer. Classified by the job's steps, never its log. Off: no rerun; still no CI-fix turn, the head waits for you."
   update_behind:
     label: "Bring a behind loop PR up to date"
     type: bool

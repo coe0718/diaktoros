@@ -127,7 +127,7 @@ class TurnHolds:
         fixing = bool(checks is not None and checks.failed and not expired and not base
                       and ci_fix.fixer_first(loop, number=row['pr'], head=row['head'],
                                              author=author, failed=checks.failed,
-                                             db=self.db, log=util.log))
+                                             db=self.db, log=util.log, state=checks))
         red = bool(checks is not None and checks.failed and holdable and not fixing)
         if expired and not red:
             return None
@@ -137,19 +137,23 @@ class TurnHolds:
         if checks is not None and (
                 fixing or red
                 or _turns.unsettled_ci(checks, after_ci)):
-            why = self._red_why(row, loop, base) if red and not review_only else ""
+            why = self._red_why(row, loop, base, checks) if red and not review_only else ""
             return _turns._ci_hold_text(row['head'], checks, fixing, red, review_only, why)
         return None
 
-    def _red_why(self, row, loop: dict, base: str) -> str:
+    def _red_why(self, row, loop: dict, base: str, checks=None) -> str:
         """Why a red fixer's head is not the fixer's, for the held line (#2791): the merged
-        base's red, this head's CI fix still to run (past the CI wait), or none spent at this
-        head; never a budget not spent. "" when its CI fixes are done: the budget is spent, or
-        this head's turn ran (``_ci_hold_text`` then says so)."""
-        from .. import ci_fix, config
+        base's red, infrastructure (jobs that failed before any test ran, #670), this head's CI
+        fix still to run (past the CI wait), or none spent at this head; never a budget not
+        spent. "" when its CI fixes are done: the budget is spent, or this head's turn ran
+        (``_ci_hold_text`` then says so)."""
+        from .. import ci_fix, ci_infra, config
         if base:
             return (f"also red on {base[:7]}, the base commit this head only merged: the base's "
                     "failure")
+        if checks is not None and (infra := ci_infra.held_line(
+                loop, row['pr'], row['head'], checks, list(checks.failed))):
+            return infra
         runs = ci_fix.rows(loop['repo'], row['pr'], self.db)
         at_head = [r for r in runs if r['head'] == row['head']]
         if any(r['state'] in ci_fix.LIVE for r in at_head):

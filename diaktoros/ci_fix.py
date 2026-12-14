@@ -6,7 +6,8 @@ keyed by the head, so a flaky job cannot loop it. CI-fix turns have their own bu
 ``ci_fix_cap`` per PR, outside the verdict cap; once it is spent the red head waits for you (#1110).
 The worker re-reads CI right before launch and hands the fixer the failing jobs' log tails as
 data. The edge it never crosses: re-running jobs, editing workflows (the broker refuses
-``.github/``), merging.
+``.github/``), merging. A red that is infrastructure (a job that failed before any test ran) is
+never the fixer's: ``ci_infra`` holds it and the host re-runs it once (#670).
 """
 from __future__ import annotations
 
@@ -126,14 +127,16 @@ def decide(loop: dict, *, used: int) -> tuple[str, str]:
 
 
 def fixer_first(loop: dict, *, number: int, head: str, author: str, failed: list[str],
-                db=None, log=lambda _msg: None) -> bool:
+                db=None, log=lambda _msg: None, state: ci.CIState | None = None) -> bool:
     """Whether this red head goes to the fixer before any review (#539), queueing its CI-fix
     turn now if the budget allows (the watchdog's sweep is only the backstop).
 
     True while a CI-fix turn for this head is pending or running, or one was just queued. False
     once this head's turn has finished without a new head (the fixer found nothing to push), or
     the budget is spent: the review then waits for green or a new head (#1110), and the
-    ``ci_failed`` notice tells the operator.
+    ``ci_failed`` notice tells the operator. False too when every failed check failed before any
+    test ran (``ci_infra``, #670): infrastructure, which the sweep re-runs; no CI fix is spent.
+    ``state`` is the head's CI as the caller read it (read here when None).
     """
     if not failed or not fixable(loop, author):
         return False
@@ -141,6 +144,9 @@ def fixer_first(loop: dict, *, number: int, head: str, author: str, failed: list
     at_head = [r for r in earlier if r["head"] == head]
     if at_head:
         return any(r["state"] in LIVE for r in at_head)
+    from . import ci_infra
+    if ci_infra.classify(loop, head, ci.read(loop, head) if state is None else state, failed):
+        return False
     action, why = decide(loop, used=spent(earlier))
     if action != "queue":
         return False
@@ -315,9 +321,10 @@ def sweep(loop: dict, st, prs: list, log=lambda _msg: None) -> None:
 
     A required check red at a PR's current head is one ``ci_failed`` notice per head. With
     ``fix_ci`` on, a fixer-authored PR also gets one CI-fix turn per head, unless the bounds hold
-    it for the operator (the notice says so).
+    it for the operator (the notice says so). A head red only from jobs that failed before any
+    test ran is ``ci_infra``'s instead (#670): re-run once, one notice per job, no CI-fix turn.
     """
-    from . import gate, observer
+    from . import ci_infra, gate, observer
     required = config.required_checks(loop)
     from . import review_grant
     for pr in prs:
@@ -327,6 +334,9 @@ def sweep(loop: dict, st, prs: list, log=lambda _msg: None) -> None:
         state = ci.read(loop, head)               # unreadable CI is no notice
         failed = failing(state, required)
         if not failed:
+            continue
+        if found := ci_infra.classify(loop, head, state, failed):     # #670: not the PR's red
+            ci_infra.handle(loop, st, number, head, state, found, log)
             continue
         can_fix = fixable(loop, author)
         action, why = _plan(loop, number, head, failed) if can_fix else ("", "")
