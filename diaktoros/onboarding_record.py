@@ -200,15 +200,36 @@ def _report_downgraded(report, loop: dict, stages: list) -> None:
                "token, key or setting is no longer changing")
 
 
+def supersede_arm(loop: dict, say, why: str) -> bool:
+    """A hook change after a recorded ``armed`` (a pause, or an arm or pause GitHub did not
+    confirm) supersedes it: ``armed`` is stored ``failed``, naming ``why``, so neither ``onboard``
+    nor ``setup`` takes an earlier arm's confirmation as current (#2124 review F1); a later
+    change replaces an earlier one's words. Nothing is recorded where no ``armed`` entry is;
+    True when one was superseded."""
+    try:
+        before = onboarding._load(loop).get("armed")
+    except Exception:              # noqa: BLE001 - an unreadable record has nothing to keep
+        before = None
+    if not isinstance(before, dict):
+        return False
+    return attempt(say, loop, "armed", onboarding.FAILED, f"hermes dk arm --loop {loop['id']}",
+                   f"superseded: {why} after the arm recorded at {before.get('at') or '?'}",
+                   hook_state=lambda _loop: "unknown")
+
+
 def record_arm(loop: dict, *, say, pause: bool, ok: bool, login: str | None = None) -> bool:
     """Record ``armed`` after ``arm`` for one loop; True when written.
 
     Only for a confirmed arm: not ``--pause``, ``perform`` ok, and a fresh plan whose state is
     ``armed`` (which is also the ``hook_state`` stored). The plan reads the hooks as ``login``
     (``arm --admin-token``), else as the reader. Nothing is recorded otherwise; a confirmed arm
-    whose fresh plan is not ``armed`` says why.
+    whose fresh plan is not ``armed`` says why. A pause, or an arm GitHub did not confirm,
+    supersedes an earlier ``passed`` record (``supersede_arm``).
     """
     if pause or not ok:
+        supersede_arm(loop, say, "`arm --pause` paused the hooks" if pause and ok else
+                      f"an `arm{' --pause' if pause else ''}` GitHub did not confirm may have "
+                      "left the hooks partly changed")
         return False
     try:
         from . import arm_action

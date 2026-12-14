@@ -278,8 +278,10 @@ class HookStateUnknown(Exception):
         self.unreadable = unreadable
 
 
-# ``arm_action.plan``'s reason when it could not see the hooks at all (a refused or failed list).
-UNREADABLE = "Hook state could not be verified."
+# ``arm_action.plan`` marks a plan whose hook listing itself failed (refused, not found, or a
+# transport error) with this private key. Its reason is shared with an empty or malformed listing,
+# so the reason never says it (#2124 review F2).
+UNLISTED = "_unlisted"
 
 
 def _hook_state(loop: dict) -> dict:
@@ -328,7 +330,7 @@ def fingerprint(loop: dict, stage: str, *, pr: tuple | None = None,
         if state not in HOOK_STATES:
             raise HookStateUnknown(
                 f"hook state is {state!r}, not one of {', '.join(HOOK_STATES)}",
-                unreadable=isinstance(read, dict) and read.get("reason") == UNREADABLE)
+                unreadable=isinstance(read, dict) and read.get(UNLISTED) is True)
         facts = {"hooks": state}
     else:
         raise ValueError(f"unknown onboarding stage {stage!r}")

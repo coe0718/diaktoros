@@ -273,7 +273,15 @@ def plan(loop: dict, token_login: str | None = None) -> dict:
     if config.hookless(loop):
         return _app_ingress_plan(loop, result)
     try:
-        hooks = _common()._hook_listing(loop, token_login, require_active=False)
+        common = _common()
+        try:
+            hooks = common._hook_listing(loop, token_login, require_active=False)
+        except Exception as exc:
+            # #2124 review F2: the request for the list itself failed (refused, not found, a
+            # transport error), as opposed to a listing that came back invalid or empty.
+            if not isinstance(exc, common.HookAccessError) or gh.last_error():
+                result['_unlisted'] = True
+            raise
         names = _common()._routes_of(loop)
         seats = {names[role]: role for role in config.hook_roles(loop) if names.get(role)}
         wanted = tuple(seats)
@@ -357,6 +365,11 @@ def confirmed_perform(loop: dict, action: str, confirmation: str) -> dict:
     after = public_plan(plan(loop))
     desired = 'paused' if action == 'pause' else 'armed'
     ok = bool(ok and after['state'] == desired)
+    if action == 'pause' or not ok:     # #2124 review F1: an earlier arm no longer holds
+        from . import onboarding_record
+        onboarding_record.supersede_arm(
+            loop, lambda _text: None, 'a Desktop pause' if ok else
+            f'a Desktop {action} that was not fully confirmed')
     # Once a write/read-back could not be confirmed, even a subsequent listing is not enough
     # to offer another action automatically. Reconciliation requires a fresh explicit read.
     if not ok:

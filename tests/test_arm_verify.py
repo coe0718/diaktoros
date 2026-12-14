@@ -742,6 +742,112 @@ class ArmRecordsOnboardingTests(unittest.TestCase):
         self.assertEqual(stage, "armed")
         self.assertNotIn("hermes dk arm", command)
 
+    def reader_blind(self, fake):
+        """``fake`` as seen by a reader that gets a 404 on the hook list (#1689, #2124)."""
+        real = fake.fetch
+
+        def fetch(loop, path, method="GET", body=None, login=None):
+            if path.endswith("/hooks?per_page=100") and login in (None, "reader"):
+                fake.calls.append((method, path, login))
+                return None, "HTTP 404 Not Found"
+            return real(loop, path, method=method, body=body, login=login)
+        fake.fetch = fetch
+        return fake
+
+    def onboard_rows(self, fake):
+        from diaktoros import onboarding
+        loop = config.load_id("widgets")
+        with patch.object(gh, "fetch", fake.fetch):
+            rows = onboarding.inspect(loop)
+        later = {**rows, **{s: dict(rows[s], status="passed") for s in onboarding.STAGES[:-1]}}
+        return rows, onboarding.next_step(loop, later)
+
+    def test_a_pause_or_an_unconfirmed_change_supersedes_a_confirmed_arm(self):
+        """#2124 review F1: arm then pause (both as the admin), read by a reader that can't list
+        the hooks: the old confirmation no longer counts, so onboard names `arm` and setup arms.
+        The same for an arm or a pause GitHub did not confirm."""
+        from diaktoros.cli import setup_command
+        for second in ({"pause": True}, {"patch_error": "HTTP 403"},
+                       {"pause": True, "patch_error": "HTTP 403"}):
+            with self.subTest(second=second):
+                from diaktoros import onboarding
+                onboarding.path(config.load_id("widgets")).unlink(missing_ok=True)
+                fake = self.reader_blind(FakeGitHub(hooks(False)))
+                rc, out = self.arm(fake, admin_token="owner")
+                self.assertEqual(rc, 0, out)
+                rows, _ = self.onboard_rows(fake)
+                self.assertTrue(rows["armed"].get("unverified"), rows["armed"])  # the baseline
+                fake.patch_error = second.get("patch_error", "")
+                if not second.get("pause"):
+                    fake.hooks[1]["active"] = False     # an arm with a write that GitHub refuses
+                rc, out = self.arm(fake, pause=second.get("pause", False), admin_token="owner")
+                self.assertEqual(rc, 1 if fake.patch_error else 0, out)
+                if second == {"pause": True}:
+                    self.assertEqual([h["active"] for h in fake.hooks.values()],
+                                     [False, False, False])
+                entry = self.stored()["armed"]
+                self.assertEqual(entry["status"], "failed", entry)
+                self.assertIn("superseded: ", entry["summary"])
+                rows, (stage, command, _) = self.onboard_rows(fake)
+                self.assertFalse(rows["armed"].get("unverified"), rows["armed"])
+                self.assertEqual(stage, "armed")
+                self.assertIn("hermes dk arm --loop widgets", command)
+                self.assertFalse(setup_command._armed_current(rows))
+
+    def test_a_desktop_pause_supersedes_a_confirmed_arm(self):
+        """#2124 review F1: Desktop's confirmed pause is a hook change like `arm --pause`."""
+        from diaktoros import arm_action
+        fake = FakeGitHub(hooks(False))
+        rc, out = self.arm(fake, admin_token="owner")
+        self.assertEqual((rc, self.stored()["armed"]["status"]), (0, "passed"), out)
+        loop = config.load_id("widgets")
+        with patch.object(gh, "fetch", fake.fetch), \
+                patch.object(cli_common, "_ping_loop_hooks", lambda *a, **k: True):
+            confirmation = arm_action.plan(loop)["confirmation"]
+            answer = arm_action.confirmed_perform(loop, "pause", confirmation)
+        self.assertTrue(answer["ok"], answer)
+        entry = self.stored()["armed"]
+        self.assertEqual(entry["status"], "failed", entry)
+        self.assertIn("superseded: a Desktop pause", entry["summary"])
+
+    def test_only_a_failed_hook_listing_reads_unverified(self):
+        """#2124 review F2, through the real plan: a listing the reader could not get (404, 403,
+        a transport error) marks the plan and reads `confirmed, unverified`; a listing it did
+        get with no loop hooks, or with malformed ones, is plan's same reason unmarked, and reads
+        stale and names `arm`."""
+        from diaktoros import arm_action, onboarding
+        fake = self.reader_blind(FakeGitHub(hooks(False)))
+        rc, out = self.arm(fake, admin_token="owner")
+        self.assertEqual(rc, 0, out)
+        loop = config.load_id("widgets")
+        malformed = {k: dict(v, active="yes") for k, v in hooks(True).items()}
+        no_events = {k: dict(v, events=None) for k, v in hooks(True).items()}
+        cases = {"404": (FakeGitHub({}, list_error="HTTP 404 Not Found"), True),
+                 "403": (FakeGitHub({}, list_error="HTTP 403 Forbidden"), True),
+                 "transport": (None, True),
+                 "empty": (FakeGitHub({}), False),
+                 "not a list": ("not a list", False),
+                 "only other hooks": (FakeGitHub({3: hooks(True)[3]}), False),
+                 "malformed active": (FakeGitHub(malformed), False),
+                 "malformed events": (FakeGitHub(no_events), False)}
+        for name, (seen, unlisted) in cases.items():
+            with self.subTest(listing=name):
+                def fetch(loop, path, method="GET", body=None, login=None, seen=seen):
+                    if seen is None:
+                        raise OSError("connection reset")
+                    if seen == "not a list":                 # answered, but no hook listing
+                        return {"message": "unexpected"}, ""
+                    return seen.fetch(loop, path, method=method, body=body, login=login)
+                with patch.object(gh, "fetch", fetch):
+                    plan = arm_action.plan(loop)
+                    rows = onboarding.inspect(loop)
+                self.assertEqual(plan["state"], "unknown", plan)
+                self.assertEqual(plan["reason"], "Hook state could not be verified.", plan)
+                self.assertIs(plan.get(onboarding.UNLISTED, False), unlisted, plan)
+                self.assertNotIn(onboarding.UNLISTED, arm_action.public_plan(plan))
+                self.assertIs(bool(rows["armed"].get("unverified")), unlisted, rows["armed"])
+                self.assertNotEqual(rows["armed"]["status"], "passed", rows["armed"])
+
     def test_a_failed_record_write_keeps_the_exit_code_and_says_so(self):
         from diaktoros import onboarding
         with patch.object(onboarding, "record", side_effect=OSError("disk full")):

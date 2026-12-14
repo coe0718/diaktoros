@@ -16,6 +16,10 @@ from test_reader_identity import _Loop  # noqa: E402
 from diaktoros import config, gh, onboarding, seat_model  # noqa: E402
 from diaktoros.cli import checks as cli_checks, identity_command  # noqa: E402
 
+# A plan whose hook listing itself failed: what a reader that can't list hooks gets (#2124).
+UNLISTED_PLAN = {"state": "unknown", "reason": "Hook state could not be verified.",
+                 onboarding.UNLISTED: True}
+
 HEAD = "a" * 40
 _REAL = {"_live_head": onboarding._live_head, "_hook_state": onboarding._hook_state}
 STAGES = onboarding.STAGES
@@ -224,7 +228,7 @@ class Onboard(_Loop):
         confirmed and by whom, and that onboard cannot verify it as the reader."""
         for stage in STAGES:
             self.record(stage, **({"confirmed_as": "admin-human"} if stage == "armed" else {}))
-        self.hooks = {"state": "unknown", "reason": onboarding.UNREADABLE}
+        self.hooks = UNLISTED_PLAN
         out = self.onboard()
         self.assertRegex(out, r"armed\s+confirmed, unverified")
         self.assertIn("note: arm was confirmed as admin-human at ", out)
@@ -236,7 +240,7 @@ class Onboard(_Loop):
     def test_unseen_hooks_still_name_arm_when_no_arm_was_confirmed(self):
         for stage in STAGES[:-1]:
             self.record(stage)
-        self.hooks = {"state": "unknown", "reason": onboarding.UNREADABLE}
+        self.hooks = UNLISTED_PLAN
         out = self.onboard()
         self.assertRegex(out, r"armed\s+not_attempted")
         self.assertIn("hermes dk arm --loop widgets", self.next_line(out))
@@ -244,7 +248,7 @@ class Onboard(_Loop):
         # confirmation either, once the reader can no longer see them.
         self.hooks = "armed"
         self.record("armed", status="failed", confirmed_as="admin-human")
-        self.hooks = {"state": "unknown", "reason": onboarding.UNREADABLE}
+        self.hooks = UNLISTED_PLAN
         out = self.onboard()
         self.assertNotIn("unverified", out)
         self.assertIn("hermes dk arm --loop widgets", self.next_line(out))
@@ -253,6 +257,9 @@ class Onboard(_Loop):
         for stage in STAGES:
             self.record(stage, **({"confirmed_as": "admin-human"} if stage == "armed" else {}))
         for read in ({"state": "unknown", "reason": "Required loop hooks are missing."},
+                     # #2124 review F2: plan's shared reason without the failed-listing mark is
+                     # an empty or malformed listing the reader did see, never "unverified"
+                     {"state": "unknown", "reason": "Hook state could not be verified."},
                      {"state": "unknown", "reason": "Loop hooks are mixed or not correctly wired; "
                                                     "inspect them first."},
                      "unknown", "paused"):
@@ -270,7 +277,7 @@ class Onboard(_Loop):
     def test_an_earlier_stale_stage_outranks_an_unverified_arm(self):
         for stage in STAGES:
             self.record(stage, **({"confirmed_as": "admin-human"} if stage == "armed" else {}))
-        self.hooks = {"state": "unknown", "reason": onboarding.UNREADABLE}
+        self.hooks = UNLISTED_PLAN
         self.model = "model-b"
         out = self.onboard()
         self.assertRegex(out, r"armed\s+stale")

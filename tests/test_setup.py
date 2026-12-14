@@ -25,6 +25,10 @@ from test_shared_watchdog_job import FakeHermes  # noqa: E402
 from diaktoros import cli, config, runtime_detect  # noqa: E402
 from diaktoros.cli import checks as cli_checks  # noqa: E402
 
+# A plan whose hook listing itself failed: what a reader that can't list hooks gets (#2124).
+UNLISTED_PLAN = {"state": "unknown", "reason": "Hook state could not be verified.",
+                 "_unlisted": True}
+
 LOOP_ID = "setupwidgets"
 LOOP_FILE = t.LOOPS_DIR / f"{LOOP_ID}.json"
 
@@ -1747,11 +1751,10 @@ print(json.dumps({{"uninstall": removed, "init": installed[0], "said": said + in
 
     def test_a_confirmed_arm_the_reader_cannot_see_is_not_armed_again(self):
         """#2124: setup re-armed on every run when the reader couldn't list the hooks."""
-        from diaktoros import onboarding
         loop = self.installed()
         self.record_checks(loop)
         self.record(loop, "armed")
-        self.hooks = {"state": "unknown", "reason": onboarding.UNREADABLE}
+        self.hooks = UNLISTED_PLAN
         rc, out = self.setup_cli(*self.flags("--arm"))
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.ran, [], out)
