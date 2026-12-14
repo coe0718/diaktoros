@@ -12,7 +12,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "tests/query-core"
 QUERY_CORE_VERSION = "5.101.2"  # CI's HERMES_PINNED package-lock.json
-EXPECTED_TESTS = 261  # 199 fixture + 13 real-TanStack + 1 withheld-ruling-head (#1355) + 2 calm-refresh + 6 cancel (#1372) + 10 dependencies (#1301) + 2 stale-409 escalate/deps wording (#2149) + 4 health probe-failure attribution (#1150, #2393 F1) + 1 audit-role names (#2293) + 2 issue-seat retry and withheld heads (#1696) + 1 mixed issue-fixer retry targets (#2397) + 1 structured CI/provider/cap holds (#674) + 4 waivers and drawer dependencies (#1301) + 1 withheld run head (#2475) + 3 brace-delimited health status (#2538) + 7 retry answer per loop (#3037) + 2 seat turns and writing state (#3043) + 1 review grant in the drawer (#2607) + 1 socket hint gap (#3036)
+EXPECTED_TESTS = 263  # 199 fixture + 13 real-TanStack + 1 withheld-ruling-head (#1355) + 2 calm-refresh + 6 cancel (#1372) + 10 dependencies (#1301) + 2 stale-409 escalate/deps wording (#2149) + 4 health probe-failure attribution (#1150, #2393 F1) + 1 audit-role names (#2293) + 2 issue-seat retry and withheld heads (#1696) + 1 mixed issue-fixer retry targets (#2397) + 1 structured CI/provider/cap holds (#674) + 4 waivers and drawer dependencies (#1301) + 1 withheld run head (#2475) + 3 brace-delimited health status (#2538) + 7 retry answer per loop (#3037) + 2 seat turns and writing state (#3043) + 1 review grant in the drawer (#2607) + 2 socket hint gap and removal (#3036) + 1 socket request counts (#3036)
 REQUIRED_REAL_TESTS = (
     *("health real TanStack fallback dedupes concurrent observers and remount; manual refresh recovers: " + reason
       for reason in ("caller", "unreachable")),
@@ -23,6 +23,7 @@ REQUIRED_REAL_TESTS = (
     "socket real TanStack: shared page and pane refresh once through REST, reconnect repairs missed changes",
     "socket real TanStack: OAuth no-op retains built-in polling",
     "socket real TanStack: disconnected retains built-in polling",
+    "socket real TanStack: REST reads before and after the hint split for idle, a worker burst and a config edit",
 )
 
 

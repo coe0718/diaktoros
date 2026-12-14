@@ -116,7 +116,7 @@ Hermes frontend/Electron dependency tree. Run the same two commands above from
 the plugin root in a disposable development checkout. Installation needs registry
 access; execution uses local fixtures only. The runner sets the ESM entry itself,
 ignores ambient package/plugin overrides and Node injection options, and requires
-261 executed passes (13 of them named real-cache cases), zero skips/TODOs,
+263 executed passes (14 of them named real-cache cases), zero skips/TODOs,
 and matching TAP plan/summary counts. A mounted-page SDK adapter connects the
 production Health/useHealth call directly to QueryObserver subscriptions: concurrent
 pages, fresh remounts, loop selection, fallback and Retry run without injecting a
@@ -155,13 +155,18 @@ again. Only server-query namespaces are invalidated; the client-only focus key
 is untouched. SDK reconnect/backoff and profile switching remain host-owned.
 
 What a hint refreshes depends on the view (#3036). Live views (`now`, `overview`,
-`pr`, `records`) refresh on every hint. Config views (`loops`, `settings`, `hooks`)
-refresh on the first hint and then at most once per 30 seconds (`HINT_GAP_MS`);
-a hint inside that gap is refreshed when it ends, so a config edit still shows
-within 30 seconds and none is dropped. `stats` is never hint-refreshed: its
-60-second poll and Refresh button cover it. A worker writing steadily sends one
-hint per 5 seconds, so over two minutes the config views now refresh 5 times
-instead of 24 and stats 0 times instead of 24.
+`pr`, `records`) and loop discovery (`loops`) refresh on every hint: a hint may be
+a removed or broken loop, and controls must not act on the old discovery read.
+`settings` and `hooks` refresh on the first hint and then at most once per 30
+seconds (`HINT_GAP_MS`); a hint inside that gap is refreshed when it ends, so an
+edit still shows within 30 seconds and none is dropped. `stats` is never
+hint-refreshed: its 60-second poll and Refresh button cover it. `loops` polls
+every 60 seconds and `settings` every 120, so a client with no socket still sees
+config changes. Measured over two minutes of a mounted page with the real query
+cache (`socket real TanStack: REST reads before and after the hint split`): a worker
+burst (one hint per 5 seconds) went from 168 reads to 108, with stats 24 to 2,
+settings 24 to 5 and hooks 24 to 5; idle went from 22 to 25 and one config edit
+from 25 to 27, the cost of the new loops and settings polls.
 
 While at least one socket is connected, one scanner per app/home samples file
 metadata every second: ledger and WAL (not reader-mutated SHM), loop configs,
@@ -179,8 +184,8 @@ leaving cancels and joins the scanner, including in-flight thread IO; server
 cancellation also joins socket tasks. Unavailable metadata cannot establish
 view availability: REST and existing stale/unavailable states remain decisive.
 
-Polling is always retained: now/overview/hooks every 30 seconds and stats every
-60 seconds, with other views retaining their existing on-demand refresh behavior.
+Polling is always retained: now/overview/hooks every 30 seconds, stats and loops
+every 60 seconds and settings every 120 seconds, with other views retaining their existing on-demand refresh behavior.
 OAuth, absent/no-op socket transports (the supported SDK always provides `ctx.socket`), refused auth, host-isolated plugin APIs
 (which currently lack WebSocket forwarding, including secondary profiles), and disconnects degrade to
 existing polling/on-demand reads. There is no new realtime-freshness guarantee.

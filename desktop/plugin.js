@@ -59,12 +59,14 @@ let rest = null
 let storage = null
 let disposeRegistration = null
 // What a socket hint refreshes (#3036). The hint does not say what changed, and while a worker
-// runs one comes every 5 s. The views a run changes follow every hint. Config, settings and
-// hooks change rarely: a hint refreshes them at once, then at most once per HINT_GAP_MS, with a
-// hint inside that gap answered when it ends, never dropped. Stats has its minute poll and
-// Refresh. Never the client focus handoff or the doctor sweep (token/GitHub diagnostics).
-const HINT_QUERIES = ['now', 'overview', 'pr', 'records']
-const GAPPED_QUERIES = ['loops', 'settings', 'hooks']
+// runs one comes every 5 s. The views a run changes follow every hint, and so does loop
+// discovery: a hint may be a removed or broken loop, and controls must not act on the old read.
+// Settings and hooks change rarely: a hint refreshes them at once, then at most once per
+// HINT_GAP_MS, with a hint inside that gap answered when it ends, never dropped. Stats has its
+// minute poll and Refresh. Loops and settings also poll, for a client with no socket.
+// Never the client focus handoff or the doctor sweep (token/GitHub diagnostics).
+const HINT_QUERIES = ['now', 'overview', 'pr', 'records', 'loops']
+const GAPPED_QUERIES = ['settings', 'hooks']
 const HINT_GAP_MS = 30000
 // The status chip reports the loop it highlights and the page must open that loop, but the SDK
 // hands a route's render no location. Both halves live in this one file and share the app's query
@@ -89,7 +91,7 @@ function useLoops() {
     if (!Array.isArray(data?.loops) || data.loops.some(loop => !loop || typeof loop.id !== 'string' || !loop.id ||
       (loop.unreadable !== undefined && typeof loop.unreadable !== 'boolean'))) throw invalidResponse('loops')
     return data
-  }, staleTime: 60000 })
+  }, staleTime: 60000, refetchInterval: 60000 })
 }
 
 function useNow(loop) {
@@ -1210,7 +1212,7 @@ function settingValue(key, value) {
 
 function Settings() {
   const query = useQuery({ queryKey: [ID, 'settings'], queryFn: async () => validateSettings(await call('/settings')),
-    staleTime: 120000, refetchOnWindowFocus: false })
+    staleTime: 120000, refetchInterval: 120000, refetchOnWindowFocus: false })
   const state = useViewState(query, !!query.data && !Object.keys(query.data.plugin.schema).length && !query.data.loops.length)
   const p = query.data?.plugin
   const row = (label, value) => jsxs('div', { className: 'flex min-w-0 flex-col gap-1', children: [
