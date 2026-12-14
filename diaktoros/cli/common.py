@@ -457,6 +457,15 @@ def _install_hooks(loop: dict, token_login: str | None, active: bool = False,
         if not url or not secret:
             raise config.ConfigError(f"route {route_name!r} needs a valid webhook URL and secret before installing hooks")
         hooks.append((events, url, secret))
+    from .. import onboarding_record    # #2124 F1: no recorded arm outlives a hook it didn't see
+    # round 4: one hook change, so no arm, pause or uninstall of the loop runs meanwhile
+    with onboarding_record.hook_change(loop, "hooks were created (init or a route repair)"):
+        return _create_hooks(loop, token_login, active, hooks)
+
+
+def _create_hooks(loop: dict, token_login: str | None, active: bool, hooks: list) -> list[str]:
+    """POST each of ``hooks`` (``(events, url, secret)``); any failure, or Ctrl-C, takes back
+    the ones created (``hook_rollback``)."""
     baseline = _hook_listing(loop, token_login, require_active=False)
     created = []
     try:

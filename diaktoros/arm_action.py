@@ -273,7 +273,15 @@ def plan(loop: dict, token_login: str | None = None) -> dict:
     if config.hookless(loop):
         return _app_ingress_plan(loop, result)
     try:
-        hooks = _common()._hook_listing(loop, token_login, require_active=False)
+        common = _common()
+        try:
+            hooks = common._hook_listing(loop, token_login, require_active=False)
+        except Exception as exc:
+            # #2124 review F2: the request for the list itself failed (refused, not found, a
+            # transport error), as opposed to a listing that came back invalid or empty.
+            if not isinstance(exc, common.HookAccessError) or gh.last_error():
+                result['_unlisted'] = True
+            raise
         names = _common()._routes_of(loop)
         seats = {names[role]: role for role in config.hook_roles(loop) if names.get(role)}
         wanted = tuple(seats)
@@ -341,13 +349,31 @@ def public_plan(plan: dict) -> dict:
 
 
 def confirmed_perform(loop: dict, action: str, confirmation: str) -> dict:
-    """Re-read identity before writing; always project observed state after any partial action."""
+    """Re-read identity before writing; always project observed state after any partial action.
+    One hook change of the loop, from that read to the read back (#2124 review round 4, F1):
+    ``onboarding_record.HookChangeBusy`` while another is in progress, and nothing changes."""
+    from . import onboarding_record
+    with onboarding_record.hook_change_lock(loop):
+        before = _confirmed(loop, action, confirmation)
+        # #2124 review F1: an earlier arm's confirmation is superseded before the hooks change;
+        # if that can't be written, ArmRecordUnwritable reaches the caller and nothing changes.
+        onboarding_record.invalidate_arm(loop, f'a Desktop {action} changed the hooks')
+        return _confirmed_change(loop, action, before)
+
+
+def _confirmed(loop: dict, action: str, confirmation: str) -> dict:
+    """The plan ``confirmation`` was issued for, read again; ``StaleConfirmation`` if not."""
     before = plan(loop)
     expected = before['confirmation']
     if (not before['eligible'] or not expected or
             not hmac.compare_digest(expected, confirmation) or
             action != ('pause' if before['state'] == 'armed' else 'resume')):
         raise StaleConfirmation('Hook confirmation is stale or unavailable; read hook state again.')
+    return before
+
+
+def _confirmed_change(loop: dict, action: str, before: dict) -> dict:
+    """The confirmed pause or resume, once the record's arm is superseded (#2124 review F1)."""
     ok = False
     try:
         _, ok = perform(loop, action == 'resume', hooks=before['_hooks'])

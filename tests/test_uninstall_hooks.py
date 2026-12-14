@@ -254,6 +254,99 @@ class UninstallRefusalTest(Base):
         self.assertIn("another origin (https://other.example", out)
 
 
+    def recorded_arm(self) -> pathlib.Path:
+        """A fresh install with a confirmed arm in its onboarding record (#2124)."""
+        from diaktoros import onboarding
+        self.fresh_install()
+        record = onboarding.path(config.load_id("widgets"))
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(json.dumps({"version": 1, "stages": {"armed": {
+            "status": "passed", "at": "2026-12-01T00:00:00Z", "command": "hermes dk arm",
+            "summary": "confirmed", "checks": {}, "fingerprint": "f", "rules": "r",
+            "confirmed_as": "owner"}}}))
+        return record
+
+    def test_a_refused_uninstall_leaves_no_recorded_arm_trusted(self):
+        """#2124 review round 3, F4: uninstall supersedes a recorded arm before deleting hooks,
+        so one that stops partway (GitHub refuses a DELETE) leaves `armed` failed."""
+        record = self.recorded_arm()
+        self.world(hook_write_denied=[t.READ_LOGIN])
+        rc, out = self.cli("uninstall", "--loop", "widgets")
+        self.assertEqual(rc, 2, out)
+        self.assertTrue(LOOP_FILE.exists())
+        armed = json.loads(record.read_text())["stages"]["armed"]
+        self.assertEqual(armed["status"], "failed", armed)
+        self.assertIn("superseded: `uninstall` deleted the hooks", armed["summary"])
+
+    def test_no_hook_is_deleted_when_the_recorded_arm_cannot_be_superseded(self):
+        """#2124 review round 3, F4: when the record can't be updated, uninstall refuses before
+        deleting anything (as `arm` does), so a partial removal can never leave the old
+        confirmation trusted; the record still describes hooks nobody touched."""
+        import types
+        from unittest.mock import patch
+        from diaktoros import onboarding
+        from diaktoros import util as real_util
+        record = self.recorded_arm()
+        stored, ids = record.read_text(), sorted(hook["id"] for hook in self.hooks())
+
+        def refused(*_a, **_k):
+            raise OSError(28, "No space left on device")
+        with patch.object(onboarding, "util", types.SimpleNamespace(
+                now_iso=real_util.now_iso, atomic_write=refused)):
+            rc, out = self.cli("uninstall", "--loop", "widgets")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("refused: uninstall stopped", out)
+        self.assertIn("could not be updated before changing the hooks", out)
+        self.assertIn("no hook was changed", out)
+        self.assertEqual(sorted(hook["id"] for hook in self.hooks()), ids)
+        self.assertTrue(LOOP_FILE.exists())
+        self.assertEqual(record.read_text(), stored)
+        self.assertIn("hermes dk uninstall --loop widgets", out)
+
+    def test_a_hook_lock_that_cannot_be_opened_refuses_the_uninstall(self):
+        """#2124 review round 6, F5: ENOSPC opening the hook-change lock is a refusal (exit 2,
+        nothing deleted, the record untouched), not a raw OSError out of uninstall."""
+        import os as real_os
+        import types
+        from unittest.mock import patch
+        from diaktoros import onboarding_record
+        record = self.recorded_arm()
+        stored, ids = record.read_text(), sorted(hook["id"] for hook in self.hooks())
+
+        def no_space(*_a, **_k):
+            raise OSError(28, "No space left on device")
+        fake_os = types.SimpleNamespace(open=no_space, close=real_os.close, O_CREAT=real_os.O_CREAT,
+                                        O_RDWR=real_os.O_RDWR)
+        with patch.object(onboarding_record, "os", fake_os):
+            rc, out = self.cli("uninstall", "--loop", "widgets")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("hook-change lock for loop widgets could not be taken", out)
+        self.assertIn("No space left on device", out)
+        self.assertEqual(sorted(hook["id"] for hook in self.hooks()), ids)
+        self.assertTrue(LOOP_FILE.exists())
+        self.assertEqual(record.read_text(), stored)
+
+    def test_an_arm_started_inside_an_uninstall_changes_nothing(self):
+        """#2124 review round 4, F1: uninstall supersedes the record, then deletes the hooks.
+        An arm begun in between (here at the start of the deletion) is refused before it
+        writes anything, so it can't record `passed` over hooks about to be deleted."""
+        from unittest.mock import patch
+        record = self.recorded_arm()
+        real, nested = cli_lifecycle._delete_loop_hooks, []
+
+        def delete(loop, login):
+            nested.append(self.cli("arm", "--loop", "widgets"))
+            nested.append(json.loads(record.read_text())["stages"]["armed"]["status"])
+            return real(loop, login)
+        with patch.object(cli_lifecycle, "_delete_loop_hooks", delete):
+            rc, out = self.cli("uninstall", "--loop", "widgets")
+        self.assertEqual(rc, 0, out)
+        (arm_rc, arm_out), status = nested
+        self.assertEqual(arm_rc, 1, arm_out)
+        self.assertIn("another hook change for loop widgets is in progress", arm_out)
+        self.assertEqual(status, "failed")         # the uninstall's supersede, untouched
+        self.assertEqual(self.hooks(), [])
+
     def test_the_honest_branch_is_keyed_on_structure_not_prose(self):
         # #131(1): _uninstall_refused chose its remedy by pattern-matching the reason's *wording*
         # (``reason.startswith("could not confirm the deletion of hook")``). Rewording the emitter

@@ -110,13 +110,14 @@ def print_onboarding(loop: dict, rows: dict, pr: int | None = None) -> None:
     Shared by ``onboard`` and the end of ``setup`` (#1618); it reads, runs and writes nothing."""
     print(f"[{loop['id']}] onboarding for {loop['repo']} (read-only: nothing was checked or written)")
     for stage, row in rows.items():
-        print(f"  {stage:<10} {row['status']}")
+        print(f"  {stage:<10} " + ("confirmed, unverified" if row.get("unverified")
+                                   else row["status"]))
         if row["at"] or row["command"]:
             print(f"      recorded {row['at'] or '(no time)'} by `{row['command'] or '(no command)'}`")
         if row["summary"]:
             print(f"      {row['summary']}")
         if row["reason"]:
-            print(f"      changed: {row['reason']}")
+            print(f"      {'note' if row.get('unverified') else 'changed'}: {row['reason']}")
     step = onboarding.next_step(loop, rows, pr)
     if step is None:
         print("next: nothing, every stage passed")
@@ -200,20 +201,34 @@ def cmd_arm(args) -> int:
         return 2
     failed = []
     for loop in loops:
-        lines, ok = arm_action.perform(loop, not args.pause, args.admin_token,
-                                       held_as=getattr(args, "held_as", "") or "")
-        for line in lines:
-            print(f"[{loop['id']}] {line}")
-        if not ok:
+        try:
+            if not _arm_one(args, loop):
+                failed.append(loop["id"])
+        except onboarding_record.HookChangeRefused as exc:     # nothing was changed
+            print(f"[{loop['id']}] not {'paused' if args.pause else 'armed'}: {exc}")
             failed.append(loop["id"])
-        onboarding_record.record_arm(
-            loop, pause=args.pause, ok=ok, login=args.admin_token or None,
-            say=lambda text, lid=loop["id"]: print(f"[{lid}] {text.strip()}"))
     if failed:
         print(f"{'pause' if args.pause else 'arm'} NOT confirmed for: {', '.join(failed)} "
               "— the lines above show what GitHub reports now")
         return 1
     return 0
+
+
+def _arm_one(args, loop: dict) -> bool:
+    """Arm or pause one loop as one hook change (#2124 review round 4, F1): its supersede
+    before the hooks change (never after), the PATCHes, and the fresh read it records, with no
+    other hook change of the loop in between. True when GitHub confirmed it."""
+    with onboarding_record.hook_change(
+            loop, f"`arm{' --pause' if args.pause else ''}` changed the hooks",
+            create=not args.pause) as generation:
+        lines, ok = arm_action.perform(loop, not args.pause, args.admin_token,
+                                       held_as=getattr(args, "held_as", "") or "")
+        for line in lines:
+            print(f"[{loop['id']}] {line}")
+        onboarding_record.record_arm(
+            loop, pause=args.pause, ok=ok, login=args.admin_token or None, generation=generation,
+            say=lambda text, lid=loop["id"]: print(f"[{lid}] {text.strip()}"))
+    return ok
 
 
 def cmd_protect(args) -> int:

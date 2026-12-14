@@ -16,6 +16,10 @@ from test_reader_identity import _Loop  # noqa: E402
 from diaktoros import config, gh, onboarding, seat_model  # noqa: E402
 from diaktoros.cli import checks as cli_checks, identity_command  # noqa: E402
 
+# A plan whose hook listing itself failed: what a reader that can't list hooks gets (#2124).
+UNLISTED_PLAN = {"state": "unknown", "reason": "Hook state could not be verified.",
+                 onboarding.UNLISTED: True}
+
 HEAD = "a" * 40
 _REAL = {"_live_head": onboarding._live_head, "_hook_state": onboarding._hook_state}
 STAGES = onboarding.STAGES
@@ -217,6 +221,67 @@ class Onboard(_Loop):
         (self.root / "k.pem").write_text("app-key-for-the-stubbed-jwt")
         return dict(self.loop, read_token="reader-app",
                     apps={"reader-app": {"app_id": 7, "key_file": str(self.root / "k.pem")}})
+
+    def test_a_confirmed_arm_the_reader_cannot_see_is_named_not_re_armed(self):
+        """#2124: after `arm --admin-token`, a reader that can't list hooks never confirms the
+        recorded arm, and onboard used to name `arm` again on every read. It now says the arm was
+        confirmed and by whom, and that onboard cannot verify it as the reader."""
+        for stage in STAGES:
+            self.record(stage, **({"confirmed_as": "admin-human"} if stage == "armed" else {}))
+        self.hooks = UNLISTED_PLAN
+        out = self.onboard()
+        self.assertRegex(out, r"armed\s+confirmed, unverified")
+        self.assertIn("note: arm was confirmed as admin-human at ", out)
+        self.assertIn("onboard cannot verify it as the reader, which can't list the hooks", out)
+        line = self.next_line(out)
+        self.assertNotIn("hermes dk arm", line)
+        self.assertIn("next: nothing to run: arm was confirmed as admin-human", line)
+
+    def test_unseen_hooks_still_name_arm_when_no_arm_was_confirmed(self):
+        for stage in STAGES[:-1]:
+            self.record(stage)
+        self.hooks = UNLISTED_PLAN
+        out = self.onboard()
+        self.assertRegex(out, r"armed\s+not_attempted")
+        self.assertIn("hermes dk arm --loop widgets", self.next_line(out))
+        # An arm recorded but not confirmed (failed, with the hooks readable then) is no
+        # confirmation either, once the reader can no longer see them.
+        self.hooks = "armed"
+        self.record("armed", status="failed", confirmed_as="admin-human")
+        self.hooks = UNLISTED_PLAN
+        out = self.onboard()
+        self.assertNotIn("unverified", out)
+        self.assertIn("hermes dk arm --loop widgets", self.next_line(out))
+
+    def test_hooks_the_reader_sees_missing_or_mixed_still_name_arm(self):
+        for stage in STAGES:
+            self.record(stage, **({"confirmed_as": "admin-human"} if stage == "armed" else {}))
+        for read in ({"state": "unknown", "reason": "Required loop hooks are missing."},
+                     # #2124 review F2: plan's shared reason without the failed-listing mark is
+                     # an empty or malformed listing the reader did see, never "unverified"
+                     {"state": "unknown", "reason": "Hook state could not be verified."},
+                     {"state": "unknown", "reason": "Loop hooks are mixed or not correctly wired; "
+                                                    "inspect them first."},
+                     "unknown", "paused"):
+            with self.subTest(read=read):
+                self.hooks = read
+                out = self.onboard()
+                self.assertRegex(out, r"armed\s+stale")
+                self.assertNotIn("unverified", out)
+                self.assertIn("hermes dk arm --loop widgets", self.next_line(out))
+        self.hooks = {"state": "armed", "reason": "All loop hooks are armed."}
+        out = self.onboard()
+        self.assertRegex(out, r"armed\s+passed")
+        self.assertIn("next: nothing", self.next_line(out))
+
+    def test_an_earlier_stale_stage_outranks_an_unverified_arm(self):
+        for stage in STAGES:
+            self.record(stage, **({"confirmed_as": "admin-human"} if stage == "armed" else {}))
+        self.hooks = UNLISTED_PLAN
+        self.model = "model-b"
+        out = self.onboard()
+        self.assertRegex(out, r"armed\s+stale")
+        self.assertIn("hermes dk selftest --loop widgets", self.next_line(out))
 
     def test_a_pat_reader_reads_the_pr_and_the_hooks_with_gets_only(self):
         out, sent, violations = self.onboard_over_the_transport(self.loop)

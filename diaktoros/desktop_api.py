@@ -95,10 +95,20 @@ def hooks_action_view(loop_id: str | None, action: str, confirmation: str) -> di
             any(c not in '0123456789abcdef' for c in confirmation)):
         raise HookRequest('A valid hook confirmation is required.')
     loop = _hooks_loop(loop_id)
+    from . import onboarding_record
     try:
         return arm_action.confirmed_perform(loop, action, confirmation)
     except arm_action.StaleConfirmation:
         raise Conflict('Hook confirmation is stale or unavailable; read hook state again.') from None
+    except onboarding_record.ArmRecordUnwritable:     # #2124 review F1: nothing was changed
+        raise Conflict('The onboarding record could not be updated before changing the hooks; '
+                       'no hook was changed. Check the loop state directory, then retry.') from None
+    except onboarding_record.HookChangeBusy:          # #2124 review round 4, F1: nor here
+        raise Conflict('Another hook change for this loop is in progress; no hook was changed. '
+                       'Read hook state again once it finishes.') from None
+    except onboarding_record.HookChangeUnlocked:      # #2124 review round 5, F1: nor here
+        raise Conflict('The hook-change lock could not be taken; no hook was changed. Check the '
+                       'loop state directory, then retry.') from None
 
 
 def _action_target(loop_id, action, pr, seat, on=None):

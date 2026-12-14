@@ -33,6 +33,7 @@ import contextlib
 import fcntl
 import hashlib
 import json
+from secrets import token_hex
 from pathlib import Path
 
 from . import config, hostdirs, prompts, util
@@ -269,14 +270,27 @@ HOOK_STATES = ("armed", "paused")
 
 
 class HookStateUnknown(Exception):
-    """The hooks' state could not be verified; there is nothing to fingerprint."""
+    """The hooks' state could not be verified; there is nothing to fingerprint. ``unreadable``:
+    the read could not see the hooks at all (a reader that can't list them), as opposed to
+    hooks it saw missing, mixed or miswired (#2124)."""
+
+    def __init__(self, message: str, unreadable: bool = False):
+        super().__init__(message)
+        self.unreadable = unreadable
 
 
-def _hook_state(loop: dict) -> str:
-    """The hooks' state read as the reader (``onboard`` takes no ``--admin-token``): a reader
-    that cannot list hooks reads ``unknown``, so a recorded ``armed`` stage shows ``stale``."""
+# ``arm_action.plan`` marks a plan whose hook listing itself failed (refused, not found, or a
+# transport error) with this private key. Its reason is shared with an empty or malformed listing,
+# so the reason never says it (#2124 review F2).
+UNLISTED = "_unlisted"
+
+
+def _hook_state(loop: dict) -> dict:
+    """The hooks' plan read as the reader (``onboard`` takes no ``--admin-token``): a reader
+    that cannot list hooks reads ``unknown``. A recorded ``armed`` stage then shows ``stale``,
+    and a confirmed arm says so instead of naming ``arm`` again (#2124)."""
     from . import arm_action
-    return str(arm_action.plan(loop).get("state") or "unknown")
+    return arm_action.plan(loop)
 
 
 def fingerprint(loop: dict, stage: str, *, pr: tuple | None = None,
@@ -312,9 +326,12 @@ def fingerprint(loop: dict, stage: str, *, pr: tuple | None = None,
             raise ValueError("no usable PR head: nothing to fingerprint")
         facts = {"pr": pr[0], "head": pr[1], "prompt": prompts.revision("reviewer")}
     elif stage == "armed":
-        state = (hook_state or _hook_state)(loop)
+        read = (hook_state or _hook_state)(loop)     # a plan, or its state alone
+        state = str((read.get("state") if isinstance(read, dict) else read) or "unknown")
         if state not in HOOK_STATES:
-            raise HookStateUnknown(f"hook state is {state!r}, not one of {', '.join(HOOK_STATES)}")
+            raise HookStateUnknown(
+                f"hook state is {state!r}, not one of {', '.join(HOOK_STATES)}",
+                unreadable=isinstance(read, dict) and read.get(UNLISTED) is True)
         facts = {"hooks": state}
     else:
         raise ValueError(f"unknown onboarding stage {stage!r}")
@@ -407,7 +424,8 @@ def _redactor(loop: dict, runtime_file: Path, seats: dict, stage: str, secrets=(
 
 def record(loop: dict, stage: str, status: str, command: str, summary: str, *,
            checks=None, pr: tuple | None = None, runtime_file: Path | None = None,
-           resolver=None, hook_state=None, secrets=(), inputs: str | None = None) -> dict:
+           resolver=None, hook_state=None, secrets=(), inputs: str | None = None,
+           confirmed_as: str = "", generation: str | None = None) -> dict:
     """Store ``stage``'s result with the fingerprint of its inputs as they are now.
 
     ``inputs`` is the fingerprint the caller took before its checks ran (``fingerprint_now``);
@@ -425,7 +443,7 @@ def record(loop: dict, stage: str, status: str, command: str, summary: str, *,
     ``failed`` (never ``passed``) with a fingerprint that matches nothing, and so is a ``model``
     result when any seat's model does not resolve. Recording a stage
     against other inputs than its previous entry (or with no fingerprint) marks the later
-    entries ``invalidated``; a stage's first record does not.
+    entries ``invalidated``; a stage's first record does not. For ``generation`` see ``_store``.
     Returns the stored entry.
     """
     if stage not in STAGES:
@@ -460,18 +478,87 @@ def record(loop: dict, stage: str, status: str, command: str, summary: str, *,
              "fingerprint": prints, "rules": rules(stage)}
     if pr:
         entry["pr"] = int(pr[0])
-    _store(loop, stage, entry)
+    if stage == "armed" and confirmed_as:
+        entry["confirmed_as"] = _one_line(confirmed_as, redact, withheld)[:100]
+    _store(loop, stage, entry, generation)
     return entry
 
 
-def _store(loop: dict, stage: str, entry: dict) -> None:
+GENERATION = "arm_generation"    # the record's top-level token, renewed before every hook change
+
+
+class ArmSuperseded(Exception):
+    """An ``armed`` result whose hooks changed again after its own ``supersede_armed``: another
+    arm, a pause or a hook creation began meanwhile, so the result is not stored (#2124 r3 F1)."""
+
+
+def supersede_armed(loop: dict, why: str, *, create: bool = False) -> str:
+    """Before a hook change: store a recorded ``armed`` as ``failed``, naming ``why``, so no
+    earlier confirmation outlives the change (#2124 review F1, F3), and renew the record's
+    ``GENERATION``; returns the new token. ``record(..., generation=token)`` stores ``armed``
+    only while the token is still the record's, so an arm whose fresh read raced a later pause
+    (or arm) never overwrites that change's supersede (#2124 round 3 F1). Strict, unlike
+    ``record``'s callers: a record that exists but can't be read, or this write failing,
+    raises, and the caller changes no hook. A malformed record is written anew with no stage; a
+    missing one only with ``create`` (``arm``, whose token needs a record to be checked
+    against). Any other change leaves it missing, so an init taken back leaves no record: with
+    no record, no arm is between its supersede and its record (that supersede made one), and
+    a record removed under an arm reads as superseded. ``armed`` is the last stage."""
+    token = token_hex(16)
+    with _locked(loop):
+        try:
+            data = json.loads(path(loop).read_text())
+        except FileNotFoundError:
+            if not create:
+                return token
+            data = {}
+        except ValueError:
+            data = {}
+        stages = data.get("stages") if isinstance(data, dict) else None
+        stages = stages if isinstance(stages, dict) else {}
+        before = stages.get("armed")
+        if isinstance(before, dict):
+            stages["armed"] = {
+                **{k: v for k, v in before.items() if k != "confirmed_as"},
+                "status": FAILED, "at": util.now_iso(), "fingerprint": "",
+                "command": f"hermes dk arm --loop {loop.get('id') or '<id>'}",
+                "summary": " ".join(f"superseded: {why} after the arm recorded at "
+                                    f"{before.get('at') or '?'}".split())[:_SUMMARY_MAX]}
+        _write(loop, stages, token)
+    return token
+
+
+def _write(loop: dict, stages: dict, generation) -> None:
+    """The record's file: ``stages``, and ``generation`` (``GENERATION``) when there is one."""
+    data = {"version": 1, "stages": stages}
+    if isinstance(generation, str) and generation:
+        data[GENERATION] = generation
+    util.atomic_write(path(loop), json.dumps(data, indent=2, sort_keys=True) + "\n", mode=0o600)
+
+
+def _generation(loop: dict):
+    """The record's current ``GENERATION``; ``None`` when there is none or it can't be read."""
+    try:
+        data = json.loads(path(loop).read_text())
+    except (OSError, ValueError):
+        return None
+    return data.get(GENERATION) if isinstance(data, dict) else None
+
+
+def _store(loop: dict, stage: str, entry: dict, generation: str | None = None) -> None:
     """Write ``entry`` as ``stage``'s result, under the record's lock.
 
     When the entry has no fingerprint, or one other than the stage's previous entry, every
     later stage's entry is marked ``invalidated``; a stage's first record invalidates nothing.
+    With ``generation`` (``supersede_armed``'s token), raises ``ArmSuperseded`` and writes
+    nothing unless it is still the record's. The record's own token is kept either way.
     """
     prints = entry["fingerprint"]
     with _locked(loop):
+        current = _generation(loop)
+        if generation is not None and current != generation:
+            raise ArmSuperseded("the hooks were changed again (another arm, a pause or a hook "
+                                "creation) after this arm began, so its read is not current")
         stages = _load(loop)
         before = stages.get(stage)
         stages[stage] = entry
@@ -481,8 +568,7 @@ def _store(loop: dict, stage: str, entry: dict) -> None:
             for later in STAGES[STAGES.index(stage) + 1:]:
                 if isinstance(stages.get(later), dict):
                     stages[later]["invalidated"] = True
-        util.atomic_write(path(loop), json.dumps({"version": 1, "stages": stages},
-                                                 indent=2, sort_keys=True) + "\n", mode=0o600)
+        _write(loop, stages, current)
     return entry
 
 
@@ -527,11 +613,15 @@ def inspect(loop: dict, *, runtime_file: Path | None = None, resolver=None, pr_h
                    command=str(entry.get("command") or ""),
                    summary=str(entry.get("summary") or ""),
                    pr=entry["pr"] if type(entry.get("pr")) is int else None)
+        unseen = False
         if entry.get("invalidated") is True:
             own = "an earlier stage was re-recorded against other inputs since this was recorded"
         else:
-            own = _change(loop, stage, entry, runtime_file, resolver, pr_head, hook_state)
+            own, unseen = _change(loop, stage, entry, runtime_file, resolver, pr_head, hook_state)
         row.update(own=STALE if own else entry["status"], cause=first)
+        if unseen and not cause and entry["status"] == PASSED:
+            row["unverified"] = True                 # a confirmed arm the reader can't see (#2124)
+            own = _unverified(entry)
         reason = f"{first} is stale, and this was shown against it" if cause else own
         if reason:
             row.update(status=STALE, reason=reason)
@@ -553,32 +643,43 @@ def read(loop: dict, *, runtime_file: Path | None = None, resolver=None, pr_head
     return {stage: row["status"] for stage, row in rows.items()}
 
 
-def _change(loop, stage, entry, runtime_file, resolver, pr_head, hook_state) -> str:
-    """``""`` while ``stage``'s inputs still hash to its recorded fingerprint, else what changed.
+def _change(loop, stage, entry, runtime_file, resolver, pr_head, hook_state) -> tuple:
+    """``("", False)`` while ``stage``'s inputs still hash to its recorded fingerprint, else
+    ``(what changed, unseen)``; ``unseen`` when the hooks could not be read at all (#2124).
     Anything that cannot be compared counts as changed."""
     if not entry["fingerprint"]:
-        return f"{stage} was recorded with inputs that could not be verified, so it is never current"
+        return (f"{stage} was recorded with inputs that could not be verified, so it is never "
+                "current", False)
     if entry.get("rules") != rules(stage):
         return (f"{stage} was recorded under other rules for which checks count (an older "
-                "diaktoros), so it is checked again")
+                "diaktoros), so it is checked again", False)
     pr = None
     if stage == "live_turn":
         number = entry.get("pr")
         if type(number) is not int:
-            return "live_turn has no PR number recorded"
+            return "live_turn has no PR number recorded", False
         try:
             pr = (number, (pr_head or _live_head)(loop, number))
         except Exception:
-            return f"PR #{number}'s head could not be read"
+            return f"PR #{number}'s head could not be read", False
     try:
         now = fingerprint(loop, stage, pr=pr, runtime_file=runtime_file, resolver=resolver,
                           hook_state=hook_state)
-    except (HookStateUnknown, SeatUnresolved, CredentialUnreadable, ValueError) as exc:
-        return f"{stage} fingerprint cannot be computed now ({exc})"
+    except HookStateUnknown as exc:
+        return f"{stage} fingerprint cannot be computed now ({exc})", exc.unreadable
+    except (SeatUnresolved, CredentialUnreadable, ValueError) as exc:
+        return f"{stage} fingerprint cannot be computed now ({exc})", False
     except Exception as exc:
-        return f"{stage} fingerprint cannot be computed now ({type(exc).__name__})"
-    return "" if now == entry["fingerprint"] else (
-        f"{stage} fingerprint changed ({_INPUTS[stage]})")
+        return f"{stage} fingerprint cannot be computed now ({type(exc).__name__})", False
+    return ("" if now == entry["fingerprint"] else
+            f"{stage} fingerprint changed ({_INPUTS[stage]})", False)
+
+
+def _unverified(entry: dict) -> str:
+    """What ``onboard`` says of a confirmed arm whose hooks the reader can't list (#2124)."""
+    who = str(entry.get("confirmed_as") or "") or "an earlier `arm`"
+    return (f"arm was confirmed as {who} at {entry.get('at') or '(no time)'}; onboard cannot "
+            "verify it as the reader, which can't list the hooks")
 
 
 # -- the next command ----------------------------------------------------------------------
@@ -600,6 +701,8 @@ def next_step(loop: dict, rows: dict, pr: int | None = None) -> tuple | None:
     ``pr`` is the PR a ``live_turn`` command names; without it the stage's recorded PR, else
     the placeholder ``N``."""
     for stage in STAGES:
+        if rows[stage].get("unverified"):            # confirmed, unseen: nothing to run (#2124)
+            return stage, "nothing to run: " + rows[stage]["reason"], "no command"
         if rows[stage]["status"] != PASSED:
             template, label = NEXT_COMMAND[stage]
             number = pr or rows[stage]["pr"] or "N"
