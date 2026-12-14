@@ -492,20 +492,27 @@ class ArmSuperseded(Exception):
     arm, a pause or a hook creation began meanwhile, so the result is not stored (#2124 r3 F1)."""
 
 
-def supersede_armed(loop: dict, why: str) -> str:
+def supersede_armed(loop: dict, why: str, *, create: bool = False) -> str:
     """Before a hook change: store a recorded ``armed`` as ``failed``, naming ``why``, so no
     earlier confirmation outlives the change (#2124 review F1, F3), and renew the record's
     ``GENERATION``; returns the new token. ``record(..., generation=token)`` stores ``armed``
     only while the token is still the record's, so an arm whose fresh read raced a later pause
     (or arm) never overwrites that change's supersede (#2124 round 3 F1). Strict, unlike
     ``record``'s callers: a record that exists but can't be read, or this write failing,
-    raises, and the caller changes no hook. A missing or malformed record is written anew with
-    no stage. ``armed`` is the last stage: nothing after it."""
+    raises, and the caller changes no hook. A malformed record is written anew with no stage; a
+    missing one only with ``create`` (``arm``, whose token needs a record to be checked
+    against). Any other change leaves it missing, so an init taken back leaves no record: with
+    no record, no arm is between its supersede and its record (that supersede made one), and
+    a record removed under an arm reads as superseded. ``armed`` is the last stage."""
     token = token_hex(16)
     with _locked(loop):
         try:
             data = json.loads(path(loop).read_text())
-        except (FileNotFoundError, ValueError):
+        except FileNotFoundError:
+            if not create:
+                return token
+            data = {}
+        except ValueError:
             data = {}
         stages = data.get("stages") if isinstance(data, dict) else None
         stages = stages if isinstance(stages, dict) else {}

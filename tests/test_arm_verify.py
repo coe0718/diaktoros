@@ -953,6 +953,29 @@ class ArmRecordsOnboardingTests(unittest.TestCase):
         self.assertEqual(self.stored()["armed"]["status"], onboarding.PASSED, out)
         self.assertEqual(self.stored()["identities"]["status"], onboarding.PASSED)
 
+    def test_only_arm_makes_a_record_where_there_was_none(self):
+        """#2124 round 3, CI: a pause or a hook creation (init, a route repair) on a loop with no
+        onboarding record writes none, so an init taken back leaves the host as it was; `arm`
+        makes one to hold its generation, and its confirmed read is recorded against it."""
+        from diaktoros import onboarding
+        loop = config.load_id("widgets")
+        record = onboarding.path(loop)
+        self.assertFalse(record.exists())
+        rc, out = self.arm(FakeGitHub(hooks(True)), pause=True)
+        self.assertEqual((rc, record.exists()), (0, False), out)
+        with patch.object(cli_common, "_hook_listing", lambda *a, **k: []), \
+                patch.object(gh, "api", lambda loop, path, **k: {"id": 9}):
+            try:
+                cli_common._install_hooks(loop, "owner")
+            except Exception:              # noqa: BLE001 - only the record before the POST matters
+                pass
+        self.assertFalse(record.exists())
+        rc, out = self.arm(FakeGitHub(hooks(False)))
+        self.assertEqual(rc, 0, out)
+        data = json.loads(record.read_text())
+        self.assertEqual(data["stages"]["armed"]["status"], onboarding.PASSED, data)
+        self.assertTrue(data.get(onboarding.GENERATION), data)
+
     def test_hooks_created_by_init_or_a_route_repair_supersede_a_recorded_arm(self):
         """#2124 review round 2: `_install_hooks` (init --hooks, apply's route repair) creates
         hooks, paused unless asked; an earlier arm's confirmation does not outlive them, and a

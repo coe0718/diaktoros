@@ -205,7 +205,7 @@ class ArmRecordUnwritable(config.ConfigError):
     the change was not made (#2124 review F1)."""
 
 
-def invalidate_arm(loop: dict, why: str) -> str:
+def invalidate_arm(loop: dict, why: str, *, create: bool = False) -> str:
     """Before anything changes the loop's hooks (or its sweep pause flag): store a recorded
     ``armed`` as ``failed``, naming ``why``, so neither ``onboard`` nor ``setup`` takes an
     earlier arm's confirmation as current once the hooks have changed (#2124 review F1, F3).
@@ -214,9 +214,10 @@ def invalidate_arm(loop: dict, why: str) -> str:
     Strict: raises ``ArmRecordUnwritable`` when the record exists and can't be read, or the
     write fails, and the caller must then change nothing. Returns the record's new generation
     token: ``record_arm(generation=...)`` records ``passed`` only while no later hook change
-    (another arm, a pause, a hook creation) has renewed it (#2124 review round 3, F1)."""
+    (another arm, a pause, a hook creation) has renewed it (#2124 review round 3, F1). Only
+    ``arm`` passes ``create``: a missing record is made just to hold its token."""
     try:
-        return onboarding.supersede_armed(loop, why)
+        return onboarding.supersede_armed(loop, why, create=create)
     except Exception as exc:       # noqa: BLE001 - any failure leaves the old record trusted
         raise ArmRecordUnwritable(
             f"the onboarding record ({onboarding.FILE}) could not be updated before changing "
