@@ -2206,6 +2206,32 @@ test('page: every click confirms first, and cancel sends nothing', async () => {
   assert.doesNotMatch(h.text(h.tree()), /Re-armed/)
 })
 
+// #3036 review F4: Retry is a write like the hook and action controls, so it waits for current
+// discovery too: a failed or in-flight loop re-read, or a read that no longer names the loop.
+for (const discovery of ['error', 'reading', 'removed']) {
+  test(`page: Retry cannot open or confirm on stale discovery (${discovery})`, async () => {
+    const h = await harness()
+    h.queries.now = h.good(stalled([retrying()]))
+    h.render('page')
+    retryButtons(h)[0].props.onClick()
+    const confirm = dialogOf(h).props.onConfirm
+    if (discovery === 'error') h.queries.loops = h.fail(h.queries.loops.data)
+    if (discovery === 'reading') h.queries.loops = { ...h.queries.loops, isFetching: true }
+    if (discovery === 'removed') h.queries.loops = h.good({ loops: [{ id: 'other-loop' }] })
+    h.render('page')
+    // The open dialog sends nothing once discovery is no longer current.
+    await assert.rejects(confirm(), /loop list is being read again/)
+    assert.equal(h.retryCalls.length, 0)
+    dialogOf(h)?.props.onClose()
+    // And the row's Retry, still drawn so the row does not jump, cannot open a new one.
+    const [button] = retryButtons(h)
+    assert.equal(button.props.disabled, true)
+    button.props.onClick()
+    assert.equal(dialogOf(h), undefined)
+    assert.equal(h.retryCalls.length, 0)
+  })
+}
+
 test('page: confirming posts the exact target, then shows the answer and the state read back', async () => {
   const h = await harness()
   h.queries.now = h.good(stalled([retrying()]))
@@ -3158,24 +3184,74 @@ test('socket: one registration validates hints, excludes client focus and cleans
     { ...invalidation(), data: { runs: [] } }]) h.sockets[0].callback(message)
   assert.equal(h.calls.length, 0)
   h.sockets[0].callback(invalidation())
-  assert.equal(h.calls.length, 1)
-  const filter = h.calls[0]
-  assert.equal(JSON.stringify(filter.queryKey), '["diaktoros"]')
-  for (const kind of ['now', 'overview', 'loops', 'pr', 'stats', 'settings', 'hooks', 'records']) {
-    assert.equal(filter.predicate({ queryKey: ['diaktoros', kind, 'loop', 647] }), true)
-  }
-  for (const kind of ['focus', 'unknown', 'actions', 'health']) {
-    assert.equal(filter.predicate({ queryKey: ['diaktoros', kind] }), false)
-  }
+  // #3036: two refreshes, the views a run changes and, as this is the first hint, the gapped ones.
+  assert.equal(h.calls.length, 2)
+  const [hinted, gapped] = h.calls
+  for (const filter of [hinted, gapped]) assert.equal(JSON.stringify(filter.queryKey), '["diaktoros"]')
+  const takes = filter => ['now', 'overview', 'loops', 'pr', 'stats', 'settings', 'hooks', 'records',
+    'focus', 'unknown', 'actions', 'health'].filter(kind => filter.predicate({ queryKey: ['diaktoros', kind, 'loop', 647] }))
+  assert.deepEqual(takes(hinted), ['now', 'overview', 'loops', 'pr', 'records'])
+  assert.deepEqual(takes(gapped), ['settings', 'hooks'])
   assert.equal(h.options.now.refetchInterval, 30000)
   assert.equal(h.options.overview.refetchInterval, 30000)
+  // With no socket, loops and settings still read again on their own (#3036).
+  assert.equal(h.options.loops.refetchInterval, 60000)
+  assert.equal(h.options.settings.refetchInterval, 120000)
   h.dispose()
   h.sockets[0].callback(invalidation())
   h.dispose()
-  assert.equal(h.calls.length, 1)
+  assert.equal(h.calls.length, 2)
   assert.equal(h.sockets[0].closed, 1)
   assert.equal(h.listenerCount(), 0)
   assert.equal(h.timerCount(), 0)
+})
+
+// #3036: a worker sends a hint every 5 s. The views a run changes and loop discovery follow
+// each one; settings and hooks are refreshed at once and then once per 30 s, a hint inside the
+// gap answered when it ends; stats is left to its minute poll. Counted over a two-minute run.
+test('socket: a burst of hints refreshes settings and hooks once per 30 s, stats never', async () => {
+  const h = await harness()
+  h.render('page')
+  const kinds = () => h.calls.filter(call => call && call.predicate).map(call =>
+    ['now', 'loops', 'settings', 'stats'].filter(kind => call.predicate({ queryKey: ['diaktoros', kind] })).join())
+  for (let second = 0; second < 120; second += 5) { h.sockets[0].callback(invalidation()); h.advance(5000) }
+  const counted = kinds()
+  assert.equal(counted.filter(k => k === 'now,loops').length, 24, 'every hint refreshes the live views and discovery')
+  // At 0 s (the first hint), then at 30, 60, 90 and 120 s: each the end of a gap with hints
+  // inside it, answered then, not dropped. Before #3036 it was one refresh per hint, 24.
+  assert.equal(counted.filter(k => k === 'settings').length, 5)
+  assert.ok(!counted.some(k => k.includes('stats')), 'stats is never hint-refreshed')
+  h.advance(60000)                     // no hint since the last answer: nothing more
+  assert.equal(kinds().filter(k => k === 'settings').length, 5)
+  h.sockets[0].callback(invalidation())  // quiet for a gap: the next hint refreshes them at once
+  assert.equal(kinds().filter(k => k === 'settings').length, 6)
+  h.dispose()
+  assert.equal(h.timerCount(), 0, 'dispose clears the gap')
+})
+
+// #3036 review F1: a hint inside the settings gap may be the selected loop being removed. Discovery
+// is re-read on that hint, not at the end of the gap, and the hook control waits for the read.
+test('socket: a loop removed inside the gap is re-read at once and its controls wait for it', async () => {
+  const h = await harness()
+  h.render('page')
+  h.sockets[0].callback(invalidation())
+  h.advance(5000)
+  const before = h.calls.length
+  h.sockets[0].callback(invalidation())
+  const second = h.calls.slice(before).filter(call => call && call.predicate)
+  assert.ok(second.some(call => call.predicate({ queryKey: ['diaktoros', 'loops'] })),
+    'the second hint re-reads discovery')
+  assert.ok(!second.some(call => call.predicate({ queryKey: ['diaktoros', 'settings'] })), 'settings waits for the gap')
+  // The re-read is in flight: the hook control is shown but cannot act on the old discovery.
+  h.queries.loops = { ...h.queries.loops, isFetching: true }
+  h.render('page')
+  assert.equal(hookButton(h).props.disabled, true, 'disabled until the read lands')
+  // The read lands without the loop: no hook control is drawn for it.
+  h.queries.loops = h.good({ loops: [] })
+  h.render('page')
+  assert.equal(hookButton(h), undefined, 'no control acts on a removed loop')
+  assert.equal(h.hookCalls.length, 0)
+  h.dispose()
 })
 
 test('socket: re-register closes the previous subscription and old disposal cannot clear the new REST', async () => {
@@ -3189,7 +3265,7 @@ test('socket: re-register closes the previous subscription and old disposal cann
   assert.equal(h.calls.length, 0)
   oldDispose()
   h.sockets[1].callback(invalidation())
-  assert.equal(h.calls.length, 1)
+  assert.equal(h.calls.length, 2)     // the hinted views and, first hint, the gapped ones (#3036)
   h.render(PANE)
   h.respond(stalled([]))
   await h.options.now.queryFn()
@@ -3595,12 +3671,78 @@ if (process.env.DIAKTOROS_QUERY_CORE) {
     }
   })
 
+  // #3036: actual REST reads per endpoint, two minutes of a mounted page. "Before" is the handler
+  // as it was (every hint refreshed every server view; loops and settings never polled); "after"
+  // is the plugin's own socket handler and options. Idle has no hint, a worker burst one every
+  // 5 s (the scanner's MIN_GAP), a config edit one hint.
+  const BEFORE = ['now', 'overview', 'loops', 'pr', 'stats', 'settings', 'hooks', 'records']
+  const reads = async (t, policy, scenario) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } })
+    const h = await harness({ queryClient: client })
+    const unsubscribe = []
+    try {
+      h.render('page')
+      h.respond({})
+      for (const kind of ['now', 'overview', 'loops', 'settings', 'hooks', 'stats', 'records']) {
+        const opts = policy === 'before' && ['loops', 'settings'].includes(kind)
+          ? { ...h.options[kind], refetchInterval: undefined } : h.options[kind]
+        unsubscribe.push(new QueryObserver(client, opts).subscribe(() => {}))
+      }
+      await settle(client)
+      const start = h.calls.length
+      const hint = () => policy === 'before'
+        ? client.invalidateQueries({ queryKey: ['diaktoros'], predicate: q => BEFORE.includes(q.queryKey[1]) })
+        : h.sockets[0].callback(invalidation())
+      for (let second = 0; second < 120; second += 5) {
+        if (scenario === 'burst' || (scenario === 'edit' && second === 0)) hint()
+        await settle(client)
+        h.advance(5000); t.mock.timers.tick(5000)
+        await settle(client)
+      }
+      const counts = {}
+      for (const path of h.calls.slice(start)) {
+        const endpoint = String(path).split('?')[0].slice(1)
+        counts[endpoint] = (counts[endpoint] || 0) + 1
+      }
+      return counts
+    } finally {
+      unsubscribe.forEach(stop => stop())
+      h.dispose()
+      client.clear()
+    }
+  }
+
+  test('socket real TanStack: REST reads before and after the hint split for idle, a worker burst and a config edit', async t => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
+    try {
+      const measured = {}
+      for (const scenario of ['idle', 'burst', 'edit']) {
+        for (const policy of ['before', 'after']) measured[scenario + ' ' + policy] = await reads(t, policy, scenario)
+      }
+      // Each endpoint over the two minutes. A worker burst no longer forces stats or settings
+      // reads; loops still follows every hint (discovery gates the controls). The cost: loops
+      // and settings now poll (60 s, 120 s), so a client with no socket still sees config edits.
+      const table = (now, overview, loops, settings, hooks, stats, records) =>
+        ({ now, overview, loops, settings, hooks, stats, records })
+      const expected = {
+        'idle before': table(4, 4, 0, 0, 4, 2, 4), 'idle after': table(4, 4, 2, 1, 4, 2, 4),
+        'burst before': table(24, 24, 24, 24, 24, 24, 24), 'burst after': table(24, 24, 24, 5, 5, 2, 24),
+        'edit before': table(5, 5, 1, 1, 5, 3, 5), 'edit after': table(5, 5, 3, 2, 5, 2, 5)
+      }
+      for (const [run, counts] of Object.entries(expected)) {
+        assert.deepEqual({ ...table(0, 0, 0, 0, 0, 0, 0), ...measured[run] }, counts, run)
+      }
+      assert.equal(measured['burst after'].stats, measured['idle after'].stats, 'hints add no stats read')
+    } finally { t.mock.timers.reset() }
+  })
+
   for (const mode of ['OAuth no-op', 'disconnected']) {
     test(`socket real TanStack: ${mode} retains built-in polling`, async t => {
       t.mock.timers.enable({ apis: ['setInterval'] })
       const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } })
       const h = await harness({ queryClient: client })
       let unsubscribe
+      const extra = []
       try {
         h.render(PANE)
         const opts = h.options.now
@@ -3620,7 +3762,18 @@ if (process.env.DIAKTOROS_QUERY_CORE) {
         assert.equal(h.calls.length, before + 1)
         assert.equal(observer.getCurrentResult().data.counts.pending, 4)
         assert.equal(h.sockets.length, 1, 'no plugin reconnect or polling transport')
+        // #3036: config views read again on their own too, so a loop added or removed and a
+        // settings edit show with no socket: loops within 60 s, settings within 120 s.
+        h.render('page')
+        for (const kind of ['loops', 'settings']) extra.push(new QueryObserver(client, h.options[kind]).subscribe(() => {}))
+        await settle(client)
+        const read = endpoint => h.calls.filter(call => call === endpoint).length
+        const first = { loops: read('/loops'), settings: read('/settings') }
+        assert.deepEqual(first, { loops: 1, settings: 1 })
+        for (let second = 0; second < 120; second += 30) { t.mock.timers.tick(30000); await settle(client) }
+        assert.deepEqual({ loops: read('/loops'), settings: read('/settings') }, { loops: 3, settings: 2 })
       } finally {
+        extra.forEach(stop => stop())
         unsubscribe?.()
         h.dispose()
         client.clear()
