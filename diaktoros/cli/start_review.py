@@ -153,8 +153,7 @@ def _started(repo: str, reader: str, reviewer: str, author: str, files: dict,
         print("\n" + start_loop.unstarted(repo, under))
         return code or 1
     print(f"\nThe loop is installed. Open a pull request as {author}, or ask {reviewer} for a "
-          f"review on one. {start_loop.wait(repo)}\nAdding a fixer to this loop is the next rung "
-          "and is not built yet.")
+          f"review on one. {start_loop.wait(repo)}")
     return 0
 
 
@@ -219,4 +218,10 @@ def offer(args, answers: dict, token: pathlib.Path, scratch: pathlib.Path, redac
         print(f"\nThe install did not finish; what it said is above. Re-running is safe, and "
               f"picks up from the token files: `{again}`")
         return code
-    return _started(repo, reader, found[1], author, files, under)
+    code = _started(repo, reader, found[1], author, files, under)
+    if code:
+        return code
+    from . import start_fix               # here: it imports this module
+    seats = {"reader": reader, "reviewer": found[1],
+             "profile": answers.get("reviewer_profile") or "default"}
+    return start_fix.offer(args, repo, seats, author, scratch, redact, interactive)

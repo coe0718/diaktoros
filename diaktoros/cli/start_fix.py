@@ -1,0 +1,202 @@
+"""The wizard's "fix" step at a terminal: the loop that reviews gets its fixer (#2966).
+
+Offered once the review step has installed and started its loop, in the same run. It needs a
+third GitHub account's token and a second Hermes profile. What gives the loop its fixer seat is
+``setup --add-fixer``, and what lets the fixer push is ``fixer-push --enable``: this collects
+their answers and adds no second way to do either.
+
+What it says before it asks for anything: the token needs write access, since the fixer
+pushes commits; the fixer fixes the pull requests its own account opens, and the person's own
+stay review-only; the fixer runs as a profile of its own.
+
+Tokens are the review step's (``start_keys``): one given as a file is used where it is, one
+typed is saved mode 0600 only after the person has seen where and said yes. The profile is
+Hermes's (``start_profile``): one that is not there is made by Hermes's own commands, at the
+keyboard, and no file of a profile is written here.
+
+Fixer pushes are their own question, after the seat is in place and read back, and its answer
+to take is no. Until they are on the loop goes on only reviewing.
+"""
+from __future__ import annotations
+
+import pathlib
+import shlex
+
+from .. import config, try_target, util, wizard_steps
+from ..trusted_fetch import FetchDenied
+from . import start_keys, start_loop, start_profile
+from .start_review import _yes
+from .try_output import _line
+
+STEP = wizard_steps.step("fix")
+_TOKEN, _PROFILE = STEP.asks
+
+
+def _stop(repo: str, lid: str, redact) -> int:
+    print("Stopping here is fine: the loop goes on reviewing, it has no fixer, and no token was "
+          "saved by this step. When you want one: `hermes dk setup --add-fixer --repo "
+          f"{_line(redact, repo)} --id {lid}`.")
+    return 0
+
+
+def _wrong_fixer(token, repo: str, taken: dict, redact) -> tuple[str, str]:
+    """``(login, "")`` when ``token`` can be this loop's fixer, else ``("", why not)``.
+    ``taken``: each login the loop already acts as, with what it does there."""
+    try:
+        login = try_target.login(token, repo)
+    except FetchDenied as exc:
+        return "", (f"can't tell whose token that is: {_line(redact, try_target.why(exc))}")
+    role = taken.get(util.login_key(login))
+    if role:
+        return "", (f"that is {login}'s token, the account the loop {role}. The fixer is an "
+                    "account of its own: it opens the pull requests it fixes, and GitHub lets "
+                    "no account review its own")
+    return login, ""
+
+
+def _fixer(args, repo: str, taken: dict, scratch: pathlib.Path, redact):
+    """``(token file, login)`` of the fixer: the flag's file where it is, else typed and held
+    in ``scratch``; ``None`` after saying what is wrong. A flag is not asked again."""
+    from . import start_command, try_command
+    named = getattr(args, _TOKEN.key, "")
+    for _attempt in range(1 if named else start_command.TRIES):
+        typed = "" if named else start_command._typed(_TOKEN)
+        if not named and not typed:
+            print(f"   {_TOKEN.question}: not given. ({_TOKEN.flag})")
+            return None
+        held = scratch / "fixer"
+        held.mkdir(mode=0o700, exist_ok=True)
+        token, wrong = try_command.token_file(held, named, typed)
+        if token is None:
+            print(f"   {_line(redact, wrong)}")
+            return None
+        redact.add_file(token)
+        login, wrong = _wrong_fixer(token, repo, taken, redact)
+        if login:
+            return token, login
+        print(f"   {wrong}")
+    return None
+
+
+def _profile(args, reviewers: str) -> str:
+    """The fixer's profile: the flag's, else asked. One that is not there is offered to Hermes
+    to make. "" after saying what is wrong."""
+    from . import start_command
+    named = getattr(args, _PROFILE.key, "")
+    for _attempt in range(1 if named else start_command.TRIES):
+        name = named or start_command._typed(_PROFILE)
+        if not name:
+            print(f"   {_PROFILE.question}: not given. ({_PROFILE.flag})")
+            return ""
+        if name == reviewers:
+            print(f"   {name} is the reviewer's profile. The fixer runs as one of its own: a "
+                  "loop whose two seats share a profile is refused.")
+        elif config.profile_exists(name) or (start_profile.set_up(name)
+                                             and config.profile_exists(name)):
+            return name
+    return ""
+
+
+def _in_place(lid: str, login: str, file: pathlib.Path, profile: str) -> str:
+    """After ``setup --add-fixer`` returned 0: how the loop's fixer differs from the one this
+    step asked for, or "". ``setup`` keeps a seat that is already there and asks nothing, so
+    its exit status alone does not say whose fixer the loop has."""
+    try:
+        loop = config.load_id(lid)
+    except config.ConfigError as exc:
+        return f"it does not load ({exc})"
+    seat = loop["seats"].get("fixer") or {}
+    held = {util.login_key(name): str(path) for name, path in loop["tokens"].items()}
+    key = util.login_key(login)
+    wrong = [what for what, bad in (
+        (f"its fixer is {seat.get('login') or 'nobody'}, not {login}",
+         util.login_key(seat.get("login") or "") != key),
+        (f"it fixes the pull requests of {', '.join(loop['fixers']) or 'nobody'}, not "
+         f"{login}'s alone", sorted(util.login_key(name) for name in loop["fixers"]) != [key]),
+        (f"its fixer runs as profile {seat.get('profile') or 'none'}, not {profile}",
+         seat.get("profile") != profile),
+        ("the fixer's token file is not the one this step named", held.get(key) != str(file)),
+        ("fixer pushes are already on", config.unattended_fixer_push_enabled(loop))) if bad]
+    return ", ".join(wrong)
+
+
+def _pushes(lid: str, login: str) -> int:
+    """The step's last question, on its own and with no as the answer to take."""
+    from . import setup_command
+    enable = config.fixer_push_enable_command(lid)
+    print(f"\n   The fixer is in place and fixer pushes are OFF, so nothing is fixed yet. "
+          f"Turning them on lets the fixer push commits to {login}'s pull requests with nobody "
+          "watching. One risk stays, and the command that turns them on makes you name it: a "
+          "pull request closed, made a draft or retargeted in the moment between the fixer's "
+          "last check and its push can still be pushed to.")
+    if not _yes("Turn on fixer pushes now?"):
+        print(f"Fixer pushes stay off, and the loop goes on only reviewing. To turn them on: "
+              f"`{enable}`")
+        return 0
+    code = setup_command._verb(*enable.split()[2:])
+    if code:
+        print(f"\nFixer pushes were not turned on; what `fixer-push` said is above. The "
+              f"fixer seat is kept. Again: `{enable}`")
+        return code
+    print(f"\nFixer pushes are on. Open a pull request as {login} and the loop reviews it, "
+          f"fixes what the review asks for and reviews again. To turn them off: "
+          f"`{enable.split(' --enable')[0]} --disable`")
+    return 0
+
+
+def offer(args, repo: str, seats: dict, author: str, scratch: pathlib.Path, redact,
+          interactive: bool) -> int:
+    """After the review step's loop is live: what this step needs, then the step if the person
+    goes on. 0 when they stop or the seat is in place, 2 when it could not start, else the
+    status of the verb that failed.
+
+    ``seats``: what the review step installed and read back, ``reader`` and ``reviewer`` (their
+    logins) and ``profile`` (the reviewer's)."""
+    lid, name = start_loop.loop_id(repo), _line(redact, repo)
+    print(f"\nThe next step is \"{STEP.title}\": {STEP.result}.\nIt needs {STEP.needs}.")
+    if not interactive or not _yes("Continue?"):
+        return _stop(repo, lid, redact)
+    print(f"\nStep 3. {STEP.title}")
+    print(f"   The fixer pushes commits, so its token needs write access to {name}. It fixes "
+          f"the pull requests its own account opens. {author}'s stay review-only: reviewed, "
+          "never pushed to.")
+    taken = {util.login_key(seats["reader"]): "reads GitHub as",
+             util.login_key(seats["reviewer"]): "reviews as"}
+    found = _fixer(args, repo, taken, scratch, redact)
+    profile = found and _profile(args, seats["profile"])
+    if not profile:
+        return 2
+    token, login = found
+    file = token.resolve() if scratch.resolve() not in token.resolve().parents \
+        else start_keys.destination(login)
+    typed = file != token.resolve()
+    wrong = typed and start_keys.check(token.read_text().strip(), file)
+    if wrong:                             # before the person is asked: a place that is not safe
+        print(f"   {wrong}\nNothing was changed and no token was saved.")
+        return 2
+    print(f"\n   This gives the loop on {name} a fixer: {login}, running as profile {profile}. "
+          "Fixer pushes stay off until you turn them on, which is asked next.")
+    if typed:
+        print(f"   The loop reads its tokens from files, so {login}'s is saved, mode 0600, to "
+              f"{file}.")
+    if not _yes("Add the fixer?"):
+        return _stop(repo, lid, redact)
+    wrong = typed and start_keys.save(token.read_text().strip(), file)
+    if wrong:
+        print(f"   {wrong}\nNothing was changed.")
+        return 2
+    from . import setup_command
+    argv = ["--add-fixer", f"--repo={repo}", f"--id={lid}", f"--fixer={login}",
+            f"--fixer-profile={profile}", f"--fixer-token={file}"]
+    code = setup_command._verb("setup", "--yes", *argv)
+    if code:
+        again = "hermes dk setup " + " ".join(shlex.quote(part) for part in argv)
+        print("\nThe fixer was not added, or its checks did not pass; what `setup` said is "
+              f"above. Re-running is safe: `{_line(redact, again)}`")
+        return code
+    differs = _in_place(lid, login, file, profile)
+    if differs:
+        print(f"\nsetup finished, but the loop's fixer is not the one this step asked for: "
+              f"{differs}. Nothing more was changed; see `hermes dk status --loop {lid}`.")
+        return 1
+    return _pushes(lid, login)

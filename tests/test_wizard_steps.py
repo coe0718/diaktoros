@@ -19,11 +19,13 @@ from diaktoros.cli import try_command  # noqa: E402
 class Steps(unittest.TestCase):
     def test_the_ladder_is_the_host_check_then_one_review_then_the_loop(self):
         self.assertEqual([s.key for s in wizard_steps.STEPS],
-                         ["preflight", "try", "review", "loop"])
-        self.assertEqual([s.verb for s in wizard_steps.STEPS], ["", "try", "setup", "setup"])
+                         ["preflight", "try", "review", "fix", "loop"])
+        self.assertEqual([s.verb for s in wizard_steps.STEPS],
+                         ["", "try", "setup", "setup", "setup"])
         self.assertEqual(wizard_steps.after("preflight").key, "try")
         self.assertEqual(wizard_steps.after("try").key, "review")
-        self.assertEqual(wizard_steps.after("review").key, "loop")
+        self.assertEqual(wizard_steps.after("review").key, "fix")
+        self.assertEqual(wizard_steps.after("fix").key, "loop")
         self.assertIsNone(wizard_steps.after("loop"))
 
     def test_the_host_check_asks_nothing_and_a_review_asks_three_things(self):
@@ -97,6 +99,23 @@ class Steps(unittest.TestCase):
         for phrase, flags in wizard_steps.LOOP_NEEDS:
             self.assertIn(phrase, loop.needs)
             self.assertTrue(flags, phrase)
+
+    def test_what_the_fix_step_hands_setup_names_flags_setup_really_has(self):
+        fix = wizard_steps.step("fix")
+        known = {flag for action in commands_doc.verbs(commands_doc.parser())["setup"]._actions
+                 for flag in action.option_strings}
+        self.assertEqual([flag for flag in fix.covers if flag not in known], [])
+        self.assertEqual(fix.covers, tuple(f for _p, flags in wizard_steps.FIX_NEEDS for f in flags))
+        for flag in ("--add-fixer", "--id", "--fixer", "--fixer-token", "--fixer-profile"):
+            self.assertIn(flag, fix.covers)
+        for phrase, _flags in wizard_steps.FIX_NEEDS:
+            self.assertIn(phrase, fix.needs)
+        token, profile = fix.asks
+        self.assertTrue(token.secret)             # never echoed, stored by a face, or an argument
+        self.assertIn("write access", token.why)
+        self.assertEqual(wizard_steps.problem(profile, "fixer-1"), "")
+        for wrong in ("", "Fixer", "-p", "a b", "../x"):
+            self.assertTrue(wizard_steps.problem(profile, wrong), wrong)
 
     def test_what_the_review_step_hands_setup_names_flags_setup_really_has(self):
         review = wizard_steps.step("review")

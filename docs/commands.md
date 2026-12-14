@@ -148,8 +148,17 @@ it needs, and offers the next step only when that one worked:
    token becomes the reader. Then it says what it will install and asks once more. Yes runs
    [`setup --no-fixer --ingress sweep`](#setup) with those answers. No, at either question,
    is a normal ending: nothing is installed and no token is saved.
-3. **Install a loop.** The whole loop, with a fixer and webhooks, is `setup` itself. It is
-   not offered after step 2: adding a fixer to the loop step 2 installs is not built yet.
+3. **Add a fixer.** Offered once step 2's loop is installed and started, in the same run. It
+   says first what it means: the fixer pushes commits, so its token needs write access; it
+   fixes the pull requests its own account opens, and yours stay review-only. It asks for a
+   third GitHub account's token and a second Hermes profile (one that is not there is made
+   by Hermes's own commands, as in step 1), says what will change and asks. Yes runs
+   [`setup --add-fixer`](#setup). Then, as its own question whose answer to take is no,
+   whether to turn fixer pushes on; yes runs `fixer-push --enable --acknowledge-pr-race` for
+   that loop. Until they are on the loop goes on only reviewing. A later `hermes dk start`
+   does not come back to this step: it names `setup --add-fixer` for the loop instead.
+4. **Install a loop.** The whole loop, with a fixer and webhooks, is `setup` itself. It is
+   not offered by the wizard.
 
 ```
 hermes dk start
@@ -164,6 +173,8 @@ hermes dk start
 | `--reviewer-profile` | `REVIEWER_PROFILE` |  | asked only when the launch profile has no model to give. One that is there, or a new name: Hermes is then asked to create it and choose its model |
 | `--reviewer-token` | `REVIEWER_TOKEN` |  | not the first token's account: GitHub lets no account review its own pull requests, and the loop keeps its reader and its reviewer apart. It needs write access to the repository. As a flag it is a file holding the token, never the token itself |
 | `--review-only` | `REVIEW_ONLY` |  | asked with the first token's account as the answer to take: your own pull requests |
+| `--fixer-token` | `FIXER_TOKEN` |  | not the reader's or the reviewer's account. It needs write access to the repository, and the loop fixes the pull requests this account opens. As a flag it is a file holding the token, never the token itself |
+| `--fixer-profile` | `FIXER_PROFILE` |  | not the reviewer's: the two seats may not share one. One that is there, or a new name: Hermes is then asked to create it and choose its model |
 | `--yes` |  |  | ask nothing: take the flags as the answers, and stop after the review |
 <!-- /flags -->
 
