@@ -39,7 +39,7 @@ import re
 import stat
 import time
 
-from . import (arm_action, config, doctor, findings, pacing, retry_action, route_intent,
+from . import (arm_action, config, config_refused, doctor, findings, pacing, retry_action, route_intent,
                run_supervisor, stats, stats_shadow, util)
 from .gate import decisions as gate_decisions
 from .run_supervisor import views
@@ -51,6 +51,9 @@ SINCE_CHOICES = ("24h", "7d", "30d")
 TURNS_MAX = 50
 # How many gate decisions the drawer shows for one PR: the recent trail, not the whole log.
 DECISIONS_MAX = 10
+# The longest ``refused`` text a loop's entry carries: files, the loader's reason (itself capped
+# at ``config_refused.REASON_MAX``), the since-when and the fix all fit.
+REFUSED_MAX = 600
 
 
 class NotFound(LookupError):
@@ -300,11 +303,21 @@ def loops() -> list[dict]:
     bounded ``reason`` (#701). It must be *named* here: the page decides "not read" by comparing
     this list against ``/overview``, so a loop dropped from both would vanish from the chip
     instead of showing as a loop that cannot be read. Every entry carries the same keys.
+
+    **A loop whose file loads can still be refused** (#3085): a stray sibling file that won't load
+    and names (or may name) its repository, or a second loop file for it, makes every gate for
+    the repository decline. Its ``refused`` is then the host's bounded account of that (the
+    files, the loader's reason, since when, events dropped, the fix), by the rule the gates use
+    (``config_refused.desktop_texts``); otherwise, and for an unreadable entry, it is "". A
+    check that fails leaves it "", never fails this list.
     """
     found, unreadable = config.readable_loops()
-    return [{"id": loop["id"], "repo": loop["repo"], "unreadable": False, "reason": ""}
+    refused = config_refused.desktop_texts(found)
+    return [{"id": loop["id"], "repo": loop["repo"], "unreadable": False, "reason": "",
+             "refused": _bounded(refused.get(loop["id"], ""), REFUSED_MAX)}
             for loop in found] + [
-        {"id": str(loop_id), "repo": "", "unreadable": True, "reason": _bounded(reason)}
+        {"id": str(loop_id), "repo": "", "unreadable": True, "reason": _bounded(reason),
+         "refused": ""}
         for loop_id, reason in unreadable]
 
 

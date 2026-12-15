@@ -3,8 +3,7 @@
 A fix turn that reached the step-cap nudge (#554) and ended without a write (no push, no answers,
 no dispute; at most a note, ``fixer_notes``) leaves its change request standing with nobody to
 move it: no review is owed, and ``fix_rescue`` never re-runs a turn that ran (#2773). Except on
-a sweep loop (``config.sweep_ingress``), where it queues none and the ``failed`` notice names
-``hermes dk unstick`` instead (#3106), the sweep
+a sweep loop (``config.sweep_ingress``), where the fixer's gate queues it (below), the sweep
 queues one more fix turn at that head under its own turn key, pinned to the change request the
 first one answered (``runs.verdict_id``, written at its launch), while that is still the latest
 effective verdict there and the fixer's daily turn cap has room. The claim and the launch check
@@ -13,6 +12,11 @@ turn: none after #144's re-run of the same row (``runs.reran``), and the attempt
 that re-run whose model answered is its last, never re-run by the worker (``settle``). A retry that also ends writeless,
 a writeless turn that was never nudged, already re-run or killed by the turn budget, is the
 operator's, and its ``failed`` notice names ``hermes dk unstick`` (``failed_tail``).
+
+On a sweep loop the sweep queues no fix turn of its own (#2966), so the retry goes through the
+fixer's gate (#3101): the sweep hands the change request to the gate once more
+(``to_the_gate``), and the gate, having made every decision it makes for a first delivery,
+asks the ledger this module's own question (``owed``) and queues under the retry's key.
 """
 from __future__ import annotations
 
@@ -133,6 +137,45 @@ def owed(loop: dict, db, number: int, head: str, latest: dict) -> str | None:
         return None
 
 
+def key(latest: dict) -> str:
+    """The retry's turn key for the change request ``latest``."""
+    return f"{RETRY_KEY}{latest['id']}"
+
+
+HANDED = "retries_handed"    # in the watch: PR -> [review id, head] handed to the gate for a retry
+
+
+def to_the_gate(sweep, number: int, head: str, latest: dict) -> bool:
+    """On a sweep loop, for ``watchdog._retried_fix`` (#3101): the fix turn at ``head`` that is
+    owed its retry (``owed``) is not queued here. The change request's delivery is forgotten,
+    so the next sweep hands it to the fixer's gate again, and the gate queues the retry or
+    decides something else. True when it was handed over now.
+
+    Once per change request and head: a gate that decided against the retry (an escalation, a
+    ruling) is not asked again at every sweep. A delivery the gateway loses is still made
+    again, as any verdict's is, until the gate has decided it (``verdict_delivery``)."""
+    from . import config, watch_sweep_ingress
+    from .util import log
+    run_id = owed(sweep.loop, config.host_path("ledger"), number, head, latest)
+    if not run_id:
+        return False
+    mark = [latest.get("id"), head]
+    handed = {pr: was for pr, was in (sweep.watch.get(HANDED) or {}).items()
+              if pr in sweep.current_heads}          # open pull requests only
+    if handed.get(str(number)) == mark:
+        return False
+    if not cap_room(sweep.loop):
+        log(f"#{number} @ {head[:7]}: the fix turn that ran out of steps is not retried — the "
+            "fixer's daily turn cap is reached")
+        return False
+    handed[str(number)] = mark
+    sweep.watch[HANDED] = handed
+    watch_sweep_ingress.redeliver(sweep, number)
+    log(f"#{number} @ {head[:7]}: run {run_id[:12]} ran out of steps without a push — handed "
+        "to the fixer's gate again for its one retry")
+    return True
+
+
 def cap_room(loop: dict) -> bool:
     """Whether the fixer's daily turn cap has room for one more turn today (no cap: always)."""
     from . import config, pacing
@@ -143,16 +186,15 @@ def cap_room(loop: dict) -> bool:
 def queue(loop: dict, number: int, head: str, latest: dict) -> str:
     """Queue the retry at ``head``, pinned to the change request ``latest``: the ledger's outcome
     (``gate.SCHEDULED_OUTCOMES`` when it scheduled one). Raises as ``enqueue_isolated`` does."""
-    return gate.enqueue_isolated(loop, 'fixer', number, head,
-                                 turn_key=f"{RETRY_KEY}{latest['id']}")
+    return gate.enqueue_isolated(loop, 'fixer', number, head, turn_key=key(latest))
 
 
 def failed_tail(con, run_id: str, loop: dict) -> str:
     """What the ``failed`` notice of a writeless fix turn adds (#2789): the retry the sweep owes
     it, or the ``unstick`` that re-arms it. '' for any other run: only a verdict's fix turn (the
-    gate's key, or a retry) answers a change request. A loop on the sweep (``ingress: sweep``)
-    queues no such retry (``watchdog._retried_fix``, #2966), so its notice names ``unstick``
-    only (#3106)."""
+    gate's key, or a retry) answers a change request. On a loop on the sweep
+    (``ingress: sweep``) that retry is the fixer's gate's to queue (#3101), and the notice
+    says so."""
     from . import config
     run = con.execute("SELECT id, pr, seat, state, error, COALESCE(turn_key, '') AS turn_key, "
                       "nudged, reran FROM runs WHERE id=?", (run_id,)).fetchone()
@@ -161,9 +203,10 @@ def failed_tail(con, run_id: str, loop: dict) -> str:
         return ''
     unstick = f"`hermes dk unstick --loop {loop['id']} --pr {run['pr']}`"
     if not run['turn_key'] and retryable(run) and config.sweep_ingress(loop):
-        return (" — it ran out of steps and pushed nothing. On this loop the sweep queues no "
-                f"retry of it; if the change request still stands, {unstick} re-arms the fix "
-                "turn")
+        return (" — it ran out of steps and pushed nothing. While the change request stands and "
+                "the fixer's daily cap has room, the sweep hands it to the fixer's gate once "
+                "more for one retry at this head, which sees any note this turn left; if none "
+                f"runs, or it ends the same way, {unstick} re-arms the fix turn")
     if not run['turn_key'] and retryable(run):
         return (" — it ran out of steps and pushed nothing. While the change request stands and "
                 "the fixer's daily cap has room, the sweep queues one retry at this head, which "

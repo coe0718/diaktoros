@@ -33,7 +33,7 @@ def existing(repo: str, redact) -> str:
         return (f"This host already has a loop for {name} ([{mine[0]}]), so there is nothing "
                 "for the wizard to install: it never installs over a loop that is there. What it "
                 f"is: `hermes dk status --loop {mine[0]}`. To change it: `hermes dk set --loop "
-                f"{mine[0]}`.{_fixerless(mine[0], name)}")
+                f"{mine[0]}`.{_fixerless(repo, mine[0], name)}")
     if (config.config_dir() / f"{lid}.json").exists():
         return (f"A loop named [{lid}] is already installed here for another repository, and "
                 "the wizard installs under the repository's name. With a name of its own: "
@@ -41,7 +41,7 @@ def existing(repo: str, redact) -> str:
     return ""
 
 
-def _fixerless(lid: str, name: str) -> str:
+def _fixerless(repo: str, lid: str, name: str) -> str:
     """For a loop the wizard's review step could have installed, the way to its next rung, for
     someone who was not asked (``--yes``) or said no to it earlier in this run (#3107)."""
     try:
@@ -50,9 +50,27 @@ def _fixerless(lid: str, name: str) -> str:
         return ""
     if config.has_fixer(loop) or not config.sweep_ingress(loop):
         return ""
+    if again := fixer_again(repo, lid, name):
+        return f" It only reviews; to give it a fixer, {again}."
     return (" It only reviews; to give it a fixer, `hermes dk start` offers that once it has "
-            f"asked for the repository, or by hand: `hermes dk setup --add-fixer --repo {name} "
-            f"--id {lid}`.")
+            f"asked for the repository, or by hand: {_by_hand(name, lid)}.")
+
+
+def _by_hand(name: str, lid: str) -> str:
+    return f"`hermes dk setup --add-fixer --repo {name} --id {lid}`"
+
+
+def fixer_again(repo: str, lid: str, name: str) -> str:
+    """"" when ``hermes dk start`` run again would offer loop ``lid`` its fixer; else what to
+    run instead. The wizard offers it only for the one loop it finds for ``repo``
+    (``start_fix_later.reviewing``): with two loops for the repository, or one it cannot offer
+    for, that advice would only repeat the review (#3123, #3116). ``name``: ``repo`` as shown."""
+    from . import start_fix_later
+    found = start_fix_later.reviewing(repo)
+    if found and found[0]["id"] == lid:     # that loop, not one that replaced it (review, F1)
+        return ""
+    return (f"run {_by_hand(name, lid)} with its --fixer, --fixer-profile and --fixer-token "
+            "(`hermes dk start` offers one only when the repository has just that loop)")
 
 
 def not_as_asked(repo: str, reader: str, reviewer: str, author: str, files: dict) -> str:

@@ -78,6 +78,72 @@ class ManualChecks(tif.IssueFacts):
             with self.subTest(body):
                 self.assertEqual(issue_facts.manual_items(body), [])
 
+    def test_a_heading_with_a_note_is_still_the_section(self):
+        # #3076: the prompt says any item under the heading may be answered manual, so a note
+        # in parentheses or after a dash keeps it the section, also one that only describes the
+        # checks with "no" or "not" in it (review on #3117, F1). No subtests: the change proof
+        # reads this test's own result.
+        headings = ["## Manual checks (maintainer)", "## Manual checks — a person",
+                    "### Manual checks - by hand", "**Manual checks (by hand):**",
+                    "**Manual checks — keyboard and phone**",
+                    "## Manual checks (no browser automation)", "## Manual checks (not automated)",
+                    "## Manual checks — no JS", "## Manual checks (mobile (iOS))",
+                    "## Manual checks — iOS #1", "## Manual checks (none of the checks are automated)",
+                    "## Manual checks (no checks are automated)", "## Manual checks (no tests are scripted)"]
+        self.assertEqual([issue_facts.manual_items(h + "\n- Check layout\n") for h in headings],
+                         [["check layout"]] * len(headings))
+        answers = []
+        for heading in headings:
+            self.fake.body = heading + "\n- Check layout\n"
+            answers.append(self.check("APPROVE", "- Check layout: manual\n"))
+        self.assertEqual(answers, [""] * len(headings))
+
+    def test_a_note_that_says_there_are_none_is_no_section(self):
+        headings = ["## Manual checks (none)", "## Manual checks (None needed.)",
+                    "## Manual checks — not needed", "## Manual checks - n/a",
+                    "**Manual checks (n/a):**", "**Manual checks — none**",
+                    "## Manual checks (no checks)", "## Manual checks and notes",
+                    "## Manual checks not required", "## Manual checks (no manual testing required)",
+                    "## Manual checks — none required!", "## Manual checks (N/A)",
+                    "## Manual checks (zero checks)", "## Manual checks — 0 manual checks",
+                    "## Manual checks (no browser checks)",
+                    "## Manual checks (no manual security regression checks)",
+                    "**Manual checks (by hand)", "**Manual checks", "#Manual checks (by hand)",
+                    "#Manual checks", "## Manual checks (none of the checks are required)",
+                    "## Manual checks (none of them needed)", "## Manual checks (no checks are needed)",
+                    "## Manual checks (0 checks are required)", "## Manual checks (zero tests are needed)",
+                    "## Manual checks (0 checks will run)", "## Manual checks (no checks will run)",
+                    "## Manual checks (zero tests can run)",
+                    "## Manual checks (no checks)"]
+        self.assertEqual([issue_facts.manual_items(h + "\n- run unit tests") for h in headings],
+                         [[]] * len(headings))
+        # Through the real check too (review on #3117, F3): no manual answer passes under them.
+        refused = []
+        for heading in headings:
+            self.fake.body = heading + "\n- run security tests\n"
+            refused.append(bool(self.check("APPROVE", "- run security tests: manual\n")))
+        self.assertEqual(refused, [True] * len(headings))
+
+    def test_the_note_decides_the_heading_both_ways(self):
+        # Review on #3117, F5: the base reads no note at all, so a negative-only test passes there.
+        # One list, both ways, through the real check: a describing note keeps the section, a note
+        # that says there are none does not (without the negative filter the last three pass).
+        cases = {"## Manual checks (mobile (iOS))": "", "## Manual checks — no JS": "",
+                 "## Manual checks (zero checks)": "refused", "## Manual checks — none required!": "refused",
+                 "## Manual checks (no manual testing required)": "refused"}
+        answers = {}
+        for heading in cases:
+            self.fake.body = heading + "\n- run security tests\n"
+            answers[heading] = "refused" if self.check("APPROVE", "- run security tests: manual\n") else ""
+        self.assertEqual(answers, cases)
+
+    def test_the_refusal_says_the_headings_form(self):
+        # #3076: "has none" read wrong beside a visible heading with another wording.
+        self.fake.body = "## Manual checks and notes\n- Check layout\n"
+        why = self.check("APPROVE", "- Check layout: manual\n")
+        self.assertIn(issue_facts.MANUAL_FORM, why)
+        self.assertNotIn("has none", why)
+
     def test_a_manual_check_answered_manual_may_approve(self):
         self.assertEqual(self.check("APPROVE", MET, LAYOUT, KEYS), "")
         self.assertEqual(self.check("APPROVE", MET, LAYOUT), "")
@@ -208,6 +274,9 @@ class Prompts(unittest.TestCase):
                 text = " ".join(getattr(prompts, name).split())
                 self.assertIn("`Manual checks` heading", text)
                 self.assertIn("`manual`", text)
+        # #3076: the reviewer is told the heading's exact form, as the broker reads it.
+        text = " ".join(prompts.ISOLATED_REVIEWER.split())
+        self.assertIn(issue_facts.MANUAL_FORM, text)
 
 
 if __name__ == "__main__":

@@ -1924,6 +1924,69 @@ test('overview responses accept an unreadable loop and reject one that claims co
   }
 })
 
+// #3085: a loop whose file loads while the host refuses its repository (a stray sibling file, or
+// duplicate loop files) carries the host's account in ``refused``; the page must say so.
+const REFUSED_TEXT = 'ruleset.json — unknown loop file key(s): rules (since 2026-12-14T02:48:00Z, ' +
+  '3 event(s) dropped, no notice sent yet). Fix: move the stray file to ~/.hermes/backups, or run hermes dk doctor --loop widgets'
+const REFUSED = { id: 'widgets', repo: 'acme/widgets', unreadable: false, reason: '', refused: REFUSED_TEXT }
+
+test('loops responses accept refused as a string, tolerate its absence, and reject anything else', async () => {
+  const h = await harness()
+  h.render('page')
+  for (const good of [{ loops: [REFUSED] }, { loops: [{ ...REFUSED, refused: '' }] }, { loops: [{ id: 'widgets', repo: 'acme/widgets' }] },
+    { loops: [{ ...UNREADABLE, refused: '' }] }]) {
+    h.respond(good)
+    assert.deepEqual(await h.options.loops.queryFn(), good)
+  }
+  for (const bad of [{ ...REFUSED, refused: 5 }, { ...REFUSED, refused: null }, { ...REFUSED, refused: ['x'] },
+    { ...UNREADABLE, refused: 'x' }]) {
+    h.respond({ loops: [bad] })
+    await assert.rejects(h.options.loops.queryFn(), /Invalid loops/)
+  }
+})
+
+test('page: a refused loop shows Config refused with the host reason and fix; a healthy one shows nothing', async () => {
+  const h = await harness()
+  h.queries.loops = h.good({ loops: [REFUSED] })
+  let tree = h.render('page')
+  const alert = h.flatten(tree).filter(n => n.props?.role === 'alert')
+  assert.equal(alert.length, 1)
+  const said = h.text(alert)
+  assert.match(said, /^Config refused · widgets/)
+  assert.ok(said.includes('ruleset.json — unknown loop file key(s): rules'))
+  assert.ok(said.includes('Fix: move the stray file to ~/.hermes/backups, or run hermes dk doctor --loop widgets'))
+  assert.match(said, /Every gate for this loop declines/)
+  for (const healthy of [{ ...REFUSED, refused: '' }, { id: 'widgets', repo: 'acme/widgets' }]) {
+    h.queries.loops = h.good({ loops: [healthy] })
+    tree = h.render('page')
+    assert.equal(h.flatten(tree).filter(n => n.props?.role === 'alert').length, 0)
+    assert.doesNotMatch(h.text(tree), /Config refused/)
+  }
+})
+
+test('page: the banner follows the selected loop, and the loop list marks the refused one', async () => {
+  const h = await harness()
+  h.queries.loops = h.good({ loops: [{ id: 'gadgets', repo: 'acme/gadgets', refused: '' }, { ...REFUSED }] })
+  let tree = h.render('page')
+  assert.doesNotMatch(h.text(tree), /Config refused/)
+  const marked = h.buttons(tree).find(b => b.props.children === 'widgets · refused')
+  assert.ok(marked, 'the refused loop is marked in the loop list')
+  assert.ok(h.buttons(tree).some(b => b.props.children === 'gadgets'))
+  marked.props.onClick()
+  tree = h.render('page')
+  assert.match(h.text(tree), /Config refused · widgets/)
+})
+
+test('chip: a refused loop reads config refused beside its counts', async () => {
+  const h = await harness()
+  h.queries.loops = h.good({ loops: [REFUSED, { id: 'gadgets', repo: 'acme/gadgets', refused: '' }] })
+  h.queries.overview = h.good(overview(overviewLoop('widgets'), overviewLoop('gadgets', { counts: { running: 1 } })))
+  const text = h.text(h.render('status'))
+  assert.match(text, /widgets config refused · idle/)
+  assert.match(text, /gadgets 1 running/)
+  assert.doesNotMatch(text, /gadgets config refused/)
+})
+
 test('chip: a loop with no ledger reads as no ledger, not verified idle', async () => {
   const h = await harness()
   h.queries.overview = h.good(overview(overviewLoop('fixture-loop', { available: false })))
