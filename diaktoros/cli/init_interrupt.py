@@ -162,7 +162,7 @@ def take_back(loop: dict, receipt, was: dict, *, hooks_as: str | None,
     names, failed, at = [what for what, _ in steps], [], 0
     try:
         with shielded():
-            for _at, (what, undo) in enumerate(steps):
+            for at, (what, undo) in enumerate(steps):   # noqa: B007  read by the except below
                 try:
                     with bounded(HOOKS_LIMIT if what == "hooks" else STEP_LIMIT):
                         undo()
