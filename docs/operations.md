@@ -241,8 +241,10 @@ Three things differ from a webhook loop:
   meanwhile (the fixer's own stall, a turn that never pushes, is still raised). That wait
   lasts only as long as the turn's own in-flight mark: once it is gone the change request is
   owed a decision again, and fifteen minutes without one is raised as above, whether or not
-  a gate ever runs to say the wait is over. The retry of a
-  turn that ran out of steps is not made on a sweep loop yet.
+  a gate ever runs to say the wait is over. A turn that ran out of steps
+  and pushed nothing gets its one retry there too, through the gate: the sweep hands the
+  change request back once, and the gate queues the retry under its own key after making
+  every decision it makes for a first delivery, if the fixer's daily cap has room.
 - **The sweep's own fix turns wait for a pause.** On a loop on an App's webhook, whose pause
   is a flag as the sweep's is, neither of those two turns is queued while the loop is paused:
   the flag is read and the turn queued in one step that `arm --pause` waits for.
