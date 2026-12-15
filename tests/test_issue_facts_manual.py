@@ -111,6 +111,7 @@ class ManualChecks(tif.IssueFacts):
                     "**Manual checks (by hand)", "**Manual checks", "#Manual checks (by hand)",
                     "#Manual checks", "## Manual checks (none of the checks are required)",
                     "## Manual checks (none of them needed)", "## Manual checks (no checks are needed)",
+                    "## Manual checks (0 checks are required)", "## Manual checks (zero tests are needed)",
                     "## Manual checks (no checks)"]
         self.assertEqual([issue_facts.manual_items(h + "\n- run unit tests") for h in headings],
                          [[]] * len(headings))

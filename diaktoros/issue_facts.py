@@ -73,7 +73,7 @@ _ATX_CLOSE = re.compile(r"(?:\s+#+)?\s*$")
 # ``— not needed``, ``(zero checks)``, ``(no manual testing required)``, ``— none required!``.
 _NONE_NOTE = re.compile(r"\b(?:none|nothing)\b(?!\s+of\b)|\bunnecessary\b|(?<![\w/])n/?a(?![\w/])|^\W*(?:no|zero|0)\W*$"
                         r"|\b(?:no|zero|0)\b.*\b(?:checks?|tests?|testing)\b(?!\s+(?:are|is|were|was|get|gets|will|can)\b)"
-                        r"|\b(?:no|not|never|none|nothing|without|zero)\b.*\b(?:needed|required|necessary|applicable)\b",
+                        r"|\b(?:no|not|never|none|nothing|without|zero|0)\b.*\b(?:needed|required|necessary|applicable)\b",
                         re.IGNORECASE)
 # How the reviewer is told the heading's form, in the prompt and in a refusal (#3076).
 MANUAL_FORM = ("`## Manual checks` alone, or with a note in parentheses or after a dash "
