@@ -255,11 +255,13 @@ def description(state: str, first: str) -> str:
     return text[:start] + "…" + text[len(text) - (keep - start):]
 
 
-def refresh(loop: dict, st, only: set[int] | None = None, log=lambda _msg: None) -> int:
+def refresh(loop: dict, st, only: set[int] | None = None, log=lambda _msg: None,
+            reads: ready.SweepReads | None = None) -> int:
     """Post the merge check for every open loop PR (or those in ``only``) whose state changed since
     it was last posted; the number written. Nothing is read or written while the check is off. An
     unreadable PR listing writes nothing (never a guess). With ``only``, only those PRs (and the
-    PRs they are stacked on) are read (#1645)."""
+    PRs they are stacked on) are read (#1645). ``reads``: the watchdog sweep's reads, shared with
+    the ready-set notice (#3034); the listing is still this refresh's own."""
     from . import config
     if not config.merge_check_on(loop):
         return 0
@@ -267,7 +269,7 @@ def refresh(loop: dict, st, only: set[int] | None = None, log=lambda _msg: None)
     with st.locked():                   # what the store held before the listing (#1260)
         before = st.kv_get(st.dir / FILE, {})
     before = before if isinstance(before, dict) else {}
-    prs, kinds, error = ready.collect_kinds(loop, st, only)
+    prs, kinds, error = ready.collect_kinds(loop, st, only, reads)
     if error:
         log(f"merge check not refreshed: {error}")
         return 0
