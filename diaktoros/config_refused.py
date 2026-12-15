@@ -11,7 +11,8 @@ refusal and of the events dropped under it:
   reported with no webhook at all, and sends one urgent ``config_refused`` notice per cause, again
   every ``REPEAT_S`` while it lasts, then one routine ``config_loaded`` all-clear once the config
   loads, listing each PR whose events were dropped with the command that re-asks for its review;
-* ``explain`` and ``status`` read it (:func:`explain_lines`, :func:`status_lines`).
+* ``explain`` and ``status`` read it (:func:`explain_lines`, :func:`status_lines`), and so does
+  Desktop's ``/loops`` (:func:`desktop_texts`), for the loop header.
 
 A notice can't use the refused config, so it goes through another loop's observer: a readable loop
 for the same repository first, then any readable loop whose feed sends the event, then the
@@ -297,11 +298,16 @@ def _prs(entry: dict) -> list:
     return seen
 
 
+def _fix(files: list, reason, loop_id: str) -> str:
+    fix = FIX.format(id=loop_id)
+    if len(files) > 1 and "duplicate" in str(reason):
+        fix = "move one of them to ~/.hermes/backups, " + fix.split(", ", 1)[1]
+    return fix
+
+
 def refused_text(entry: dict) -> str:
     files = entry.get("files") or []
-    fix = FIX.format(id=_ids(files[:1]))
-    if len(files) > 1 and "duplicate" in str(entry.get("reason")):
-        fix = "move one of them to ~/.hermes/backups, " + fix.split(", ", 1)[1]
+    fix = _fix(files, entry.get("reason"), _ids(files[:1]))
     return (f"{entry['repo']}: {', '.join(files) or 'a loop file'} — "
             f"{entry.get('reason')}; {int(entry.get('dropped') or 0)} event(s) dropped since "
             f"{iso_at(entry.get('first_at') or 0)}. Fix: {fix}")
@@ -312,6 +318,9 @@ def loaded_text(entry: dict, loop_id: str, now: float) -> str:
     head = (entry["repo"] + (f" ({loop_id})" if loop_id else " (no loop file claims it now)")
             + f"; refused {iso_at(entry.get('first_at') or 0)} to {iso_at(now)}, "
               f"{int(entry.get('dropped') or 0)} event(s) dropped")
+    if not int(entry.get("notices") or 0):     # repaired before any sweep sent the refusal
+        files = ", ".join(entry.get("files") or []) or "a loop file"
+        head += f"; never announced while it lasted: {files} — {entry.get('reason')}"
     earlier = [n for e in entry.get("earlier") or [] for n in e.get("prs") or [] if n not in prs]
     tail = (f". Earlier refusals in the last {CLEARED_KEPT_S // 86400} days also dropped "
             f"{', '.join(f'#{n}' for n in dict.fromkeys(earlier))}; re-ask them the same way"
@@ -485,13 +494,18 @@ def _entry_for(repo: str) -> tuple[dict, str]:
         return {}, f"{type(exc).__name__}: {exc}"
 
 
-def _since(entry: dict) -> str:
-    if not entry or entry.get("cleared_at"):
+def _since(entry) -> str:
+    """What the record says of an open refusal, or "": a record whose fields are damaged (valid
+    JSON, wrong values) drops only this, never the live cause or the caller (review of #3127)."""
+    try:
+        if not isinstance(entry, dict) or not entry or entry.get("cleared_at"):
+            return ""
+        notice = (f"last notice at {iso_at(entry['notified_at'])}"
+                  if isinstance(entry.get("notified_at"), (int, float)) else "no notice sent yet")
+        return (f" (since {iso_at(float(entry.get('first_at') or 0))}, "
+                f"{int(entry.get('dropped') or 0)} event(s) dropped, {notice})")
+    except (TypeError, ValueError, OverflowError, OSError):
         return ""
-    notice = (f"last notice at {iso_at(entry['notified_at'])}"
-              if isinstance(entry.get("notified_at"), (int, float)) else "no notice sent yet")
-    return (f" (since {iso_at(entry.get('first_at') or 0)}, "
-            f"{int(entry.get('dropped') or 0)} event(s) dropped, {notice})")
 
 
 def status_lines(loop: dict) -> list[str]:
@@ -517,6 +531,29 @@ def _safe_scan_for(repo: str) -> dict | None:
         return scan([repo])[0].get(repo)
     except Exception:  # noqa: BLE001
         return None
+
+
+def desktop_texts(loops: list) -> dict:
+    """Desktop's ``/loops``: ``{loop id: text}`` for each readable loop whose repository the host
+    refuses now, by the gates' rule (:func:`scan`): the files, the loader's reason, what the
+    record says of it, and the fix. A loop that loads is left out. Never raises: a scan that
+    fails says nothing, as ``status`` does, and an unreadable record only drops the since-when."""
+    try:
+        found = scan([loop["repo"] for loop in loops])[0]
+    except Exception:  # noqa: BLE001 - the page's list of loops must still load
+        return {}
+    try:
+        repos = peek()["repos"]
+    except Exception:  # noqa: BLE001
+        repos = {}
+    out = {}
+    for loop in loops:
+        cause = found.get(loop["repo"])
+        if cause:
+            fix = _fix(cause["files"], cause["reason"], loop["id"]).replace("`", "")
+            out[loop["id"]] = (f"{', '.join(cause['files'])} — {cause['reason']}"
+                               f"{_since(repos.get(loop['repo']) or {})}. Fix: {fix}")
+    return out
 
 
 def orphan_lines(loops: list) -> list[str]:

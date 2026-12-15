@@ -850,9 +850,19 @@ The refusal is said, not just logged (#3085):
   new notice. The refused config can't carry it, so it goes through a readable loop for the same
   repository, else any readable loop whose feed sends `config_refused`, else the last-good
   snapshot of a loop's observer settings the sweep keeps. With none, the watchdog's stdout line
-  is the notice. The watchdog prints one line per notice, not one per run.
+  is the notice. It never sends through the gateway's route registry alone: that registry is
+  mutable gateway state, not authority for where a PR link may go, so a host whose only loop has
+  never loaded with an observer gets the stdout line only. The gates only record; the watchdog
+  sends, so a stopped watchdog sends nothing (`explain`'s `sweep:` line shows when it last ran).
+  A cause repaired before any sweep saw it is named in the all-clear instead ("never announced
+  while it lasted"), with the file and the reason. The watchdog prints one line per notice, not one per run.
 - `hermes dk explain` names the refused config first, instead of only "no gate decision
   recorded", and `hermes dk status` shows a `REFUSED` line for the loop (duplicates included).
+- The Desktop page shows a **Config refused** warning above everything else for a selected loop
+  whose own file loads while the host refuses its repository: the file(s), the loader's reason,
+  since when and how many events were dropped, and the fix. Its button in the loop list reads
+  `· refused`, and the status bar says `config refused` beside its run counts. A file that won't
+  load is still named under **Config unreadable**.
 
 To recover, move the stray file out of the config directory, for example to
 `~/.hermes/backups/`, or fix it (`hermes dk doctor --loop "<loop-id>"` says what is wrong). The
@@ -1200,7 +1210,10 @@ A passive **Diaktoros · Right now** pane initially docks below the conversation
 shows the selected loop's live and recent failed runs with their host-written reasons, and scrolls
 inside its bounds. Its local loop selector does not navigate or change the page's selection.
 Unreadable configurations stay named; a selected loop that disappears is marked not read rather
-than silently replaced. The pane has no mutation controls, row links, toasts or auto-navigation.
+than silently replaced. A loop whose file loads but whose repository the host refuses (a stray
+file that won't load and may name it, or a second loop file for it) gets a **Config refused**
+warning at the top of the page, not here: see
+[a refused loop config](#when-the-host-refuses-a-loop-config). The pane has no mutation controls, row links, toasts or auto-navigation.
 It shares the page's validated `/now` React Query key and 30-second polling/freshness configuration,
 not a separate polling mechanism. A shared authenticated invalidation socket now
 accelerates REST refreshes after local ledger/state/config changes; the existing
