@@ -390,6 +390,35 @@ class ReviewOfPR3115(Base):
         self.assertIsNotNone(self.record()["repos"][t.REPO]["cleared_at"])
         self.assertEqual(config_refused.sweep(T0 + 180), [])
 
+    def test_a_late_event_stamped_before_the_plan_still_keeps_the_episode_open(self):
+        """The gate samples its clock before it waits for the lock: its event can carry a time
+        no later than the plan's and still arrive after it. The episode must stay open."""
+        stray = self.stray()
+        config_refused.sweep(T0)
+        with mock.patch.object(config_refused.time, "time", return_value=T0 + 30):
+            self.event(7)
+        stray.unlink()
+        send = config_refused._send
+        calls = []
+
+        def late_gate(*args, **kwargs):
+            if not calls:
+                held = self.stray()
+                with mock.patch.object(config_refused.time, "time", return_value=T0 + 20):
+                    self.event(9)        # stamped before PR 7's event, recorded after the plan
+                held.unlink()
+            calls.append(args)
+            return send(*args, **kwargs)
+        with mock.patch.object(config_refused, "_send", late_gate):
+            config_refused.sweep(T0 + 60)
+        self.assertIsNone(self.record()["repos"][t.REPO]["cleared_at"])
+        lines = config_refused.sweep(T0 + 120)
+        self.assertEqual(len(lines), 1, lines)
+        loaded = [p["message"] for p in self.posts() if p["event"] == "config_loaded"]
+        self.assertEqual(len(loaded), 2, self.posts())
+        self.assertIn("--pr 9`", loaded[1])
+        self.assertIsNotNone(self.record()["repos"][t.REPO]["cleared_at"])
+
     def test_a_burst_of_prs_names_every_one_in_the_all_clear(self):
         many = config_refused.EVENTS_KEPT + 1
         stray = self.stray()

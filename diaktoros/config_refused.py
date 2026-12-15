@@ -396,7 +396,10 @@ def _mark(data: dict, kind: str, sent: dict, how: str, now: float) -> None:
             sent.get("episode"), sent.get("first_at")):
         return                                   # a new episode began meanwhile: leave it be
     if kind == "config_loaded":
-        if (entry.get("last_at") or 0) <= (sent.get("last_at") or 0):
+        # Cleared only if nothing was recorded since the plan. The count and the cause change only
+        # under this lock; a gate's timestamp is sampled before it, so it can't say (#3115, F6).
+        if (int(entry.get("dropped") or 0), entry.get("key")) == (
+                int(sent.get("dropped") or 0), sent.get("key")):
             entry["cleared_at"] = now
             entry["last_via"] = how
         return
