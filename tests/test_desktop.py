@@ -110,7 +110,8 @@ class Api(unittest.TestCase):
     def test_loops_lists_only_ids_and_repos(self):
         with self.loops([{**self.LOOPS[0], "tokens": {"x": "/secret"}}]):
             self.assertEqual(desktop_api.loops(),
-                             [{"id": "widgets", "repo": REPO, "unreadable": False, "reason": ""}])
+                             [{"id": "widgets", "repo": REPO, "unreadable": False, "reason": "",
+                               "refused": ""}])
 
     # ---- #701: a loop whose config does not load is named, never dropped ----------------
 

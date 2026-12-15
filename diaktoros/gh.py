@@ -613,7 +613,7 @@ def _read_pages(loop: dict, path: str, what: str, max_pages: int,
     result: list[dict] = []
     for page in range(start, max_pages + 2):
         page_path, asked = (path if page == 1 else f"{path}&page={page}"), time.time()
-        def read():
+        def read(page_path: str = page_path):
             return fetch(loop, page_path, login=login) if login else fetch(loop, page_path)
         items, error, cut = (gh_paging.later_page(read, what, page) if keep_partial
                              and page > 1 else (*read(), ""))

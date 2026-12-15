@@ -252,11 +252,19 @@ def back_to_the_gate(sweep, number: int, head: str) -> bool:
     next sweep hands the verdict to the gate again."""
     if not config.sweep_ingress(sweep.loop):
         return False
-    sent = dict(sweep.watch.get(VERDICTS) or {})
-    if sent.pop(str(number), None) is not None:
-        sweep.watch[VERDICTS] = sent
+    if redeliver(sweep, number):
         log(f"#{number} @ {head[:7]}: decided by the fixer's gate, and no fix turn or ruling "
             "came of it: handed to the gate again at the next sweep")
+    return True
+
+
+def redeliver(sweep, number: int) -> bool:
+    """Forget that the pull request's verdict was delivered, so the next sweep hands it to the
+    fixer's gate again. True when there was a delivery to forget."""
+    sent = dict(sweep.watch.get(VERDICTS) or {})
+    if sent.pop(str(number), None) is None:
+        return False
+    sweep.watch[VERDICTS] = sent
     return True
 
 

@@ -151,8 +151,8 @@ class Delivered(Base):
                 mock.patch.object(fix_retry, "cap_room", return_value=True), \
                 mock.patch.object(fix_retry, "queue") as retry:
             self.assertFalse(rescue.rfh.watchdog._rescued_fix(c, 7, fg.HEAD, 99, verdict()))
-            self.assertFalse(rescue.rfh.watchdog._retried_fix(c, 7, fg.HEAD, verdict()))
-        self.assertEqual((owed_turn.call_count, retry.call_count), (0, 0))
+            self.assertTrue(rescue.rfh.watchdog._retried_fix(c, 7, fg.HEAD, verdict()))  # to the
+        self.assertEqual((owed_turn.call_count, retry.call_count), (0, 0))  # gate, #3101: queued by neither
 
     def test_dropped_by_a_gate_paused_and_armed_again_before_the_gateway_answers(self):
         """No timestamp can order that. The gate did not decide, so it is owed."""

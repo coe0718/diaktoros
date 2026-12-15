@@ -128,7 +128,7 @@ def related(con, repo: str, number: int, title: str, body, skip=None, since=None
                        "WHERE repo=? AND pr=? AND issue_number IS NOT NULL AND place IS NOT NULL "
                        "AND COALESCE(numbered,0)>? ORDER BY created, seq",
                        (repo, number, -1 if since is None else since)).fetchall()
-    for run_id, seq, other_key, other_place, issue in rows:
+    for run_id, _seq, other_key, other_place, issue in rows:
         if run_id != (skip or (None,))[0] and standing(title, where, other_key,
                                                        other_place) == "band":
             return f"May be the same finding as #{issue} (same place: `{other_place}`)."

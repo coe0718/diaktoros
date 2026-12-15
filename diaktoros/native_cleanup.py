@@ -193,9 +193,9 @@ class Manager:
                     type(value.get('requested_bytes', 0)) is not int or value.get('requested_bytes', 0) < 0):
                 raise ValueError('invalid cleanup state')
             return value
-        except FileNotFoundError:
+        except FileNotFoundError as exc:
             if any(self.volumes.iterdir()):
-                raise recovery.RecoveryError('cleanup control state missing with existing workspaces; admission refused')
+                raise recovery.RecoveryError('cleanup control state missing with existing workspaces; admission refused') from exc
             return {'version': 1, 'kind': 'native-cleanup-pool', 'paused': False,
                     'cursor': '', 'notices': []}
         except (ValueError, TypeError, AttributeError) as error:

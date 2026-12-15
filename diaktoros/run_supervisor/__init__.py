@@ -1266,7 +1266,7 @@ def main():
             sup = Supervisor(a.db, existing_only=a.operation in ('status', 'rulings', 'reconcile'))
         except LedgerMissing as exc:
             print(f'diaktoros: {exc}; no ledger was created', file=sys.stderr)
-            raise SystemExit(2)
+            raise SystemExit(2) from exc
         extra = a.capacity if a.operation == 'rulings' else a.command   # rulings: one run ID
         if a.operation in ('status', 'sweep', 'rulings') and (
                 extra or a.reason or a.acknowledge_no_live_worker):
@@ -1296,7 +1296,7 @@ def main():
                 sup.retry(a.command, budget=budget)
             except ValueError as exc:
                 print(exc)
-                raise SystemExit(2)
+                raise SystemExit(2) from exc
             # This ledger-only process launches nothing: the next event for the PR, a
             # worker-enabled recovery or the next armed watchdog sweep starts it.
             print('rearmed: pending (starts on the next armed watchdog sweep or event; '

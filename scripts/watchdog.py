@@ -795,8 +795,8 @@ def _retried_fix(c: _Sweep, number: int, head: str, latest: dict) -> bool:
     """#2789: a fix turn at this head that ran out of steps and wrote nothing gets its one retry
     (``fix_retry``), pinned to the change request it answered, while that is still the latest
     verdict here and the fixer's daily cap has room. True when one was scheduled."""
-    if config.sweep_ingress(c.loop):
-        return False                # #2966: no fix turn is the sweep's own to queue there
+    if config.sweep_ingress(c.loop):    # #2966: no fix turn is the sweep's own to queue there;
+        return fix_retry.to_the_gate(c, number, head, latest)   # #3101: the gate queues this one
     run_id = fix_retry.owed(c.loop, config.host_path("ledger"), number, head, latest)
     if not run_id:
         return False
@@ -1356,7 +1356,7 @@ def run(args: argparse.Namespace, budget: float) -> None:
         for loop in loops:
             st = state_mod.state_for(loop)
             # Inside this process's GitHub budget (main's begin_gate), with half left for a scan.
-            conflict_scan.run(st, lambda: watch_conflicts.scan_conflicts(loop, st),
+            conflict_scan.run(st, lambda loop=loop, st=st: watch_conflicts.scan_conflicts(loop, st),
                               lifetime=budget / 2)
         return
 

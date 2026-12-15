@@ -4,8 +4,8 @@ fails on any finding.
 Two halves. The workflow is read as text (the tests are stdlib-only, so no YAML parser): the job
 exists, nothing disables it or masks its failure, it checks the whole tree with the pinned
 release, and it runs the execution half with ruff required. The execution half runs ruff, with a
-copy of ruff.toml, on a scratch tree: a clean file passes, a finding fails, and the harness's
-F405 exemption covers only F405 and only under tests/harness/. Without ruff it skips, except under
+copy of ruff.toml, on a scratch tree: a clean file passes, a finding fails, the harness's F405
+exemption covers only F405 and only under tests/harness/, and bugbear is on for the source. Without ruff it skips, except under
 ``DIAKTOROS_REQUIRE_RUFF=1`` (CI's lint job), where a missing ruff fails it.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
@@ -49,18 +49,29 @@ class LintJob(unittest.TestCase):
         self.assertRegex(lint, r'DIAKTOROS_REQUIRE_RUFF:\s*"1"')
         self.assertRegex(lint, r"python -m unittest discover -s tests -p test_lint_job\.py")
 
-    def test_the_rules_are_pyflakes_and_pycodestyles_import_statement_and_syntax_checks(self):
+    def test_the_rules_are_pyflakes_pycodestyles_three_groups_and_bugbear_in_the_source(self):
         config = tomllib.loads((ROOT / "ruff.toml").read_text())
-        self.assertEqual(config["lint"]["select"], ["E4", "E7", "E9", "F"])
-        # The one exemption: the harness's shared star-import namespace, and only its F405.
-        self.assertEqual(config["lint"]["per-file-ignores"], {"tests/harness/*.py": ["F405"]})
-        self.assertNotIn("ignore", config["lint"])
+        self.assertEqual(config["lint"]["select"], ["E4", "E7", "E9", "F", "B"])
+        # Two exemptions by path: the harness's shared star-import namespace, and only its F405;
+        # and bugbear in the tests, which are #3131's next slice.
+        self.assertEqual(config["lint"]["per-file-ignores"],
+                         {"tests/harness/*.py": ["F405"], "tests/**": ["B"]})
+        # One rule off everywhere, with its reason beside it: `zip` without `strict=`.
+        self.assertEqual(config["lint"]["ignore"], ["B905"])
+        self.assertEqual(config["lint"]["flake8-bugbear"],
+                         {"extend-immutable-calls": ["fastapi.Body"]})
         text = (ROOT / "ruff.toml").read_text()
         self.assertFalse(re.search(r"^\s*(exclude|extend-exclude)\s*=", text, re.M))
 
 
 # A file that uses a name only a star import could supply: F405 wherever it is.
 STAR = "from .fixture import *  # noqa: F403\n\n\ndef area():\n    return shared\n"
+
+
+# Bugbear (#3131): the handled error dropped from what is raised, and a function that reads a
+# loop variable after the loop may have moved on.
+RAISED = "def f(x):\n    try:\n        return int(x)\n    except ValueError:\n        raise KeyError(x)\n"
+CLOSURE = "def f(rows):\n    out = []\n    for row in rows:\n        out.append(lambda: row)\n    return out\n"
 
 
 class LintRuns(unittest.TestCase):
@@ -97,6 +108,33 @@ class LintRuns(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn(rule, result.stdout)
                 (self.tree / f"{rule.lower()}.py").unlink()
+
+    def test_bugbear_fails_the_check_in_the_source_and_not_yet_in_the_tests(self):
+        for rule, text in (("B904", RAISED), ("B023", CLOSURE), ("B006", "def f(a=[]):\n    return a\n"),
+                           ("B008", "import time\n\n\ndef f(at=time.time()):\n    return at\n")):
+            for where in ("diaktoros", "scripts", "dashboard", "."):
+                with self.subTest(rule=rule, where=where):
+                    name = f"{where}/{rule.lower()}.py"
+                    result = self.check({name: text})
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn(rule, result.stdout)
+                    (self.tree / name).unlink()
+            result = self.check({f"tests/{rule.lower()}.py": text})
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            (self.tree / "tests" / f"{rule.lower()}.py").unlink()
+        # Under tests/ every rule but bugbear still applies.
+        unused = self.check({"tests/test_x.py": "import os\n" + CLOSURE})
+        self.assertEqual((unused.returncode, "F401" in unused.stdout, "B023" in unused.stdout),
+                         (1, True, False), unused.stdout)
+
+    def test_the_two_bugbear_exceptions_are_as_narrow_as_they_are_written(self):
+        strict = self.check({"diaktoros/z.py": "print(list(zip([1], [2])))\n"})
+        self.assertEqual(strict.returncode, 0, strict.stdout)                # B905: not decided
+        route = "from fastapi import Body\n\n\ndef route(payload=Body(None)):\n    return payload\n"
+        self.assertEqual(self.check({"dashboard/api.py": route}).returncode, 0)
+        other = route.replace("fastapi", "somewhere")                        # only FastAPI's Body
+        result = self.check({"dashboard/api.py": other})
+        self.assertEqual((result.returncode, "B008" in result.stdout), (1, True), result.stdout)
 
     def test_the_harness_exemption_covers_only_f405_under_tests_harness(self):
         harness = self.check({"tests/harness/area.py": STAR})

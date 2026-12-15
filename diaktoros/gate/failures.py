@@ -524,9 +524,9 @@ class Ledger:
                     try:
                         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         break
-                    except BlockingIOError:
+                    except BlockingIOError as exc:
                         if time.monotonic() >= deadline:
-                            raise LedgerBusy(f"{self.path} is locked by another process")
+                            raise LedgerBusy(f"{self.path} is locked by another process") from exc
                         time.sleep(0.02)
             yield
 
@@ -1521,7 +1521,7 @@ def sweep(ledger: Ledger, header: str, scripts_dir: pathlib.Path, *, cooldown_s:
             continue
         claimed = ledger.claim(
             key, me, now=time.time(), cooldown_s=cooldown_s, may_redrive=may_redrive,
-            can_drive=lambda e: ((scripts_dir / f"{e.get('gate')}.py").is_file()
+            can_drive=lambda e, key=key: ((scripts_dir / f"{e.get('gate')}.py").is_file()
                                  and (ledger.payload_dir / f"{key}.json").is_file()))
         if claimed is None:
             continue

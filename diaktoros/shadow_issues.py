@@ -118,7 +118,8 @@ def file_pending(loop: dict, db=None, now: float | None = None,
         filed_as = _filed(sup, loop["repo"], number, row["title"], None, row["body"], row["run_id"])
         known = {filed_as, ruling_issues.ruled_copy(sup, row)}   # a ruling's fallback too (#2603)
         if known & {"filed", "maybe"}:
-            _drop(sup, row, number, lambda con: ruling_issues.ruled_copy(sup, row, con=con))
+            _drop(sup, row, number,
+                  lambda con, row=row: ruling_issues.ruled_copy(sup, row, con=con))
             continue
         if "flying" in known:
             continue                                  # dropped only once that one is filed
@@ -129,7 +130,7 @@ def file_pending(loop: dict, db=None, now: float | None = None,
             continue                                  # an unreadable PR files nothing this sweep
         # A crash after the claim leaves it `posting`, never replayed, only ended by `settle_stale`.
         filing = _claim(sup, row, number, head, depth, log, "shadow-found",
-                        copy=lambda con: ruling_issues.ruled_copy(sup, row, con=con))
+                        copy=lambda con, row=row: ruling_issues.ruled_copy(sup, row, con=con))
         if filing is None:
             continue
         issue, sent = _post(loop, sup, row, filing, depth, log)

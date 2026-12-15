@@ -154,12 +154,16 @@ it needs, and offers the next step only when that one worked:
    says first what it means: the fixer pushes commits, so its token needs write access; it
    fixes the pull requests its own account opens, and yours stay review-only. It asks for a
    third GitHub account's token (its account is checked for push access the same way; what
-   GitHub answers is the account's role, so a token granted less than its account is not
-   caught) and a second Hermes profile (one that is not there is made
+   GitHub answers is the account's role, and whether a token granted less than its account,
+   such as a fine-grained one limited to reading, is told apart has not been confirmed
+   against GitHub (#3113), so do not count on the check to catch one) and a second Hermes
+   profile (one that is not there is made
    by Hermes's own commands, as in step 1), says what will change and asks. Yes runs
    [`setup --add-fixer`](#setup). Then, as its own question whose answer to take is no,
    whether to turn fixer pushes on; yes runs `fixer-push --enable --acknowledge-pr-race` for
-   that loop. Until they are on the loop goes on only reviewing. Both changes are made to the
+   that loop. Until they are on the loop goes on only reviewing; a paused loop (one found on
+   a later run may be) does neither, and the step says so and names `hermes dk arm --loop`
+   rather than promising a review. Both changes are made to the
    loop you were shown or not at all: each verb is handed the SHA-256 of the loop's config
    file as the wizard read it (`--if-config`) and refuses a loop that `set`, or another
    install, has changed while you were answering. A profile that has no model yet is given
@@ -173,6 +177,8 @@ it needs, and offers the next step only when that one worked:
    requests, live or paused, and asks whether to add a fixer to it. Yes goes straight to this
    step, with no first token and no review turn; no goes on with step 1. The wizard never
    installs over a loop that is there, and changes one only after showing it and a yes.
+   It looks only when the repository has that one loop here: with two, what it says to run
+   (after a no to Hermes's profile commands too) is `setup --add-fixer`, not the wizard again.
 4. **Install a loop.** The whole loop, with a fixer and webhooks, is `setup` itself. It is
    not offered by the wizard.
 
