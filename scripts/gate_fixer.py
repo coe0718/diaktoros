@@ -31,6 +31,7 @@ from diaktoros import (  # noqa: E402
     drain_ack,
     escalate_pending,
     findings,
+    fix_retry,
     gate,
     gh,
     issue_facts,
@@ -377,6 +378,25 @@ def _adjudicated_instead(loop: dict, st, number: int, pr_head: str, prior: int) 
         silence(f"cap reached on #{number} — handed to adjudication instead of a fix")
 
 
+def _retry_key(loop: dict, number: int, pr_head: str, review: dict) -> str:
+    """The turn key the fix turn for this verdict is queued under: '' (the gate's own), or on
+    a sweep loop the retry's, when the ledger says the turn at this head ran out of steps and
+    has had none (#3101, ``fix_retry.owed``). The gate's own key would only answer "duplicate
+    failed". Nothing in the delivery says "this is a retry": the ledger does, or it is not one.
+    Reached after every decision made for a first delivery, so a pending escalation, a ruling
+    or a hand-back to the author is never passed by. No room under the fixer's daily cap:
+    silence, and the turn's ``failed`` notice has already named ``unstick``."""
+    if not config.sweep_ingress(loop) or not fix_retry.owed(
+            loop, config.host_path("ledger"), number, pr_head, review):
+        return ""
+    if not fix_retry.cap_room(loop):
+        silence(f"#{number} @ {pr_head[:7]}: the fix turn that ran out of steps is not retried — "
+                "the fixer's daily turn cap is reached")
+    log(f"#{number} @ {pr_head[:7]}: the fix turn here ran out of steps without a push — its "
+        "one retry")
+    return fix_retry.key(review)
+
+
 def _queue_fixer(loop: dict, st, number: int, pr_head: str, prior: int, review: dict,
                  drain_claim: str = "") -> None:
     """Hand the verdict to the fixer seat, or hold it for the operator when fixer pushes are off.
@@ -391,9 +411,10 @@ def _queue_fixer(loop: dict, st, number: int, pr_head: str, prior: int, review: 
             outcome="changes requested", actor=gate.reviewer_login(review),
             next_turn=next_turn, round_no=prior + 1)
 
+    retry = _retry_key(loop, number, pr_head, review)
     gate.block_pr_agent(
-        loop, st, "fixer", number, pr_head,
-        on_queued=verdict_notice("fixer queued"),
+        loop, st, "fixer", number, pr_head, turn_key=retry,
+        on_queued=verdict_notice("fixer queued, its one retry" if retry else "fixer queued"),
         on_push_off=verdict_notice(gate.fixer_push_off_notice(loop)), drain_claim=drain_claim)
 
 

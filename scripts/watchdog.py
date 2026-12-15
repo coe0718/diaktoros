@@ -795,8 +795,8 @@ def _retried_fix(c: _Sweep, number: int, head: str, latest: dict) -> bool:
     """#2789: a fix turn at this head that ran out of steps and wrote nothing gets its one retry
     (``fix_retry``), pinned to the change request it answered, while that is still the latest
     verdict here and the fixer's daily cap has room. True when one was scheduled."""
-    if config.sweep_ingress(c.loop):
-        return False                # #2966: no fix turn is the sweep's own to queue there
+    if config.sweep_ingress(c.loop):    # #2966: no fix turn is the sweep's own to queue there;
+        return fix_retry.to_the_gate(c, number, head, latest)   # #3101: the gate queues this one
     run_id = fix_retry.owed(c.loop, config.host_path("ledger"), number, head, latest)
     if not run_id:
         return False
