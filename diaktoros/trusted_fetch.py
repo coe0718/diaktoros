@@ -256,7 +256,7 @@ def _fetch_tarball(loop: dict, repo: str, reader: str, head: str, limit: int) ->
         location = exc.headers.get("Location")   # safe after close(): a property over .hdrs
         exc.close()
         if not location:
-            raise FetchDenied("GitHub response unavailable")
+            raise FetchDenied("GitHub response unavailable") from exc
         return _fetch_tarball_hop(location, limit)
     except (OSError, ValueError, urllib.error.URLError, gh.GitHubError) as exc:
         if isinstance(exc, urllib.error.HTTPError):
@@ -298,7 +298,7 @@ def _fetch_tarball_hop(location: str, limit: int) -> bytes:
             raise FetchDenied("GitHub response unavailable") from exc
         # A redirect from the redirect target is a second hop: refused.
         exc.close()
-        raise FetchDenied("GitHub response unavailable")
+        raise FetchDenied("GitHub response unavailable") from exc
     except (OSError, ValueError, urllib.error.URLError, gh.GitHubError) as exc:
         if isinstance(exc, urllib.error.HTTPError):
             exc.close()

@@ -519,7 +519,7 @@ def read_manifest(archive: pathlib.Path) -> dict:
             member = tar.getmember(MANIFEST)
             manifest = json.load(tar.extractfile(member))
     except (OSError, EOFError, KeyError, ValueError, tarfile.TarError, zlib.error) as exc:
-        raise BackupError(f"{archive} is not a diaktoros backup ({type(exc).__name__}: {exc})")
+        raise BackupError(f"{archive} is not a diaktoros backup ({type(exc).__name__}: {exc})") from exc
     if not isinstance(manifest, dict) or manifest.get("version") != VERSION \
             or not isinstance(manifest.get("files"), list):
         raise BackupError(f"{archive}: unsupported backup manifest")

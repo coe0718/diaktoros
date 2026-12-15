@@ -1356,7 +1356,7 @@ def run(args: argparse.Namespace, budget: float) -> None:
         for loop in loops:
             st = state_mod.state_for(loop)
             # Inside this process's GitHub budget (main's begin_gate), with half left for a scan.
-            conflict_scan.run(st, lambda: watch_conflicts.scan_conflicts(loop, st),
+            conflict_scan.run(st, lambda loop=loop, st=st: watch_conflicts.scan_conflicts(loop, st),
                               lifetime=budget / 2)
         return
 

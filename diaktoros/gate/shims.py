@@ -509,7 +509,7 @@ def live_checks(loop: dict) -> list[tuple[str, str, str, str]]:
     fix = f"`hermes dk apply --loop {loop.get('id', '?')}` (writes the gate shims)"
     diverged = divergence(loop)
     out = []
-    for role, name in sorted(route_intent.routes_of(loop).items()):
+    for _role, name in sorted(route_intent.routes_of(loop).items()):
         if name in diverged:
             detail, remedy, status = diverged[name]
             out.append((f"gateway-script:{name}", status, detail, remedy))

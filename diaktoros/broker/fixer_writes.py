@@ -88,7 +88,7 @@ class FixerWrites:
             Supervisor(self.scope.ledger_db, create=False).record_note(
                 self.scope.run_id, self.scope.repo, self.scope.number, self.scope.head, body)
         except ValueError as exc:
-            raise broker_ipc.ProtocolError(f"{exc}; nothing was recorded")
+            raise broker_ipc.ProtocolError(f"{exc}; nothing was recorded") from exc
         return {"accepted": True}
 
 
