@@ -1096,6 +1096,7 @@ HOST_FILES = {
     "pacing": ("state/diaktoros-pacing.json", "state/review-loop-pacing.json"),
     "seat_locks": ("state/diaktoros-seat-locks", "state/review-loop-seat-locks"),
     "watchdog_shim": ("scripts/diaktoros-watchdog.py", "scripts/review-loop-watchdog.py"),
+    "config_refused": ("state/diaktoros-config-refused.json", "state/review-loop-config-refused.json"),
 }
 
 
@@ -1322,13 +1323,12 @@ def loop_ids_for_repo(full_name: str, exclude: str | None = None) -> list[str]:
 
 
 def loop_for_repo(full_name: str, warn=None) -> dict | None:
-    """The one loop that owns ``full_name``, loading each file on its own — for the wake path.
+    """The one loop that owns ``full_name``, loading each file on its own: the wake path.
 
-    ``by_repo`` is all-or-nothing, which is right for the verbs that act on every loop but wrong
-    for a gate: one hand-edited sibling file the loader refuses must not stop a healthy loop's
-    events. A file that will not load is skipped (``warn`` gets one line) — unless it might be
-    this repo's own: when its raw ``repo`` names this repo, or cannot be read at all, the
-    ownership question has no safe answer and this raises, exactly as ``by_repo`` would.
+    Unlike ``by_repo`` (all-or-nothing), a sibling file the loader refuses doesn't stop a healthy
+    loop's events: it is skipped (``warn`` gets one line), unless it may be this repo's own (its
+    raw ``repo`` names this repo, or can't be read). Then this raises, as ``by_repo`` would, and
+    ``config_refused`` records and reports it (#3085).
     """
     want = str(full_name or "").lower()
     directory = config_dir()

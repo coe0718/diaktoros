@@ -69,6 +69,7 @@ CALLERS = {
     "diaktoros/observer.py::_save",
     "diaktoros/onboarding.py::_write",  # #2124: _store and the strict supersede_armed
     "diaktoros/pacing.py::_save",
+    "diaktoros/config_refused.py::_write",   # #3085: the host's config-refusal record
     "diaktoros/route_intent.py::_put_back", "diaktoros/route_intent.py::_write",
     "diaktoros/run_supervisor/__init__.py::Supervisor.__init__",
     "diaktoros/runtime_detect.py::write", "diaktoros/state/__init__.py::_atomic_publish",

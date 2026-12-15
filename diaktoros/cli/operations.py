@@ -14,6 +14,7 @@ import time
 from .. import (
     attribution,
     config,
+    config_refused,
     explain,
     gh,
     observer,
@@ -98,7 +99,8 @@ def _readable_loops() -> tuple[list[dict], list[str]]:
     all-or-nothing refusal.
     """
     loops, skipped = config.readable_loops()
-    return loops, [f"skipping {loop_id}.json: {reason}" for loop_id, reason in skipped]
+    return loops, ([f"skipping {loop_id}.json: {reason}" for loop_id, reason in skipped]
+                   + config_refused.orphan_lines(loops))
 
 
 def cmd_list(args) -> int:
@@ -163,6 +165,16 @@ def _lock_lines(st) -> list[str]:
     return lines
 
 
+def _push_lines(loop: dict) -> list[str]:
+    """``status``: whether the fixer pushes unattended, and whether posts are signed."""
+    return ["fixer push: " + ("ENABLED — operator accepted PR-metadata/ref race"
+                              if config.unattended_fixer_push_enabled(loop)
+                              else "off (unattended pushes disabled)" if config.has_fixer(loop)
+                              else "none (no fixer seat: nothing is ever pushed)"),
+            "signed:     " + ("on — what the loop posts says 'Automated by Diaktoros'"
+                              if attribution.enabled(loop) else "off (no footer or commit trailer)")]
+
+
 def cmd_status(args) -> int:
     skipped: list[str] = []
     if args.loop:
@@ -196,13 +208,8 @@ def cmd_status(args) -> int:
               + "`/`".join(f"--{seat}-max-steps N" for seat in config.loop_seats(loop)) + "`)")
         for line in _pacing_lines(loop):
             print(f"  pacing:     {line}")
-        print("  fixer push: " + ("ENABLED — operator accepted PR-metadata/ref race"
-                                  if config.unattended_fixer_push_enabled(loop)
-                                  else "off (unattended pushes disabled)" if config.has_fixer(loop)
-                                  else "none (no fixer seat: nothing is ever pushed)"))
-        print("  signed:     " + ("on — what the loop posts says 'Automated by Diaktoros'"
-                                  if attribution.enabled(loop)
-                                  else "off (no footer or commit trailer)"))
+        for line in _push_lines(loop) + config_refused.status_lines(loop):   # #3085
+            print(f"  {line}")
         print(f"  state:      {st.dir}")
         print(_seats_line(loop))
         adjudicator = loop.get("adjudicator") or {}
@@ -882,6 +889,8 @@ def cmd_explain(args) -> int:
         print(f"  {'read:':<12}{report['read_at']} (GitHub pulls/reviews/hooks + local state; "
               f"read once, nothing written)")
         print(f"  {'state:':<12}{report['state_line']}")
+        for line in config_refused.explain_lines(loop, args.pr):         # #3085
+            print(f"  {'refused:':<12}{line}")
         for issue_no, origin in sorted(st.fix_holds().items()):
             if origin == args.pr:
                 print(f"  {'held:':<12}issue #{issue_no} fix waits for this PR to merge")
@@ -909,12 +918,7 @@ def cmd_explain(args) -> int:
             print(f"  {'grant:':<12}{report['grant']}")
         print(f"  {'hooks:':<12}{report['hooks']}")
         print(f"  {'sweep:':<12}{report['sweep']}")
-        if report.get("operator_agents"):                     # #757
-            print(f"  {'operators:':<12}{', '.join(report['operator_agents'])} post as the "
-                  "operator's account (operator agents): their comments reach the seats as "
-                  "maintainer data, labelled as such")
-        for text in report.get("authorship") or []:
-            print(f"  {'authorship:':<12}{text}")
+        _print_authorship(report)
         print(f"  {'github:':<12}{report['github']}")
         for text in report.get("gate_decisions") or ["no gate decision recorded for this PR"]:
             print(f"  {'decided:':<12}{text}")
@@ -925,6 +929,16 @@ def cmd_explain(args) -> int:
         _print_shadow_note(report, f"  {'shadow:':<12}")
         _print_held(loop, args.pr, report)
     return 0
+
+
+def _print_authorship(report: dict) -> None:
+    """``explain``: the operator agents (#757) and the authorship lines."""
+    if report.get("operator_agents"):
+        print(f"  {'operators:':<12}{', '.join(report['operator_agents'])} post as the "
+              "operator's account (operator agents): their comments reach the seats as "
+              "maintainer data, labelled as such")
+    for text in report.get("authorship") or []:
+        print(f"  {'authorship:':<12}{text}")
 
 
 def cmd_ready(args) -> int:

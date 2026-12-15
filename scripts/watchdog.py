@@ -64,6 +64,7 @@ from diaktoros import (  # noqa: E402
     bounce,
     ci_fix,
     config,
+    config_refused,
     envnames,
     fix_hold,
     gate,
@@ -1389,8 +1390,7 @@ def run(args: argparse.Namespace, budget: float) -> None:
     # otherwise never say them. The ledger's claims keep overlapping sweeps to one alert.
     out.extend(sweep_gate_failures(gate_failures.fallback_ledger(), "(no loop)",
                                    0.0 if watch_mode.TEST else 6 * 3600, may_redrive=True))
-    for loop_id, reason in refused:
-        out.append(f"⚠️ Diaktoros [{loop_id}] watchdog failed: ConfigError: {reason}")
+    out.extend(config_refused.sweep())        # #3085: a notice per cause, not a line per run
     for loop in loops:
         lines: list[str] = []
         try:

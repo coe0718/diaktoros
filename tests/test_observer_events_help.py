@@ -75,8 +75,8 @@ class ObserverEventsHelp(unittest.TestCase):
                 found = advertised(width)
                 self.assertEqual(found["init"], (list(observer.EVENTS), "default: all"))
                 self.assertEqual(found["set"], (list(observer.EVENTS), "blank = all"))
-                self.assertEqual(found["init"][0][-3:], ["granted", "retargeted", "shadow"])
-                self.assertEqual(found["set"][0][-3:], ["granted", "retargeted", "shadow"])
+                self.assertEqual(found["init"][0][-3:], ["shadow", "config_refused", "config_loaded"])
+                self.assertEqual(found["set"][0][-3:], ["shadow", "config_refused", "config_loaded"])
 
     def test_the_render_really_splits_names(self):
         """The unwrapping is exercised: at 80 columns argparse breaks names across lines, so

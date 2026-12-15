@@ -128,6 +128,7 @@ NOT_LOGS = {
     "diaktoros/config/__init__.py::push_policy_lock": ".fixer-push-policy.lock: a flock file, empty",
     "diaktoros/onboarding.py::_locked": ".onboarding.lock: a flock file, empty",
     "diaktoros/pacing.py::_locked": "the pacing file's flock file, empty",
+    "diaktoros/config_refused.py::_locked": "the config-refusal record's flock file, empty",
     "tools/github_app_spike.py::run":
         "a one-off spike that edits app.py in its own scratch clone, not plugin state",
     ".github/scripts/plugin_guard.py::main":

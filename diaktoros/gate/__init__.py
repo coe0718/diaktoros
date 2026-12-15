@@ -52,6 +52,9 @@ def payload_loop(payload: dict) -> dict:
         # This repo's ownership cannot be settled (its own file will not load, or two files
         # claim it): fail closed — nothing runs — with the reason in the log, not a traceback.
         log(f"loop config refused for {full or 'an unknown repository'}: {exc}")
+        # Kept for the watchdog's notice and explain/status (#3085); never raises, never decides.
+        from .. import config_refused
+        config_refused.record_gate(full, payload, str(exc), pathlib.Path(sys.argv[0] or "gate").stem)
         silence(f"loop config refused for {full or 'an unknown repository'}")
     if not loop:
         silence(f"no loop configured for {full or 'an unknown repository'}")

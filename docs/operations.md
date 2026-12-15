@@ -21,6 +21,7 @@ incident recovery, and the decision to merge.
 - [Pacing](#pacing-usage-windows-and-daily-caps)
 - [Issues](#issue-triage)
 - [Gate failures](#when-a-gate-crashes-or-runs-out-of-time)
+- [A refused loop config](#when-the-host-refuses-a-loop-config)
 - [Run recovery](#when-an-isolated-run-fails)
 - [Bursts and watchdog](#how-it-handles-a-burst)
 - [Conflicts with the base](#conflicts-with-the-base)
@@ -830,6 +831,41 @@ Paused loops are not re-driven; unknown hook state fails closed. Resolve the act
 read/runtime/route error first; inspect gateway logs and delivery responses before
 redelivery, and check for ambiguous runs/writes. See
 [gate troubleshooting](troubleshooting.md#a-gate-crashed-or-timed-out).
+
+## When the host refuses a loop config
+
+A gate finds the loop for its repository by loading each file in the config directory. When a
+file there won't load and may own the repository (its `repo` names it, or can't be read), or two
+loop files name the repository, ownership has no safe answer: every gate for that repository
+declines, and nothing runs. A backup saved into `~/.hermes/diaktoros.d/` is enough, because any
+`*.json` there is read as a loop file.
+
+The refusal is said, not just logged (#3085):
+
+- Each gate that declines this way records the cause and its event (kind, action, PR or issue
+  number, time) in `state/diaktoros-config-refused.json`. Its answer is unchanged.
+- The watchdog sweep finds the same causes without any event, and sends one urgent
+  `config_refused` observer notice per cause: the file(s), the loader's reason, the events dropped
+  so far, and the fix. It repeats every 6 hours while the cause lasts, and a changed cause is a
+  new notice. The refused config can't carry it, so it goes through a readable loop for the same
+  repository, else any readable loop whose feed sends `config_refused`, else the last-good
+  snapshot of a loop's observer settings the sweep keeps. With none, the watchdog's stdout line
+  is the notice. The watchdog prints one line per notice, not one per run.
+- `hermes dk explain` names the refused config first, instead of only "no gate decision
+  recorded", and `hermes dk status` shows a `REFUSED` line for the loop (duplicates included).
+
+To recover, move the stray file out of the config directory, for example to
+`~/.hermes/backups/`, or fix it (`hermes dk doctor --loop "<loop-id>"` says what is wrong). The
+next sweep sends one `config_loaded` notice listing each PR whose events arrived while the config
+was refused, with the command that re-asks for its review:
+
+```bash
+hermes dk review --loop "<loop-id>" --pr "<pr-number>"
+```
+
+The notice names every such PR, however many. The dropped events are not re-driven on their
+own. `explain` keeps naming that command for such a PR for 30 days, across later refusals too. A record that can't be read is never replaced: the watchdog says so on every run
+and sends no refusal notice until you move it aside.
 
 ## When an isolated run fails
 
