@@ -68,9 +68,12 @@ def _run(hermes: str, step: list[str]) -> str:
     return "" if code == 0 else f"exited with status {code}"
 
 
-def set_up(name: str) -> bool:
+def set_up(name: str, again: str = "") -> bool:
     """Offer Hermes's commands for ``name`` and run them when the person agrees. True when each
-    one ran and exited 0; otherwise False, after saying what to run by hand."""
+    one ran and exited 0; otherwise False, after saying what to run by hand.
+
+    ``again``: what to run once the profile is ready, when it is not this wizard again (a fixer
+    for a loop that a second ``dk start`` would not offer one, #3116)."""
     if not NAME.fullmatch(name):
         print("   A profile's name is lowercase letters, digits, - and _, starting with a letter "
               "or digit.")
@@ -82,6 +85,8 @@ def set_up(name: str) -> bool:
     shown = [f"hermes {' '.join(step)}" for step in steps]
 
     def later(left: list[str]) -> str:      # what is still to run: not what already has
+        if again:
+            return f"   By hand: {'; then '.join(left)}; then {again}."
         return f"   Then run `hermes -p default dk start` again. By hand: {'; then '.join(left)}"
     hermes = cli_common._hermes_bin()
     if hermes is None:

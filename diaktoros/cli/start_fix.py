@@ -91,17 +91,16 @@ def _has_model(name: str, settings) -> bool:
     return True
 
 
-def _ready(name: str, settings) -> bool:
+def _ready(name: str, settings, again: str) -> bool:
     """Whether ``name`` is there with a model, after Hermes was offered whatever it lacked: a
     seat whose profile has no model is found by nothing until its first turn fails."""
-    if not config.profile_exists(name):
-        return (start_profile.set_up(name) and config.profile_exists(name)
-                and _has_model(name, settings))
-    return _has_model(name, settings) or (start_profile.set_up(name)
-                                          and _has_model(name, settings))
+    if config.profile_exists(name) and _has_model(name, settings):
+        return True
+    return (start_profile.set_up(name, again) and config.profile_exists(name)
+            and _has_model(name, settings))
 
 
-def _profile(args, reviewers: str, settings) -> str:
+def _profile(args, reviewers: str, settings, again: str = "") -> str:
     """The fixer's profile: the flag's, else asked. One that is not there, or has no model, is
     offered to Hermes to make. "" after saying what is wrong."""
     from . import start_command
@@ -114,7 +113,7 @@ def _profile(args, reviewers: str, settings) -> str:
         if name == reviewers:
             print(f"   {name} is the reviewer's profile. The fixer runs as one of its own: a "
                   "loop whose two seats share a profile is refused.")
-        elif _ready(name, settings):
+        elif _ready(name, settings, again):
             return name
     return ""
 
@@ -207,7 +206,8 @@ def step(args, repo: str, seats: dict, author: str, scratch: pathlib.Path, redac
     taken = {util.login_key(seats["reader"]): "reads GitHub as",
              util.login_key(seats["reviewer"]): "reviews as"}
     found = _fixer(args, repo, taken, scratch, redact)
-    profile = found and _profile(args, seats["profile"], settings)
+    profile = found and _profile(args, seats["profile"], settings,
+                                 start_loop.fixer_again(repo, lid, name))       # #3116
     if not profile:
         return 2
     token, login = found
