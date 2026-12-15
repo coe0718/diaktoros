@@ -75,6 +75,7 @@ class Step(base.Setup):
                                   side_effect=lambda file, _repo: self.whose[
                                       pathlib.Path(file).read_text().strip()]), \
                 mock.patch.object(try_target, "readable"), \
+                mock.patch.object(try_target, "can_push", return_value=True), \
                 (mock.patch.object(start_loop, "existing", return_value=existing)
                  if existing is not None else contextlib.nullcontext()), \
                 contextlib.redirect_stdout(out):

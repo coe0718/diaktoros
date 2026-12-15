@@ -136,6 +136,7 @@ class Before(fix.Fix):
         scratch = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         with mock.patch.object(start_fix.try_target, "login",
                                side_effect=lambda *_a: order.append(("github", "")) or "fix-bot"), \
+                mock.patch.object(start_fix.start_target, "unwritable", return_value=""), \
                 mock.patch("diaktoros.cli.start_command._typed", return_value=FIX):
             found = start_fix._fixer(args, "acme/widgets", {}, scratch, redact)
         self.assertEqual((found[1], order), ("fix-bot", [("redact", FIX), ("github", "")]))

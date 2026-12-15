@@ -25,7 +25,7 @@ import shlex
 
 from .. import config, seat_model, try_target, util, wizard_steps
 from ..trusted_fetch import FetchDenied
-from . import as_seen, start_keys, start_loop, start_profile
+from . import as_seen, start_keys, start_loop, start_profile, start_target
 from .start_review import _yes
 from .try_output import _line
 
@@ -52,7 +52,8 @@ def _wrong_fixer(token, repo: str, taken: dict, redact) -> tuple[str, str]:
         return "", (f"that is {login}'s token, the account the loop {role}. The fixer is an "
                     "account of its own: it opens the pull requests it fixes, and GitHub lets "
                     "no account review its own")
-    return login, ""
+    wrong = start_target.unwritable(repo, login, token, redact)
+    return ("", wrong) if wrong else (login, "")
 
 
 def _fixer(args, repo: str, taken: dict, scratch: pathlib.Path, redact):
