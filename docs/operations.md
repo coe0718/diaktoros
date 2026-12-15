@@ -854,7 +854,8 @@ The refusal is said, not just logged (#3085):
   mutable gateway state, not authority for where a PR link may go, so a host whose only loop has
   never loaded with an observer gets the stdout line only. The gates only record; the watchdog
   sends, so a stopped watchdog sends nothing (`explain`'s `sweep:` line shows when it last ran).
-  The watchdog prints one line per notice, not one per run.
+  A cause repaired before any sweep saw it is named in the all-clear instead ("never announced
+  while it lasted"), with the file and the reason. The watchdog prints one line per notice, not one per run.
 - `hermes dk explain` names the refused config first, instead of only "no gate decision
   recorded", and `hermes dk status` shows a `REFUSED` line for the loop (duplicates included).
 - The Desktop page shows a **Config refused** warning above everything else for a selected loop

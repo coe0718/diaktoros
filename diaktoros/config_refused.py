@@ -318,6 +318,9 @@ def loaded_text(entry: dict, loop_id: str, now: float) -> str:
     head = (entry["repo"] + (f" ({loop_id})" if loop_id else " (no loop file claims it now)")
             + f"; refused {iso_at(entry.get('first_at') or 0)} to {iso_at(now)}, "
               f"{int(entry.get('dropped') or 0)} event(s) dropped")
+    if not int(entry.get("notices") or 0):     # repaired before any sweep sent the refusal
+        files = ", ".join(entry.get("files") or []) or "a loop file"
+        head += f"; never announced while it lasted: {files} — {entry.get('reason')}"
     earlier = [n for e in entry.get("earlier") or [] for n in e.get("prs") or [] if n not in prs]
     tail = (f". Earlier refusals in the last {CLEARED_KEPT_S // 86400} days also dropped "
             f"{', '.join(f'#{n}' for n in dict.fromkeys(earlier))}; re-ask them the same way"

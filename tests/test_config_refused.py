@@ -222,6 +222,27 @@ class Sweep(Base):
         self.assertEqual(config_refused.sweep(T0 + 120), [])
         self.assertEqual(len(self.posts()), 2)
 
+    def test_a_refusal_repaired_before_any_sweep_is_still_named_in_the_all_clear(self):
+        stray = self.stray()
+        self.event(7)                                   # recorded by the gate; no sweep yet
+        backups = t.TMP / "backups"
+        backups.mkdir(exist_ok=True)
+        stray.rename(backups / stray.name)
+        config_refused.sweep(T0 + 60)
+        posts = self.posts()
+        self.assertEqual([p["event"] for p in posts], ["config_loaded"])
+        message = posts[0]["message"]
+        self.assertIn(f"never announced while it lasted: {stray.name}", message)
+        self.assertIn("`hermes dk review --loop widgets --pr 7`", message)
+        self.assertIn(posts[0]["event"], observer.URGENT_EVENTS)
+
+    def test_an_all_clear_after_a_notice_does_not_repeat_the_cause(self):
+        stray = self.stray()
+        config_refused.sweep(T0)
+        stray.rename(t.TMP / stray.name)
+        config_refused.sweep(T0 + 60)
+        self.assertNotIn("never announced", self.posts()[1]["message"])
+
     def test_a_duplicate_is_noticed_without_any_event(self):
         self.duplicate()
         lines = config_refused.sweep(T0)
