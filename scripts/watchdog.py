@@ -1035,8 +1035,9 @@ def _best_effort_sweeps(c: _Sweep) -> None:
         main_check.sweep(loop, st, log)       # a required check red on main after merges
     except Exception as exc:
         log(f"main check failed: {type(exc).__name__}: {exc}")
+    reads = ready.SweepReads(loop)            # #3034: each PR read once for these two
     try:
-        ready.sweep(loop, st, log)            # #654: one notice when the ready-to-merge set changes
+        ready.sweep(loop, st, log, reads)     # #654: one notice when the ready-to-merge set changes
     except Exception as exc:
         log(f"ready sweep failed: {type(exc).__name__}: {exc}")
     try:                                          # #2909: before the check, which links it
@@ -1044,7 +1045,7 @@ def _best_effort_sweeps(c: _Sweep) -> None:
     except Exception as exc:
         log(f"ruling comment reconcile failed: {type(exc).__name__}: {exc}")
     try:
-        merge_check.refresh(loop, st, log=log)    # #1163: the diaktoros/review check, every head
+        merge_check.refresh(loop, st, log=log, reads=reads)   # #1163: the review check, every head
     except Exception as exc:
         log(f"merge check failed: {type(exc).__name__}: {exc}")
     try:                                          # #1154: a closed PR's conflict record goes
