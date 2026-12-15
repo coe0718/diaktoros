@@ -103,7 +103,9 @@ class ManualChecks(tif.IssueFacts):
                     "**Manual checks (n/a):**", "**Manual checks — none**",
                     "## Manual checks (no checks)", "## Manual checks and notes",
                     "## Manual checks not required", "## Manual checks (no manual testing required)",
-                    "## Manual checks — none required!", "## Manual checks (N/A)"]
+                    "## Manual checks — none required!", "## Manual checks (N/A)",
+                    "## Manual checks (zero checks)", "## Manual checks — 0 manual checks",
+                    "## Manual checks (no browser checks)"]
         self.assertEqual([issue_facts.manual_items(h + "\n- run unit tests") for h in headings],
                          [[]] * len(headings))
         # Through the real check too (review on #3117, F3): no manual answer passes under them.
@@ -112,6 +114,19 @@ class ManualChecks(tif.IssueFacts):
             self.fake.body = heading + "\n- run security tests\n"
             refused.append(bool(self.check("APPROVE", "- run security tests: manual\n")))
         self.assertEqual(refused, [True] * len(headings))
+
+    def test_the_note_decides_the_heading_both_ways(self):
+        # Review on #3117, F5: the base reads no note at all, so a negative-only test passes there.
+        # One list, both ways, through the real check: a describing note keeps the section, a note
+        # that says there are none does not (without the negative filter the last three pass).
+        cases = {"## Manual checks (mobile (iOS))": "", "## Manual checks — no JS": "",
+                 "## Manual checks (zero checks)": "refused", "## Manual checks — none required!": "refused",
+                 "## Manual checks (no manual testing required)": "refused"}
+        answers = {}
+        for heading in cases:
+            self.fake.body = heading + "\n- run security tests\n"
+            answers[heading] = "refused" if self.check("APPROVE", "- run security tests: manual\n") else ""
+        self.assertEqual(answers, cases)
 
     def test_the_refusal_says_the_headings_form(self):
         # #3076: "has none" read wrong beside a visible heading with another wording.

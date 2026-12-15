@@ -61,18 +61,18 @@ _MARKER = re.compile(r"^\s*(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?")
 # ``(no browser automation)``, keeps it the section (review on #3117, F1, F3, F4).
 _MANUAL_START = re.compile(r"^\s{0,3}(?:#{1,6}|\*\*)\s*Manual checks\b(.*)$", re.IGNORECASE)
 _MANUAL_CLOSE = re.compile(r"(?:\s+#+|\*\*)?\s*:?\s*(?:\*\*\s*:?\s*)?$")
-# A note says there are none when it says none, n/a or nothing, says there are no checks or tests,
-# or says something is not needed or required: ``(none)``, ``— not needed``, ``(no manual testing
-# required)``, ``— none required!``.
-_NONE_NOTE = re.compile(r"\b(?:none|nothing|unnecessary)\b|(?<![\w/])n/?a(?![\w/])|^\W*no\W*$"
-                        r"|\bno\s+(?:manual\s+)?(?:checks?|tests?|testing)\b"
-                        r"|\b(?:no|not|never|without)\b.*\b(?:needed|required|necessary|applicable)\b",
+# A note says there are none when it says none, n/a or nothing, says there are no, zero or 0 checks
+# or tests (two words may come between), or says something is not needed or required: ``(none)``,
+# ``— not needed``, ``(zero checks)``, ``(no manual testing required)``, ``— none required!``.
+_NONE_NOTE = re.compile(r"\b(?:none|nothing|unnecessary)\b|(?<![\w/])n/?a(?![\w/])|^\W*(?:no|zero|0)\W*$"
+                        r"|\b(?:no|zero|0)\s+(?:\w+\s+){0,2}(?:checks?|tests?|testing)\b"
+                        r"|\b(?:no|not|never|without|zero)\b.*\b(?:needed|required|necessary|applicable)\b",
                         re.IGNORECASE)
 # How the reviewer is told the heading's form, in the prompt and in a refusal (#3076).
 MANUAL_FORM = ("`## Manual checks` alone, or with a note in parentheses or after a dash "
                "(`## Manual checks (by hand)`, `## Manual checks — iOS #1`), unless the note says "
-               "none, n/a or nothing, says there are no checks or tests, or says something is not "
-               "needed or required (`(none)`, `— not needed`, `(no manual testing required)`)")
+               "none, n/a or nothing, says there are no, zero or 0 checks or tests, or says "
+               "something is not needed or required (`(none)`, `— not needed`, `(no manual testing required)`)")
 
 
 def _note(rest: str) -> str | None:

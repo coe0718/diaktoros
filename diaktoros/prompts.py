@@ -329,7 +329,7 @@ What to do:
    line), `not met`, or `deferred to #N` (only for an issue that already exists). An item
    under a closing issue's `Manual checks` heading (`## Manual checks` alone, or with a note in
    parentheses or after a dash (`## Manual checks (by hand)`, `## Manual checks — iOS #1`), unless the note says
-   none, n/a or nothing, says there are no checks or tests, or says something is not needed or required
+   none, n/a or nothing, says there are no, zero or 0 checks or tests, or says something is not needed or required
    (`(none)`, `— not needed`, `(no manual testing required)`); any other wording is no such heading) is the maintainer's to check by hand before merging (a browser, a device, a person): copy the item's text, answer it `manual` and nothing
    else after its colon (`- Check layout: manual`), list it under `Not verified:`, and never
    block on it; the broker refuses `manual` for any text those sections don't list (#3065). A requirement
