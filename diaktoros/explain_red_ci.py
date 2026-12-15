@@ -78,7 +78,8 @@ def next_step(c) -> tuple[str, str] | None:
                         f"stays held, `hermes dk status --loop {c.loop['id']}` shows its row")
     if c.red_now in _UNSETTLED_STEP:
         return _next_unsettled(c)
-    if (c.red_now == "red" and ci_fix.fixable(c.loop, c.author)
+    if (c.red_now == "red" and (ci_fix.fixable(c.loop, c.author) or ci_infra.classify(
+            c.loop, c.head, c.facts.get("ci"), c.red_failed))   # the base first (#3103)
             and (base := ci_fix.base_red(c.loop, c.head, c.red_failed))):
         # #2743: red on the base this merge-only head merged, as the worker's hold line says it:
         # a re-run or a push of the PR does not turn it green, the base's fix does.
