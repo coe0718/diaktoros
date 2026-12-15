@@ -526,37 +526,104 @@ def _reads(loop: dict, prs: list) -> dict:
         head = (pr.get("head") or {}).get("sha") or "" if isinstance(pr, dict) else ""
         if not isinstance(number, int) or not head:
             continue
-        reviews, _ = gh.reviews_read(loop, number)
-        detail, _ = gh.fetch(loop, gh.pr_path(loop, number))
-        files, _ = gh.pr_files_read(loop, number)
-        reads[number] = {"reviews": reviews, "ci": ci.read(loop, head), "detail": detail,
-                         "files": ([str(f.get("filename")) for f in files if isinstance(f, dict)]
-                                   if isinstance(files, list) else None)}
+        reads[number] = {**_fixed(loop, number), **_live(loop, number, head)}
     return reads
 
 
-def collect(loop: dict, st) -> tuple[list[dict], list[dict], str]:
-    """Read GitHub once per open PR and build the queue; the last item is a listing error."""
+def _fixed(loop: dict, number: int) -> dict:
+    """A PR's reads that its listing entry vouches for: its reviews (a review bumps
+    ``updated_at``) and its changed files (fixed by the head)."""
+    reviews, _ = gh.reviews_read(loop, number)
+    files, _ = gh.pr_files_read(loop, number)
+    return {"reviews": reviews,
+            "files": ([str(f.get("filename")) for f in files if isinstance(f, dict)]
+                      if isinstance(files, list) else None)}
+
+
+def _live(loop: dict, number: int, head: str) -> dict:
+    """A PR's reads that can change under an unchanged listing entry: CI, and the single-PR read
+    (mergeability moves with the base). Never reused (review of #3128, F1)."""
+    detail, _ = gh.fetch(loop, gh.pr_path(loop, number))
+    return {"ci": ci.read(loop, head), "detail": detail}
+
+
+class SweepReads:
+    """One full watchdog sweep's per-PR reads (#3034), shared by the ready-set notice (``sweep``)
+    and the merge check's ``refresh``: the second reuses only what its listing vouches for.
+
+    Made by the watchdog for one sweep of one loop and dropped with it; nothing module-wide. Each
+    consumer still lists the open PRs itself (the merge check snapshots its store before its own
+    listing, and a new head shows there) and still judges every PR afresh: ``build_kinds`` reads
+    the loop's own state, which a step between the two changes (a reconciled ruling's link). Only
+    a PR's reviews and changed files are reused (:func:`_fixed`), and only when its listing entry
+    is the very one they were read for and both answered: a new head, base, draft flag or
+    ``updated_at`` (a review bumps it), or a failed read, is read again. That stamp is a whole
+    second, so a review in the second of an earlier change would leave the entry as it was: reads
+    are kept only for an entry whose ``updated_at`` had settled before they were made
+    (``watch_quiet``'s rule), and a stamp missing, unparseable or recent keeps nothing. CI and
+    the single-PR read are always read again (:func:`_live`): a check can go red, or the base
+    move, with no change to the listing, and the merge check enforces."""
+
+    def __init__(self, loop: dict):
+        self.key = (loop.get("id"), loop.get("repo"))
+        self._kept: dict[int, tuple[dict, dict]] = {}
+
+    def read(self, loop: dict, prs: list) -> dict:
+        """``_reads(loop, prs)``, reusing each PR's reads this sweep already made for it."""
+        if (loop.get("id"), loop.get("repo")) != self.key:
+            return _reads(loop, prs)                   # another loop's PRs: nothing to reuse
+        import copy
+        out, todo = {}, []
+        for pr in prs:
+            kept = self._kept.get(pr.get("number")) if isinstance(pr, dict) else None
+            if kept is not None and kept[0] == pr:
+                out[pr["number"]] = {**kept[1], **_live(loop, pr["number"],
+                                                        (pr.get("head") or {}).get("sha") or "")}
+            else:
+                todo.append(pr)
+        import time
+        from .watch_quiet import _settled
+        now = time.time()                              # before the reads: settled before them
+        fresh = _reads(loop, todo)
+        for pr in todo:
+            read = fresh.get(pr.get("number")) if isinstance(pr, dict) else None
+            if read is not None and _answered(read) and _settled(pr.get("updated_at"), now):
+                self._kept[pr["number"]] = (copy.deepcopy(pr), {"reviews": read["reviews"],
+                                                                "files": read["files"]})
+        return {**out, **fresh}
+
+
+def _answered(read: dict) -> bool:
+    """Whether a PR's reusable reads both answered; a partial set is read again, never reused."""
+    return isinstance(read.get("reviews"), list) and read.get("files") is not None
+
+
+def collect(loop: dict, st, reads: SweepReads | None = None) -> tuple[list[dict], list[dict], str]:
+    """Read GitHub once per open PR and build the queue; the last item is a listing error.
+    ``reads``: the sweep's shared reads (#3034), else every PR is read here."""
     prs, error = gh.open_prs_read(loop)
     if prs is None:
         return [], [], error or "open PR listing unreadable"
-    ready, excluded = build(loop, st, prs, _reads(loop, prs))
+    ready, excluded = build(loop, st, prs, (reads.read if reads else _reads)(loop, prs))
     return ready, excluded, ""
 
 
-def collect_kinds(loop: dict, st, only: set[int] | None = None,
+def collect_kinds(loop: dict, st, only: set[int] | None = None, reads: SweepReads | None = None,
                   ) -> tuple[list[dict], dict[int, list[tuple[str, str]]], str]:
     """``(open PRs, {number: reasons with kinds}, listing error)``: ``collect``'s reads and
     judgement, kept per PR for the merge check (#1163 M2b). With ``only``, just those PRs and the
     open PRs they are stacked on are read and judged (#1645): a verdict's refresh of one PR reads
-    that PR, not every open one. The listing returned is always the whole one."""
+    that PR, not every open one. The listing returned is always the whole one. ``reads``: as in
+    ``collect``."""
     prs, error = gh.open_prs_read(loop)
     if prs is None:
         return [], {}, error or "open PR listing unreadable"
     listed = [p for p in prs if isinstance(p, dict) and isinstance(p.get("number"), int)]
-    judged = listed if only is None else [p for p in listed if p["number"] in
-                                          _with_parents(loop, listed, only)]
-    _ready, kinds = build_kinds(loop, st, judged, _reads(loop, judged))
+    judged = listed
+    if only is not None:                       # the parents walked once, not once per PR (#3034)
+        selected = _with_parents(loop, listed, only)
+        judged = [p for p in listed if p["number"] in selected]
+    _ready, kinds = build_kinds(loop, st, judged, (reads.read if reads else _reads)(loop, judged))
     return listed, kinds, ""
 
 
@@ -591,8 +658,9 @@ def _outcome(numbers: list[int], grants: dict | None = None) -> str:
         f"#{n} ({grants[n]})" if grants.get(n) else f"#{n}" for n in numbers)
 
 
-def sweep(loop: dict, st, log=lambda _msg: None) -> bool:
-    """One watchdog pass over the ready set (#654). True when a notice was raised now.
+def sweep(loop: dict, st, log=lambda _msg: None, reads: SweepReads | None = None) -> bool:
+    """One watchdog pass over the ready set (#654). True when a notice was raised now. ``reads``:
+    the sweep's reads, shared with the merge check's refresh (#3034).
 
     The last set is kept beside ``main-ci.json``. No baseline means no news: the first set is
     recorded silently. A set that becomes empty is a change. Nothing is read from GitHub while the
@@ -603,7 +671,7 @@ def sweep(loop: dict, st, log=lambda _msg: None) -> bool:
     from . import observer
     if observer.configured(loop) or not observer.subscribes(loop, "ready_set"):
         return False
-    ready, _excluded, error = collect(loop, st)
+    ready, _excluded, error = collect(loop, st, reads)
     if error:
         log(f"ready set unreadable: {error}")
         return False
