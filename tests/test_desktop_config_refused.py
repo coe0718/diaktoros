@@ -18,7 +18,7 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import run_tests as t  # noqa: E402
-from diaktoros import config_refused, desktop_api  # noqa: E402
+from diaktoros import config, config_refused, desktop_api  # noqa: E402
 
 KEYS = {"id", "repo", "unreadable", "reason", "refused"}
 
@@ -121,6 +121,24 @@ class LoopsRefused(unittest.TestCase):
         self.assertIn("ruleset.json", refused)
         self.assertNotIn("(since ", refused)
         self.assertEqual(record.read_text(), "{ not json")      # read only, never replaced
+
+    def test_a_record_with_damaged_fields_drops_only_the_since_when(self):
+        # Review of #3127, F1: valid JSON, wrong values. /loops, status and explain all still
+        # name the live cause; only the record's details go.
+        self.stray()
+        record = config_refused.path()
+        record.parent.mkdir(parents=True, exist_ok=True)
+        damaged = {"repos": {t.REPO: {"first_at": "never", "dropped": "bad"}},
+                   "last_good": {}}
+        record.write_text(json.dumps(damaged))
+        entries = self.by_id()
+        self.assertIn("ruleset.json", entries["widgets"]["refused"])
+        self.assertNotIn("(since ", entries["widgets"]["refused"])
+        loop = config.load_id("widgets")
+        self.assertTrue(any("ruleset.json" in line for line in config_refused.status_lines(loop)))
+        self.assertTrue(any("ruleset.json" in line
+                            for line in config_refused.explain_lines(loop, 7)))
+        self.assertEqual(json.loads(record.read_text()), damaged)       # read only
 
 
 if __name__ == "__main__":

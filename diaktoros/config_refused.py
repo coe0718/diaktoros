@@ -491,13 +491,18 @@ def _entry_for(repo: str) -> tuple[dict, str]:
         return {}, f"{type(exc).__name__}: {exc}"
 
 
-def _since(entry: dict) -> str:
-    if not entry or entry.get("cleared_at"):
+def _since(entry) -> str:
+    """What the record says of an open refusal, or "": a record whose fields are damaged (valid
+    JSON, wrong values) drops only this, never the live cause or the caller (review of #3127)."""
+    try:
+        if not isinstance(entry, dict) or not entry or entry.get("cleared_at"):
+            return ""
+        notice = (f"last notice at {iso_at(entry['notified_at'])}"
+                  if isinstance(entry.get("notified_at"), (int, float)) else "no notice sent yet")
+        return (f" (since {iso_at(float(entry.get('first_at') or 0))}, "
+                f"{int(entry.get('dropped') or 0)} event(s) dropped, {notice})")
+    except (TypeError, ValueError, OverflowError, OSError):
         return ""
-    notice = (f"last notice at {iso_at(entry['notified_at'])}"
-              if isinstance(entry.get("notified_at"), (int, float)) else "no notice sent yet")
-    return (f" (since {iso_at(entry.get('first_at') or 0)}, "
-            f"{int(entry.get('dropped') or 0)} event(s) dropped, {notice})")
 
 
 def status_lines(loop: dict) -> list[str]:
