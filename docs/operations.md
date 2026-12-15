@@ -343,7 +343,8 @@ App). `--ingress sweep` suits it: nothing GitHub has to reach, and no hooks at a
   the logins the loop reviews for today stay review-only. **Fixer pushes stay off**, so nothing
   is fixed until `hermes dk fixer-push --loop <id> --enable --acknowledge-pr-race`: that is
   its own decision, and until it is made the loop goes on only reviewing, which is why this
-  command does not pause it. A loop on repo hooks or an App's webhook is refused: a fixer
+  command does not pause it. A loop that is paused does neither, pushes on or off, and the
+  command says so with `hermes dk arm --loop <id>`. A loop on repo hooks or an App's webhook is refused: a fixer
   there needs its route wired to GitHub, which this does not do; move it onto the sweep first
   (`set --ingress sweep`) or install a loop with a fixer.
 

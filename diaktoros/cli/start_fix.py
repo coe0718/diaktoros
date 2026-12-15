@@ -16,7 +16,8 @@ Hermes's (``start_profile``): one that is not there is made by Hermes's own comm
 keyboard, and no file of a profile is written here.
 
 Fixer pushes are their own question, after the seat is in place and read back, and its answer
-to take is no. Until they are on the loop goes on only reviewing.
+to take is no. Until they are on the loop goes on only reviewing, and a paused loop does
+neither until it is armed (``start_fix_paused``).
 """
 from __future__ import annotations
 
@@ -26,7 +27,7 @@ import shlex
 
 from .. import config, seat_model, try_target, util, wizard_steps
 from ..trusted_fetch import FetchDenied
-from . import as_seen, start_keys, start_loop, start_profile, start_target
+from . import as_seen, start_fix_paused, start_keys, start_loop, start_profile, start_target
 from .start_review import _yes
 from .try_output import _line
 
@@ -163,16 +164,14 @@ def _pushes(lid: str, login: str, seen: bytes) -> int:
           "pull request closed, made a draft or retargeted in the moment between the fixer's "
           "last check and its push can still be pushed to.")
     if not _yes("Turn on fixer pushes now?"):
-        print(f"Fixer pushes stay off, and the loop goes on only reviewing. To turn them on: "
-              f"`{enable}`")
+        print(f"{start_fix_paused.after(lid, login, False)} To turn them on: `{enable}`")
         return 0
     code = setup_command._verb(*enable.split()[2:], f"{as_seen.FLAG}={as_seen.digest(seen)}")
     if code:
         print(f"\nFixer pushes were not turned on; what `fixer-push` said is above. The "
               f"fixer seat is kept. Again: `{enable}`")
         return code
-    print(f"\nFixer pushes are on. Open a pull request as {login} and the loop reviews it, "
-          f"fixes what the review asks for and reviews again. To turn them off: "
+    print(f"\n{start_fix_paused.after(lid, login, True)} To turn them off: "
           f"`{enable.split(' --enable')[0]} --disable`")
     return 0
 
