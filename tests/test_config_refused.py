@@ -232,7 +232,9 @@ class Sweep(Base):
         posts = self.posts()
         self.assertEqual([p["event"] for p in posts], ["config_loaded"])
         message = posts[0]["message"]
-        self.assertIn(f"never announced while it lasted: {stray.name}", message)
+        reason = self.record()["repos"][t.REPO]["reason"]
+        self.assertTrue(reason)
+        self.assertIn(f"never announced while it lasted: {stray.name} — {reason}", message)
         self.assertIn("`hermes dk review --loop widgets --pr 7`", message)
         self.assertIn(posts[0]["event"], observer.URGENT_EVENTS)
 
