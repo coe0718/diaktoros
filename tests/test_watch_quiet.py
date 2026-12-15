@@ -178,6 +178,31 @@ class Quiet(tis.Sweep):
             self.assertTrue(self.run_once(unsure))
         self.assertNotIn(watch_quiet.KEY, self.st.watch())
 
+    def test_a_quiet_pass_reads_nothing_for_the_ready_notice_or_the_merge_check(self):
+        # #3034: both on, the full sweep reads for them (once, shared); a quiet pass not at all.
+        import json
+        from diaktoros import config, merge_check, observer, ready
+        path = config.config_dir() / "one.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "merge_check": "on",
+                                    "observer": {"route": "r", "deliver": "telegram",
+                                                 "profile": "p"}}))
+        self.loop = config.load_id("one")
+        self.assertTrue(config.merge_check_on(self.loop))
+        self.assertEqual(observer.configured(self.loop), "")
+        from diaktoros import ci
+        read = mock.Mock(side_effect=lambda _loop, prs: {p["number"]: {
+            "reviews": [], "detail": {}, "files": [], "ci": ci.CIState(passed=["tests"])}
+            for p in prs})
+        with mock.patch.object(ready, "_reads", read), \
+                mock.patch.object(merge_check, "post", return_value=(None, "")), \
+                mock.patch.object(gh, "open_prs_read", return_value=([pr(7)], "")):
+            self.assertTrue(self.run_once([pr(7)]))
+            self.assertEqual([len(c.args[1]) for c in read.call_args_list], [1, 0],
+                             "the full sweep: #7 read once, for both")
+            read.reset_mock()
+            self.assertFalse(self.run_once([pr(7)]))
+        read.assert_not_called()
+
 for _name in dir(tis.Sweep):              # that module runs its own tests
     if _name.startswith("test_") and _name not in vars(Quiet):
         setattr(Quiet, _name, None)
