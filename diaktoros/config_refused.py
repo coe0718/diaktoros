@@ -11,7 +11,8 @@ refusal and of the events dropped under it:
   reported with no webhook at all, and sends one urgent ``config_refused`` notice per cause, again
   every ``REPEAT_S`` while it lasts, then one routine ``config_loaded`` all-clear once the config
   loads, listing each PR whose events were dropped with the command that re-asks for its review;
-* ``explain`` and ``status`` read it (:func:`explain_lines`, :func:`status_lines`).
+* ``explain`` and ``status`` read it (:func:`explain_lines`, :func:`status_lines`), and so does
+  Desktop's ``/loops`` (:func:`desktop_texts`), for the loop header.
 
 A notice can't use the refused config, so it goes through another loop's observer: a readable loop
 for the same repository first, then any readable loop whose feed sends the event, then the
@@ -297,11 +298,16 @@ def _prs(entry: dict) -> list:
     return seen
 
 
+def _fix(files: list, reason, loop_id: str) -> str:
+    fix = FIX.format(id=loop_id)
+    if len(files) > 1 and "duplicate" in str(reason):
+        fix = "move one of them to ~/.hermes/backups, " + fix.split(", ", 1)[1]
+    return fix
+
+
 def refused_text(entry: dict) -> str:
     files = entry.get("files") or []
-    fix = FIX.format(id=_ids(files[:1]))
-    if len(files) > 1 and "duplicate" in str(entry.get("reason")):
-        fix = "move one of them to ~/.hermes/backups, " + fix.split(", ", 1)[1]
+    fix = _fix(files, entry.get("reason"), _ids(files[:1]))
     return (f"{entry['repo']}: {', '.join(files) or 'a loop file'} — "
             f"{entry.get('reason')}; {int(entry.get('dropped') or 0)} event(s) dropped since "
             f"{iso_at(entry.get('first_at') or 0)}. Fix: {fix}")
@@ -517,6 +523,29 @@ def _safe_scan_for(repo: str) -> dict | None:
         return scan([repo])[0].get(repo)
     except Exception:  # noqa: BLE001
         return None
+
+
+def desktop_texts(loops: list) -> dict:
+    """Desktop's ``/loops``: ``{loop id: text}`` for each readable loop whose repository the host
+    refuses now, by the gates' rule (:func:`scan`): the files, the loader's reason, what the
+    record says of it, and the fix. A loop that loads is left out. Never raises: a scan that
+    fails says nothing, as ``status`` does, and an unreadable record only drops the since-when."""
+    try:
+        found = scan([loop["repo"] for loop in loops])[0]
+    except Exception:  # noqa: BLE001 - the page's list of loops must still load
+        return {}
+    try:
+        repos = peek()["repos"]
+    except Exception:  # noqa: BLE001
+        repos = {}
+    out = {}
+    for loop in loops:
+        cause = found.get(loop["repo"])
+        if cause:
+            fix = _fix(cause["files"], cause["reason"], loop["id"]).replace("`", "")
+            out[loop["id"]] = (f"{', '.join(cause['files'])} — {cause['reason']}"
+                               f"{_since(repos.get(loop['repo']) or {})}. Fix: {fix}")
+    return out
 
 
 def orphan_lines(loops: list) -> list[str]:
