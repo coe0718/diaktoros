@@ -1,7 +1,8 @@
 """The wizard's "fix" step at a terminal: the loop that reviews gets its fixer (#2966).
 
-Offered once the review step has installed and started its loop, in the same run. It needs a
-third GitHub account's token and a second Hermes profile. What gives the loop its fixer seat is
+Offered once the review step has installed and started its loop, in the same run, and on a
+later run for a loop that only reviews (``start_fix_later``). It needs a third GitHub account's
+token and a second Hermes profile. What gives the loop its fixer seat is
 ``setup --add-fixer``, and what lets the fixer push is ``fixer-push --enable``: this collects
 their answers and adds no second way to do either.
 
@@ -181,13 +182,23 @@ def offer(args, repo: str, seats: dict, author: str, scratch: pathlib.Path, reda
     goes on. 0 when they stop or the seat is in place, 2 when it could not start, else the
     status of the verb that failed.
 
-    ``seats``: what the review step installed and read back, ``reader`` and ``reviewer`` (their
-    logins), ``profile`` (the reviewer's) and ``seen`` (the loop's config file as it was read
-    back: the loop the person is being asked about, and the only one this step changes)."""
-    lid, name = start_loop.loop_id(repo), _line(redact, repo)
+    ``seats``: as ``step`` takes them."""
     print(f"\nThe next step is \"{STEP.title}\": {STEP.result}.\nIt needs {STEP.needs}.")
     if not interactive or not _yes("Continue?"):
-        return _stop(repo, lid, redact)
+        return _stop(repo, seats.get("loop") or start_loop.loop_id(repo), redact)
+    return step(args, repo, seats, author, scratch, redact, settings)
+
+
+def step(args, repo: str, seats: dict, author: str, scratch: pathlib.Path, redact,
+         settings=None) -> int:
+    """The step itself, once the person has said to go on: from the review step in the same
+    run (``offer``), or for a loop found here on a later one (``start_fix_later``, #3107).
+
+    ``seats``: the loop as it was shown: ``reader`` and ``reviewer`` (their logins),
+    ``profile`` (the reviewer's), ``seen`` (its config file as it was read: the loop the person
+    was asked about, and the only one this step changes) and ``loop`` (its id, when that is
+    not the repository's name). ``author``: whose pull requests it reviews, as said to them."""
+    lid, name = seats.get("loop") or start_loop.loop_id(repo), _line(redact, repo)
     print(f"\nStep 3. {STEP.title}")
     print(f"   The fixer pushes commits, so its token needs write access to {name}. It fixes "
           f"the pull requests its own account opens. {author}'s stay review-only: reviewed, "
@@ -220,6 +231,7 @@ def offer(args, repo: str, seats: dict, author: str, scratch: pathlib.Path, reda
     from . import setup_command
     argv = ["--add-fixer", f"--repo={repo}", f"--id={lid}", f"--fixer={login}",
             f"--fixer-profile={profile}", f"--fixer-token={file}"]
+    args.dk_loop = lid                    # from here an interrupt has a changed loop to speak of
     # --if-config: the seat goes onto the loop that was shown, or nowhere (#3111 review, F1).
     # Not in the command the person is shown: theirs is run on the loop as they then find it.
     code = setup_command._verb("setup", "--yes", *argv,

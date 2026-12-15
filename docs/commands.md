@@ -160,8 +160,15 @@ it needs, and offers the next step only when that one worked:
    file as the wizard read it (`--if-config`) and refuses a loop that `set`, or another
    install, has changed while you were answering. A profile that has no model yet is given
    one by Hermes's picker before anything is changed. Ctrl-C from step 2's install onwards
-   says where to look (`status`), not that nothing was installed. A later `hermes dk start`
-   does not come back to this step: it names `setup --add-fixer` for the loop instead.
+   says where to look (`status`), not that nothing was installed.
+
+   On a later run the step is offered again. Once `hermes dk start` has asked for the
+   repository, and before it asks for a token, it looks for a loop here that only reviews it
+   on the sweep (the one step 2 installs, or one installed by hand with `setup --no-fixer
+   --ingress sweep`). It shows that loop as it is, who it reads as, who reviews, whose pull
+   requests, live or paused, and asks whether to add a fixer to it. Yes goes straight to this
+   step, with no first token and no review turn; no goes on with step 1. The wizard never
+   installs over a loop that is there, and changes one only after showing it and a yes.
 4. **Install a loop.** The whole loop, with a fixer and webhooks, is `setup` itself. It is
    not offered by the wizard.
 
