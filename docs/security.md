@@ -221,7 +221,7 @@ The host process reply is bounded to 120 seconds and the proxy response-byte cei
 
 ## Ledger and ambiguous outcomes
 
-The supervisor commits launch intent before spawning/entering execution and maintains active occupancy for `claimed`, `launching`, `running` and `uncertain` states. Unique delivery/turn keys deduplicate admission. Review receipts, push intents, answers, rulings and issue results establish host-owned write boundaries. `review_receipt.submit` claims before POST, reads the exact returned review ID and re-resolves generation before confirmation.
+The supervisor commits launch intent before spawning/entering execution and maintains active occupancy for `claimed`, `launching`, `running` and `uncertain` states. Unique delivery/turn keys deduplicate admission. Review receipts, push intents, answers, rulings and issue results establish host-owned write boundaries. `review_receipt.submit` claims before POST, reads the exact returned review ID and re-resolves generation before confirmation. A POST with no ID in its answer is read back from the PR's reviews by reviewer, head and body (#1927); only reads that all answer, over the whole window, and none holding it release the claim, so a review that landed is never posted twice.
 
 Expired pre-launch claims can be reclaimed. Ambiguous launches or writes are quarantined; retry logic cannot infer “nothing happened” from a nonzero exit or exception string. Confirmed pre-write failures have bounded backoff/rearm paths; turn-budget kills and policy holds have distinct handling. Uncertain work is not automatically replayed. Operators must inspect GitHub and host records before reconciliation; see [operations](operations.md).
 

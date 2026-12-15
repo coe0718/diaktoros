@@ -258,6 +258,13 @@ the run's head, and the broker audit has no push attempt for that head since the
 run then ends `failed` with that evidence as its error, its seat is freed, and `retry` or the next
 event re-arms it. Anything the sweep can't read, a push the host saw publish, and a PR that
 closed stay held for you to reconcile.
+A review whose POST got an error or no answer is not one of these either (#1927): the host reads
+the PR's reviews back over about three minutes. If the reviewer's review at that head is there,
+the run is confirmed and nothing is posted twice. If every read answered and none holds it, the
+claim is released: the seat may send the review again in the same turn, and otherwise the run
+ends `failed`, is retried, and the next event re-arms it. A read-back by the review's ID that
+GitHub answers 404 just after the POST is tried again for about a minute, then the PR's review
+list is read for that ID. Only reviews the host can't read keep the run uncertain.
 **Action:** preserve evidence, inspect exact external state, establish no worker remains,
 then reconcile. Never retry, redeliver repeatedly, delete locks or reset the ledger.
 

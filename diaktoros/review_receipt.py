@@ -156,6 +156,16 @@ class ReceiptLedger:
                 raise ReceiptDenied('receipt claim unavailable')
             con.execute('COMMIT')
 
+    def release(self, principal_id):
+        """The review read back as never posted (#1927): the claim goes, so nothing stands written."""
+        with self._connect() as con:
+            con.execute('BEGIN IMMEDIATE')
+            if con.execute('DELETE FROM review_receipts WHERE run_id=? AND state=? AND generation=? '
+                           'AND principal_id=?', (self.run_id, 'claimed', self.generation,
+                                                  principal_id)).rowcount != 1:
+                raise ReceiptDenied('receipt claim unavailable')
+            con.execute('COMMIT')
+
     def confirm(self, review_id, verdict, principal_id):
         if type(review_id) is not int or review_id <= 0:
             raise ReceiptDenied('invalid review ID')
@@ -168,38 +178,6 @@ class ReceiptLedger:
             if changed != 1:
                 raise ReceiptDenied('receipt claim unavailable')
             con.execute('COMMIT')
-
-
-def _post_and_confirm(loop, scope, ledger, verdict, body, state, principal_id, login, path,
-                      endpoint, reader):
-    """POST the review, read it back by exact ID, re-resolve the PR; return the review ID.
-
-    Everything here runs after the durable claim, so every failure is a post-POST failure:
-    ``submit`` answers each as ``ReviewPostUnconfirmed``, never as a pre-write refusal.
-    """
-    response = gh.api(loop, endpoint, method='POST', login=login,
-                      body={'commit_id': scope.head, 'event': verdict, 'body': body})
-    review_id = response.get('id') if isinstance(response, dict) else None
-    if type(review_id) is not int or review_id <= 0:
-        raise ReviewPostUnconfirmed('POST acknowledgement lacks exact review ID')
-    readback = gh.api(loop, endpoint + '/' + str(review_id), login=reader)
-    if (not isinstance(readback, dict) or type(readback.get('id')) is not int
-            or readback['id'] != review_id or readback.get('state') != state
-            or readback.get('commit_id') != scope.head or
-            not isinstance(readback.get('user'), dict) or
-            type(readback['user'].get('id')) is not int or
-            readback['user']['id'] != principal_id or
-            str(readback['user'].get('login', '')).casefold() != login.casefold()):
-        raise ReviewPostUnconfirmed('exact-ID readback mismatch')
-    final = gh.api(loop, path, login=reader)
-    reason = ineligibility(final, loop, scope.number)
-    if reason:
-        ledger.mark_posted(review_id, state, principal_id)
-        raise ReviewedPrIneligible(reason)
-    if generation_for(final, loop, scope.number, scope.head) != ledger.generation:
-        raise ReviewPostUnconfirmed('generation changed after POST')
-    ledger.confirm(review_id, state, principal_id)
-    return review_id
 
 
 def submit(loop, scope, ledger, verdict, body):
@@ -226,12 +204,15 @@ def submit(loop, scope, ledger, verdict, body):
         body = attribution.stamp(loop, body, seat='reviewer', head=scope.head)
     except attribution.AttributionError as exc:
         raise ReceiptDenied(str(exc)) from None
-    ledger.claim(principal_id, verdict)  # No retry after this durable point, even if POST throws.
-    endpoint = path + '/reviews'
+    # The durable point: past it, a retry follows only a read-back that proves no review was
+    # posted (#1927, ``review_readback``), which releases the claim first.
+    ledger.claim(principal_id, verdict)
+    from . import review_readback
     try:
-        review_id = _post_and_confirm(loop, scope, ledger, verdict, body, expected[verdict],
-                                      principal_id, login, path, endpoint, reader)
-    except ReviewPostUnconfirmed:
+        review_id = review_readback.post_and_confirm(loop, scope, ledger, verdict, body,
+                                                     expected[verdict], principal_id, login,
+                                                     path, reader)
+    except (ReviewPostUnconfirmed, review_readback.ReviewNotPosted):
         raise
     except Exception as exc:
         # The POST was sent (or its answer lost): whatever failed from here on, the review may
