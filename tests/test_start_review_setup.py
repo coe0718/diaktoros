@@ -212,8 +212,8 @@ class AlreadyThere(Step):
         code, out = self.step(["y", self.reviewer, "", "y"])
         self.untouched(code, out)
         self.assertIn(f"This host already has a loop for {t.REPO} ([{base.LOOP_ID}]), so there "
-                      "is nothing for the wizard to install: it never changes a loop that is "
-                      "there.", out)
+                      "is nothing for the wizard to install: it never installs over a loop that "
+                      "is there.", out)
         self.assertNotIn("--add-fixer", out)        # it has its fixer: tests/test_start_fix_setup.py
         self.assertNotIn("The next step is", out)
         self.assertEqual((t.LOOPS_DIR / f"{base.LOOP_ID}.json").read_bytes(), before)
