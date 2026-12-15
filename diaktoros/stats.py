@@ -1250,8 +1250,11 @@ TURN_HEAD = ["seat", "turns", *STATES, "other", "retried", "refused", "ran (medi
 
 
 def _table(head: list[str], rows: list[list[str]]) -> list[str]:
-    widths = [max(len(str(cell)) for cell in column) for column in zip(head, *rows)]
-    line = lambda cells: "  ".join(str(c).ljust(w) for c, w in zip(cells, widths)).rstrip()  # noqa: E731
+    # strict=False twice: a row with a cell too few or too many prints short, and `stats` does
+    # not fail over it.
+    widths = [max(len(str(cell)) for cell in column) for column in zip(head, *rows, strict=False)]
+    line = lambda cells: "  ".join(str(c).ljust(w)    # noqa: E731
+                                   for c, w in zip(cells, widths, strict=False)).rstrip()
     return [line(head), *(line(row) for row in rows)]
 
 

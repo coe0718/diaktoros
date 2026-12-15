@@ -98,7 +98,7 @@ class Trace:
             entry = {'items': len(digests), 'kept': None, 'of': None}
             if self._last is not None:
                 kept = 0
-                for old, new in zip(self._last, digests):
+                for old, new in zip(self._last, digests, strict=False):   # the prefix they share
                     if old != new:
                         break
                     kept += 1

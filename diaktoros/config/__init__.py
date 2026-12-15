@@ -321,7 +321,7 @@ def triage_enable_command(loop: dict | str = "LOOP", then: str = "") -> str:
     """The command that turns issue triage on, for a loop or a loop id: the one spelling every
     refusal names, so none of them sends the operator to a second refusal (#1728)."""
     loop_id = loop if isinstance(loop, str) else loop.get("id") or "LOOP"
-    flags = " ".join(f"{flag} {ph}" for flag, ph in zip(TRIAGE_ENABLE_FLAGS, "PAL"))
+    flags = " ".join(f"{flag} {ph}" for flag, ph in zip(TRIAGE_ENABLE_FLAGS, "PAL", strict=True))
     return f"hermes dk triage --loop {loop_id} --enable {flags}" + (f" {then}" if then else "")
 
 

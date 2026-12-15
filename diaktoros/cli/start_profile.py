@@ -98,7 +98,7 @@ def set_up(name: str) -> bool:
     if not agreed:
         print(later(shown))
         return False
-    for done, (step, said) in enumerate(zip(steps, shown)):
+    for done, (step, said) in enumerate(zip(steps, shown, strict=True)):
         print(f"\n   $ {said}", flush=True)
         if why := _run(hermes, step):
             print(f"\n   `{said}` {why}.\n" + later(shown[done:]))

@@ -482,7 +482,7 @@ def _create_hooks(loop: dict, token_login: str | None, active: bool, hooks: list
                                          f"{hook_write_need(loop, token_login)}")
             created.append(result["id"])
         state = "armed" if active else "paused"
-        return [f"hook {id} → {url} ({state})" for id, (_, url, _) in zip(created, hooks)]
+        return [f"hook {id} → {url} ({state})" for id, (_, url, _) in zip(created, hooks, strict=True)]
     except (Exception, KeyboardInterrupt) as exc:   # Ctrl-C too (#2920); SystemExit keeps its meaning
         failures = hook_rollback.take_back(
             loop, token_login or loop.get("read_token"), baseline, {url for _, url, _ in hooks},

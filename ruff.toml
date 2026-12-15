@@ -3,9 +3,6 @@
 # flake8-bugbear (B, #3131) in the source.
 [lint]
 select = ["E4", "E7", "E9", "F", "B"]
-# B905 (`zip` without `strict=`): each call needs its own reading, since `strict=True` turns a
-# silent truncation into a raise. Not decided in bulk; #3131 has it.
-ignore = ["B905"]
 
 [lint.per-file-ignores]
 # Bugbear is on for the source first. The tests have 144 findings of their own, most of them
