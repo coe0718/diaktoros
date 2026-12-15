@@ -160,7 +160,7 @@ def _ci_hold_text(head: str, checks, fixing: bool, red: bool, review_only: bool,
                if fixing else
                f"{len(checks.failed)} {run_supervisor.CI_FAILED_WAIT} "
                f"({ci._names(checks.failed[:5])}); "
-               + ("no fixer takes a review-only PR" if review_only else
+               + ("no fixer takes a review-only PR" if review_only and not why else
                   why or "the fixer's CI fixes are done")
                if red else
                f"{len(checks.missing)} required check(s) never reported "

@@ -220,8 +220,10 @@ def _ci_reasons(loop: dict, st, number: int, head: str, ci_state,
         from . import ci_fix
         from .run_supervisor import production_ledger, views
         if views.red_ci_hold(production_ledger(), loop["repo"], number, head):
+            from . import ci_infra       # the base first, whoever takes the red (#3103)
             base = (ci_fix.base_red(loop, head, list(gating.failed))
-                    if ci_fix.fixable(loop, author) else "")
+                    if ci_fix.fixable(loop, author) or ci_infra.classify(
+                        loop, head, ci_state, list(gating.failed)) else "")
             said += " — the review is held: " + (
                 f"the base: {ci_fix.base_red_why(base, list(gating.failed))}" if base
                 else ci_fix.red_hold_step())
