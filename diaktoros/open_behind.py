@@ -56,9 +56,11 @@ WAIT_S = 5.0                       # GitHub's mergeability, once more, after thi
 # again after each of these (seconds, about two minutes in all), the step being detached (#3068 F7).
 OWE_RETRY_S = (2.0, 5.0, 15.0, 30.0, 60.0)
 UNSETTLED = (None, "unknown")
-# A debt left at a head handed over is carried to the merge's head for this long (seconds) after
-# its mark: past it, a moved PR's old debt costs the sweep no more commit reads (review F7).
-CARRY_S = 86400.0
+# A debt left at a head handed over is carried to the merge's head until the gate decides it,
+# however old the mark (#3078): a sweep that can't write for a day must not lose the review. Each
+# head's first-parent answer is kept on the mark (``merges``, at most this many heads), so a moved
+# PR's old debt costs the sweep one commit read per head, not one per sweep (review F7).
+MERGES_KEPT = 8
 
 
 def _state(live) -> object:
@@ -127,24 +129,56 @@ def _say(st, message: str) -> None:
 
 def carried(loop: dict, st, number: int, head: str) -> bool:
     """Whether PR ``number``'s review is owed at ``head`` though its debt names another head:
-    one this module handed over (its mark names it, under ``CARRY_S`` ago) and that the host's
+    one this module handed over (its mark names it, however long ago: #3078) and that the host's
     merge moved on from (``head``'s first parent, a merge). The step's own record at the merged
     head is what normally moves the debt; this is the sweep's way when that record could not be
-    written (review on #3068, F7). A debt with no such mark is read as before."""
+    written (review on #3068, F7). The carry ends when the gate decides the debt (it is then owed
+    nowhere) or a new hand-over replaces the mark. A debt with no such mark is read as before."""
     old = review_kick.owed_head(loop, number)
     if not old or old == head:
         return False
     try:
         mark = (st.kv_get(st.dir / MARKS, {}) or {}).get(str(number))
-        if (not isinstance(mark, dict) or old not in (mark.get("head"), mark.get("from"))
-                or time.time() - float(mark.get("at") or 0) >= CARRY_S):
+        if not isinstance(mark, dict) or old not in (mark.get("head"), mark.get("from")):
             return False
+        known = (mark.get("merges") or {}).get(head)
     except Exception:
         return False
+    if not isinstance(known, str):
+        known = _first_parent(loop, head)
+        if known is None:
+            return False
+        _keep(st, number, mark, head, known)
+    return known == old
+
+
+def _first_parent(loop: dict, head: str) -> str | None:
+    """``head``'s first parent when it is a two-parent merge, '' when it is not, None when it
+    can't be read (asked again next sweep)."""
     commit = gh.api(loop, f"/repos/{loop['repo']}/commits/{head}", login=loop.get("read_token"))
     parents = commit.get("parents") if isinstance(commit, dict) else None
-    return (isinstance(parents, list) and len(parents) == 2 and isinstance(parents[0], dict)
-            and parents[0].get("sha") == old)
+    if not isinstance(parents, list):
+        return None
+    first = parents[0].get("sha") if len(parents) == 2 and isinstance(parents[0], dict) else ""
+    return first if isinstance(first, str) else ""
+
+
+def _keep(st, number: int, mark: dict, head: str, parent: str) -> None:
+    """Keep ``head``'s first-parent answer on PR ``number``'s mark, only while the mark is the one
+    read (a new hand-over replaces it); a write that fails only costs the next sweep a read."""
+    try:
+        with st.locked():
+            marks = st.kv_get(st.dir / MARKS, {})
+            entry = marks.get(str(number)) if isinstance(marks, dict) else None
+            if not (isinstance(entry, dict) and entry.get("head") == mark.get("head")
+                    and entry.get("at") == mark.get("at")):
+                return
+            merges = entry.get("merges") if isinstance(entry.get("merges"), dict) else {}
+            merges = {**{k: v for k, v in merges.items() if k != head}, head: parent}
+            entry["merges"] = dict(list(merges.items())[-MERGES_KEPT:])
+            st.kv_set(st.dir / MARKS, marks)
+    except Exception:
+        pass
 
 
 def _asked(loop: dict, payload: dict) -> bool:
