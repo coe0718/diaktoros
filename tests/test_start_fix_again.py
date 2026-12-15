@@ -71,6 +71,16 @@ class Profile(Loops):
         self.assertIn("Then run `hermes -p default dk start` again. By hand: hermes -p fixer "
                       "model", said)
 
+    def test_a_loop_that_replaced_this_one_is_not_offered_in_its_place(self):
+        self.loops("b")                                                     # #3134 review, F1
+        self.assertIn(BY_HAND, start_loop.fixer_again(REPO, "a", REPO))
+
+    def test_a_profile_removed_during_its_setup_is_not_ready(self):
+        with mock.patch.object(start_fix.config, "profile_exists", side_effect=[True, False]), \
+                mock.patch.object(start_fix, "_has_model", side_effect=[False, True]), \
+                mock.patch.object(start_fix.start_profile, "set_up", return_value=True):
+            self.assertFalse(start_fix._ready("fixer", None, ""))           # #3134 review, F2
+
     def test_the_fix_step_hands_its_profile_question_what_to_run_instead(self):
         self.loops("a", "b")
         asked = []

@@ -66,7 +66,8 @@ def fixer_again(repo: str, lid: str, name: str) -> str:
     (``start_fix_later.reviewing``): with two loops for the repository, or one it cannot offer
     for, that advice would only repeat the review (#3123, #3116). ``name``: ``repo`` as shown."""
     from . import start_fix_later
-    if start_fix_later.reviewing(repo):
+    found = start_fix_later.reviewing(repo)
+    if found and found[0]["id"] == lid:     # that loop, not one that replaced it (review, F1)
         return ""
     return (f"run {_by_hand(name, lid)} with its --fixer, --fixer-profile and --fixer-token "
             "(`hermes dk start` offers one only when the repository has just that loop)")
