@@ -91,7 +91,7 @@ def _has_model(name: str, settings) -> bool:
     return True
 
 
-def _ready(name: str, settings, again: str) -> bool:
+def _ready(name: str, settings, again) -> bool:
     """Whether ``name`` is there with a model, after Hermes was offered whatever it lacked: a
     seat whose profile has no model is found by nothing until its first turn fails."""
     if config.profile_exists(name) and _has_model(name, settings):
@@ -100,7 +100,7 @@ def _ready(name: str, settings, again: str) -> bool:
             and _has_model(name, settings))
 
 
-def _profile(args, reviewers: str, settings, again: str = "") -> str:
+def _profile(args, reviewers: str, settings, again="") -> str:
     """The fixer's profile: the flag's, else asked. One that is not there, or has no model, is
     offered to Hermes to make. "" after saying what is wrong."""
     from . import start_command
@@ -207,7 +207,7 @@ def step(args, repo: str, seats: dict, author: str, scratch: pathlib.Path, redac
              util.login_key(seats["reviewer"]): "reviews as"}
     found = _fixer(args, repo, taken, scratch, redact)
     profile = found and _profile(args, seats["profile"], settings,
-                                 start_loop.fixer_again(repo, lid, name))       # #3116
+                                 lambda: start_loop.fixer_again(repo, lid, name))   # #3116
     if not profile:
         return 2
     token, login = found

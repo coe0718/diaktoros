@@ -50,12 +50,12 @@ class Notice(Loops):
 
 
 class Profile(Loops):
-    def said_no(self, again: str) -> str:
+    def said_no(self, again, answer=lambda _: "n") -> str:
         out = io.StringIO()
         with mock.patch.object(start_profile.config, "profile_exists", return_value=True), \
                 mock.patch.object(start_profile, "_named_launch", return_value=""), \
                 mock.patch.object(start_profile.cli_common, "_hermes_bin", return_value="hermes"), \
-                mock.patch("builtins.input", return_value="n"), contextlib.redirect_stdout(out):
+                mock.patch("builtins.input", side_effect=answer), contextlib.redirect_stdout(out):
             self.assertFalse(start_profile.set_up("fixer", again))
         return out.getvalue()
 
@@ -75,6 +75,15 @@ class Profile(Loops):
         self.loops("b")                                                     # #3134 review, F1
         self.assertIn(BY_HAND, start_loop.fixer_again(REPO, "a", REPO))
 
+    def test_a_loop_replaced_while_the_question_is_open_is_not_offered(self):
+        self.loops("a")                                                     # #3134 review, F1
+
+        def replaced(_):
+            self.loops("b")
+            return "n"
+        said = self.said_no(lambda: start_loop.fixer_again(REPO, "a", REPO), replaced)
+        self.assertIn(f"By hand: hermes -p fixer model; then run {BY_HAND}", said)
+
     def test_a_profile_removed_during_its_setup_is_not_ready(self):
         with mock.patch.object(start_fix.config, "profile_exists", side_effect=[True, False]), \
                 mock.patch.object(start_fix, "_has_model", side_effect=[False, True]), \
@@ -93,7 +102,7 @@ class Profile(Loops):
                                    "seen": b"{}"}, "ada", pathlib.Path("."),
                                   try_command.redactor())
         self.assertEqual((code, len(asked)), (2, 1))
-        self.assertIn(BY_HAND, asked[0])
+        self.assertIn(BY_HAND, asked[0]())                 # read when printed (review, F1)
 
 
 if __name__ == "__main__":
