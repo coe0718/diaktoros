@@ -50,7 +50,7 @@ def full_seat(loop: dict, db, seat: str, now: float | None = None) -> str | None
         return None
     now = time.time() if now is None else now
     held = '; '.join(f"#{r['pr']} @ {str(r['head'])[:7]} run {r['id']} (uncertain "
-                     f"{_age(now - float(r['updated'] or now))})" for r in uncertain)
+                     f"{age(now - float(r['updated'] or now))})" for r in uncertain)
     k = len(uncertain)
     return (f"the {seat} seat is full ({len(rows)} of {cap} slot{'s' if cap != 1 else ''} in "
             f"use); {k} {'is' if k == 1 else 'are'} held by uncertain {_turns(k)}, freed only "
@@ -70,7 +70,8 @@ def _turns(n: int) -> str:
     return "turn" if n == 1 else "turns"
 
 
-def _age(seconds: float) -> str:
+def age(seconds: float) -> str:
+    """How long, roughly: minutes, hours up to two days, then days."""
     seconds = max(0, int(seconds))
     if seconds < 3600:
         return f"{seconds // 60}m"

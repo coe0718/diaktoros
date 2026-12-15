@@ -14,7 +14,7 @@ import sqlite3
 import time
 
 from .. import provider_refusal, ruled_round, run_supervisor
-from . import views
+from . import stall_notices, views
 
 
 FEED_YOU = "you — the adjudicator never merges"
@@ -371,6 +371,7 @@ class OperatorNotices:
                 con.execute("UPDATE ledger_events SET state='delivered',delivered=? WHERE id=? "
                             "AND state='sending'", (time.time(), row['id']))
             count += 1
+        count += stall_notices.notify(self, deliver)      # still uncertain a day on (#1927)
         count += self._notify_rulings(deliver)
         count += self._notify_disputes(deliver)
         return count

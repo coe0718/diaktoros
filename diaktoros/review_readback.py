@@ -11,12 +11,15 @@ answers used to end the run ``uncertain`` with the reviewer seat held until an o
 
 What the reads find:
 
-- **found**: the reviewer's review at this head (the same ID, or, with no ID, the same body),
-  in the verdict's state. The run is confirmed and nothing is posted again.
+- **found**: the reviewer's review at this head (the same ID, or, with no ID, the same body and
+  an ID the PR's list did not hold just before the POST), in the verdict's state. The run is
+  confirmed and nothing is posted again. An earlier review with the same words at the same head
+  is never taken for this one; with no list read before the POST, no same-body review is.
 - **absent**: the POST named no ID, every list read that answered held no review by this
   reviewer at this head with this body, at least two answered, and the last one, after the
   whole window, answered too. Nothing was published: the claim is released and the run is a
-  pre-write failure that may run again (``ReviewNotPosted``).
+  pre-write failure that may run again (``ReviewNotPosted``). A listed review whose reviewer,
+  head, body or ID can't be read is not proof of absence.
 - anything else is unknown, and the run stays uncertain as before (``ReviewPostUnconfirmed``).
 """
 import time
@@ -53,7 +56,7 @@ def post_and_confirm(loop, scope, ledger, verdict, body, state, principal_id, lo
     """
     endpoint = path + '/reviews'
     want = {'state': state, 'head': scope.head, 'principal_id': principal_id, 'login': login,
-            'body': body}
+            'body': body, 'before': _before(loop, scope.number, reader)}
     try:
         response = gh.api(loop, endpoint, method='POST', login=login,
                           body={'commit_id': scope.head, 'event': verdict, 'body': body})
@@ -92,7 +95,7 @@ def _by_id(loop, endpoint, number, review_id, reader, want):
             readback = None
         if readback is None:          # not served yet just after the POST, or no answer
             continue
-        if not _mine(readback, want, review_id) or readback.get('state') != want['state']:
+        if _whose(readback, want, review_id) != MINE or readback.get('state') != want['state']:
             raise ReviewPostUnconfirmed('exact-ID readback mismatch')
         return
     found, _ = _scan(loop, number, reader, want, review_id, LISTED_BY_ID_WAITS)
@@ -120,7 +123,7 @@ def _listed(loop, ledger, number, reader, want, failure):
 def _scan(loop, number, reader, want, review_id, waits):
     """``(id, absent)``: the matching review's ID (the lowest, if it was posted twice), or None
     with whether the reads prove it absent (see the module docstring)."""
-    answered, last_answered, seen_other = 0, False, False
+    answered, last_answered, unsure = 0, False, False
     for wait in waits:
         time.sleep(wait)
         try:
@@ -131,24 +134,66 @@ def _scan(loop, number, reader, want, review_id, waits):
         if not last_answered:
             continue
         answered += 1
-        mine = [r for r in items if _mine(r, want, review_id)]
-        found = sorted(r['id'] for r in mine if r.get('state') == want['state'])
+        whose = [(r, _whose(r, want, review_id)) for r in items]
+        found = sorted(r['id'] for r, w in whose if w == MINE and r.get('state') == want['state'])
         if found:
             return found[0], False
-        seen_other = seen_other or bool(mine)   # e.g. dismissed meanwhile: never "absent"
-    return None, last_answered and answered >= 2 and not seen_other and review_id is None
+        # A copy in another state (dismissed meanwhile) or a review that can't be told apart from
+        # this one: never "absent".
+        unsure = unsure or any(w != OTHER for _, w in whose)
+    return None, last_answered and answered >= 2 and not unsure and review_id is None
 
 
-def _mine(review, want, review_id):
-    """Whether ``review`` is this reviewer's at this head: the same ID when the POST named one,
-    else the same body. Its state is the caller's to check."""
-    user = review.get('user') if isinstance(review, dict) else None
-    return (isinstance(user, dict) and type(review.get('id')) is int and review['id'] > 0
-            and (review_id is None or review['id'] == review_id)
-            and review.get('commit_id') == want['head']
-            and type(user.get('id')) is int and user['id'] == want['principal_id']
-            and str(user.get('login', '')).casefold() == want['login'].casefold()
-            and (review_id is not None or _same_text(review.get('body'), want['body'])))
+MINE, OTHER, UNKNOWN = 'mine', 'other', 'unknown'
+
+
+def _before(loop, number, reader):
+    """The IDs of the PR's reviews just before the POST, so that an earlier review with the
+    same words is never taken for this one; None when the list can't be read whole. Read page
+    by page through ``gh.api``, the call the POST goes through too."""
+    ids = []
+    for page in range(1, gh.MAX_REVIEW_PAGES + 1):
+        try:
+            path = f'{gh.pr_path(loop, number)}/reviews?per_page=100&page={page}'
+            items = gh.api(loop, path, login=reader)
+        except Exception:
+            return None
+        if not isinstance(items, list):
+            return None
+        ids += [r.get('id') if isinstance(r, dict) else None for r in items]
+        if len(items) < 100:
+            return frozenset(ids) if all(type(i) is int for i in ids) else None
+    return None
+
+
+def _whose(review, want, review_id):
+    """``MINE`` when ``review`` is this POST's: this reviewer's, at this head, with the ID the
+    POST named, else with the same body and an ID the list did not hold before the POST. Its
+    state is the caller's to check. ``OTHER`` when a field that can be read rules it out, and
+    ``UNKNOWN`` when nothing rules it out but something that would decide it can't be read."""
+    if not isinstance(review, dict):
+        return UNKNOWN
+    user, rid = review.get('user'), review.get('id')
+    user = user if isinstance(user, dict) else {}
+    uid, ulogin, head, body = (user.get('id'), user.get('login'), review.get('commit_id'),
+                               review.get('body'))
+    known = {'id': type(rid) is int and rid > 0, 'user': type(uid) is int,
+             'login': isinstance(ulogin, str), 'head': isinstance(head, str),
+             'body': isinstance(body, str)}
+    if ((known['user'] and uid != want['principal_id'])
+            or (known['login'] and ulogin.casefold() != want['login'].casefold())
+            or (known['head'] and head != want['head'])
+            or (known['id'] and review_id is not None and rid != review_id)
+            or (known['id'] and review_id is None and want['before'] is not None
+                and rid in want['before'])
+            or (known['body'] and review_id is None and not _same_text(body, want['body']))):
+        return OTHER
+    needed = ('id', 'user', 'login', 'head') + (('body',) if review_id is None else ())
+    if not all(known[k] for k in needed):
+        return UNKNOWN
+    if review_id is None and want['before'] is None:
+        return UNKNOWN              # it may be an earlier review with the same words
+    return MINE
 
 
 def _same_text(got, sent):

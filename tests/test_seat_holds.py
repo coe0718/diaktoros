@@ -100,6 +100,47 @@ class SeatHolds(unittest.TestCase):
         self.assertIn("this run holds one of the 2 reviewer slots in this repo", text)
         self.assertNotIn("holds one", failed)
 
+    def test_a_run_still_uncertain_a_day_on_gets_one_more_notice(self):
+        # Vex, round 1, F3: once, even with a free slot (one uncertain run of a 2-slot seat).
+        run = self.run_at(3007, "uncertain")
+        sent = []
+        with mock.patch.object(config, "by_repo", return_value=LOOP):
+            self.assertEqual(self.sup.notify(sent.append), 1)          # its notice, at once
+            self.assertEqual(self.sup.notify(sent.append), 0)
+            with ledger.connect(self.db) as con:                       # four days on
+                ago = time.time() - 4 * 86400
+                con.execute("UPDATE runs SET updated=?", (ago,))
+                con.execute("UPDATE operator_notices SET delivered=?", (ago,))
+
+            def refused(message):
+                raise OSError("outbox down")
+            with self.assertRaises(OSError):                           # tried again later
+                self.sup.notify(refused)
+            self.assertEqual(self.sup.notify(sent.append), 1)
+            self.assertEqual(self.sup.notify(sent.append), 0)          # once
+        self.assertTrue(sent[1].startswith("⏳ Diaktoros worker still uncertain after 4d: "
+                                           "https://github.com/o/r/pull/3007 seat=reviewer"))
+        self.assertIn(f"run={run}", sent[1])
+        self.assertIn("this run holds one of the 2 reviewer slots", sent[1])
+        self.assertIn(f"reconcile DB {run} --reason REASON --acknowledge-no-live-worker",
+                      sent[1])
+
+    def test_no_later_notice_for_a_settled_or_recent_run(self):
+        self.run_at(1, "uncertain")
+        settled = self.run_at(2, "uncertain")
+        with mock.patch.object(config, "by_repo", return_value=LOOP):
+            self.assertEqual(self.sup.notify(lambda m: None), 2)
+            with ledger.connect(self.db) as con:
+                con.execute("UPDATE runs SET state='succeeded' WHERE id=?", (settled,))
+                con.execute("UPDATE operator_notices SET delivered=?",
+                            (time.time() - 3600,))                     # an hour: not yet
+            self.assertEqual(self.sup.notify(lambda m: None), 0)
+            with ledger.connect(self.db) as con:
+                con.execute("UPDATE runs SET updated=?", (time.time() - 2 * 86400,))
+                con.execute("UPDATE operator_notices SET delivered=?",
+                            (time.time() - 2 * 86400,))
+            self.assertEqual(self.sup.notify(lambda m: None), 1)       # run 1 only
+
 
 if __name__ == "__main__":
     unittest.main()

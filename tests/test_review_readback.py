@@ -5,10 +5,13 @@ held until an operator settled it, whether or not the review had landed; so did 
 that GitHub answered 404 for a moment after the POST. Offline: ``review_receipt_fixture``.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import time
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
-from diaktoros import broker, gh, review_readback, review_receipt
+from diaktoros import (broker, gh, review_readback, review_receipt, run_supervisor, seat_holds,
+                       trusted_turn)
 from diaktoros.broker import ipc as broker_ipc
 from diaktoros.run_supervisor import Supervisor
 from diaktoros.state import ledger
@@ -20,33 +23,87 @@ class ReadbackTests(ReceiptFixture):
         with mock.patch.object(gh, 'api', side_effect=self.api):
             return review_receipt.submit(self.loop, self.scope, self.ledger, 'APPROVE', body)
 
-    def end_turn(self):
-        """The worker's own completion of the run, as a failed turn: its state, written."""
+    def turn(self, body='reviewed'):
+        """The seat's review through the broker, and the turn's end as the worker records it
+        (``trusted_turn._require_published``, ``complete_uncertain``): the run's state."""
+        b = object.__new__(broker_ipc.RunBroker)
+        b._loop, b.scope, b._used, b.completed, b.requests = self.loop, self.scope, True, False, 1
+        b.retry_reason = b.refusal = ''
+        error, retry = None, False
+        with mock.patch.object(gh, 'api', side_effect=self.api), \
+                mock.patch.object(broker_ipc.RunBroker, '_write_done',
+                                  lambda self, *a: setattr(self, 'completed', True)):
+            try:
+                b._submit_review('APPROVE', body)
+            except broker_ipc.ProtocolError:
+                pass                                     # the seat ends its turn here
+            except review_receipt.ReviewPostUnconfirmed:
+                pass
+        try:
+            trusted_turn._require_published(SimpleNamespace(returncode=0), b)
+        except Exception as exc:
+            error, retry = str(exc), run_supervisor.retryable(exc)
         with ledger.connect(self.sup.db) as con:
             con.execute("UPDATE runs SET owner='owner' WHERE id=?", (self.run_id,))
-        return self.sup.complete_uncertain(self.run_id, 'owner', 1, 'failed')
+        return self.sup.complete_uncertain(self.run_id, 'owner', 0, error, retry=retry)
 
-    def test_a_5xx_with_the_review_absent_releases_the_claim_and_rearms_the_head(self):
+    def run_row(self):
+        with ledger.connect(self.sup.db) as con:
+            row = con.execute('SELECT state, error, retry_at FROM runs WHERE id=?',
+                              (self.run_id,)).fetchone()
+        return dict(zip(('state', 'error', 'retry_at'), row))
+
+    def seat_used(self):
+        return seat_holds.occupants(self.sup.db, REPO, 'reviewer')
+
+    def test_a_5xx_with_the_review_absent_waits_and_runs_again(self):
         self.mode, self.listed = 'post-5xx', []
         with self.assertRaises(review_readback.ReviewNotPosted) as caught:
             self.submit()
         self.assertIn('HTTP 500', caught.exception.reason)
         self.assertNotIsInstance(caught.exception, review_receipt.ReviewPostUnconfirmed)
-        self.assertEqual(self.posts, 1)
         self.assertEqual(self.list_reads, len(review_readback.LISTED_WAITS))
         self.assertIsNone(self.receipt(), 'nothing stands written')
-        self.assertEqual(self.end_turn(), 'failed')      # not uncertain: no seat held
-        # A later review request at the same head starts a turn, where an uncertain run's
-        # answer was ``duplicate uncertain``.
+
+    def test_an_absent_review_ends_the_turn_waiting_and_a_later_turn_posts_it(self):
+        # Through the broker and the turn's end, as the worker runs it (Vex, round 1, F4).
+        self.mode, self.listed = 'post-5xx', []
+        self.assertEqual(self.turn(), 'waiting')        # not uncertain: no slot held for good
+        row = self.run_row()
+        self.assertIn('review not posted, tried again later', row['error'])
+        self.assertGreater(row['retry_at'], time.time())
+        self.assertEqual(self.seat_used(), [])
         with mock.patch.object(Supervisor, '_spawn'):
             again = Supervisor(self.sup.db, fixture_mode=True)
-            self.assertEqual(again.submit('d2', REPO, 7, HEAD, 'reviewer'), 'rearmed')
-        # The re-armed run claims and posts its review again.
-        with ledger.connect(self.sup.db) as con:
-            con.execute("UPDATE runs SET state='running' WHERE id=?", (self.run_id,))
+            self.assertTrue(again.submit('d2', REPO, 7, HEAD, 'reviewer')
+                            .startswith('duplicate waiting'))
+            # The wait's end: the run is claimed and its turn starts.
+            with ledger.connect(self.sup.db) as con:
+                con.execute('UPDATE runs SET retry_at=? WHERE id=?', (time.time() - 1,
+                                                                     self.run_id))
+            again.recover()
+            self.assertEqual(self.run_row()['state'], 'pending')
+            self.assertEqual(again._claim()[0], self.run_id)
+        with ledger.connect(self.sup.db) as con:              # its launch, at the same head
+            con.execute("UPDATE runs SET state='running', generation=? WHERE id=?",
+                        (self.generation, self.run_id))
         self.mode = None
-        self.assertEqual(self.submit(), {'id': 19})
+        self.assertEqual(self.turn(), 'succeeded')
         self.assertEqual((self.posts, self.receipt()), (2, ('confirmed', 19)))
+        self.assertEqual(self.seat_used(), [])
+
+    def test_a_404_cleared_by_a_read_again_ends_the_turn_succeeded_with_the_slot_free(self):
+        self.unserved = 2                                       # #3117, #3136
+        self.assertEqual(self.turn(), 'succeeded')
+        self.assertEqual((self.by_id_reads, self.list_reads), (3, 0))
+        self.assertEqual(self.receipt(), ('confirmed', 19))
+        self.assertEqual(self.seat_used(), [])
+
+    def test_an_unconfirmed_post_ends_the_turn_uncertain_holding_its_slot(self):
+        self.mode = 'lost-post'                                 # reviews unreadable
+        self.assertEqual(self.turn(), 'uncertain')
+        self.assertIn('review outcome uncertain', self.run_row()['error'])
+        self.assertEqual([r['id'] for r in self.seat_used()], [self.run_id])
 
     def test_a_5xx_after_the_review_landed_confirms_it_and_never_posts_twice(self):
         self.mode, self.listings = 'post-5xx', [[]]             # missing from the first read
@@ -57,12 +114,6 @@ class ReadbackTests(ReceiptFixture):
         with self.assertRaises(Exception):                     # the claim is spent
             self.submit('again')
         self.assertEqual(self.posts, 1)
-
-    def test_a_404_on_the_read_by_id_just_after_the_post_is_tried_again(self):
-        self.unserved = 2                                       # #3117, #3136
-        self.assertEqual(self.submit(), {'id': 19})
-        self.assertEqual((self.by_id_reads, self.list_reads), (3, 0))
-        self.assertEqual(self.receipt(), ('confirmed', 19))
 
     def test_a_read_by_id_that_keeps_failing_falls_back_to_the_review_list(self):
         self.unserved = len(review_readback.BY_ID_WAITS)
@@ -102,6 +153,62 @@ class ReadbackTests(ReceiptFixture):
         with self.assertRaises(review_receipt.ReviewPostUnconfirmed):
             self.submit()
         self.assertEqual(self.receipt(), ('claimed', None))
+
+
+    def test_an_earlier_review_with_the_same_words_is_never_taken_for_this_one(self):
+        # Vex, round 1, F1: the same reviewer, head and body, listed before this POST.
+        self.mode, self.before = 'post-5xx', [self.review('earlier', review_id=11)]
+        self.on_post = lambda body: [self.review(body, review_id=11)]
+        with self.assertRaises(review_readback.ReviewNotPosted):
+            self.submit()
+        self.assertEqual((self.before_reads, self.posts), (1, 1))
+        self.assertIsNone(self.receipt())
+
+    def test_a_new_review_beside_an_earlier_copy_is_this_one(self):
+        self.mode, self.before = 'post-5xx', [self.review('earlier', review_id=11)]
+        self.on_post = lambda body: [self.review(body, review_id=11),
+                                     self.review(body, review_id=12)]
+        self.assertEqual(self.submit(), {'id': 12})
+        self.assertEqual(self.receipt(), ('confirmed', 12))
+
+    def test_with_no_list_read_before_the_post_a_same_body_review_is_unknown(self):
+        self.mode, self.before = 'post-5xx', None
+        self.on_post = lambda body: [self.review(body)]
+        with self.assertRaises(review_receipt.ReviewPostUnconfirmed):
+            self.submit()
+        self.assertEqual(self.receipt(), ('claimed', None))
+        self.setUp()                       # an empty list still proves it absent
+        self.mode, self.before, self.listed = 'post-5xx', None, []
+        with self.assertRaises(review_readback.ReviewNotPosted):
+            self.submit()
+
+    def test_a_listed_review_that_cannot_be_told_apart_is_never_proof_of_absence(self):
+        # Vex, round 1, F2: nothing readable rules it out, and what would decide it is missing.
+        def without(*keys, user=()):
+            def landed(body):
+                review = self.review(body)
+                for key in keys:
+                    review.pop(key)
+                for key in user:
+                    review['user'].pop(key)
+                return [review]
+            return landed
+        unknown = {'no body': without('body'), 'no head': without('commit_id'),
+                   'no ID': without('id'), 'no reviewer': without('user'),
+                   'no reviewer ID': without(user=('id',)), 'not a review': lambda b: ['x']}
+        for name, landed in unknown.items():
+            with self.subTest(name):
+                self.setUp()
+                self.mode, self.on_post = 'post-5xx', landed
+                with self.assertRaises(review_receipt.ReviewPostUnconfirmed):
+                    self.submit()
+                self.assertEqual(self.receipt(), ('claimed', None))
+        with self.subTest('another reviewer, no body'):         # a readable field rules it out
+            self.setUp()
+            self.mode = 'post-5xx'
+            self.on_post = lambda body: [{**self.review(body, user_id=9), 'body': None}]
+            with self.assertRaises(review_readback.ReviewNotPosted):
+                self.submit()
 
 
 class BrokerAnswerTests(unittest.TestCase):
