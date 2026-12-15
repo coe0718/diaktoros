@@ -66,6 +66,7 @@
     "fixer": {
      "held": 1,
      "ran": null,
+     "refused": 0,
      "retried": 1,
      "states": {
       "waiting": 1
@@ -82,6 +83,7 @@
       "n": 1,
       "p90": 900.0
      },
+     "refused": 0,
      "retried": 1,
      "states": {
       "succeeded": 1
@@ -104,6 +106,7 @@
       "n": 3,
       "p90": 610.0
      },
+     "refused": 0,
      "retried": 2,
      "states": {
       "failed": 1,
@@ -130,6 +133,7 @@
     "fixer": {
      "held": 1,
      "ran": null,
+     "refused": 0,
      "retried": 1,
      "states": {
       "waiting": 1
@@ -146,6 +150,7 @@
       "n": 1,
       "p90": 900.0
      },
+     "refused": 0,
      "retried": 1,
      "states": {
       "succeeded": 1
@@ -168,6 +173,7 @@
       "n": 3,
       "p90": 610.0
      },
+     "refused": 0,
      "retried": 2,
      "states": {
       "failed": 1,
@@ -259,6 +265,7 @@
       "n": 3,
       "p90": 1500.0
      },
+     "refused": 0,
      "retried": 4,
      "states": {
       "failed": 1,
@@ -283,6 +290,7 @@
       "n": 2,
       "p90": 2400.0
      },
+     "refused": 0,
      "retried": 1,
      "states": {
       "succeeded": 2
@@ -305,6 +313,7 @@
       "n": 5,
       "p90": 610.0
      },
+     "refused": 0,
      "retried": 2,
      "states": {
       "cancelled": 1,
@@ -338,6 +347,7 @@
       "n": 3,
       "p90": 1500.0
      },
+     "refused": 0,
      "retried": 4,
      "states": {
       "failed": 1,
@@ -362,6 +372,7 @@
       "n": 2,
       "p90": 2400.0
      },
+     "refused": 0,
      "retried": 1,
      "states": {
       "succeeded": 2
@@ -384,6 +395,7 @@
       "n": 5,
       "p90": 610.0
      },
+     "refused": 0,
      "retried": 2,
      "states": {
       "cancelled": 1,
@@ -476,6 +488,7 @@
       "n": 2,
       "p90": 1500.0
      },
+     "refused": 0,
      "retried": 2,
      "states": {
       "succeeded": 2,
@@ -499,6 +512,7 @@
       "n": 1,
       "p90": 900.0
      },
+     "refused": 0,
      "retried": 1,
      "states": {
       "succeeded": 1
@@ -521,6 +535,7 @@
       "n": 4,
       "p90": 610.0
      },
+     "refused": 0,
      "retried": 2,
      "states": {
       "cancelled": 1,
@@ -554,6 +569,7 @@
       "n": 2,
       "p90": 1500.0
      },
+     "refused": 0,
      "retried": 2,
      "states": {
       "succeeded": 2,
@@ -577,6 +593,7 @@
       "n": 1,
       "p90": 900.0
      },
+     "refused": 0,
      "retried": 1,
      "states": {
       "succeeded": 1
@@ -599,6 +616,7 @@
       "n": 4,
       "p90": 610.0
      },
+     "refused": 0,
      "retried": 2,
      "states": {
       "cancelled": 1,

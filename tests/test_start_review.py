@@ -79,7 +79,7 @@ class Installs(Review):
     def test_one_new_token_and_two_yeses_install_a_loop_that_only_reviews(self):
         code, out = self.start(typed=[*TO_TRY, "y", REV, "", "y"])
         self.assertEqual(code, 0, out)
-        self.assertEqual(self.asked()[3:], [GO, REV_Q, WHOSE_Q, INSTALL])
+        self.assertEqual(self.asked()[3:], [GO, REV_Q, WHOSE_Q, INSTALL, GO])   # GO: the fixer
         self.assertEqual(self.prompts[4][0], "hidden")            # the token is never echoed
         self.assertEqual(self.setups, self.verbs())
         self.assertEqual(self.saved(), {"mona-pat": TOKEN + "\n", "vex-bot-pat": REV + "\n"})
@@ -92,7 +92,7 @@ class Installs(Review):
         self.assertIn("The first token is mona's: the loop reads GitHub as that account.", out)
         self.assertIn("reviews mona's pull requests as vex-bot", out)
         self.assertIn("The loop is installed.", out)
-        self.assertIn("Adding a fixer to this loop is the next rung and is not built yet.", out)
+        self.assertIn('The next step is "Add a fixer"', out)      # tests/test_start_fix.py
 
     def test_where_each_token_goes_is_said_before_the_person_is_asked(self):
         seen = {}

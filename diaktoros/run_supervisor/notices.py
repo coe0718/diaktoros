@@ -505,7 +505,7 @@ class OperatorNotices:
             if state == "failed":
                 try:
                     with self._connect() as con:
-                        tail = fix_retry.failed_tail(con, run_id, loop["id"])
+                        tail = fix_retry.failed_tail(con, run_id, loop)
                 except sqlite3.Error:
                     pass                 # the failure is still said, without what comes next
             observer.notify(loop, state_mod.state_for(loop), event, row["pr"], row["head"],
