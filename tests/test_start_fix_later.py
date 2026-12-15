@@ -34,6 +34,8 @@ class Later(installed.Step):
         self.fixer = t.SEAT_PATS[1].read_text().strip()
         self.whose[self.fixer] = t.FIXER
         self.enterContext(mock.patch.object(start_fix, "_has_model", return_value=True))
+        # The wizard asks GitHub whether the account can push (#3113): never the real API here.
+        self.enterContext(mock.patch.object(try_target, "can_push", return_value=True))
 
     def reviewing(self, lid: str = "widgets"):
         """An earlier run: the review step installed its loop, and the person stopped."""
