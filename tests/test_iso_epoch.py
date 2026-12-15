@@ -42,8 +42,6 @@ DIFFERENT = {
     # Outside the plugin (#1489): standalone, standard-library-only scripts that never import it.
     "tools/github_app_spike.py::epoch":
         "a standalone script that does not import the plugin; reads a zoneless stamp as UTC too",
-    "docs/site/build-data.py::_rel_time":
-        "the Pages build's standalone script; GitHub's stamps all carry a zone",
 }
 
 

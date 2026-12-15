@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Refresh docs/site/data.json from the GitHub API.
 
-The page prefers live API data in the browser; this script refreshes the
-checked-in snapshot used as the offline/API-outage fallback.
+The launch page shows this snapshot, dated, and makes no GitHub request of
+its own (#3040): the visitor's browser reads data.json and nothing else, so
+every count, derived value and date it shows is computed here, at build time.
 
 The Pages deploy workflow (.github/workflows/deploy-site.yml) runs this
 before publishing, on every push to main and every published release, so
@@ -52,24 +53,29 @@ def _util():
     return util
 
 
-def _rel_time(iso):
-    """Human 'xh ago' for an ISO-8601 timestamp; mirrors the page's relTime."""
-    dt = datetime.fromisoformat(iso.replace("Z", "+00:00"))
-    mins = int((datetime.now(timezone.utc) - dt).total_seconds() // 60)
-    if mins < 1:
-        return "just now"
-    if mins < 60:
-        return "%dm ago" % mins
-    hours = mins // 60
-    if hours < 24:
-        return "%dh ago" % hours
-    days = hours // 24
-    if days < 30:
-        return "%dd ago" % days
-    months = days // 30
-    if months < 12:
-        return "%dmo ago" % months
-    return "%dy ago" % (months // 12)
+def _push_day(iso):
+    """The UTC day (YYYY-MM-DD) of an ISO-8601 stamp, or None when it can't be read.
+
+    The page shows an absolute day, never a relative time: a stored "just
+    now" would stay on screen for as long as the snapshot is served (#3040).
+    """
+    when = _util().iso_epoch(iso)
+    return None if when is None else time.strftime("%Y-%m-%d", time.gmtime(when))
+
+
+def derive(data):
+    """The values the page shows that are computed from others, in place: run on every
+    snapshot written, the kept one too, so one with a relative ``last_activity`` is never served."""
+    merged, loop = data.get("prs_merged"), data.get("loop_prs_merged")
+    if isinstance(merged, int) and isinstance(loop, int) and merged:
+        data["loop_share"] = "%d%%" % round(100 * loop / merged)
+    if isinstance(data.get("open_issues_count"), int) and isinstance(data.get("prs_open"), int):
+        data["issues_open"] = data["open_issues_count"] - data["prs_open"]
+    day = _push_day(data.get("pushed_at"))
+    if day:
+        data["last_activity"] = day
+    else:
+        data.pop("last_activity", None)
 
 
 def commit_activity():
@@ -178,14 +184,6 @@ def refresh(data):
         activity_ok = False
         pass  # endpoint computes async; keep the previous value
 
-    # Derived, same formulas as the page's derive().
-    if data.get("prs_merged"):
-        data["loop_share"] = "%d%%" % round(
-            100 * data["loop_prs_merged"] / data["prs_merged"])
-    if data.get("open_issues_count") is not None and data.get("prs_open") is not None:
-        data["issues_open"] = data["open_issues_count"] - data["prs_open"]
-    data["last_activity"] = _rel_time(data["pushed_at"])
-
     # The stamp dates the whole snapshot: only advance it when the
     # commit count was actually refreshed, or a retained count would
     # wear a newer date than its own (Vex, PR #1750 rounds 2-3). A
@@ -217,6 +215,7 @@ def main(argv=None):
         print("usage: build-data.py [--previous SNAPSHOT_JSON]...", file=sys.stderr)
         return 2
     prev = base_snapshot(previous)
+    derive(prev)
     # Written first, so a step killed mid-refresh (the deploy bounds it)
     # still publishes the newest snapshot rather than the checked-in one.
     _write(prev)
@@ -231,6 +230,7 @@ def main(argv=None):
         data["error"] = "%s: %s" % (type(exc).__name__, exc)
         print("warning: %s; kept previous data.json" % data["error"], file=sys.stderr)
 
+    derive(data)
     # Curated, not API-derived.
     data["demo_pr"] = {
         "number": 530,

@@ -141,6 +141,24 @@ class SnapshotBaseTests(unittest.TestCase):
             self.main(killed, deployed=self.NEW)
         self.assertEqual(json.loads((self.tmp / "data.json").read_text())["version"], "v2")
 
+    def test_a_kept_snapshot_never_keeps_a_relative_time(self):
+        # #3040: a snapshot published before the page stopped reading GitHub holds
+        # "just now"; kept through an outage it is served dated by its push day,
+        # on disk from the first write, so a refresh killed mid-read serves it too.
+        legacy = dict(self.NEW, last_activity="just now", prs_merged=4, loop_prs_merged=1,
+                      open_issues_count=9, prs_open=2)
+        _, data = self.main(self.down, deployed=legacy)
+        self.assertEqual((data["last_activity"], data["loop_share"], data["issues_open"]),
+                         ("2026-02-01", "25%", 7))
+        self.assertIn("API down", data["error"])
+
+        def killed(path):
+            raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.main(killed, deployed=legacy)
+        kept = json.loads((self.tmp / "data.json").read_text())
+        self.assertEqual(kept["last_activity"], "2026-02-01")
+
     def test_a_bad_argument_is_refused(self):
         for argv in (["--previos", "x"], ["--previous", "x", "--previous"]):
             code, data = self.main(self.down, argv=argv)
