@@ -25,7 +25,7 @@ import shlex
 from .. import try_target, util, wizard_steps
 from ..gate import failures
 from ..trusted_fetch import FetchDenied
-from . import start_keys, start_loop
+from . import as_seen, start_keys, start_loop
 from .try_output import _line
 
 STEP = wizard_steps.step("review")
@@ -157,8 +157,22 @@ def _started(repo: str, reader: str, reviewer: str, author: str, files: dict,
     return 0
 
 
+def _confirmed(repo: str, *asked) -> tuple[int, bytes]:
+    """``_started``, with the loop's config file as it was throughout: the loop this run read
+    back and started, which is the one the next step asks about and the only one it changes
+    (#3111 review, F1). A file that changed meanwhile is nobody's confirmed loop: 1."""
+    lid = start_loop.loop_id(repo)
+    seen = as_seen.read(lid)
+    code = _started(repo, *asked)
+    if not code and as_seen.read(lid) != seen:
+        print("\nThe loop was changed by something else while it was being started. See "
+              f"`hermes dk status --loop {lid}`.")
+        code = 1
+    return code, seen
+
+
 def offer(args, answers: dict, token: pathlib.Path, scratch: pathlib.Path, redact,
-          interactive: bool) -> int:
+          interactive: bool, settings=None) -> int:
     """After ``try`` worked: what this step needs, then the step if the person goes on.
     0 when they stop or the loop is installed, 2 when it could not start, else ``setup``'s."""
     repo = answers["repo"]
@@ -212,16 +226,17 @@ def offer(args, answers: dict, token: pathlib.Path, scratch: pathlib.Path, redac
     # run's, which is what `_started` arms (#3024 review F3). Neither is in the command the
     # person is shown: theirs may resume.
     under = secrets.token_hex(8)
+    args.dk_loop = start_loop.loop_id(repo)      # from here an interrupt has a loop to speak of
     code = setup_command._verb("setup", "--yes", "--new", f"--held-as={under}", *argv)
     again = _line(redact, "hermes dk setup " + " ".join(shlex.quote(part) for part in argv))
     if code:
         print(f"\nThe install did not finish; what it said is above. Re-running is safe, and "
               f"picks up from the token files: `{again}`")
         return code
-    code = _started(repo, reader, found[1], author, files, under)
+    code, seen = _confirmed(repo, reader, found[1], author, files, under)
     if code:
         return code
     from . import start_fix               # here: it imports this module
-    seats = {"reader": reader, "reviewer": found[1],
+    seats = {"reader": reader, "reviewer": found[1], "seen": seen,
              "profile": answers.get("reviewer_profile") or "default"}
-    return start_fix.offer(args, repo, seats, author, scratch, redact, interactive)
+    return start_fix.offer(args, repo, seats, author, scratch, redact, interactive, settings)

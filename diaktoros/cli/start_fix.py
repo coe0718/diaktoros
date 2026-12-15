@@ -19,12 +19,13 @@ to take is no. Until they are on the loop goes on only reviewing.
 """
 from __future__ import annotations
 
+import json
 import pathlib
 import shlex
 
-from .. import config, try_target, util, wizard_steps
+from .. import config, seat_model, try_target, util, wizard_steps
 from ..trusted_fetch import FetchDenied
-from . import start_keys, start_loop, start_profile
+from . import as_seen, start_keys, start_loop, start_profile
 from .start_review import _yes
 from .try_output import _line
 
@@ -78,9 +79,29 @@ def _fixer(args, repo: str, taken: dict, scratch: pathlib.Path, redact):
     return None
 
 
-def _profile(args, reviewers: str) -> str:
-    """The fixer's profile: the flag's, else asked. One that is not there is offered to Hermes
-    to make. "" after saying what is wrong."""
+def _has_model(name: str, settings) -> bool:
+    """Whether Hermes gives ``name`` a model to run the fixer with; says why not."""
+    try:
+        seat_model.resolve_profile(name, "fixer", settings)
+    except seat_model.SeatModelError as exc:
+        print(f"   profile {name} cannot run the fixer yet: {exc}")
+        return False
+    return True
+
+
+def _ready(name: str, settings) -> bool:
+    """Whether ``name`` is there with a model, after Hermes was offered whatever it lacked: a
+    seat whose profile has no model is found by nothing until its first turn fails."""
+    if not config.profile_exists(name):
+        return (start_profile.set_up(name) and config.profile_exists(name)
+                and _has_model(name, settings))
+    return _has_model(name, settings) or (start_profile.set_up(name)
+                                          and _has_model(name, settings))
+
+
+def _profile(args, reviewers: str, settings) -> str:
+    """The fixer's profile: the flag's, else asked. One that is not there, or has no model, is
+    offered to Hermes to make. "" after saying what is wrong."""
     from . import start_command
     named = getattr(args, _PROFILE.key, "")
     for _attempt in range(1 if named else start_command.TRIES):
@@ -91,37 +112,47 @@ def _profile(args, reviewers: str) -> str:
         if name == reviewers:
             print(f"   {name} is the reviewer's profile. The fixer runs as one of its own: a "
                   "loop whose two seats share a profile is refused.")
-        elif config.profile_exists(name) or (start_profile.set_up(name)
-                                             and config.profile_exists(name)):
+        elif _ready(name, settings):
             return name
     return ""
 
 
-def _in_place(lid: str, login: str, file: pathlib.Path, profile: str) -> str:
-    """After ``setup --add-fixer`` returned 0: how the loop's fixer differs from the one this
-    step asked for, or "". ``setup`` keeps a seat that is already there and asks nothing, so
-    its exit status alone does not say whose fixer the loop has."""
+def _in_place(lid: str, before: bytes, login: str, file: pathlib.Path,
+              profile: str) -> tuple[str, bytes]:
+    """After ``setup --add-fixer`` returned 0: ``(how the loop differs from the one this step
+    confirmed plus the fixer it asked for, or "", the config file that was judged)``.
+
+    ``setup`` keeps a seat that is already there and asks nothing, so its exit status alone
+    does not say whose fixer the loop has. And the fixer is the only thing that may have
+    changed (review of #3111, F1): ``before`` is the loop the person was shown. Everything is
+    judged from one read of the file, whose bytes are what ``fixer-push`` is then bound to."""
+    now = as_seen.read(lid)
     try:
-        loop = config.load_id(lid)
-    except config.ConfigError as exc:
-        return f"it does not load ({exc})"
-    seat = loop["seats"].get("fixer") or {}
-    held = {util.login_key(name): str(path) for name, path in loop["tokens"].items()}
-    key = util.login_key(login)
+        was, raw = json.loads(before or b"{}"), json.loads(now)
+        seat = dict(raw["seats"]).pop("fixer", None) or {}
+        key, tokens = util.login_key(login), dict(raw["tokens"])
+        held = [tokens.pop(name) for name in list(tokens) if util.login_key(name) == key]
+        rest = {**raw, "fixers": [], "tokens": tokens,
+                "seats": {name: at for name, at in raw["seats"].items() if name != "fixer"}}
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        return f"it cannot be read ({type(exc).__name__})", now
     wrong = [what for what, bad in (
+        ("something other than its fixer has changed since this step showed it to you",
+         rest != {**was, "fixers": []}),
         (f"its fixer is {seat.get('login') or 'nobody'}, not {login}",
          util.login_key(seat.get("login") or "") != key),
-        (f"it fixes the pull requests of {', '.join(loop['fixers']) or 'nobody'}, not "
-         f"{login}'s alone", sorted(util.login_key(name) for name in loop["fixers"]) != [key]),
+        (f"it fixes the pull requests of {', '.join(raw['fixers']) or 'nobody'}, not "
+         f"{login}'s alone", sorted(util.login_key(name) for name in raw["fixers"]) != [key]),
         (f"its fixer runs as profile {seat.get('profile') or 'none'}, not {profile}",
          seat.get("profile") != profile),
-        ("the fixer's token file is not the one this step named", held.get(key) != str(file)),
-        ("fixer pushes are already on", config.unattended_fixer_push_enabled(loop))) if bad]
-    return ", ".join(wrong)
+        ("the fixer's token file is not the one this step named", held != [str(file)]),
+        ("fixer pushes are already on", raw.get("unattended_fixer_push") is True)) if bad]
+    return ", ".join(wrong), now
 
 
-def _pushes(lid: str, login: str) -> int:
-    """The step's last question, on its own and with no as the answer to take."""
+def _pushes(lid: str, login: str, seen: bytes) -> int:
+    """The step's last question, on its own and with no as the answer to take. ``seen``: the
+    loop as it was read back; pushes are turned on for that loop or not at all."""
     from . import setup_command
     enable = config.fixer_push_enable_command(lid)
     print(f"\n   The fixer is in place and fixer pushes are OFF, so nothing is fixed yet. "
@@ -133,7 +164,7 @@ def _pushes(lid: str, login: str) -> int:
         print(f"Fixer pushes stay off, and the loop goes on only reviewing. To turn them on: "
               f"`{enable}`")
         return 0
-    code = setup_command._verb(*enable.split()[2:])
+    code = setup_command._verb(*enable.split()[2:], f"{as_seen.FLAG}={as_seen.digest(seen)}")
     if code:
         print(f"\nFixer pushes were not turned on; what `fixer-push` said is above. The "
               f"fixer seat is kept. Again: `{enable}`")
@@ -145,13 +176,14 @@ def _pushes(lid: str, login: str) -> int:
 
 
 def offer(args, repo: str, seats: dict, author: str, scratch: pathlib.Path, redact,
-          interactive: bool) -> int:
+          interactive: bool, settings=None) -> int:
     """After the review step's loop is live: what this step needs, then the step if the person
     goes on. 0 when they stop or the seat is in place, 2 when it could not start, else the
     status of the verb that failed.
 
     ``seats``: what the review step installed and read back, ``reader`` and ``reviewer`` (their
-    logins) and ``profile`` (the reviewer's)."""
+    logins), ``profile`` (the reviewer's) and ``seen`` (the loop's config file as it was read
+    back: the loop the person is being asked about, and the only one this step changes)."""
     lid, name = start_loop.loop_id(repo), _line(redact, repo)
     print(f"\nThe next step is \"{STEP.title}\": {STEP.result}.\nIt needs {STEP.needs}.")
     if not interactive or not _yes("Continue?"):
@@ -163,7 +195,7 @@ def offer(args, repo: str, seats: dict, author: str, scratch: pathlib.Path, reda
     taken = {util.login_key(seats["reader"]): "reads GitHub as",
              util.login_key(seats["reviewer"]): "reviews as"}
     found = _fixer(args, repo, taken, scratch, redact)
-    profile = found and _profile(args, seats["profile"])
+    profile = found and _profile(args, seats["profile"], settings)
     if not profile:
         return 2
     token, login = found
@@ -188,15 +220,18 @@ def offer(args, repo: str, seats: dict, author: str, scratch: pathlib.Path, reda
     from . import setup_command
     argv = ["--add-fixer", f"--repo={repo}", f"--id={lid}", f"--fixer={login}",
             f"--fixer-profile={profile}", f"--fixer-token={file}"]
-    code = setup_command._verb("setup", "--yes", *argv)
+    # --if-config: the seat goes onto the loop that was shown, or nowhere (#3111 review, F1).
+    # Not in the command the person is shown: theirs is run on the loop as they then find it.
+    code = setup_command._verb("setup", "--yes", *argv,
+                               f"{as_seen.FLAG}={as_seen.digest(seats['seen'])}")
     if code:
         again = "hermes dk setup " + " ".join(shlex.quote(part) for part in argv)
         print("\nThe fixer was not added, or its checks did not pass; what `setup` said is "
               f"above. Re-running is safe: `{_line(redact, again)}`")
         return code
-    differs = _in_place(lid, login, file, profile)
+    differs, seen = _in_place(lid, seats["seen"], login, file, profile)
     if differs:
         print(f"\nsetup finished, but the loop's fixer is not the one this step asked for: "
               f"{differs}. Nothing more was changed; see `hermes dk status --loop {lid}`.")
         return 1
-    return _pushes(lid, login)
+    return _pushes(lid, login, seen)

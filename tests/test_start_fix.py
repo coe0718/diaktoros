@@ -14,8 +14,8 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import test_start_review as review  # noqa: E402
-from diaktoros import config  # noqa: E402
-from diaktoros.cli import start_fix  # noqa: E402
+from diaktoros import config, seat_model  # noqa: E402
+from diaktoros.cli import as_seen, start_fix  # noqa: E402
 
 FIX = "ghp_the_fixers_token_00000000000000000000"
 REV, TOKEN, GO = review.REV, review.TOKEN, review.GO
@@ -23,7 +23,11 @@ FIX_Q = "GitHub token of a third account, the one that pushes the fixes (not sho
 PROFILE_Q, ADD, PUSH = ("Hermes profile the fixer runs as:", "Add the fixer? [y/N]:",
                         "Turn on fixer pushes now? [y/N]:")
 REVIEWED = [*review.TO_TRY, "y", REV, "", "y"]          # the review step, said yes to
-ENABLE = ("fixer-push", "--loop", "widgets", "--enable", "--acknowledge-pr-race")
+# ``setup`` is recorded, so no loop file is there: what was shown is the empty file, and what
+# the read-back judged is whatever ``_in_place`` is made to say here (``READ_BACK``).
+SHOWN, READ_BACK = as_seen.digest(b""), b"the loop with its fixer"
+ENABLE = ("fixer-push", "--loop", "widgets", "--enable", "--acknowledge-pr-race",
+          f"--if-config={as_seen.digest(READ_BACK)}")
 
 
 class Fix(review.Review):
@@ -36,14 +40,27 @@ class Fix(review.Review):
             start_fix.config, "profile_exists", side_effect=lambda name: name in self.profiles))
         self.enterContext(mock.patch.object(start_fix.start_profile, "set_up", self.set_up))
         # ``setup`` is recorded, so no fixer seat is there to read back (``InPlace`` below).
-        self.enterContext(mock.patch.object(start_fix, "_in_place",
-                                            side_effect=lambda *_a: self.differs_fix))
+        self.enterContext(mock.patch.object(
+            start_fix, "_in_place", side_effect=lambda *_a: (self.differs_fix, READ_BACK)))
+        self.modelless, self.settings = set(), {}       # profiles Hermes has no model for
+        self.picks = True                               # Hermes's picker gives a profile one
+        asked = self.c.resolve
+
+        def resolve(profile, seat, settings):
+            self.settings[seat] = settings
+            if profile in self.modelless:
+                self.c.asked.append(("profile", profile, seat))
+                raise seat_model.SeatModelError(f"profile {profile} has no model")
+            return asked(profile, seat, settings)
+        self.c.resolve = resolve
 
     def set_up(self, name: str) -> bool:
         """Hermes's own commands, stood in for: it makes the profile, or the person says no."""
         self.made.append(name)
         if name != "refused":
             self.profiles.add(name)
+            if self.picks:
+                self.modelless.discard(name)
         return name != "refused"
 
     @property
@@ -58,7 +75,7 @@ class Fix(review.Review):
     def add(self, file=None, profile="fixer") -> tuple:
         return ("setup", "--yes", "--add-fixer", "--repo=acme/widgets", "--id=widgets",
                 "--fixer=fix-bot", f"--fixer-profile={profile}",
-                f"--fixer-token={file or self.keys / 'fix-bot-pat'}")
+                f"--fixer-token={file or self.keys / 'fix-bot-pat'}", f"--if-config={SHOWN}")
 
     def after_review(self) -> list:
         """What the step ran, past the review step's own ``setup`` and ``arm``."""
@@ -81,7 +98,10 @@ class Adds(Fix):
         self.assertNotIn(FIX, " ".join(map(str, self.setups[-1])))  # a path, never the token
         self.assertIn("Fixer pushes stay off, and the loop goes on only reviewing. To turn them "
                       f"on: `{config.fixer_push_enable_command('widgets')}`", out)
-        self.assertEqual(self.made, [])                 # a profile that is there: Hermes not run
+        self.assertEqual(self.made, [])                 # there, with a model: Hermes not run
+        self.assertIn(("profile", "fixer", "fixer"), self.c.asked)
+        self.assertIsNotNone(self.settings["fixer"])    # asked as the try step asked: this host's
+        self.assertIs(self.settings["fixer"], self.settings["reviewer"])
 
     def test_what_it_means_is_said_before_anything_is_asked_for(self):
         code, out = self.start(typed=[*REVIEWED, "y", FIX, "fixer", "y", ""])
@@ -125,8 +145,8 @@ class Adds(Fix):
     def test_yes_to_pushes_runs_the_one_command_that_turns_them_on(self):
         code, out = self.start(typed=[*REVIEWED, "y", FIX, "fixer", "y", "y"])
         self.assertEqual((code, self.after_review()), (0, [self.add(), ENABLE]), out)
-        self.assertEqual(" ".join(("hermes", "dk", *ENABLE)),
-                         config.fixer_push_enable_command("widgets"))
+        self.assertEqual(" ".join(("hermes", "dk", *ENABLE[:-1])),     # and bound to the loop
+                         config.fixer_push_enable_command("widgets"))    # that was read back
         self.assertLess(out.index("closed, made a draft or retargeted"), out.index("Fixer pushes are on."))
         self.assertIn("To turn them off: `hermes dk fixer-push --loop widgets --disable`", out)
 

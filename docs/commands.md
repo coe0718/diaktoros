@@ -155,7 +155,12 @@ it needs, and offers the next step only when that one worked:
    by Hermes's own commands, as in step 1), says what will change and asks. Yes runs
    [`setup --add-fixer`](#setup). Then, as its own question whose answer to take is no,
    whether to turn fixer pushes on; yes runs `fixer-push --enable --acknowledge-pr-race` for
-   that loop. Until they are on the loop goes on only reviewing. A later `hermes dk start`
+   that loop. Until they are on the loop goes on only reviewing. Both changes are made to the
+   loop you were shown or not at all: each verb is handed the SHA-256 of the loop's config
+   file as the wizard read it (`--if-config`) and refuses a loop that `set`, or another
+   install, has changed while you were answering. A profile that has no model yet is given
+   one by Hermes's picker before anything is changed. Ctrl-C from step 2's install onwards
+   says where to look (`status`), not that nothing was installed. A later `hermes dk start`
    does not come back to this step: it names `setup --add-fixer` for the loop instead.
 4. **Install a loop.** The whole loop, with a fixer and webhooks, is `setup` itself. It is
    not offered by the wizard.
@@ -833,6 +838,7 @@ keeps an existing loop; it does not automatically repair every missing hook/rout
 | `--add-fixer` |  |  | give an installed loop that only reviews its fixer seat, in place: --fixer, --fixer-profile and --fixer-token (or asked), then doctor and selftest. A loop on --ingress sweep; fixer pushes stay off |
 | `--new` |  |  | install the loop or stop: one that is already there is refused, not kept. `hermes dk start` passes this |
 | `--held-as` | `ID` |  | hold the new loop under this id, so that `arm --held-as ID` starts the loop this run installed and no other. `hermes dk start` passes this |
+| `--if-config` | `SHA256` |  | change the loop only if its config file is exactly the one with this SHA-256, else refuse. `hermes dk start` passes this |
 | `--no-fixer` |  |  | install a loop that only reviews (`init --no-fixer`): nothing about a fixer is asked, and it needs --review-only |
 | `--protect` |  |  | require the diaktoros/review merge check on the base (the loop's own ruleset; `hermes dk protect`) when the loop posts it |
 | `--arm` |  |  | arm the hooks after a clean doctor and selftest |
@@ -1424,6 +1430,7 @@ while a fixer turn is running.
 | `--disable` |  |  | turn unattended pushes off (one of `--enable`, `--disable`) |
 | `--acknowledge-pr-race` |  |  | accept the residual non-atomic PR-metadata/ref race; required for --enable |
 | `--dry-run` |  |  | show action without writing |
+| `--if-config` | `SHA256` |  | change the loop only if its config file is exactly the one with this SHA-256, else refuse. `hermes dk start` passes this |
 <!-- /flags -->
 
 ### triage
