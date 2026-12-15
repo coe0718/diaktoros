@@ -40,10 +40,10 @@ def _load_loop(args) -> dict:
                                                     str(getattr(args, "read_token", "") or "").strip())
         except config.ConfigError as other:
             print(f"no such loop: {other}")
-            raise _Refused
+            raise _Refused from other
         if loop is None:
             print(f"no such loop: {exc}")
-            raise _Refused
+            raise _Refused from exc
         print(f"repairing {args.loop}: it has no read_token; setting the reader named by --read-token")
     return loop
 
@@ -63,7 +63,7 @@ def _host_arg(args) -> str | None:
             config.webhook_host(host, required=True)
         except config.ConfigError as exc:
             print(f"refused: {exc}")
-            raise _Refused
+            raise _Refused from exc
     return host
 
 
@@ -93,7 +93,7 @@ def _price_changes(args, loop: dict, changes: dict) -> None:
             priced = prices.parse_prices([] if args.no_prices else args.price, "--price")
         except config.ConfigError as exc:
             print(f"refused: {exc}")
-            raise _Refused
+            raise _Refused from exc
         if priced != prices.prices(loop):
             changes["prices"] = priced
 
@@ -124,7 +124,7 @@ def _shadow_changes(args, loop: dict, changes: dict) -> None:
                 always_paths=always, never_paths=never)
         except config.ConfigError as exc:
             print(f"refused: {exc}")
-            raise _Refused
+            raise _Refused from exc
         if shadow is not None and shadow != (loop.get("shadow") or {}):
             changes["shadow"] = shadow
 
@@ -138,21 +138,21 @@ def _list_changes(args, loop: dict, changes: dict) -> None:
                 [] if args.no_required_checks else args.required_check, "--required-check")
         except config.ConfigError as exc:
             print(f"refused: {exc}")
-            raise _Refused
+            raise _Refused from exc
         if names != (loop.get("required_checks") or []):
             changes["required_checks"] = names
     try:
         setup_steps.set_change(args, loop, changes)       # #670
     except config.ConfigError as exc:
         print(f"refused: {exc}")
-        raise _Refused
+        raise _Refused from exc
     if getattr(args, "human_path", None) is not None or getattr(args, "no_human_paths", False):
         try:
             names = lists.check_human_paths(
                 [] if args.no_human_paths else args.human_path, "--human-path")
         except config.ConfigError as exc:
             print(f"refused: {exc}")
-            raise _Refused
+            raise _Refused from exc
         if names != (loop.get("human_paths") or []):
             changes["human_paths"] = names
     if getattr(args, "ci_covers", None) is not None or getattr(args, "no_ci_coverage", False):
@@ -161,7 +161,7 @@ def _list_changes(args, loop: dict, changes: dict) -> None:
                 [] if args.no_ci_coverage else args.ci_covers, "--ci-covers")
         except config.ConfigError as exc:
             print(f"refused: {exc}")
-            raise _Refused
+            raise _Refused from exc
         if covers != (loop.get("ci_coverage") or {}):
             changes["ci_coverage"] = covers
     if getattr(args, "generated", None) is not None or getattr(args, "no_generated", False):
@@ -170,7 +170,7 @@ def _list_changes(args, loop: dict, changes: dict) -> None:
                 [] if args.no_generated else args.generated, "--generated")
         except config.ConfigError as exc:
             print(f"refused: {exc}")
-            raise _Refused
+            raise _Refused from exc
         if names != (loop.get("generated") or []):
             changes["generated"] = names
     _shadow_changes(args, loop, changes)
@@ -185,7 +185,7 @@ def _list_changes(args, loop: dict, changes: dict) -> None:
                           "--" + given.replace("_", "-"))
         except config.ConfigError as exc:
             print(f"refused: {exc}")
-            raise _Refused
+            raise _Refused from exc
         if names != (loop.get(key) or []):
             changes[key] = names
     toolchains.set_waived(args, loop, changes, _Refused)
@@ -206,7 +206,7 @@ def _limit_changes(args, loop: dict, changes: dict) -> None:
                      else check(wanted, "--" + key.replace("_", "-")))
         except config.ConfigError as exc:
             print(f"refused: {exc}")
-            raise _Refused
+            raise _Refused from exc
         if value != loop.get(key):
             changes[key] = value
     for key in ("review_only_cap", "review_only_daily"):
@@ -218,7 +218,7 @@ def _limit_changes(args, loop: dict, changes: dict) -> None:
                 wanted, key, f"--{key.replace('_', '-')}")
         except config.ConfigError as exc:
             print(f"refused: {exc}")
-            raise _Refused
+            raise _Refused from exc
         if value != loop.get(key):
             changes[key] = value
     # '' is a real value here: it clears the check.
@@ -227,7 +227,7 @@ def _limit_changes(args, loop: dict, changes: dict) -> None:
             check = lists.check_fixer_check(args.fixer_check, "--fixer-check")
         except config.ConfigError as exc:
             print(f"refused: {exc}")
-            raise _Refused
+            raise _Refused from exc
         if check != (loop.get("fixer_check") or ""):
             changes["fixer_check"] = check
 
@@ -299,7 +299,7 @@ def _credentials(args, loop: dict) -> tuple:
             credentials.check_token_file(path, f"--token {login}")
         except config.ConfigError as exc:
             print(f"refused: {exc}")
-            raise _Refused
+            raise _Refused from exc
         for key in [k for k in tokens if util.login_key(k) == util.login_key(login)]:
             del tokens[key]
         for key in [k for k in apps if util.login_key(k) == util.login_key(login)]:
@@ -394,7 +394,7 @@ def _seat_budgets(args, loop: dict, seats: dict, changes: dict) -> dict:
             seats[seat].pop("daily_tokens", None)
     # The shadow seat's limits (#875, #218): `0` removes one (the default again). normalize
     # refuses anything out of range.
-    for key, flag, now in (("daily_tokens", "shadow_daily_tokens", config.seat_daily_tokens),
+    for key, flag, _now in (("daily_tokens", "shadow_daily_tokens", config.seat_daily_tokens),
                            ("daily_turns", "shadow_daily_turns", config.seat_daily_turns),
                            ("turn_budget_s", "shadow_turn_budget", None),
                            ("max_steps", "shadow_max_steps", None)):
@@ -443,7 +443,7 @@ def _observer_events_flag(value: str, observer_cfg: dict) -> None:
         events = settings_form.observer_events_flag(value, "set")
     except config.ConfigError as exc:
         print(f"refused: {exc}")
-        raise _Refused
+        raise _Refused from exc
     if events is None:
         observer_cfg.pop("events", None)         # 'all': no list, as the form's 'all' does
     else:
@@ -477,7 +477,7 @@ def _observer_block(args, loop: dict) -> dict:
                 observer_cfg["weekly_report"] = config.check_weekly_report(weekly)
             except ValueError as exc:
                 print(f"refused: --observer-weekly-report: {exc}")
-                raise _Refused
+                raise _Refused from exc
         else:
             observer_cfg.pop("weekly_report", None)   # blank = no weekly report
     for key in ("urgent_route", "urgent_profile", "urgent_deliver"):
@@ -531,7 +531,7 @@ def _validated(loop: dict, changes: dict, seats: dict, observer_cfg: dict, token
             cli_common._verify_routes(updated, {"app"})
     except config.ConfigError as exc:
         print(f"refused: {exc}")
-        raise _Refused
+        raise _Refused from exc
     return updated, app_route
 
 
@@ -560,7 +560,7 @@ def _observer_move(loop: dict, updated: dict, freed: str = "") -> tuple:
             outstanding = observer.unsettled(state_mod.state_for(loop))
         except (OSError, ValueError) as exc:
             print(f"observer ledger cannot be checked — destination unchanged: {exc}")
-            raise _Refused
+            raise _Refused from exc
         if outstanding:
             print(f"refused: {outstanding} observer notice(s) are unsettled; retry/resolve "
                   "them before changing the route, profile, delivery or host")

@@ -37,7 +37,7 @@ def observer_route(loop: dict, updated: dict, before: dict, after: dict,
                                            description=f"{updated['repo']} — read-only observer feed")
             except (OSError, ValueError, config.ConfigError) as exc:
                 print(f"observer route could not be reconciled; loop config unchanged: {exc}")
-                raise Refused
+                raise Refused from exc
             try:
                 route_intent.record(updated, {name: written})
             except (OSError, ValueError) as exc:
@@ -47,7 +47,7 @@ def observer_route(loop: dict, updated: dict, before: dict, after: dict,
                 except (OSError, ValueError) as rollback_exc:
                     print(f"ROLLBACK FAILED: {rollback_exc} — inspect route {name!r} manually")
                 print(f"observer route intent could not be recorded; loop config unchanged: {exc}")
-                raise Refused
+                raise Refused from exc
         shims_ok = cli_common._install_shims(updated)
     return shims_ok
 
@@ -69,7 +69,7 @@ def urgent_route(loop: dict, updated: dict, before: dict, after: dict, urgent_ch
                 route_intent.record(updated, {urgent: written})
             except (OSError, ValueError, config.ConfigError) as exc:
                 print(f"observer urgent route could not be reconciled; loop config unchanged: {exc}")
-                raise Refused
+                raise Refused from exc
         shims_ok = cli_common._install_shims(updated) and shims_ok
     return shims_ok
 
@@ -96,9 +96,9 @@ def app_route(loop: dict, updated: dict, app_route: str) -> list:
                     cli_common._restore_config(loop_file, previous_config)
                 except Exception as rollback_exc:
                     print(f"ROLLBACK FAILED: {rollback_exc} — inspect {loop_file} and route {app_route}")
-                    raise Refused
+                    raise Refused from rollback_exc
                 print(f"App route install FAILED: {exc}; config and route restored")
-                raise Refused
+                raise Refused from exc
     return shim_lines
 
 

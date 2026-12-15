@@ -371,10 +371,10 @@ def _print_plan(changes: list, identity: list, binds: dict, drifted: dict, repai
     """What this apply moves: each setting and identity, then each route it rewrites or cannot."""
     for name, was, now in list(changes) + list(identity):
         print(f"  {name}: {was} → {now}")
-    for role, (name, current, target) in sorted(binds.items()):
+    for _role, (name, current, target) in sorted(binds.items()):
         print(f"  route {name}: profile {current or '(blank)'} → {target}   (the URL carries "
               "the profile)")
-    for role, (name, fields) in sorted(drifted.items()):
+    for _role, (name, fields) in sorted(drifted.items()):
         if fields == ["enabled"]:
             print(f"  route {name}: disabled (enabled: false) → enabled   (the gateway answers 403 "
                   "to every event while it is off)")

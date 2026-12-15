@@ -67,7 +67,7 @@ def _answer(ask, answers: dict, given: str, interactive: bool, also=None) -> boo
     ``also(answers as they would become)`` is one more check, "" when it passes. It shares the
     same tries, and an answer it refuses changes nothing in ``answers``."""
     text = str(given or "").strip()
-    for attempt in range(TRIES if interactive and not text else 1):
+    for _attempt in range(TRIES if interactive and not text else 1):
         text = text or (_typed(ask) if interactive else "")
         found = ask.read(text) if ask.read and text else {ask.key: text}
         if ask.key not in found:          # not an answer to this question, whatever else it is

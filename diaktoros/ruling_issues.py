@@ -143,7 +143,8 @@ def file_pending(loop: dict, db=None, now: float | None = None,
                                         run=row["run_id"])
         known = {asked, filed_as}
         if known & {"filed", "maybe"}:
-            shadow_issues._drop(sup, row, number, lambda con: _shadow_asked(loop, sup, row, con=con))
+            shadow_issues._drop(sup, row, number,
+                                lambda con, row=row: _shadow_asked(loop, sup, row, con=con))
             continue
         if asked == "waiting" or filed_as == "flying":
             continue          # filed only if the shadow's copy never is (denied, filing off)
@@ -156,8 +157,8 @@ def file_pending(loop: dict, db=None, now: float | None = None,
         # The daily cap too (review of #2951, F1): a ruling landing while the sweep runs, or another
         # landing, reads ``room`` at the same time, so only the claim's own count is the cap.
         filing = shadow_issues._claim(sup, row, number, head, depth, log, "adjudicator-found",
-                                      copy=lambda con: _AS_CLAIM.get(_shadow_asked(loop, sup, row,
-                                                                                   con=con)),
+                                      copy=lambda con, row=row: _AS_CLAIM.get(
+                                          _shadow_asked(loop, sup, row, con=con)),
                                       cap=("adjudicator", now - 86400,
                                            config.ADJUDICATOR_ISSUES_DAILY))
         if filing is None:

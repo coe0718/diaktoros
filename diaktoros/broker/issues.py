@@ -127,10 +127,10 @@ class IssueWrites:
                     # #824: the host read the new branch back at the commit — published, not
                     # unknown. Still held: no PR was opened from this turn.
                     self._hold_issue_fix(supervisor, "published")
-                    raise broker_ipc.ProtocolError(broker_ipc.ISSUE_PUSH_PUBLISHED)
+                    raise broker_ipc.ProtocolError(broker_ipc.ISSUE_PUSH_PUBLISHED) from exc
                 self._hold_issue_fix(supervisor, "unknown")
                 raise broker_ipc.ProtocolError(
-                    "the push's outcome is unknown: do not retry; say so")
+                    "the push's outcome is unknown: do not retry; say so") from exc
             except broker.BrokerDenied as exc:
                 self._issue_fix_denied(supervisor, exc)
                 raise
@@ -151,7 +151,7 @@ class IssueWrites:
                                         error=f"PR create outcome unknown: {broker_ipc._why(exc)}")
             self._hold_issue_fix(supervisor, "pr_create_unknown")
             raise broker_ipc.ProtocolError("the branch was pushed but the PR could not be "
-                                           "confirmed: do not retry; say so")
+                                           "confirmed: do not retry; say so") from exc
         supervisor.issue_fix_status(run_id, "opened", pr_number=pr)
         return self._request_issue_review(loop, supervisor, pr, pushed)
 
@@ -227,7 +227,7 @@ class IssueWrites:
                                  if transient else "")
             self.refusal = "" if transient else str(exc)[:400]
             raise broker_ipc.ProtocolError(
-                f"{exc}; nothing was written, your one write is unspent")
+                f"{exc}; nothing was written, your one write is unspent") from exc
         self.retry_reason = self.refusal = ""
 
     def _issue_fix_denied(self, supervisor, exc: broker.BrokerDenied) -> None:
@@ -288,7 +288,7 @@ class IssueWrites:
                 self.scope.run_id, self.scope.repo, self.scope.number, self.scope.head,
                 title, body, labels, broker_filing.FILED_ISSUES_MAX)
         except ValueError as exc:
-            raise broker_ipc.ProtocolError(f"{exc}; nothing was filed")
+            raise broker_ipc.ProtocolError(f"{exc}; nothing was filed") from exc
         return {"accepted": True}
 
     def _record_ruling_issue(self, raw: bytes, request: object) -> object:
@@ -308,7 +308,7 @@ class IssueWrites:
                 title, body, labels, broker_filing.FILED_ISSUES_MAX, seat="adjudicator",
                 shadow_files=config.shadow_file_issues(current))
         except ValueError as exc:
-            raise broker_ipc.ProtocolError(f"{exc}; nothing was recorded")
+            raise broker_ipc.ProtocolError(f"{exc}; nothing was recorded") from exc
         return {"accepted": True}
 
     def _issue_request(self, raw: bytes, request: object) -> tuple:
@@ -392,7 +392,7 @@ class IssueWrites:
                                                 self.scope.number, self.scope.head, title.strip(),
                                                 depth, broker_filing.FILED_ISSUES_MAX, body=body)
         except ValueError as exc:
-            raise broker_ipc.ProtocolError(f"{exc}; nothing was filed")
+            raise broker_ipc.ProtocolError(f"{exc}; nothing was filed") from exc
         related = filing_match.related_to_scope(supervisor, self.scope, seq, title.strip(), body)
         try:
             issue = broker_filing.file_issue(current, repo=self.scope.repo, number=self.scope.number,
@@ -402,12 +402,12 @@ class IssueWrites:
             supervisor.filed_issue_status(self.scope.run_id, seq, "uncertain",
                                           error=str(exc)[:200])
             raise broker_ipc.ProtocolError(
-                "the issue's outcome is unknown: do not retry it; say so")
+                "the issue's outcome is unknown: do not retry it; say so") from exc
         except Exception as exc:
             supervisor.filed_issue_status(self.scope.run_id, seq, "uncertain",
                                           error=f"POST outcome unknown: {broker_ipc._why(exc)}")
             raise broker_ipc.ProtocolError(
-                "the issue's outcome is unknown: do not retry it; say so")
+                "the issue's outcome is unknown: do not retry it; say so") from exc
         supervisor.filed_issue_status(self.scope.run_id, seq, "posted", issue_number=issue)
         broker_filing.link_late(current, supervisor, repo=self.scope.repo, number=self.scope.number,
                                 head=self.scope.head, issue=issue, title=title.strip(), body=body,
@@ -429,7 +429,7 @@ class IssueWrites:
         except Exception as exc:
             supervisor.issue_fix_status(run_id, "uncertain",
                                         error=f"POST outcome unknown: {broker_ipc._why(exc)}")
-            raise broker_ipc.ProtocolError("the comment's outcome is unknown: do not retry; say so")
+            raise broker_ipc.ProtocolError("the comment's outcome is unknown: do not retry; say so") from exc
         supervisor.issue_fix_status(run_id, "posted", comment_id=comment)
         if kind:       # #483: the question or plan is open; the seat is released with this run
             state_mod.state_for(loop).fix_ask_set(self.scope.number, kind, comment, body)

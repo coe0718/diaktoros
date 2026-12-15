@@ -50,7 +50,7 @@ def load(directory: Path) -> list[dict]:
         try:
             case = json.loads(path.read_text())
         except (OSError, ValueError) as exc:
-            raise CorpusError(f"{path.name}: unreadable ({exc})")
+            raise CorpusError(f"{path.name}: unreadable ({exc})") from exc
         if not isinstance(case, dict) or not isinstance(case.get("id"), str) or not case["id"]:
             raise CorpusError(f"{path.name}: needs a string id")
         if case["id"] in seen:
@@ -71,7 +71,7 @@ def load(directory: Path) -> list[dict]:
             try:
                 re.compile(finding["pattern"])
             except re.error as exc:
-                raise CorpusError(f"{path.name}: finding {finding['id']}: bad pattern ({exc})")
+                raise CorpusError(f"{path.name}: finding {finding['id']}: bad pattern ({exc})") from exc
         cases.append(case)
     return cases
 
