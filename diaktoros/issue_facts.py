@@ -56,15 +56,19 @@ _MARKER = re.compile(r"^\s*(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?")
 # An issue's own heading for the checks a browser, a device or a person must make (#3065): the
 # words alone, ``## Manual checks``, ``**Manual checks:**``, or with a note in parentheses or after
 # a dash, ``## Manual checks (by hand)``, ``## Manual checks — a person`` (#3076); ``## Manual
-# checks not required`` is no such heading (review on #3066), nor is one whose note says there are
-# none: ``(not needed)``, ``— none``, ``- n/a``.
-_NO_NOTE = r"(?![^\n]*\b(?:not|none|no|n/?a)\b)"
-MANUAL_NOTE = r"(?:\s*\(" + _NO_NOTE + r"[^)\n]*\)|\s+[-–—]\s+" + _NO_NOTE + r"[^*#\n]*?)?"
+# checks not required`` is no such heading (review on #3066), nor is one whose whole note says
+# there are none, ``(none)``, ``— not needed``, ``- n/a``; a note that only describes the checks,
+# ``(no browser automation)``, ``— not automated``, is (review on #3117, F1).
+_NONE = (r"(?:none(?:\s+(?:needed|required))?|n/?a|nothing|not\s+(?:needed|required|applicable)"
+         r"|no(?:\s+manual)?\s+checks?(?:\s+(?:needed|required))?)\.?")
+MANUAL_NOTE = (r"(?:\s*\((?!\s*" + _NONE + r"\s*\))[^)\n]*\)"
+               r"|\s+[-–—]\s+(?!" + _NONE + r"[\s:*#]*$)[^*#\n]*?)?")
 MANUAL_HEADING = re.compile(r"^\s{0,3}(?:#{1,6}\s*|\*\*)\s*Manual checks" + MANUAL_NOTE
                             + r"\s*:?\s*(?:\*\*\s*:?|#*)\s*$", re.IGNORECASE)
 # How the reviewer is told the heading's form, in the prompt and in a refusal (#3076).
 MANUAL_FORM = ("`## Manual checks` alone, or with a note in parentheses or after a dash "
-               "(`## Manual checks (by hand)`)")
+               "(`## Manual checks (by hand)`), unless the note says there are none "
+               "(`(none)`, `— not needed`)")
 # ``#N`` on its own: not ``owner/repo#N`` (another repository), ``&#N;`` (an HTML entity) or ``##``.
 _REFERENCE = re.compile(r"(?<![\w/&#])#(\d{1,10})\b")
 _DEFERRED = re.compile(r"\bdeferred to #(\d{1,10})\b", re.IGNORECASE)

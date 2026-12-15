@@ -326,8 +326,9 @@ merging. The reviewer answers each `manual`, lists it under `Not verified:` and 
 it. The issue fixer and the fix rounds answer them the same way and never claim them done. The
 heading is the words alone (`## Manual checks`, `**Manual checks:**`), or the words with a short
 note in parentheses or after a dash (`## Manual checks (by hand)`, `## Manual checks — a person`);
-a note that says there are none (`not`, `no`, `none`, `n/a`) makes it no such heading, and so
-does any other wording (`## Manual checks not required`). The broker reads the
+a note that is only a statement that there are none (`(none)`, `— not needed`, `- n/a`) makes it
+no such heading, and so does any other wording (`## Manual checks not required`). A note that
+describes the checks, `(no browser automation)`, keeps it the section. The broker reads the
 top-level items under the closing issues' `Manual checks` headings and refuses `manual` when there
 are none, when more requirements carry it than those sections hold, or when the requirement's text
 is not one of those items word for word (case, spacing, punctuation and markup aside), each item
