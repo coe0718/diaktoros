@@ -557,9 +557,12 @@ class SweepReads:
     the loop's own state, which a step between the two changes (a reconciled ruling's link). Only
     a PR's reviews and changed files are reused (:func:`_fixed`), and only when its listing entry
     is the very one they were read for and both answered: a new head, base, draft flag or
-    ``updated_at`` (a review bumps it), or a failed read, is read again. CI and the single-PR read
-    are always read again (:func:`_live`): a check can go red, or the base move, with no change
-    to the listing, and the merge check enforces."""
+    ``updated_at`` (a review bumps it), or a failed read, is read again. That stamp is a whole
+    second, so a review in the second of an earlier change would leave the entry as it was: reads
+    are kept only for an entry whose ``updated_at`` had settled before they were made
+    (``watch_quiet``'s rule), and a stamp missing, unparseable or recent keeps nothing. CI and
+    the single-PR read are always read again (:func:`_live`): a check can go red, or the base
+    move, with no change to the listing, and the merge check enforces."""
 
     def __init__(self, loop: dict):
         self.key = (loop.get("id"), loop.get("repo"))
@@ -578,10 +581,13 @@ class SweepReads:
                                                         (pr.get("head") or {}).get("sha") or "")}
             else:
                 todo.append(pr)
+        import time
+        from .watch_quiet import _settled
+        now = time.time()                              # before the reads: settled before them
         fresh = _reads(loop, todo)
         for pr in todo:
             read = fresh.get(pr.get("number")) if isinstance(pr, dict) else None
-            if read is not None and _answered(read):
+            if read is not None and _answered(read) and _settled(pr.get("updated_at"), now):
                 self._kept[pr["number"]] = (copy.deepcopy(pr), {"reviews": read["reviews"],
                                                                 "files": read["files"]})
         return {**out, **fresh}

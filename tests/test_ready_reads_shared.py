@@ -14,6 +14,7 @@ import contextlib
 import pathlib
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -228,6 +229,27 @@ class WhatIsReadAgain(Fixture):
         self.assertEqual(state[5], merge_check.PENDING)
         self.assertEqual(state[6], merge_check.PENDING, "stacked on #5, which is no longer ready")
         self.assertEqual(state[7], merge_check.SUCCESS)
+
+    def test_an_approval_withdrawn_in_the_listings_own_second_is_read_again(self):
+        """Both listings identical: the dismissal shared #5's last ``updated_at`` second."""
+        just_now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        self.prs[5] = self.open_pr(5, at=just_now)
+        def withdrawn():
+            self.approved[5] = False
+        self.between = withdrawn
+        self.sweep()
+        self.assertEqual(self.by_pr[("reviews", 5)], 2, "a stamp not yet settled keeps nothing")
+        self.assertEqual(self.by_pr[("reviews", 7)], 1, "settled stamps are still shared")
+        state = {n: st for n, _sha, st, _t in self.posted}
+        self.assertEqual(state[5], merge_check.PENDING, "never a stale green")
+        self.assertEqual(state[6], merge_check.PENDING)
+
+    def test_a_stamp_missing_or_unparseable_keeps_nothing(self):
+        for number, stamp in ((5, None), (7, "yesterday")):
+            self.prs[number] = {**self.open_pr(number), "updated_at": stamp}
+        self.sweep()
+        self.assertEqual([self.by_pr[("reviews", n)] for n in (5, 6, 7)], [2, 1, 2])
+        self.assertEqual([self.by_pr[("files", n)] for n in (5, 6, 7)], [2, 1, 2])
 
     def test_a_ruling_reconciled_between_the_two_is_judged_afresh(self):
         link = "https://github.com/acme/widgets/pull/7#issuecomment-991"
