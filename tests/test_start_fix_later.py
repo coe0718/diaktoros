@@ -34,6 +34,7 @@ class Later(installed.Step):
         self.fixer = t.SEAT_PATS[1].read_text().strip()
         self.whose[self.fixer] = t.FIXER
         self.enterContext(mock.patch.object(start_fix, "_has_model", return_value=True))
+        self.push = {t.FIXER: True}                 # what GitHub says of each account (#3113)
 
     def reviewing(self, lid: str = "widgets"):
         """An earlier run: the review step installed its loop, and the person stopped."""
@@ -60,6 +61,8 @@ class Later(installed.Step):
                 mock.patch.object(start_command.getpass, "getpass", side_effect=read), \
                 mock.patch.object(try_target, "login", side_effect=lambda file, _repo: self.whose[
                     pathlib.Path(file).read_text().strip()]), \
+                mock.patch.object(try_target, "can_push", side_effect=lambda file, _repo: self.push[
+                    self.whose[pathlib.Path(file).read_text().strip()]]), \
                 contextlib.redirect_stdout(out):
             t.parser_for(None)
             code = start_fix_later.offer(argparse.Namespace(), t.REPO, scratch,
@@ -109,6 +112,13 @@ class Later(installed.Step):
         self.assertEqual(code, 0, out)
         self.assertIn("and is paused.", out)
         self.assertTrue(config.unattended_fixer_push_enabled(config.load_id("widgets")))
+
+    def test_a_fixer_whose_account_cannot_push_is_refused_here_as_in_the_first_run(self):
+        path = self.reviewing()
+        before, self.push[t.FIXER] = path.read_bytes(), False
+        code, out = self.later(["y", self.fixer, self.fixer, self.fixer, PROFILE])
+        self.assertEqual((code, self.left, path.read_bytes()), (2, [PROFILE], before), out)
+        self.assertEqual(out.count(f"{t.FIXER} cannot write to {t.REPO}"), 3)
 
     def test_no_or_nobody_to_ask_changes_nothing_and_the_wizard_goes_on(self):
         path = self.reviewing()
