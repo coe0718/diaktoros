@@ -1268,7 +1268,12 @@ hermes dk setup --repo "owner/repository"</code></pre>
       note(text, false);
     }
     snapshot().then(apply).catch(function () {
-      note('Statistics unavailable — showing the figures this page was built with', true);
+      // The figures stay those the HTML holds. When the deploy rendered a
+      // snapshot into it (render-stats.py), that note dates them, a kept
+      // commit count's own day included, so it stays (Vex, PR #3119 r3 F4).
+      var first = document.querySelectorAll('.stats-freshness-text')[0];
+      var built = first && /^Snapshot /.test(first.textContent) ? ': ' + first.textContent : '';
+      note('Statistics unavailable — showing the figures this page was built with' + built, true);
     });
   }());
 </script>

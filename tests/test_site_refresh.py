@@ -46,7 +46,8 @@ const HARDCODED = { version: 'v0.0.0-test', loop_prs_merged: '0-test',
                     prs_open: '0-test', issues_open: '0-test',
                     commits_year: '0-test', last_activity: '0-test',
                     stars: '0-test', forks: '0-test' };
-const STATIC_NOTE = 'static-note-test';
+// The note the HTML holds: the harness's stand-in, or the one given (a rendered page's).
+const STATIC_NOTE = process.argv[7] || 'static-note-test';
 const elements = {};
 // Real DOM textContent coerces assigned values to strings; mirror that.
 function makeEl(v) {
@@ -325,10 +326,11 @@ def stale_fallbacks(html, data):
 
 
 class SiteRefreshTests(unittest.TestCase):
-    def run_scenario(self, mode="ok", snapshot=None, wait=200, today=""):
+    def run_scenario(self, mode="ok", snapshot=None, wait=200, today="", built_note=""):
         """The page's own script against one answer for data.json; the shown
         values, the note, the dimming, and every request the page made.
-        ``today`` (YYYY-MM-DD) sets the harness clock, which is real otherwise."""
+        ``today`` (YYYY-MM-DD) sets the harness clock, which is real otherwise;
+        ``built_note`` is the note the HTML holds, as the deploy rendered it."""
         tmpdir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmpdir, True)
         script_path = pathlib.Path(tmpdir) / "page.js"
@@ -337,7 +339,7 @@ class SiteRefreshTests(unittest.TestCase):
         harness_path.write_text(HARNESS)
         proc = subprocess.run(
             [NODE, str(harness_path), str(script_path), mode,
-             json.dumps(snapshot), str(wait), today],
+             json.dumps(snapshot), str(wait), today, built_note],
             capture_output=True, text=True, timeout=30)
         self.assertEqual(proc.returncode, 0, f"node harness failed: {proc.stderr}")
         out = json.loads(proc.stdout)
@@ -352,7 +354,7 @@ class SiteRefreshTests(unittest.TestCase):
         # The script and the deploy's render-stats.py date and note it alike,
         # a commit count of another day included (r2 F4).
         self.assertNotIn("live", out["__note"].lower())
-        if out["__note"] == UNAVAILABLE:
+        if out["__note"].startswith(UNAVAILABLE):
             self.assertEqual(out["generated"], HARDCODED_GENERATED)
         else:
             texts, note = render_stats.figures(snapshot)
@@ -496,6 +498,21 @@ class SiteRefreshTests(unittest.TestCase):
                 self.assertCheckedIn(out, HARDCODED_KEYS)
                 self.assertEqual(out["__note"], UNAVAILABLE)
                 self.assertTrue(out["__stale"])
+
+    @unittest.skipUnless(NODE, "node unavailable")
+    def test_a_failed_read_keeps_the_rendered_snapshots_dates(self):
+        # Vex, PR #3119 r3 F4: the deploy rendered a mixed-age snapshot into the
+        # page; a data.json that fails or stalls leaves those figures on screen,
+        # so their note, the kept commit count's own day included, stays with them.
+        mixed = render_stats.figures(dict(SNAPSHOT, generated="2020-01-01",
+                                          refreshed_at="2026-12-01T00:00:00Z"))[1]
+        self.assertEqual(mixed, "Snapshot of 2026-12-01 · commit count as of 2020-01-01")
+        notes = {}
+        for mode, wait in (("offline", 200), ("http-error", 200), ("hang-body", 5500)):
+            for built in (mixed, "Figures checked in with this page"):
+                notes[mode, built] = self.run_scenario(mode, SNAPSHOT, wait, built_note=built)["__note"]
+        self.assertEqual(notes, {(mode, built): UNAVAILABLE + (": " + mixed if built == mixed else "")
+                                 for mode, built in notes})
 
     def test_the_page_never_calls_the_github_api(self):
         html = (SITE / "index.html").read_text()

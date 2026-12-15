@@ -28,6 +28,7 @@ FIGURES = ('[data-site="prs_merged"]', '[data-site="version"]', '[data-site="gen
            ".stats-freshness-text")
 NOTES = "Array.from(document.querySelectorAll('.stats-freshness-text'))"
 GITHUB = ("github.com", "api.github.com")
+UNAVAILABLE = "Statistics unavailable — showing the figures this page was built with"
 
 
 def notes_start(prefix):
@@ -144,6 +145,9 @@ class Statistics(harness.SiteCase):
             after = self.figures(page)
             for selector in FIGURES[:3]:
                 self.assertEqual([t for t, _ in after[selector]], [t for t, _ in before[selector]])
+            if self.initial_note().startswith("Snapshot "):   # the rendered note stays (r3 F4)
+                self.assertEqual({t for t, _ in after[".stats-freshness-text"]},
+                                 {UNAVAILABLE + ": " + self.initial_note()})
             self.assert_no_github_request()
         self.at_each_viewport(check)
 
