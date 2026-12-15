@@ -22,14 +22,15 @@ def _paused(lid: str) -> bool | None:
 
 
 def unless_armed(lid: str, what: str) -> str:
-    """"" for an armed loop; else that it does ``what`` nothing until it is armed, and how."""
+    """"" for an armed loop; else that it does ``what`` nothing until it is armed, and how, as
+    sentences of their own: a call site puts them after its own, never joined to it (#3138)."""
     paused, arm = _paused(lid), f"`hermes dk arm --loop {lid}`"
     if paused is False:
         return ""
     if paused:
-        return f"the loop is paused: it {what} nothing until you arm it with {arm}"
-    return (f"whether the loop is paused cannot be read, and a paused loop {what} nothing until "
-            f"it is armed; `hermes dk status --loop {lid}` says, and {arm} arms it")
+        return f"The loop is paused: it {what} nothing until you arm it with {arm}."
+    return (f"Whether the loop is paused cannot be read. A paused loop {what} nothing until it "
+            f"is armed: `hermes dk status --loop {lid}` says whether it is, and {arm} arms it.")
 
 
 def after(lid: str, login: str, on: bool) -> str:
@@ -39,4 +40,4 @@ def after(lid: str, login: str, on: bool) -> str:
         return (f"Fixer pushes are on. Open a pull request as {login} and the loop reviews it, "
                 "fixes what the review asks for and reviews again." if on else
                 "Fixer pushes stay off, and the loop goes on only reviewing.")
-    return f"Fixer pushes {'are on' if on else 'stay off'}, but {held}."
+    return f"Fixer pushes {'are on' if on else 'stay off'}. {held}"

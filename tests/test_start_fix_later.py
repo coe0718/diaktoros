@@ -114,7 +114,7 @@ class Later(installed.Step):
         self.assertTrue(config.unattended_fixer_push_enabled(config.load_id("widgets")))
         # #3124: no review is promised while the loop stays paused; it is told how to arm it.
         self.assertNotIn("the loop reviews it", out)
-        self.assertIn("Fixer pushes are on, but the loop is paused: it reviews and fixes nothing "
+        self.assertIn("Fixer pushes are on. The loop is paused: it reviews and fixes nothing "
                       "until you arm it with `hermes dk arm --loop widgets`.", out)
 
     def flagged(self, paused):
@@ -132,7 +132,7 @@ class Later(installed.Step):
         code, out = self.later(["y", self.fixer, PROFILE, "y", ""])
         self.assertEqual(code, 0, out)
         self.assertNotIn("goes on only reviewing", out)               # #3124
-        self.assertIn("Fixer pushes stay off, but the loop is paused: it reviews nothing until "
+        self.assertIn("Fixer pushes stay off. The loop is paused: it reviews nothing until "
                       "you arm it", out)
         self.assertIn("`hermes dk arm --loop widgets`", out)
 
@@ -149,7 +149,10 @@ class Later(installed.Step):
         code, out = self.later(["y", self.fixer, PROFILE, "y", "y"])
         self.assertEqual(code, 0, out)
         self.assertNotIn("the loop reviews it", out)                  # #3124, as #1599
-        self.assertIn("whether the loop is paused cannot be read", out)
+        self.assertIn("Fixer pushes are on. Whether the loop is paused cannot be read. A paused "
+                      "loop reviews and fixes nothing until it is armed: `hermes dk status --loop "
+                      "widgets` says whether it is, and `hermes dk arm --loop widgets` arms it.",
+                      out)                                            # #3138: no run-on
 
     def test_a_fixer_whose_account_cannot_push_is_refused_here_as_in_the_first_run(self):
         path = self.reviewing()

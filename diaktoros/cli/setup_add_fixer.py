@@ -212,9 +212,9 @@ def _pushes(loop_id: str) -> str:
     enable = config.fixer_push_enable_command(loop_id)       # the one spelling of the command
     held = start_fix_paused.unless_armed(loop_id, "reviews and fixes" if on else "reviews")
     if on:                                   # a paused loop does neither (#3124)
-        now = (f", but {held}" if held else
-               ": the fixer runs and pushes to the pull requests it serves")
-        return (f"Fixer pushes are ON for this loop{now}. To turn them off: "
+        now = (f". {held}" if held else
+               ": the fixer runs and pushes to the pull requests it serves.")
+        return (f"Fixer pushes are ON for this loop{now} To turn them off: "
                 f"{enable.split(' --enable')[0]} --disable")
-    held = held or "the loop goes on only reviewing"
-    return f"Fixer pushes are OFF, so nothing is fixed yet and {held}. To turn them on: {enable}"
+    now = f". {held}" if held else " and the loop goes on only reviewing."     # #3138
+    return f"Fixer pushes are OFF, so nothing is fixed yet{now} To turn them on: {enable}"
