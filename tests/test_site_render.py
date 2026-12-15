@@ -83,13 +83,23 @@ class RenderStats(unittest.TestCase):
 
     def test_an_undated_snapshot_says_its_date_is_unknown(self):
         for generated in (None, "yesterday", "", 20260102, "2026-01-02\n"):
-            snap = {k: v for k, v in SNAPSHOT.items() if k != "generated"}
+            snap = {k: v for k, v in SNAPSHOT.items() if k not in ("generated", "refreshed_at")}
             if generated is not None:
                 snap["generated"] = generated
             with self.subTest(generated=generated):
                 html = self.render(snap)
                 self.assertShows(html, dict(SHOWN, generated="unknown"))
                 self.assertEqual(notes(html), ["Snapshot date unknown"] * 2)
+
+    def test_a_kept_commit_count_says_its_own_date(self):
+        # Vex, PR #3119 r2 F4: the rest read on 2026-12-01, the count kept from 2020-01-01.
+        snap = dict(SNAPSHOT, generated="2020-01-01", refreshed_at="2026-12-01T00:00:00Z")
+        html = self.render(snap)
+        self.assertShows(html, dict(SHOWN, generated="2026-12-01"))
+        self.assertEqual(notes(html), ["Snapshot of 2026-12-01 · commit count as of 2020-01-01"] * 2)
+        undated = {k: v for k, v in snap.items() if k != "generated"}
+        self.assertEqual(notes(self.render(undated)),
+                         ["Snapshot of 2026-12-01 · commit count undated"] * 2)
 
     def test_counts_are_formatted_as_the_page_script_formats_them(self):
         values = [0, 7, 1234, 1234567, 12.0, 1234.5, 0.12345, 2.0005, -3]

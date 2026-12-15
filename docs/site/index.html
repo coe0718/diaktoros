@@ -1189,6 +1189,7 @@ hermes dk setup --repo "owner/repository"</code></pre>
     var COUNT_KEYS = ['loop_prs_merged', 'prs_merged', 'issues_closed', 'prs_open',
                       'issues_open', 'commits_year', 'stars', 'forks'];
     var DAY = /^\d{4}-\d{2}-\d{2}$/;
+    var STAMP = /^(\d{4}-\d{2}-\d{2})T/;
     var DEADLINE_MS = 5000;
     function shown(key, v) {
       // The text a snapshot value displays as, or null when it can't be
@@ -1250,11 +1251,19 @@ hermes dk setup --repo "owner/repository"</code></pre>
       });
       if (missing === DISPLAY_KEYS.length) throw new Error('no figures in the snapshot');
       Object.keys(found).forEach(function (k) { put(k, found[k]); });
-      // The snapshot's own date, never today's: an undated snapshot says
-      // so rather than keep the date baked into the page.
-      var dated = typeof d.generated === 'string' && DAY.test(d.generated);
-      put('generated', dated ? d.generated : 'unknown');
-      var text = dated ? 'Snapshot of ' + d.generated : 'Snapshot date unknown';
+      // The snapshot's own date, never today's: the day of refreshed_at,
+      // when every other figure was read, else generated; an undated
+      // snapshot says so rather than keep the date baked into the page.
+      // generated dates the commit count, which build-data.py keeps when
+      // GitHub can't count commits, so a count of another day says so
+      // (render-stats.py's dates(); Vex, PR #3119 r2 F4).
+      var gen = typeof d.generated === 'string' && DAY.test(d.generated) ? d.generated : null;
+      var stamp = typeof d.refreshed_at === 'string' ? STAMP.exec(d.refreshed_at) : null;
+      var taken = stamp ? stamp[1] : gen;
+      put('generated', taken || 'unknown');
+      var text = taken ? 'Snapshot of ' + taken : 'Snapshot date unknown';
+      if (stamp && gen !== taken && shown('commits_year', d.commits_year) !== null)
+        text += gen ? ' · commit count as of ' + gen : ' · commit count undated';
       if (missing) text += ' · some figures are the last checked-in values';
       note(text, false);
     }

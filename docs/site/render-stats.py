@@ -37,6 +37,7 @@ DISPLAY_KEYS = ["loop_prs_merged", "loop_share", "prs_merged", "issues_closed",
 COUNT_KEYS = ["loop_prs_merged", "prs_merged", "issues_closed", "prs_open",
               "issues_open", "commits_year", "stars", "forks"]
 DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
+STAMP = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})T")
 SOME_MISSING = " · some figures are the last checked-in values"
 # Markup whose text is not page content: the replacements never reach inside it.
 _SKIP = re.compile(r"<script\b.*?</script\s*>|<style\b.*?</style\s*>|<!--.*?-->",
@@ -66,6 +67,23 @@ def shown(key, v):
     return v if isinstance(v, str) and v else None
 
 
+def dates(data):
+    """``(taken, count_date)``: the snapshot's day, that of ``refreshed_at`` (when build-data.py
+    last read every other figure) or else ``generated``, and a note for a commit count dated
+    otherwise. build-data.py keeps the last count, with its own ``generated`` date, when GitHub's
+    commit activity can't be read, so one snapshot can hold figures of two ages (Vex, PR #3119
+    r2 F4); the page script reads the same."""
+    generated = data.get("generated")
+    generated = generated if isinstance(generated, str) and DAY.match(generated) else None
+    stamp = data.get("refreshed_at")
+    found = STAMP.match(stamp) if isinstance(stamp, str) else None
+    taken = found.group(1) if found else generated
+    count_date = ""
+    if found and generated != taken and shown("commits_year", data.get("commits_year")):
+        count_date = " · commit count as of " + generated if generated else " · commit count undated"
+    return taken, count_date
+
+
 def figures(data):
     """``(texts, note)``: the text for each element key, ``generated`` included,
     and the freshness note; None when ``data`` holds no figure the page can show."""
@@ -76,10 +94,9 @@ def figures(data):
     if not texts:
         return None
     missing = len(DISPLAY_KEYS) - len(texts)
-    generated = data.get("generated")
-    dated = isinstance(generated, str) and DAY.match(generated)
-    texts["generated"] = generated if dated else "unknown"
-    note = "Snapshot of " + generated if dated else "Snapshot date unknown"
+    taken, count_date = dates(data)
+    texts["generated"] = taken or "unknown"
+    note = ("Snapshot of " + taken if taken else "Snapshot date unknown") + count_date
     if missing:
         note += SOME_MISSING
     return texts, note

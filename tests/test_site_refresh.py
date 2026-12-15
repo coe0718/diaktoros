@@ -9,6 +9,7 @@ a figure, shows a relative time or today's date, or presents a snapshot
 without its date.
 """
 import _home_guard  # noqa: F401  # first import: temp HOME/HERMES_HOME
+import importlib.util
 import json
 import pathlib
 import re
@@ -118,6 +119,11 @@ HARDCODED_KEYS = ["version", "loop_prs_merged", "issues_closed", "generated", "p
 UNAVAILABLE = "Statistics unavailable — showing the figures this page was built with"
 HARDCODED_GENERATED = "1970-01-01-test"  # the harness's stand-in for the page's own date
 SOME_MISSING = " · some figures are the last checked-in values"
+
+
+_spec = importlib.util.spec_from_file_location("site_render_stats", SITE / "render-stats.py")
+render_stats = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(render_stats)
 
 
 def extract_refresh_script():
@@ -343,15 +349,14 @@ class SiteRefreshTests(unittest.TestCase):
         # A snapshot is dated, never live, and dated by itself: the date shown
         # is the snapshot's own (or "unknown"), never the clock's (Vex, PR #3119
         # r1 F2: asserting "not today" failed on the day a snapshot was taken).
+        # The script and the deploy's render-stats.py date and note it alike,
+        # a commit count of another day included (r2 F4).
         self.assertNotIn("live", out["__note"].lower())
         if out["__note"] == UNAVAILABLE:
             self.assertEqual(out["generated"], HARDCODED_GENERATED)
         else:
-            generated = snapshot.get("generated") if isinstance(snapshot, dict) else None
-            dated = isinstance(generated, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", generated)
-            self.assertEqual(out["generated"], generated if dated else "unknown")
-            self.assertTrue(out["__note"].startswith(
-                "Snapshot of " + generated if dated else "Snapshot date unknown"), out["__note"])
+            texts, note = render_stats.figures(snapshot)
+            self.assertEqual((out["generated"], out["__note"]), (texts["generated"], note))
         return out
 
     def assertCheckedIn(self, out, keys):
@@ -431,7 +436,7 @@ class SiteRefreshTests(unittest.TestCase):
         # Vex round 4, shadow #1775: never a blank date, and never the date
         # baked into the page for figures it did not supply.
         for generated in (None, "yesterday", "", 20260102):
-            snap = {k: v for k, v in SNAPSHOT.items() if k != "generated"}
+            snap = {k: v for k, v in SNAPSHOT.items() if k not in ("generated", "refreshed_at")}
             if generated is not None:
                 snap["generated"] = generated
             with self.subTest(generated=generated):
@@ -442,15 +447,26 @@ class SiteRefreshTests(unittest.TestCase):
                 self.assertFalse(out["__stale"])
 
     @unittest.skipUnless(NODE, "node unavailable")
-    def test_an_old_snapshot_shows_its_own_date(self):
-        # Kept through outages for a year: still dated by its commit count's
-        # day (``generated``), not by the later refresh stamp or today.
+    def test_a_kept_commit_count_says_its_own_date(self):
+        # Vex, PR #3119 r2 F4: build-data.py keeps the last commit count, with
+        # its own ``generated`` day, when GitHub can't count commits, and reads
+        # every other figure anew (``refreshed_at``). The snapshot is dated by
+        # that read; the count's older day is named, never passed off as the
+        # snapshot's, nor the newer figures as the count's.
         snap = dict(SNAPSHOT, generated="2020-01-01", refreshed_at="2026-12-01T00:00:00Z",
-                    error="OSError: API down")
+                    released="2026-02-03", last_activity="2026-02-01")
         out = self.run_scenario(snapshot=snap)
-        self.assertEqual(out["generated"], "2020-01-01")
-        self.assertEqual(out["__note"], "Snapshot of 2020-01-01")
-        self.assertEqual(out["stars"], "5")
+        self.assertEqual(out["generated"], "2026-12-01")
+        self.assertEqual(out["__note"], "Snapshot of 2026-12-01 · commit count as of 2020-01-01")
+        self.assertEqual((out["commits_year"], out["last_activity"]), ("345", "2026-02-01"))
+        # A count kept with no date of its own says so; a snapshot read whole
+        # on one day, or one with no refresh stamp, has one date.
+        undated = {k: v for k, v in snap.items() if k != "generated"}
+        whole = dict(snap, generated="2026-12-01")
+        unstamped = {k: v for k, v in snap.items() if k != "refreshed_at"}
+        notes = [self.run_scenario(snapshot=s)["__note"] for s in (undated, whole, unstamped)]
+        self.assertEqual(notes, ["Snapshot of 2026-12-01 · commit count undated",
+                                 "Snapshot of 2026-12-01", "Snapshot of 2020-01-01"])
 
     @unittest.skipUnless(NODE, "node unavailable")
     def test_no_snapshot_dims_the_checked_in_values(self):
