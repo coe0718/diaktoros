@@ -78,6 +78,31 @@ class ManualChecks(tif.IssueFacts):
             with self.subTest(body):
                 self.assertEqual(issue_facts.manual_items(body), [])
 
+    def test_a_heading_with_a_note_is_still_the_section(self):
+        # #3076: the prompt says any item under the heading may be answered manual, so a note
+        # in parentheses or after a dash keeps it the section; one that says there are none,
+        # or any other wording, does not.
+        for heading in ("## Manual checks (maintainer)", "## Manual checks — a person",
+                        "### Manual checks - by hand", "**Manual checks (by hand):**",
+                        "**Manual checks — keyboard and phone**"):
+            with self.subTest(heading):
+                self.assertEqual(issue_facts.manual_items(heading + "\n- Check layout\n"),
+                                 ["check layout"])
+                self.fake.body = heading + "\n- Check layout\n"
+                self.assertEqual(self.check("APPROVE", "- Check layout: manual\n"), "")
+        for heading in ("## Manual checks (not needed)", "## Manual checks — none",
+                        "## Manual checks - n/a", "## Manual checks and notes",
+                        "## Manual checks not required"):
+            with self.subTest(heading):
+                self.assertEqual(issue_facts.manual_items(heading + "\n- run unit tests"), [])
+
+    def test_the_refusal_says_the_headings_form(self):
+        # #3076: "has none" read wrong beside a visible heading with another wording.
+        self.fake.body = "## Manual checks and notes\n- Check layout\n"
+        why = self.check("APPROVE", "- Check layout: manual\n")
+        self.assertIn(issue_facts.MANUAL_FORM, why)
+        self.assertNotIn("has none", why)
+
     def test_a_manual_check_answered_manual_may_approve(self):
         self.assertEqual(self.check("APPROVE", MET, LAYOUT, KEYS), "")
         self.assertEqual(self.check("APPROVE", MET, LAYOUT), "")
@@ -208,6 +233,10 @@ class Prompts(unittest.TestCase):
                 text = " ".join(getattr(prompts, name).split())
                 self.assertIn("`Manual checks` heading", text)
                 self.assertIn("`manual`", text)
+        # #3076: the reviewer is told the heading's exact form, as the broker reads it.
+        text = " ".join(prompts.ISOLATED_REVIEWER.split())
+        self.assertIn("`## Manual checks` alone, or with a note in parentheses or after a dash "
+                      "(`## Manual checks (by hand)`)", text)
 
 
 if __name__ == "__main__":

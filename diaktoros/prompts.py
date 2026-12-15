@@ -327,8 +327,9 @@ What to do:
    below. Your review needs a `Requirements` heading: every "Done when" item and every
    requirement in a maintainer comment gets `met` (with evidence: the test name, or file and
    line), `not met`, or `deferred to #N` (only for an issue that already exists). An item
-   under a closing issue's `Manual checks` heading is the maintainer's to check by hand before
-   merging (a browser, a device, a person): copy the item's text, answer it `manual` and nothing
+   under a closing issue's `Manual checks` heading (`## Manual checks` alone, or with a note in
+   parentheses or after a dash (`## Manual checks (by hand)`); any other wording is no such
+   heading) is the maintainer's to check by hand before merging (a browser, a device, a person): copy the item's text, answer it `manual` and nothing
    else after its colon (`- Check layout: manual`), list it under `Not verified:`, and never
    block on it; the broker refuses `manual` for any text those sections don't list (#3065). A requirement
    counts as deferred when the PR description, or a maintainer's comment on the PR or on the

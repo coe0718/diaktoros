@@ -54,10 +54,17 @@ _MANUAL_ANSWER = re.compile(r"^(.*):[\s`*]*manual[\s`*.]*$", re.IGNORECASE)
 _ANSWERED = re.compile(r":[\s`*]*(?:not met|met|deferred to #\d{1,10})[\s`*.]*$", re.IGNORECASE)
 _MARKER = re.compile(r"^\s*(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?")
 # An issue's own heading for the checks a browser, a device or a person must make (#3065): the
-# words alone, ``## Manual checks``, ``**Manual checks:**``; ``## Manual checks not required`` is no
-# such heading (review on #3066).
-MANUAL_HEADING = re.compile(r"^\s{0,3}(?:#{1,6}\s*|\*\*)\s*Manual checks\s*:?\s*(?:\*\*\s*:?|#*)\s*$",
-                            re.IGNORECASE)
+# words alone, ``## Manual checks``, ``**Manual checks:**``, or with a note in parentheses or after
+# a dash, ``## Manual checks (by hand)``, ``## Manual checks — a person`` (#3076); ``## Manual
+# checks not required`` is no such heading (review on #3066), nor is one whose note says there are
+# none: ``(not needed)``, ``— none``, ``- n/a``.
+_NO_NOTE = r"(?![^\n]*\b(?:not|none|no|n/?a)\b)"
+MANUAL_NOTE = r"(?:\s*\(" + _NO_NOTE + r"[^)\n]*\)|\s+[-–—]\s+" + _NO_NOTE + r"[^*#\n]*?)?"
+MANUAL_HEADING = re.compile(r"^\s{0,3}(?:#{1,6}\s*|\*\*)\s*Manual checks" + MANUAL_NOTE
+                            + r"\s*:?\s*(?:\*\*\s*:?|#*)\s*$", re.IGNORECASE)
+# How the reviewer is told the heading's form, in the prompt and in a refusal (#3076).
+MANUAL_FORM = ("`## Manual checks` alone, or with a note in parentheses or after a dash "
+               "(`## Manual checks (by hand)`)")
 # ``#N`` on its own: not ``owner/repo#N`` (another repository), ``&#N;`` (an HTML entity) or ``##``.
 _REFERENCE = re.compile(r"(?<![\w/&#])#(\d{1,10})\b")
 _DEFERRED = re.compile(r"\bdeferred to #(\d{1,10})\b", re.IGNORECASE)
@@ -523,9 +530,10 @@ def _manual_refusal(held: list[str], labels: list[str]) -> str:
     merely shares words with an item, is the PR's to meet (#3065; review on #3066, F2)."""
     held = list(held)
     if not held:
-        return (f"`{MANUAL}` is only for an item under a closing issue's `Manual checks` heading, "
-                "and the closing issue has none: mark the requirement `met`, `not met` or "
-                "`deferred to #N`; nothing was written, resubmit")
+        return (f"`{MANUAL}` is only for an item under a closing issue's `Manual checks` heading "
+                f"({MANUAL_FORM}), and the closing issue has no such heading with items under "
+                "it: mark the requirement `met`, `not met` or `deferred to #N`; nothing was "
+                "written, resubmit")
     if len(labels) > len(held):
         return (f"{len(labels)} requirements are marked `{MANUAL}`, but the closing issue's "
                 f"`Manual checks` hold {len(held)}: only those items are the maintainer's; "
