@@ -381,7 +381,7 @@ def _setup(args) -> int:
 
     if _maintainers_refused(args, loop_id) or setup_fixer.refused(args):
         return 2
-    if setup_add_fixer.wanted(args):              # #2966: an installed loop gets its fixer seat
+    if setup_add_fixer.wanted(args) or getattr(args, "if_config", ""):   # #2966: the fixer seat
         return setup_add_fixer.run(args, repo, loop_id, interactive)
     runtime_ok = _setup_runtime(args, interactive)
     if sys.platform == "darwin" and not runtime_ok:

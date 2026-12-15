@@ -33,12 +33,25 @@ def existing(repo: str, redact) -> str:
         return (f"This host already has a loop for {name} ([{mine[0]}]), so there is nothing "
                 "for the wizard to install: it never changes a loop that is there. What it "
                 f"is: `hermes dk status --loop {mine[0]}`. To change it: `hermes dk set --loop "
-                f"{mine[0]}`.")
+                f"{mine[0]}`.{_fixerless(mine[0], name)}")
     if (config.config_dir() / f"{lid}.json").exists():
         return (f"A loop named [{lid}] is already installed here for another repository, and "
                 "the wizard installs under the repository's name. With a name of its own: "
                 f"`hermes dk setup --no-fixer --ingress sweep --repo {name} --id NAME`.")
     return ""
+
+
+def _fixerless(lid: str, name: str) -> str:
+    """For a loop the wizard's review step could have installed, the way to its next rung: the
+    wizard's own fix step is offered only in the run that installed the loop (#2966)."""
+    try:
+        loop = config.load_id(lid)
+    except config.ConfigError:
+        return ""
+    if config.has_fixer(loop) or not config.sweep_ingress(loop):
+        return ""
+    return (f" It only reviews; to give it a fixer: `hermes dk setup --add-fixer --repo {name} "
+            f"--id {lid}`.")
 
 
 def not_as_asked(repo: str, reader: str, reviewer: str, author: str, files: dict) -> str:
