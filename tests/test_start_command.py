@@ -46,6 +46,9 @@ class Start(unittest.TestCase):
                       "draft": False}]
         self.lists, self.status = [], 404
         self.accounts = {TOKEN: "mona"}          # whose token each is, as GitHub's /user says
+        # What GitHub says of each account's push access there (#3113): True unless named here,
+        # and None for an answer with no ``permissions`` at all.
+        self.push = {}
         staged = self.turn.s.answer
 
         def answer(loop, path, login, limit, accept):
@@ -55,6 +58,13 @@ class Start(unittest.TestCase):
                     self.status = 401
                     self.denied(path)
                 return json.dumps({"login": self.accounts[held]}).encode()
+            if path == "/repos/acme/widgets":
+                held = pathlib.Path(loop["tokens"][login]).read_text().strip()
+                may = self.push.get(self.accounts.get(held), True)
+                if may == "denied":
+                    self.denied(path)
+                return json.dumps({"full_name": "acme/widgets",
+                                   **({} if may is None else {"permissions": {"push": may}})}).encode()
             if "/pulls?" in path:
                 self.lists.append((path, login, limit))
                 if self.open is None:

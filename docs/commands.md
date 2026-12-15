@@ -145,13 +145,17 @@ it needs, and offers the next step only when that one worked:
    reviews, found by the watchdog's sweep, with no webhook, no public address and no fixer
    ([a loop that only reviews](operations.md#a-loop-that-only-reviews)). It asks for one new
    thing, the token of a second GitHub account that posts the reviews; the first step's
-   token becomes the reader. Then it says what it will install and asks once more. Yes runs
+   token becomes the reader. GitHub is asked whether that second account can push to the
+   repository; one that cannot is refused there, not found out by the loop's first review.
+   Then it says what it will install and asks once more. Yes runs
    [`setup --no-fixer --ingress sweep`](#setup) with those answers. No, at either question,
    is a normal ending: nothing is installed and no token is saved.
 3. **Add a fixer.** Offered once step 2's loop is installed and started, in the same run. It
    says first what it means: the fixer pushes commits, so its token needs write access; it
    fixes the pull requests its own account opens, and yours stay review-only. It asks for a
-   third GitHub account's token and a second Hermes profile (one that is not there is made
+   third GitHub account's token (its account is checked for push access the same way; what
+   GitHub answers is the account's role, so a token granted less than its account is not
+   caught) and a second Hermes profile (one that is not there is made
    by Hermes's own commands, as in step 1), says what will change and asks. Yes runs
    [`setup --add-fixer`](#setup). Then, as its own question whose answer to take is no,
    whether to turn fixer pushes on; yes runs `fixer-push --enable --acknowledge-pr-race` for

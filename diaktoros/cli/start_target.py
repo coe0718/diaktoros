@@ -44,3 +44,26 @@ def unreadable(repo: str, number: int, token, redact) -> str:
     except FetchDenied as exc:
         return (f"can't read {_line(redact, repo)}#{number} with this token: "
                 f"{_line(redact, try_target.why(exc))}")
+
+
+def unwritable(repo: str, login: str, token, redact) -> str:
+    """"" when ``login``, the account ``token`` acts as, may push to ``repo``, else why it
+    cannot be this loop's reviewer or fixer (#3113). An answer that says nothing either way is
+    not a refusal: it is said, and the step goes on.
+
+    Asked before anything is installed: without it an account that was never added to the
+    repository is found out by the loop's first review or first push, long after."""
+    name = _line(redact, repo)
+    try:
+        allowed = try_target.can_push(token, repo)
+    except FetchDenied as exc:
+        return (f"can't tell whether {login} can write to {name}: "
+                f"{_line(redact, try_target.why(exc))}")
+    if allowed is None:
+        print(f"   GitHub did not say whether {login} can write to {name}, so that is not "
+              "checked here: make sure it can.")
+    if allowed is False:
+        return (f"{login} cannot write to {name}: GitHub says that account has no push access "
+                f"there. Add {login} to the repository with write access, then give its token "
+                "again")
+    return ""
