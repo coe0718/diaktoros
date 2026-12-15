@@ -26,7 +26,7 @@ import shlex
 from .. import config, route_intent, route_rebind, routes, util
 from ..config import credentials
 from ..gate import shims as gate_shims
-from . import as_seen
+from . import as_seen, start_fix_paused
 from . import common as cli_common
 from .prompts import _agree, _ask
 
@@ -210,8 +210,11 @@ def _pushes(loop_id: str) -> str:
         return (f"Whether fixer pushes are on could not be read ({exc}): "
                 f"`hermes dk status --loop {loop_id}` says.")
     enable = config.fixer_push_enable_command(loop_id)       # the one spelling of the command
-    if on:
-        return ("Fixer pushes are ON for this loop: the fixer runs and pushes to the pull "
-                f"requests it serves. To turn them off: {enable.split(' --enable')[0]} --disable")
-    return ("Fixer pushes are OFF, so nothing is fixed yet and the loop goes on only reviewing. "
-            f"To turn them on: {enable}")
+    held = start_fix_paused.unless_armed(loop_id, "reviews and fixes" if on else "reviews")
+    if on:                                   # a paused loop does neither (#3124)
+        now = (f", but {held}" if held else
+               ": the fixer runs and pushes to the pull requests it serves")
+        return (f"Fixer pushes are ON for this loop{now}. To turn them off: "
+                f"{enable.split(' --enable')[0]} --disable")
+    held = held or "the loop goes on only reviewing"
+    return f"Fixer pushes are OFF, so nothing is fixed yet and {held}. To turn them on: {enable}"

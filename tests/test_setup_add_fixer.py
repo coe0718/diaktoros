@@ -22,8 +22,9 @@ from diaktoros.gate import shims as gate_shims  # noqa: E402
 
 t = base.t
 ROUTE = f"{base.LOOP_ID}-fix"
-OFF = ("Fixer pushes are OFF, so nothing is fixed yet and the loop goes on only reviewing. To "
-       f"turn them on: hermes dk fixer-push --loop {base.LOOP_ID} --enable --acknowledge-pr-race")
+OFF = (f"Fixer pushes are OFF, so nothing is fixed yet and the loop is paused: it reviews nothing "
+       f"until you arm it with `hermes dk arm --loop {base.LOOP_ID}`. To turn them on: hermes dk "
+       f"fixer-push --loop {base.LOOP_ID} --enable --acknowledge-pr-race")             # #3124
 
 
 class AddFixer(no_fixer.NoFixer):
@@ -146,9 +147,10 @@ class Adds(AddFixer):
             self.fail_check = failing
             got, out = self.add(fixer=False)
             self.assertEqual(got, rc, out)
-            self.assertIn("Fixer pushes are ON for this loop: the fixer runs and pushes to the "
-                          "pull requests it serves. To turn them off: hermes dk fixer-push --loop "
-                          f"{base.LOOP_ID} --disable", out)
+            self.assertIn("Fixer pushes are ON for this loop, but the loop is paused: it reviews "
+                          f"and fixes nothing until you arm it with `hermes dk arm --loop "
+                          f"{base.LOOP_ID}`. To turn them off: hermes dk fixer-push --loop "
+                          f"{base.LOOP_ID} --disable", out)                            # #3124
             self.assertNotIn("OFF", out)
             self.assertNotIn("only reviewing", out)
 

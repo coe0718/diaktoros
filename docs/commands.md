@@ -159,7 +159,9 @@ it needs, and offers the next step only when that one worked:
    by Hermes's own commands, as in step 1), says what will change and asks. Yes runs
    [`setup --add-fixer`](#setup). Then, as its own question whose answer to take is no,
    whether to turn fixer pushes on; yes runs `fixer-push --enable --acknowledge-pr-race` for
-   that loop. Until they are on the loop goes on only reviewing. Both changes are made to the
+   that loop. Until they are on the loop goes on only reviewing; a paused loop (one found on
+   a later run may be) does neither, and the step says so and names `hermes dk arm --loop`
+   rather than promising a review. Both changes are made to the
    loop you were shown or not at all: each verb is handed the SHA-256 of the loop's config
    file as the wizard read it (`--if-config`) and refuses a loop that `set`, or another
    install, has changed while you were answering. A profile that has no model yet is given
