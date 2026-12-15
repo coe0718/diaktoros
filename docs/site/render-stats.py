@@ -26,7 +26,6 @@ import math
 import os
 import re
 import sys
-import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data.json")
@@ -118,20 +117,13 @@ def _not_json(name):
 
 
 def _replace(path, text):
-    """Write ``text`` to ``path`` whole or not at all, keeping its mode."""
-    mode = os.stat(path).st_mode & 0o777
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".render-")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-            f.write(text)
-        os.chmod(tmp, mode)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    """Write ``text`` to ``path`` whole or not at all, keeping its mode: the plugin's one atomic
+    writer (diaktoros/util.py), from the checkout this runs in, as build-data.py does."""
+    root = os.path.dirname(os.path.dirname(HERE))
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from diaktoros import util
+    util.atomic_write(path, text, mode=os.stat(path).st_mode & 0o777)
 
 
 def main(argv=None):
