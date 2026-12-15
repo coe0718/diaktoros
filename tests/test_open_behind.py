@@ -468,6 +468,32 @@ class Step(Base):
             self.assertTrue(open_behind.carried(self.loop, self.st, 7, NEW))
             self.assertEqual(api.call_count, 1)
 
+    def test_a_late_answer_never_lands_on_a_new_hand_over(self):
+        # Review on #3118 (F1): a hand-over that replaces the mark while the commit is being read
+        # keeps its own (empty) answers; the late one is dropped.
+        self.real_owe(self.loop, 7, OLD)
+        self.st.kv_set(self.st.dir / open_behind.MARKS,
+                       {"7": {"head": OLD, "at": time.time() - 60}})
+
+        def read(loop, head):
+            open_behind._mark(self.st, 7, OLD)          # the step hands the head over again
+            return OLD
+        with mock.patch.object(open_behind, "_first_parent", side_effect=read):
+            self.assertTrue(open_behind.carried(self.loop, self.st, 7, NEW))
+        mark = self.st.kv_get(self.st.dir / open_behind.MARKS, {})["7"]
+        self.assertNotIn("merges", mark)
+
+    def test_the_kept_answers_are_the_newest_heads(self):
+        # Review on #3118 (F1): at most MERGES_KEPT heads, the oldest dropped first.
+        self.real_owe(self.loop, 7, OLD)
+        self.st.kv_set(self.st.dir / open_behind.MARKS, {"7": {"head": OLD, "at": time.time()}})
+        heads = ["%040x" % i for i in range(1, open_behind.MERGES_KEPT + 3)]
+        with mock.patch.object(open_behind, "_first_parent", return_value=""):
+            for head in heads:
+                self.assertFalse(open_behind.carried(self.loop, self.st, 7, head))
+        kept = self.st.kv_get(self.st.dir / open_behind.MARKS, {})["7"]["merges"]
+        self.assertEqual(list(kept), heads[-open_behind.MERGES_KEPT:])
+
     def test_a_moved_or_unreadable_pr_is_left_to_the_sweep(self):
         for live in (None, pr(NEW)):
             with self.subTest(live=live):
