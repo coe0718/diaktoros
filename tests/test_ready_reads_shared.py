@@ -45,6 +45,8 @@ class Fixture(unittest.TestCase):
         self.prs = {n: self.open_pr(n, base="b5" if n == 6 else "main") for n in (5, 6, 7)}
         self.approved = {5: True, 6: True, 7: True}
         self.failing: set = set()          # (kind, number): that read fails, once
+        self.red: set = set()              # PR numbers whose CI is failing now
+        self.dirty: set = set()            # PR numbers GitHub says no longer merge cleanly
         self.calls: collections.Counter = collections.Counter()
         self.by_pr: collections.Counter = collections.Counter()
         self.listings: list = []           # what each listing returns, in turn (default: self.prs)
@@ -88,8 +90,10 @@ class Fixture(unittest.TestCase):
             if self.count("detail", number):
                 return None, "HTTP 502"
             pr = self.current(number)
-            return {"number": number, "state": "open", "draft": False, "mergeable": True,
-                    "mergeable_state": "clean", "head": {"sha": pr["head"]["sha"]},
+            clean = number not in self.dirty
+            return {"number": number, "state": "open", "draft": False, "mergeable": clean,
+                    "mergeable_state": "clean" if clean else "dirty",
+                    "head": {"sha": pr["head"]["sha"]},
                     "base": {"ref": pr["base"]["ref"]}}, ""
 
         def files(_loop, number, *_a, **_k):
@@ -98,7 +102,9 @@ class Fixture(unittest.TestCase):
 
         def ci_read(_loop, sha, *_a, **_k):
             number = int(sha[0], 16)
-            return None if self.count("ci", number) else ci.CIState(passed=["tests"])
+            if self.count("ci", number):
+                return None
+            return ci.CIState(failed=["tests"]) if number in self.red else ci.CIState(passed=["tests"])
 
         def post(_loop, number, sha, state, summary, run_id=None):
             self.posted.append((number, sha, state, summary))
@@ -153,8 +159,15 @@ class Fixture(unittest.TestCase):
         return [k["outcome"] for a, k in self.notices if a[2] == "ready_set"]
 
 
-def counts(listing, each):
-    return {"listing": listing, **{kind: each for kind in KINDS[1:]}}
+def counts(listing, each, live=None):
+    """Calls per kind: ``live`` (CI and the single-PR read) defaults to ``each``."""
+    live = each if live is None else live
+    return {"listing": listing, "reviews": each, "files": each, "detail": live, "ci": live}
+
+
+# Both consumers on: reviews and files read once per PR, CI and the single-PR read once for each
+# consumer (never reused: review of #3128, F1).
+SHARED = counts(2, 3, 6)
 
 
 class CallCounts(Fixture):
@@ -162,7 +175,7 @@ class CallCounts(Fixture):
 
     def test_both_consumers_on_read_each_pr_once(self):
         # Before #3034: two listings and every PR's four reads twice (6 each for 3 PRs).
-        self.assertEqual(self.sweep(notices=True, check=True), counts(2, 3))
+        self.assertEqual(self.sweep(notices=True, check=True), SHARED)
         self.assertEqual(len(self.posted), 3)
 
     def test_each_consumer_alone_reads_each_pr_once(self):
@@ -179,7 +192,7 @@ class CallCounts(Fixture):
     def test_a_second_sweep_reads_again(self):
         # Kept for one sweep only: nothing carries the reads to the next one.
         self.sweep()
-        self.assertEqual(self.sweep(), counts(2, 3))
+        self.assertEqual(self.sweep(), SHARED)
 
 
 class WhatIsReadAgain(Fixture):
@@ -197,7 +210,7 @@ class WhatIsReadAgain(Fixture):
         self.relisted(moved)
         self.sweep()
         self.assertEqual([self.by_pr[(kind, 7)] for kind in KINDS[1:]], [2, 2, 2, 2])
-        self.assertEqual([self.by_pr[(kind, 5)] for kind in KINDS[1:]], [1, 1, 1, 1])
+        self.assertEqual([self.by_pr[(kind, 5)] for kind in KINDS[1:]], [1, 2, 1, 2])
         self.assertEqual({(n, sha) for n, sha, _s, _t in self.posted},
                          {(5, head(5)), (6, head(6)), (7, head(7, 1))})
         self.assertNotIn(head(7), [sha for _n, sha, _s, _t in self.posted], "no verdict on 7's "
@@ -224,16 +237,34 @@ class WhatIsReadAgain(Fixture):
                 mock.patch.object(ready.explain, "_ruled", return_value="ACCEPT"), \
                 mock.patch.object(ready.explain, "ruling_link",
                                   side_effect=lambda *a, **k: found["link"]):
-            self.assertEqual(self.sweep(), counts(2, 3), "the reads are still shared")
+            self.assertEqual(self.sweep(), SHARED, "the reads are still shared")
         [summary] = [t for n, _sha, _st, t in self.posted if n == 7]
         self.assertIn(f"{ready.RULING_LINK}{link}", summary)
+
+    def test_ci_gone_red_under_an_unchanged_listing_is_never_posted_green(self):
+        # Review of #3128, F1: nothing in the listing changes when a check fails.
+        self.between = lambda: self.red.add(7)
+        self.sweep()
+        state = {n: st for n, _sha, st, _t in self.posted}
+        self.assertNotEqual(state[7], merge_check.SUCCESS, "a false green from the notice's CI")
+        self.assertEqual(state[5], merge_check.SUCCESS)
+        self.assertEqual(self.by_pr[("ci", 7)], 2)
+
+    def test_a_merge_conflict_under_an_unchanged_listing_is_never_posted_green(self):
+        # The base moved: mergeability changes in the single-PR read, not in the listing.
+        self.between = lambda: self.dirty.add(7)
+        self.sweep()
+        state = {n: st for n, _sha, st, _t in self.posted}
+        self.assertNotEqual(state[7], merge_check.SUCCESS, "a false green from the notice's read")
+        self.assertEqual(self.by_pr[("detail", 7)], 2)
 
     def test_a_partial_read_is_read_again(self):
         self.failing = {("reviews", 6), ("ci", 7)}
         self.sweep()
         self.assertEqual([self.by_pr[(kind, 6)] for kind in KINDS[1:]], [2, 2, 2, 2])
-        self.assertEqual([self.by_pr[(kind, 7)] for kind in KINDS[1:]], [2, 2, 2, 2])
-        self.assertEqual([self.by_pr[(kind, 5)] for kind in KINDS[1:]], [1, 1, 1, 1])
+        self.assertEqual([self.by_pr[(kind, 7)] for kind in KINDS[1:]], [1, 2, 1, 2],
+                         "its reviews and files answered: only CI and the PR read again")
+        self.assertEqual([self.by_pr[(kind, 5)] for kind in KINDS[1:]], [1, 2, 1, 2])
         self.assertEqual({st for _n, _sha, st, _t in self.posted}, {merge_check.SUCCESS},
                          "what failed for the notice answered for the check")
 
@@ -252,7 +283,7 @@ class WhatIsReadAgain(Fixture):
         self.sweep()
         self.assertEqual(len(self.posted), 3)
         self.posted.clear()
-        self.assertEqual(self.sweep(), counts(2, 3))
+        self.assertEqual(self.sweep(), SHARED)
         self.assertEqual(self.posted, [], "unchanged: nothing posted again")
         path = self.st.dir / merge_check.FILE
 
@@ -263,7 +294,7 @@ class WhatIsReadAgain(Fixture):
             self.st.kv_set(path, memory)
             return [dict(p) for p in self.prs.values()]
         self.listings = [[dict(p) for p in self.prs.values()], gate_marks_while_listing]
-        self.assertEqual(self.sweep(), counts(2, 3))
+        self.assertEqual(self.sweep(), SHARED)
         self.assertEqual([n for n, *_ in self.posted], [7], "7's new mark is replaced, not trusted")
         self.assertIn("9", self.st.kv_get(path, {}), "a mark made after the snapshot is kept")
 
@@ -285,7 +316,7 @@ class ReadyNotice(Fixture):
 
     def test_a_failing_notice_still_leaves_the_check_its_reads(self):
         with mock.patch.object(ready, "build", side_effect=RuntimeError("boom")):
-            self.assertEqual(self.sweep(), counts(2, 3))
+            self.assertEqual(self.sweep(), SHARED)
         self.assertEqual(len(self.posted), 3)
         self.posted.clear()
         self.st.kv_set(self.st.dir / merge_check.FILE, {})

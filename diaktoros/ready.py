@@ -526,26 +526,40 @@ def _reads(loop: dict, prs: list) -> dict:
         head = (pr.get("head") or {}).get("sha") or "" if isinstance(pr, dict) else ""
         if not isinstance(number, int) or not head:
             continue
-        reviews, _ = gh.reviews_read(loop, number)
-        detail, _ = gh.fetch(loop, gh.pr_path(loop, number))
-        files, _ = gh.pr_files_read(loop, number)
-        reads[number] = {"reviews": reviews, "ci": ci.read(loop, head), "detail": detail,
-                         "files": ([str(f.get("filename")) for f in files if isinstance(f, dict)]
-                                   if isinstance(files, list) else None)}
+        reads[number] = {**_fixed(loop, number), **_live(loop, number, head)}
     return reads
+
+
+def _fixed(loop: dict, number: int) -> dict:
+    """A PR's reads that its listing entry vouches for: its reviews (a review bumps
+    ``updated_at``) and its changed files (fixed by the head)."""
+    reviews, _ = gh.reviews_read(loop, number)
+    files, _ = gh.pr_files_read(loop, number)
+    return {"reviews": reviews,
+            "files": ([str(f.get("filename")) for f in files if isinstance(f, dict)]
+                      if isinstance(files, list) else None)}
+
+
+def _live(loop: dict, number: int, head: str) -> dict:
+    """A PR's reads that can change under an unchanged listing entry: CI, and the single-PR read
+    (mergeability moves with the base). Never reused (review of #3128, F1)."""
+    detail, _ = gh.fetch(loop, gh.pr_path(loop, number))
+    return {"ci": ci.read(loop, head), "detail": detail}
 
 
 class SweepReads:
     """One full watchdog sweep's per-PR reads (#3034), shared by the ready-set notice (``sweep``)
-    and the merge check's ``refresh``: the second reads only what the first could not vouch for.
+    and the merge check's ``refresh``: the second reuses only what its listing vouches for.
 
     Made by the watchdog for one sweep of one loop and dropped with it; nothing module-wide. Each
     consumer still lists the open PRs itself (the merge check snapshots its store before its own
     listing, and a new head shows there) and still judges every PR afresh: ``build_kinds`` reads
     the loop's own state, which a step between the two changes (a reconciled ruling's link). Only
-    a PR's four GitHub reads are reused, and only when its listing entry is the very one they were
-    read for and all four answered: a new head, base, draft flag or ``updated_at`` (a review bumps
-    it), or a failed read, is read again."""
+    a PR's reviews and changed files are reused (:func:`_fixed`), and only when its listing entry
+    is the very one they were read for and both answered: a new head, base, draft flag or
+    ``updated_at`` (a review bumps it), or a failed read, is read again. CI and the single-PR read
+    are always read again (:func:`_live`): a check can go red, or the base move, with no change
+    to the listing, and the merge check enforces."""
 
     def __init__(self, loop: dict):
         self.key = (loop.get("id"), loop.get("repo"))
@@ -560,21 +574,22 @@ class SweepReads:
         for pr in prs:
             kept = self._kept.get(pr.get("number")) if isinstance(pr, dict) else None
             if kept is not None and kept[0] == pr:
-                out[pr["number"]] = kept[1]
+                out[pr["number"]] = {**kept[1], **_live(loop, pr["number"],
+                                                        (pr.get("head") or {}).get("sha") or "")}
             else:
                 todo.append(pr)
         fresh = _reads(loop, todo)
         for pr in todo:
             read = fresh.get(pr.get("number")) if isinstance(pr, dict) else None
             if read is not None and _answered(read):
-                self._kept[pr["number"]] = (copy.deepcopy(pr), read)
+                self._kept[pr["number"]] = (copy.deepcopy(pr), {"reviews": read["reviews"],
+                                                                "files": read["files"]})
         return {**out, **fresh}
 
 
 def _answered(read: dict) -> bool:
-    """Whether every one of a PR's reads answered; a partial set is read again, never reused."""
-    return (isinstance(read.get("reviews"), list) and isinstance(read.get("detail"), dict)
-            and read.get("files") is not None and read.get("ci") is not None)
+    """Whether a PR's reusable reads both answered; a partial set is read again, never reused."""
+    return isinstance(read.get("reviews"), list) and read.get("files") is not None
 
 
 def collect(loop: dict, st, reads: SweepReads | None = None) -> tuple[list[dict], list[dict], str]:

@@ -193,15 +193,18 @@ class Quiet(tis.Sweep):
         read = mock.Mock(side_effect=lambda _loop, prs: {p["number"]: {
             "reviews": [], "detail": {}, "files": [], "ci": ci.CIState(passed=["tests"])}
             for p in prs})
-        with mock.patch.object(ready, "_reads", read), \
+        live = mock.Mock(return_value={"detail": {}, "ci": ci.CIState(passed=["tests"])})
+        with mock.patch.object(ready, "_reads", read), mock.patch.object(ready, "_live", live), \
                 mock.patch.object(merge_check, "post", return_value=(None, "")), \
                 mock.patch.object(gh, "open_prs_read", return_value=([pr(7)], "")):
             self.assertTrue(self.run_once([pr(7)]))
             self.assertEqual([len(c.args[1]) for c in read.call_args_list], [1, 0],
                              "the full sweep: #7 read once, for both")
-            read.reset_mock()
+            self.assertEqual(live.call_count, 1, "its CI and detail read again for the check")
+            read.reset_mock(), live.reset_mock()
             self.assertFalse(self.run_once([pr(7)]))
         read.assert_not_called()
+        live.assert_not_called()
 
 for _name in dir(tis.Sweep):              # that module runs its own tests
     if _name.startswith("test_") and _name not in vars(Quiet):
