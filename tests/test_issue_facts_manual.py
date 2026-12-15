@@ -87,7 +87,8 @@ class ManualChecks(tif.IssueFacts):
                     "### Manual checks - by hand", "**Manual checks (by hand):**",
                     "**Manual checks — keyboard and phone**",
                     "## Manual checks (no browser automation)", "## Manual checks (not automated)",
-                    "## Manual checks — no JS"]
+                    "## Manual checks — no JS", "## Manual checks (mobile (iOS))",
+                    "## Manual checks — iOS #1"]
         self.assertEqual([issue_facts.manual_items(h + "\n- Check layout\n") for h in headings],
                          [["check layout"]] * len(headings))
         answers = []
@@ -101,9 +102,16 @@ class ManualChecks(tif.IssueFacts):
                     "## Manual checks — not needed", "## Manual checks - n/a",
                     "**Manual checks (n/a):**", "**Manual checks — none**",
                     "## Manual checks (no checks)", "## Manual checks and notes",
-                    "## Manual checks not required"]
+                    "## Manual checks not required", "## Manual checks (no manual testing required)",
+                    "## Manual checks — none required!", "## Manual checks (N/A)"]
         self.assertEqual([issue_facts.manual_items(h + "\n- run unit tests") for h in headings],
                          [[]] * len(headings))
+        # Through the real check too (review on #3117, F3): no manual answer passes under them.
+        refused = []
+        for heading in headings:
+            self.fake.body = heading + "\n- run security tests\n"
+            refused.append(bool(self.check("APPROVE", "- run security tests: manual\n")))
+        self.assertEqual(refused, [True] * len(headings))
 
     def test_the_refusal_says_the_headings_form(self):
         # #3076: "has none" read wrong beside a visible heading with another wording.

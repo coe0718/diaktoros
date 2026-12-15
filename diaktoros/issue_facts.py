@@ -54,21 +54,51 @@ _MANUAL_ANSWER = re.compile(r"^(.*):[\s`*]*manual[\s`*.]*$", re.IGNORECASE)
 _ANSWERED = re.compile(r":[\s`*]*(?:not met|met|deferred to #\d{1,10})[\s`*.]*$", re.IGNORECASE)
 _MARKER = re.compile(r"^\s*(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?")
 # An issue's own heading for the checks a browser, a device or a person must make (#3065): the
-# words alone, ``## Manual checks``, ``**Manual checks:**``, or with a note in parentheses or after
-# a dash, ``## Manual checks (by hand)``, ``## Manual checks — a person`` (#3076); ``## Manual
-# checks not required`` is no such heading (review on #3066), nor is one whose whole note says
-# there are none, ``(none)``, ``— not needed``, ``- n/a``; a note that only describes the checks,
-# ``(no browser automation)``, ``— not automated``, is (review on #3117, F1).
-_NONE = (r"(?:none(?:\s+(?:needed|required))?|n/?a|nothing|not\s+(?:needed|required|applicable)"
-         r"|no(?:\s+manual)?\s+checks?(?:\s+(?:needed|required))?)\.?")
-MANUAL_NOTE = (r"(?:\s*\((?!\s*" + _NONE + r"\s*\))[^)\n]*\)"
-               r"|\s+[-–—]\s+(?!" + _NONE + r"[\s:*#]*$)[^*#\n]*?)?")
-MANUAL_HEADING = re.compile(r"^\s{0,3}(?:#{1,6}\s*|\*\*)\s*Manual checks" + MANUAL_NOTE
-                            + r"\s*:?\s*(?:\*\*\s*:?|#*)\s*$", re.IGNORECASE)
+# words alone, ``## Manual checks``, ``**Manual checks:**``, or with a note in parentheses (nested
+# ones too, ``(mobile (iOS))``) or after a dash, ``## Manual checks — iOS #1`` (#3076). Any other
+# wording, ``## Manual checks not required``, is no such heading (review on #3066), and neither is
+# one whose note says there are none (``_NONE_NOTE``); a note that only describes the checks,
+# ``(no browser automation)``, keeps it the section (review on #3117, F1, F3, F4).
+_MANUAL_START = re.compile(r"^\s{0,3}(?:#{1,6}|\*\*)\s*Manual checks\b(.*)$", re.IGNORECASE)
+_MANUAL_CLOSE = re.compile(r"(?:\s+#+|\*\*)?\s*:?\s*(?:\*\*\s*:?\s*)?$")
+# A note says there are none when it says none, n/a or nothing, says there are no checks or tests,
+# or says something is not needed or required: ``(none)``, ``— not needed``, ``(no manual testing
+# required)``, ``— none required!``.
+_NONE_NOTE = re.compile(r"\b(?:none|nothing|unnecessary)\b|(?<![\w/])n/?a(?![\w/])|^\W*no\W*$"
+                        r"|\bno\s+(?:manual\s+)?(?:checks?|tests?|testing)\b"
+                        r"|\b(?:no|not|never|without)\b.*\b(?:needed|required|necessary|applicable)\b",
+                        re.IGNORECASE)
 # How the reviewer is told the heading's form, in the prompt and in a refusal (#3076).
 MANUAL_FORM = ("`## Manual checks` alone, or with a note in parentheses or after a dash "
-               "(`## Manual checks (by hand)`), unless the note says there are none "
-               "(`(none)`, `— not needed`)")
+               "(`## Manual checks (by hand)`, `## Manual checks — iOS #1`), unless the note says "
+               "none, n/a or nothing, says there are no checks or tests, or says something is not "
+               "needed or required (`(none)`, `— not needed`, `(no manual testing required)`)")
+
+
+def _note(rest: str) -> str | None:
+    """The note after ``Manual checks`` in a heading, '' for none, None when the rest is no note:
+    a parenthesis that closes at the end (nested ones too), or a dash after a space."""
+    rest = _MANUAL_CLOSE.sub("", rest, count=1)
+    if not rest.strip():
+        return ""
+    if re.match(r"\s+[-–—]\s", rest):
+        return rest.strip()[1:]
+    rest = rest.strip()
+    depth = 0
+    for at, char in enumerate(rest):
+        depth += (char == "(") - (char == ")")
+        if depth <= 0 and (at == 0 or depth < 0 or at < len(rest) - 1):
+            return None
+    return rest[1:-1] if depth == 0 else None
+
+
+def manual_heading(line: str) -> bool:
+    """Whether ``line`` is a ``Manual checks`` heading (see ``MANUAL_FORM``)."""
+    found = _MANUAL_START.match(line)
+    note = None if not found else _note(found.group(1))
+    return note is not None and not _NONE_NOTE.search(note)
+
+
 # ``#N`` on its own: not ``owner/repo#N`` (another repository), ``&#N;`` (an HTML entity) or ``##``.
 _REFERENCE = re.compile(r"(?<![\w/&#])#(\d{1,10})\b")
 _DEFERRED = re.compile(r"\bdeferred to #(\d{1,10})\b", re.IGNORECASE)
@@ -475,7 +505,7 @@ def manual_items(body: object) -> list[str]:
     lines = md_fences.unfenced((body if isinstance(body, str) else "").splitlines())
     items, i = [], 0
     while i < len(lines):
-        if not MANUAL_HEADING.match(lines[i]):
+        if not manual_heading(lines[i]):
             i += 1
             continue
         end = next((j for j in range(i + 1, len(lines)) if _ANY_HEADING.match(lines[j])),
