@@ -175,6 +175,8 @@ it needs, and offers the next step only when that one worked:
    requests, live or paused, and asks whether to add a fixer to it. Yes goes straight to this
    step, with no first token and no review turn; no goes on with step 1. The wizard never
    installs over a loop that is there, and changes one only after showing it and a yes.
+   It looks only when the repository has that one loop here: with two, what it says to run
+   (after a no to Hermes's profile commands too) is `setup --add-fixer`, not the wizard again.
 4. **Install a loop.** The whole loop, with a fixer and webhooks, is `setup` itself. It is
    not offered by the wizard.
 

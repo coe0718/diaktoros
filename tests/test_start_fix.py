@@ -56,7 +56,7 @@ class Fix(review.Review):
             return asked(profile, seat, settings)
         self.c.resolve = resolve
 
-    def set_up(self, name: str) -> bool:
+    def set_up(self, name: str, again: str = "") -> bool:
         """Hermes's own commands, stood in for: it makes the profile, or the person says no."""
         self.made.append(name)
         if name != "refused":
