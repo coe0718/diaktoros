@@ -182,6 +182,7 @@ class Sweep(unittest.TestCase):
         self.jobs, self.posts, self.sent, self.queued = {}, [], [], []
         self.post = None              # what a POST does besides being counted (F1)
         self.run_attempts = {}        # a workflow run's own run_attempt, when the test sets one
+        self.base = None              # the base commit a merge-only head merged (#3103)
 
     def sweep(self, state, refused="", pr=PR, now=None, **extra):
         runs = {run: {"head_sha": pr["head"]["sha"], "head_repository": {"full_name": "acme/widgets"},
@@ -194,6 +195,11 @@ class Sweep(unittest.TestCase):
                 if self.post:
                     self.post()
                 return None
+            if "/attempts/" in path:          # the run attempt's jobs (``ci_infra.alone``)
+                run, attempt = (int(path.split(k)[1].split("/")[0]) for k in ("/runs/", "/attempts/"))
+                listed = [{**j, "id": i} for i, j in self.jobs.items()
+                          if j["run_id"] == run and j.get("run_attempt", attempt) == attempt]
+                return {"total_count": len(listed), "jobs": listed}
             tail = int(path.rsplit("/", 1)[1])
             found = self.jobs.get(tail) if "/jobs/" in path else runs.get(tail)
             return {**found, "head_sha": pr["head"]["sha"]} if found else None
@@ -203,7 +209,7 @@ class Sweep(unittest.TestCase):
                 mock.patch.object(gh, "last_error", return_value=refused), \
                 mock.patch.object(ci, "read", return_value=state), \
                 mock.patch.object(ci_fix, "rows", return_value=[]), \
-                mock.patch("diaktoros.merge_only.merged_base", return_value=None), \
+                mock.patch("diaktoros.merge_only.merged_base", return_value=self.base), \
                 mock.patch.multiple(observer, configured=mock.Mock(return_value=""),
                                     subscribes=mock.Mock(return_value=True),
                                     verified_turn=lambda loop, st, n, h, claim: claim,
@@ -212,14 +218,15 @@ class Sweep(unittest.TestCase):
                            side_effect=lambda *a, **kw: self.queued.append(a) or "enqueued"):
             ci_fix.sweep({**self.loop, **extra}, self.st, [pr])
 
-    def post_of(self, run):
-        return (f"/repos/acme/widgets/actions/runs/{run}/rerun-failed-jobs", "boss")
+    def post_of(self, job_id):
+        """A run with one infrastructure job re-runs that job alone (#3104)."""
+        return (f"/repos/acme/widgets/actions/jobs/{job_id}/rerun", "boss")
 
     def test_infrastructure_red_is_rerun_once_per_head_with_no_ci_fix_turn(self):
         self.jobs = {55: INSTALL}
         self.sweep(red({TESTS: 55}))
         self.assertEqual(self.queued, [])                         # no CI-fix turn
-        self.assertEqual(self.posts, [self.post_of(900)])
+        self.assertEqual(self.posts, [self.post_of(55)])
         self.assertEqual(len(self.sent), 1, self.sent)
         self.assertIn("failed in setup step 'Install bubblewrap' before any test ran", self.sent[0])
         self.assertIn("re-ran the failed job(s) once as boss", self.sent[0])
@@ -230,10 +237,71 @@ class Sweep(unittest.TestCase):
     def test_one_notice_per_failed_job(self):
         self.jobs = {55: INSTALL, 56: INSTALL}
         self.sweep(red({TESTS: 55, LINT: 56}))
-        self.assertEqual(len(self.posts), 1)                      # one workflow run, one POST
+        # One workflow run, one POST: its failed jobs, as GitHub takes no second job's re-run
+        # while the first's attempt runs (#3104).
+        self.assertEqual(self.posts, [("/repos/acme/widgets/actions/runs/900/rerun-failed-jobs",
+                                       "boss")])
         self.assertEqual(len(self.sent), 2, self.sent)
         self.sweep(red({TESTS: 55, LINT: 56}))
         self.assertEqual(len(self.sent), 2)
+
+    def test_an_optional_test_failure_in_the_same_run_is_not_rerun(self):
+        # #3104: the required job failed in setup; an optional job of the same workflow run
+        # failed in a test step. Only the infrastructure job is re-run, once.
+        self.jobs = {55: INSTALL, 59: IN_TEST}
+        for _ in range(2):
+            self.sweep(red({TESTS: 55, "docs": 59}))
+        self.assertEqual(self.posts, [self.post_of(55)])
+        self.assertEqual(self.queued, [])
+
+    def test_a_second_setup_failure_in_the_run_is_rerun_with_the_first(self):
+        # Vex on #3110, F2: the sweep read only tests' job 55, but lint's job 56 in the same run
+        # and attempt also failed in setup (its check read later). The run's failed jobs are
+        # re-run, so lint's notice saying the host re-ran it is true, and it is posted once.
+        self.jobs = {55: INSTALL, 56: job(SETUP + [("Install ruff", "failure")])}
+        self.sweep(red({TESTS: 55}))
+        self.sweep(red({TESTS: 55, LINT: 56}))
+        self.assertEqual(self.posts, [("/repos/acme/widgets/actions/runs/900/rerun-failed-jobs",
+                                       "boss")])
+        self.assertIn("re-ran the failed job(s) once as boss", self.sent[-1])
+        self.assertIn("lint", self.sent[-1])
+
+    def test_one_job_alone_only_when_the_rest_of_the_run_is_done_and_not_setup(self):
+        # F2: a job still running, a cancelled one, a step-less one, or a job list that can't be
+        # read re-runs the run's failed jobs; a passed, skipped, or test-step-failed or timed-out
+        # one (#3114) leaves the job alone.
+        whole = ("/repos/acme/widgets/actions/runs/900/rerun-failed-jobs", "boss")
+        for other, want in (({**IN_TEST, "status": "in_progress", "conclusion": None}, whole),
+                            ({**IN_TEST, "conclusion": "cancelled"}, whole),
+                            ({**IN_TEST, "steps": []}, whole),
+                            ({**IN_TEST, "conclusion": "timed_out"}, self.post_of(55)),
+                            ({**INSTALL, "conclusion": "timed_out"}, whole),
+                            ({**IN_TEST, "conclusion": "success"}, self.post_of(55)),
+                            ({**IN_TEST, "conclusion": "skipped"}, self.post_of(55)),
+                            (IN_TEST, self.post_of(55))):
+            with self.subTest(other=other["status"], conclusion=other["conclusion"]):
+                self.setUp()
+                self.jobs = {55: INSTALL, 59: other}
+                self.sweep(red({TESTS: 55}))
+                self.assertEqual(self.posts, [want])
+        for listed in (None, {"total_count": 2, "jobs": [{**INSTALL, "id": 55}]},
+                       {"total_count": 1, "jobs": [{**INSTALL, "id": 54}]}):
+            with self.subTest(listed=listed), mock.patch.object(gh, "api", return_value=listed):
+                self.assertEqual(ci_infra.alone(self.loop, 900, 1, [55]), [])
+        with mock.patch.object(gh, "api", side_effect=RuntimeError("reset")):
+            self.assertEqual(ci_infra.alone(self.loop, 900, 1, [55]), [])
+        self.assertEqual(ci_infra.alone(self.loop, 900, 1, [55, 56]), [])
+
+    def test_a_base_red_on_the_same_checks_is_the_bases_not_rerun(self):
+        # #3103: a merge-only head whose base is red on the same checks is the base's, as
+        # launch, explain and the held line say: no infrastructure re-run, the base's notice.
+        self.jobs = {55: INSTALL}
+        self.base = "b" * 40
+        self.sweep(red({TESTS: 55}))
+        self.assertEqual((self.posts, self.queued), ([], []))
+        self.assertEqual(len(self.sent), 1, self.sent)
+        self.assertIn("also red on bbbbbbb", self.sent[0])
+        self.assertNotIn("re-ran the failed job(s)", self.sent[0])
 
     def test_a_repeat_setup_failure_after_the_rerun_waits_for_a_person(self):
         # The re-run's own job: the same workflow run, its next attempt, red in setup again.
@@ -251,7 +319,7 @@ class Sweep(unittest.TestCase):
         self.jobs = {55: INSTALL, 56: job(SETUP + [("Install ruff", "failure")], run=901)}
         self.sweep(red({TESTS: 55}))
         self.sweep(red({LINT: 56}))
-        self.assertEqual(self.posts, [self.post_of(900), self.post_of(901)])
+        self.assertEqual(self.posts, [self.post_of(55), self.post_of(56)])
         self.assertEqual(len(self.sent), 2, self.sent)
         self.assertNotIn("failed in setup again", self.sent[1])
         self.assertIn("re-ran the failed job(s) once as boss", self.sent[1])
@@ -278,7 +346,7 @@ class Sweep(unittest.TestCase):
         self.sweep(red({TESTS: 56}), pr=head_b)
         self.sweep(red({TESTS: 55}))
         self.sweep(red({TESTS: 56}), pr=head_b)
-        self.assertEqual(self.posts, [self.post_of(900), self.post_of(901)])
+        self.assertEqual(self.posts, [self.post_of(55), self.post_of(56)])
         self.assertEqual(set(ci_infra.record(self.loop, 7, HEAD, self.st)["runs"]), {"900"})
         self.assertEqual(set(ci_infra.record(self.loop, 7, "n" * 40, self.st)["runs"]), {"901"})
 
@@ -308,7 +376,7 @@ class Sweep(unittest.TestCase):
         self.run_attempts[900] = 2
         self.jobs[57] = {k: v for k, v in INSTALL.items() if k != "run_attempt"}
         self.sweep(red({TESTS: 57}))
-        self.assertEqual(self.posts, [self.post_of(900)])
+        self.assertEqual(self.posts, [self.post_of(55)])
         self.assertIn("GitHub did not say which attempt of the workflow run failed", self.sent[-1])
         self.assertEqual(self.hold(57), (True, "did not say which attempt"))
         self.jobs[57] = {**INSTALL, "run_attempt": 2}               # GitHub gives it now
@@ -320,7 +388,7 @@ class Sweep(unittest.TestCase):
         self.jobs[60] = {k: v for k, v in job(SETUP + [("Install ruff", "failure")], run=901).items()
                          if k != "run_attempt"}
         self.sweep(red({LINT: 60}))
-        self.assertEqual(self.posts, [self.post_of(900), self.post_of(901)])
+        self.assertEqual(self.posts, [self.post_of(55), self.post_of(60)])
 
     def test_a_first_read_with_no_attempt_in_a_rerun_run_posts_nothing(self):
         # F8: the first the host sees of run 900 is a job without run_attempt, and the run is at
@@ -371,7 +439,7 @@ class Sweep(unittest.TestCase):
         self.st.fail_writes = False
         self.sweep(red({TESTS: 55}))
         self.sweep(red({TESTS: 55}))
-        self.assertEqual(self.posts, [self.post_of(900)])
+        self.assertEqual(self.posts, [self.post_of(55)])
 
     def test_a_post_with_no_recorded_outcome_is_never_posted_again(self):
         # F1: the process died, or the call raised, between the reservation and the outcome:
@@ -386,7 +454,7 @@ class Sweep(unittest.TestCase):
         self.sweep(red({TESTS: 55}), now=t0)
         self.post = None
         self.sweep(red({TESTS: 55}), now=t0 + 60)
-        self.assertEqual(self.posts, [self.post_of(900)])
+        self.assertEqual(self.posts, [self.post_of(55)])
         self.assertIn("the host is re-running the failed job(s) as boss", self.sent[0])
         later = t0 + ci_infra.RESERVE_S + 1
         self.sweep(red({TESTS: 55}), now=later)
@@ -551,7 +619,7 @@ class Sweep(unittest.TestCase):
             self.sweep(red({TESTS: 55}), now=at)
             for other in others:
                 self.sweep(red({TESTS: 56}), pr=other, now=at)
-        self.assertEqual(self.posts, [self.post_of(900)] + [self.post_of(901)] * 2)
+        self.assertEqual(self.posts, [self.post_of(55)] + [self.post_of(56)] * 2)
         self.assertEqual(set(ci_infra.record(self.loop, 7, HEAD, self.st)["runs"]), {"900"})
         sts = ci_infra.statuses(ci_infra.record(self.loop, 7, HEAD, self.st),
                                 {TESTS: {"job": 55, "run": 900, "attempt": 1}}, t0 + 10 * month)
@@ -585,6 +653,92 @@ class Sweep(unittest.TestCase):
                 self.assertIn(said, got[1])
                 if person:
                     self.assertNotIn("next sweep re-runs", got[1])
+
+
+class BaseFirst(unittest.TestCase):
+    """#3103 (Vex on #3110, F1 and F3): a head red in setup whose merged base is red on the same
+    checks is the base's on every path, the sweep, the launch, ``explain`` and the held line, for
+    a fixer's PR and for one whose red the fixer does not take: nothing is re-run."""
+    BASE = "e" * 40
+
+    def explain(self, loop: dict, author: str):
+        c = SimpleNamespace(loop=loop, number=7, head=HEAD, short=HEAD[:7], author=author,
+                            red_hold="held", red_now="red", red_failed=[TESTS],
+                            facts={"ci": red({TESTS: 55})})
+        with self.sweeps.api_reads(), \
+                mock.patch.object(ci, "read", return_value=red({TESTS: 55})), \
+                mock.patch("diaktoros.merge_only.merged_base", return_value=self.BASE):
+            return explain_red_ci.next_step(c)
+
+    def reads(self):
+        stack = contextlib.ExitStack()
+        for patch in (self.sweeps.api_reads(),
+                      mock.patch.object(ci, "read", return_value=red({TESTS: 55})),
+                      mock.patch.object(ci_fix, "rows", return_value=[]),
+                      mock.patch("diaktoros.merge_only.merged_base", return_value=self.BASE)):
+            stack.enter_context(patch)
+        return stack
+
+    def held(self, loop: dict, author: str):
+        """The worker's held line for the review at HEAD, and ``_red_head``'s decision."""
+        holds = turn_holds.TurnHolds.__new__(turn_holds.TurnHolds)
+        holds.db = None
+        row = {"seat": "reviewer", "pr": 7, "head": HEAD, "repo": "acme/widgets"}
+        queued = {**PR, "user": {"login": author}, "state": "open", "mergeable": True}
+        review_only = author in loop["review_only"]
+        with self.reads(), mock.patch("diaktoros.review_grant.review_only_at",
+                                      return_value=review_only):
+            return (holds._ci_hold_reason(row, loop, queued, False),
+                    holds._red_head(row, loop, author, red({TESTS: 55}), False,
+                                    ci_fix.fixable(loop, author) or review_only))
+
+    def ready(self, loop: dict, author: str) -> str:
+        from diaktoros import ready
+        from diaktoros.run_supervisor import views
+        with self.reads(), mock.patch.object(views, "red_ci_hold", return_value=True), \
+                mock.patch("diaktoros.run_supervisor.production_ledger", return_value=None):
+            return ready._ci_reasons(loop, None, 7, HEAD, red({TESTS: 55}), author)[0][1]
+
+    def test_an_infrastructure_head_on_a_red_base_is_the_bases_on_every_path(self):
+        for name, extra, author in (("a fixer's PR", {}, "fix-bot"),
+                                    ("CI fixes off", {"fix_ci": False}, "fix-bot"),
+                                    ("a review-only PR", {"review_only": ["someone"]}, "someone")):
+            with self.subTest(name):
+                self.sweeps = Sweep("test_one_notice_per_failed_job")
+                self.sweeps.setUp()
+                self.addCleanup(self.sweeps.doCleanups)
+                sweeps = self.sweeps
+                sweeps.jobs, sweeps.base = {55: INSTALL}, self.BASE
+                sweeps.sweep(red({TESTS: 55}), pr={**PR, "user": {"login": author}}, **extra)
+                self.assertEqual((sweeps.posts, sweeps.queued), ([], []))
+                self.assertEqual(len(sweeps.sent), 1, sweeps.sent)
+                self.assertIn("also red on eeeeeee", sweeps.sent[0])
+                self.assertNotIn("re-ran", sweeps.sent[0])
+                loop = {**sweeps.loop, **extra}
+                kind, step = self.explain(loop, author)
+                self.assertEqual(kind, "operator")
+                self.assertTrue(step.startswith("the base: "), step)
+                line, (base, fixing, held) = self.held(loop, author)
+                # Held red where someone takes the red (the fixer's PR waits for the base's fix,
+                # the review-only PR for green), and the held line names the base; with CI fixes
+                # off the review runs, as for any red head there: no host re-run is coming.
+                self.assertEqual((base, fixing, held), (self.BASE, False, name != "CI fixes off"))
+                if held:
+                    self.assertIn("also red on eeeeeee", line)
+                    self.assertNotIn("no fixer takes", line)
+                else:
+                    self.assertIsNone(line)
+                said = self.ready(loop, author)
+                self.assertIn("the review is held: the base: ", said)
+        import test_ci_fix                              # the launch, through the real worker
+        launch = test_ci_fix.Worker("test_a_head_that_went_green_is_not_fixed")
+        launch.setUp()
+        self.addCleanup(launch.doCleanups)
+        with mock.patch("diaktoros.merge_only.merged_base", return_value=self.BASE):
+            seen, row, _ = launch.launch_at("Run actions/checkout@v7")
+        self.assertEqual((seen, row[0]), ({}, "failed"))
+        self.assertIn(ci_fix.BASE_ENDED, row[1])
+        self.assertNotIn(ci_fix.INFRA_ENDED, row[1])
 
 
 class Worker(unittest.TestCase):
@@ -676,6 +830,7 @@ class Worker(unittest.TestCase):
         def held(job_id, jobs, expired):
             with self.api(jobs), mock.patch.object(ci, "read", return_value=red({TESTS: job_id})), \
                     mock.patch.object(ci_fix, "rows", return_value=[]), \
+                    mock.patch("diaktoros.merge_only.merged_base", return_value=None), \
                     mock.patch("diaktoros.review_grant.review_only_at", return_value=False):
                 holds = turn_holds.TurnHolds()
                 holds.db = None

@@ -2,7 +2,9 @@
 
 A fix turn that reached the step-cap nudge (#554) and ended without a write (no push, no answers,
 no dispute; at most a note, ``fixer_notes``) leaves its change request standing with nobody to
-move it: no review is owed, and ``fix_rescue`` never re-runs a turn that ran (#2773). The sweep
+move it: no review is owed, and ``fix_rescue`` never re-runs a turn that ran (#2773). Except on
+a sweep loop (``config.sweep_ingress``), where it queues none and the ``failed`` notice names
+``hermes dk unstick`` instead (#3106), the sweep
 queues one more fix turn at that head under its own turn key, pinned to the change request the
 first one answered (``runs.verdict_id``, written at its launch), while that is still the latest
 effective verdict there and the fixer's daily turn cap has room. The claim and the launch check
@@ -145,16 +147,23 @@ def queue(loop: dict, number: int, head: str, latest: dict) -> str:
                                  turn_key=f"{RETRY_KEY}{latest['id']}")
 
 
-def failed_tail(con, run_id: str, loop_id: str) -> str:
+def failed_tail(con, run_id: str, loop: dict) -> str:
     """What the ``failed`` notice of a writeless fix turn adds (#2789): the retry the sweep owes
     it, or the ``unstick`` that re-arms it. '' for any other run: only a verdict's fix turn (the
-    gate's key, or a retry) answers a change request."""
+    gate's key, or a retry) answers a change request. A loop on the sweep (``ingress: sweep``)
+    queues no such retry (``watchdog._retried_fix``, #2966), so its notice names ``unstick``
+    only (#3106)."""
+    from . import config
     run = con.execute("SELECT id, pr, seat, state, error, COALESCE(turn_key, '') AS turn_key, "
                       "nudged, reran FROM runs WHERE id=?", (run_id,)).fetchone()
     if (run is None or run['seat'] != 'fixer' or (run['turn_key'] and not is_retry(run['turn_key']))
             or not writeless(con, run)):
         return ''
-    unstick = f"`hermes dk unstick --loop {loop_id} --pr {run['pr']}`"
+    unstick = f"`hermes dk unstick --loop {loop['id']} --pr {run['pr']}`"
+    if not run['turn_key'] and retryable(run) and config.sweep_ingress(loop):
+        return (" — it ran out of steps and pushed nothing. On this loop the sweep queues no "
+                f"retry of it; if the change request still stands, {unstick} re-arms the fix "
+                "turn")
     if not run['turn_key'] and retryable(run):
         return (" — it ran out of steps and pushed nothing. While the change request stands and "
                 "the fixer's daily cap has room, the sweep queues one retry at this head, which "

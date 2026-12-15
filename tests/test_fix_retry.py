@@ -229,6 +229,21 @@ class Notice(Ledger):
                 self.assertIn(self.UNSTICK, outcome)
         self.assertTrue(observer.is_urgent("failed"))
 
+    def test_on_a_sweep_loop_it_promises_no_retry_and_names_unstick(self):
+        # #3106: the sweep queues no fix turn on a loop that hears of PRs only through it
+        # (``watchdog._retried_fix``, #2966), so the notice does not say it will.
+        for error in (WRITELESS, EXITED):
+            with self.subTest(error=error):
+                self.setUp()
+                path = config.config_dir() / "one.json"
+                path.write_text(json.dumps({**json.loads(path.read_text()), "ingress": "sweep"}))
+                self.assertTrue(config.sweep_ingress(config.load_id("one")))
+                outcome = self.notice(self.ran_out(error))
+                self.assertNotIn("queues one retry", outcome)
+                self.assertIn("ran out of steps and pushed nothing. On this loop the sweep queues "
+                              f"no retry of it; if the change request still stands, {self.UNSTICK}"
+                              " re-arms the fix turn", outcome)
+
     def test_every_other_writeless_verdict_turn_names_unstick(self):
         # A retry; a turn never nudged; one its budget killed (review of #2867, F1); one whose
         # row already had #144's re-run (round 2).

@@ -3,7 +3,7 @@ size limit, as ``set_parser`` was from ``set_command``).
 """
 from __future__ import annotations
 
-from . import seat_flags, setup_steps
+from . import as_seen, seat_flags, setup_steps
 from . import setup_command
 from ..config.ingress import INGRESS_HELP
 from ..config import prices
@@ -42,6 +42,7 @@ def _setup_run_flags(first) -> None:  # noqa: ANN001
                        help="hold the new loop under this id, so that `arm --held-as ID` starts "
                             "the loop this run installed and no other. `hermes dk start` passes "
                             "this")
+    as_seen.add(first)                       # with --add-fixer
     first.add_argument("--no-fixer", action="store_true",
                        help="install a loop that only reviews (`init --no-fixer`): nothing "
                             "about a fixer is asked, and it needs --review-only")

@@ -52,6 +52,9 @@ SINGLE_PAGE = {
     "diaktoros/continue_run.py::_branch_pr::/repos/{}/pulls?state=all&per_page=100&head={}":
         "filtered to one head branch: the run needs exactly one PR, and a full first page is "
         "itself a conflict (#3002 review F6), so a PR on a later page is never missed",
+    "diaktoros/ci_infra.py::alone::/repos/{}/actions/runs/{}/attempts/{}/jobs?per_page=100":
+        "a page short of total_count is no whole list: the run's failed jobs are re-run instead "
+        "of one job alone (#3104, review of #3110 F2), so no job is left out",
     "diaktoros/cli/common.py::_hook_listing::/repos/{}/hooks?per_page=100":
         "a full page (100 hooks or more) raises HookAccessError as an incomplete listing; a "
         "short page is the whole list",

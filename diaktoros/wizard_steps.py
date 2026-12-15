@@ -8,10 +8,9 @@ does it (``try``, ``setup``), so the wizard adds no second way to run anything.
 Each step asks only what its own result needs, and ends in something that worked. The next is
 offered only after that. Stopping after any step is a normal outcome.
 
-The ladder in #2857 has one step that is not built yet: adding a fixer to the loop the
-"review" step installs (#2966). It is not listed: a step appears here when it can be run. The
-last step, "loop", is today's whole install; it is not a rung above "review" yet, so a face
-offers nothing after "review" and names "loop" as the other way in.
+"fix" gives the loop the "review" step installed its fixer (#2966), and is offered after it.
+The last step, "loop", is today's whole install, with webhooks; it is not a rung above "fix",
+so a face offers nothing after "fix" and names "loop" as the other way in.
 """
 from __future__ import annotations
 
@@ -78,6 +77,11 @@ def _login(text: str) -> str:
         "a GitHub login is letters, digits and hyphens, as in the account's address"
 
 
+def _profile(text: str) -> str:
+    return "" if re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", text) else \
+        "a profile's name is lowercase letters, digits, - and _, starting with a letter or digit"
+
+
 def _any(text: str) -> str:
     return "" if text.strip() else "nothing was given"
 
@@ -116,6 +120,25 @@ REVIEW_NEEDS = (
      ("--no-fixer", "--ingress", "--review-only", "--host", "--reviewer-profile")),
 )
 
+FIX_ASKS = (
+    Ask("fixer_token", "--fixer-token",
+        "GitHub token of a third account, the one that pushes the fixes",
+        "not the reader's or the reviewer's account. It needs write access to the repository, "
+        "and the loop fixes the pull requests this account opens. As a flag it is a file "
+        "holding the token, never the token itself", _any, secret=True),
+    Ask("fixer_profile", "--fixer-profile", "Hermes profile the fixer runs as",
+        "not the reviewer's: the two seats may not share one. One that is there, or a new "
+        "name: Hermes is then asked to create it and choose its model", _profile),
+)
+
+# What the fix step hands ``setup``, each phrase beside the flags it stands for (as below).
+FIX_NEEDS = (
+    ("a third GitHub account's token (the fixer)", ("--fixer", "--fixer-token")),
+    ("a second Hermes profile, for it", ("--fixer-profile",)),
+    ("and your say-so twice: before a token you typed is saved, and before the fixer may push",
+     ("--add-fixer", "--id")),
+)
+
 # What installing a loop asks for, each phrase beside the ``setup`` flags it stands for. The
 # sentence a face shows is built from this, so a flag ``setup`` drops fails a test. A new
 # requirement of ``setup`` is not caught: this says what it needs, it does not derive it.
@@ -138,6 +161,10 @@ STEPS = (
          "reviews posted on the pull requests it finds itself: no webhook, no public address, "
          "no fixer, nothing pushed", "setup",
          tuple(flag for _phrase, flags in REVIEW_NEEDS for flag in flags)),
+    Step("fix", "Add a fixer", FIX_ASKS, ", ".join(phrase for phrase, _flags in FIX_NEEDS),
+         "the same loop, now fixing what its reviews ask for on the pull requests the fixer's "
+         "account opens, once you turn fixer pushes on", "setup",
+         tuple(flag for _phrase, flags in FIX_NEEDS for flag in flags)),
     Step("loop", "Install a loop", (), ", ".join(phrase for phrase, _flags in LOOP_NEEDS),
          "reviews and fixes on every pull request, as `hermes dk setup` installs today", "setup",
          tuple(flag for _phrase, flags in LOOP_NEEDS for flag in flags)),

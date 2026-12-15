@@ -435,7 +435,7 @@ def turn_note(db: str | Path, repo: str, pr: int, head: str, seat: str, held=lam
     Newest by ``created``: the attempt that is current. ``turn_state`` orders by ``updated``
     because it asks what last happened at the head; here an older row retired after a newer one
     was queued would speak for the wrong turn (#2314)."""
-    from .. import gh, pacing, pr_hold
+    from .. import gh, pacing, pr_hold, provider_refusal
     try:
         con = read_only_connect(db)
         if con is None:
@@ -469,8 +469,9 @@ def turn_note(db: str | Path, repo: str, pr: int, head: str, seat: str, held=lam
         at = f", next check {pacing.when(retry_at)}" if type(retry_at) in (int, float) else ''
         if run_supervisor.LIMIT_WAIT in error:      # #2608: not an attempt (#2613 review, F8)
             return f"{turn} waiting for GitHub's rate limit to reset (no attempt spent{at})"
+        # A refused turn gets ``provider_refusal.attempts``, as its notice says (#3095).
         return (f"{turn} waiting to retry (attempt {(retries or 0) + 1} of "
-                f"{run_supervisor.MAX_RETRIES}{at})" + (f": {error}" if error else ''))
+                f"{provider_refusal.attempts(error)}{at})" + (f": {error}" if error else ''))
     if state in ('failed', 'cancelled'):
         return f"{turn} {state}: {error or 'no reason recorded'}"
     if state == 'uncertain':
@@ -761,6 +762,15 @@ def _limit_step(due: int, bound: bool = False) -> str:
             "sweep does; a start still depends on host eligibility)")
 
 
+def _retry_step(row: dict, due: int) -> str:
+    """``next_step`` of a run waiting to retry: its attempt of the attempts it gets, a refused
+    turn's own limit included (``provider_refusal.attempts``, #3095)."""
+    from .. import provider_refusal
+    return (f"attempt {(row['retries'] or 0) + 1} of {provider_refusal.attempts(row.get('error'))}"
+            f" due in {due}s (recorded earliest recheck on the next event or armed watchdog "
+            "sweep; a start still depends on host eligibility)")
+
+
 def next_step(row: dict, loop_id: str = 'LOOP') -> str:
     """What moves a failed, waiting, uncertain or push-policy-cancelled ``runs_view`` row on
     (#53)."""
@@ -776,9 +786,7 @@ def next_step(row: dict, loop_id: str = 'LOOP') -> str:
         due = max(0, int((row['retry_at'] or 0) - time.time()))
         if run_supervisor.LIMIT_WAIT in str(row.get('error') or ''):
             return _limit_step(due, run_supervisor.LIMIT_BOUND in str(row.get('error') or ''))
-        return (f"attempt {(row['retries'] or 0) + 1} of {run_supervisor.MAX_RETRIES} due in {due}s "
-                "(recorded earliest recheck on the next event or armed watchdog sweep; "
-                "a start still depends on host eligibility)")
+        return _retry_step(row, due)
     if row['state'] == 'cancelled' and run_supervisor.operator_cancelled(row['error']) and row.get('write') is None:
         # Not a failure (#1148): nothing re-arms it but this, pinned to this row's run (#2786).
         return (f"cancelled by an operator, no external write — a new head queues a fresh run; "
