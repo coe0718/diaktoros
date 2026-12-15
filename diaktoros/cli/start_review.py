@@ -25,7 +25,7 @@ import shlex
 from .. import try_target, util, wizard_steps
 from ..gate import failures
 from ..trusted_fetch import FetchDenied
-from . import as_seen, start_keys, start_loop
+from . import as_seen, start_keys, start_loop, start_target
 from .try_output import _line
 
 STEP = wizard_steps.step("review")
@@ -58,7 +58,8 @@ def _wrong_reviewer(token, answers: dict, reader: str, redact) -> tuple[str, str
                         "reviewer is a second account: GitHub lets no account review its own "
                         "pull requests")
         try_target.readable(token, answers["repo"], int(answers["pr"]))
-        return login, ""
+        wrong = start_target.unwritable(answers["repo"], login, token, redact)
+        return ("", wrong) if wrong else (login, "")
     except FetchDenied as exc:
         return "", (f"that token can't read {_line(redact, answers['repo'])}#{answers['pr']}: "
                     f"{_line(redact, try_target.why(exc))}. Add its account to the repository "

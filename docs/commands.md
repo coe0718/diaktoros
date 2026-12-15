@@ -75,7 +75,7 @@ No setting named here is an extra CLI flag.
 | `--host` | HTTP(S) gateway origin, optional port, no path/query/fragment/userinfo | Fresh unset; `init` requires it even without hooks. HTTPS is recommended. Trailing slash stripped. `set` refuses clearing it. |
 | `--skill`, display-name options | String; fresh empty | Skill is a prompt instruction, not installed by this flag. Plugin skill identifier: `diaktoros:review-loop` (a loop that still names `hermes-review-loop:review-loop` is read as the new name). Agent display names are cosmetic, not identities. |
 | `--attribution`, `--comment` | Exactly `on` or `off` | Attribution fresh on; triage comments fresh off. Attribution signs only plugin-mediated writes. |
-| Observer events | Comma-separated, from `opened,handoff,verdict,approved,escalation,ruling,stall,closed,triaged,fixing,fixed,failed,held,conflict,ci_failed,updated,main_red,stale_approval,human_paths,ready_set,protection,ci_declined,main_flaked,granted,retargeted,shadow`; blank = all | Unknown names remain stored without a misconfiguration warning. Unknown-only input matches no transitions, so the feed is silent; use the listed names. |
+| Observer events | Comma-separated, from `opened,handoff,verdict,approved,escalation,ruling,stall,closed,triaged,fixing,fixed,failed,held,conflict,ci_failed,updated,main_red,stale_approval,human_paths,ready_set,protection,ci_declined,main_flaked,granted,retargeted,shadow,config_refused,config_loaded`; blank = all | Unknown names remain stored without a misconfiguration warning. Unknown-only input matches no transitions, so the feed is silent; use the listed names. |
 | Observer digest | Integer minutes; non-positive = per-transition, positive = watchdog-flushed batches | Negative values silently normalize to immediate delivery, not a misconfigured feed. Hand-edited unparseable values do the same; CLI flags require integers. Muting preserves configuration; disabling removes its route but retains delivery history. |
 | Delivery targets | Gateway/Hermes delivery string; observer fresh `telegram`, watchdog fresh `local` | Parser does not enumerate or verify configured destinations. Observer sends notices to another chat; verify privacy first. |
 | `--schedule` | Hermes cron schedule string, e.g. `15m`; init omitted = no cron, setup default `15m` | Delegated to Hermes cron parsing, not independently validated by plugin argparse. One shared watchdog job is reused. |
@@ -145,13 +145,17 @@ it needs, and offers the next step only when that one worked:
    reviews, found by the watchdog's sweep, with no webhook, no public address and no fixer
    ([a loop that only reviews](operations.md#a-loop-that-only-reviews)). It asks for one new
    thing, the token of a second GitHub account that posts the reviews; the first step's
-   token becomes the reader. Then it says what it will install and asks once more. Yes runs
+   token becomes the reader. GitHub is asked whether that second account can push to the
+   repository; one that cannot is refused there, not found out by the loop's first review.
+   Then it says what it will install and asks once more. Yes runs
    [`setup --no-fixer --ingress sweep`](#setup) with those answers. No, at either question,
    is a normal ending: nothing is installed and no token is saved.
 3. **Add a fixer.** Offered once step 2's loop is installed and started, in the same run. It
    says first what it means: the fixer pushes commits, so its token needs write access; it
    fixes the pull requests its own account opens, and yours stay review-only. It asks for a
-   third GitHub account's token and a second Hermes profile (one that is not there is made
+   third GitHub account's token (its account is checked for push access the same way; what
+   GitHub answers is the account's role, so a token granted less than its account is not
+   caught) and a second Hermes profile (one that is not there is made
    by Hermes's own commands, as in step 1), says what will change and asks. Yes runs
    [`setup --add-fixer`](#setup). Then, as its own question whose answer to take is no,
    whether to turn fixer pushes on; yes runs `fixer-push --enable --acknowledge-pr-race` for
@@ -160,8 +164,15 @@ it needs, and offers the next step only when that one worked:
    file as the wizard read it (`--if-config`) and refuses a loop that `set`, or another
    install, has changed while you were answering. A profile that has no model yet is given
    one by Hermes's picker before anything is changed. Ctrl-C from step 2's install onwards
-   says where to look (`status`), not that nothing was installed. A later `hermes dk start`
-   does not come back to this step: it names `setup --add-fixer` for the loop instead.
+   says where to look (`status`), not that nothing was installed.
+
+   On a later run the step is offered again. Once `hermes dk start` has asked for the
+   repository, and before it asks for a token, it looks for a loop here that only reviews it
+   on the sweep (the one step 2 installs, or one installed by hand with `setup --no-fixer
+   --ingress sweep`). It shows that loop as it is, who it reads as, who reviews, whose pull
+   requests, live or paused, and asks whether to add a fixer to it. Yes goes straight to this
+   step, with no first token and no review turn; no goes on with step 1. The wizard never
+   installs over a loop that is there, and changes one only after showing it and a yes.
 4. **Install a loop.** The whole loop, with a fixer and webhooks, is `setup` itself. It is
    not offered by the wizard.
 
@@ -1046,7 +1057,7 @@ check sequence. New loops always start with unattended fixer pushes off.
 | `--observer-route` | `OBSERVER_ROUTE` |  | route name for the read-only observer feed (default: <id>-observe) |
 | `--observer-profile` | `OBSERVER_PROFILE` |  | Hermes profile the observer feed belongs to (its chat) — naming one switches the feed on |
 | `--observer-deliver` | `OBSERVER_DELIVER` | `telegram` | where the gateway delivers the feed (telegram, discord, ...); the feed never wakes an agent |
-| `--observer-events` | `OBSERVER_EVENTS` |  | comma-separated transitions to send, from opened,handoff,verdict,approved,escalation,ruling,stall,closed,triaged,fixing,fixed,failed,held,conflict,ci_failed,updated,main_red,stale_approval,human_paths,ready_set,protection,ci_declined,main_flaked,granted,retargeted,shadow (default: all) |
+| `--observer-events` | `OBSERVER_EVENTS` |  | comma-separated transitions to send, from opened,handoff,verdict,approved,escalation,ruling,stall,closed,triaged,fixing,fixed,failed,held,conflict,ci_failed,updated,main_red,stale_approval,human_paths,ready_set,protection,ci_declined,main_flaked,granted,retargeted,shadow,config_refused,config_loaded (default: all) |
 | `--observer-digest-min` | `OBSERVER_DIGEST_MIN` |  | batch the feed into one message per this many minutes (0 = one notice per transition) |
 | `--observer-weekly-report` | `OBSERVER_WEEKLY_REPORT` |  | send the week's report to the feed once a week, at a weekday and UTC time like 'mon 09:00' (default: none) |
 | `--observer-urgent-route` | `OBSERVER_URGENT_ROUTE` |  | second route for urgent notices (failed, held, escalation, ruling, stall, conflict, uncertain); routine ones keep the main feed |
@@ -1265,7 +1276,7 @@ accepts these combinations, and the handler applies flags in order (unmute wins 
 | `--observer-route` | `OBSERVER_ROUTE` |  | route the observer feed delivers through |
 | `--observer-profile` | `OBSERVER_PROFILE` |  | profile that owns the observer destination |
 | `--observer-deliver` | `OBSERVER_DELIVER` |  | where the gateway delivers the feed (telegram, discord, ...) |
-| `--observer-events` | `OBSERVER_EVENTS` |  | comma-separated transitions to send, from opened,handoff,verdict,approved,escalation,ruling,stall,closed,triaged,fixing,fixed,failed,held,conflict,ci_failed,updated,main_red,stale_approval,human_paths,ready_set,protection,ci_declined,main_flaked,granted,retargeted,shadow (blank = all) |
+| `--observer-events` | `OBSERVER_EVENTS` |  | comma-separated transitions to send, from opened,handoff,verdict,approved,escalation,ruling,stall,closed,triaged,fixing,fixed,failed,held,conflict,ci_failed,updated,main_red,stale_approval,human_paths,ready_set,protection,ci_declined,main_flaked,granted,retargeted,shadow,config_refused,config_loaded (blank = all) |
 | `--observer-digest-min` | `OBSERVER_DIGEST_MIN` |  | batch the feed into one message per N minutes (0 = per transition) |
 | `--observer-weekly-report` | `OBSERVER_WEEKLY_REPORT` |  | the week's report once a week at a weekday and UTC time like 'mon 09:00' (blank = none) |
 | `--observer-urgent-route` | `OBSERVER_URGENT_ROUTE` |  | route for urgent notices only (blank = one feed for everything) |

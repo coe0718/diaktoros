@@ -49,6 +49,7 @@ def step(job: str, name: str) -> str:
 # The payload docs/site/poster.js held before #3044 (tools/site_artifact.py pins the same).
 POSTER_SHA256 = "c6bf9b937be8d94c70c960f54194984d91bdfd315dea49fa334214418abec5cf"
 REFRESH = "Refresh the launch page's release and statistics snapshot"
+RENDER = "Render the snapshot into the launch page"
 
 
 class DeploySite(unittest.TestCase):
@@ -68,6 +69,21 @@ class DeploySite(unittest.TestCase):
         self.assertLess(refresh, copy, "data.json must be refreshed before it is copied")
         # Authenticated, so the search counts do not hit the anonymous rate limit.
         self.assertIn("GITHUB_TOKEN: ${{ github.token }}", step(build, REFRESH))
+
+    def test_build_renders_the_snapshot_into_the_page_before_it_is_copied(self):
+        # Vex, PR #3119 r1 F1: the HTML a visitor sees before (or without) the page's script is
+        # the snapshot this deploy keeps, so the render runs after the refresh and the cache
+        # copy, before the page is laid into site/, and can never fail the deploy.
+        build = self.jobs["build"]
+        render = step(build, RENDER)
+        self.assertIn("run: python3 docs/site/render-stats.py", render)
+        self.assertRegex(render, r"\n        timeout-minutes: [1-5]\n")
+        self.assertRegex(render, r"\n        continue-on-error: true(\n|$)")
+        order = [build.find("python3 docs/site/build-data.py"),
+                 build.find("- name: Keep this snapshot for the next deploy"),
+                 build.find("- name: " + RENDER), build.find("cp -R docs/site/. site/")]
+        self.assertTrue(-1 < order[0] < order[1] < order[2] < order[3], order)
+        self.assertEqual(build.count("render-stats.py"), 1)
 
     def test_a_published_release_redeploys_main(self):
         on = "\n".join(top(self.text, "on"))

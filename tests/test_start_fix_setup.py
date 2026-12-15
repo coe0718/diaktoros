@@ -137,8 +137,9 @@ class Fix(installed.Step):
         code, out = self.step(["y"])
         self.assertEqual((code, self.prompts), (0, []), out)
         self.assertIn("so there is nothing for the wizard to install", out)
-        self.assertIn("It only reviews; to give it a fixer: `hermes dk setup --add-fixer --repo "
-                      f"{t.REPO} --id widgets`.", out)
+        self.assertIn("It only reviews; to give it a fixer, `hermes dk start` offers that once "
+                      "it has asked for the repository, or by hand: `hermes dk setup --add-fixer "
+                      f"--repo {t.REPO} --id widgets`.", out)
 
 
 for _name in dir(installed.Step):                          # the fixture's own tests are not ours

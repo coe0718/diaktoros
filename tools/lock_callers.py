@@ -39,6 +39,8 @@ PLACED = {
     ("diaktoros.safe_push", "update_branch"): "a git ref-name rule, not a file",
     ("diaktoros.seat_model", "profile_lock"): "a hashed name in its own seat_locks directory",
     ("diaktoros.app_tokens", "held"): "a name in its own app-token directory",
+    ("diaktoros.config_refused", "_locked"): "its argument is a wait in seconds; the lock is "
+                                             "always beside the host's config-refusal record",
 }
 
 OBSERVED = "the loop's ledger, st.observations: registered by observer (lock_path(OBSERVATIONS_FILE))"

@@ -31,7 +31,7 @@ def existing(repo: str, redact) -> str:
     mine = config.loop_ids_for_repo(repo)
     if mine:
         return (f"This host already has a loop for {name} ([{mine[0]}]), so there is nothing "
-                "for the wizard to install: it never changes a loop that is there. What it "
+                "for the wizard to install: it never installs over a loop that is there. What it "
                 f"is: `hermes dk status --loop {mine[0]}`. To change it: `hermes dk set --loop "
                 f"{mine[0]}`.{_fixerless(mine[0], name)}")
     if (config.config_dir() / f"{lid}.json").exists():
@@ -42,15 +42,16 @@ def existing(repo: str, redact) -> str:
 
 
 def _fixerless(lid: str, name: str) -> str:
-    """For a loop the wizard's review step could have installed, the way to its next rung: the
-    wizard's own fix step is offered only in the run that installed the loop (#2966)."""
+    """For a loop the wizard's review step could have installed, the way to its next rung, for
+    someone who was not asked (``--yes``) or said no to it earlier in this run (#3107)."""
     try:
         loop = config.load_id(lid)
     except config.ConfigError:
         return ""
     if config.has_fixer(loop) or not config.sweep_ingress(loop):
         return ""
-    return (f" It only reviews; to give it a fixer: `hermes dk setup --add-fixer --repo {name} "
+    return (" It only reviews; to give it a fixer, `hermes dk start` offers that once it has "
+            f"asked for the repository, or by hand: `hermes dk setup --add-fixer --repo {name} "
             f"--id {lid}`.")
 
 

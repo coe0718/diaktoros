@@ -1,8 +1,8 @@
 """What ``try``'s one token can see of a repository, read before a turn is spent (#2857).
 
-Three reads, all GETs through ``trusted_fetch``'s bounded transport with the token ``try`` was
-given: the open pull requests to choose from, the one that was chosen, and whose token it is
-(the wizard's review step, #2965). They let a face say
+Four reads, all GETs through ``trusted_fetch``'s bounded transport with the token ``try`` was
+given: the open pull requests to choose from, the one that was chosen, whose token it is
+(the wizard's review step, #2965) and whether that account may push (#3113). They let a face say
 "this token cannot read that" in a second, before it asks for a model or starts a sandbox.
 
 Nothing here decides what is reviewed. ``try_stage.stage`` reads the pull request again and
@@ -89,3 +89,17 @@ def login(token_file, repo: str) -> str:
     if not isinstance(name, str) or not try_stage._LOGIN.fullmatch(name):
         raise FetchDenied("invalid GitHub response")
     return name
+
+
+def can_push(token_file, repo: str) -> bool | None:
+    """Whether the account ``token_file``'s token acts as may push to ``repo``, as GitHub's
+    ``permissions.push`` says; ``None`` when its answer says nothing either way. Raises
+    ``FetchDenied`` when the repository cannot be read.
+
+    It speaks of the account's role in the repository. A token granted less than its account
+    has (a fine-grained one limited to reading) is not known to be told apart by it (#3113),
+    so True is "this account can push", never "this token can"."""
+    found = trusted_fetch._json(_loop(token_file, repo), f"/repos/{repo}", try_stage.READER)
+    rights = found.get("permissions") if isinstance(found, dict) else None
+    push = rights.get("push") if isinstance(rights, dict) else None
+    return push if isinstance(push, bool) else None

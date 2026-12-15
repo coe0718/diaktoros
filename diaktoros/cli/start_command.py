@@ -17,7 +17,8 @@ import tempfile
 import warnings
 
 from .. import wizard_steps
-from . import start_profile, start_resume, start_review, start_target, try_command, try_runtimes
+from . import start_fix_later, start_profile, start_resume, start_review, start_target
+from . import try_command, try_runtimes
 
 
 _STEP = wizard_steps.step("try")
@@ -214,6 +215,11 @@ def _start(args, interactive: bool) -> int:
                                                    interactive)
             if not ok:
                 return 2
+            if ask.key == "repo":         # #3107: a loop here that only reviews, before the token
+                code = start_fix_later.offer(args, answers["repo"], scratch, redact, interactive,
+                                             settings)
+                if code is not None:
+                    return code
         start_resume.keep(answers, interactive)
         reviewer = _reviewer(args, answers, settings, redact, interactive)
         if not reviewer:

@@ -1,9 +1,9 @@
 """Executable tests for docs/site/build-data.py's snapshot refresh.
 
-The page's snapshot fallback is only as honest as this script: when the
-commit-activity endpoint is still computing it returns an empty list, and
-an unconditional sum would overwrite a real count with zero (Vex, PR
-#1750 round 1). These tests stub the script's api() and point OUT at a
+The page shows this script's snapshot as stored (#3040), so it is only as
+honest as the script: when the commit-activity endpoint is still computing
+it returns an empty list, and an unconditional sum would overwrite a real
+count with zero (Vex, PR #1750 round 1). These tests stub the script's api() and point OUT at a
 temp file, so they never touch the network or the real data.json.
 """
 import _home_guard  # noqa: F401  # first import: temp HOME/HERMES_HOME
@@ -138,6 +138,45 @@ class BuildDataTests(unittest.TestCase):
         today = datetime.now(timezone.utc).date()
         self.assertIn(data["generated"],
                       {today.isoformat(), (today - timedelta(days=1)).isoformat()})
+
+    def test_derived_values_are_computed_here_not_in_the_page(self):
+        # #3040: the page shows the snapshot as stored, so the share, the open
+        # issues and the last push's day are all written at build time.
+        data = self.run_main({"commits_year": 1368}, [{"total": 1}])
+        self.assertEqual(data["loop_share"], "100%")             # 42 of 42 merged
+        self.assertEqual(data["issues_open"], 50 - 42)           # open_issues_count less PRs
+        self.assertEqual(data["last_activity"], "2026-02-01")
+
+    def test_last_activity_is_the_utc_day_of_the_push(self):
+        # Never a relative time ("just now"), which goes stale while it is served.
+        mod = load_module()
+        for stamp, day in (("2026-11-11T11:43:10Z", "2026-11-11"),
+                           ("2026-11-11T23:30:00-05:00", "2026-11-12"),
+                           ("2026-11-11T00:30:00+02:00", "2026-11-10")):
+            with self.subTest(stamp=stamp):
+                data = {"pushed_at": stamp, "last_activity": "just now"}
+                mod.derive(data)
+                self.assertEqual(data["last_activity"], day)
+        for stamp in (None, "", "yesterday", 12):
+            with self.subTest(stamp=stamp):
+                data = {"pushed_at": stamp, "last_activity": "just now"}
+                mod.derive(data)
+                self.assertNotIn("last_activity", data)
+
+    def test_derive_leaves_a_value_it_cannot_compute(self):
+        mod = load_module()
+        data = {"prs_merged": 0, "loop_prs_merged": 0, "loop_share": "54%",
+                "open_issues_count": None, "prs_open": 1, "issues_open": 276}
+        mod.derive(data)
+        self.assertEqual((data["loop_share"], data["issues_open"]), ("54%", 276))
+
+    def test_the_checked_in_snapshot_is_already_derived(self):
+        # The page shows data.json as stored: its derived values must be what
+        # build-data.py would write from its own inputs.
+        data = json.loads((SITE / "data.json").read_text())
+        derived = dict(data)
+        load_module().derive(derived)
+        self.assertEqual(derived, data)
 
 
 if __name__ == "__main__":
