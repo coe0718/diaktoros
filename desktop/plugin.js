@@ -88,8 +88,12 @@ function call(path, options) {
 function useLoops() {
   return useQuery({ queryKey: [ID, 'loops'], queryFn: async () => {
     const data = await call('/loops')
+    // ``refused`` (#3085) is the host's account of a refusal, "" when none; an older host omits
+    // it, and an unreadable loop, which has no repository to refuse, never carries one.
     if (!Array.isArray(data?.loops) || data.loops.some(loop => !loop || typeof loop.id !== 'string' || !loop.id ||
-      (loop.unreadable !== undefined && typeof loop.unreadable !== 'boolean'))) throw invalidResponse('loops')
+      (loop.unreadable !== undefined && typeof loop.unreadable !== 'boolean') ||
+      (loop.refused !== undefined && typeof loop.refused !== 'string') ||
+      (loop.unreadable && loop.refused))) throw invalidResponse('loops')
     return data
   }, staleTime: 60000, refetchInterval: 60000 })
 }
@@ -932,10 +936,29 @@ function loopLine(entry) {
   // The config file did not load: fix the file. Distinct from ``not read`` (this read did not
   // name a loop that is configured): wait or retry.
   if (entry.unreadable) return 'config unreadable'
-  if (entry.missing) return 'not read'
-  if (entry.error) return 'read failed'
-  if (!entry.available) return 'no ledger'
-  return summary(entry.counts)
+  // The file loads but the host refuses its repository (#3085): every gate declines, so the run
+  // counts alone would read as a quiet loop.
+  const refused = entry.refused ? 'config refused · ' : ''
+  if (entry.missing) return refused + 'not read'
+  if (entry.error) return refused + 'read failed'
+  if (!entry.available) return refused + 'no ledger'
+  return refused + summary(entry.counts)
+}
+
+/** #3085: the selected loop's file loads, but the host refuses its repository (a stray sibling
+ *  file that won't load and may name it, or a second loop file for it), so every gate for it
+ *  declines without a decision. Said above everything else, with the host's own account and fix. */
+function RefusedBanner({ loop, refused }) {
+  if (!refused) return null
+  return jsxs('div', {
+    role: 'alert',
+    className: 'flex flex-col gap-1 rounded-md border border-(--ui-red) px-2 py-1.5 text-xs',
+    children: [
+      jsx('span', { className: 'font-medium text-(--ui-red)', children: 'Config refused · ' + loop }),
+      jsx('span', { className: 'min-w-0 break-words text-(--ui-text-secondary)', children: refused }),
+      jsx(Muted, { text: 'Every gate for this loop declines until the config loads: no review or fix starts.' })
+    ]
+  })
 }
 
 /** How many runs across an /overview read are waiting on the operator, ignoring unreadable loops. */
@@ -960,10 +983,12 @@ function StatusChip() {
   // A configured loop the read did not name is unknown, not idle: it keeps its own line rather
   // than disappearing from the chip.
   // An unreadable loop is named by /loops itself, whatever this overview read says about it.
+  // A refusal is named by /loops too (#3085): the overview's counts can't say it.
   const live = list.map(loop => loop.unreadable
     ? { id: loop.id, repo: '', available: false, error: true, unreadable: true, reason: loop.reason || '', counts: {}, needs_you: 0 }
-    : byId[loop.id] ||
-      { id: loop.id, repo: loop.repo, available: false, error: true, missing: true, counts: {}, needs_you: 0 })
+    : { ...(byId[loop.id] ||
+      { id: loop.id, repo: loop.repo, available: false, error: true, missing: true, counts: {}, needs_you: 0 }),
+      refused: loop.refused || '' })
   const total = needsYouTotal(entries)
   // Announce a rise in any loop's uncertain count, once, naming the loop. The first read of a
   // session only records each loop's baseline, so a reload is never news; a loop whose ledger
@@ -2064,9 +2089,9 @@ function Page() {
         className: 'flex gap-1',
         children: list.map(l => jsx('button', {
           type: 'button',
-          className: 'rounded px-2 py-0.5 text-xs ' + (l.id === loop ? 'text-(--ui-accent)' : 'text-(--ui-text-tertiary)'),
+          className: 'rounded px-2 py-0.5 text-xs ' + (l.id === loop ? 'text-(--ui-accent)' : l.refused ? 'text-(--ui-red)' : 'text-(--ui-text-tertiary)'),
           onClick: () => setChosen(l.id),
-          children: l.id
+          children: l.id + (l.refused ? ' · refused' : '')
         }, l.id))
       }),
       jsx('div', { className: 'flex-1' }),
@@ -2148,6 +2173,7 @@ function Page() {
     className: 'flex h-full flex-col gap-4 overflow-y-auto p-4 text-sm',
     children: [
       header,
+      jsx(RefusedBanner, { loop, refused: list.find(item => item.id === loop)?.refused }),
       body,
       jsx(Dependencies, { loop, known: list.some(item => item.id === loop) }),
       jsx(Records, { loop, known: list.some(item => item.id === loop) }),

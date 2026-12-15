@@ -16,7 +16,8 @@ Hermes's (``start_profile``): one that is not there is made by Hermes's own comm
 keyboard, and no file of a profile is written here.
 
 Fixer pushes are their own question, after the seat is in place and read back, and its answer
-to take is no. Until they are on the loop goes on only reviewing.
+to take is no. Until they are on the loop goes on only reviewing, and a paused loop does
+neither until it is armed (``start_fix_paused``).
 """
 from __future__ import annotations
 
@@ -26,7 +27,7 @@ import shlex
 
 from .. import config, seat_model, try_target, util, wizard_steps
 from ..trusted_fetch import FetchDenied
-from . import as_seen, start_keys, start_loop, start_profile, start_target
+from . import as_seen, start_fix_paused, start_keys, start_loop, start_profile, start_target
 from .start_review import _yes
 from .try_output import _line
 
@@ -91,17 +92,16 @@ def _has_model(name: str, settings) -> bool:
     return True
 
 
-def _ready(name: str, settings) -> bool:
+def _ready(name: str, settings, again) -> bool:
     """Whether ``name`` is there with a model, after Hermes was offered whatever it lacked: a
     seat whose profile has no model is found by nothing until its first turn fails."""
-    if not config.profile_exists(name):
-        return (start_profile.set_up(name) and config.profile_exists(name)
-                and _has_model(name, settings))
-    return _has_model(name, settings) or (start_profile.set_up(name)
-                                          and _has_model(name, settings))
+    if config.profile_exists(name) and _has_model(name, settings):
+        return True
+    return (start_profile.set_up(name, again) and config.profile_exists(name)
+            and _has_model(name, settings))
 
 
-def _profile(args, reviewers: str, settings) -> str:
+def _profile(args, reviewers: str, settings, again="") -> str:
     """The fixer's profile: the flag's, else asked. One that is not there, or has no model, is
     offered to Hermes to make. "" after saying what is wrong."""
     from . import start_command
@@ -114,7 +114,7 @@ def _profile(args, reviewers: str, settings) -> str:
         if name == reviewers:
             print(f"   {name} is the reviewer's profile. The fixer runs as one of its own: a "
                   "loop whose two seats share a profile is refused.")
-        elif _ready(name, settings):
+        elif _ready(name, settings, again):
             return name
     return ""
 
@@ -163,16 +163,14 @@ def _pushes(lid: str, login: str, seen: bytes) -> int:
           "pull request closed, made a draft or retargeted in the moment between the fixer's "
           "last check and its push can still be pushed to.")
     if not _yes("Turn on fixer pushes now?"):
-        print(f"Fixer pushes stay off, and the loop goes on only reviewing. To turn them on: "
-              f"`{enable}`")
+        print(f"{start_fix_paused.after(lid, login, False)} To turn them on: `{enable}`")
         return 0
     code = setup_command._verb(*enable.split()[2:], f"{as_seen.FLAG}={as_seen.digest(seen)}")
     if code:
         print(f"\nFixer pushes were not turned on; what `fixer-push` said is above. The "
               f"fixer seat is kept. Again: `{enable}`")
         return code
-    print(f"\nFixer pushes are on. Open a pull request as {login} and the loop reviews it, "
-          f"fixes what the review asks for and reviews again. To turn them off: "
+    print(f"\n{start_fix_paused.after(lid, login, True)} To turn them off: "
           f"`{enable.split(' --enable')[0]} --disable`")
     return 0
 
@@ -207,7 +205,8 @@ def step(args, repo: str, seats: dict, author: str, scratch: pathlib.Path, redac
     taken = {util.login_key(seats["reader"]): "reads GitHub as",
              util.login_key(seats["reviewer"]): "reviews as"}
     found = _fixer(args, repo, taken, scratch, redact)
-    profile = found and _profile(args, seats["profile"], settings)
+    profile = found and _profile(args, seats["profile"], settings,
+                                 lambda: start_loop.fixer_again(repo, lid, name))   # #3116
     if not profile:
         return 2
     token, login = found

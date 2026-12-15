@@ -241,8 +241,10 @@ Three things differ from a webhook loop:
   meanwhile (the fixer's own stall, a turn that never pushes, is still raised). That wait
   lasts only as long as the turn's own in-flight mark: once it is gone the change request is
   owed a decision again, and fifteen minutes without one is raised as above, whether or not
-  a gate ever runs to say the wait is over. The retry of a
-  turn that ran out of steps is not made on a sweep loop yet.
+  a gate ever runs to say the wait is over. A turn that ran out of steps
+  and pushed nothing gets its one retry there too, through the gate: the sweep hands the
+  change request back once, and the gate queues the retry under its own key after making
+  every decision it makes for a first delivery, if the fixer's daily cap has room.
 - **The sweep's own fix turns wait for a pause.** On a loop on an App's webhook, whose pause
   is a flag as the sweep's is, neither of those two turns is queued while the loop is paused:
   the flag is read and the turn queued in one step that `arm --pause` waits for.
@@ -341,7 +343,8 @@ App). `--ingress sweep` suits it: nothing GitHub has to reach, and no hooks at a
   the logins the loop reviews for today stay review-only. **Fixer pushes stay off**, so nothing
   is fixed until `hermes dk fixer-push --loop <id> --enable --acknowledge-pr-race`: that is
   its own decision, and until it is made the loop goes on only reviewing, which is why this
-  command does not pause it. A loop on repo hooks or an App's webhook is refused: a fixer
+  command does not pause it. A loop that is paused does neither, pushes on or off, and the
+  command says so with `hermes dk arm --loop <id>`. A loop on repo hooks or an App's webhook is refused: a fixer
   there needs its route wired to GitHub, which this does not do; move it onto the sweep first
   (`set --ingress sweep`) or install a loop with a fixer.
 
@@ -850,9 +853,19 @@ The refusal is said, not just logged (#3085):
   new notice. The refused config can't carry it, so it goes through a readable loop for the same
   repository, else any readable loop whose feed sends `config_refused`, else the last-good
   snapshot of a loop's observer settings the sweep keeps. With none, the watchdog's stdout line
-  is the notice. The watchdog prints one line per notice, not one per run.
+  is the notice. It never sends through the gateway's route registry alone: that registry is
+  mutable gateway state, not authority for where a PR link may go, so a host whose only loop has
+  never loaded with an observer gets the stdout line only. The gates only record; the watchdog
+  sends, so a stopped watchdog sends nothing (`explain`'s `sweep:` line shows when it last ran).
+  A cause repaired before any sweep saw it is named in the all-clear instead ("never announced
+  while it lasted"), with the file and the reason. The watchdog prints one line per notice, not one per run.
 - `hermes dk explain` names the refused config first, instead of only "no gate decision
   recorded", and `hermes dk status` shows a `REFUSED` line for the loop (duplicates included).
+- The Desktop page shows a **Config refused** warning above everything else for a selected loop
+  whose own file loads while the host refuses its repository: the file(s), the loader's reason,
+  since when and how many events were dropped, and the fix. Its button in the loop list reads
+  `· refused`, and the status bar says `config refused` beside its run counts. A file that won't
+  load is still named under **Config unreadable**.
 
 To recover, move the stray file out of the config directory, for example to
 `~/.hermes/backups/`, or fix it (`hermes dk doctor --loop "<loop-id>"` says what is wrong). The
@@ -1200,7 +1213,10 @@ A passive **Diaktoros · Right now** pane initially docks below the conversation
 shows the selected loop's live and recent failed runs with their host-written reasons, and scrolls
 inside its bounds. Its local loop selector does not navigate or change the page's selection.
 Unreadable configurations stay named; a selected loop that disappears is marked not read rather
-than silently replaced. The pane has no mutation controls, row links, toasts or auto-navigation.
+than silently replaced. A loop whose file loads but whose repository the host refuses (a stray
+file that won't load and may name it, or a second loop file for it) gets a **Config refused**
+warning at the top of the page, not here: see
+[a refused loop config](#when-the-host-refuses-a-loop-config). The pane has no mutation controls, row links, toasts or auto-navigation.
 It shares the page's validated `/now` React Query key and 30-second polling/freshness configuration,
 not a separate polling mechanism. A shared authenticated invalidation socket now
 accelerates REST refreshes after local ledger/state/config changes; the existing
