@@ -850,7 +850,11 @@ The refusal is said, not just logged (#3085):
   new notice. The refused config can't carry it, so it goes through a readable loop for the same
   repository, else any readable loop whose feed sends `config_refused`, else the last-good
   snapshot of a loop's observer settings the sweep keeps. With none, the watchdog's stdout line
-  is the notice. The watchdog prints one line per notice, not one per run.
+  is the notice. It never sends through the gateway's route registry alone: that registry is
+  mutable gateway state, not authority for where a PR link may go, so a host whose only loop has
+  never loaded with an observer gets the stdout line only. The gates only record; the watchdog
+  sends, so a stopped watchdog sends nothing (`explain`'s `sweep:` line shows when it last ran).
+  The watchdog prints one line per notice, not one per run.
 - `hermes dk explain` names the refused config first, instead of only "no gate decision
   recorded", and `hermes dk status` shows a `REFUSED` line for the loop (duplicates included).
 - The Desktop page shows a **Config refused** warning above everything else for a selected loop
