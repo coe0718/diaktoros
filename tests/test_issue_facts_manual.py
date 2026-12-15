@@ -88,7 +88,7 @@ class ManualChecks(tif.IssueFacts):
                     "**Manual checks — keyboard and phone**",
                     "## Manual checks (no browser automation)", "## Manual checks (not automated)",
                     "## Manual checks — no JS", "## Manual checks (mobile (iOS))",
-                    "## Manual checks — iOS #1"]
+                    "## Manual checks — iOS #1", "## Manual checks (none of the checks are automated)"]
         self.assertEqual([issue_facts.manual_items(h + "\n- Check layout\n") for h in headings],
                          [["check layout"]] * len(headings))
         answers = []
@@ -107,7 +107,8 @@ class ManualChecks(tif.IssueFacts):
                     "## Manual checks (zero checks)", "## Manual checks — 0 manual checks",
                     "## Manual checks (no browser checks)",
                     "## Manual checks (no manual security regression checks)",
-                    "**Manual checks (by hand)", "**Manual checks"]
+                    "**Manual checks (by hand)", "**Manual checks", "#Manual checks (by hand)",
+                    "#Manual checks"]
         self.assertEqual([issue_facts.manual_items(h + "\n- run unit tests") for h in headings],
                          [[]] * len(headings))
         # Through the real check too (review on #3117, F3): no manual answer passes under them.

@@ -59,15 +59,17 @@ _MARKER = re.compile(r"^\s*(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?")
 # wording, ``## Manual checks not required``, is no such heading (review on #3066), and neither is
 # one whose note says there are none (``_NONE_NOTE``); a note that only describes the checks,
 # ``(no browser automation)``, keeps it the section (review on #3117, F1, F3, F4).
-_MANUAL_START = re.compile(r"^\s{0,3}(#{1,6}|\*\*)\s*Manual checks\b(.*)$", re.IGNORECASE)
-# How each form closes: bold needs its closing ``**`` (an unclosed ``**Manual checks`` is no
+_MANUAL_START = re.compile(r"^\s{0,3}(#{1,6}(?=\s)|\*\*)\s*Manual checks\b(.*)$", re.IGNORECASE)
+# An ATX heading needs a space after its ``#``s (``#Manual checks`` is a paragraph, review on #3117,
+# F8). How each form closes: bold needs its closing ``**`` (an unclosed ``**Manual checks`` is no
 # heading, review on #3117, F6), an ATX heading may end in ``#``s; either may end in a colon.
 _BOLD_CLOSE = re.compile(r"\*\*\s*:?\s*$")
 _ATX_CLOSE = re.compile(r"(?:\s+#+)?\s*$")
-# A note says there are none when it says none, n/a or nothing, says there are no, zero or 0 checks
-# or tests (any words may come between), or says something is not needed or required: ``(none)``,
+# A note says there are none when it says none, n/a or nothing (but ``none of the checks are
+# automated`` describes checks, review on #3117, F7), says there are no, zero or 0 checks or tests
+# (any words may come between), or says something is not needed or required: ``(none)``,
 # ``— not needed``, ``(zero checks)``, ``(no manual testing required)``, ``— none required!``.
-_NONE_NOTE = re.compile(r"\b(?:none|nothing|unnecessary)\b|(?<![\w/])n/?a(?![\w/])|^\W*(?:no|zero|0)\W*$"
+_NONE_NOTE = re.compile(r"\b(?:none|nothing)\b(?!\s+of\b)|\bunnecessary\b|(?<![\w/])n/?a(?![\w/])|^\W*(?:no|zero|0)\W*$"
                         r"|\b(?:no|zero|0)\b.*\b(?:checks?|tests?|testing)\b"
                         r"|\b(?:no|not|never|without|zero)\b.*\b(?:needed|required|necessary|applicable)\b",
                         re.IGNORECASE)
