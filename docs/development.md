@@ -61,8 +61,9 @@ nothing is checked or written (#2008), rather than silently running the plain ch
 ## Lint
 
 Main has no lint findings, and CI's `lint` job keeps it that way: it runs `ruff check .` with the
-rules in [`ruff.toml`](../ruff.toml) (pyflakes, plus pycodestyle's import, statement and syntax
-checks) and fails on any finding. Run the same check locally with `ruff check .` from the checkout
+rules in [`ruff.toml`](../ruff.toml) (pyflakes, pycodestyle's import, statement and syntax
+checks, and flake8-bugbear in the source; the tests' turn for bugbear is #3131) and fails on any
+finding. Run the same check locally with `ruff check .` from the checkout
 root; the job's pinned version is in [`ci.yml`](../.github/workflows/ci.yml). Ruff is a
 development tool only: the plugin and its tests stay stdlib-only. `tests/test_lint_job.py` also
 runs ruff on a scratch tree, to show a finding fails the check and the harness exemption stays that
@@ -116,7 +117,7 @@ Hermes frontend/Electron dependency tree. Run the same two commands above from
 the plugin root in a disposable development checkout. Installation needs registry
 access; execution uses local fixtures only. The runner sets the ESM entry itself,
 ignores ambient package/plugin overrides and Node injection options, and requires
-267 executed passes (14 of them named real-cache cases), zero skips/TODOs,
+271 executed passes (14 of them named real-cache cases), zero skips/TODOs,
 and matching TAP plan/summary counts. A mounted-page SDK adapter connects the
 production Health/useHealth call directly to QueryObserver subscriptions: concurrent
 pages, fresh remounts, loop selection, fallback and Retry run without injecting a
@@ -143,7 +144,7 @@ Refresh GitHub returns to the selected probe endpoint and clears fallback proven
 Both-read failures retain stale data and safe errors; Retry reissues that same
 bounded pair. These cases are fixture evidence, not live GitHub availability evidence.
 
-Native Desktop render verification is still required: light/dark themes, narrow layouts, chip tooltip/action, and hot reload. Unified-package Desktop code is copied at boot or Settings → Capabilities → Plugins → Rescan, not read directly from the package source. A loop whose config file does not load is named by `/loops` and `/overview` (`unreadable: true`, empty `repo`, a bounded `reason`) and renders as `config unreadable` (fix the file), distinct from `not read` (a configured loop this read did not name: wait or retry); the Node harness covers both, but the native render of that state is not yet checked.
+Native Desktop render verification is still required: light/dark themes, narrow layouts, chip tooltip/action, and hot reload. Unified-package Desktop code is copied at boot or Settings → Capabilities → Plugins → Rescan, not read directly from the package source. A loop whose config file does not load is named by `/loops` and `/overview` (`unreadable: true`, empty `repo`, a bounded `reason`) and renders as `config unreadable` (fix the file), distinct from `not read` (a configured loop this read did not name: wait or retry); the Node harness covers both, but the native render of that state is not yet checked. A readable loop whose repository the host refuses (a stray sibling file, or duplicate loop files, #3085) carries the host's bounded account in `/loops`'s `refused` (empty otherwise, and for an unreadable entry) and renders as a **Config refused** warning under the page header, `· refused` on its loop button and `config refused` in the chip; the Node harness covers it, the native render does not yet.
 
 ### Socket invalidation (#647)
 

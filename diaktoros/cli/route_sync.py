@@ -295,7 +295,7 @@ def _ensure_hooks(loop: dict, token_login: str | None, dry_run: bool,
     verb = "would " if dry_run else ""
     for seat, url in missing:
         print(f"  hook for {names[seat]}: {verb}create → {url} (paused until `arm`)")
-    for seat, events, url, keep, rest, todo in plans:
+    for _seat, events, url, keep, rest, todo in plans:
         if "config" in todo:
             print(f"  hook {keep['id']}: {verb}repoint → {url} (json, secret and TLS kept)")
         if "event" in todo:
@@ -310,7 +310,7 @@ def _ensure_hooks(loop: dict, token_login: str | None, dry_run: bool,
         if missing:
             for line in cli_common._install_hooks(loop, token_login, seats=[seat for seat, _ in missing]):
                 print(f"  {line}")
-        for seat, events, url, keep, rest, todo in plans:
+        for _seat, events, url, keep, _rest, todo in plans:
             if "config" in todo:
                 cli_common._patch_hook_url(loop, keep["id"], url, token_login,
                                 insecure_ssl=keep["config"].get("insecure_ssl"))

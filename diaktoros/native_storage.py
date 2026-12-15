@@ -377,7 +377,7 @@ class Workspace:
                                 if 'Resource busy' not in str(error) or self._devices():
                                     raise
                     if self._devices():
-                        raise StorageError('workspace remains attached after final eject')
+                        raise StorageError('workspace remains attached after final eject') from exc
                     return
 
     def _eject(self, device: str, *, force: bool, holders: bool = True):

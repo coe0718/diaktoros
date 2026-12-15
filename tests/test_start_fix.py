@@ -42,6 +42,8 @@ class Fix(review.Review):
         # ``setup`` is recorded, so no fixer seat is there to read back (``InPlace`` below).
         self.enterContext(mock.patch.object(
             start_fix, "_in_place", side_effect=lambda *_a: (self.differs_fix, READ_BACK)))
+        # and no loop to read a pause flag from: the review step's loop is live (#3124).
+        self.enterContext(mock.patch.object(start_fix.start_fix_paused, "_paused", return_value=False))
         self.modelless, self.settings = set(), {}       # profiles Hermes has no model for
         self.picks = True                               # Hermes's picker gives a profile one
         asked = self.c.resolve
@@ -54,7 +56,7 @@ class Fix(review.Review):
             return asked(profile, seat, settings)
         self.c.resolve = resolve
 
-    def set_up(self, name: str) -> bool:
+    def set_up(self, name: str, again: str = "") -> bool:
         """Hermes's own commands, stood in for: it makes the profile, or the person says no."""
         self.made.append(name)
         if name != "refused":

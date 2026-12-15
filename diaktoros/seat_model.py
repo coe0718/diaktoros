@@ -297,7 +297,7 @@ def extras_for(provider: str, api_mode: str = "", base_url: str = "", *, model: 
     family = provider_family(provider)
     bare = _bare_model(provider, family, model)
     url = (base_url or "").strip().rstrip("/").lower()
-    urlsplit(url).hostname                              # a malformed URL raises here
+    _ = urlsplit(url).hostname                          # a malformed URL raises here
     configured = _canonical_mode(configured)
     facts = facts or {}
     required, possible = [], []

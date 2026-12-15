@@ -249,7 +249,7 @@ def check_seat_extras(loop: dict) -> list[doctor.Check]:
             continue
         python = str(pathlib.Path(venv) / "bin" / "python")
 
-        def probe(extra: str) -> bool | None:
+        def probe(extra: str, python: str = python) -> bool | None:
             module = seat_model.HERMES_EXTRAS[extra]["module"]
             if module not in probes:
                 probes[module] = venv_has_module(python, module)

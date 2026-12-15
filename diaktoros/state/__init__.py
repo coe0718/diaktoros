@@ -224,7 +224,8 @@ WATCH_KEYS = {"last_run": str, "armed_since": float, "gate_failure_seen": float,
               **dict.fromkeys(("alerts", "gate_failure_covered", "github_alerts", "github_read",
                                "head_history", "heads", "open_prs", "quiet",
                                "review_kicks", "stacked_wait", "stale_approvals",
-                               "verdicts_delivered"),   # watch_sweep_ingress.VERDICTS (#2966)
+                               "verdicts_delivered",    # watch_sweep_ingress.VERDICTS (#2966)
+                               "retries_handed"),       # fix_retry.HANDED (#3101)
                               dict)}
 
 

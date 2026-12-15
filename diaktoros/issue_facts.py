@@ -54,10 +54,62 @@ _MANUAL_ANSWER = re.compile(r"^(.*):[\s`*]*manual[\s`*.]*$", re.IGNORECASE)
 _ANSWERED = re.compile(r":[\s`*]*(?:not met|met|deferred to #\d{1,10})[\s`*.]*$", re.IGNORECASE)
 _MARKER = re.compile(r"^\s*(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?")
 # An issue's own heading for the checks a browser, a device or a person must make (#3065): the
-# words alone, ``## Manual checks``, ``**Manual checks:**``; ``## Manual checks not required`` is no
-# such heading (review on #3066).
-MANUAL_HEADING = re.compile(r"^\s{0,3}(?:#{1,6}\s*|\*\*)\s*Manual checks\s*:?\s*(?:\*\*\s*:?|#*)\s*$",
-                            re.IGNORECASE)
+# words alone, ``## Manual checks``, ``**Manual checks:**``, or with a note in parentheses (nested
+# ones too, ``(mobile (iOS))``) or after a dash, ``## Manual checks — iOS #1`` (#3076). Any other
+# wording, ``## Manual checks not required``, is no such heading (review on #3066), and neither is
+# one whose note says there are none (``_NONE_NOTE``); a note that only describes the checks,
+# ``(no browser automation)``, keeps it the section (review on #3117, F1, F3, F4).
+_MANUAL_START = re.compile(r"^\s{0,3}(#{1,6}(?=\s)|\*\*)\s*Manual checks\b(.*)$", re.IGNORECASE)
+# An ATX heading needs a space after its ``#``s (``#Manual checks`` is a paragraph, review on #3117,
+# F8). How each form closes: bold needs its closing ``**`` (an unclosed ``**Manual checks`` is no
+# heading, review on #3117, F6), an ATX heading may end in ``#``s; either may end in a colon.
+_BOLD_CLOSE = re.compile(r"\*\*\s*:?\s*$")
+_ATX_CLOSE = re.compile(r"(?:\s+#+)?\s*$")
+# A note says there are none when it says none, n/a or nothing (but ``none of the checks are
+# automated`` describes checks, review on #3117, F7, while ``none of the checks are required``
+# says there are none, F9), says there are no, zero or 0 checks or tests (any words may come
+# between; ``no checks are automated`` describes checks, F10, but ``0 checks will run`` says
+# there are none, F12: only a note that they are automated or scripted describes them), or says something is not needed or
+# required: ``(none)``,
+# ``— not needed``, ``(zero checks)``, ``(no manual testing required)``, ``— none required!``.
+_NONE_NOTE = re.compile(r"\b(?:none|nothing)\b(?!\s+of\b)|\bunnecessary\b|(?<![\w/])n/?a(?![\w/])|^\W*(?:no|zero|0)\W*$"
+                        r"|\b(?:no|zero|0)\b.*\b(?:checks?|tests?|testing)\b(?!\s+(?:are|is|were|was|get|gets)\s+(?:automated|scripted)\b)"
+                        r"|\b(?:no|not|never|none|nothing|without|zero|0)\b.*\b(?:needed|required|necessary|applicable)\b",
+                        re.IGNORECASE)
+# How the reviewer is told the heading's form, in the prompt and in a refusal (#3076).
+MANUAL_FORM = ("`## Manual checks` alone, or with a note in parentheses or after a dash "
+               "(`## Manual checks (by hand)`, `## Manual checks — iOS #1`), unless the note says "
+               "none, n/a or nothing, says there are no, zero or 0 checks or tests, or says "
+               "something is not needed or required (`(none)`, `— not needed`, `(no manual testing required)`)")
+
+
+def _note(rest: str, bold: bool) -> str | None:
+    """The note after ``Manual checks`` in a heading, '' for none, None when the rest is no note:
+    a parenthesis that closes at the end (nested ones too), or a dash after a space."""
+    closing = (_BOLD_CLOSE if bold else _ATX_CLOSE).search(rest)
+    if closing is None:
+        return None
+    rest = re.sub(r"\s*:\s*$", "", rest[:closing.start()])
+    if not rest.strip():
+        return ""
+    if re.match(r"\s+[-–—]\s", rest):
+        return rest.strip()[1:]
+    rest = rest.strip()
+    depth = 0
+    for at, char in enumerate(rest):
+        depth += (char == "(") - (char == ")")
+        if depth <= 0 and (at == 0 or depth < 0 or at < len(rest) - 1):
+            return None
+    return rest[1:-1] if depth == 0 else None
+
+
+def manual_heading(line: str) -> bool:
+    """Whether ``line`` is a ``Manual checks`` heading (see ``MANUAL_FORM``)."""
+    found = _MANUAL_START.match(line)
+    note = None if not found else _note(found.group(2), found.group(1) == "**")
+    return note is not None and not _NONE_NOTE.search(note)
+
+
 # ``#N`` on its own: not ``owner/repo#N`` (another repository), ``&#N;`` (an HTML entity) or ``##``.
 _REFERENCE = re.compile(r"(?<![\w/&#])#(\d{1,10})\b")
 _DEFERRED = re.compile(r"\bdeferred to #(\d{1,10})\b", re.IGNORECASE)
@@ -464,7 +516,7 @@ def manual_items(body: object) -> list[str]:
     lines = md_fences.unfenced((body if isinstance(body, str) else "").splitlines())
     items, i = [], 0
     while i < len(lines):
-        if not MANUAL_HEADING.match(lines[i]):
+        if not manual_heading(lines[i]):
             i += 1
             continue
         end = next((j for j in range(i + 1, len(lines)) if _ANY_HEADING.match(lines[j])),
@@ -523,9 +575,10 @@ def _manual_refusal(held: list[str], labels: list[str]) -> str:
     merely shares words with an item, is the PR's to meet (#3065; review on #3066, F2)."""
     held = list(held)
     if not held:
-        return (f"`{MANUAL}` is only for an item under a closing issue's `Manual checks` heading, "
-                "and the closing issue has none: mark the requirement `met`, `not met` or "
-                "`deferred to #N`; nothing was written, resubmit")
+        return (f"`{MANUAL}` is only for an item under a closing issue's `Manual checks` heading "
+                f"({MANUAL_FORM}), and the closing issue has no such heading with items under "
+                "it: mark the requirement `met`, `not met` or `deferred to #N`; nothing was "
+                "written, resubmit")
     if len(labels) > len(held):
         return (f"{len(labels)} requirements are marked `{MANUAL}`, but the closing issue's "
                 f"`Manual checks` hold {len(held)}: only those items are the maintainer's; "
