@@ -863,8 +863,8 @@ was refused, with the command that re-asks for its review:
 hermes dk review --loop "<loop-id>" --pr "<pr-number>"
 ```
 
-The dropped events are not re-driven on their own. `explain` keeps naming that command for such a
-PR for 30 days. A record that can't be read is never replaced: the watchdog says so on every run
+The notice names every such PR, however many. The dropped events are not re-driven on their
+own. `explain` keeps naming that command for such a PR for 30 days, across later refusals too. A record that can't be read is never replaced: the watchdog says so on every run
 and sends no refusal notice until you move it aside.
 
 ## When an isolated run fails

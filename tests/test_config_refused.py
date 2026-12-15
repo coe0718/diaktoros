@@ -308,6 +308,98 @@ class Sweep(Base):
         self.assertEqual(len(refusals), 1, self.posts())
 
 
+class ReviewOfPR3115(Base):
+    """The all-clear's recovery information survives a digest, later refusals, a second episode
+    in the same second, and a burst; an issue event never asks for a PR review."""
+
+    def setUp(self):
+        super().setUp()
+        t.observer_route()
+
+    def issue_event(self, number: int) -> None:
+        config_refused.record_gate(t.REPO, {"repository": {"full_name": t.REPO},
+                                            "action": "opened", "issue": {"number": number}},
+                                   "refused", "gate_triage")
+
+    def episode(self, at: float, *prs: int) -> None:
+        """One refusal, its PR events, and its all-clear."""
+        stray = self.stray()
+        config_refused.sweep(at)
+        for number in prs:
+            self.event(number)
+        stray.unlink()
+        config_refused.sweep(at + 0.1)
+
+    def test_a_digest_never_holds_back_the_all_clears_commands(self):
+        cfg = self.widgets()
+        cfg["observer"] = {**cfg["observer"], "digest_min": 30}
+        (t.LOOPS_DIR / "widgets.json").write_text(json.dumps(cfg))
+        self.assertTrue(observer.is_urgent("config_loaded"))
+        self.episode(T0, 7)
+        loaded = [p for p in self.posts() if p["event"] == "config_loaded"]
+        self.assertEqual(len(loaded), 1, self.posts())
+        self.assertIn("`hermes dk review --loop widgets --pr 7`", loaded[0]["message"])
+
+    def test_a_later_refusal_keeps_the_earlier_episodes_prs(self):
+        self.episode(T0, 7)
+        self.episode(T0 + 3600, 9)
+        widgets = config.load_id("widgets")
+        self.assertIn("--pr 7`", " ".join(config_refused.explain_lines(widgets, 7)))
+        self.assertIn("--pr 9`", " ".join(config_refused.explain_lines(widgets, 9)))
+        second = [p for p in self.posts() if p["event"] == "config_loaded"][-1]["message"]
+        self.assertIn("--pr 9`", second)
+        self.assertIn("also dropped #7", second)
+        # Past the retention, the earlier episode goes.
+        self.episode(T0 + 3600 + config_refused.CLEARED_KEPT_S + 600, 11)
+        self.assertEqual(config_refused.explain_lines(widgets, 7), [])
+
+    def test_two_episodes_in_one_second_each_send_their_all_clear(self):
+        self.episode(T0, 7)
+        self.episode(T0 + 0.2, 9)
+        loaded = [p["message"] for p in self.posts() if p["event"] == "config_loaded"]
+        self.assertEqual(len(loaded), 2, self.posts())
+        self.assertIn("--pr 9`", loaded[1])
+
+    def test_a_burst_of_prs_names_every_one_in_the_all_clear(self):
+        many = config_refused.EVENTS_KEPT + 1
+        stray = self.stray()
+        config_refused.sweep(T0)
+        for number in range(1, many + 1):
+            self.event(number)
+        entry = self.record()["repos"][t.REPO]
+        self.assertEqual(len(entry["events"]), config_refused.EVENTS_KEPT)
+        self.assertEqual(entry["prs"], list(range(1, many + 1)))
+        stray.unlink()
+        config_refused.sweep(T0 + 60)
+        message = [p for p in self.posts() if p["event"] == "config_loaded"][0]["message"]
+        self.assertIn("`hermes dk review --loop widgets --pr N`", message)
+        for number in (1, config_refused.NOTICE_PRS + 1, many):
+            self.assertRegex(message, rf"#{number}(?!\d)")
+        widgets = config.load_id("widgets")
+        self.assertTrue(config_refused.explain_lines(widgets, 1))
+
+    def test_at_the_notice_limit_each_pr_gets_its_own_command(self):
+        stray = self.stray()
+        config_refused.sweep(T0)
+        for number in range(1, config_refused.NOTICE_PRS + 1):
+            self.event(number)
+        stray.unlink()
+        config_refused.sweep(T0 + 60)
+        message = [p for p in self.posts() if p["event"] == "config_loaded"][0]["message"]
+        self.assertIn(f"`hermes dk review --loop widgets --pr {config_refused.NOTICE_PRS}`",
+                      message)
+
+    def test_an_issue_event_never_asks_for_a_pr_review(self):
+        stray = self.stray()
+        self.issue_event(7)
+        widgets = config.load_id("widgets")
+        self.assertNotIn("this PR's events", " ".join(config_refused.explain_lines(widgets, 7)))
+        config_refused.sweep(T0)
+        stray.unlink()
+        config_refused.sweep(T0 + 60)
+        self.assertEqual(config_refused.explain_lines(widgets, 7), [])
+
+
 class Surfaces(Base):
     def cli(self, *argv: str) -> tuple[int, str]:
         parsed = t.parser_for().parse_args(list(argv))
@@ -323,7 +415,7 @@ class Surfaces(Base):
         self.assertEqual(rc, 0, out)
         line = next(x for x in out.splitlines() if x.strip().startswith("refused:"))
         self.assertIn("CONFIG REFUSED — ruleset.json", line)
-        self.assertIn("1 event(s) for this PR dropped", line)
+        self.assertIn("this PR's events were among them", line)
         self.assertIn("hermes dk doctor --loop ruleset", line)
 
     def test_explain_after_the_all_clear_names_the_re_ask(self):

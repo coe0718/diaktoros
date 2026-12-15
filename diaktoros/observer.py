@@ -73,10 +73,12 @@ OUTCOME_KINDS = {"fixing": ("queued", "held"), "ci_declined": ("ci", "conflict")
 # ``uncertain`` outcome is urgent whatever its event. ``stall`` and ``conflict`` ask the
 # operator to act ("next: you"), so they are urgent too, and so is ``granted``: a maintainer's
 # GitHub re-request bought a review past the cap (#2496), which no digest may hold back. So is
-# ``config_refused``: every gate for a repository declines until a person fixes its config (#3085).
+# ``config_refused``: every gate for a repository declines until a person fixes its config, and
+# ``config_loaded``, whose all-clear carries the commands that re-ask the dropped reviews (#3085):
+# a digest would render it as a bare event name.
 URGENT_EVENTS = frozenset({"failed", "held", "escalation", "ruling", "stall", "conflict", "main_red",
                          "stale_approval", "human_paths", "protection", "ci_declined", "granted",
-                         "config_refused"})
+                         "config_refused", "config_loaded"})
 ROUTINE_EVENTS = frozenset(EVENTS) - URGENT_EVENTS
 # The outcome kinds of a routine event that the operator acts on all the same (#1424): a shadow
 # review that disagrees with an approval, or ends with no verdict, while ``shadow.escalate`` holds

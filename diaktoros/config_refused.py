@@ -31,6 +31,7 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import secrets
 import time
 
 from . import config, hostdirs, observer, state as state_mod
@@ -38,10 +39,11 @@ from .util import atomic_write, iso_at, log
 
 # How often a notice repeats while one cause persists. A constant, not a setting (#323).
 REPEAT_S = 6 * 3600
-# The events kept per refusal: a burst past this keeps its count, and the oldest repeat of a PR
-# goes first, so the all-clear can still name every PR it can.
+# The events kept per refusal, for their detail: a burst past this keeps its count, and the oldest
+# repeat of a PR goes first. Every PR is kept apart from them (``prs``), so none is ever lost.
 EVENTS_KEPT = 50
-# The PRs an all-clear names with their command; the rest are counted.
+# Up to this many PRs, an all-clear spells out each one's command; past it, one command and the
+# full list of numbers.
 NOTICE_PRS = 20
 REASON_MAX = 300
 # How long a cleared refusal stays, for ``explain`` to name the PRs whose events it dropped.
@@ -192,11 +194,25 @@ def _open(data: dict, repo: str, cause: dict, now: float) -> dict:
     ``cause`` as its cause."""
     entry = data["repos"].get(repo)
     if not entry or entry.get("cleared_at"):
-        entry = {"repo": repo, "first_at": now, "events": [], "dropped": 0, "notices": 0,
-                 "notified_at": None, "notified_key": "", "last_via": "", "cleared_at": None}
+        entry = {"repo": repo, "first_at": now, "episode": secrets.token_hex(8), "events": [],
+                 "prs": [], "dropped": 0, "notices": 0, "notified_at": None,
+                 "notified_key": "", "last_via": "", "cleared_at": None,
+                 "earlier": _earlier(entry, now)}
         data["repos"][repo] = entry
     entry.update(files=cause["files"], reason=cause["reason"], key=cause["key"], last_at=now)
     return entry
+
+
+def _earlier(prior: dict | None, now: float) -> list:
+    """The cleared episodes a new one keeps, so their dropped PRs stay listed for
+    ``CLEARED_KEPT_S`` after each cleared, whatever came since."""
+    if not prior:
+        return []
+    kept = [e for e in prior.get("earlier") or [] if isinstance(e, dict)]
+    if _prs(prior):
+        kept.append({"first_at": prior.get("first_at"), "cleared_at": prior.get("cleared_at"),
+                     "prs": _prs(prior)})
+    return [e for e in kept if now - float(e.get("cleared_at") or 0) <= CLEARED_KEPT_S]
 
 
 def _keep_event(entry: dict, event: dict) -> None:
@@ -208,6 +224,8 @@ def _keep_event(entry: dict, event: dict) -> None:
         events.pop(drop)
     entry["events"] = events
     entry["dropped"] = int(entry.get("dropped") or 0) + 1
+    if event.get("pr") and event.get("number") not in (entry.get("prs") or []):
+        entry["prs"] = list(entry.get("prs") or []) + [event["number"]]
 
 
 def record_gate(full: str, payload, reason: str, gate: str = "") -> None:
@@ -266,11 +284,13 @@ def _due(entry: dict, now: float) -> bool:
 
 
 def _identity(entry: dict, what) -> str:
-    return f"{entry['repo']}|{entry.get('first_at', 0):.0f}|{entry.get('key')}|{what}"
+    episode = entry.get("episode") or f"{entry.get('first_at', 0)!r}"
+    return f"{entry['repo']}|{episode}|{entry.get('key')}|{what}"
 
 
 def _prs(entry: dict) -> list:
-    seen = []
+    """Every PR whose events were dropped in this episode, in arrival order."""
+    seen = [n for n in entry.get("prs") or [] if n]
     for event in entry.get("events") or []:
         if isinstance(event, dict) and event.get("pr") and event.get("number") not in seen:
             seen.append(event["number"])
@@ -292,13 +312,20 @@ def loaded_text(entry: dict, loop_id: str, now: float) -> str:
     head = (entry["repo"] + (f" ({loop_id})" if loop_id else " (no loop file claims it now)")
             + f"; refused {iso_at(entry.get('first_at') or 0)} to {iso_at(now)}, "
               f"{int(entry.get('dropped') or 0)} event(s) dropped")
+    earlier = [n for e in entry.get("earlier") or [] for n in e.get("prs") or [] if n not in prs]
+    tail = (f". Earlier refusals in the last {CLEARED_KEPT_S // 86400} days also dropped "
+            f"{', '.join(f'#{n}' for n in dict.fromkeys(earlier))}; re-ask them the same way"
+            if earlier else "")
     if not prs:
-        return head + "; no PR event was dropped"
+        return head + "; no PR event was dropped" + tail
+    numbers = ", ".join(f"#{n}" for n in prs)
     if not loop_id:
-        return head + f"; PRs with dropped events: {', '.join(f'#{n}' for n in prs)}"
-    asks = " · ".join(f"`hermes dk review --loop {loop_id} --pr {n}`" for n in prs[:NOTICE_PRS])
-    more = f" · and {len(prs) - NOTICE_PRS} more" if len(prs) > NOTICE_PRS else ""
-    return head + f". Re-ask each review: {asks}{more}"
+        return head + f"; PRs with dropped events: {numbers}" + tail
+    if len(prs) <= NOTICE_PRS:
+        asks = " · ".join(f"`hermes dk review --loop {loop_id} --pr {n}`" for n in prs)
+        return head + f". Re-ask each review: {asks}" + tail
+    return (head + f". Re-ask each review with `hermes dk review --loop {loop_id} --pr N` for "
+            f"each of the {len(prs)} PRs: {numbers}" + tail)
 
 
 def _candidates(repo: str, loops: list, snapshots: dict, event: str) -> list:
@@ -365,7 +392,8 @@ def _plan(data: dict, loops: list, now: float) -> tuple[list, list, bool]:
 
 def _mark(data: dict, kind: str, sent: dict, how: str, now: float) -> None:
     entry = data["repos"].get(sent["repo"])
-    if not entry or entry.get("first_at") != sent.get("first_at"):
+    if not entry or (entry.get("episode"), entry.get("first_at")) != (
+            sent.get("episode"), sent.get("first_at")):
         return                                   # a new episode began meanwhile: leave it be
     if kind == "config_loaded":
         if (entry.get("last_at") or 0) <= (sent.get("last_at") or 0):
@@ -504,15 +532,24 @@ def explain_lines(loop: dict, number: int) -> list[str]:
     cause = _safe_scan_for(repo)
     entry, error = _entry_for(repo)
     lines = [f"⚠️ refusal record unreadable ({error})"] if error else []
-    mine = sum(1 for e in entry.get("events") or []
-               if isinstance(e, dict) and e.get("number") == number)
     if cause:
-        dropped = f"; {mine} event(s) for this PR dropped" if mine else ""
+        dropped = "; this PR's events were among them" if number in _prs(entry) else ""
         lines.append(f"⚠️ CONFIG REFUSED — {', '.join(cause['files'])}: {cause['reason']}"
                      f"{_since(entry)}{dropped}. Every gate for {repo} declines without a "
                      f"decision. Fix: {FIX.format(id=_ids(cause['files'][:1]))}")
-    elif mine and entry.get("cleared_at"):
-        lines.append(f"{mine} event(s) for this PR were dropped while the config was refused "
-                     f"({iso_at(entry.get('first_at') or 0)} to {iso_at(entry['cleared_at'])}): "
-                     f"re-ask with `hermes dk review --loop {loop['id']} --pr {number}`")
+    for first, cleared in _cleared_windows(entry, number):
+        lines.append(f"this PR's events were dropped while the config was refused ({iso_at(first)}"
+                     f" to {iso_at(cleared)}): re-ask with `hermes dk review --loop {loop['id']} "
+                     f"--pr {number}`")
     return lines
+
+
+def _cleared_windows(entry: dict, number: int) -> list:
+    """``(first_at, cleared_at)`` of each cleared episode that dropped PR ``number``'s events:
+    issue events never count, since a PR review is what the command re-asks."""
+    episodes = list(entry.get("earlier") or [])
+    if entry.get("cleared_at"):
+        episodes.append({"first_at": entry.get("first_at"), "cleared_at": entry["cleared_at"],
+                         "prs": _prs(entry)})
+    return [(e.get("first_at") or 0, e["cleared_at"]) for e in episodes
+            if isinstance(e, dict) and e.get("cleared_at") and number in (e.get("prs") or [])]
