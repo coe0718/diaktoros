@@ -68,10 +68,11 @@ _ATX_CLOSE = re.compile(r"(?:\s+#+)?\s*$")
 # A note says there are none when it says none, n/a or nothing (but ``none of the checks are
 # automated`` describes checks, review on #3117, F7, while ``none of the checks are required``
 # says there are none, F9), says there are no, zero or 0 checks or tests (any words may come
-# between), or says something is not needed or required: ``(none)``,
+# between; ``no checks are automated`` describes checks, F10), or says something is not needed or
+# required: ``(none)``,
 # ``— not needed``, ``(zero checks)``, ``(no manual testing required)``, ``— none required!``.
 _NONE_NOTE = re.compile(r"\b(?:none|nothing)\b(?!\s+of\b)|\bunnecessary\b|(?<![\w/])n/?a(?![\w/])|^\W*(?:no|zero|0)\W*$"
-                        r"|\b(?:no|zero|0)\b.*\b(?:checks?|tests?|testing)\b"
+                        r"|\b(?:no|zero|0)\b.*\b(?:checks?|tests?|testing)\b(?!\s+(?:are|is|were|was|get|gets|will|can)\b)"
                         r"|\b(?:no|not|never|none|nothing|without|zero)\b.*\b(?:needed|required|necessary|applicable)\b",
                         re.IGNORECASE)
 # How the reviewer is told the heading's form, in the prompt and in a refusal (#3076).
