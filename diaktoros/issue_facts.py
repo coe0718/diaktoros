@@ -66,12 +66,13 @@ _MANUAL_START = re.compile(r"^\s{0,3}(#{1,6}(?=\s)|\*\*)\s*Manual checks\b(.*)$"
 _BOLD_CLOSE = re.compile(r"\*\*\s*:?\s*$")
 _ATX_CLOSE = re.compile(r"(?:\s+#+)?\s*$")
 # A note says there are none when it says none, n/a or nothing (but ``none of the checks are
-# automated`` describes checks, review on #3117, F7), says there are no, zero or 0 checks or tests
-# (any words may come between), or says something is not needed or required: ``(none)``,
+# automated`` describes checks, review on #3117, F7, while ``none of the checks are required``
+# says there are none, F9), says there are no, zero or 0 checks or tests (any words may come
+# between), or says something is not needed or required: ``(none)``,
 # ``— not needed``, ``(zero checks)``, ``(no manual testing required)``, ``— none required!``.
 _NONE_NOTE = re.compile(r"\b(?:none|nothing)\b(?!\s+of\b)|\bunnecessary\b|(?<![\w/])n/?a(?![\w/])|^\W*(?:no|zero|0)\W*$"
                         r"|\b(?:no|zero|0)\b.*\b(?:checks?|tests?|testing)\b"
-                        r"|\b(?:no|not|never|without|zero)\b.*\b(?:needed|required|necessary|applicable)\b",
+                        r"|\b(?:no|not|never|none|nothing|without|zero)\b.*\b(?:needed|required|necessary|applicable)\b",
                         re.IGNORECASE)
 # How the reviewer is told the heading's form, in the prompt and in a refusal (#3076).
 MANUAL_FORM = ("`## Manual checks` alone, or with a note in parentheses or after a dash "

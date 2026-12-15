@@ -108,7 +108,8 @@ class ManualChecks(tif.IssueFacts):
                     "## Manual checks (no browser checks)",
                     "## Manual checks (no manual security regression checks)",
                     "**Manual checks (by hand)", "**Manual checks", "#Manual checks (by hand)",
-                    "#Manual checks"]
+                    "#Manual checks", "## Manual checks (none of the checks are required)",
+                    "## Manual checks (none of them needed)"]
         self.assertEqual([issue_facts.manual_items(h + "\n- run unit tests") for h in headings],
                          [[]] * len(headings))
         # Through the real check too (review on #3117, F3): no manual answer passes under them.
