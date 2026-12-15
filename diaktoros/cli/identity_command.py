@@ -10,6 +10,7 @@ from .. import (
     config,
     util,
 )
+from . import as_seen
 from . import common as cli_common
 from ..config import settings_form
 
@@ -25,6 +26,10 @@ def cmd_fixer_push(args) -> int:
 
 
 def _cmd_fixer_push_locked(args) -> int:
+    wrong = as_seen.changed(args, as_seen.read(args.loop))    # under the lock a write takes
+    if wrong:
+        print(f"refused: {wrong}; nothing written")
+        return 2
     try:
         loop = config.load_id(args.loop)
         config.by_repo(loop['repo'])  # duplicate owners fail closed
@@ -332,4 +337,5 @@ def add_fixer_push(sub) -> None:  # noqa: ANN001
     fixer_push.add_argument("--acknowledge-pr-race", action="store_true",
                             help="accept the residual non-atomic PR-metadata/ref race; required for --enable")
     fixer_push.add_argument("--dry-run", action="store_true", help="show action without writing")
+    as_seen.add(fixer_push)
     fixer_push.set_defaults(func=cmd_fixer_push)

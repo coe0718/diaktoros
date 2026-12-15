@@ -26,6 +26,7 @@ import shlex
 from .. import config, route_intent, route_rebind, routes, util
 from ..config import credentials
 from ..gate import shims as gate_shims
+from . import as_seen
 from . import common as cli_common
 from .prompts import _agree, _ask
 
@@ -158,6 +159,9 @@ def _seat(args, loop: dict, interactive: bool, seen: bytes) -> int | None:
 def run(args, repo: str, loop_id: str, interactive: bool) -> int:
     """``setup --add-fixer``: the seat (kept when it is there), then the checks."""
     from . import setup_command               # here: it imports this module
+    if not wanted(args):
+        return _refused(f"{as_seen.FLAG} goes with --add-fixer: installing a loop has no loop "
+                        "to compare")
     if conflict(args):
         return _refused(f"{conflict(args)} is about installing a loop, and --add-fixer changes "
                         "one that is installed: drop one or the other")
@@ -168,6 +172,8 @@ def run(args, repo: str, loop_id: str, interactive: bool) -> int:
         loop = config.load_id(loop_id)
         if path.read_bytes() != seen:               # written between the two reads
             return _refused(f"[{loop_id}] is being changed by something else. Run it again")
+        if as_seen.changed(args, seen):             # review of #3111, F1: `_commit` writes
+            return _refused(as_seen.changed(args, seen))    # only over these bytes
     except (config.ConfigError, OSError) as exc:
         return _refused(f"loop {loop_id!r} cannot be used ({exc})")
     if loop["repo"].lower() != repo.lower():
