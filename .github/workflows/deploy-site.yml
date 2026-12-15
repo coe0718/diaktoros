@@ -8,10 +8,9 @@ name: Deploy site to Pages
 # (README and docs/*.md → /docs/*.html, so existing links keep working), then the launch
 # page from docs/site/ laid over the root.
 #
-# The launch page's fallback figures (docs/site/data.json: release, stars, PR counts) are
-# refreshed by docs/site/build-data.py at build time, into the artifact only: nothing is
-# committed back. The page still prefers live GitHub figures in the browser; data.json is what it
-# shows when that fetch fails. The "New in v0.x" section is hand-written prose and stays manual.
+# The launch page's figures (docs/site/data.json: release, stars, PR counts) are refreshed by
+# docs/site/build-data.py at build time, into the artifact only: nothing is committed back. The
+# page shows them as a dated snapshot and makes no GitHub request from the browser (#3040). The "New in v0.x" section is hand-written prose and stays manual.
 
 on:
   push:
