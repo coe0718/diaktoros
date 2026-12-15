@@ -59,13 +59,16 @@ _MARKER = re.compile(r"^\s*(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?")
 # wording, ``## Manual checks not required``, is no such heading (review on #3066), and neither is
 # one whose note says there are none (``_NONE_NOTE``); a note that only describes the checks,
 # ``(no browser automation)``, keeps it the section (review on #3117, F1, F3, F4).
-_MANUAL_START = re.compile(r"^\s{0,3}(?:#{1,6}|\*\*)\s*Manual checks\b(.*)$", re.IGNORECASE)
-_MANUAL_CLOSE = re.compile(r"(?:\s+#+|\*\*)?\s*:?\s*(?:\*\*\s*:?\s*)?$")
+_MANUAL_START = re.compile(r"^\s{0,3}(#{1,6}|\*\*)\s*Manual checks\b(.*)$", re.IGNORECASE)
+# How each form closes: bold needs its closing ``**`` (an unclosed ``**Manual checks`` is no
+# heading, review on #3117, F6), an ATX heading may end in ``#``s; either may end in a colon.
+_BOLD_CLOSE = re.compile(r"\*\*\s*:?\s*$")
+_ATX_CLOSE = re.compile(r"(?:\s+#+)?\s*$")
 # A note says there are none when it says none, n/a or nothing, says there are no, zero or 0 checks
-# or tests (two words may come between), or says something is not needed or required: ``(none)``,
+# or tests (any words may come between), or says something is not needed or required: ``(none)``,
 # ``— not needed``, ``(zero checks)``, ``(no manual testing required)``, ``— none required!``.
 _NONE_NOTE = re.compile(r"\b(?:none|nothing|unnecessary)\b|(?<![\w/])n/?a(?![\w/])|^\W*(?:no|zero|0)\W*$"
-                        r"|\b(?:no|zero|0)\s+(?:\w+\s+){0,2}(?:checks?|tests?|testing)\b"
+                        r"|\b(?:no|zero|0)\b.*\b(?:checks?|tests?|testing)\b"
                         r"|\b(?:no|not|never|without|zero)\b.*\b(?:needed|required|necessary|applicable)\b",
                         re.IGNORECASE)
 # How the reviewer is told the heading's form, in the prompt and in a refusal (#3076).
@@ -75,10 +78,13 @@ MANUAL_FORM = ("`## Manual checks` alone, or with a note in parentheses or after
                "something is not needed or required (`(none)`, `— not needed`, `(no manual testing required)`)")
 
 
-def _note(rest: str) -> str | None:
+def _note(rest: str, bold: bool) -> str | None:
     """The note after ``Manual checks`` in a heading, '' for none, None when the rest is no note:
     a parenthesis that closes at the end (nested ones too), or a dash after a space."""
-    rest = _MANUAL_CLOSE.sub("", rest, count=1)
+    closing = (_BOLD_CLOSE if bold else _ATX_CLOSE).search(rest)
+    if closing is None:
+        return None
+    rest = re.sub(r"\s*:\s*$", "", rest[:closing.start()])
     if not rest.strip():
         return ""
     if re.match(r"\s+[-–—]\s", rest):
@@ -95,7 +101,7 @@ def _note(rest: str) -> str | None:
 def manual_heading(line: str) -> bool:
     """Whether ``line`` is a ``Manual checks`` heading (see ``MANUAL_FORM``)."""
     found = _MANUAL_START.match(line)
-    note = None if not found else _note(found.group(1))
+    note = None if not found else _note(found.group(2), found.group(1) == "**")
     return note is not None and not _NONE_NOTE.search(note)
 
 
