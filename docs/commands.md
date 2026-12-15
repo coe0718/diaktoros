@@ -154,8 +154,10 @@ it needs, and offers the next step only when that one worked:
    says first what it means: the fixer pushes commits, so its token needs write access; it
    fixes the pull requests its own account opens, and yours stay review-only. It asks for a
    third GitHub account's token (its account is checked for push access the same way; what
-   GitHub answers is the account's role, so a token granted less than its account is not
-   caught) and a second Hermes profile (one that is not there is made
+   GitHub answers is the account's role, and whether a token granted less than its account,
+   such as a fine-grained one limited to reading, is told apart has not been confirmed
+   against GitHub (#3113), so do not count on the check to catch one) and a second Hermes
+   profile (one that is not there is made
    by Hermes's own commands, as in step 1), says what will change and asks. Yes runs
    [`setup --add-fixer`](#setup). Then, as its own question whose answer to take is no,
    whether to turn fixer pushes on; yes runs `fixer-push --enable --acknowledge-pr-race` for
