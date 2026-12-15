@@ -267,11 +267,15 @@ class Sweep(unittest.TestCase):
         self.assertIn("lint", self.sent[-1])
 
     def test_one_job_alone_only_when_the_rest_of_the_run_is_done_and_not_setup(self):
-        # F2: a job still running, a cancelled one, or a job list that can't be read re-runs the
-        # run's failed jobs; a passed, skipped or test-step-failed one leaves the job alone.
+        # F2: a job still running, a cancelled one, a step-less one, or a job list that can't be
+        # read re-runs the run's failed jobs; a passed, skipped, or test-step-failed or timed-out
+        # one (#3114) leaves the job alone.
         whole = ("/repos/acme/widgets/actions/runs/900/rerun-failed-jobs", "boss")
         for other, want in (({**IN_TEST, "status": "in_progress", "conclusion": None}, whole),
                             ({**IN_TEST, "conclusion": "cancelled"}, whole),
+                            ({**IN_TEST, "steps": []}, whole),
+                            ({**IN_TEST, "conclusion": "timed_out"}, self.post_of(55)),
+                            ({**INSTALL, "conclusion": "timed_out"}, whole),
                             ({**IN_TEST, "conclusion": "success"}, self.post_of(55)),
                             ({**IN_TEST, "conclusion": "skipped"}, self.post_of(55)),
                             (IN_TEST, self.post_of(55))):

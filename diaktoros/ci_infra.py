@@ -27,9 +27,9 @@ the budget), the review is held as for any red head whether or not the fixer tak
 and the watchdog's sweep (``handle``) re-runs each workflow run's infrastructure jobs once, as the
 first maintainer whose token the loop holds and never a seat (``main_flake.rerun_login``), with
 ``pr_infra_rerun`` on (the default). A run whose one infrastructure job is its only failure but
-for jobs that failed in a test step re-runs that job alone (``POST /actions/jobs/{id}/rerun``,
+for jobs that failed or timed out in a test step re-runs that job alone (``POST /actions/jobs/{id}/rerun``,
 which also re-runs the jobs that need it; ``alone``), so an optional job that failed in a test
-step in the same run is not re-run with it (#3104). Any other run re-runs its failed jobs
+step in the same run is not re-run with it (#3104, #3114). Any other run re-runs its failed jobs
 (``POST /actions/runs/{id}/rerun-failed-jobs``), optional ones included: one with several
 infrastructure jobs (GitHub re-runs one job of a run, or all its failed jobs, and a second job's
 re-run cannot be posted while the first one's attempt is running), or a cancelled or unfinished
@@ -321,9 +321,10 @@ def _reserve(loop: dict, st, number: int, head: str, run: int, failed: dict, now
 def alone(loop: dict, run: int, attempt: int, jobs: list[int]) -> list[int]:
     """``jobs`` when workflow ``run``'s one infrastructure job can be re-run alone (#3104): GitHub
     lists every job of that ``attempt``, all completed, and each other one passed, was skipped
-    or failed in a test step. Else ``[]``, and the run's failed jobs are re-run: a second job
-    that failed in setup, was cancelled, or has not finished (its check not read yet when the
-    sweep classified the head) is never left out of the re-run (review of #3110, F2)."""
+    or failed or timed out in a test step (#3114). Else ``[]``, and the run's failed jobs are
+    re-run: a second job that failed in setup, was cancelled, has no steps, or has not finished
+    (its check not read yet when the sweep classified the head) is never left out of the
+    re-run (review of #3110, F2)."""
     if len(jobs) != 1:
         return []
     try:
@@ -341,7 +342,7 @@ def alone(loop: dict, run: int, attempt: int, jobs: list[int]) -> list[int]:
             return []
         if job.get("id") == jobs[0] or job.get("conclusion") in ("success", "skipped", "neutral"):
             continue
-        if (job.get("conclusion") != "failure" or not job.get("steps")
+        if (job.get("conclusion") not in ("failure", "timed_out") or not job.get("steps")
                 or setup_failure(job, names) is not None):
             return []
     return list(jobs)
