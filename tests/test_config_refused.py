@@ -17,6 +17,7 @@ import subprocess
 import sys
 import unittest
 from contextlib import redirect_stdout
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import run_tests as t  # noqa: E402
@@ -359,6 +360,35 @@ class ReviewOfPR3115(Base):
         loaded = [p["message"] for p in self.posts() if p["event"] == "config_loaded"]
         self.assertEqual(len(loaded), 2, self.posts())
         self.assertIn("--pr 9`", loaded[1])
+
+    def test_an_event_recorded_while_the_all_clear_is_sent_gets_its_own_all_clear(self):
+        """A gate that saw the old cause records its event after the sweep planned the all-clear
+        and before it marked it: the next sweep's all-clear names that PR, and is really sent."""
+        stray = self.stray()
+        config_refused.sweep(T0)
+        self.event(7)
+        stray.unlink()
+        send = config_refused._send
+        calls = []
+
+        def late_gate(*args, **kwargs):
+            if not calls:          # between the plan and the mark, a gate that read the old
+                held = self.stray()  # cause records its event under that same cause key
+                self.event(9)
+                held.unlink()
+            calls.append(args)
+            return send(*args, **kwargs)
+        with mock.patch.object(config_refused, "_send", late_gate):
+            config_refused.sweep(T0 + 60)
+        self.assertIsNone(self.record()["repos"][t.REPO]["cleared_at"])
+        lines = config_refused.sweep(T0 + 120)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("notice sent via [widgets]", lines[0])
+        loaded = [p["message"] for p in self.posts() if p["event"] == "config_loaded"]
+        self.assertEqual(len(loaded), 2, self.posts())
+        self.assertIn("--pr 9`", loaded[1])
+        self.assertIsNotNone(self.record()["repos"][t.REPO]["cleared_at"])
+        self.assertEqual(config_refused.sweep(T0 + 180), [])
 
     def test_a_burst_of_prs_names_every_one_in_the_all_clear(self):
         many = config_refused.EVENTS_KEPT + 1

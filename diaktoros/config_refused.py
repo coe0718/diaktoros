@@ -432,7 +432,10 @@ def sweep(now: float | None = None) -> list[str]:
             if kind == "config_loaded":
                 loop_id = _owner(entry["repo"])
                 text = loaded_text(entry, loop_id, now)
-                what = "cleared"
+                # Keyed by the events it names: a gate that records one between this plan and
+                # its mark leaves the episode open, and the next all-clear, naming it, is a new
+                # notice rather than a duplicate of this one (review of #3115, F6).
+                what = f"cleared-{int(entry.get('dropped') or 0)}"
             else:
                 text, what = refused_text(entry), int(entry.get("notices") or 0)
             how = _send(entry["repo"], kind, _identity(entry, what), text, loops, snapshots)
