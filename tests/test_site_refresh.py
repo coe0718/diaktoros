@@ -1,35 +1,42 @@
-"""Regression tests for the launch page's self-updating statistics.
+"""Regression tests for the launch page's repository statistics (#3040).
 
-docs/site/index.html fetches live repository stats from the GitHub API on
-every page load, falling back to the checked-in data.json snapshot and then
-to the hardcoded values. These tests run the page's own script under node
-with mocked fetch/document across all three paths, so they fail if the
-refresh behavior is removed or broken.
+docs/site/index.html shows the snapshot the last deploy took (data.json,
+refreshed by docs/site/build-data.py) and makes no GitHub request of its own:
+one local read, dated figures, and the checked-in values wherever the
+snapshot can't supply one. These tests run the page's own script under node
+with a mocked fetch and document, and fail if it reaches GitHub, recomputes
+a figure, shows a relative time or today's date, or presents a snapshot
+without its date.
 """
 import _home_guard  # noqa: F401  # first import: temp HOME/HERMES_HOME
 import json
 import pathlib
+import re
 import shutil
 import subprocess
 import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from html.parser import HTMLParser
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SITE = ROOT / "docs" / "site"
+NODE = shutil.which("node")
 
 HARNESS = r"""
 const fs = require('fs');
 const pageScript = fs.readFileSync(process.argv[2], 'utf8');
-const scenario = process.argv[3];
-// Stand-ins for the hardcoded snapshot values baked into the HTML.
+const mode = process.argv[3];
+const body = JSON.parse(process.argv[4]);
+const wait = Number(process.argv[5]);
+// Stand-ins for the checked-in values baked into the HTML.
 const HARDCODED = { version: 'v0.0.0-test', loop_prs_merged: '0-test',
                     issues_closed: '0-test', generated: '1970-01-01-test',
                     prs_merged: '0-test', loop_share: '0-test',
                     prs_open: '0-test', issues_open: '0-test',
                     commits_year: '0-test', last_activity: '0-test',
                     stars: '0-test', forks: '0-test' };
+const STATIC_NOTE = 'static-note-test';
 const elements = {};
 // Real DOM textContent coerces assigned values to strings; mirror that.
 function makeEl(v) {
@@ -37,100 +44,77 @@ function makeEl(v) {
   return { set textContent(x) { t = String(x); }, get textContent() { return t; } };
 }
 for (const [k, v] of Object.entries(HARDCODED)) elements[k] = [makeEl(v)];
-const noteEl = makeEl('');
+const noteEl = makeEl(STATIC_NOTE);
 const staleBox = { added: [] };
 const staleEl = { classList: { add: (c) => staleBox.added.push(c) } };
 global.document = {
   querySelectorAll: (sel) => {
-    const m = /\[data-site="([^"]+)"\]/.exec(sel);
-    if (m) return (m && elements[m[1]]) || [];
-    if (sel.indexOf('.stats-freshness') !== -1) return [noteEl];
+    const m = /^\[data-site="([^"]+)"\]$/.exec(sel);
+    if (m) return elements[m[1]] || [];
+    if (sel === '.stats-freshness-text') return [noteEl];
     if (sel === '.stats, .strip-stats') return [staleEl];
     return [];
   },
 };
-global.fetch = (url) => {
-  if (String(url).startsWith('https://api.github.com')) {
-    if (scenario === 'live-ok' || scenario === 'live-partial' || scenario === 'live-mixed' || scenario === 'live-hang') {
-      const u = String(url);
-      if (u.includes('/stats/commit_activity')) {
-        // In the partial scenario this one endpoint fails while the rest
-        // succeed, proving one rejection can't abort the live refresh.
-        if (scenario === 'live-partial')
-          return Promise.resolve({ ok: false, status: 403 });
-        // In the hang scenario the body never finishes: headers arrive,
-        // json() never resolves. The whole-operation deadline must still
-        // let fallback and the note run.
-        if (scenario === 'live-hang')
-          return Promise.resolve({ ok: true, json: () => new Promise(() => {}) });
-        return Promise.resolve({ ok: true, json: () => Promise.resolve([{ total: 10 }, { total: 20 }]) });
-      }
-      if (u.includes('/search/')) {
-        // In the mixed scenario the loop-author query fails while the
-        // rest succeed, so the strip mixes live and snapshot counts.
-        if (scenario === 'live-mixed' && u.includes('author'))
-          return Promise.resolve({ ok: false, status: 403 });
-        // The open-PRs query is the only one with is:open; keep its count
-        // small so the derived open-issues math stays positive.
-        const total = u.includes('is%3Aopen') ? 7 : 4242;
-        return Promise.resolve({ ok: true, json: () => Promise.resolve({ total_count: total }) });
-      }
-      if (u.endsWith('/repos/coe0718/diaktoros'))
-        return Promise.resolve({ ok: true, json: () => Promise.resolve({
-          stargazers_count: 11, forks_count: 3, open_issues_count: 50,
-          pushed_at: new Date(Date.now() - 5 * 60000).toISOString() }) });
-      return Promise.resolve({ ok: true, json: () => Promise.resolve({ tag_name: 'v9.9.9-test' }) });
-    }
-    return Promise.resolve({ ok: false, status: 403 });
-  }
-  if (url === 'data.json') {
-    // The shipped-snapshot scenario serves the real checked-in
-    // data.json (passed as argv[4]) instead of synthetic values, so
-    // the test proves the page actually uses the snapshot it ships.
-    if (scenario === 'live-fail-shipped-snapshot') {
-      return Promise.resolve({ ok: true, json: () => Promise.resolve(JSON.parse(process.argv[4])) });
-    }
-    if (scenario === 'live-fail-snapshot-ok' || scenario === 'live-mixed') {
-      return Promise.resolve({ ok: true, json: () => Promise.resolve(
-        { version: 'v1.2.3-test', loop_prs_merged: 7, prs_merged: 21,
-          issues_closed: 8, prs_open: 3, open_issues_count: 11,
-          stars: 5, forks: 2, commits_year: 345,
-          pushed_at: new Date(Date.now() - 90 * 60000).toISOString(),
-          generated: '2026-01-02' }) });
-    }
-    // Same snapshot with no generated key: the undated state the
-    // builder now creates when the activity fetch never succeeded.
-    // The page must read it as unknown, never as the baked-in date.
-    if (scenario === 'snapshot-undated') {
-      return Promise.resolve({ ok: true, json: () => Promise.resolve(
-        { version: 'v1.2.3-test', loop_prs_merged: 7, prs_merged: 21,
-          issues_closed: 8, prs_open: 3, open_issues_count: 11,
-          stars: 5, forks: 2, commits_year: 345,
-          pushed_at: new Date(Date.now() - 90 * 60000).toISOString() }) });
-    }
-    return Promise.resolve({ ok: false, status: 404 });
-  }
-  return Promise.reject(new Error('unexpected fetch: ' + url));
+// Every request the page makes, so a test can prove none reaches GitHub.
+const calls = [];
+global.fetch = (url, opts) => {
+  calls.push({ url: String(url), cache: opts && opts.cache });
+  if (mode === 'ok') return Promise.resolve({ ok: true, json: () => Promise.resolve(body) });
+  if (mode === 'http-error') return Promise.resolve({ ok: false, status: 404 });
+  if (mode === 'offline') return Promise.reject(new TypeError('Failed to fetch'));
+  if (mode === 'bad-json')
+    return Promise.resolve({ ok: true, json: () => Promise.reject(new SyntaxError('bad json')) });
+  if (mode === 'hang-headers') return new Promise(() => {});
+  if (mode === 'hang-body') return Promise.resolve({ ok: true, json: () => new Promise(() => {}) });
+  return Promise.reject(new Error('unknown mode ' + mode));
 };
-eval(pageScript);
-setTimeout(() => {
+function dump() {
   const out = {};
   for (const [k, v] of Object.entries(elements)) out[k] = v[0].textContent;
-  out['__note'] = noteEl.textContent;
-  out['__stale'] = staleBox.added.indexOf('stats-stale') !== -1;
+  out.__note = noteEl.textContent;
+  out.__stale = staleBox.added.indexOf('stats-stale') !== -1;
+  out.__calls = calls.slice();
+  return out;
+}
+eval(pageScript);
+// Before any answer: the checked-in values and the static note are on screen.
+const early = dump();
+setTimeout(() => {
+  const out = dump();
+  out.__early = early;
   console.log(JSON.stringify(out));
-  // The hang scenario's deadline is 10s; every other scenario settles
-  // immediately, so only it waits.
-}, scenario === 'live-hang' ? 11000 : 200);
+  process.exit(0);
+}, wait);
 """
+
+# A full, dated snapshot as build-data.py writes it.
+SNAPSHOT = {
+    "version": "v1.2.3-test", "version_url": "https://example.test/v1.2.3",
+    "released": "2026-01-01", "prs_merged": 2100, "loop_prs_merged": 700,
+    "issues_closed": 8000, "generated": "2026-01-02", "stars": 5, "forks": 2,
+    "open_issues_count": 11, "pushed_at": "2026-01-01T23:59:00Z", "prs_open": 3,
+    "commits_year": 345, "loop_share": "33%", "issues_open": 8,
+    "last_activity": "2026-01-01", "refreshed_at": "2026-01-02T08:00:00Z",
+}
+# What the page must show for SNAPSHOT.
+SHOWN = {"version": "v1.2.3-test", "prs_merged": "2,100", "loop_prs_merged": "700",
+         "issues_closed": "8,000", "stars": "5", "forks": "2", "prs_open": "3",
+         "commits_year": "345", "loop_share": "33%", "issues_open": "8",
+         "last_activity": "2026-01-01", "generated": "2026-01-02"}
+HARDCODED_KEYS = ["version", "loop_prs_merged", "issues_closed", "generated", "prs_merged",
+                  "loop_share", "prs_open", "issues_open", "commits_year", "last_activity",
+                  "stars", "forks"]
+UNAVAILABLE = "Statistics unavailable — showing last checked-in values"
+SOME_MISSING = " · some figures are the last checked-in values"
 
 
 def extract_refresh_script():
     html = (SITE / "index.html").read_text()
-    marker = "// Live numbers"
+    marker = "// Repository statistics from the snapshot"
     idx = html.find(marker)
     if idx == -1:
-        raise AssertionError("live-refresh script marker not found in index.html")
+        raise AssertionError("statistics script marker not found in index.html")
     start = html.rfind("<script>", 0, idx) + len("<script>")
     end = html.find("</script>", idx)
     return html[start:end]
@@ -324,7 +308,9 @@ def stale_fallbacks(html, data):
 
 
 class SiteRefreshTests(unittest.TestCase):
-    def run_scenario(self, scenario, extra_args=()):
+    def run_scenario(self, mode="ok", snapshot=None, wait=200):
+        """The page's own script against one answer for data.json; the shown
+        values, the note, the dimming, and every request the page made."""
         tmpdir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmpdir, True)
         script_path = pathlib.Path(tmpdir) / "page.js"
@@ -332,77 +318,168 @@ class SiteRefreshTests(unittest.TestCase):
         harness_path = pathlib.Path(tmpdir) / "harness.js"
         harness_path.write_text(HARNESS)
         proc = subprocess.run(
-            ["node", str(harness_path), str(script_path), scenario, *extra_args],
+            [NODE, str(harness_path), str(script_path), mode,
+             json.dumps(snapshot), str(wait)],
             capture_output=True, text=True, timeout=30)
         self.assertEqual(proc.returncode, 0, f"node harness failed: {proc.stderr}")
-        return json.loads(proc.stdout)
+        out = json.loads(proc.stdout)
+        # The one request any visit makes: the local snapshot, uncached.
+        # Nothing reaches api.github.com, whatever data.json answers.
+        self.assertEqual(out["__calls"], [{"url": "data.json", "cache": "no-store"}])
+        # A snapshot is dated, never live, and never stamped with today.
+        self.assertNotIn("live", out["__note"].lower())
+        self.assertNotEqual(out["generated"], datetime.now(timezone.utc).date().isoformat())
+        return out
 
-    @unittest.skipUnless(shutil.which("node"), "node unavailable")
-    def test_live_api_updates_stats(self):
-        out = self.run_scenario("live-ok")
-        self.assertEqual(out["version"], "v9.9.9-test")
-        self.assertEqual(out["loop_prs_merged"], "4,242")
-        self.assertEqual(out["issues_closed"], "4,242")
-        self.assertEqual(out["prs_merged"], "4,242")
-        self.assertEqual(out["loop_share"], "100%")
-        self.assertEqual(out["prs_open"], "7")
-        self.assertEqual(out["issues_open"], "43")
-        self.assertEqual(out["commits_year"], "30")
-        self.assertEqual(out["stars"], "11")
-        self.assertEqual(out["forks"], "3")
-        self.assertEqual(out["last_activity"], "5m ago")
-        # The harness stamps the UTC date; allow yesterday too so the test
-        # cannot flake if the run straddles 00:00:00Z.
-        today = datetime.now(timezone.utc).date()
-        self.assertIn(out["generated"],
-                      {today.isoformat(), (today - timedelta(days=1)).isoformat()})
+    def assertCheckedIn(self, out, keys):
+        for key in keys:
+            self.assertRegex(out[key], r"-test$", f"{key} should keep its checked-in value")
 
-    @unittest.skipUnless(shutil.which("node"), "node unavailable")
-    def test_api_failure_falls_back_to_snapshot(self):
-        out = self.run_scenario("live-fail-snapshot-ok")
-        self.assertEqual(out["version"], "v1.2.3-test")
-        self.assertEqual(out["loop_prs_merged"], "7")
-        self.assertEqual(out["issues_closed"], "8")
-        self.assertEqual(out["generated"], "2026-01-02")
-        # The added stat keys must also fall back to the snapshot,
-        # including the derived ones (share, open issues, relative time).
-        self.assertEqual(out["prs_merged"], "21")
-        self.assertEqual(out["loop_share"], "33%")
-        self.assertEqual(out["prs_open"], "3")
-        self.assertEqual(out["issues_open"], "8")
+    @unittest.skipUnless(NODE, "node unavailable")
+    def test_snapshot_fills_every_figure_with_its_date(self):
+        out = self.run_scenario(snapshot=SNAPSHOT)
+        for key, want in SHOWN.items():
+            self.assertEqual(out[key], want, key)
+        self.assertEqual(out["__note"], "Snapshot of 2026-01-02")
+        self.assertFalse(out["__stale"])
+
+    @unittest.skipUnless(NODE, "node unavailable")
+    def test_the_shipped_snapshot_is_shown_as_checked_in(self):
+        """The real data.json, as the page formats it: the release comes from the
+        snapshot, so every release redeploy moves it (Vex F1, PR #2485)."""
+        data = json.loads((SITE / "data.json").read_text())
+        out = self.run_scenario(snapshot=data)
+        for key, _ in hardcoded_fallbacks((SITE / "index.html").read_text()):
+            want = data[key]
+            self.assertEqual(out[key], f"{want:,}" if isinstance(want, int) else want, key)
+        self.assertEqual(out["version"], "v0.6.1")
+        self.assertEqual(out["__note"], "Snapshot of " + data["generated"])
+
+    @unittest.skipUnless(NODE, "node unavailable")
+    def test_derived_values_are_the_snapshots_not_recomputed(self):
+        # build-data.py derives the share, the open issues and the push day; the
+        # page shows them as stored, even where its inputs would say otherwise.
+        snap = dict(SNAPSHOT, loop_share="99%", issues_open=1234, open_issues_count=0,
+                    last_activity="2025-06-30", pushed_at="2026-01-01T23:59:00Z")
+        out = self.run_scenario(snapshot=snap)
+        self.assertEqual((out["loop_share"], out["issues_open"], out["last_activity"]),
+                         ("99%", "1,234", "2025-06-30"))
+        script = extract_refresh_script()
+        for computed in ("Date", "pushed_at", "open_issues_count", "Math.round"):
+            self.assertNotIn(computed, script)
+
+    @unittest.skipUnless(NODE, "node unavailable")
+    def test_missing_figures_keep_their_checked_in_values(self):
+        # Commit activity unavailable at build time with nothing to keep, and a
+        # snapshot written before the stars were recorded: the rest still shows.
+        snap = {k: v for k, v in SNAPSHOT.items() if k not in ("commits_year", "stars")}
+        out = self.run_scenario(snapshot=snap)
+        self.assertCheckedIn(out, ["commits_year", "stars"])
+        self.assertEqual((out["prs_merged"], out["version"]), ("2,100", "v1.2.3-test"))
+        self.assertEqual(out["__note"], "Snapshot of 2026-01-02" + SOME_MISSING)
+        self.assertFalse(out["__stale"])
+
+    @unittest.skipUnless(NODE, "node unavailable")
+    def test_values_the_page_cannot_show_keep_their_checked_in_values(self):
+        # A stored relative time ("just now" from before #3040) would stay on
+        # screen as long as the snapshot is served; a count must be a number.
+        snap = dict(SNAPSHOT, last_activity="just now", stars="11", prs_open=None,
+                    forks=[3], version="")
+        out = self.run_scenario(snapshot=snap)
+        self.assertCheckedIn(out, ["last_activity", "stars", "prs_open", "forks", "version"])
         self.assertEqual(out["commits_year"], "345")
+        self.assertEqual(out["__note"], "Snapshot of 2026-01-02" + SOME_MISSING)
+
+    @unittest.skipUnless(NODE, "node unavailable")
+    def test_an_undated_snapshot_says_its_date_is_unknown(self):
+        # Vex round 4, shadow #1775: never a blank date, and never the date
+        # baked into the page for figures it did not supply.
+        for generated in (None, "yesterday", "", 20260102):
+            snap = {k: v for k, v in SNAPSHOT.items() if k != "generated"}
+            if generated is not None:
+                snap["generated"] = generated
+            with self.subTest(generated=generated):
+                out = self.run_scenario(snapshot=snap)
+                self.assertEqual(out["prs_merged"], "2,100")
+                self.assertEqual(out["generated"], "unknown")
+                self.assertEqual(out["__note"], "Snapshot date unknown")
+                self.assertFalse(out["__stale"])
+
+    @unittest.skipUnless(NODE, "node unavailable")
+    def test_an_old_snapshot_shows_its_own_date(self):
+        # Kept through outages for a year: still dated by its commit count's
+        # day (``generated``), not by the later refresh stamp or today.
+        snap = dict(SNAPSHOT, generated="2020-01-01", refreshed_at="2026-12-01T00:00:00Z",
+                    error="OSError: API down")
+        out = self.run_scenario(snapshot=snap)
+        self.assertEqual(out["generated"], "2020-01-01")
+        self.assertEqual(out["__note"], "Snapshot of 2020-01-01")
         self.assertEqual(out["stars"], "5")
-        self.assertEqual(out["forks"], "2")
-        self.assertEqual(out["last_activity"], "1h ago")
 
-    @unittest.skipUnless(shutil.which("node"), "node unavailable")
-    def test_total_failure_preserves_hardcoded_values(self):
-        out = self.run_scenario("all-fail")
-        self.assertEqual(out["version"], "v0.0.0-test")
-        self.assertEqual(out["loop_prs_merged"], "0-test")
-        self.assertEqual(out["issues_closed"], "0-test")
-        self.assertEqual(out["generated"], "1970-01-01-test")
-        self.assertEqual(out["loop_share"], "0-test")
-        self.assertEqual(out["stars"], "0-test")
-        self.assertEqual(out["last_activity"], "0-test")
+    @unittest.skipUnless(NODE, "node unavailable")
+    def test_no_snapshot_dims_the_checked_in_values(self):
+        cases = [("http-error", None), ("offline", None), ("bad-json", None),
+                 ("ok", None), ("ok", [1, 2]), ("ok", "data"), ("ok", {}),
+                 ("ok", {"generated": "2026-01-02", "error": "x"})]
+        for mode, snap in cases:
+            with self.subTest(mode=mode, snapshot=snap):
+                out = self.run_scenario(mode, snap)
+                self.assertCheckedIn(out, HARDCODED_KEYS)
+                self.assertEqual(out["__note"], UNAVAILABLE)
+                self.assertTrue(out["__stale"])
 
-    @unittest.skipUnless(shutil.which("node"), "node unavailable")
-    def test_partial_endpoint_failure_does_not_abort_live_refresh(self):
-        # One API endpoint fails while the rest succeed (and the snapshot
-        # is unreachable): every other stat must still update from live.
-        out = self.run_scenario("live-partial")
-        self.assertEqual(out["version"], "v9.9.9-test")
-        self.assertEqual(out["prs_merged"], "4,242")
-        self.assertEqual(out["loop_prs_merged"], "4,242")
-        self.assertEqual(out["loop_share"], "100%")
-        self.assertEqual(out["issues_closed"], "4,242")
-        self.assertEqual(out["prs_open"], "7")
-        self.assertEqual(out["issues_open"], "43")
-        self.assertEqual(out["stars"], "11")
-        self.assertEqual(out["last_activity"], "5m ago")
-        # The failed endpoint keeps its hardcoded value; nothing else
-        # fills it in when the snapshot is unreachable too.
-        self.assertEqual(out["commits_year"], "0-test")
+    @unittest.skipUnless(NODE, "node unavailable")
+    def test_a_stalled_snapshot_never_holds_the_page(self):
+        # Vex, PR #1750 round 2: one deadline bounds headers and body alike.
+        # Until it passes, the checked-in values and the static note are what
+        # the visitor sees; after it, the note says the figures are unavailable.
+        deadline = int(re.search(r"DEADLINE_MS = (\d+);", extract_refresh_script())[1])
+        self.assertLessEqual(deadline, 5000)
+        for mode in ("hang-headers", "hang-body"):
+            with self.subTest(mode=mode):
+                out = self.run_scenario(mode, SNAPSHOT, wait=deadline + 500)
+                early = out["__early"]
+                self.assertCheckedIn(early, HARDCODED_KEYS)
+                self.assertEqual((early["__note"], early["__stale"]), ("static-note-test", False))
+                self.assertCheckedIn(out, HARDCODED_KEYS)
+                self.assertEqual(out["__note"], UNAVAILABLE)
+                self.assertTrue(out["__stale"])
+
+    def test_the_page_never_calls_the_github_api(self):
+        html = (SITE / "index.html").read_text()
+        self.assertNotIn("api.github.com", html)
+        script = extract_refresh_script()
+        self.assertEqual(re.findall(r"fetch\(([^,)]*)", script), ["'data.json'"])
+        for gone in ("relTime", "timedJson", "Live from GitHub", "Mixed sources", "live refresh"):
+            self.assertNotIn(gone, html)
+
+    def test_the_script_fills_every_key_the_page_shows(self):
+        html = (SITE / "index.html").read_text()
+        script = extract_refresh_script()
+        listed = re.search(r"var DISPLAY_KEYS = \[([^\]]*)\]", script)[1]
+        keys = set(re.findall(r"'(\w+)'", listed)) | {"generated"}
+        self.assertEqual(keys, {key for key, _ in hardcoded_fallbacks(html)})
+        self.assertEqual(keys, set(HARDCODED_KEYS))
+
+    def test_every_figure_holds_its_space_before_the_snapshot(self):
+        """Without JavaScript, or before data.json answers, every figure and the
+        note already show text, so loading the snapshot moves nothing; digits
+        are tabular, so a count of the same length keeps its width."""
+        html = (SITE / "index.html").read_text()
+        for key, text in hardcoded_fallbacks(html):
+            self.assertTrue(text and text.strip(), f"{key} has no checked-in text")
+        notes = re.findall(r'<p class="stats-freshness">(.*?)</p>', html)
+        self.assertEqual(len(notes), 2)
+        for note in notes:
+            self.assertRegex(note, r'<span class="stats-freshness-text">[^<]+</span>')
+            self.assertIn('<a href="https://github.com/coe0718/diaktoros">', note)
+        for rule in (".stat-num", ".strip-num"):
+            body = re.search(re.escape(rule) + r" \{([^}]*)\}", html)[1]
+            self.assertIn("font-variant-numeric: tabular-nums;", body)
+
+    def test_the_freshness_note_is_written_by_the_script(self):
+        self.assertIn("stats-freshness-text", extract_refresh_script())
+        self.assertIn("stats-stale", extract_refresh_script())
 
     def test_snapshot_covers_every_page_key(self):
         """Every data-site key in the HTML must exist in data.json,
@@ -442,22 +519,6 @@ class SiteRefreshTests(unittest.TestCase):
                     if key == "version"]
         self.assertEqual(versions, ["v0.6.1", "v0.6.1"],
                          "both pre-JS version displays (hero, stats) must read v0.6.1")
-
-    @unittest.skipUnless(shutil.which("node"), "node unavailable")
-    def test_live_failure_uses_shipped_snapshot_release(self):
-        """With the live API failing, the page must display the release
-        from the actual checked-in data.json — not the synthetic values
-        the other fallback tests use, and not the hardcoded paint. The
-        version proves it: the synthetic snapshot reads v1.2.3-test and
-        the hardcoded value v0.0.0-test, so only the real snapshot can
-        show v0.6.1 (Vex F1, PR #2485)."""
-        data = json.loads((SITE / "data.json").read_text())
-        out = self.run_scenario(
-            "live-fail-shipped-snapshot", [(SITE / "data.json").read_text()])
-        self.assertEqual(out["version"], "v0.6.1")
-        self.assertEqual(out["generated"], data["generated"])
-        self.assertEqual(out["generated"], "2026-11-03")
-        self.assertEqual(out["loop_prs_merged"], f'{data["loop_prs_merged"]:,}')
 
     def test_fallback_check_sees_attributes_after_data_site(self):
         """An element whose data-site is followed by another attribute must
@@ -598,96 +659,6 @@ class SiteRefreshTests(unittest.TestCase):
                 self.assertEqual(
                     hardcoded_fallbacks(f'<span data-site="stars">11{stray}999</span>'),
                     [("stars", "11999")])
-
-    def test_freshness_note_present(self):
-        """The proof strip's freshness note must exist in the HTML and
-        be written by the refresh script, so a stat the page could not
-        refresh never reads as current."""
-        html = (SITE / "index.html").read_text()
-        self.assertIn("stats-freshness", html)
-        self.assertIn("stats-freshness", extract_refresh_script())
-
-    def _note_today(self):
-        today = datetime.now(timezone.utc).date()
-        return {"Live from GitHub · refreshed " + today.isoformat(),
-                "Live from GitHub · refreshed " + (today - timedelta(days=1)).isoformat()}
-
-    @unittest.skipUnless(shutil.which("node"), "node unavailable")
-    def test_freshness_note_live(self):
-        out = self.run_scenario("live-ok")
-        self.assertIn(out["__note"], self._note_today())
-        self.assertFalse(out["__stale"])
-
-    @unittest.skipUnless(shutil.which("node"), "node unavailable")
-    def test_freshness_note_snapshot(self):
-        out = self.run_scenario("live-fail-snapshot-ok")
-        self.assertEqual(out["__note"], "Snapshot 2026-01-02 · live refresh unavailable")
-        self.assertFalse(out["__stale"])
-
-    @unittest.skipUnless(shutil.which("node"), "node unavailable")
-    def test_freshness_note_snapshot_undated(self):
-        # Vex round 4 + shadow #1775: a snapshot with no generated key
-        # must not render a blank date in the note, and the "Page
-        # updated" stamp must not keep the date baked into the HTML.
-        # Against the eb6a9ef page the note reads "Snapshot  · live
-        # refresh unavailable" and the stamp stays hardcoded.
-        out = self.run_scenario("snapshot-undated")
-        self.assertEqual(out["prs_merged"], "21")
-        self.assertEqual(out["commits_year"], "345")
-        self.assertEqual(out["__note"], "Showing last checked-in values · live refresh unavailable")
-        self.assertEqual(out["generated"], "unknown")
-        self.assertFalse(out["__stale"])
-
-    @unittest.skipUnless(shutil.which("node"), "node unavailable")
-    def test_freshness_note_mixed(self):
-        # Vex's repro, sharpened: every search endpoint answers except
-        # the loop-author query, so the strip mixes live and snapshot
-        # counts. The old any-endpoint-live rule called that "Live" and
-        # stamped today; both assertions fail against it.
-        out = self.run_scenario("live-mixed")
-        self.assertEqual(out["prs_merged"], "4,242")
-        self.assertEqual(out["loop_prs_merged"], "7")
-        self.assertEqual(out["loop_share"], "0%")
-        self.assertEqual(
-            out["__note"],
-            "Mixed sources: some counts are live from GitHub, others are from the 2026-01-02 snapshot")
-        self.assertFalse(out["__stale"])
-        self.assertEqual(out["generated"], "2026-01-02")
-
-    @unittest.skipUnless(shutil.which("node"), "node unavailable")
-    def test_freshness_note_partial_live_is_mixed(self):
-        # Shadow-filed #1756's evidence: commits_year stays hardcoded
-        # while the rest is live, so the page-wide claim is mixed, not
-        # live, and the stamp must not claim today either.
-        out = self.run_scenario("live-partial")
-        self.assertEqual(out["commits_year"], "0-test")
-        self.assertEqual(
-            out["__note"],
-            "Mixed sources: some counts are live from GitHub, others are from last checked-in values")
-        self.assertFalse(out["__stale"])
-        self.assertEqual(out["generated"], "1970-01-01-test")
-
-    @unittest.skipUnless(shutil.which("node"), "node unavailable")
-    def test_freshness_note_total_failure_dims(self):
-        out = self.run_scenario("all-fail")
-        self.assertEqual(out["__note"], "Statistics unavailable — showing last checked-in values")
-        self.assertTrue(out["__stale"])
-
-    @unittest.skipUnless(shutil.which("node"), "node unavailable")
-    def test_freshness_note_hang_falls_back(self):
-        # Vex round 2: a stalled body must not hang the page past
-        # fallback. The commit-activity body never resolves; after the
-        # 10s deadline the rest of the page must still be live, the
-        # stuck figure hardcoded, and the note mixed — not blank.
-        # Against the old header-cleared deadline the note never runs.
-        out = self.run_scenario("live-hang")
-        self.assertEqual(out["prs_merged"], "4,242")
-        self.assertEqual(out["commits_year"], "0-test")
-        self.assertEqual(
-            out["__note"],
-            "Mixed sources: some counts are live from GitHub, others are from last checked-in values")
-        self.assertFalse(out["__stale"])
-        self.assertEqual(out["generated"], "1970-01-01-test")
 
 
 if __name__ == "__main__":

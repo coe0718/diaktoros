@@ -466,6 +466,7 @@
     .stat { border-top: 2px solid var(--red); padding-top: 16px; }
     .stat-num {
       font-family: Georgia, "Times New Roman", serif;
+      font-variant-numeric: tabular-nums;
       font-size: clamp(34px, 4.5vw, 58px);
       line-height: 1;
       letter-spacing: -.02em;
@@ -536,6 +537,7 @@
     .strip-stat { border-top: 2px solid var(--red); padding-top: 14px; }
     .strip-num {
       font-family: Georgia, "Times New Roman", serif;
+      font-variant-numeric: tabular-nums;
       font-size: clamp(30px, 4vw, 50px);
       line-height: 1;
       letter-spacing: -.02em;
@@ -563,6 +565,7 @@
       letter-spacing: .08em;
       text-transform: uppercase;
     }
+    .stats-freshness a { text-decoration: underline; }
     .stats-stale { opacity: .6; }
     .proof-feature {
       display: flex;
@@ -817,8 +820,8 @@
         <div class="strip-stat"><div class="strip-num" data-site="prs_merged">991</div><div class="strip-label">PRs merged, total</div></div>
         <div class="strip-stat"><div class="strip-num" data-site="issues_closed">1,063</div><div class="strip-label">Issues closed</div></div>
       </div>
-      <p class="strip-note"><strong>Written by the loop</strong> means PRs authored by the fixer seat and merged, as a share of all merged PRs. Counts load live from the GitHub API on every visit; the checked-in snapshot fills any gap. On small screens the three most meaningful figures are shown.</p>
-      <p class="stats-freshness">Counts update live from GitHub on every visit; the checked-in snapshot fills gaps.</p>
+      <p class="strip-note"><strong>Written by the loop</strong> means PRs authored by the fixer seat and merged, as a share of all merged PRs. Counts are read from GitHub when the site is deployed, on every push to main and every release, and dated by the note below. On small screens the three most meaningful figures are shown.</p>
+      <p class="stats-freshness"><span class="stats-freshness-text">Snapshot from the last deployment</span> · <a href="https://github.com/coe0718/diaktoros">live figures on GitHub</a></p>
       <aside class="proof-feature" aria-label="Featured review cycle">
         <div>
           <strong>Three reviews. Two fixes. One adjudication.</strong>
@@ -1012,7 +1015,7 @@
           <div class="section-index">04 / In the wild</div>
           <h2 id="wild-title">Proof, not promises.</h2>
         </div>
-        <p class="section-intro">Diaktoros maintains itself the way it maintains your repo. The numbers below are read live from the repository when the API answers, and fall back to the checked-in snapshot otherwise — the freshness note above says which path supplied them.</p>
+        <p class="section-intro">Diaktoros maintains itself the way it maintains your repo. The numbers below are a snapshot of the repository taken at the last deployment; the note beneath them gives its date and links to GitHub for live figures.</p>
       </div>
       <div class="stats" role="list" aria-label="Repository statistics">
         <div class="stat" role="listitem"><div class="stat-num" data-site="loop_prs_merged">540</div><div class="stat-label">Fixer PRs merged</div></div>
@@ -1022,13 +1025,13 @@
         <div class="stat" role="listitem"><div class="stat-num" data-site="prs_open">1</div><div class="stat-label">PRs open now</div></div>
         <div class="stat" role="listitem"><div class="stat-num" data-site="issues_open">276</div><div class="stat-label">Issues open now</div></div>
         <div class="stat" role="listitem"><div class="stat-num" data-site="commits_year">1,368</div><div class="stat-label">Commits, last 12 months</div></div>
-        <div class="stat" role="listitem"><div class="stat-num stat-date" data-site="last_activity">just now</div><div class="stat-label">Last activity</div></div>
+        <div class="stat" role="listitem"><div class="stat-num stat-date" data-site="last_activity">2026-11-11</div><div class="stat-label">Last push</div></div>
         <div class="stat" role="listitem"><div class="stat-num" data-site="stars">11</div><div class="stat-label">Stars</div></div>
         <div class="stat" role="listitem"><div class="stat-num" data-site="forks">3</div><div class="stat-label">Forks</div></div>
         <div class="stat" role="listitem"><div class="stat-num" data-site="version">v0.6.1</div><div class="stat-label">Current release</div></div>
-        <div class="stat" role="listitem"><div class="stat-num stat-date" data-site="generated">2026-11-03</div><div class="stat-label">Page updated</div></div>
+        <div class="stat" role="listitem"><div class="stat-num stat-date" data-site="generated">2026-11-03</div><div class="stat-label">Figures as of</div></div>
       </div>
-      <p class="stats-freshness">Counts update live from GitHub on every visit; the checked-in snapshot fills gaps.</p>
+      <p class="stats-freshness"><span class="stats-freshness-text">Snapshot from the last deployment</span> · <a href="https://github.com/coe0718/diaktoros">live figures on GitHub</a></p>
       <div class="caught" id="caught" aria-labelledby="caught-title" hidden>
         <h3 id="caught-title">What the second opinion caught</h3>
         <p class="case-note">A second reviewer model, the shadow, reviews heads beside the reviewer. When it asks for changes the reviewer did not, the arbiter rules. These are the loop&rsquo;s own counts, published from its run ledger.</p>
@@ -1169,185 +1172,92 @@ hermes dk setup --repo "owner/repository"</code></pre>
 <script src="stats.js" defer></script>
 <script>
   (function () {
-    // Live numbers straight from the repository API on every page load:
-    // self-updating with no build step and no deploy wiring. Each endpoint
-    // is fetched independently, so one dead endpoint can't take down the
-    // rest; whatever is still missing falls back to the checked-in data.json
-    // snapshot, then to the hardcoded values.
-    var OWNER = 'coe0718', REPO = 'diaktoros';
-    var API = 'https://api.github.com';
-    var vals = {}, fresh = {}, src = {};
-    var snapOk = false, snapDate = '';
-    // Every count the page displays: the freshness note now appears in
-    // both the proof strip and the wild grid, so its claim must cover
-    // every figure, not just the strip's (shadow-filed #1756: a stale
-    // commits_year under a "Live" note is still a stale figure).
+    // Repository statistics from the snapshot the last deploy took:
+    // docs/site/build-data.py reads GitHub at build time, on every push to
+    // main and every published release, and keeps the previous snapshot
+    // when the API fails. The visitor's browser makes one local request
+    // (data.json) and none to GitHub, so no API outage or rate limit can
+    // stall the page. The figures are dated by the snapshot, never shown
+    // as live; the note links to GitHub for live ones. Whatever the
+    // snapshot lacks keeps the value checked into this page (#3040).
     var DISPLAY_KEYS = ['loop_prs_merged', 'loop_share', 'prs_merged', 'issues_closed',
                         'prs_open', 'issues_open', 'commits_year', 'last_activity',
                         'stars', 'forks', 'version'];
-    function num(n) {
-      return typeof n === 'number' ? n.toLocaleString('en-US') : n;
+    var COUNT_KEYS = ['loop_prs_merged', 'prs_merged', 'issues_closed', 'prs_open',
+                      'issues_open', 'commits_year', 'stars', 'forks'];
+    var DAY = /^\d{4}-\d{2}-\d{2}$/;
+    var DEADLINE_MS = 5000;
+    function shown(key, v) {
+      // The text a snapshot value displays as, or null when it can't be
+      // shown: counts are numbers, dates are absolute days (a stored
+      // relative time such as "just now" would go stale on screen).
+      if (COUNT_KEYS.indexOf(key) !== -1)
+        return typeof v === 'number' && isFinite(v) ? v.toLocaleString('en-US') : null;
+      if (key === 'last_activity') return typeof v === 'string' && DAY.test(v) ? v : null;
+      return typeof v === 'string' && v ? v : null;
     }
-    function set(key, val, raw, source) {
-      if (val === null || val === undefined) return;
-      vals[key] = raw !== undefined ? raw : val;
-      fresh[key] = true;
-      src[key] = source || 'hardcoded';
+    function put(key, text) {
       document.querySelectorAll('[data-site="' + key + '"]').forEach(function (el) {
-        el.textContent = val;
+        el.textContent = text;
       });
     }
-    function stalest(a, b) {
-      // A derived value is only as fresh as its stalest input.
-      var rank = { live: 2, snapshot: 1, hardcoded: 0 };
-      var ra = rank[a] === undefined ? 0 : rank[a];
-      var rb = rank[b] === undefined ? 0 : rank[b];
-      return ra <= rb ? (a || 'hardcoded') : (b || 'hardcoded');
-    }
-    function derive() {
-      // Computed from the raw numbers, whichever path supplied them.
-      if (typeof vals.prs_merged === 'number' && typeof vals.loop_prs_merged === 'number' && vals.prs_merged)
-        set('loop_share', Math.round(100 * vals.loop_prs_merged / vals.prs_merged) + '%', undefined,
-            stalest(src.prs_merged, src.loop_prs_merged));
-      if (typeof vals.open_issues_count === 'number' && typeof vals.prs_open === 'number')
-        set('issues_open', num(vals.open_issues_count - vals.prs_open), undefined,
-            stalest(src.open_issues_count, src.prs_open));
-      if (vals.pushed_at) set('last_activity', relTime(vals.pushed_at), undefined, src.pushed_at);
-    }
-    function relTime(iso) {
-      var ms = Date.now() - new Date(iso).getTime();
-      if (!(ms >= 0)) return null;
-      var m = Math.floor(ms / 60000);
-      if (m < 1) return 'just now';
-      if (m < 60) return m + 'm ago';
-      var h = Math.floor(m / 60);
-      if (h < 24) return h + 'h ago';
-      var d = Math.floor(h / 24);
-      if (d < 30) return d + 'd ago';
-      var mo = Math.floor(d / 30);
-      if (mo < 12) return mo + 'mo ago';
-      return Math.floor(mo / 12) + 'y ago';
-    }
-    function timedJson(url, opts) {
-      // One deadline for the whole operation — headers AND body.
-      // Clearing the timer when headers arrived left a stalled body
-      // hanging the page past fallback (Vex, PR #1750 round 2), and the
-      // no-AbortController path had no deadline at all. The race bounds
-      // both: the timer aborts (when a controller exists) and rejects.
-      var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      var timer;
-      var timeout = new Promise(function (_, reject) {
-        timer = setTimeout(function () {
-          if (ctrl) ctrl.abort();
-          reject(new Error('timeout'));
-        }, 10000);
+    function note(text, stale) {
+      document.querySelectorAll('.stats-freshness-text').forEach(function (el) {
+        el.textContent = text;
       });
-      var o = {};
-      for (var k in (opts || {})) o[k] = opts[k];
-      if (ctrl) o.signal = ctrl.signal;
-      var attempt = fetch(url, o).then(function (r) {
-        if (!r.ok) throw new Error('http ' + r.status);
-        return r.json();
-      });
-      return Promise.race([attempt, timeout]).then(function (v) {
-        clearTimeout(timer);
-        return v;
-      }, function (e) {
-        clearTimeout(timer);
-        throw e;
-      });
-    }
-    function get(path) {
-      return timedJson(API + path, { headers: { 'Accept': 'application/vnd.github+json' } });
-    }
-    function soft(promise) {
-      return promise.catch(function () { return null; });
-    }
-    function live() {
-      var q = encodeURIComponent;
-      return Promise.all([
-        soft(get('/repos/' + OWNER + '/' + REPO)).then(function (r) {
-          if (!r) return;
-          set('stars', num(r.stargazers_count), undefined, 'live');
-          set('forks', num(r.forks_count), undefined, 'live');
-          set('open_issues_count', r.open_issues_count, undefined, 'live');
-          set('pushed_at', r.pushed_at, undefined, 'live');
-        }),
-        soft(get('/repos/' + OWNER + '/' + REPO + '/releases/latest')).then(function (r) {
-          if (r) set('version', r.tag_name, undefined, 'live');
-        }),
-        soft(get('/search/issues?q=' + q('repo:' + OWNER + '/' + REPO + ' type:pr is:merged') + '&per_page=1')).then(function (r) {
-          if (r) set('prs_merged', num(r.total_count), r.total_count, 'live');
-        }),
-        soft(get('/search/issues?q=' + q('repo:' + OWNER + '/' + REPO + ' type:pr is:merged author:drey-coe1') + '&per_page=1')).then(function (r) {
-          if (r) set('loop_prs_merged', num(r.total_count), r.total_count, 'live');
-        }),
-        soft(get('/search/issues?q=' + q('repo:' + OWNER + '/' + REPO + ' type:issue is:closed') + '&per_page=1')).then(function (r) {
-          if (r) set('issues_closed', num(r.total_count), undefined, 'live');
-        }),
-        soft(get('/search/issues?q=' + q('repo:' + OWNER + '/' + REPO + ' type:pr is:open') + '&per_page=1')).then(function (r) {
-          if (r) set('prs_open', num(r.total_count), r.total_count, 'live');
-        }),
-        soft(get('/repos/' + OWNER + '/' + REPO + '/stats/commit_activity')).then(function (weeks) {
-          if (!Array.isArray(weeks) || !weeks.length) return;
-          var total = weeks.reduce(function (a, w) { return a + (w.total || 0); }, 0);
-          set('commits_year', num(total), total, 'live');
-        })
-      ]).then(function () {
-        derive();
-      });
-    }
-    function updateFreshness() {
-      // The freshness claim follows every displayed count, not whether
-      // any endpoint at all answered: one live endpoint must not bless
-      // snapshot counts as current, and the "Page updated" stamp must
-      // not claim today for a snapshot either — nor keep the date
-      // baked into the HTML when the snapshot itself is undated.
-      var today = new Date().toISOString().slice(0, 10);
-      var sources = DISPLAY_KEYS.map(function (k) { return src[k] || 'hardcoded'; });
-      var allLive = sources.every(function (s) { return s === 'live'; });
-      var allSnapshot = sources.every(function (s) { return s === 'snapshot'; });
-      var allHardcoded = sources.every(function (s) { return s === 'hardcoded'; });
-      if (allLive) set('generated', today);
-      else if (snapOk && snapDate) set('generated', snapDate);
-      // An undated snapshot must not keep the baked-in date: unknown
-      // is explicit, a stale hardcoded date is a claim (Vex round 4,
-      // shadow #1775).
-      else if (snapOk) set('generated', 'unknown');
-      var notes = document.querySelectorAll('.stats-freshness');
-      if (!notes.length) return;
-      var text;
-      if (allLive) text = 'Live from GitHub · refreshed ' + today;
-      else if (allSnapshot) text = snapDate
-        ? 'Snapshot ' + snapDate + ' · live refresh unavailable'
-        : 'Showing last checked-in values · live refresh unavailable';
-      else if (allHardcoded) text = 'Statistics unavailable — showing last checked-in values';
-      else text = 'Mixed sources: some counts are live from GitHub, others are from ' +
-        (snapDate ? 'the ' + snapDate + ' snapshot' : 'last checked-in values');
-      notes.forEach(function (el) { el.textContent = text; });
-      if (allHardcoded) {
+      if (stale) {
         document.querySelectorAll('.stats, .strip-stats').forEach(function (el) {
           el.classList.add('stats-stale');
         });
       }
     }
     function snapshot() {
-      return timedJson('data.json', { cache: 'no-store' }).then(function (d) {
-        var COUNT_KEYS = ['stars', 'forks', 'prs_merged', 'loop_prs_merged',
-                          'issues_closed', 'prs_open', 'issues_open', 'commits_year'];
-        Object.keys(d).forEach(function (k) {
-          if (fresh[k]) return;
-          if (COUNT_KEYS.indexOf(k) !== -1 && typeof d[k] === 'number')
-            set(k, num(d[k]), d[k], 'snapshot');
-          else
-            set(k, d[k], undefined, 'snapshot');
-        });
-        derive();
-        snapOk = true;
-        if (d.generated) snapDate = d.generated;
+      // One deadline for headers and body alike, so a stalled response
+      // can't leave the note undecided; the checked-in values are on
+      // screen the whole time.
+      var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      var timer;
+      var deadline = new Promise(function (_, reject) {
+        timer = setTimeout(function () {
+          if (ctrl) ctrl.abort();
+          reject(new Error('timeout'));
+        }, DEADLINE_MS);
+      });
+      var opts = { cache: 'no-store' };
+      if (ctrl) opts.signal = ctrl.signal;
+      var read = fetch('data.json', opts).then(function (r) {
+        if (!r.ok) throw new Error('http ' + r.status);
+        return r.json();
+      });
+      return Promise.race([read, deadline]).then(function (d) {
+        clearTimeout(timer);
+        return d;
+      }, function (e) {
+        clearTimeout(timer);
+        throw e;
       });
     }
-    live().then(snapshot).then(updateFreshness, updateFreshness);
+    function apply(d) {
+      if (!d || typeof d !== 'object' || Array.isArray(d)) throw new Error('not a snapshot');
+      var found = {}, missing = 0;
+      DISPLAY_KEYS.forEach(function (k) {
+        var text = shown(k, d[k]);
+        if (text === null) missing++;
+        else found[k] = text;
+      });
+      if (missing === DISPLAY_KEYS.length) throw new Error('no figures in the snapshot');
+      Object.keys(found).forEach(function (k) { put(k, found[k]); });
+      // The snapshot's own date, never today's: an undated snapshot says
+      // so rather than keep the date baked into the page.
+      var dated = typeof d.generated === 'string' && DAY.test(d.generated);
+      put('generated', dated ? d.generated : 'unknown');
+      var text = dated ? 'Snapshot of ' + d.generated : 'Snapshot date unknown';
+      if (missing) text += ' · some figures are the last checked-in values';
+      note(text, false);
+    }
+    snapshot().then(apply).catch(function () {
+      note('Statistics unavailable — showing last checked-in values', true);
+    });
   }());
 </script>
 </body>
