@@ -376,7 +376,7 @@ def _print_held(loop: dict, pr: int, report: dict) -> None:
             if row["state"] != "failed" or row["write"] is None]
     blockers = list(report["blockers"]) + [
         f"isolated {row['seat']} turn {row['state']} at this head — "
-        f"{row['error'] or 'no reason recorded'}" for row in held]
+        f"{row['error'] or 'no reason recorded'}" for row in held] + _seats_held(loop, pr)
     for text in blockers:
         print(f"  {'blocked:':<12}{text}")
     if not blockers:
@@ -387,6 +387,19 @@ def _print_held(loop: dict, pr: int, report: dict) -> None:
     for row in sorted(newest.values(), key=held.index) or [None]:
         print(f"  {'next:':<12}" + (views.next_step(row, loop["id"]) if row
                                     else report['next']['action']))
+
+
+def _seats_held(loop: dict, pr: int | None) -> list[str]:
+    """Each seat a queued turn of this PR (any PR without one) waits for, that uncertain turns
+    help fill, named with how to settle them (#1927): a full seat starts no turn however long
+    it waits, and nothing else says why."""
+    from .. import seat_holds
+    from ..run_supervisor import views
+
+    ledger = _ledger_path()
+    queue = views.pending_view(ledger, loop["repo"]) or [] if ledger.exists() else []
+    seats = dict.fromkeys(row["seat"] for row in queue if pr is None or row["pr"] == pr)
+    return [line for seat in seats if (line := seat_holds.full_seat(loop, ledger, seat))]
 
 
 def _print_ledger_runs(loop: dict, pr: int | None, prefix: str, limit: int) -> list[dict]:
@@ -402,6 +415,9 @@ def _print_ledger_runs(loop: dict, pr: int | None, prefix: str, limit: int) -> l
         if pr is None or row["pr"] == pr:
             print(f"{prefix}queue {place} of {len(queue)}: {row['seat']} #{row['pr']} "
                   f"@ {str(row['head'])[:7]} — {row['why']}")
+    if pr is None:
+        for line in _seats_held(loop, None):          # explain names it as a blocker
+            print(f"{prefix}held: {line}")
     # A run (not an uncertain one) on a PR the watchdog's fresh listing shows closed is history
     # (#723, #1364): left out before the cap, read apart uncapped to be counted (#2730), never re-armed.
     listing = views.fresh_listing(views.open_listing(loop))

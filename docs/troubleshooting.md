@@ -265,6 +265,10 @@ claim is released: the seat may send the review again in the same turn, and othe
 ends `failed`, is retried, and the next event re-arms it. A read-back by the review's ID that
 GitHub answers 404 just after the POST is tried again for about a minute, then the PR's review
 list is read for that ID. Only reviews the host can't read keep the run uncertain.
+An uncertain run keeps its seat's slot in its repo until it is reconciled, so with every slot
+held, other PRs' turns of that seat wait. `explain` of a waiting PR and `status` name the
+uncertain runs that fill the seat, with the reconcile command, and the uncertain notice says the
+run holds a slot.
 **Action:** preserve evidence, inspect exact external state, establish no worker remains,
 then reconcile. Never retry, redeliver repeatedly, delete locks or reset the ledger.
 

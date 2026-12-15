@@ -267,6 +267,8 @@ class OperatorNotices:
                     f"`hermes dk retry --loop {loop_id} --pr {row['pr']} --seat {row['seat']}` "
                     f"(or `python -m diaktoros.run_supervisor retry DB {row['id']}`); a "
                     "redelivered webhook for this head also re-arms it.")
+        if current['state'] == 'uncertain':
+            head += OperatorNotices._holds_note(row)
         return (head + f" Possible external write ({wrote}). "
                 "Do not replay this turn or release its seat based on a lease alone. "
                 "Inspect the worker PID and external GitHub writes; use "
@@ -279,6 +281,17 @@ class OperatorNotices:
                    "inspects GitHub and finishes only the missing stage (never pushes); "
                    f"a maintainer may reply `continue {row['id']}`."
                    if row['seat'] == 'issue_fixer' else ""))
+
+    @staticmethod
+    def _holds_note(row) -> str:
+        """That the uncertain run keeps one of its seat's slots (#1927), with the seat's size
+        when its loop's config can be read."""
+        from .. import config, seat_holds
+        try:
+            loop = config.by_repo(row['repo']) or {}
+        except Exception:
+            loop = {}
+        return seat_holds.holds_note(loop, row['seat'])
 
     def notify(self, deliver) -> int:
         """One bounded alert per failed/uncertain run, retried if delivery fails.

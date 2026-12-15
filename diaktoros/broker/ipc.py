@@ -723,7 +723,7 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
         from ..review_receipt import ReceiptLedger, submit
         ledger = ReceiptLedger(self.scope.ledger_db, self.scope.run_id,
                                self.scope.generation)
-        from ..review_receipt import ReviewedPrIneligible
+        from ..review_receipt import ReviewedPrIneligible, ReviewPostUnconfirmed
         from ..review_readback import ReviewNotPosted
         try:
             result = submit(self._loop, self.scope, ledger, verdict, body)
@@ -743,6 +743,10 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
                     self.scope.run_id, exc.reason)
             except Exception as persistence_error:
                 raise ProtocolError(REVIEW_POSTED_UNRECORDED) from persistence_error
+            raise
+        except ReviewPostUnconfirmed as exc:
+            # #1927: the run's error, and so its notice, names what the read-back found.
+            self.refusal = f"review outcome uncertain: {exc.reason}"[:400]
             raise
         self.retry_reason = ""
         return self._write_done('review', body, result)

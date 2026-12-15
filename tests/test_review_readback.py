@@ -122,6 +122,18 @@ class BrokerAnswerTests(unittest.TestCase):
         self.assertFalse(b.completed)
         self.assertFalse(isinstance(caught.exception, broker.BrokerDenied))
 
+    def test_an_uncertain_post_is_the_runs_refusal(self):
+        b = object.__new__(broker_ipc.RunBroker)
+        b._loop, b._used, b.retry_reason, b.completed, b.refusal = {}, True, '', False, ''
+        b.scope = mock.Mock(ledger_db='db', run_id='r', generation='g')
+        why = 'exact-ID readback failed'
+        with mock.patch.object(review_receipt, 'ReceiptLedger'), \
+                mock.patch.object(review_receipt, 'submit',
+                                  side_effect=review_receipt.ReviewPostUnconfirmed(why)):
+            with self.assertRaises(review_receipt.ReviewPostUnconfirmed):
+                b._submit_review('APPROVE', 'body')
+        self.assertEqual(b.refusal, 'review outcome uncertain: ' + why)
+
 
 if __name__ == '__main__':
     unittest.main()
