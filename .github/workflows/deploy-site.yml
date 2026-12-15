@@ -9,8 +9,11 @@ name: Deploy site to Pages
 # page from docs/site/ laid over the root.
 #
 # The launch page's figures (docs/site/data.json: release, stars, PR counts) are refreshed by
-# docs/site/build-data.py at build time, into the artifact only: nothing is committed back. The
-# page shows them as a dated snapshot and makes no GitHub request from the browser (#3040). The "New in v0.x" section is hand-written prose and stays manual.
+# docs/site/build-data.py at build time, into the artifact only: nothing is committed back.
+# docs/site/render-stats.py then writes that snapshot into the page's HTML, so the deployed page
+# shows it, dated, before its script runs and without JavaScript; the checked-in page says its
+# figures are the checked-in ones. The browser makes no GitHub request (#3040). The "New in
+# v0.x" section is hand-written prose and stays manual.
 
 on:
   push:
@@ -86,6 +89,12 @@ jobs:
         with:
           path: ${{ runner.temp }}/site-data
           key: site-data-${{ github.run_id }}-${{ github.run_attempt }}
+      # The figures and note in the HTML itself are the snapshot just kept, not the checked-in
+      # ones. Never fatal: on any failure the page keeps its checked-in figures and says so.
+      - name: Render the snapshot into the launch page
+        run: python3 docs/site/render-stats.py
+        timeout-minutes: 1
+        continue-on-error: true
       - uses: actions/jekyll-build-pages@v1
         with:
           source: ./

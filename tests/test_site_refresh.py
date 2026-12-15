@@ -16,7 +16,6 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from datetime import datetime, timezone
 from html.parser import HTMLParser
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -29,6 +28,16 @@ const pageScript = fs.readFileSync(process.argv[2], 'utf8');
 const mode = process.argv[3];
 const body = JSON.parse(process.argv[4]);
 const wait = Number(process.argv[5]);
+// The harness clock: noon UTC on the given day, or the real clock when none is given.
+const today = process.argv[6];
+if (today) {
+  const RealDate = Date;
+  const fixed = RealDate.parse(today + 'T12:00:00Z');
+  global.Date = class extends RealDate {
+    constructor(...args) { if (args.length) super(...args); else super(fixed); }
+    static now() { return fixed; }
+  };
+}
 // Stand-ins for the checked-in values baked into the HTML.
 const HARDCODED = { version: 'v0.0.0-test', loop_prs_merged: '0-test',
                     issues_closed: '0-test', generated: '1970-01-01-test',
@@ -75,6 +84,7 @@ function dump() {
   out.__note = noteEl.textContent;
   out.__stale = staleBox.added.indexOf('stats-stale') !== -1;
   out.__calls = calls.slice();
+  out.__today = new Date().toISOString().slice(0, 10);
   return out;
 }
 eval(pageScript);
@@ -105,7 +115,8 @@ SHOWN = {"version": "v1.2.3-test", "prs_merged": "2,100", "loop_prs_merged": "70
 HARDCODED_KEYS = ["version", "loop_prs_merged", "issues_closed", "generated", "prs_merged",
                   "loop_share", "prs_open", "issues_open", "commits_year", "last_activity",
                   "stars", "forks"]
-UNAVAILABLE = "Statistics unavailable — showing last checked-in values"
+UNAVAILABLE = "Statistics unavailable — showing the figures this page was built with"
+HARDCODED_GENERATED = "1970-01-01-test"  # the harness's stand-in for the page's own date
 SOME_MISSING = " · some figures are the last checked-in values"
 
 
@@ -308,9 +319,10 @@ def stale_fallbacks(html, data):
 
 
 class SiteRefreshTests(unittest.TestCase):
-    def run_scenario(self, mode="ok", snapshot=None, wait=200):
+    def run_scenario(self, mode="ok", snapshot=None, wait=200, today=""):
         """The page's own script against one answer for data.json; the shown
-        values, the note, the dimming, and every request the page made."""
+        values, the note, the dimming, and every request the page made.
+        ``today`` (YYYY-MM-DD) sets the harness clock, which is real otherwise."""
         tmpdir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmpdir, True)
         script_path = pathlib.Path(tmpdir) / "page.js"
@@ -319,16 +331,27 @@ class SiteRefreshTests(unittest.TestCase):
         harness_path.write_text(HARNESS)
         proc = subprocess.run(
             [NODE, str(harness_path), str(script_path), mode,
-             json.dumps(snapshot), str(wait)],
+             json.dumps(snapshot), str(wait), today],
             capture_output=True, text=True, timeout=30)
         self.assertEqual(proc.returncode, 0, f"node harness failed: {proc.stderr}")
         out = json.loads(proc.stdout)
         # The one request any visit makes: the local snapshot, uncached.
         # Nothing reaches api.github.com, whatever data.json answers.
         self.assertEqual(out["__calls"], [{"url": "data.json", "cache": "no-store"}])
-        # A snapshot is dated, never live, and never stamped with today.
+        if today:
+            self.assertEqual(out["__today"], today, "the harness clock was not set")
+        # A snapshot is dated, never live, and dated by itself: the date shown
+        # is the snapshot's own (or "unknown"), never the clock's (Vex, PR #3119
+        # r1 F2: asserting "not today" failed on the day a snapshot was taken).
         self.assertNotIn("live", out["__note"].lower())
-        self.assertNotEqual(out["generated"], datetime.now(timezone.utc).date().isoformat())
+        if out["__note"] == UNAVAILABLE:
+            self.assertEqual(out["generated"], HARDCODED_GENERATED)
+        else:
+            generated = snapshot.get("generated") if isinstance(snapshot, dict) else None
+            dated = isinstance(generated, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", generated)
+            self.assertEqual(out["generated"], generated if dated else "unknown")
+            self.assertTrue(out["__note"].startswith(
+                "Snapshot of " + generated if dated else "Snapshot date unknown"), out["__note"])
         return out
 
     def assertCheckedIn(self, out, keys):
@@ -354,6 +377,19 @@ class SiteRefreshTests(unittest.TestCase):
             self.assertEqual(out[key], f"{want:,}" if isinstance(want, int) else want, key)
         self.assertEqual(out["version"], "v0.6.1")
         self.assertEqual(out["__note"], "Snapshot of " + data["generated"])
+
+    @unittest.skipUnless(NODE, "node unavailable")
+    def test_a_snapshot_shown_on_its_own_day_passes(self):
+        """Vex, PR #3119 r1 F2: on the day a snapshot was taken (every January 2
+        for SNAPSHOT, and the day a deploy refreshes data.json), its date is
+        today's, and the page is still right to show it."""
+        shipped = json.loads((SITE / "data.json").read_text())
+        for snap in (SNAPSHOT, shipped):
+            with self.subTest(generated=snap["generated"]):
+                out = self.run_scenario(snapshot=snap, today=snap["generated"])
+                self.assertEqual(out["__today"], snap["generated"])
+                self.assertEqual(out["generated"], snap["generated"])
+                self.assertEqual(out["__note"], "Snapshot of " + snap["generated"])
 
     @unittest.skipUnless(NODE, "node unavailable")
     def test_derived_values_are_the_snapshots_not_recomputed(self):

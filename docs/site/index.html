@@ -820,8 +820,8 @@
         <div class="strip-stat"><div class="strip-num" data-site="prs_merged">991</div><div class="strip-label">PRs merged, total</div></div>
         <div class="strip-stat"><div class="strip-num" data-site="issues_closed">1,063</div><div class="strip-label">Issues closed</div></div>
       </div>
-      <p class="strip-note"><strong>Written by the loop</strong> means PRs authored by the fixer seat and merged, as a share of all merged PRs. Counts are read from GitHub when the site is deployed, on every push to main and every release, and dated by the note below. On small screens the three most meaningful figures are shown.</p>
-      <p class="stats-freshness"><span class="stats-freshness-text">Snapshot from the last deployment</span> · <a href="https://github.com/coe0718/diaktoros">live figures on GitHub</a></p>
+      <p class="strip-note"><strong>Written by the loop</strong> means PRs authored by the fixer seat and merged, as a share of all merged PRs. Counts are read from GitHub when the site is deployed, on every push to main and every release; the note below says which figures these are. On small screens the three most meaningful figures are shown.</p>
+      <p class="stats-freshness"><span class="stats-freshness-text">Figures checked in with this page</span> · <a href="https://github.com/coe0718/diaktoros">live figures on GitHub</a></p>
       <aside class="proof-feature" aria-label="Featured review cycle">
         <div>
           <strong>Three reviews. Two fixes. One adjudication.</strong>
@@ -1015,7 +1015,7 @@
           <div class="section-index">04 / In the wild</div>
           <h2 id="wild-title">Proof, not promises.</h2>
         </div>
-        <p class="section-intro">Diaktoros maintains itself the way it maintains your repo. The numbers below are a snapshot of the repository taken at the last deployment; the note beneath them gives its date and links to GitHub for live figures.</p>
+        <p class="section-intro">Diaktoros maintains itself the way it maintains your repo. The numbers below are a snapshot of the repository, dated by the last of them; the note beneath them says which snapshot it is, and links to GitHub for live figures.</p>
       </div>
       <div class="stats" role="list" aria-label="Repository statistics">
         <div class="stat" role="listitem"><div class="stat-num" data-site="loop_prs_merged">540</div><div class="stat-label">Fixer PRs merged</div></div>
@@ -1031,7 +1031,7 @@
         <div class="stat" role="listitem"><div class="stat-num" data-site="version">v0.6.1</div><div class="stat-label">Current release</div></div>
         <div class="stat" role="listitem"><div class="stat-num stat-date" data-site="generated">2026-11-03</div><div class="stat-label">Figures as of</div></div>
       </div>
-      <p class="stats-freshness"><span class="stats-freshness-text">Snapshot from the last deployment</span> · <a href="https://github.com/coe0718/diaktoros">live figures on GitHub</a></p>
+      <p class="stats-freshness"><span class="stats-freshness-text">Figures checked in with this page</span> · <a href="https://github.com/coe0718/diaktoros">live figures on GitHub</a></p>
       <div class="caught" id="caught" aria-labelledby="caught-title" hidden>
         <h3 id="caught-title">What the second opinion caught</h3>
         <p class="case-note">A second reviewer model, the shadow, reviews heads beside the reviewer. When it asks for changes the reviewer did not, the arbiter rules. These are the loop&rsquo;s own counts, published from its run ledger.</p>
@@ -1180,6 +1180,9 @@ hermes dk setup --repo "owner/repository"</code></pre>
     // stall the page. The figures are dated by the snapshot, never shown
     // as live; the note links to GitHub for live ones. Whatever the
     // snapshot lacks keeps the value checked into this page (#3040).
+    // docs/site/render-stats.py writes the same snapshot into this HTML
+    // at deploy, so the figures and note are there before this runs and
+    // without JavaScript; checked in, the note says they are this page's.
     var DISPLAY_KEYS = ['loop_prs_merged', 'loop_share', 'prs_merged', 'issues_closed',
                         'prs_open', 'issues_open', 'commits_year', 'last_activity',
                         'stars', 'forks', 'version'];
@@ -1256,7 +1259,7 @@ hermes dk setup --repo "owner/repository"</code></pre>
       note(text, false);
     }
     snapshot().then(apply).catch(function () {
-      note('Statistics unavailable — showing last checked-in values', true);
+      note('Statistics unavailable — showing the figures this page was built with', true);
     });
   }());
 </script>
