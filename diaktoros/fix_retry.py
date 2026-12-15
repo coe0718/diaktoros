@@ -2,7 +2,9 @@
 
 A fix turn that reached the step-cap nudge (#554) and ended without a write (no push, no answers,
 no dispute; at most a note, ``fixer_notes``) leaves its change request standing with nobody to
-move it: no review is owed, and ``fix_rescue`` never re-runs a turn that ran (#2773). The sweep
+move it: no review is owed, and ``fix_rescue`` never re-runs a turn that ran (#2773). Except on
+a sweep loop (``config.sweep_ingress``), where it queues none and the ``failed`` notice names
+``hermes dk unstick`` instead (#3106), the sweep
 queues one more fix turn at that head under its own turn key, pinned to the change request the
 first one answered (``runs.verdict_id``, written at its launch), while that is still the latest
 effective verdict there and the fixer's daily turn cap has room. The claim and the launch check
