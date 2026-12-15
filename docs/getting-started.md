@@ -62,7 +62,7 @@ With the plugin installed, one command runs the reviewer once on a pull request 
 hermes dk start
 ```
 
-`start` checks the host, asks for the repository and the token, shows the open pull requests to pick from, prints the review, and then offers the next step: a loop that only reviews your pull requests, which needs one more thing, a second GitHub account's token for the reviewer (see [`start`](commands.md#start)). Saying no is a normal ending. The same turn without the questions is `try`:
+`start` checks the host, asks for the repository and the token, shows the open pull requests to pick from, prints the review, and then offers the next step: a loop that only reviews your pull requests, which needs one more thing, a second GitHub account's token for the reviewer (see [`start`](commands.md#start)). Once that loop is running it offers one more: a fixer for it, which needs a third account's token and a second Hermes profile, and pushes nothing until you turn fixer pushes on. Saying no at any step is a normal ending. The same turn without the questions is `try`:
 
 ```bash
 GH_TOKEN=... hermes dk try --repo "<owner>/<repository>" --pr <number>

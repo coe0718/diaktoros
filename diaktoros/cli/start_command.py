@@ -163,8 +163,19 @@ def cmd_start(args) -> int:
     if code and not args.yes and sys.stdin.isatty():
         start_resume.note()              # what a run that stopped short left for the next
     if stopped:
-        print("\nStopped. Nothing was posted to GitHub, and nothing was installed by this command.")
+        print("\n" + _stopped(getattr(args, "dk_loop", "")))
     return code
+
+
+def _stopped(lid: str) -> str:
+    """What an interrupt leaves. Once the review step has begun installing its loop, nothing
+    here can say what is there (review of #3111, F3): the loop may be installed, live and
+    reviewing, with or without a fixer. So it says where to look, and no more."""
+    if not lid:
+        return "Stopped. Nothing was posted to GitHub, and nothing was installed by this command."
+    return (f"Stopped. This command had begun installing or changing the loop [{lid}], and it "
+            "may be installed and reviewing now, with or without a fixer: `hermes dk status "
+            f"--loop {lid}` says what is there. To stop it: `hermes dk arm --loop {lid} --pause`.")
 
 
 def _start(args, interactive: bool) -> int:
@@ -217,4 +228,5 @@ def _start(args, interactive: bool) -> int:
         if interactive:
             start_resume.forget()        # the step worked: nothing is left to pick up
         # Inside the scratch directory: the next step reads the token ``try`` was given.
-        return start_review.offer(args, answers, token, scratch, redact, interactive)
+        return start_review.offer(args, answers, token, scratch, redact, interactive,
+                                  settings)
