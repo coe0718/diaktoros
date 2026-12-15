@@ -212,7 +212,7 @@ class SweepDeliversIt(fg.Base):
         self.sweep([])
         self.assertEqual(len(self.kicks), 1, "decided: not delivered again")
 
-    def carried_sweep(self, parent=OLD, marked=True, fire=None):
+    def carried_sweep(self, parent=OLD, marked=True, fire=None, age=0.0):
         """One sweep after the open-behind step merged the base into OLD (the PR is now at
         ``fg.HEAD``, a merge whose first parent is ``parent``) and could not record the review
         owed there: the only debt is the gate's, at OLD."""
@@ -225,6 +225,9 @@ class SweepDeliversIt(fg.Base):
             return real_api(loop, path, *a, **k)
         if marked:
             open_behind._mark(self.st, 7, OLD)
+            marks = self.st.kv_get(self.st.dir / open_behind.MARKS, {})
+            marks["7"]["at"] -= age
+            self.st.kv_set(self.st.dir / open_behind.MARKS, marks)
         with mock.patch.object(gh, "api", side_effect=api):
             return self.sweep([], fire=fire)
 
@@ -246,6 +249,18 @@ class SweepDeliversIt(fg.Base):
         review_kick.concluded(self.loop, 7, fg.HEAD, token)
         self.carried_sweep(fire=lambda *a, **k: fired.append(a) or True)
         self.assertEqual(len(fired), 1, "decided: not delivered again")
+
+    def test_a_mark_a_day_old_still_delivers_at_the_merged_head(self):
+        # #3078: no sweep could record a delivery for over a day; the review is still owed at
+        # the merged head and delivered once, not lost.
+        from diaktoros import review_kick
+        self.arm()
+        self.observed_long_ago()
+        review_kick.owe(self.loop, 7, OLD)
+        fired = []
+        self.carried_sweep(fire=lambda *a, **k: fired.append(a) or True, age=86401.0)
+        self.assertEqual(len(fired), 1)
+        self.assertEqual(review_kick.owed_head(self.loop, 7), fg.HEAD)
 
     def test_an_old_debt_is_carried_only_over_the_hosts_own_merge_of_a_handed_over_head(self):
         # Controls: a debt at a head this module never handed over, and a head that did not come

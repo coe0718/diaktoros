@@ -428,9 +428,10 @@ class Step(Base):
                     self.st.kv_set(self.st.dir / open_behind.MARKS, {"7": {**mark, "at": time.time()}})
                     self.assertTrue(open_behind.carried(self.loop, self.st, 7, NEW))
                     self.assertFalse(open_behind.carried(self.loop, self.st, 7, OLD))  # owed there
+            # #3078: a mark a day old or more still carries the debt until the gate decides it.
             self.st.kv_set(self.st.dir / open_behind.MARKS,
-                           {"7": {"head": OLD, "at": time.time() - open_behind.CARRY_S - 1}})
-            self.assertFalse(open_behind.carried(self.loop, self.st, 7, NEW), "past CARRY_S")
+                           {"7": {"head": OLD, "at": time.time() - 86400 * 3}})
+            self.assertTrue(open_behind.carried(self.loop, self.st, 7, NEW), "an aged mark")
             self.st.kv_set(self.st.dir / open_behind.MARKS, {"8": {"head": OLD, "at": time.time()}})
             self.assertFalse(open_behind.carried(self.loop, self.st, 7, NEW), "another PR's mark")
             self.st.kv_set(self.st.dir / open_behind.MARKS,
@@ -442,7 +443,30 @@ class Step(Base):
             with self.subTest(commit=commit), \
                     mock.patch.object(open_behind.gh, "api", return_value=commit):
                 self.assertFalse(open_behind.carried(self.loop, self.st, 7, NEW))
-        self.assertEqual(calls, 2, "no commit read without a mark naming the debt's head")
+        self.assertEqual(calls, 3, "no commit read without a mark naming the debt's head")
+
+    def test_each_heads_merge_answer_is_read_once_per_mark(self):
+        # #3078: with no age limit, the first-parent answer is kept on the mark, so a sweep
+        # carrying an old debt reads a head's commit once; a new hand-over reads again.
+        merge = {"sha": NEW, "parents": [{"sha": OLD}, {"sha": "c" * 40}]}
+        self.real_owe(self.loop, 7, OLD)
+        self.st.kv_set(self.st.dir / open_behind.MARKS, {"7": {"head": OLD, "at": time.time()}})
+        with mock.patch.object(open_behind.gh, "api", return_value=merge) as api:
+            for _ in range(3):
+                self.assertTrue(open_behind.carried(self.loop, self.st, 7, NEW))
+            self.assertEqual(api.call_count, 1)
+        with mock.patch.object(open_behind.gh, "api", return_value={"parents": [{"sha": OLD}]}) as api:
+            for _ in range(2):
+                self.assertFalse(open_behind.carried(self.loop, self.st, 7, "d" * 40))
+            self.assertEqual(api.call_count, 1, "a head that is no merge is kept too")
+        with mock.patch.object(open_behind.gh, "api", return_value=None) as api:
+            for _ in range(2):
+                self.assertFalse(open_behind.carried(self.loop, self.st, 7, "e" * 40))
+            self.assertEqual(api.call_count, 2, "an unread commit is asked again")
+        open_behind._mark(self.st, 7, OLD)               # a new hand-over: its own answers
+        with mock.patch.object(open_behind.gh, "api", return_value=merge) as api:
+            self.assertTrue(open_behind.carried(self.loop, self.st, 7, NEW))
+            self.assertEqual(api.call_count, 1)
 
     def test_a_moved_or_unreadable_pr_is_left_to_the_sweep(self):
         for live in (None, pr(NEW)):
