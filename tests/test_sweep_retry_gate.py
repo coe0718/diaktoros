@@ -143,6 +143,27 @@ class Retry(gated.TheGateDecides):
             self.assertEqual(gated.gate_fixer._retry_key(self.loop, 7, fg.HEAD, verdict()), "")
         self.assertEqual(owed.call_count, 1)        # not even asked there
 
+    def test_a_ledger_the_gate_cannot_read_leaves_the_retry_owed_until_it_can(self):
+        """Review of #3130, F1. Unreadable is not "no retry owed": deciding so spent the one
+        hand-back, and the retry was lost for good once the ledger read again."""
+        self.ran_out()
+        self.swept(self.reviews)                    # handed back
+        fire, real = self.fire, fix_retry.owed
+
+        def unread(*args, **kwargs):                # the ledger fails under the gate only
+            with mock.patch.object(fix_retry, "owed", return_value=None):
+                return fire(*args, **kwargs)
+        self.fire = unread
+        self.sweeps(2)
+        self.assertEqual((self.keys(), len(self.sent)), ([""], 3))     # asked each sweep
+        self.assertTrue(verdict_delivery.owed(self.loop, 7, 5, fg.HEAD))
+        self.assertIn("the run ledger could not be read", self.said)
+        self.fire = fire
+        self.assertIs(fix_retry.owed, real)
+        self.sweeps()
+        self.assertEqual((self.keys(), len(self.sent)), (["", RETRY], 4))
+        self.assertFalse(verdict_delivery.owed(self.loop, 7, 5, fg.HEAD))
+
     def test_a_retry_that_ran_out_too_is_not_retried(self):
         self.ran_out()
         self.sweeps()

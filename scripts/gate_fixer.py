@@ -48,10 +48,10 @@ PARKED = gate.BREACH_PARKED
 
 
 def _unparked(message: str) -> NoReturn:
-    """Silence because a ruling was owed and its breach parked nothing (the PR went stale
-    under the breach's lock). The gate chose the ruling and did not get it, so this verdict is
-    not decided: a sweep that delivered it delivers it again, and queues no fix turn around
-    the ruling that is still owed (#2966; review of #3084, F8)."""
+    """Silence with this verdict not decided: a sweep that delivered it delivers it again,
+    and queues no fix turn around what is still owed. For a ruling that was owed and whose
+    breach parked nothing, the PR having gone stale under the breach's lock (#2966; review of
+    #3084, F8), and for a retry the ledger could not be read to say is owed (#3130, F1)."""
     verdict_delivery.begin()
     silence(message)
 
@@ -384,10 +384,19 @@ def _retry_key(loop: dict, number: int, pr_head: str, review: dict) -> str:
     has had none (#3101, ``fix_retry.owed``). The gate's own key would only answer "duplicate
     failed". Nothing in the delivery says "this is a retry": the ledger does, or it is not one.
     Reached after every decision made for a first delivery, so a pending escalation, a ruling
-    or a hand-back to the author is never passed by. No room under the fixer's daily cap:
-    silence, and the turn's ``failed`` notice has already named ``unstick``."""
-    if not config.sweep_ingress(loop) or not fix_retry.owed(
-            loop, config.host_path("ledger"), number, pr_head, review):
+    or a hand-back to the author is never passed by.
+
+    A ledger that cannot be read says neither (review of #3130, F1): the verdict is left
+    undecided, so the sweep delivers it again and the retry is still there to queue once the
+    ledger reads. No room under the fixer's daily cap: silence, and the turn's ``failed``
+    notice has already named ``unstick``."""
+    if not config.sweep_ingress(loop):
+        return ""
+    run_id = fix_retry.owed(loop, config.host_path("ledger"), number, pr_head, review)
+    if run_id is None:
+        _unparked(f"#{number} @ {pr_head[:7]}: the run ledger could not be read, so whether the "
+                  "fix turn here is owed its retry is not known — left for the next delivery")
+    if not run_id:
         return ""
     if not fix_retry.cap_room(loop):
         silence(f"#{number} @ {pr_head[:7]}: the fix turn that ran out of steps is not retried — "
