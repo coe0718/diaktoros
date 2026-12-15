@@ -21,9 +21,8 @@ What the reads find:
 """
 import time
 
-from . import gh
-from .review_receipt import (ReceiptDenied, ReviewedPrIneligible, ReviewPostUnconfirmed,
-                             generation_for, ineligibility)
+from . import gh, review_receipt
+from .review_receipt import ReceiptDenied, ReviewedPrIneligible, ReviewPostUnconfirmed
 
 # Seconds before each read of the review by the ID its POST named: about a minute in all.
 BY_ID_WAITS = (0, 3, 7, 15, 35)
@@ -66,11 +65,11 @@ def post_and_confirm(loop, scope, ledger, verdict, body, state, principal_id, lo
     else:
         review_id = _listed(loop, ledger, scope.number, reader, want, _post_failure())
     final = gh.api(loop, path, login=reader)
-    reason = ineligibility(final, loop, scope.number)
+    reason = review_receipt.ineligibility(final, loop, scope.number)
     if reason:
         ledger.mark_posted(review_id, state, principal_id)
         raise ReviewedPrIneligible(reason)
-    if generation_for(final, loop, scope.number, scope.head) != ledger.generation:
+    if review_receipt.generation_for(final, loop, scope.number, scope.head) != ledger.generation:
         raise ReviewPostUnconfirmed('generation changed after POST')
     ledger.confirm(review_id, state, principal_id)
     return review_id
