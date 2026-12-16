@@ -17,7 +17,7 @@ from diaktoros import config, finding_status, gh, merge_check, review_receipt, r
 from diaktoros import findings as findings_mod, state as state_mod
 from diaktoros.run_supervisor import Supervisor, review_posts, workers
 from diaktoros.state import ledger
-from review_receipt_fixture import HEAD, REPO, ReceiptFixture
+from review_receipt_fixture import BASE, HEAD, REPO, ReceiptFixture
 from scripts import watchdog
 
 LOOP = {'id': 'widgets', 'repo': REPO, 'base': 'main', 'read_token': 'read'}
@@ -165,8 +165,12 @@ class SweepTests(ReceiptFixture):
         partial = {'number': 7, 'state': 'open', 'draft': False}
         no_shas = {**pr, 'base': {'ref': 'main', 'repo': {'full_name': REPO}},
                    'head': {'ref': 'fix-7', 'sha': 'not a sha'}}
-        for self.pr in (None, partial, no_shas):              # the PR read fails, or shows
-            with self.subTest(pr=self.pr):                    # no generation either way
+        no_state = {k: v for k, v in pr.items() if k != 'state'}  # read as closed by
+        no_draft = {k: v for k, v in pr.items() if k != 'draft'}  # ineligibility, as a draft
+        odd = [{**pr, 'state': None}, {**pr, 'draft': 'false'}, {**pr, 'base': {'sha': BASE}}]
+        # The read fails, or shows no state, draft flag, base or generation plainly.
+        for self.pr in (None, partial, no_shas, no_state, no_draft, *odd):
+            with self.subTest(pr=self.pr):
                 self.assertEqual(self.sweep(), [])
                 self.assertEqual((self.run_row()['state'], self.receipt()),
                                  ('uncertain', ('claimed', None)))

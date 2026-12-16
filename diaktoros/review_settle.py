@@ -62,8 +62,8 @@ def _confirm(loop: dict, sup, run, found: int, body: str) -> list[str]:
                     login=loop.get('read_token'))
     except Exception:
         pr = None
-    if not isinstance(pr, dict) or pr.get('number') != run['pr']:
-        return []                               # unreadable: confirmed by no read
+    if not _whole(pr, run):
+        return []                               # unreadable, or not plainly either way
     reason = review_receipt.ineligibility(pr, loop, run['pr'])
     try:
         current = review_receipt.generation_for(pr, loop, run['pr'], run['head'])
@@ -86,6 +86,16 @@ def _confirm(loop: dict, sup, run, found: int, body: str) -> list[str]:
     from . import merge_check
     merge_check.refresh_quietly(loop, int(run['pr']))
     return [f"{where}; the run is confirmed and nothing was posted again."]
+
+
+def _whole(pr, run) -> bool:
+    """Whether the PR read says, in so many words, whether it is open, a draft and on which
+    base (F7, round 7): ``ineligibility`` reads a missing state as closed and a missing draft
+    flag as a draft, so a read missing any of them shows nothing and leaves the run uncertain."""
+    base = pr.get('base') if isinstance(pr, dict) else None
+    return (isinstance(pr, dict) and pr.get('number') == run['pr']
+            and pr.get('state') in ('open', 'closed') and isinstance(pr.get('draft'), bool)
+            and isinstance(base, dict) and isinstance(base.get('ref'), str))
 
 
 def _moved(pr: dict, run) -> bool:
