@@ -261,7 +261,7 @@ def record_gate(full: str, payload, reason: str, gate: str = "") -> None:
             _keep_event(entry, event)
             send = _gate_sends(data, entry, now)
             if send:
-                entry["gate_send_at"] = now
+                entry["gate_send_at"], entry["gate_send_key"] = now, entry.get("key")
             _write(file, data)
         if send and not _start_sweep():
             _unsend(repo, now)
@@ -275,11 +275,13 @@ def _gate_sends(data: dict, entry: dict, now: float) -> bool:
     """Whether a gate recording ``entry`` starts a sweep (#3132): no watchdog sweep recorded or
     the last stale, this cause not announced within ``REPEAT_S``, and no gate started one for it
     within ``GATE_SEND_EVERY_S``. Per cause: a burst is one sweep, and another cause in the same
-    minute still gets its own (#3162 review F2)."""
+    minute still gets its own, whether it is another repository's or this one's, changed: the
+    stamp counts only for the cause it was made for (#3162 review F2, both rounds)."""
     swept = data.get("watchdog_at")
     stale = not isinstance(swept, (int, float)) or now - swept > GATE_SEND_STALE_S
     started = entry.get("gate_send_at")
-    recent = isinstance(started, (int, float)) and 0 <= now - started < GATE_SEND_EVERY_S
+    recent = (isinstance(started, (int, float)) and 0 <= now - started < GATE_SEND_EVERY_S
+              and entry.get("gate_send_key") == entry.get("key"))
     return stale and not recent and _due(entry, now)
 
 
@@ -319,6 +321,7 @@ def _unsend(repo: str, at: float) -> None:
             entry = data["repos"].get(repo) or {}
             if entry.get("gate_send_at") == at:
                 del entry["gate_send_at"]
+                entry.pop("gate_send_key", None)
                 _write(file, data)
     except Exception as exc:  # noqa: BLE001 - best effort, as the record is
         log(f"config refusal sweep stamp not cleared: {type(exc).__name__}: {exc}")

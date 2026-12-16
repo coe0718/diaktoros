@@ -889,7 +889,10 @@ hermes dk set --host-notice-route diaktoros-host-notice --host https://your-gate
 ```
 
 `set` writes its delivery-only route (profile `default` unless `--host-notice-profile`), as a
-loop's observer route is written, and refuses a name a loop's route uses. Without `--host` it
+loop's observer route is written. It refuses a name whose owner it can't be sure of: a name a
+loop's route uses, including a loop file that doesn't load right now (and any name at all while
+such a file can't even be read, so repair or move that file first); and a route already in the
+gateway's registry that this destination didn't write. Without `--host` it
 keeps the current destination's gateway, else the only loop's. `init --host-notice-route` and
 `setup` (which asks) set it with the new loop's gateway, and the settings form's
 `host_notice_route` and `host_notice_deliver` are pushed by `apply`. A notice goes through it only

@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import json
 
-from . import config
+from . import config, host_notice_route
 from .config import blocks
 from .util import atomic_write, log
 
@@ -117,9 +117,7 @@ def check(route: str, deliver: str, host: str, profile: str = "", also: tuple = 
         raise ValueError("a route name is required")
     if any(c.isspace() or c in "/\\" for c in route):
         raise ValueError(f"route {route!r}: no spaces or slashes")
-    owners = [lp.get("id") for lp in [*also, *_loops()] if route in _route_names(lp)]
-    if owners:
-        raise ValueError(f"route {route!r} is loop {owners[0]}'s: pick a name of its own")
+    host_notice_route.refuse_taken(route, _own(), also)        # (#3162 review F1, F7)
     try:
         checked_host = config.webhook_host(host, required=True)
     except config.ConfigError as exc:
@@ -129,21 +127,9 @@ def check(route: str, deliver: str, host: str, profile: str = "", also: tuple = 
     return {"host": checked_host, "observer": observer}
 
 
-def _loops() -> list:
-    try:
-        loops, _skipped = config.readable_loops()
-    except Exception:  # noqa: BLE001 - only a name check: a refused config names nothing
-        return []
-    return loops
-
-
-def _route_names(loop: dict) -> set:
-    names = {str((seat or {}).get("route") or "") for seat in (loop.get("seats") or {}).values()
-             if isinstance(seat, dict)}
-    obs = loop.get("observer") or {}
-    names |= {str(obs.get("route") or ""), str(obs.get("urgent_route") or ""),
-              str((loop.get("adjudicator") or {}).get("route") or "")}
-    return names - {""}
+def _own() -> dict:
+    """What the destination's own route intent is recorded under."""
+    return {"id": HOST_ID, "state_dir": str(state_dir())}
 
 
 def write(entry: dict | None) -> None:
@@ -171,6 +157,7 @@ def install(entry: dict) -> str:
     name = entry["observer"]["route"]
     state_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
     with route_rebind.rebinding(loop):
+        host_notice_route.refuse_foreign(name, _own())      # again, now that nothing can move it
         existing = routes.route(name)
         try:
             written = routes.new_route(
