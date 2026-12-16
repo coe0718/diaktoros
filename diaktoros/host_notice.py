@@ -185,7 +185,7 @@ def install(entry: dict) -> str:
             try:
                 routes.restore_entries({name: existing})
             except (OSError, ValueError) as undo:
-                raise ValueError(f"{exc}; ROLLBACK FAILED: {undo} — inspect route {name!r}") from exc
+                raise ValueError(f"{exc}; ROLLBACK FAILED: {undo} — inspect route {name!r}") from undo
             raise ValueError(str(exc)) from exc
         if old and old != name:
             _drop_route(loop, old)

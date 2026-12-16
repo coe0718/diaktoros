@@ -665,9 +665,7 @@ def cmd_set(args) -> int:
             if not args.loop:
                 return 0
         elif not args.loop:
-            print("refused: set needs --loop (or only --host-notice-* flags for the host notice "
-                  "destination)")
-            return 2
+            return _needs_loop()
         return _set(args)
     except _Refused:
         return 2
@@ -754,3 +752,15 @@ def _set(args) -> int:
         if "concurrency" in changes or not line.startswith("note:"):
             print(f"  {line}")
     return 0 if shims_ok else 1
+
+
+def _needs_loop() -> int:
+    """``set`` with neither ``--loop`` nor a host notice flag (#3132): refused, naming the loops
+    it could mean and why any file won't load, as every verb answers a broken loop file."""
+    loops, skipped = config.readable_loops()
+    ids = ", ".join(loop["id"] for loop in loops) or "none readable"
+    print(f"refused: set needs --loop ID (loops: {ids}), unless it only sets the host notice "
+          "destination (--host-notice-*)")
+    for loop_id, reason in skipped:
+        print(f"  {loop_id}: {reason}")
+    return 2

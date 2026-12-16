@@ -256,12 +256,14 @@ def _setup_init_argv(args, repo: str, loop_id: str, interactive: bool) -> tuple[
 def _host_notice_argv(args, d: dict, interactive: bool) -> list[str]:
     """The host notice destination (#3132) as ``init`` flags: from its flag, else asked (the
     form's value as the default); none when blank, which leaves the host's own as it is."""
-    route = (args.host_notice_route if args.host_notice_route is not None else
+    flag = getattr(args, "host_notice_route", None)   # an older caller's namespace has none
+    route = (flag if flag is not None else
              _ask("host-wide route for notices about a refused loop config (blank: none)",
-                  d["host_notice_route"], interactive)).strip()
+                  d.get("host_notice_route", ""), interactive)).strip()
     if not route:
         return []
-    deliver = args.host_notice_deliver or d["host_notice_deliver"] or "telegram"
+    deliver = (getattr(args, "host_notice_deliver", None) or d.get("host_notice_deliver")
+               or "telegram")
     return [f"--host-notice-route={route}", f"--host-notice-deliver={deliver}"]
 
 
