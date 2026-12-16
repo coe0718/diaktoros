@@ -38,6 +38,9 @@ FLUSH_EVERY = 25               # a process rewrites its file after this many cal
 PRUNE_ONE_IN = 20              # a flush prunes the directory one time in this many
 FREE_PATHS = ("/rate_limit",)  # GitHub does not count these against the limit
 LIMIT_HEADERS = ("limit", "remaining", "used", "reset", "resource")
+# Search answers (#487) carry their own small limit (30 a minute): counted as calls, never kept as
+# the login's limit, or a spent search would read as a spent token and hold the gates' reads.
+APART = ("search",)
 OUTCOMES = ("spent", "free", "limited", "unsent", "error")
 
 _counts: Counter = Counter()   # (hour, login, method, shape, outcome) -> calls
@@ -118,6 +121,8 @@ def record(login: str, method: str, path: str, result: str, headers: dict | None
     global _pending
     try:
         seen = {k: (headers or {}).get(f"x-ratelimit-{k}") for k in LIMIT_HEADERS}
+        if str(seen["resource"] or "").casefold() in APART:
+            seen = dict.fromkeys(LIMIT_HEADERS)
         _note_spent(login, seen, result)
         if not _writable():
             return
