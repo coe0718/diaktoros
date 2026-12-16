@@ -342,6 +342,24 @@ def record(loop: dict, number: int, head: str, body: str, review=None) -> None:
         st.findings_put(number, apply(st.findings_get(number), head, body, review=review))
 
 
+def record_once(loop: dict, number: int, head: str, body: str, review: int) -> bool:
+    """``record``, unless the review ``review`` was recorded this way before (#1927): a watchdog
+    sweep that settles a review the turn could not confirm may be interrupted and repeat this.
+    Whether it recorded."""
+    from . import state as state_mod
+    st = state_mod.state_for(loop)
+    with st.locked():
+        entry = st.findings_get(number)
+        done = entry.get("settled_reviews") if isinstance(entry.get("settled_reviews"), list) \
+            else []
+        if review in done:
+            return False
+        entry = apply(entry, head, body, review=review)
+        entry["settled_reviews"] = (done + [review])[-20:]
+        st.findings_put(number, entry)
+    return True
+
+
 def lines(entry: dict) -> list[str]:
     found = entry.get("findings") if isinstance(entry.get("findings"), dict) else {}
     out = []

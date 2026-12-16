@@ -243,7 +243,9 @@ class ReceiptedReview(unittest.TestCase):
         result = review_receipt.submit({**loop(), "read_token": "reader"}, self.scope,
                                        self.ledger, "APPROVE", "Ship it.")
         self.assertEqual(result, {"id": 77})
-        self.assertTrue(self.posted[0]["body"].startswith("Ship it.\n\n---\n"))
+        # The seat's words, the hidden mark of this attempt (#1927), then the footer.
+        self.assertRegex(self.posted[0]["body"],
+                         r"\AShip it\.\n\n<!-- review-attempt [0-9a-f]{16} -->\n\n---\n")
         self.assertIn("reviewer seat (Critic)", self.posted[0]["body"])
         self.ledger.claim.assert_called_once()
         self.ledger.confirm.assert_called_once_with(77, "APPROVED", 5)
@@ -257,9 +259,11 @@ class ReceiptedReview(unittest.TestCase):
         self.assertEqual(self.posted, [])
 
     def test_off_posts_the_seats_words_only(self):
+        # Unsigned: the words and the hidden mark of this attempt, which names no one (#1927).
         review_receipt.submit({**loop(attribution=False), "read_token": "reader"}, self.scope,
                               self.ledger, "APPROVE", "Ship it.")
-        self.assertEqual(self.posted[0]["body"], "Ship it.")
+        self.assertRegex(self.posted[0]["body"],
+                         r"\AShip it\.\n\n<!-- review-attempt [0-9a-f]{16} -->\Z")
 
 
 class Setting(unittest.TestCase):

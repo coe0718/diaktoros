@@ -1,103 +1,14 @@
 """Adversarial offline host receipt checks; never contacts GitHub."""
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
-import copy
-import os
-from pathlib import Path
 import sqlite3
-import tempfile
-import unittest
 from unittest import mock
 
-from diaktoros import broker, gh, review_receipt
+from diaktoros import broker, gh, review_readback, review_receipt
 from diaktoros.state import ledger
-from diaktoros.broker import ipc as broker_ipc
-from diaktoros.run_supervisor import Supervisor
-
-HEAD = 'a' * 40
-BASE = 'b' * 40
-REPO = 'acme/widgets'
+from review_receipt_fixture import HEAD, ReceiptFixture
 
 
-class ReceiptTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR'))
-        self.addCleanup(self.tmp.cleanup)
-        root = Path(self.tmp.name)
-        tokens = {}
-        for login in ('read', 'review', 'fix'):
-            p = root / (login + '.pat')
-            p.write_text('dummy-' + login)
-            tokens[login] = str(p)
-        self.loop = {'repo': REPO, 'base': 'main', 'state_dir': str(root),
-                     'tokens': tokens, 'read_token': 'read', 'reviewer_seat': 'review',
-                     'seats': {'reviewer': {'login': 'review'}, 'fixer': {'login': 'fix'}}}
-        self.pr = {'number': 7, 'state': 'open', 'draft': False,
-                   'base': {'ref': 'main', 'sha': BASE, 'repo': {'full_name': REPO}},
-                   'head': {'ref': 'fix-7', 'sha': HEAD, 'repo': {'full_name': REPO}}}
-        self.sup = Supervisor(root / 'runs.sqlite')
-        self.sup.enqueue('d', REPO, 7, HEAD, 'reviewer')
-        self.generation = review_receipt.generation_for(self.pr, self.loop, 7, HEAD)
-        with ledger.connect(self.sup.db) as con:
-            con.execute("UPDATE runs SET state='running', generation=?", (self.generation,))
-            self.run_id = con.execute('SELECT id FROM runs').fetchone()[0]
-        self.scope = broker_ipc.RunScope(REPO, 7, HEAD, 'reviewer', 'fix-7',
-                                         self.run_id, str(self.sup.db), self.generation)
-        self.ledger = review_receipt.ReceiptLedger(str(self.sup.db), self.run_id,
-                                                    self.generation)
-        self.posts = 0
-        self.mode = None
-
-    def api(self, loop, path, method='GET', body=None, login=None):
-        if path == '/user':
-            return {'login': login, 'id': {'read': 1, 'review': 2, 'fix': 3}[login]}
-        if path == f'/repos/{REPO}/pulls/7':
-            if self.mode == 'stale-before-post' and self.posts == 0:
-                pr = copy.deepcopy(self.pr)
-                pr['base']['sha'] = 'c' * 40
-                return pr
-            if self.mode == 'stale-after-post' and self.posts:
-                pr = copy.deepcopy(self.pr)
-                pr['base']['sha'] = 'c' * 40
-                return pr
-            # The PR leaving the eligible set while the write is in flight.
-            # Separate modes: `generation_for` refuses state and draft the same
-            # way, but they are not the same event -- a draft can be marked
-            # ready again and a close cannot.
-            if self.mode == 'closed-after-post' and self.posts:
-                pr = copy.deepcopy(self.pr)
-                pr['state'] = 'closed'
-                return pr
-            if self.mode == 'retarget-after-post' and self.posts:
-                pr = copy.deepcopy(self.pr)
-                pr['base']['ref'] = getattr(self, 'new_ref', 'develop')
-                return pr
-            if self.mode == 'closed-before-post' and not self.posts:
-                pr = copy.deepcopy(self.pr)
-                pr['state'] = 'closed'
-                return pr
-            if self.mode == 'draft-after-post' and self.posts:
-                pr = copy.deepcopy(self.pr)
-                pr['draft'] = True
-                return pr
-            return self.pr
-        if path == f'/repos/{REPO}/pulls/7/reviews' and method == 'POST':
-            self.posts += 1
-            self.assertEqual(body['commit_id'], HEAD)
-            if self.mode == 'lost-post':
-                raise TimeoutError('response lost')
-            return {'id': 19}
-        if path == f'/repos/{REPO}/pulls/7/reviews/19':
-            if self.mode == 'readback-failed':
-                raise TimeoutError('exact review unreadable')
-            return {'id': 20 if self.mode == 'wrong-id' else 19,
-                    'state': 'APPROVED', 'commit_id': HEAD,
-                    'user': {'id': 2, 'login': 'review'}}
-        raise AssertionError(path)
-
-    def receipt(self):
-        with ledger.connect(self.sup.db) as con:
-            return con.execute('SELECT state,review_id FROM review_receipts').fetchone()
-
+class ReceiptTests(ReceiptFixture):
     def test_exact_id_confirmed_and_replay_rejected(self):
         with mock.patch.object(gh, 'api', side_effect=self.api):
             self.assertEqual(review_receipt.submit(self.loop, self.scope, self.ledger,
@@ -138,9 +49,12 @@ class ReceiptTests(unittest.TestCase):
         self.mode = 'stale-after-post'
         self.assert_uncertain_after_post()
 
-    def test_lost_post_stays_uncertain_without_retry(self):
+    def test_lost_post_stays_uncertain_while_the_reviews_cannot_be_read(self):
+        # #1927: a lost answer is read back from the PR's reviews; none of those reads answered,
+        # so nothing proves the review absent and the run stays uncertain, as before.
         self.mode = 'lost-post'
         self.assert_uncertain_after_post()
+        self.assertEqual(self.list_reads, len(review_readback.LISTED_WAITS))
 
     # -- the PR leaving the eligible set while the write is in flight --------
     #

@@ -44,7 +44,8 @@ def ledger(path: Path) -> Path:
 
     def review(rid, pr, head, verdict, at, model="terra"):
         run(rid, pr, head, "reviewer", at, model)
-        con.execute("INSERT INTO review_receipts VALUES (?, 'posted', 'g', 1, 9, ?, ?, NULL)",
+        con.execute("INSERT INTO review_receipts(run_id,state,generation,principal_id,review_id,"
+                    "verdict,created,confirmed) VALUES (?, 'posted', 'g', 1, 9, ?, ?, NULL)",
                     (rid, verdict, at))
 
     def shadow(rid, pr, head, verdict, at):

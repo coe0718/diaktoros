@@ -14,6 +14,10 @@ SHA = re.compile(r'[0-9a-f]{40}\Z')
 REF_NAME = re.compile(r'[A-Za-z0-9._/-]{1,60}\Z')
 
 
+# The state GitHub shows each verdict's review in.
+EXPECTED = {'APPROVE': 'APPROVED', 'REQUEST_CHANGES': 'CHANGES_REQUESTED'}
+
+
 class ReceiptDenied(ValueError):
     pass
 
@@ -118,7 +122,9 @@ class ReceiptLedger:
         return ledger.connect(self.db, timeout=ledger.LOCK_WAIT_S, isolation_level=None,
                               pragmas=(ledger.BUSY_TIMEOUT, 'synchronous=FULL'))
 
-    def claim(self, principal_id, verdict=None):
+    def claim(self, principal_id, verdict=None, attempt=None):
+        """The durable point before the review POST, keeping the attempt's mark (``attempt``)
+        and the state its verdict is sent in, so the watchdog can find it later (#1927)."""
         if type(principal_id) is not int or principal_id <= 0:
             raise ReceiptDenied('invalid reviewer principal')
         with ledger.claim_lock(self.db) as held, self._connect() as con:   # #2634 F4: claim_lock
@@ -139,9 +145,10 @@ class ReceiptLedger:
             if verdict == 'APPROVE' and _partial_view(con, self.run_id):
                 raise ReceiptDenied('approval refused: the host could not show this run the '
                                     'whole change')
-            con.execute('INSERT INTO review_receipts(run_id,state,generation,principal_id,created) '
-                        'VALUES(?,?,?,?,?)', (self.run_id, 'claimed', self.generation,
-                                            principal_id, time.time()))
+            con.execute('INSERT INTO review_receipts(run_id,state,generation,principal_id,created,'
+                        'attempt,sent) VALUES(?,?,?,?,?,?,?)',
+                        (self.run_id, 'claimed', self.generation, principal_id, time.time(),
+                         attempt, EXPECTED.get(verdict)))
             con.execute('COMMIT')
 
     def mark_posted(self, review_id, verdict, principal_id):
@@ -170,42 +177,10 @@ class ReceiptLedger:
             con.execute('COMMIT')
 
 
-def _post_and_confirm(loop, scope, ledger, verdict, body, state, principal_id, login, path,
-                      endpoint, reader):
-    """POST the review, read it back by exact ID, re-resolve the PR; return the review ID.
-
-    Everything here runs after the durable claim, so every failure is a post-POST failure:
-    ``submit`` answers each as ``ReviewPostUnconfirmed``, never as a pre-write refusal.
-    """
-    response = gh.api(loop, endpoint, method='POST', login=login,
-                      body={'commit_id': scope.head, 'event': verdict, 'body': body})
-    review_id = response.get('id') if isinstance(response, dict) else None
-    if type(review_id) is not int or review_id <= 0:
-        raise ReviewPostUnconfirmed('POST acknowledgement lacks exact review ID')
-    readback = gh.api(loop, endpoint + '/' + str(review_id), login=reader)
-    if (not isinstance(readback, dict) or type(readback.get('id')) is not int
-            or readback['id'] != review_id or readback.get('state') != state
-            or readback.get('commit_id') != scope.head or
-            not isinstance(readback.get('user'), dict) or
-            type(readback['user'].get('id')) is not int or
-            readback['user']['id'] != principal_id or
-            str(readback['user'].get('login', '')).casefold() != login.casefold()):
-        raise ReviewPostUnconfirmed('exact-ID readback mismatch')
-    final = gh.api(loop, path, login=reader)
-    reason = ineligibility(final, loop, scope.number)
-    if reason:
-        ledger.mark_posted(review_id, state, principal_id)
-        raise ReviewedPrIneligible(reason)
-    if generation_for(final, loop, scope.number, scope.head) != ledger.generation:
-        raise ReviewPostUnconfirmed('generation changed after POST')
-    ledger.confirm(review_id, state, principal_id)
-    return review_id
-
-
 def submit(loop, scope, ledger, verdict, body):
     """Claim before POST, read exact returned ID, then re-resolve generation."""
     from . import broker
-    expected = {'APPROVE': 'APPROVED', 'REQUEST_CHANGES': 'CHANGES_REQUESTED'}
+    expected = EXPECTED
     # Verdicts only (broker.REVIEW_VERDICTS): a COMMENT would spend the one write and stall the PR.
     if verdict not in expected or not isinstance(body, str) or not body.strip():
         raise ReceiptDenied('invalid verdict')
@@ -220,17 +195,22 @@ def submit(loop, scope, ledger, verdict, body):
     if not isinstance(principal, dict) or type(principal.get('id')) is not int or principal['id'] <= 0 or str(principal.get('login', '')).casefold() != login.casefold():
         raise ReceiptDenied('reviewer identity changed')
     principal_id = principal['id']
-    # Signed (#197) before the durable point: a body that cannot be signed is never claimed or sent.
-    from . import attribution
+    # Marked with this attempt (#1927, ``review_readback.mark``) and signed (#197) before the
+    # durable point: a body that cannot be signed is never claimed or sent.
+    from . import attribution, review_readback
+    attempt = review_readback.attempt_mark()
     try:
-        body = attribution.stamp(loop, body, seat='reviewer', head=scope.head)
+        body = attribution.stamp(loop, review_readback.mark(body, attempt), seat='reviewer',
+                                 head=scope.head)
     except attribution.AttributionError as exc:
         raise ReceiptDenied(str(exc)) from None
-    ledger.claim(principal_id, verdict)  # No retry after this durable point, even if POST throws.
-    endpoint = path + '/reviews'
+    # The durable point: past it the review is never sent again in this turn, whatever the
+    # read-back finds (#1927); the watchdog settles what the turn could not (``review_settle``).
+    ledger.claim(principal_id, verdict, attempt)
     try:
-        review_id = _post_and_confirm(loop, scope, ledger, verdict, body, expected[verdict],
-                                      principal_id, login, path, endpoint, reader)
+        review_id = review_readback.post_and_confirm(loop, scope, ledger, verdict, body,
+                                                     expected[verdict], principal_id, login,
+                                                     path, reader)
     except ReviewPostUnconfirmed:
         raise
     except Exception as exc:
