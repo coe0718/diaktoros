@@ -16,8 +16,12 @@ from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from diaktoros import broker, gh, gh_calls, related_open  # noqa: E402
+from diaktoros import broker, gh, gh_calls, related_open, shadow_issues  # noqa: E402
 from diaktoros.broker import filing as broker_filing  # noqa: E402
+from diaktoros.state import ledger  # noqa: E402
+import test_shadow_issues as shadows  # noqa: E402
+
+LINE = related_open.line       # the real one: the shadow fixture stubs it out
 
 REPO, HEAD = "acme/widgets", "a" * 40
 LOOP = {"repo": REPO, "read_token": "reader"}
@@ -82,6 +86,42 @@ class Line(unittest.TestCase):
         with mock.patch.object(gh, "fetch", side_effect=OSError("down")):
             self.assertEqual(related_open.line(LOOP, REPO, TITLE, BODY), "")
 
+    def test_an_answer_of_any_other_shape_adds_nothing(self):
+        # Review of #3161, F2: {"items": 7} raised TypeError before the issue POST.
+        for data in ({"items": 7}, {"items": [7, "x", None, {"number": "8"}]}, {"items": None},
+                     [], "text", 7, {"total_count": 1}):
+            with self.subTest(data=data):
+                self.assertEqual(self.line((data, ""))[0], "")
+
+    def test_the_search_takes_a_budget_of_its_own_and_leaves_the_writes(self):
+        # Review of #3161, F1: never more than SEARCH_S, and in a sweep's budget only what is
+        # left past RESERVE_S for the issue's own write.
+        seen = []
+
+        def fetch(*_a, **_k):
+            seen.append(gh.remaining())
+            return answer(41)
+        cases = ((None, related_open.SEARCH_S), (100.0, related_open.SEARCH_S),
+                 (related_open.RESERVE_S + 4, 4.0))
+        for budget, most in cases:
+            with self.subTest(budget=budget), mock.patch.object(gh, "fetch", side_effect=fetch):
+                seen.clear()
+                if budget is None:
+                    self.assertTrue(related_open.line(LOOP, REPO, TITLE, BODY))
+                else:
+                    with gh.gate_scope(time.monotonic() + budget):
+                        self.assertTrue(related_open.line(LOOP, REPO, TITLE, BODY))
+                        self.assertGreater(gh.remaining(), budget - 1)     # its own is untouched
+                [left] = seen
+                self.assertLessEqual(left, most)
+                self.assertGreater(left, most - 1)
+
+    def test_with_no_room_past_the_writes_reserve_there_is_no_search(self):
+        with mock.patch.object(gh, "fetch", return_value=answer(41)) as fetch, \
+                gh.gate_scope(time.monotonic() + related_open.RESERVE_S + 0.5):
+            self.assertEqual(related_open.line(LOOP, REPO, TITLE, BODY), "")
+        fetch.assert_not_called()
+
     def test_no_reader_or_another_repository_is_never_searched(self):
         for loop, repo in (({"repo": REPO}, REPO), (LOOP, "other/repo")):
             with self.subTest(loop=loop, repo=repo):
@@ -122,12 +162,62 @@ class Filings(unittest.TestCase):
                 self.assertLess(text.index("Open issues that may be related"),
                                 text.index("\n---\nFiled by"))
 
-    def test_a_failed_search_still_files(self):
-        for seat, file in self.filings().items():
-            with self.subTest(seat=seat):
-                text = self.filed(file, (None, "HTTP 503"))
+    def test_a_failed_or_malformed_search_still_files(self):
+        for (seat, file), result in ((f, r) for f in self.filings().items()
+                                     for r in ((None, "HTTP 503"), ({"items": 7}, ""))):
+            with self.subTest(seat=seat, result=result):
+                text = self.filed(file, result)
                 self.assertNotIn("Open issues that may be related", text)
                 self.assertIn("May be the same finding as #5", text)
+
+
+class SweepBudget(unittest.TestCase):
+    """Review of #3161, F1, through the shadow sweep's claim and the real budget check: a search
+    that runs out its own time leaves the POST its reserve, and a POST the budget stops before
+    it is sent is released, not left to settle as an unknown."""
+    setUp = shadows.FilePending.setUp
+    recorded = shadows.FilePending.recorded
+    state = shadows.FilePending.state
+
+    def sweep(self, budget, search=None):
+        posts = []
+
+        def write(loop, path, method, body, login):
+            gh._budgeted(method, path)            # the real check every request makes first
+            posts.append(path)
+            return {"number": 2746, "labels": [{"name": x} for x in body["labels"]]}, ""
+        with mock.patch.object(related_open, "line", LINE), \
+                mock.patch.object(gh, "fetch", side_effect=search or (lambda *a, **k: answer())), \
+                mock.patch.object(gh, "reviews", return_value=shadows.APPROVED), \
+                mock.patch.object(gh, "pr", return_value={"number": 7, "head": {"ref": "fix-7"}}), \
+                mock.patch.object(broker, "_write", side_effect=write), \
+                mock.patch.object(broker, "_audit"), \
+                gh.gate_scope(time.monotonic() + budget):
+            filed = shadow_issues.file_pending(self.loop, db=self.db)
+        return filed, posts
+
+    def filings(self, run):
+        with ledger.connect(self.db) as con:
+            return con.execute("SELECT state FROM filed_issues WHERE run_id=?", (run,)).fetchall()
+
+    def test_a_search_that_runs_out_its_time_leaves_the_post_its_reserve(self):
+        def slow(*_a, **_k):                      # a search that hangs to its own deadline
+            time.sleep(max(0.0, gh.remaining()))
+            gh._budgeted("GET", "/search/issues")
+        run = self.recorded("Watchdog recheck drops the uncertain review post")
+        filed, posts = self.sweep(related_open.RESERVE_S + 1.2, search=slow)
+        self.assertEqual(filed, [2746])
+        self.assertEqual(posts, [f"/repos/{shadows.REPO}/issues"])
+        self.assertEqual(self.state(run), "posted")
+
+    def test_a_post_the_budget_stops_is_released_and_filed_later(self):
+        run = self.recorded("Watchdog recheck drops the uncertain review post")
+        with self.assertRaises(gh.GateBudgetExceeded):
+            self.sweep(-1.0)
+        self.assertEqual(self.state(run), "recorded")              # not posting, not uncertain
+        self.assertEqual(self.filings(run), [])                    # its filed_issues row released
+        filed, _ = self.sweep(600.0)
+        self.assertEqual((filed, self.state(run)), ([2746], "posted"))
 
 
 class SearchLimit(unittest.TestCase):

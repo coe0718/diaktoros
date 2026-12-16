@@ -10,11 +10,16 @@ a duplicate of an issue filed from the same PR; this only points further afield.
 The link is a courtesy, like ``filing_match.related``: a search that fails, times out or finds
 nothing adds no line and never stops the filing. It is a read as the reader. GitHub's search
 has its own rate limit (30 a minute), which ``gh_calls`` keeps apart from the core one.
+
+It never takes the filing's time (review of #3161, F1): it runs in a budget of its own, at most
+``SEARCH_S`` and, inside a budgeted sweep, only what is left past ``RESERVE_S`` for the issue's
+own write; with less left it is not made. An answer of any shape adds at most no line (F2).
 """
 from __future__ import annotations
 
 import re
 import sys
+import time
 import urllib.parse
 
 from . import filing_match, gh
@@ -22,6 +27,9 @@ from . import filing_match, gh
 TOP = 3            # matches named in the line
 TERMS = 6          # GitHub search takes at most five AND/OR/NOT operators: six terms OR'd
 MIN_WORD = 4       # shorter title words are too common to rank on
+SEARCH_S = 10.0    # the search's own time, at most
+RESERVE_S = 30.0   # left for the filing's write in a budgeted sweep: gh's per-call cap
+MIN_ROOM_S = 1.0   # less room than this for the search: it is not made
 # Words in nearly every finding title: they rank everything alike.
 STOP = frozenset("""
     about after again also before being between both cannot could does doesn during each every
@@ -61,26 +69,41 @@ def line(loop: dict, repo: str, title: str, body, named: str = "") -> str:
     login = str(loop.get("read_token") or "")
     if path is None or not login or repo != loop.get("repo"):
         return ""
-    try:
-        data, error = gh.fetch(loop, path, login=login)
-    except (Exception, gh.GateBudgetExceeded) as exc:  # noqa: BLE001 - a courtesy: say, never raise
-        data, error = None, f"{type(exc).__name__}: {exc}"
-    if error or not isinstance(data, dict):
-        print(f"diaktoros: related-issue search skipped: {gh.one_line(error or 'no answer')}",
+    left = gh.remaining()                     # the sweep's budget, None outside one
+    room = SEARCH_S if left is None else min(SEARCH_S, left - RESERVE_S)
+    if room < MIN_ROOM_S:
+        print("diaktoros: related-issue search skipped: the filing's write needs the time left",
               file=sys.stderr)
         return ""
-    skip = {int(n) for n in re.findall(r"#(\d+)", named or "")}
-    found = []
-    for item in data.get("items") or []:
-        number = item.get("number") if isinstance(item, dict) else None
-        if (type(number) is int and number > 0 and number not in skip and number not in found
-                and "pull_request" not in item and item.get("state", "open") == "open"):
-            found.append(number)
+    try:
+        with gh.gate_scope(time.monotonic() + room, per_call=room):
+            data, error = gh.fetch(loop, path, login=login)
+        found = [] if error else _open_numbers(data, named)
+    except (Exception, gh.GateBudgetExceeded) as exc:  # noqa: BLE001 - a courtesy: say, never raise
+        data, error, found = None, f"{type(exc).__name__}: {exc}", []
+    if error:
+        print(f"diaktoros: related-issue search skipped: {gh.one_line(error)}", file=sys.stderr)
     if not found:
         return ""
     links = ", ".join(f"#{n}" for n in found[:TOP])
     return (f"Open issues that may be related: {links} (the host's search of this repository's "
             "open issues by this finding's title and first cited file; a person decides).")
+
+
+def _open_numbers(data, named: str) -> list[int]:
+    """The open issues' numbers in a search answer, best first, less any ``named`` names; ``[]``
+    for an answer not shaped as GitHub's (F2)."""
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return []
+    skip = {int(n) for n in re.findall(r"#(\d+)", named or "")}
+    found: list[int] = []
+    for item in items:
+        number = item.get("number") if isinstance(item, dict) else None
+        if (type(number) is int and number > 0 and number not in skip and number not in found
+                and "pull_request" not in item and item.get("state", "open") == "open"):
+            found.append(number)
+    return found
 
 
 def with_line(loop: dict, repo: str, title: str, body, related: str = "") -> str:

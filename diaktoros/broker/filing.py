@@ -141,7 +141,16 @@ def _file_as_reader(loop: dict, *, repo: str, number: int, head: str, title: str
     # a timeout) into a retry, and a retry into a second copy of the issue.
     gh._LAST.unsent = False
     gh._LAST.status = None
-    result, why = broker._write(loop, f"/repos/{repo}/issues", method="POST", body=payload, login=login)
+    try:
+        result, why = broker._write(loop, f"/repos/{repo}/issues", method="POST", body=payload,
+                                    login=login)
+    except gh.GateBudgetExceeded as exc:
+        # Raised before the request is built (``gh._budgeted``): nothing was sent, so the claim
+        # is released, not left to settle as an unknown POST (review of #3161, F1); ``budget``
+        # tells the sweep to stop there, as the overrun would have.
+        refused = broker.BrokerNotSent(f"not sent: {exc}")
+        refused.budget = True
+        raise refused from exc
     if (not isinstance(result, dict) or type(result.get("number")) is not int
             or result["number"] <= 0 or "pull_request" in result):
         if result is None and gh.last_unsent():
