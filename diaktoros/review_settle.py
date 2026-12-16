@@ -9,9 +9,10 @@ positively gone, so no worker can post after the read:
   whose body carries the attempt's mark (``review_readback.mark``). The PR is read again first,
   as the turn would have (``review_readback.post_and_confirm``): unreadable, the run stays
   uncertain; no longer eligible, or not at the generation the review was claimed for, the
-  receipt is ``posted`` (never trusted) and the run final; otherwise the run is ``succeeded``,
-  its receipt confirmed, and what the turn would have done next is done once
-  (``_written``). Nothing is posted again.
+  receipt is ``posted`` (never trusted) and the run final; otherwise its findings are recorded
+  (once, ``_findings``), the run is ``succeeded`` with its receipt confirmed, and the PR's merge
+  check refreshed. A PR read that shows no generation either way leaves it uncertain. Nothing
+  is posted again.
 * **absent**: the listing answered, whole, and holds no review with that mark. One such read
   starts (or keeps) a run of them; once that run has lasted ``review_posts.SETTLE_AFTER_S``, the
   run is ``failed``, its claim released, and the next event or request at that head starts a
@@ -20,6 +21,8 @@ positively gone, so no worker can post after the read:
   state) ends the run of absent reads and leaves the run uncertain; its notices still go out.
 """
 from __future__ import annotations
+
+import json
 
 from . import config, gh, review_receipt
 
@@ -67,6 +70,8 @@ def _confirm(loop: dict, sup, run, found: int, body: str) -> list[str]:
     except review_receipt.ReceiptDenied:
         current = None
     if not reason and current != run['generation']:
+        if not _moved(pr, run):
+            return []                           # not readable as a generation: still unknown
         reason = 'changed after the review was claimed (its head or base moved)'
     where = (f"Diaktoros [{loop['id']}] #{run['pr']}: the review a reviewer run could not "
              f"confirm at {run['head'][:7]} is on the PR (review {found})")
@@ -75,25 +80,44 @@ def _confirm(loop: dict, sup, run, found: int, body: str) -> list[str]:
             return []
         return [f"{where}, but the PR is no longer as reviewed ({reason}); the review is not "
                 "counted as a clean verdict, the run is final and nothing was posted again."]
-    if not review_posts.settle(sup, run['id'], found):
+    if not _findings(loop, sup, run, found, body) or not review_posts.settle(sup, run['id'],
+                                                                             found):
         return []
-    _written(loop, sup, run, found, body)
+    from . import merge_check
+    merge_check.refresh_quietly(loop, int(run['pr']))
     return [f"{where}; the run is confirmed and nothing was posted again."]
 
 
-def _written(loop: dict, sup, run, review_id: int, body: str) -> None:
-    """What the turn does after a confirmed review (``RunBroker._write_done``), done once, by
-    the sweep that settled the run (F8 on #3140): the review's findings recorded with its ID,
-    unless a later review of the PR was claimed since (its record must not be rolled back),
-    and the PR's merge check refreshed. Best effort, as in the turn."""
-    from . import findings, merge_check
+def _moved(pr: dict, run) -> bool:
+    """Whether the PR shows, in a well-formed SHA, a head or base other than the ones the review
+    was claimed at (F7, round 6): a PR missing either, or naming them in another form, shows
+    nothing and leaves the run uncertain."""
+    try:
+        claimed = json.loads(run['generation'])
+        was = (claimed['head'], claimed['base_sha'])
+    except (TypeError, ValueError, KeyError):
+        return False
+    now = tuple((pr.get(side) or {}).get('sha') if isinstance(pr.get(side), dict) else None
+                for side in ('head', 'base'))
+    return any(isinstance(sha, str) and review_receipt.SHA.fullmatch(sha) and sha != old
+               for sha, old in zip(now, was, strict=True))
+
+
+def _findings(loop: dict, sup, run, review_id: int, body: str) -> bool:
+    """Record the found review's findings, as ``RunBroker._write_done`` does in the turn, before
+    the run is settled (F8 on #3140), so no interruption leaves a trusted receipt without them:
+    once per review ID (``findings.record_once``), so a sweep that repeats it after an
+    interruption records nothing twice; not over a later review of the PR claimed since. The
+    merge check needs no such care: every watchdog sweep refreshes it. Whether to settle: a
+    record that failed leaves the run for the next sweep."""
+    from . import findings
     from .run_supervisor import review_posts
     try:
         if not review_posts.later_review(sup, run['id']):
-            findings.record(loop, int(run['pr']), run['head'], body, review=review_id)
+            findings.record_once(loop, int(run['pr']), run['head'], body, review_id)
     except Exception:
-        pass
-    merge_check.refresh_quietly(loop, int(run['pr']))
+        return False
+    return True
 
 
 def _read_back(loop: dict, run) -> tuple[int | None, str | None, bool]:

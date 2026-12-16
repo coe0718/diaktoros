@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from diaktoros import config, finding_status, gh, merge_check, review_receipt, run_supervisor
-from diaktoros import state as state_mod
+from diaktoros import findings as findings_mod, state as state_mod
 from diaktoros.run_supervisor import Supervisor, review_posts, workers
 from diaktoros.state import ledger
 from review_receipt_fixture import HEAD, REPO, ReceiptFixture
@@ -86,6 +86,34 @@ class SweepTests(ReceiptFixture):
         self.assertEqual(self.sweep(), [])                    # settled: nothing done twice
         self.assertEqual((self.refreshes, self.posts), ([7], 1))
 
+    def test_an_interrupted_settle_is_finished_by_the_next_sweep_without_recording_twice(self):
+        self.ended_unknown('Blocking.\n\nF1: the buffer is fixed-size\n\nNot verified: nothing')
+        self.listed = [self.review(self.sent, review_id=23)]
+        settle, applied = review_posts.settle, []
+        real_apply = findings_mod.apply
+
+        def interrupted(*args, **kwargs):            # the sweep dies before the ledger commits
+            raise RuntimeError('interrupted')
+        with mock.patch.object(findings_mod, 'apply',
+                               side_effect=lambda *a, **k: applied.append(1) or real_apply(*a, **k)):
+            with mock.patch.object(review_posts, 'settle', side_effect=interrupted):
+                self.sweep()
+            self.assertEqual((self.run_row()['state'], self.receipt()), ('uncertain', ('claimed', None)))
+            self.assertEqual(self.findings()['findings']['F1']['review'], 23)
+            self.assertIn('is on the PR (review 23)', self.sweep()[0])    # the next sweep
+        self.assertIs(review_posts.settle, settle)
+        self.assertEqual((self.run_row()['state'], self.receipt()), ('succeeded', ('confirmed', 23)))
+        self.assertEqual((applied, self.refreshes, self.posts), ([1], [7], 1))
+
+    def test_a_failed_findings_record_leaves_the_run_for_the_next_sweep(self):
+        self.ended_unknown('Blocking.\n\nF1: the buffer is fixed-size\n\nNot verified: nothing')
+        self.listed = [self.review(self.sent, review_id=23)]
+        with mock.patch.object(findings_mod, 'record_once', side_effect=OSError('disk full')):
+            self.assertEqual(self.sweep(), [])
+        self.assertEqual((self.run_row()['state'], self.receipt()), ('uncertain', ('claimed', None)))
+        self.assertIn('is on the PR (review 23)', self.sweep()[0])
+        self.assertEqual(self.findings()['findings']['F1']['state'], 'open')
+
     def test_a_later_review_of_the_pr_keeps_its_findings_record(self):
         self.ended_unknown('Blocking.\n\nF1: the buffer is fixed-size\n\nNot verified: nothing')
         with ledger.connect(self.sup.db) as con:              # a review at a newer head since
@@ -130,14 +158,20 @@ class SweepTests(ReceiptFixture):
         self.assertIn('changed after the review was claimed',
                       self.changed_under_it('stale-after-post'))
 
-    def test_a_found_review_is_not_confirmed_while_the_pr_cannot_be_read(self):
+    def test_a_found_review_is_not_settled_while_the_pr_cannot_be_read_whole(self):
         self.ended_unknown()
         self.listed = [self.review(self.sent, review_id=23)]
-        pr, self.pr = self.pr, None                           # the PR read fails
-        self.assertEqual(self.sweep(), [])
-        self.assertEqual((self.run_row()['state'], self.receipt()), ('uncertain', ('claimed', None)))
-        self.assertEqual((self.refreshes, self.posts), ([], 1))
-        self.pr = pr                                          # readable on a later sweep
+        pr = self.pr
+        partial = {'number': 7, 'state': 'open', 'draft': False}
+        no_shas = {**pr, 'base': {'ref': 'main', 'repo': {'full_name': REPO}},
+                   'head': {'ref': 'fix-7', 'sha': 'not a sha'}}
+        for self.pr in (None, partial, no_shas):              # the PR read fails, or shows
+            with self.subTest(pr=self.pr):                    # no generation either way
+                self.assertEqual(self.sweep(), [])
+                self.assertEqual((self.run_row()['state'], self.receipt()),
+                                 ('uncertain', ('claimed', None)))
+                self.assertEqual((self.refreshes, self.posts), ([], 1))
+        self.pr = pr                                          # read whole on a later sweep
         self.assertIn('is on the PR (review 23)', self.sweep()[0])
         self.assertEqual(self.receipt(), ('confirmed', 23))
 
