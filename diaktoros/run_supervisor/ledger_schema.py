@@ -21,9 +21,11 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE INDEX IF NOT EXISTS runs_seat ON runs(seat,state);
 CREATE INDEX IF NOT EXISTS runs_pr ON runs(repo,pr,state);
 
+-- stalled: when the one later notice of a run still uncertain went out (#1927, stall_notices);
+-- negative while it is being sent, NULL when none has.
 CREATE TABLE IF NOT EXISTS operator_notices (
  run_id TEXT PRIMARY KEY REFERENCES runs(id), state TEXT NOT NULL,
- created REAL NOT NULL, delivered REAL
+ created REAL NOT NULL, delivered REAL, stalled REAL
 );
 -- One adjudicator ruling per run, recorded BEFORE any notice or GitHub write.
 -- notice: operator outbox (cron stdout) delivery; comment: optional PR comment.
@@ -108,10 +110,14 @@ CREATE TABLE IF NOT EXISTS change_proofs (
  repo TEXT NOT NULL, number INTEGER NOT NULL, head TEXT NOT NULL, proof TEXT NOT NULL,
  created REAL NOT NULL, PRIMARY KEY (repo, number, head)
 );
+-- attempt: the mark the review POST's body carried, sent: the state it was sent in, so the
+-- watchdog can find an unconfirmed POST later; absent_since: when its reads began to answer, one
+-- after another, without it (#1927, review_posts).
 CREATE TABLE IF NOT EXISTS review_receipts (
  run_id TEXT PRIMARY KEY REFERENCES runs(id), state TEXT NOT NULL,
  generation TEXT NOT NULL, principal_id INTEGER NOT NULL,
- review_id INTEGER, verdict TEXT, created REAL NOT NULL, confirmed REAL
+ review_id INTEGER, verdict TEXT, created REAL NOT NULL, confirmed REAL,
+ attempt TEXT, sent TEXT, absent_since REAL
 );
 -- Issues a reviewer filed from its issue-tier findings (#247), recorded BEFORE the POST. One
 -- title per PR (title_key, normalized), so a retry or a later round never files the same finding
@@ -286,14 +292,16 @@ MIGRATIONS = (
 
 
 def migrate(con: sqlite3.Connection) -> None:
-    """Add what an older ledger lacks, inside the host's open ``BEGIN IMMEDIATE``: the disputes
-    and rulings columns, then every ``MIGRATIONS`` entry in order. A worker never calls it."""
+    """Add what an older ledger lacks, inside the host's open ``BEGIN IMMEDIATE``: the disputes,
+    operator_notices and rulings columns, then every ``MIGRATIONS`` entry in order. A worker never calls it."""
     if 'comment' not in {r[1] for r in con.execute('PRAGMA table_info(disputes)')}:
         # A dispute from before this column has no recorded outcome: unknown.
         con.execute("ALTER TABLE disputes ADD COLUMN comment TEXT NOT NULL "
                     "DEFAULT 'uncertain'")
         con.execute('ALTER TABLE disputes ADD COLUMN comment_id INTEGER')
         con.execute('ALTER TABLE disputes ADD COLUMN comment_error TEXT')
+    if 'stalled' not in {r[1] for r in con.execute('PRAGMA table_info(operator_notices)')}:
+        con.execute('ALTER TABLE operator_notices ADD COLUMN stalled REAL')   # #1927
     if 'shadow_run' not in {r[1] for r in con.execute('PRAGMA table_info(rulings)')}:
         con.execute('ALTER TABLE rulings ADD COLUMN shadow_run TEXT')   # #1112
     have = {r[1] for r in con.execute('PRAGMA table_info(rulings)')}
@@ -303,6 +311,10 @@ def migrate(con: sqlite3.Connection) -> None:
             con.execute(f'ALTER TABLE rulings ADD COLUMN {column}')
     if 'attempts' not in {r[1] for r in con.execute('PRAGMA table_info(shadow_issues)')}:
         con.execute('ALTER TABLE shadow_issues ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0')  # #1732
+    have = {r[1] for r in con.execute('PRAGMA table_info(review_receipts)')}
+    for column in ('attempt TEXT', 'sent TEXT', 'absent_since REAL'):     # #1927 (review_posts)
+        if column.split()[0] not in have:
+            con.execute(f'ALTER TABLE review_receipts ADD COLUMN {column}')
     if 'statuses' not in {r[1] for r in con.execute('PRAGMA table_info(fixer_answers)')}:
         con.execute('ALTER TABLE fixer_answers ADD COLUMN statuses TEXT')   # #2795
     have = {r[1] for r in con.execute('PRAGMA table_info(filed_issues)')}

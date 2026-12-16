@@ -51,6 +51,7 @@ from diaktoros import merge_only  # noqa: E402
 from diaktoros import watch_quiet  # noqa: E402
 from diaktoros import watch_sweep_ingress  # noqa: E402
 from diaktoros import push_settle  # noqa: E402
+from diaktoros import review_settle  # noqa: E402
 from diaktoros import review_asks  # noqa: E402
 from diaktoros import review_grant  # noqa: E402
 from diaktoros import ruled_round  # noqa: E402
@@ -1206,6 +1207,11 @@ def retire_stale_runs(loop: dict, prs: list, lines: list[str]) -> None:
         lines.extend(push_settle.sweep(loop, prs))
     except Exception as exc:
         lines.append(f"⚠️ Diaktoros [{loop['id']}] push quarantines not checked: "
+                     f"{type(exc).__name__}: {exc}")
+    try:                                  # #1927: a review post the turn could not confirm
+        lines.extend(review_settle.sweep(loop, prs))
+    except Exception as exc:
+        lines.append(f"⚠️ Diaktoros [{loop['id']}] unconfirmed review posts not checked: "
                      f"{type(exc).__name__}: {exc}")
 
 

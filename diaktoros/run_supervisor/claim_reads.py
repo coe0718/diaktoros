@@ -14,7 +14,7 @@ import time
 import uuid
 
 from .. import claimant, merge_only, ruled_round, run_supervisor, util
-from . import claims, merge_hold, pr_facts, waits
+from . import claims, merge_hold, pr_facts, review_posts, waits
 from . import turns as _turns
 
 
@@ -400,13 +400,15 @@ class ClaimReads:
         its seat is at capacity in its repo. A shadow turn (#218) neither occupies the PR nor
         waits for it: it writes nothing, so the real reviewer and fixer never queue behind it,
         and it never queues behind them. Capacity is per repo and seat: another repo's rows
-        never consume it."""
+        never consume it, nor does a reviewer run whose review post is unknown, which holds only
+        its own PR (#1927, ``review_posts``)."""
         occupied = row['seat'] != run_supervisor.SHADOW and con.execute(
             "SELECT 1 FROM runs WHERE repo=? AND pr=? AND " + run_supervisor.NOT_SHADOW + " "
             "AND (state IN ('claimed','launching','running','uncertain') "
             "OR push_intent IS NOT NULL)", (row['repo'], row['pr'])).fetchone()
         used = con.execute("SELECT COUNT(*) FROM runs WHERE repo=? AND seat=? AND "
-                           "state IN ('claimed','launching','running','uncertain')",
+                           "state IN ('claimed','launching','running','uncertain') AND NOT "
+                           + review_posts.SEAT_FREE,
                            (row['repo'], row['seat'])).fetchone()[0]
         return bool(occupied) or used >= self._capacity_for(row['repo'], row['seat'])
 

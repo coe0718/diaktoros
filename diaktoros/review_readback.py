@@ -1,0 +1,186 @@
+"""A review's POST and what it did, read back from GitHub when its answer does not say (#1927).
+
+The review is written once, under the host's durable claim (``review_receipt.submit``). Two
+answers used to end the run ``uncertain`` with the reviewer seat held until an operator settled it:
+
+- An answer naming the review's ID, whose read-back by that ID failed. GitHub can answer 404
+  for a moment after the POST that created the review (#3117, #3136 on 2026-12-15), so that read
+  is tried again for about a minute, then the PR's review list is read for the same ID.
+- An answer naming no ID: a 5xx, or no answer at all (#1924). A review that did land may be
+  missing from the PR's review list for a while, so the list is read over about three minutes.
+
+What the reads find:
+
+- **found**: the reviewer's review at this head (the same ID, or, with no ID, the same body),
+  in the verdict's state. The run is confirmed and nothing is posted again. Each POST's body
+  ends with a mark of that attempt (``mark``), so an earlier review with the same words is never
+  taken for this one, even one GitHub was slow to list; a body sent unmarked is never matched.
+- anything else, an empty review list included, is unknown (``ReviewPostUnconfirmed``): the claim
+  stands and nothing is sent again in the turn. A review GitHub is slow to list may still show
+  up, so a few minutes of empty reads prove nothing (maintainer's decision on #3140, F5). The
+  run ends ``uncertain`` holding only its PR, and the watchdog keeps reading it back
+  (``review_settle``): confirmed when it shows up, re-armable once every read has answered
+  without it for 30 minutes.
+"""
+import re
+import secrets
+import time
+
+from . import gh, review_receipt
+from .review_receipt import ReviewedPrIneligible, ReviewPostUnconfirmed
+
+# Seconds before each read of the review by the ID its POST named: about a minute in all.
+BY_ID_WAITS = (0, 3, 7, 15, 35)
+# Seconds before each read of the PR's reviews for that ID, once the reads by ID have failed.
+LISTED_BY_ID_WAITS = (0, 30)
+# Seconds before each read of the PR's reviews after a POST that named no ID: about three minutes.
+LISTED_WAITS = (0, 15, 30, 45, 90)
+
+# A comment GitHub keeps in the review's body and shows no one, fresh for each POST: it tells this
+# attempt's review from an earlier one with the same words (review of #3140, round 2, F1).
+_MARK = re.compile(r'<!-- review-attempt [0-9a-f]{16} -->')
+_MARK_AT_END = re.compile(r'\s*' + _MARK.pattern + r'\s*\Z')
+
+
+def attempt_mark():
+    """A new attempt's mark: a fresh one at every call."""
+    return f'<!-- review-attempt {secrets.token_hex(8)} -->'
+
+
+def mark(body, attempt=None):
+    """``body`` with an attempt's mark at its end (``attempt``, or a new one)."""
+    return f'{body.rstrip()}\n\n{attempt or attempt_mark()}'
+
+
+def unmark(body):
+    """``body`` without a trailing attempt mark, for the review history a seat reads."""
+    return _MARK_AT_END.sub('', body) if isinstance(body, str) else body
+
+
+def post_and_confirm(loop, scope, ledger, verdict, body, state, principal_id, login, path,
+                     reader):
+    """POST the review, find it on GitHub, re-resolve the PR; return the review ID.
+
+    Everything here runs after the durable claim, so every failure is a post-POST failure:
+    ``submit`` answers each as ``ReviewPostUnconfirmed``, never as a pre-write refusal.
+    """
+    endpoint = path + '/reviews'
+    want = {'state': state, 'head': scope.head, 'principal_id': principal_id, 'login': login,
+            'body': body, 'marked': isinstance(body, str) and bool(_MARK.search(body))}
+    try:
+        response = gh.api(loop, endpoint, method='POST', login=login,
+                          body={'commit_id': scope.head, 'event': verdict, 'body': body})
+    except Exception:
+        response = None
+    review_id = response.get('id') if isinstance(response, dict) else None
+    if type(review_id) is int and review_id > 0:
+        _by_id(loop, endpoint, scope.number, review_id, reader, want)
+    else:
+        review_id = _listed(loop, scope.number, reader, want, _post_failure())
+    final = gh.api(loop, path, login=reader)
+    reason = review_receipt.ineligibility(final, loop, scope.number)
+    if reason:
+        ledger.mark_posted(review_id, state, principal_id)
+        raise ReviewedPrIneligible(reason)
+    if review_receipt.generation_for(final, loop, scope.number, scope.head) != ledger.generation:
+        raise ReviewPostUnconfirmed('generation changed after POST')
+    ledger.confirm(review_id, state, principal_id)
+    return review_id
+
+
+def _post_failure():
+    """How the POST failed, in host wording only: its HTTP status, or that no answer came."""
+    status = gh.last_status()
+    return f'the review POST failed (HTTP {status})' if status else \
+        'the review POST got no answer'
+
+
+def _by_id(loop, endpoint, number, review_id, reader, want):
+    """The review its POST named, read back by that ID, then from the PR's review list."""
+    for wait in BY_ID_WAITS:
+        time.sleep(wait)
+        try:
+            readback = gh.api(loop, f'{endpoint}/{review_id}', login=reader)
+        except Exception:
+            readback = None
+        if readback is None:          # not served yet just after the POST, or no answer
+            continue
+        if _whose(readback, want, review_id) != MINE or readback.get('state') != want['state']:
+            raise ReviewPostUnconfirmed('exact-ID readback mismatch')
+        return
+    found, _ = _scan(loop, number, reader, want, review_id, LISTED_BY_ID_WAITS)
+    if found is None:
+        raise ReviewPostUnconfirmed('exact-ID readback failed')
+
+
+def _listed(loop, number, reader, want, failure):
+    """The review a POST with no ID may have made, found in the PR's review list; or
+    ``ReviewPostUnconfirmed``, even when every read answered without it: the claim stands."""
+    found, absent = _scan(loop, number, reader, want, None, LISTED_WAITS)
+    if found is not None:
+        return found
+    if not absent:
+        raise ReviewPostUnconfirmed(f'{failure} and the PR\'s reviews could not be read back')
+    raise ReviewPostUnconfirmed(f'{failure} and the PR\'s reviews, read back over '
+                                f'{sum(LISTED_WAITS) // 60 or 1} minutes, do not show it yet')
+
+
+def _scan(loop, number, reader, want, review_id, waits):
+    """``(id, absent)``: the matching review's ID (the lowest, if it was posted twice), or None
+    with whether the reads prove it absent (see the module docstring)."""
+    answered, unsure = 0, False
+    for wait in waits:
+        time.sleep(wait)
+        try:
+            items, error = gh.reviews_read(loop, number, login=reader)
+        except Exception:
+            items, error = None, 'unreadable'
+        if items is None or error:
+            unsure = True             # an interval nothing was read for proves nothing
+            continue
+        answered += 1
+        whose = [(r, _whose(r, want, review_id)) for r in items]
+        found = sorted(r['id'] for r, w in whose if w == MINE and r.get('state') == want['state'])
+        if found:
+            return found[0], False
+        # A copy in another state (dismissed meanwhile) or a review that can't be told apart from
+        # this one: never "absent".
+        unsure = unsure or any(w != OTHER for _, w in whose)
+    return None, answered >= 2 and not unsure and review_id is None
+
+
+MINE, OTHER, UNKNOWN = 'mine', 'other', 'unknown'
+
+
+def _whose(review, want, review_id):
+    """``MINE`` when ``review`` is this POST's: this reviewer's, at this head, with the ID the
+    POST named, else with the same body, which carries this attempt's mark (``mark``). Its
+    state is the caller's to check. ``OTHER`` when a field that can be read rules it out, and
+    ``UNKNOWN`` when nothing rules it out but something that would decide it can't be read."""
+    if not isinstance(review, dict):
+        return UNKNOWN
+    user, rid = review.get('user'), review.get('id')
+    user = user if isinstance(user, dict) else {}
+    uid, ulogin, head, body = (user.get('id'), user.get('login'), review.get('commit_id'),
+                               review.get('body'))
+    known = {'id': type(rid) is int and rid > 0, 'user': type(uid) is int,
+             'login': isinstance(ulogin, str), 'head': isinstance(head, str),
+             'body': isinstance(body, str)}
+    if ((known['user'] and uid != want['principal_id'])
+            or (known['login'] and ulogin.casefold() != want['login'].casefold())
+            or (known['head'] and head != want['head'])
+            or (known['id'] and review_id is not None and rid != review_id)
+            or (known['body'] and review_id is None and not _same_text(body, want['body']))):
+        return OTHER
+    needed = ('id', 'user', 'login', 'head') + (('body',) if review_id is None else ())
+    if not all(known[k] for k in needed):
+        return UNKNOWN
+    if review_id is None and not want['marked']:
+        return UNKNOWN              # it may be an earlier review with the same words
+    return MINE
+
+
+def _same_text(got, sent):
+    """GitHub's copy of a body against the one sent: line endings and outer space aside."""
+    return (isinstance(got, str) and isinstance(sent, str)
+            and got.replace('\r\n', '\n').strip() == sent.replace('\r\n', '\n').strip())
