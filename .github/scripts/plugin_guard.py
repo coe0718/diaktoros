@@ -3,7 +3,8 @@
 
 Usage: plugin_guard.py HERMES_TOOLS_ROOT PLUGIN_DIR
 
-HERMES_TOOLS_ROOT is a hermes-agent checkout (only its ``tools/`` package is needed). A
+HERMES_TOOLS_ROOT is a hermes-agent checkout, the whole tree: on Hermes main ``tools.plugin_guard``
+forwards to ``hermes_agent`` and ``hermes_cli``. A
 ``dangerous`` verdict fails: Hermes blocks that install and ``--force`` cannot override it.
 ``caution`` passes with every finding printed, because ``install --force`` accepts it, and the
 findings stay visible for review rather than disappearing behind a green check.

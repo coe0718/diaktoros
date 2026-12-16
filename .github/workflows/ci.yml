@@ -186,7 +186,9 @@ jobs:
           repository: NousResearch/hermes-agent
           ref: ${{ matrix.hermes == 'pinned' && env.HERMES_PINNED || 'main' }}
           path: hermes
-          sparse-checkout: tools
+          # The whole tree, not just tools/: on Hermes main `tools/plugin_guard.py` is a shim that
+          # forwards to `hermes_agent` and `hermes_cli.plugins_install_scan` (the weekly run failed
+          # on that from 2026-11-23 to 2026-12-15).
           fetch-depth: 1
       - uses: actions/setup-python@v7
         if: matrix.hermes == 'pinned' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
