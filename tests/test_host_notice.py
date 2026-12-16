@@ -20,12 +20,13 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import run_tests as t  # noqa: E402
 import test_config_refused as refused  # noqa: E402
 import test_token_file_settings as tf  # noqa: E402
-from diaktoros import config, config_refused, host_notice, routes  # noqa: E402
+from diaktoros import config, config_refused, doctor, host_notice, routes  # noqa: E402
 from diaktoros.cli import setup_command  # noqa: E402
 from diaktoros.config import settings_form  # noqa: E402
 
 T0 = refused.T0
 HOST_ROUTE = "dk-host"
+OTHER = "acme/other"
 
 
 class Base(refused.Base):
@@ -106,6 +107,17 @@ class Destination(Base):
         with self.assertRaises(ValueError):
             host_notice.check("a b", "telegram", t.HOST)
 
+    def test_its_files_are_host_files_and_doctor_passes_them(self):
+        # #3162 review F5: registered in config.HOST_FILES, with no name from before the rename,
+        # so doctor's old-name check never reads them as leftovers.
+        self.set_host()
+        self.assertEqual(host_notice.path(), config.home() / "diaktoros-host.json")
+        self.assertEqual(host_notice.state_dir(), config.home() / "state/diaktoros-host-notice")
+        self.assertEqual({config.HOST_FILES[k][1] for k in ("host_notice", "host_notice_state")},
+                         {None})
+        self.assertTrue(host_notice.path().exists() and host_notice.state_dir().is_dir())
+        self.assertEqual(doctor.check_host_names().status, doctor.VERIFIED)
+
     def test_an_unreadable_host_file_is_never_overwritten(self):
         host_notice.path().write_text("{not json")
         self.assertIsNone(host_notice.read())
@@ -149,9 +161,55 @@ class GateSend(Base):
         self.assertNotIn("watchdog_at", self.record())               # a gate's is not a watchdog's
         self.assertEqual(len(self.host_posts()), 1)
         data = self.record()
-        data["gate_send_at"] = 0
+        data["repos"][t.REPO]["gate_send_at"] = 0
         config_refused.path().write_text(json.dumps(data))
         self.assertEqual(self.burst().call_count, 0)
+
+    def test_another_cause_in_the_same_minute_starts_its_own_sweep(self):
+        # #3162 review F2: the throttle is per cause, so a second repository's refusal right after
+        # the first's sweep is not left waiting for a gate event that may never come.
+        self.stray()
+        self.stray("other", repo=OTHER)
+        self.unswept()
+        with mock.patch.object(config_refused, "_start_sweep", return_value=True) as start:
+            self.event(9)
+            config_refused.record_gate(OTHER, t.pr_payload(3), "refused", "gate_reviewer")
+            self.event(10)
+        self.assertEqual(start.call_count, 2)
+
+    def test_a_sweep_that_fails_to_start_is_tried_by_the_next_gate(self):
+        self.stray()
+        self.unswept()
+        with mock.patch.object(config_refused.subprocess, "Popen", side_effect=OSError("no fork")):
+            self.event(9)
+        self.assertNotIn("gate_send_at", self.record()["repos"][t.REPO])
+        self.assertEqual(self.burst(1).call_count, 1)
+
+    def test_the_gate_log_is_emptied_past_its_cap(self):
+        log = config_refused.gate_log()
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("x" * (config_refused.GATE_LOG_MAX + 1))
+        self.addCleanup(config_refused._STARTED.clear)
+        with mock.patch.object(config_refused.subprocess, "Popen") as popen:
+            self.assertTrue(config_refused._start_sweep())
+        self.assertEqual(popen.call_count, 1)
+        self.assertEqual(log.stat().st_size, 0)
+        log.write_text("kept\n")                                    # under the cap: appended to
+        with mock.patch.object(config_refused.subprocess, "Popen"):
+            config_refused._start_sweep()
+        self.assertEqual(log.read_text(), "kept\n")
+
+    def test_a_gate_sweep_that_reaches_no_one_marks_nothing(self):
+        # #3162 review F3: its line has no reader, so the cause stays due for whoever can say it.
+        self.stray()
+        self.unswept()
+        lines = config_refused.sweep(time.time(), source="gate")
+        self.assertIn("this line is the notice", lines[0])
+        self.assertIsNone(self.record()["repos"][t.REPO]["notified_at"])
+        self.set_host()
+        lines = config_refused.sweep(time.time(), source="gate")
+        self.assertIn(f"via [{host_notice.HOST_ID}]", lines[0])
+        self.assertEqual(len(self.host_posts()), 1)
 
     def test_a_real_gate_starts_a_detached_sweep_that_sends(self):
         self.set_host()
@@ -162,6 +220,21 @@ class GateSend(Base):
         deadline = time.monotonic() + 60
         while not self.host_posts() and time.monotonic() < deadline:
             time.sleep(0.2)
+        self.assertEqual([n["event"] for n in self.host_posts()], ["config_refused"])
+
+    def test_a_real_gates_sweep_with_no_destination_logs_its_line_and_leaves_it_due(self):
+        self.stray()
+        self.unswept()
+        proc = self.gate("gate_reviewer.py", t.pr_payload(7))
+        self.assertTrue(proc.stdout.startswith("[SILENT]"), proc)
+        log = config_refused.gate_log()
+        deadline = time.monotonic() + 60
+        while "this line is the notice" not in (log.read_text() if log.exists() else ""):
+            self.assertLess(time.monotonic(), deadline, "the detached sweep logged nothing")
+            time.sleep(0.2)
+        self.assertIsNone(self.record()["repos"][t.REPO]["notified_at"])
+        self.set_host()
+        config_refused.sweep()                                       # the watchdog, back
         self.assertEqual([n["event"] for n in self.host_posts()], ["config_refused"])
 
 
@@ -197,6 +270,12 @@ class CliPaths(unittest.TestCase):
         rc, out = self.run_cli(["set", "--cap", "4"])
         self.assertEqual(rc, 2, out)
         self.assertIn("set needs --loop", out)
+        # #3162 review F4: a loop flag beside the host notice's, with no loop, is refused whole.
+        rc, out = self.run_cli(["set", "--host-notice-route", HOST_ROUTE, "--host", self.GATEWAY,
+                                "--cap", "4"])
+        self.assertEqual(rc, 2, out)
+        self.assertIn("--cap", out)
+        self.assertIsNone(self.destination())
 
     def test_init_sets_it_with_the_loops_host_and_set_defaults_to_that_host(self):
         rc, out = self.run_cli(self.init_argv("--host-notice-route", HOST_ROUTE))
@@ -212,6 +291,17 @@ class CliPaths(unittest.TestCase):
         self.assertIn("--host-notice-route", out)
         self.assertFalse((config.config_dir() / "widgets.json").exists())
         self.assertIsNone(self.destination())
+
+    def test_init_refuses_its_own_new_loops_route_names(self):
+        # #3162 review F1: the loop isn't written yet, so the check must read its routes too.
+        for route in ("widgets-review", "widgets-breach"):
+            with self.subTest(route=route):
+                rc, out = self.run_cli(self.init_argv("--host-notice-route", route))
+                self.assertEqual(rc, 2, out)
+                self.assertIn("loop widgets's", out)
+                self.assertFalse((config.config_dir() / "widgets.json").exists())
+                self.assertIsNone(routes.route(route))
+                self.assertIsNone(self.destination())
 
     def test_set_refuses_a_loops_route_name(self):
         rc, out = self.run_cli(self.init_argv())

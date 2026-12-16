@@ -66,9 +66,11 @@ SWEEP_LOCK_WAIT_S = 30.0
 # The loop keys a notice sent through a snapshot reads (``observer.notify`` and what it calls).
 SNAPSHOT_KEYS = ("id", "repo", "host", "base", "cap", "state_dir", "observer")
 # A gate sends (starts a sweep) only when the watchdog's last sweep is older than this or never
-# ran, and starts at most one per GATE_SEND_EVERY_S (#3132). Constants, not settings (#323).
+# ran, and starts at most one per cause per GATE_SEND_EVERY_S (#3132); its sweep's lines go to a
+# log kept under GATE_LOG_MAX bytes. Constants, not settings (#323).
 GATE_SEND_STALE_S = 15 * 60
 GATE_SEND_EVERY_S = 60
+GATE_LOG_MAX = 256 * 1024
 FIX = "move the stray file to ~/.hermes/backups, or run `hermes dk doctor --loop {id}`"
 
 
@@ -259,10 +261,10 @@ def record_gate(full: str, payload, reason: str, gate: str = "") -> None:
             _keep_event(entry, event)
             send = _gate_sends(data, entry, now)
             if send:
-                data["gate_send_at"] = now
+                entry["gate_send_at"] = now
             _write(file, data)
-        if send:
-            _start_sweep()
+        if send and not _start_sweep():
+            _unsend(repo, now)
     except RecordUnreadable as exc:
         log(f"config refusal not recorded: {unreadable_line(exc)}")
     except Exception as exc:  # noqa: BLE001 - best effort: never the gate's answer
@@ -271,23 +273,55 @@ def record_gate(full: str, payload, reason: str, gate: str = "") -> None:
 
 def _gate_sends(data: dict, entry: dict, now: float) -> bool:
     """Whether a gate recording ``entry`` starts a sweep (#3132): no watchdog sweep recorded or
-    the last stale, this cause not announced within ``REPEAT_S``, and no gate started one within
-    ``GATE_SEND_EVERY_S``."""
+    the last stale, this cause not announced within ``REPEAT_S``, and no gate started one for it
+    within ``GATE_SEND_EVERY_S``. Per cause: a burst is one sweep, and another cause in the same
+    minute still gets its own (#3162 review F2)."""
     swept = data.get("watchdog_at")
     stale = not isinstance(swept, (int, float)) or now - swept > GATE_SEND_STALE_S
-    started = data.get("gate_send_at")
+    started = entry.get("gate_send_at")
     recent = isinstance(started, (int, float)) and 0 <= now - started < GATE_SEND_EVERY_S
     return stale and not recent and _due(entry, now)
 
 
-def _start_sweep() -> None:
-    """One sweep, in its own detached process: the gate's answer never waits for a notice."""
+def gate_log():
+    """Where a gate-started sweep's lines go, beside the record: its stdout has no reader."""
+    return path().with_name(path().stem + "-gate.log")
+
+
+def _start_sweep() -> bool:
+    """One sweep, in its own detached process: the gate's answer never waits for a notice. Its
+    lines are appended to :func:`gate_log` (kept under ``GATE_LOG_MAX`` bytes). Whether it
+    started."""
     root = str(pathlib.Path(__file__).resolve().parents[1])
     code = ("import sys; sys.path.insert(0, sys.argv[1]); from diaktoros import config_refused; "
-            "[print(line) for line in config_refused.sweep(source='gate')]")
-    _STARTED.append(subprocess.Popen(
-        [sys.executable, "-c", code, root], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True, env=dict(os.environ)))
+            "[print(line, flush=True) for line in config_refused.sweep(source='gate')]")
+    try:
+        out = gate_log()
+        out.parent.mkdir(parents=True, exist_ok=True)
+        if out.exists() and out.stat().st_size > GATE_LOG_MAX:
+            out.write_text("")                  # a log, not a record: the newest lines matter
+        with open(out, "a", encoding="utf-8") as sink:
+            _STARTED.append(subprocess.Popen(
+                [sys.executable, "-c", code, root], stdin=subprocess.DEVNULL, stdout=sink,
+                stderr=subprocess.STDOUT, close_fds=True, start_new_session=True,
+                env=dict(os.environ)))
+    except OSError as exc:
+        log(f"config refusal sweep not started: {type(exc).__name__}: {exc}")
+        return False
+    return True
+
+
+def _unsend(repo: str, at: float) -> None:
+    """A sweep that didn't start: its cause's stamp is cleared, so the next gate tries again."""
+    try:
+        with _locked(GATE_LOCK_WAIT_S) as file:
+            data = _read(file)
+            entry = data["repos"].get(repo) or {}
+            if entry.get("gate_send_at") == at:
+                del entry["gate_send_at"]
+                _write(file, data)
+    except Exception as exc:  # noqa: BLE001 - best effort, as the record is
+        log(f"config refusal sweep stamp not cleared: {type(exc).__name__}: {exc}")
 
 
 # The sweeps this process started, held so none is collected (and warned about) while it runs;
@@ -506,7 +540,10 @@ def sweep(now: float | None = None, source: str = "watchdog") -> list[str]:
                 text, what = refused_text(entry), int(entry.get("notices") or 0)
             how = _send(entry["repo"], kind, _identity(entry, what), text, loops, snapshots)
             lines.append(_line(kind, entry, text, how))
-            done.append((kind, entry, how))
+            if how or source == "watchdog":
+                # A gate's sweep that reached no one marks nothing: its line goes only to a log,
+                # so the cause stays due for the watchdog or a destination set later (#3162 F3).
+                done.append((kind, entry, how))
         if done:
             with _locked(SWEEP_LOCK_WAIT_S) as file:
                 data = _read(file)

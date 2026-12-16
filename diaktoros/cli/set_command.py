@@ -660,6 +660,9 @@ def cmd_set(args) -> int:
     """
     try:
         if set_host_notice.given(args):
+            if not args.loop and (stray := _loop_flags(args)):
+                print(f"refused: {', '.join(stray)} change a loop: add --loop ID (nothing set)")
+                return 2
             if set_host_notice.apply(args) != 0:
                 return 2
             if not args.loop:
@@ -764,3 +767,16 @@ def _needs_loop() -> int:
     for loop_id, reason in skipped:
         print(f"  {loop_id}: {reason}")
     return 2
+
+
+def _loop_flags(args) -> list[str]:
+    """The loop flags ``args`` sets (each away from its default) besides ``--host`` and the host
+    notice's: refused without ``--loop``, never dropped unsaid (#3162 review F4)."""
+    import argparse                              # here: set_parser imports this module
+    from . import set_parser
+    sub = argparse.ArgumentParser(add_help=False).add_subparsers()
+    set_parser.add_set(sub)
+    host = {*set_host_notice.FLAGS, "host_notice_off", "host", "loop", "help"}
+    return [action.option_strings[0] for action in sub.choices["set"]._actions
+            if action.option_strings and action.dest not in host
+            and getattr(args, action.dest, action.default) != action.default]

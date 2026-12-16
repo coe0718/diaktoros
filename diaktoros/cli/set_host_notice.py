@@ -77,7 +77,7 @@ def for_init(args, loop: dict) -> dict | None | int:
         return None
     try:
         return host_notice.check(route, getattr(args, "host_notice_deliver", "") or "telegram",
-                                 loop.get("host") or "")
+                                 loop.get("host") or "", also=(loop,))
     except ValueError as exc:
         print(f"refused: --host-notice-route: {exc}; nothing written")
         return 2

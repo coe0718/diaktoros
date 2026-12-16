@@ -8,12 +8,12 @@ for the whole host, set by the operator's own commands (``hermes dk set --host-n
 a loop file. The gateway's route registry is never authority for it on its own: the route must
 match what this file authorizes (``observer._target``), exactly as a loop's does.
 
-It lives in ``$HERMES_HOME/diaktoros-host.json`` (:data:`FILE`) beside, never in,
-``diaktoros.d/``: any non-loop ``*.json`` there refuses the whole config. Both names are new with
-#3132, so neither is in ``config.HOST_FILES`` (which pairs each file with its pre-rename name). It holds the gateway's
+It lives in ``$HERMES_HOME/diaktoros-host.json`` (``config.HOST_FILES["host_notice"]``) beside,
+never in, ``diaktoros.d/``: any non-loop ``*.json`` there refuses the whole config. Both of its
+names are new with #3132, so neither has a name from before the rename. It holds the gateway's
 webhook host and the observer block (route, profile, platform), never a credential. Its route is
 written like a loop's observer route, with an intent record in its own state directory
-(:data:`STATE`), so ``remove`` and a re-``set`` find what the plugin wrote.
+(``host_notice_state``), so ``remove`` and a re-``set`` find what the plugin wrote.
 
 A notice through it is sent as a loop named ``HOST_ID`` (:func:`pseudo_loop`), whose repository is
 the one the notice is about; its ledger is that state directory's.
@@ -26,8 +26,6 @@ from . import config
 from .config import blocks
 from .util import atomic_write, log
 
-FILE = "diaktoros-host.json"
-STATE = "state/diaktoros-host-notice"
 HOST_ID = "host-notice"          # the loop id its notices are sent and recorded as
 DEFAULT_ROUTE = "diaktoros-host-notice"
 KEY = "notice"
@@ -38,11 +36,11 @@ class Unreadable(Exception):
 
 
 def path():
-    return config.home() / FILE
+    return config.host_path("host_notice")
 
 
 def state_dir():
-    return config.home() / STATE
+    return config.host_path("host_notice_state")
 
 
 def _read_file() -> dict:
@@ -111,14 +109,15 @@ def describe() -> str:
     return f"route {obs['route']} ({obs['deliver']}, profile {obs['profile']}) via {notice['host']}"
 
 
-def check(route: str, deliver: str, host: str, profile: str = "") -> dict:
-    """The entry ``set`` writes, checked: raises ValueError with what is wrong."""
+def check(route: str, deliver: str, host: str, profile: str = "", also: tuple = ()) -> dict:
+    """The entry ``set`` writes, checked: raises ValueError with what is wrong. ``also``: loops
+    not written yet whose routes it must not take (``init``'s new loop, #3162 review F1)."""
     route, deliver = str(route or "").strip(), str(deliver or "telegram").strip() or "telegram"
     if not route:
         raise ValueError("a route name is required")
     if any(c.isspace() or c in "/\\" for c in route):
         raise ValueError(f"route {route!r}: no spaces or slashes")
-    owners = [lp.get("id") for lp in _loops() if route in _route_names(lp)]
+    owners = [lp.get("id") for lp in [*also, *_loops()] if route in _route_names(lp)]
     if owners:
         raise ValueError(f"route {route!r} is loop {owners[0]}'s: pick a name of its own")
     try:

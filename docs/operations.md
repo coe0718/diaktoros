@@ -860,7 +860,10 @@ The refusal is said, not just logged (#3085):
 - **No watchdog sweeping (#3132).** The watchdog sends; a gate only records, unless no watchdog
   sweep is recorded or the last is over 15 minutes old. Then the gate that records a refusal not
   yet announced starts one sweep itself, in its own detached process (its answer never waits),
-  at most one a minute, so a webhook burst is still one notice. The all-clear needs a sweep, and
+  at most one a minute per cause, so a webhook burst is still one notice and another cause in the
+  same minute still gets its own. A sweep that fails to start is tried again by the next gate.
+  Its lines go to `state/diaktoros-config-refused-gate.log`; a notice it could send nowhere stays
+  due, so the watchdog or a destination set later still sends it. The all-clear needs a sweep, and
   a gate never sees a config that loads, so with the watchdog stopped it waits for the next one
   (`explain`'s `sweep:` line shows when it last ran).
   A cause repaired before any sweep saw it is named in the all-clear instead ("never announced
