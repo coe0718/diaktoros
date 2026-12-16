@@ -167,7 +167,8 @@ class SweepTests(ReceiptFixture):
                    'head': {'ref': 'fix-7', 'sha': 'not a sha'}}
         no_state = {k: v for k, v in pr.items() if k != 'state'}  # read as closed by
         no_draft = {k: v for k, v in pr.items() if k != 'draft'}  # ineligibility, as a draft
-        odd = [{**pr, 'state': None}, {**pr, 'draft': 'false'}, {**pr, 'base': {'sha': BASE}}]
+        odd = [{**pr, 'state': None}, {**pr, 'draft': 'false'}, {**pr, 'base': {'sha': BASE}},
+               *({**pr, 'base': {**pr['base'], 'ref': ref}} for ref in ('', ' ', 'a b', None))]
         # The read fails, or shows no state, draft flag, base or generation plainly.
         for self.pr in (None, partial, no_shas, no_state, no_draft, *odd):
             with self.subTest(pr=self.pr):

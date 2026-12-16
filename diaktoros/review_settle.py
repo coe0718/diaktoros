@@ -91,11 +91,14 @@ def _confirm(loop: dict, sup, run, found: int, body: str) -> list[str]:
 def _whole(pr, run) -> bool:
     """Whether the PR read says, in so many words, whether it is open, a draft and on which
     base (F7, round 7): ``ineligibility`` reads a missing state as closed and a missing draft
-    flag as a draft, so a read missing any of them shows nothing and leaves the run uncertain."""
+    flag as a draft, and any string as a retarget, so a read missing any of them, or with a base
+    ref that is not plainly a branch name (``REF_NAME``; empty, say, round 8), shows nothing and
+    leaves the run uncertain."""
     base = pr.get('base') if isinstance(pr, dict) else None
     return (isinstance(pr, dict) and pr.get('number') == run['pr']
             and pr.get('state') in ('open', 'closed') and isinstance(pr.get('draft'), bool)
-            and isinstance(base, dict) and isinstance(base.get('ref'), str))
+            and isinstance(base, dict) and isinstance(base.get('ref'), str)
+            and bool(review_receipt.REF_NAME.fullmatch(base['ref'])))
 
 
 def _moved(pr: dict, run) -> bool:
