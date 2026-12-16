@@ -53,8 +53,9 @@ jobs:
       - name: Loop tests (gates, budget, seats, watchdog, cleanup)
         run: python tests/run_tests.py
 
-  # Lint at zero findings (ruff.toml: pyflakes, plus pycodestyle's import, statement and syntax
-  # checks). Ruff is a CI-only tool, not a dependency of the plugin or its tests, and it is pinned:
+  # Lint at zero findings (ruff.toml: pyflakes, pycodestyle's import, statement and syntax checks,
+  # and flake8-bugbear in the source; ruff.toml lists what is ignored). Ruff is a CI-only tool, not
+  # a dependency of the plugin or its tests, and it is pinned:
   # a new release can add findings, so move the pin in its own PR.
   lint:
     runs-on: ubuntu-24.04
