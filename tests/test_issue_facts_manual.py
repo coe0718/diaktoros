@@ -80,16 +80,23 @@ class ManualChecks(tif.IssueFacts):
 
     def test_a_heading_with_a_note_is_still_the_section(self):
         # #3076: the prompt says any item under the heading may be answered manual, so a note
-        # in parentheses or after a dash keeps it the section, also one that only describes the
-        # checks with "no" or "not" in it (review on #3117, F1). No subtests: the change proof
-        # reads this test's own result.
+        # in parentheses or after a dash keeps it the section. #3139: any note but the closed list
+        # does, also one that says "no" checks: its items alone say what is manual. No subtests:
+        # the change proof reads this test's own result.
         headings = ["## Manual checks (maintainer)", "## Manual checks — a person",
                     "### Manual checks - by hand", "**Manual checks (by hand):**",
                     "**Manual checks — keyboard and phone**",
                     "## Manual checks (no browser automation)", "## Manual checks (not automated)",
                     "## Manual checks — no JS", "## Manual checks (mobile (iOS))",
-                    "## Manual checks — iOS #1", "## Manual checks (none of the checks are automated)",
-                    "## Manual checks (no checks are automated)", "## Manual checks (no tests are scripted)"]
+                    "## Manual checks — iOS #1", "## Manual checks (no checks are automated)",
+                    # #3139: the adjudicator's probes, decided by the list, not by their English.
+                    "## Manual checks (no tests can be automated)",
+                    "## Manual checks (no automation needed)",
+                    "## Manual checks (no CI; needed before release)",
+                    "## Manual checks (nobody needs to run these)", "## Manual checks (skip)",
+                    "## Manual checks (no checks)", "## Manual checks (0 checks will run)",
+                    "## Manual checks (none of the checks are automated)",
+                    "## Manual checks (none at all)", "## Manual checks (n/a for CI)"]
         self.assertEqual([issue_facts.manual_items(h + "\n- Check layout\n") for h in headings],
                          [["check layout"]] * len(headings))
         answers = []
@@ -98,23 +105,15 @@ class ManualChecks(tif.IssueFacts):
             answers.append(self.check("APPROVE", "- Check layout: manual\n"))
         self.assertEqual(answers, [""] * len(headings))
 
-    def test_a_note_that_says_there_are_none_is_no_section(self):
-        headings = ["## Manual checks (none)", "## Manual checks (None needed.)",
-                    "## Manual checks — not needed", "## Manual checks - n/a",
-                    "**Manual checks (n/a):**", "**Manual checks — none**",
-                    "## Manual checks (no checks)", "## Manual checks and notes",
-                    "## Manual checks not required", "## Manual checks (no manual testing required)",
-                    "## Manual checks — none required!", "## Manual checks (N/A)",
-                    "## Manual checks (zero checks)", "## Manual checks — 0 manual checks",
-                    "## Manual checks (no browser checks)",
-                    "## Manual checks (no manual security regression checks)",
-                    "**Manual checks (by hand)", "**Manual checks", "#Manual checks (by hand)",
-                    "#Manual checks", "## Manual checks (none of the checks are required)",
-                    "## Manual checks (none of them needed)", "## Manual checks (no checks are needed)",
-                    "## Manual checks (0 checks are required)", "## Manual checks (zero tests are needed)",
-                    "## Manual checks (0 checks will run)", "## Manual checks (no checks will run)",
-                    "## Manual checks (zero tests can run)",
-                    "## Manual checks (no checks)"]
+    def test_a_note_on_the_closed_list_is_no_section(self):
+        # #3139: each of NONE_NOTES as the whole note, in parentheses or after a dash, any case,
+        # spaced or ending in . or !; and any wording that is no note form at all.
+        headings = [f"## Manual checks ({note})" for note in issue_facts.NONE_NOTES]
+        headings += [f"**Manual checks — {note.upper()}!**" for note in issue_facts.NONE_NOTES]
+        headings += ["## Manual checks - n/a", "**Manual checks (n/a):**", "## Manual checks (None.)",
+                     "## Manual checks —  Not   Needed. ", "## Manual checks and notes",
+                     "## Manual checks not required", "**Manual checks (by hand)",
+                     "**Manual checks", "#Manual checks (by hand)", "#Manual checks"]
         self.assertEqual([issue_facts.manual_items(h + "\n- run unit tests") for h in headings],
                          [[]] * len(headings))
         # Through the real check too (review on #3117, F3): no manual answer passes under them.
@@ -125,12 +124,12 @@ class ManualChecks(tif.IssueFacts):
         self.assertEqual(refused, [True] * len(headings))
 
     def test_the_note_decides_the_heading_both_ways(self):
-        # Review on #3117, F5: the base reads no note at all, so a negative-only test passes there.
-        # One list, both ways, through the real check: a describing note keeps the section, a note
-        # that says there are none does not (without the negative filter the last three pass).
-        cases = {"## Manual checks (mobile (iOS))": "", "## Manual checks — no JS": "",
-                 "## Manual checks (zero checks)": "refused", "## Manual checks — none required!": "refused",
-                 "## Manual checks (no manual testing required)": "refused"}
+        # Review on #3117, F5, and #3139: through the real check, a note on the list is no
+        # section, and the same note with a word more is one.
+        cases = {}
+        for note in issue_facts.NONE_NOTES:
+            cases[f"## Manual checks ({note})"] = "refused"
+            cases[f"## Manual checks ({note} here)"] = ""
         answers = {}
         for heading in cases:
             self.fake.body = heading + "\n- run security tests\n"
