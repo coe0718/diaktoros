@@ -179,12 +179,15 @@ class SweepBudget(unittest.TestCase):
     recorded = shadows.FilePending.recorded
     state = shadows.FilePending.state
 
-    def sweep(self, budget, search=None):
+    def sweep(self, budget, search=None, lost=False):
         posts = []
 
         def write(loop, path, method, body, login):
             gh._budgeted(method, path)            # the real check every request makes first
             posts.append(path)
+            if lost:                              # sent, and its answer lost past the deadline
+                time.sleep(max(0.0, gh.remaining()) + 0.01)
+                gh._outcome(method, path, gh.Response(None, "TimeoutError: lost response"))
             return {"number": 2746, "labels": [{"name": x} for x in body["labels"]]}, ""
         with mock.patch.object(related_open, "line", LINE), \
                 mock.patch.object(gh, "fetch", side_effect=search or (lambda *a, **k: answer())), \
@@ -218,6 +221,18 @@ class SweepBudget(unittest.TestCase):
         self.assertEqual(self.filings(run), [])                    # its filed_issues row released
         filed, _ = self.sweep(600.0)
         self.assertEqual((filed, self.state(run)), ([2746], "posted"))
+
+    def test_a_post_sent_and_lost_at_the_deadline_stays_unknown(self):
+        # Round 2: a POST that reached GitHub and timed out at the deadline may have landed. It
+        # is not released to be filed again (a duplicate); its claim stays for the uncertain path.
+        run = self.recorded("Watchdog recheck drops the uncertain review post")
+        with self.assertRaises(gh.GateBudgetExceeded) as raised:
+            self.sweep(1.0, lost=True)           # too little room to search
+        self.assertNotIsInstance(raised.exception, gh.GateBudgetSpent)
+        self.assertNotEqual(self.state(run), "recorded")
+        self.assertNotEqual(self.filings(run), [])                 # the claim is kept
+        filed, posts = self.sweep(600.0)
+        self.assertEqual((filed, posts), ([], []))                 # never sent a second time
 
 
 class SearchLimit(unittest.TestCase):

@@ -144,10 +144,11 @@ def _file_as_reader(loop: dict, *, repo: str, number: int, head: str, title: str
     try:
         result, why = broker._write(loop, f"/repos/{repo}/issues", method="POST", body=payload,
                                     login=login)
-    except gh.GateBudgetExceeded as exc:
+    except gh.GateBudgetSpent as exc:
         # Raised before the request is built (``gh._budgeted``): nothing was sent, so the claim
         # is released, not left to settle as an unknown POST (review of #3161, F1); ``budget``
-        # tells the sweep to stop there, as the overrun would have.
+        # tells the sweep to stop there, as the overrun would have. An overrun after sending (a
+        # late failed answer) is not caught: the POST may have landed, so it stays unknown.
         refused = broker.BrokerNotSent(f"not sent: {exc}")
         refused.budget = True
         raise refused from exc
