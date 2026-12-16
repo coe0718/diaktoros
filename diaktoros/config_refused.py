@@ -47,6 +47,7 @@ EVENTS_KEPT = 50
 # full list of numbers.
 NOTICE_PRS = 20
 REASON_MAX = 300
+NAME_MAX = 60          # one file name in Desktop's refusal text, when the list must shorten
 # How long a cleared refusal stays, for ``explain`` to name the PRs whose events it dropped.
 CLEARED_KEPT_S = 30 * 86400
 # A gate waits this long for the record's lock, then gives up (logged): never longer.
@@ -533,11 +534,24 @@ def _safe_scan_for(repo: str) -> dict | None:
         return None
 
 
-def desktop_texts(loops: list) -> dict:
+def _files_within(files: list, room: int) -> str:
+    """The refused files in at most ``room`` characters when they can be (#3129): every name if
+    they fit, then long names shortened, then fewer names and how many more. The list gives way,
+    never the reason or the fix after it; at worst it is only the count."""
+    short = [f if len(f) <= NAME_MAX else f[:NAME_MAX - 1] + "…" for f in files]
+    tries = [", ".join(files)] + [
+        ", ".join(short[:shown]) + (f" and {len(files) - shown} more" if shown < len(files) else "")
+        for shown in range(len(files), 0, -1)]
+    return next((text for text in tries if len(text) <= room),
+                f"{len(files)} file{'s' if len(files) != 1 else ''}")
+
+
+def desktop_texts(loops: list, limit: int | None = None) -> dict:
     """Desktop's ``/loops``: ``{loop id: text}`` for each readable loop whose repository the host
     refuses now, by the gates' rule (:func:`scan`): the files, the loader's reason, what the
     record says of it, and the fix. A loop that loads is left out. Never raises: a scan that
-    fails says nothing, as ``status`` does, and an unreadable record only drops the since-when."""
+    fails says nothing, as ``status`` does, and an unreadable record only drops the since-when.
+    With ``limit``, the file list is what is shortened to keep a text within it (#3129)."""
     try:
         found = scan([loop["repo"] for loop in loops])[0]
     except Exception:  # noqa: BLE001 - the page's list of loops must still load
@@ -551,8 +565,10 @@ def desktop_texts(loops: list) -> dict:
         cause = found.get(loop["repo"])
         if cause:
             fix = _fix(cause["files"], cause["reason"], loop["id"]).replace("`", "")
-            out[loop["id"]] = (f"{', '.join(cause['files'])} — {cause['reason']}"
-                               f"{_since(repos.get(loop['repo']) or {})}. Fix: {fix}")
+            tail = f" — {cause['reason']}{_since(repos.get(loop['repo']) or {})}. Fix: {fix}"
+            files = (", ".join(cause["files"]) if limit is None
+                     else _files_within(cause["files"], limit - len(tail)))
+            out[loop["id"]] = files + tail
     return out
 
 

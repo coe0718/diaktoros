@@ -51,8 +51,9 @@ SINCE_CHOICES = ("24h", "7d", "30d")
 TURNS_MAX = 50
 # How many gate decisions the drawer shows for one PR: the recent trail, not the whole log.
 DECISIONS_MAX = 10
-# The longest ``refused`` text a loop's entry carries: files, the loader's reason (itself capped
-# at ``config_refused.REASON_MAX``), the since-when and the fix all fit.
+# The longest ``refused`` text a loop's entry carries: the loader's reason (itself capped at
+# ``config_refused.REASON_MAX``), the since-when and the fix all fit, and the file list is what
+# shortens to make room (#3129).
 REFUSED_MAX = 600
 
 
@@ -312,7 +313,7 @@ def loops() -> list[dict]:
     check that fails leaves it "", never fails this list.
     """
     found, unreadable = config.readable_loops()
-    refused = config_refused.desktop_texts(found)
+    refused = config_refused.desktop_texts(found, REFUSED_MAX)
     return [{"id": loop["id"], "repo": loop["repo"], "unreadable": False, "reason": "",
              "refused": _bounded(refused.get(loop["id"], ""), REFUSED_MAX)}
             for loop in found] + [

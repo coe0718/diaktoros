@@ -98,12 +98,48 @@ class LoopsRefused(unittest.TestCase):
             self.assertIn("move one of them to ~/.hermes/backups, or run hermes dk doctor "
                           f"--loop {loop_id}", refused)
 
-    def test_a_long_reason_is_bounded(self):
+    def refused_for(self, files: list, reason: str) -> str:
         self.stray()
-        long = {**config_refused._cause(["ruleset.json"], "x " * 5000), "files": ["a" * 900]}
-        with mock.patch.object(config_refused, "scan", return_value=({t.REPO: long}, [])):
-            refused = self.by_id()["widgets"]["refused"]
-        self.assertEqual(len(refused), desktop_api.REFUSED_MAX)
+        cause = {**config_refused._cause(["ruleset.json"], reason), "files": files}
+        with mock.patch.object(config_refused, "scan", return_value=({t.REPO: cause}, [])):
+            return self.by_id()["widgets"]["refused"]
+
+    def assertKeepsReasonAndFix(self, refused: str, reason: str) -> None:
+        self.assertLessEqual(len(refused), desktop_api.REFUSED_MAX)
+        self.assertIn(f" — {reason}", refused)
+        self.assertTrue(refused.endswith("Fix: move the stray file to ~/.hermes/backups, or run "
+                                         "hermes dk doctor --loop widgets"), refused)
+
+    def test_a_long_reason_is_bounded(self):
+        reason = " ".join(["x"] * 5000)[:config_refused.REASON_MAX]
+        refused = self.refused_for(["a" * 900], "x " * 5000)
+        self.assertKeepsReasonAndFix(refused, reason)
+        self.assertTrue(refused.startswith("a" * (config_refused.NAME_MAX - 1) + "…"), refused)
+
+    def test_many_long_file_names_give_way_to_the_reason_and_the_fix(self):
+        # #3129: four refused siblings with 188-character names once pushed both off the end.
+        files = [f"{n}{'b' * 180}.json" for n in "wxyz"]
+        raw = "unknown key in the loop file " * 20
+        reason = " ".join(raw.split())[:config_refused.REASON_MAX]   # as long as a reason gets
+        refused = self.refused_for(files, raw)
+        self.assertKeepsReasonAndFix(refused, reason)
+        self.assertIn(" and 1 more — ", refused)              # how many were left out
+        self.assertTrue(refused.startswith("w" + "b" * (config_refused.NAME_MAX - 2) + "…, x"))
+        # A short reason leaves room for every name, each shortened.
+        refused = self.refused_for(files, "unknown key rules")
+        self.assertKeepsReasonAndFix(refused, "unknown key rules")
+        self.assertEqual(refused.count("…"), 4, refused)
+
+    def test_names_that_fit_are_listed_whole(self):
+        files = [f"stray{n}.json" for n in range(4)]
+        refused = self.refused_for(files, "unknown key rules")
+        self.assertTrue(refused.startswith(", ".join(files) + " — unknown key rules"), refused)
+
+    def test_with_no_room_for_any_name_the_count_stands_in(self):
+        files = [f"{n}.json" for n in range(3)]
+        self.assertEqual(config_refused._files_within(files, 4), "3 files")
+        self.assertEqual(config_refused._files_within(files[:1], 0), "1 file")
+        self.assertEqual(config_refused._files_within(files, 20), "0.json and 2 more")
 
     def test_a_scan_error_leaves_the_list_and_says_nothing(self):
         self.stray()

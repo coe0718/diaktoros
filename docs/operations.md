@@ -863,7 +863,9 @@ The refusal is said, not just logged (#3085):
   recorded", and `hermes dk status` shows a `REFUSED` line for the loop (duplicates included).
 - The Desktop page shows a **Config refused** warning above everything else for a selected loop
   whose own file loads while the host refuses its repository: the file(s), the loader's reason,
-  since when and how many events were dropped, and the fix. Its button in the loop list reads
+  since when and how many events were dropped, and the fix. When long or many file names would
+  crowd them out, the names are shortened, then the list ends with how many more there are, so the
+  reason and the fix always show (#3129). Its button in the loop list reads
   `· refused`, and the status bar says `config refused` beside its run counts. A file that won't
   load is still named under **Config unreadable**.
 
