@@ -23,6 +23,7 @@ positively gone, so no worker can post after the read:
 from __future__ import annotations
 
 import json
+import re
 
 from . import config, gh, review_receipt
 
@@ -62,7 +63,7 @@ def _confirm(loop: dict, sup, run, found: int, body: str) -> list[str]:
                     login=loop.get('read_token'))
     except Exception:
         pr = None
-    if not _whole(pr, run):
+    if not _whole(pr, run, loop.get('base')):
         return []                               # unreadable, or not plainly either way
     reason = review_receipt.ineligibility(pr, loop, run['pr'])
     try:
@@ -88,17 +89,23 @@ def _confirm(loop: dict, sup, run, found: int, body: str) -> list[str]:
     return [f"{where}; the run is confirmed and nothing was posted again."]
 
 
-def _whole(pr, run) -> bool:
+# What no git branch name holds (``git check-ref-format``): such a base ref is an unreadable
+# read, not a retarget.
+_NOT_A_BRANCH = re.compile(r'[\s~^:?*\[\\\x00-\x1f\x7f]|\.\.|@\{|^$|^[/.]|[/.]$|\.lock$')
+
+
+def _whole(pr, run, configured) -> bool:
     """Whether the PR read says, in so many words, whether it is open, a draft and on which
     base (F7, round 7): ``ineligibility`` reads a missing state as closed and a missing draft
     flag as a draft, and any string as a retarget, so a read missing any of them, or with a base
-    ref that is not plainly a branch name (``REF_NAME``; empty, say, round 8), shows nothing and
-    leaves the run uncertain."""
+    ref that is not a branch name git could have made (``_NOT_A_BRANCH``; empty, say, round 8),
+    shows nothing and leaves the run uncertain. The loop's own base (``configured``) is always a
+    branch name, whatever characters it holds (round 9)."""
     base = pr.get('base') if isinstance(pr, dict) else None
     return (isinstance(pr, dict) and pr.get('number') == run['pr']
             and pr.get('state') in ('open', 'closed') and isinstance(pr.get('draft'), bool)
             and isinstance(base, dict) and isinstance(base.get('ref'), str)
-            and bool(review_receipt.REF_NAME.fullmatch(base['ref'])))
+            and (base['ref'] == configured or not _NOT_A_BRANCH.search(base['ref'])))
 
 
 def _moved(pr: dict, run) -> bool:

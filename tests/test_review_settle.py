@@ -7,6 +7,7 @@ is confirmed; absent for 30 minutes with every read answering, it is re-armable;
 keeps it held. Every other uncertain run keeps its slot. Offline: ``review_receipt_fixture``.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import dataclasses
 import tempfile
 import time
 import unittest
@@ -20,7 +21,7 @@ from diaktoros.state import ledger
 from review_receipt_fixture import BASE, HEAD, REPO, ReceiptFixture
 from scripts import watchdog
 
-LOOP = {'id': 'widgets', 'repo': REPO, 'base': 'main', 'read_token': 'read'}
+LOOP = {'id': 'widgets', 'repo': REPO, 'read_token': 'read'}   # base: the fixture's loop
 
 
 class SweepTests(ReceiptFixture):
@@ -158,6 +159,24 @@ class SweepTests(ReceiptFixture):
         self.assertIn('changed after the review was claimed',
                       self.changed_under_it('stale-after-post'))
 
+    def test_a_found_review_on_a_configured_base_of_any_branch_name_is_confirmed(self):
+        self.loop['base'] = self.pr['base']['ref'] = 'release+prod'   # a name git allows
+        self.generation = review_receipt.generation_for(self.pr, self.loop, 7, HEAD)
+        with ledger.connect(self.sup.db) as con:
+            con.execute('UPDATE runs SET generation=?', (self.generation,))
+        self.scope = dataclasses.replace(self.scope, generation=self.generation)
+        self.ledger = review_receipt.ReceiptLedger(str(self.sup.db), self.run_id, self.generation)
+        self.ended_unknown()
+        self.listed = [self.review(self.sent, review_id=23)]
+        self.assertIn('is on the PR (review 23)', self.sweep()[0])
+        self.assertEqual((self.run_row()['state'], self.receipt(), self.posts),
+                         ('succeeded', ('confirmed', 23), 1))
+
+    def test_a_found_review_on_a_pr_retargeted_to_any_branch_name_is_not_confirmed(self):
+        self.new_ref = 'release+prod'                         # not shown by name, still a branch
+        self.assertIn('retargeted to a branch whose name is not shown',
+                      self.changed_under_it('retarget-after-post'))
+
     def test_a_found_review_is_not_settled_while_the_pr_cannot_be_read_whole(self):
         self.ended_unknown()
         self.listed = [self.review(self.sent, review_id=23)]
@@ -168,7 +187,7 @@ class SweepTests(ReceiptFixture):
         no_state = {k: v for k, v in pr.items() if k != 'state'}  # read as closed by
         no_draft = {k: v for k, v in pr.items() if k != 'draft'}  # ineligibility, as a draft
         odd = [{**pr, 'state': None}, {**pr, 'draft': 'false'}, {**pr, 'base': {'sha': BASE}},
-               *({**pr, 'base': {**pr['base'], 'ref': ref}} for ref in ('', ' ', 'a b', None))]
+               *({**pr, 'base': {**pr['base'], 'ref': ref}} for ref in ('', ' ', 'a b', 'a..b', '/x', None))]
         # The read fails, or shows no state, draft flag, base or generation plainly.
         for self.pr in (None, partial, no_shas, no_state, no_draft, *odd):
             with self.subTest(pr=self.pr):
