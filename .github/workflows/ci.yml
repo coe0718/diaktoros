@@ -195,20 +195,18 @@ jobs:
         with:
           python-version: "3.14"
       # Hermes main's scanner imports Hermes's own modules (hermes_yaml needs ruamel.yaml, and
-      # more may follow), so that leg installs the runtime dependencies Hermes main declares, not
-      # Hermes itself (it builds a native extension the scan does not need). The pinned scanner
-      # imports nothing outside tools/ and installs nothing.
-      - name: Hermes main's declared dependencies
+      # more may follow), so that leg scans from a venv holding Hermes main's locked runtime
+      # dependencies (`uv sync --frozen --no-install-project`: uv.lock, as Hermes installs them;
+      # the bare pyproject list does not resolve with pip), not Hermes itself. The pinned scanner
+      # imports nothing outside tools/ and runs on the plain interpreter.
+      - uses: astral-sh/setup-uv@v10.2.0
         if: matrix.hermes == 'main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        run: |
-          python - <<'PY' > hermes-requirements.txt
-          import tomllib
-          print("\n".join(tomllib.load(open("hermes/pyproject.toml", "rb"))["project"]["dependencies"]))
-          PY
-          pip install -q -r hermes-requirements.txt
+      - name: Hermes main's locked dependencies
+        if: matrix.hermes == 'main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        run: cd hermes && uv sync --frozen --no-dev --no-install-project
       - name: Scan the plugin as `hermes plugins install` would
         if: matrix.hermes == 'pinned' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        run: python plugin/.github/scripts/plugin_guard.py hermes plugin
+        run: ${{ matrix.hermes == 'main' && 'hermes/.venv/bin/python' || 'python' }} plugin/.github/scripts/plugin_guard.py hermes plugin
 
   # The catalog's admission check, run here so a submission is never its first run: the plugin
   # catalog's CI clones the pinned commit and runs `hermes plugins validate` — manifest,
