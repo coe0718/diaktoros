@@ -74,6 +74,12 @@ def _setup_identity_flags(first) -> None:  # noqa: ANN001
                        help="hook admin login: the hooks are created (paused) as it")
     first.add_argument("--observer-profile", default=None,
                        help="Hermes profile whose chat gets the loop's notices")
+    first.add_argument("--host-notice-route", default=None,
+                       help="host-wide route for a refused loop config no loop can report "
+                            "(#3132; blank: none; asked when interactive)")
+    first.add_argument("--host-notice-deliver", default=None,
+                       help="where the gateway delivers host notices (default: the form's, "
+                            "else telegram)")
     first.add_argument("--adjudicator-profile", default=None,
                        help="Hermes profile that rules when a PR's verdict cap is spent; "
                             "turns adjudication on (blank: off) (default: the plugin setting)")

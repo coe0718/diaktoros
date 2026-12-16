@@ -22,6 +22,7 @@ from . import triage_command
 from ..config import credentials
 from ..config import lists
 from ..config import prices
+from . import set_host_notice
 from .common import BRANCH_PUSH_REFUSAL
 
 
@@ -658,6 +659,15 @@ def cmd_set(args) -> int:
     exactly as it is at init, because a parallel run that cannot be isolated would share a checkout.
     """
     try:
+        if set_host_notice.given(args):
+            if set_host_notice.apply(args) != 0:
+                return 2
+            if not args.loop:
+                return 0
+        elif not args.loop:
+            print("refused: set needs --loop (or only --host-notice-* flags for the host notice "
+                  "destination)")
+            return 2
         return _set(args)
     except _Refused:
         return 2

@@ -39,6 +39,8 @@ class LoopsRefused(unittest.TestCase):
     def setUp(self):
         t.reset(prs={"7": t.pr(7)})
         t.STATE_DIR.mkdir(parents=True, exist_ok=True)
+        # No watchdog here: a gate would start its own sweep (#3132, tests/test_config_refused.py).
+        self.enterContext(mock.patch.object(config_refused, "_start_sweep"))
 
     def widgets(self) -> dict:
         return json.loads((t.LOOPS_DIR / "widgets.json").read_text())

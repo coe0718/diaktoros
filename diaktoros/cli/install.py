@@ -27,6 +27,7 @@ from . import init_interrupt
 from . import init_routes
 from . import seat_flags
 from . import setup_steps
+from . import set_host_notice
 from ..config import credentials
 from ..config.ingress import INGRESS_HELP, loop_form
 from ..config import install_marker
@@ -1070,6 +1071,8 @@ def cmd_init(args) -> int:
         return code
     if isinstance(verified := _init_verify(args, raw), int):
         return verified                 # refused with nothing written, not even the lock
+    if isinstance(notice := set_host_notice.for_init(args, verified[0]), int):
+        return notice                   # #3132: refused before anything is written
     if args.dry_run:
         return _init_dry_run(args, *verified)
     try:
@@ -1087,6 +1090,7 @@ def cmd_init(args) -> int:
     loop, hook_lines = installed
     for line in hook_lines:
         print(f"  {line}")
+    set_host_notice.install_for_init(notice)
     if (code := _init_ingress_and_schedule(args, loop)) is not None:
         return code
     _init_next_steps(args, loop)
@@ -1105,6 +1109,7 @@ def add_init(sub, d, both) -> None:  # noqa: ANN001
     _init_capacity_flags(init, d, both)
     _init_place_flags(init, d)
     _init_route_flags(init)
+    set_host_notice.add_init_flags(init, d)
     _init_switch_flags(init, d)
     _init_review_only_flags(init)
     _init_review_flags(init)

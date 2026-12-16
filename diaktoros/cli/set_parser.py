@@ -13,8 +13,9 @@ from ..config import prices
 def add_set(sub) -> None:  # noqa: ANN001
     """The ``set`` subcommand's parser, registered by ``cli.register_cli`` (#676)."""
     change = sub.add_parser("set", help="Change a loop's settings in place")
-    change.add_argument("--loop", required=True,
-                        help="loop id (its config file name; `list` shows them)")
+    change.add_argument("--loop", default=None,
+                        help="loop id (its config file name; `list` shows them); required "
+                             "unless only --host-notice-* flags are given")
     _set_capacity_flags(change)
     _set_switch_flags(change)
     _set_review_only_flags(change)
@@ -24,6 +25,7 @@ def add_set(sub) -> None:  # noqa: ANN001
     _set_turn_flags(change)
     _set_identity_flags(change)
     _set_observer_flags(change)
+    _set_host_notice_flags(change)
     change.set_defaults(func=set_command.cmd_set)
 
 
@@ -263,3 +265,17 @@ def _set_observer_flags(change) -> None:  # noqa: ANN001
     change.add_argument("--observer-unmute", action="store_true", help="resume a muted feed")
     change.add_argument("--observer-disable", action="store_true",
                         help="drop this loop's observer config entirely")
+
+
+def _set_host_notice_flags(change) -> None:  # noqa: ANN001
+    """``set``: the host notice destination (#3132), host-wide, needing no ``--loop``."""
+    change.add_argument("--host-notice-route", default=None,
+                        help="host-wide route for a refused loop config no loop can report "
+                             "(writes the route; --host gives the gateway, default: the current "
+                             "one's or the only loop's)")
+    change.add_argument("--host-notice-deliver", default=None,
+                        help="where the gateway delivers host notices (default: telegram)")
+    change.add_argument("--host-notice-profile", default=None,
+                        help="profile that owns the host notice destination (default: default)")
+    change.add_argument("--host-notice-off", action="store_true",
+                        help="remove the host notice destination and its route")

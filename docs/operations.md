@@ -852,11 +852,17 @@ The refusal is said, not just logged (#3085):
   so far, and the fix. It repeats every 6 hours while the cause lasts, and a changed cause is a
   new notice. The refused config can't carry it, so it goes through a readable loop for the same
   repository, else any readable loop whose feed sends `config_refused`, else the last-good
-  snapshot of a loop's observer settings the sweep keeps. With none, the watchdog's stdout line
-  is the notice. It never sends through the gateway's route registry alone: that registry is
-  mutable gateway state, not authority for where a PR link may go, so a host whose only loop has
-  never loaded with an observer gets the stdout line only. The gates only record; the watchdog
-  sends, so a stopped watchdog sends nothing (`explain`'s `sweep:` line shows when it last ran).
+  snapshot of a loop's observer settings the sweep keeps, else the **host notice destination**
+  (below). With none, the watchdog's stdout line is the notice. It never sends through the
+  gateway's route registry alone: that registry is mutable gateway state, not authority for where
+  a PR link may go, so a host whose only loop has never loaded with an observer, and with no host
+  notice destination, gets the stdout line only.
+- **No watchdog sweeping (#3132).** The watchdog sends; a gate only records, unless no watchdog
+  sweep is recorded or the last is over 15 minutes old. Then the gate that records a refusal not
+  yet announced starts one sweep itself, in its own detached process (its answer never waits),
+  at most one a minute, so a webhook burst is still one notice. The all-clear needs a sweep, and
+  a gate never sees a config that loads, so with the watchdog stopped it waits for the next one
+  (`explain`'s `sweep:` line shows when it last ran).
   A cause repaired before any sweep saw it is named in the all-clear instead ("never announced
   while it lasted"), with the file and the reason. The watchdog prints one line per notice, not one per run.
 - `hermes dk explain` names the refused config first, instead of only "no gate decision
@@ -869,6 +875,23 @@ The refusal is said, not just logged (#3085):
   since-when is left out, then the reason is shortened (#3129). Its button in the loop list reads
   `· refused`, and the status bar says `config refused` beside its run counts. A file that won't
   load is still named under **Config unreadable**.
+
+**The host notice destination (#3132).** For a host where no loop can carry the notice, set one
+observer destination for the whole host. It lives in `~/.hermes/diaktoros-host.json`, outside
+`diaktoros.d/`, and is written only by your own commands, so it is trusted as a loop file is:
+
+```bash
+hermes dk set --host-notice-route diaktoros-host-notice --host https://your-gateway.example \
+  --host-notice-deliver telegram     # needs no --loop; --host-notice-off removes it
+```
+
+`set` writes its delivery-only route (profile `default` unless `--host-notice-profile`), as a
+loop's observer route is written, and refuses a name a loop's route uses. Without `--host` it
+keeps the current destination's gateway, else the only loop's. `init --host-notice-route` and
+`setup` (which asks) set it with the new loop's gateway, and the settings form's
+`host_notice_route` and `host_notice_deliver` are pushed by `apply`. A notice goes through it only
+when no loop or snapshot can take it, and only through a route that still matches what the file
+authorizes.
 
 To recover, move the stray file out of the config directory, for example to
 `~/.hermes/backups/`, or fix it (`hermes dk doctor --loop "<loop-id>"` says what is wrong). The
