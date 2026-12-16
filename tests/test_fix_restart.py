@@ -556,8 +556,10 @@ class ResumedReply(Facts, replies.Replies):
         self.fixed()
         self.failed_round()
 
-    def comment_turn(self, *args, key=None, **kw):
-        return super().comment_turn(*args, key=key or fix_restart.turn_key(PR), **kw)
+    KEY = fix_restart.turn_key(PR)      # worked out once, as in the signature before (#3144 F3)
+
+    def comment_turn(self, *args, key=KEY, **kw):
+        return super().comment_turn(*args, key=key, **kw)
 
     def test_a_reply_resumes_at_the_closed_prs_head(self):
         self.reply(201, "Jeremy")
