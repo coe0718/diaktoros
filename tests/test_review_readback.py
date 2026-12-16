@@ -5,17 +5,23 @@ held until an operator settled it, whether or not the review had landed; so did 
 that GitHub answered 404 for a moment after the POST. Offline: ``review_receipt_fixture``.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import re
 import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from diaktoros import (broker, gh, review_readback, review_receipt, run_supervisor, seat_holds,
-                       trusted_turn)
+from diaktoros import (attribution, broker, gh, review_readback, review_receipt, run_supervisor,
+                       seat_holds, trusted_turn)
 from diaktoros.broker import ipc as broker_ipc
 from diaktoros.run_supervisor import Supervisor
 from diaktoros.state import ledger
 from review_receipt_fixture import HEAD, REPO, ReceiptFixture
+
+
+def earlier(body):
+    """``body`` as an earlier attempt sent it: the same words under another attempt's mark."""
+    return re.sub(r'review-attempt [0-9a-f]{16}', 'review-attempt ' + 'f' * 16, body)
 
 
 class ReadbackTests(ReceiptFixture):
@@ -156,31 +162,39 @@ class ReadbackTests(ReceiptFixture):
 
 
     def test_an_earlier_review_with_the_same_words_is_never_taken_for_this_one(self):
-        # Vex, round 1, F1: the same reviewer, head and body, listed before this POST.
-        self.mode, self.before = 'post-5xx', [self.review('earlier', review_id=11)]
-        self.on_post = lambda body: [self.review(body, review_id=11)]
+        # Vex, round 1, F1, and round 2, F1: the same reviewer, head and words, from an earlier
+        # attempt that GitHub listed only after this POST failed.
+        self.mode = 'post-5xx'
+        self.on_post = lambda body: [self.review(earlier(body), review_id=11)]
         with self.assertRaises(review_readback.ReviewNotPosted):
             self.submit()
-        self.assertEqual((self.before_reads, self.posts), (1, 1))
+        self.assertEqual(self.posts, 1)
         self.assertIsNone(self.receipt())
 
     def test_a_new_review_beside_an_earlier_copy_is_this_one(self):
-        self.mode, self.before = 'post-5xx', [self.review('earlier', review_id=11)]
-        self.on_post = lambda body: [self.review(body, review_id=11),
+        self.mode = 'post-5xx'
+        self.on_post = lambda body: [self.review(earlier(body), review_id=11),
                                      self.review(body, review_id=12)]
         self.assertEqual(self.submit(), {'id': 12})
         self.assertEqual(self.receipt(), ('confirmed', 12))
 
-    def test_with_no_list_read_before_the_post_a_same_body_review_is_unknown(self):
-        self.mode, self.before = 'post-5xx', None
-        self.on_post = lambda body: [self.review(body)]
-        with self.assertRaises(review_receipt.ReviewPostUnconfirmed):
-            self.submit()
-        self.assertEqual(self.receipt(), ('claimed', None))
-        self.setUp()                       # an empty list still proves it absent
-        self.mode, self.before, self.listed = 'post-5xx', None, []
+    def test_every_post_carries_a_mark_of_its_own_that_the_history_drops(self):
+        self.mode, self.listed = 'post-5xx', []
         with self.assertRaises(review_readback.ReviewNotPosted):
             self.submit()
+        first = self.sent
+        with self.assertRaises(review_readback.ReviewNotPosted):
+            self.submit()
+        self.assertNotEqual(first, self.sent)
+        self.assertEqual(earlier(first), earlier(self.sent))
+        self.assertEqual(review_readback.unmark(attribution.unsign(first)), 'reviewed')
+        self.assertEqual(review_readback.unmark('reviewed'), 'reviewed')
+
+    def test_a_body_sent_with_no_mark_is_never_matched_by_its_words(self):
+        want = {'state': 'APPROVED', 'head': HEAD, 'principal_id': 2, 'login': 'review',
+                'body': 'reviewed', 'marked': False}
+        self.assertEqual(review_readback._whose(self.review('reviewed'), want, None),
+                         review_readback.UNKNOWN)
 
     def test_a_listed_review_that_cannot_be_told_apart_is_never_proof_of_absence(self):
         # Vex, round 1, F2: nothing readable rules it out, and what would decide it is missing.

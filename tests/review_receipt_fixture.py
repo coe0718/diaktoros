@@ -52,8 +52,6 @@ class ReceiptFixture(unittest.TestCase):
         # The PR's review list as read back (#1927): None is unreadable. ``listings``, when set,
         # answers the reads in turn (each a list, or None), and ``listed`` after them.
         self.listed, self.listings, self.list_reads = None, [], 0
-        # The list as read just before the POST (``review_readback._before``): None is unreadable.
-        self.before, self.before_reads = [], 0
         self.on_post = None        # post-5xx: the review list the POST leaves, from its body
         self.unserved = 0          # reads by ID answered 404 before the review is served
         self.by_id_reads = 0
@@ -113,10 +111,6 @@ class ReceiptFixture(unittest.TestCase):
                 pr['draft'] = True
                 return pr
             return self.pr
-        if path == f'/repos/{REPO}/pulls/7/reviews?per_page=100&page=1':
-            self.assertEqual(login, 'read')                      # just before the POST
-            self.before_reads += 1
-            return None if self.before is None else list(self.before)
         if path == f'/repos/{REPO}/pulls/7/reviews' and method == 'POST':
             self.posts += 1
             self.assertEqual(body['commit_id'], HEAD)

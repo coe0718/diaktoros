@@ -11,10 +11,10 @@ answers used to end the run ``uncertain`` with the reviewer seat held until an o
 
 What the reads find:
 
-- **found**: the reviewer's review at this head (the same ID, or, with no ID, the same body and
-  an ID the PR's list did not hold just before the POST), in the verdict's state. The run is
-  confirmed and nothing is posted again. An earlier review with the same words at the same head
-  is never taken for this one; with no list read before the POST, no same-body review is.
+- **found**: the reviewer's review at this head (the same ID, or, with no ID, the same body),
+  in the verdict's state. The run is confirmed and nothing is posted again. Each POST's body
+  ends with a mark of that attempt (``mark``), so an earlier review with the same words is never
+  taken for this one, even one GitHub was slow to list; a body sent unmarked is never matched.
 - **absent**: the POST named no ID, every list read that answered held no review by this
   reviewer at this head with this body, at least two answered, and the last one, after the
   whole window, answered too. Nothing was published: the claim is released and the run is a
@@ -22,6 +22,8 @@ What the reads find:
   head, body or ID can't be read is not proof of absence.
 - anything else is unknown, and the run stays uncertain as before (``ReviewPostUnconfirmed``).
 """
+import re
+import secrets
 import time
 
 from . import gh, review_receipt
@@ -33,6 +35,21 @@ BY_ID_WAITS = (0, 3, 7, 15, 35)
 LISTED_BY_ID_WAITS = (0, 30)
 # Seconds before each read of the PR's reviews after a POST that named no ID: about three minutes.
 LISTED_WAITS = (0, 15, 30, 45, 90)
+
+# A comment GitHub keeps in the review's body and shows no one, fresh for each POST: it tells this
+# attempt's review from an earlier one with the same words (review of #3140, round 2, F1).
+_MARK = re.compile(r'<!-- review-attempt [0-9a-f]{16} -->')
+_MARK_AT_END = re.compile(r'\s*' + _MARK.pattern + r'\s*\Z')
+
+
+def mark(body):
+    """``body`` with a new attempt's mark at its end; a fresh one at every call."""
+    return f'{body.rstrip()}\n\n<!-- review-attempt {secrets.token_hex(8)} -->'
+
+
+def unmark(body):
+    """``body`` without a trailing attempt mark, for the review history a seat reads."""
+    return _MARK_AT_END.sub('', body) if isinstance(body, str) else body
 
 
 class ReviewNotPosted(ReceiptDenied):
@@ -56,7 +73,7 @@ def post_and_confirm(loop, scope, ledger, verdict, body, state, principal_id, lo
     """
     endpoint = path + '/reviews'
     want = {'state': state, 'head': scope.head, 'principal_id': principal_id, 'login': login,
-            'body': body, 'before': _before(loop, scope.number, reader)}
+            'body': body, 'marked': isinstance(body, str) and bool(_MARK.search(body))}
     try:
         response = gh.api(loop, endpoint, method='POST', login=login,
                           body={'commit_id': scope.head, 'event': verdict, 'body': body})
@@ -147,28 +164,9 @@ def _scan(loop, number, reader, want, review_id, waits):
 MINE, OTHER, UNKNOWN = 'mine', 'other', 'unknown'
 
 
-def _before(loop, number, reader):
-    """The IDs of the PR's reviews just before the POST, so that an earlier review with the
-    same words is never taken for this one; None when the list can't be read whole. Read page
-    by page through ``gh.api``, the call the POST goes through too."""
-    ids = []
-    for page in range(1, gh.MAX_REVIEW_PAGES + 1):
-        try:
-            path = f'{gh.pr_path(loop, number)}/reviews?per_page=100&page={page}'
-            items = gh.api(loop, path, login=reader)
-        except Exception:
-            return None
-        if not isinstance(items, list):
-            return None
-        ids += [r.get('id') if isinstance(r, dict) else None for r in items]
-        if len(items) < 100:
-            return frozenset(ids) if all(type(i) is int for i in ids) else None
-    return None
-
-
 def _whose(review, want, review_id):
     """``MINE`` when ``review`` is this POST's: this reviewer's, at this head, with the ID the
-    POST named, else with the same body and an ID the list did not hold before the POST. Its
+    POST named, else with the same body, which carries this attempt's mark (``mark``). Its
     state is the caller's to check. ``OTHER`` when a field that can be read rules it out, and
     ``UNKNOWN`` when nothing rules it out but something that would decide it can't be read."""
     if not isinstance(review, dict):
@@ -184,14 +182,12 @@ def _whose(review, want, review_id):
             or (known['login'] and ulogin.casefold() != want['login'].casefold())
             or (known['head'] and head != want['head'])
             or (known['id'] and review_id is not None and rid != review_id)
-            or (known['id'] and review_id is None and want['before'] is not None
-                and rid in want['before'])
             or (known['body'] and review_id is None and not _same_text(body, want['body']))):
         return OTHER
     needed = ('id', 'user', 'login', 'head') + (('body',) if review_id is None else ())
     if not all(known[k] for k in needed):
         return UNKNOWN
-    if review_id is None and want['before'] is None:
+    if review_id is None and not want['marked']:
         return UNKNOWN              # it may be an earlier review with the same words
     return MINE
 

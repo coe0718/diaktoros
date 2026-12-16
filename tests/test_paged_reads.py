@@ -76,9 +76,6 @@ PAGED_BY_HAND = {
     "diaktoros/stats.py::github::/repos/{}/pulls?state=all&sort=created&direction=desc"
     "&per_page=100&page={}":
         "pages newest first until the window ends; past GITHUB_PAGES_MAX it says 'capped'",
-    "diaktoros/review_readback.py::_before::{}/reviews?per_page=100&page={}":
-        "pages to a short page within gh.MAX_REVIEW_PAGES; a failed page, or more reviews "
-        "than that, is None, so the read-back never takes the list as whole (#1927)",
     "diaktoros/trace.py::fetch_delivery::{}?per_page=100&page={}":
         "searches MAX_DELIVERY_PAGES pages per hook and says that bound when nothing matched",
     "diaktoros/cli/lifecycle.py::_hook_find_command::repos/{}/hooks?per_page=100":

@@ -260,8 +260,9 @@ event re-arms it. Anything the sweep can't read, a push the host saw publish, an
 closed stay held for you to reconcile.
 A review whose POST got an error or no answer is not one of these either (#1927): the host reads
 the PR's reviews back over about three minutes. If the reviewer's review at that head is there,
-the run is confirmed and nothing is posted twice; a review of the same words that was already
-on the PR before the POST is never taken for it. If every read answered and none holds it, the
+the run is confirmed and nothing is posted twice. Each POST's body ends with a hidden comment
+marking that attempt, so an earlier review of the same words, even one GitHub lists late, is
+never taken for it. If every read answered and none holds it, the
 claim is released: the seat may send the review again in the same turn, and otherwise the run
 ends `failed`, is retried, and the next event re-arms it. A read-back by the review's ID that
 GitHub answers 404 just after the POST is tried again for about a minute, then the PR's review

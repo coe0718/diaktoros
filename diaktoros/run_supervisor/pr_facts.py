@@ -138,7 +138,7 @@ def pr_record(loop: dict, row, reviews, comments=None, seen: list | None = None)
     retargeted PR's fresh record does not inherit answers to verdicts it no longer counts, and a
     human's comment is never presented as the fixer's side.
     """
-    from .. import attribution, fixer_answers, gate, gh
+    from .. import attribution, fixer_answers, gate, gh, review_readback
     items = []
     answered = set()
     for review in reviews if isinstance(reviews, list) else []:
@@ -151,7 +151,7 @@ def pr_record(loop: dict, row, reviews, comments=None, seen: list | None = None)
                               f"reviewer {gate.reviewer_login(review)} — {state} at "
                               f"{str(review.get('commit_id') or '?')[:12]} "
                               f"({review.get('submitted_at') or 'undated'})",
-                              attribution.unsign(review.get('body'))))
+                              review_readback.unmark(attribution.unsign(review.get('body')))))
     for comment in comments if isinstance(comments, list) else []:
         found = fixer_answers.parse_answers_comment(comment, loop)
         if found and found['base'] in answered:

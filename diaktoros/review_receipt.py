@@ -198,16 +198,17 @@ def submit(loop, scope, ledger, verdict, body):
     if not isinstance(principal, dict) or type(principal.get('id')) is not int or principal['id'] <= 0 or str(principal.get('login', '')).casefold() != login.casefold():
         raise ReceiptDenied('reviewer identity changed')
     principal_id = principal['id']
-    # Signed (#197) before the durable point: a body that cannot be signed is never claimed or sent.
-    from . import attribution
+    # Marked with this attempt (#1927, ``review_readback.mark``) and signed (#197) before the
+    # durable point: a body that cannot be signed is never claimed or sent.
+    from . import attribution, review_readback
     try:
-        body = attribution.stamp(loop, body, seat='reviewer', head=scope.head)
+        body = attribution.stamp(loop, review_readback.mark(body), seat='reviewer',
+                                 head=scope.head)
     except attribution.AttributionError as exc:
         raise ReceiptDenied(str(exc)) from None
     # The durable point: past it, a retry follows only a read-back that proves no review was
     # posted (#1927, ``review_readback``), which releases the claim first.
     ledger.claim(principal_id, verdict)
-    from . import review_readback
     try:
         review_id = review_readback.post_and_confirm(loop, scope, ledger, verdict, body,
                                                      expected[verdict], principal_id, login,
