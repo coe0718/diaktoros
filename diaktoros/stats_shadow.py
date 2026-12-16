@@ -168,7 +168,8 @@ def shadow_outcomes(db: Path, repo: str, since: float, until: float,
     return {"shadowed": len(shadows), "paired": sum(m["paired"] for m in models.values()),
             "agreed": sum(m["agreed"] for m in models.values()), "models": models,
             "blocked_approved": blocked_approved, "approved_blocked": approved_blocked,
-            "findings": dict(zip(("matched", "shadow_only", "reviewer_only"), totals))}
+            "findings": dict(zip(("matched", "shadow_only", "reviewer_only"), totals,
+                                 strict=True))}
 
 
 def shadow_found(db: Path, repo: str, since: float, until: float, pr_state) -> dict | None:

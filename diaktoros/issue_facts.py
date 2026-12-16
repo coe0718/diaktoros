@@ -57,30 +57,25 @@ _MARKER = re.compile(r"^\s*(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?")
 # words alone, ``## Manual checks``, ``**Manual checks:**``, or with a note in parentheses (nested
 # ones too, ``(mobile (iOS))``) or after a dash, ``## Manual checks — iOS #1`` (#3076). Any other
 # wording, ``## Manual checks not required``, is no such heading (review on #3066), and neither is
-# one whose note says there are none (``_NONE_NOTE``); a note that only describes the checks,
-# ``(no browser automation)``, keeps it the section (review on #3117, F1, F3, F4).
+# one whose note says there are none (``NONE_NOTES``); any other note, ``(no browser
+# automation)``, keeps it the section (review on #3117, F1, F3, F4; #3139).
 _MANUAL_START = re.compile(r"^\s{0,3}(#{1,6}(?=\s)|\*\*)\s*Manual checks\b(.*)$", re.IGNORECASE)
 # An ATX heading needs a space after its ``#``s (``#Manual checks`` is a paragraph, review on #3117,
 # F8). How each form closes: bold needs its closing ``**`` (an unclosed ``**Manual checks`` is no
 # heading, review on #3117, F6), an ATX heading may end in ``#``s; either may end in a colon.
 _BOLD_CLOSE = re.compile(r"\*\*\s*:?\s*$")
 _ATX_CLOSE = re.compile(r"(?:\s+#+)?\s*$")
-# A note says there are none when it says none, n/a or nothing (but ``none of the checks are
-# automated`` describes checks, review on #3117, F7, while ``none of the checks are required``
-# says there are none, F9), says there are no, zero or 0 checks or tests (any words may come
-# between; ``no checks are automated`` describes checks, F10, but ``0 checks will run`` says
-# there are none, F12: only a note that they are automated or scripted describes them), or says something is not needed or
-# required: ``(none)``,
-# ``— not needed``, ``(zero checks)``, ``(no manual testing required)``, ``— none required!``.
-_NONE_NOTE = re.compile(r"\b(?:none|nothing)\b(?!\s+of\b)|\bunnecessary\b|(?<![\w/])n/?a(?![\w/])|^\W*(?:no|zero|0)\W*$"
-                        r"|\b(?:no|zero|0)\b.*\b(?:checks?|tests?|testing)\b(?!\s+(?:are|is|were|was|get|gets)\s+(?:automated|scripted)\b)"
-                        r"|\b(?:no|not|never|none|nothing|without|zero|0)\b.*\b(?:needed|required|necessary|applicable)\b",
-                        re.IGNORECASE)
+# A note says there are none only when the whole note is one of ``NONE_NOTES`` (case, spaces and
+# a closing ``.`` or ``!`` aside). A closed list decides every note (#3139): free English could
+# not be (review on #3117, F3, F7-F12). Any other note keeps the heading the section, and its
+# items alone say what is the maintainer's; a section with no checks lists none.
+NONE_NOTES = ("none", "none needed", "none required", "n/a", "nothing", "not needed",
+              "not required")
 # How the reviewer is told the heading's form, in the prompt and in a refusal (#3076).
 MANUAL_FORM = ("`## Manual checks` alone, or with a note in parentheses or after a dash "
-               "(`## Manual checks (by hand)`, `## Manual checks — iOS #1`), unless the note says "
-               "none, n/a or nothing, says there are no, zero or 0 checks or tests, or says "
-               "something is not needed or required (`(none)`, `— not needed`, `(no manual testing required)`)")
+               "(`## Manual checks (by hand)`, `## Manual checks — iOS #1`), unless the whole note "
+               "is none, none needed, none required, n/a, nothing, not needed or not required "
+               "(`(none)`, `— not needed`; case and a closing `.` or `!` aside)")
 
 
 def _note(rest: str, bold: bool) -> str | None:
@@ -107,7 +102,7 @@ def manual_heading(line: str) -> bool:
     """Whether ``line`` is a ``Manual checks`` heading (see ``MANUAL_FORM``)."""
     found = _MANUAL_START.match(line)
     note = None if not found else _note(found.group(2), found.group(1) == "**")
-    return note is not None and not _NONE_NOTE.search(note)
+    return note is not None and " ".join(note.split()).lower().rstrip(".!").strip() not in NONE_NOTES
 
 
 # ``#N`` on its own: not ``owner/repo#N`` (another repository), ``&#N;`` (an HTML entity) or ``##``.
@@ -632,7 +627,7 @@ def check(loop: dict, number: int, verdict: str, body: str) -> str:
     statuses = [found for _, found in marked if found]
     labels = [label for _, label in manual if label is not None]
     tops = set(_top_items(_section(body) or []))
-    top = [line for (line, found), (_, label) in zip(marked, manual)
+    top = [line for (line, found), (_, label) in zip(marked, manual, strict=True)
            if not found and label is None and line in tops]
     if not statuses and not labels:
         named = f" ({json.dumps(_clip(top[0].strip(), 120))} has none)" if top else ""

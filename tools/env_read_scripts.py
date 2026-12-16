@@ -98,7 +98,7 @@ def _reads_a_hole_may_expose(parts: list, hole: str, depth: int) -> list[str]:
         matches = _fallback_matches(text, *inner, free=free)
         counted = (_counted_by_nested_scan(text[begin:end], len(matches), depth)
                    if kind == "string" else [False] * len(matches))
-        for (offset, key), seen in zip(matches, counted):
+        for (offset, key), seen in zip(matches, counted, strict=False):   # as it was: not read through
             if seen:
                 continue
             if any(begin < h <= offset for h in holes) and (

@@ -56,10 +56,12 @@ def read_target(text: str) -> dict:
     text = text.strip()
     address = _ADDRESS.fullmatch(text)
     if address:
-        return {key: value for key, value in zip(("repo", "pr"), address.groups()) if value}
+        return {key: value for key, value in zip(("repo", "pr"), address.groups(), strict=True)
+                if value}
     short = re.fullmatch(r"([^/\s#]+/[^/\s#]+)?#(\d+)", text)        # "#7" or "owner/name#7"
     if short:
-        return {key: value for key, value in zip(("repo", "pr"), short.groups()) if value}
+        return {key: value for key, value in zip(("repo", "pr"), short.groups(), strict=True)
+                if value}
     return {"pr": text} if text.isascii() and text.isdigit() else {"repo": text}
 
 

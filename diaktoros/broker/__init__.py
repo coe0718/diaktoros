@@ -130,7 +130,7 @@ def loop_identities(loop: dict, *more: str | None, the: str = "") -> tuple[tuple
     if config.has_fixer(loop):
         names.append("fixer")
         found.append((seats.get("fixer") or {}).get("login"))
-    for name, login in zip(("adjudicator",), more):
+    for name, login in zip(("adjudicator",), more, strict=False):   # none, or the one
         names.append(name)
         found.append(login)
     return tuple(found), f"{', '.join(names[:-1])} and {names[-1]}"

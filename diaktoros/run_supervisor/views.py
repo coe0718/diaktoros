@@ -524,7 +524,7 @@ def ruling_comment(db: str | Path, repo: str, pr: int, head: str,
     row = _one(db, f"SELECT {', '.join(keys)} FROM rulings WHERE repo=? AND pr=? AND head=? "
                + ("AND created=? " if created is not None else "") + "ORDER BY created DESC LIMIT 1",
                (repo, pr, head, *(() if created is None else (created,))))
-    return dict(zip(keys, row)) if row else None
+    return dict(zip(keys, row, strict=True)) if row else None
 
 
 def ruling_row(db: str | Path, repo: str, pr: int) -> dict | None:
@@ -534,7 +534,7 @@ def ruling_row(db: str | Path, repo: str, pr: int) -> dict | None:
     keys = ("verdict", "created", "comment", "comment_id", "head", "run_id")
     row = _one(db, f"SELECT {', '.join(keys)} FROM rulings WHERE repo=? AND pr=? "
                "ORDER BY created DESC LIMIT 1", (repo, pr))
-    return dict(zip(keys, row)) if row else None
+    return dict(zip(keys, row, strict=True)) if row else None
 
 
 def ruling_saw(db: str | Path, run_id: str) -> frozenset[int] | None:
@@ -566,7 +566,7 @@ def ruled_approvals(db: str | Path, repo: str, pr: int, head: str) -> tuple[list
             cur = con.execute("SELECT * FROM ruled_approvals WHERE repo=? AND pr=? AND head=? "
                               "ORDER BY created, rowid", (repo, pr, head))
             keys = [c[0] for c in cur.description]
-            return [dict(zip(keys, row)) for row in cur.fetchall()], ""
+            return [dict(zip(keys, row, strict=True)) for row in cur.fetchall()], ""
         finally:
             con.close()
     except sqlite3.Error as exc:

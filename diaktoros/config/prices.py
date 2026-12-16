@@ -99,7 +99,7 @@ def _parse_numbers(text: str) -> dict | None:
         return {}
     numbers = text.split("/")
     try:
-        return dict(zip(FIELDS, [float(n) for n in numbers])) if len(numbers) == 3 else None
+        return dict(zip(FIELDS, [float(n) for n in numbers], strict=True)) if len(numbers) == 3 else None
     except ValueError:
         return None
 

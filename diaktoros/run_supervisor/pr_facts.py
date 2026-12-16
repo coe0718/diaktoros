@@ -174,7 +174,7 @@ def pr_record(loop: dict, row, reviews, comments=None, seen: list | None = None)
     budgets = verdict_clip.shares([len(str(body or '').encode()) for *_, body in newest], room,
                                   RECORD_ITEM_BYTES, RECORD_ITEM_FLOOR)
     parts, total = [], 0
-    for (review_id, head, body), budget in zip(newest, budgets):   # newest first survive the cap
+    for (review_id, head, body), budget in zip(newest, budgets, strict=True):   # newest first survive
         part = head + (verdict_clip.clip(body, budget) or '(empty)')
         total += len(part.encode())
         if total > cap:

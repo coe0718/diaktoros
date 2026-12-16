@@ -88,7 +88,7 @@ def interrupts(found, at: int, cols: list[int], kinds: list[str]) -> bool:
     """Whether a list-marker line ends the paragraph before it, as Markdown reads it: an item of
     a list already open does, and so does the first item of a new list, unless it is empty or
     numbered other than 1, which is the paragraph's text (second review of F14 on #2573)."""
-    deeper = [k for c, k in zip(cols, kinds) if at < c]      # the outermost: the list it is in
+    deeper = [k for c, k in zip(cols, kinds, strict=True) if at < c]   # outermost: the list it is in
     if deeper and deeper[0] == kind(found):
         return True
     return found.group(3) is not None and (kind(found) in "-*+" or int(found.group(2)[:-1]) == 1)
