@@ -130,16 +130,41 @@ class LoopsRefused(unittest.TestCase):
         self.assertKeepsReasonAndFix(refused, "unknown key rules")
         self.assertEqual(refused.count("…"), 4, refused)
 
-    def test_names_that_fit_are_listed_whole(self):
-        files = [f"stray{n}.json" for n in range(4)]
-        refused = self.refused_for(files, "unknown key rules")
-        self.assertTrue(refused.startswith(", ".join(files) + " — unknown key rules"), refused)
+    def test_a_long_loop_id_keeps_its_whole_doctor_command(self):
+        # Review of #3145: a 220-character loop id and a 300-character loader reason left no room
+        # for the fix, and the cap cut the id out of `hermes dk doctor --loop`.
+        lid, repo = "l" * 220, "acme/long-id"
+        base = {**self.widgets(), "repo": repo}
+        (t.LOOPS_DIR / f"{lid}.json").write_text(json.dumps(
+            {**base, "id": lid, "state_dir": str(t.TMP / "long-state")}))
+        (t.LOOPS_DIR / "stray.json").write_text(json.dumps(
+            {**base, "id": "stray", "k" * 400: 1, "state_dir": str(t.TMP / "stray-state")}))
+        config_refused.record_gate(repo, t.pr_payload(7), "refused", "gate_reviewer")
+        refused = self.by_id()[lid]["refused"]
+        self.assertLessEqual(len(refused), desktop_api.REFUSED_MAX)
+        self.assertTrue(refused.endswith(f"hermes dk doctor --loop {lid}"), refused)
+        self.assertIn("k" * 100, refused)                     # what the reason could keep
+        self.assertTrue(refused.startswith("1 file — "), refused)
 
     def test_with_no_room_for_any_name_the_count_stands_in(self):
         files = [f"{n}.json" for n in range(3)]
         self.assertEqual(config_refused._files_within(files, 4), "3 files")
         self.assertEqual(config_refused._files_within(files[:1], 0), "1 file")
         self.assertEqual(config_refused._files_within(files, 20), "0.json and 2 more")
+
+    def test_thousands_of_strays_take_linear_memory(self):
+        # Review of #3145: every shorter list was built up front, so 6,000 names held 419 MiB.
+        import tracemalloc
+        files = [f"stray-{n:05}.json" for n in range(6000)]
+        tracemalloc.start()
+        try:
+            text = config_refused._files_within(files, 100)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLessEqual(len(text), 100)
+        self.assertTrue(text.endswith(" more"), text)
+        self.assertLess(peak, 5 * 2 ** 20)
 
     def test_a_scan_error_leaves_the_list_and_says_nothing(self):
         self.stray()

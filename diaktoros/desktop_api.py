@@ -51,9 +51,8 @@ SINCE_CHOICES = ("24h", "7d", "30d")
 TURNS_MAX = 50
 # How many gate decisions the drawer shows for one PR: the recent trail, not the whole log.
 DECISIONS_MAX = 10
-# The longest ``refused`` text a loop's entry carries: the loader's reason (itself capped at
-# ``config_refused.REASON_MAX``), the since-when and the fix all fit, and the file list is what
-# shortens to make room (#3129).
+# The longest ``refused`` text a loop's entry carries. The fix is never cut: the file list gives
+# way first, then the since-when, then the loader's reason (``config_refused._within``, #3129).
 REFUSED_MAX = 600
 
 

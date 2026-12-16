@@ -534,16 +534,40 @@ def _safe_scan_for(repo: str) -> dict | None:
         return None
 
 
+def _count(files: list) -> str:
+    return f"{len(files)} file{'s' if len(files) != 1 else ''}"
+
+
 def _files_within(files: list, room: int) -> str:
     """The refused files in at most ``room`` characters when they can be (#3129): every name if
-    they fit, then long names shortened, then fewer names and how many more. The list gives way,
-    never the reason or the fix after it; at worst it is only the count."""
-    short = [f if len(f) <= NAME_MAX else f[:NAME_MAX - 1] + "…" for f in files]
-    tries = [", ".join(files)] + [
-        ", ".join(short[:shown]) + (f" and {len(files) - shown} more" if shown < len(files) else "")
-        for shown in range(len(files), 0, -1)]
-    return next((text for text in tries if len(text) <= room),
-                f"{len(files)} file{'s' if len(files) != 1 else ''}")
+    they fit, then long names shortened, then fewer names and how many more; at worst only the
+    count. One pass, so a directory of thousands of strays costs linear time and memory."""
+    whole = ", ".join(files)
+    if len(whole) <= room:
+        return whole
+    used, shown = -2, 0
+    for i, name in enumerate(files):
+        used += 2 + min(len(name), NAME_MAX)
+        if used > room:
+            break
+        rest = len(files) - i - 1
+        if used + (len(f" and {rest} more") if rest else 0) <= room:
+            shown = i + 1
+    if not shown:
+        return _count(files)
+    names = ", ".join(f if len(f) <= NAME_MAX else f[:NAME_MAX - 1] + "…" for f in files[:shown])
+    return names + (f" and {len(files) - shown} more" if shown < len(files) else "")
+
+
+def _within(files: list, reason: str, since: str, fix: str, limit: int) -> str:
+    """One Desktop text in ``limit`` characters (#3129). The fix, with the loop's id in its
+    command, is never cut; the file list gives way first, then the since-when, then the reason."""
+    for when in (since, ""):
+        tail = f" — {reason}{when}. Fix: {fix}"
+        if limit - len(tail) >= len(_count(files)):
+            return _files_within(files, limit - len(tail)) + tail
+    room = limit - len(f"{_count(files)} — …. Fix: {fix}")
+    return f"{_count(files)} — {reason[:max(room, 0)]}…. Fix: {fix}"
 
 
 def desktop_texts(loops: list, limit: int | None = None) -> dict:
@@ -551,7 +575,7 @@ def desktop_texts(loops: list, limit: int | None = None) -> dict:
     refuses now, by the gates' rule (:func:`scan`): the files, the loader's reason, what the
     record says of it, and the fix. A loop that loads is left out. Never raises: a scan that
     fails says nothing, as ``status`` does, and an unreadable record only drops the since-when.
-    With ``limit``, the file list is what is shortened to keep a text within it (#3129)."""
+    With ``limit``, a text is kept within it by :func:`_within`, never by cutting the fix (#3129)."""
     try:
         found = scan([loop["repo"] for loop in loops])[0]
     except Exception:  # noqa: BLE001 - the page's list of loops must still load
@@ -565,10 +589,10 @@ def desktop_texts(loops: list, limit: int | None = None) -> dict:
         cause = found.get(loop["repo"])
         if cause:
             fix = _fix(cause["files"], cause["reason"], loop["id"]).replace("`", "")
-            tail = f" — {cause['reason']}{_since(repos.get(loop['repo']) or {})}. Fix: {fix}"
-            files = (", ".join(cause["files"]) if limit is None
-                     else _files_within(cause["files"], limit - len(tail)))
-            out[loop["id"]] = files + tail
+            since = _since(repos.get(loop["repo"]) or {})
+            out[loop["id"]] = (f"{', '.join(cause['files'])} — {cause['reason']}{since}. Fix: {fix}"
+                               if limit is None else
+                               _within(cause["files"], cause["reason"], since, fix, limit))
     return out
 
 
