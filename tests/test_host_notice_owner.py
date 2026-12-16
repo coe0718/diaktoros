@@ -22,7 +22,8 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import run_tests as t  # noqa: E402
 import test_host_notice as hn  # noqa: E402
-from diaktoros import config, config_refused, host_notice, host_notice_route, routes  # noqa: E402
+from diaktoros import (config, config_refused, host_notice, host_notice_route,  # noqa: E402
+                       route_intent, routes)
 
 HOST_ROUTE = hn.HOST_ROUTE
 
@@ -100,6 +101,74 @@ class Registry(hn.Base):
             self.set_host("lonely-review")
         self.assertIsNone(routes.route("lonely-review"))
         self.assertIsNone(host_notice.read())
+
+    # Round 3, F7: every route a loop owns, triage and the App's derived route included, in a
+    # file that loads and in one that doesn't, with nothing in the registry under the name.
+    EVERY = {"reviewer": "own-review", "fixer": "own-fix", "adjudicator": "own-breach",
+             "triage": "triage-reserved", "observer": "own-observe", "urgent": "own-urgent",
+             "app": "dk-app-acme-bot"}
+
+    def loop_naming_every_route(self) -> dict:
+        cfg = self.widgets()
+        cfg.update(id="lonely", repo=hn.OTHER, state_dir=str(t.TMP / "lonely-state"),
+                   ingress="app-webhook", ingress_app="Acme-Bot[bot]")
+        cfg["seats"]["reviewer"]["route"], cfg["seats"]["fixer"]["route"] = "own-review", "own-fix"
+        cfg["adjudicator"] = {**(cfg.get("adjudicator") or {}), "route": "own-breach"}
+        cfg["triage"] = {**(cfg.get("triage") or {}), "route": "triage-reserved"}
+        cfg["observer"] = {"route": "own-observe", "urgent_route": "own-urgent",
+                           "profile": "arbiter-profile", "deliver": "telegram"}
+        return cfg
+
+    def test_every_route_a_refused_loop_file_names_is_refused_absent_from_the_registry(self):
+        (t.LOOPS_DIR / "lonely.json").write_text(json.dumps({**self.loop_naming_every_route(),
+                                                             "rules": []}))
+        self.addCleanup((t.LOOPS_DIR / "lonely.json").unlink)
+        for role, name in self.EVERY.items():
+            with self.subTest(role=role):
+                self.assertIsNone(routes.route(name))
+                with self.assertRaisesRegex(ValueError, "named in lonely.json"):
+                    self.set_host(name)
+                self.assertIsNone(routes.route(name))
+        self.assertIsNone(host_notice.read())
+
+    def test_every_route_a_loop_that_loads_names_is_refused_absent_from_the_registry(self):
+        loop = self.loop_naming_every_route()
+        with mock.patch.object(config, "readable_loops", return_value=([loop], [])):
+            for role, name in self.EVERY.items():
+                with self.subTest(role=role):
+                    with self.assertRaisesRegex(ValueError, "is loop lonely's"):
+                        self.set_host(name)
+                    self.assertIsNone(routes.route(name))
+        self.assertEqual(host_notice_route.names(loop), set(self.EVERY.values()))
+        # Half-written raw shapes still count: an urgent route alone, an App without the mode.
+        self.assertEqual(host_notice_route.names({"observer": {"urgent_route": "u"},
+                                                  "ingress_app": "Acme-Bot[bot]"}),
+                         {"u", "dk-app-acme-bot"})
+
+    # Round 3, F8: clearing or moving removes the old route only while it is still its own.
+    def replaced(self) -> dict:
+        self.set_host()
+        subs = json.loads(t.SUBS.read_text())
+        subs[HOST_ROUTE].update(secret="another-secret", script="gate_reviewer.py")
+        t.SUBS.write_text(json.dumps(subs))
+        return routes.route(HOST_ROUTE)
+
+    def test_clearing_leaves_a_route_that_was_replaced_since(self):
+        theirs = self.replaced()
+        said = host_notice.clear()
+        self.assertIn(f"route {HOST_ROUTE!r} left in place", said)
+        self.assertNotIn(f"(route {HOST_ROUTE})", said)
+        self.assertEqual(routes.route(HOST_ROUTE), theirs)
+        self.assertIsNone(host_notice.read())
+        self.assertNotIn(HOST_ROUTE, route_intent.load_or_empty(self.own()))   # no longer claimed
+
+    def test_moving_leaves_a_route_that_was_replaced_since(self):
+        theirs = self.replaced()
+        said = self.set_host("dk-host-2")
+        self.addCleanup(host_notice.clear)
+        self.assertIn(f"route {HOST_ROUTE!r} left in place", said)
+        self.assertEqual(routes.route(HOST_ROUTE), theirs)
+        self.assertEqual(routes.route("dk-host-2")["script"], "observe.py")
 
     def test_a_route_someone_else_wrote_is_refused_and_left_as_it_was(self):
         t.observer_route("someone-elses")

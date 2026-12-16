@@ -892,7 +892,10 @@ hermes dk set --host-notice-route diaktoros-host-notice --host https://your-gate
 loop's observer route is written. It refuses a name whose owner it can't be sure of: a name a
 loop's route uses, including a loop file that doesn't load right now (and any name at all while
 such a file can't even be read, so repair or move that file first); and a route already in the
-gateway's registry that this destination didn't write. Without `--host` it
+gateway's registry that this destination didn't write. A loop's names are all of its routes: both
+seats', the adjudicator's, triage's, the observer's two, and its App's `dk-app-…` route. Moving
+or removing the destination deletes its old route only while that route is still the one it
+wrote; one replaced since is left, and the command says so. Without `--host` it
 keeps the current destination's gateway, else the only loop's. `init --host-notice-route` and
 `setup` (which asks) set it with the new loop's gateway, and the settings form's
 `host_notice_route` and `host_notice_deliver` are pushed by `apply`. A notice goes through it only

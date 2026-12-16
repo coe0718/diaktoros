@@ -11,6 +11,9 @@ name is refused unless it is provably free or already the host notice's own:
   too, because whose it is can't be established;
 * the gateway's registry already holds a route of that name that the host notice's own intent
   record does not vouch for (same secret, as ``route_intent.recorded_ours`` asks of a loop's).
+
+The same proof is asked before a route is *removed* (``vouched``, #3162 review F8): clearing or
+moving the destination deletes its old route only while it is still the one it wrote.
 """
 from __future__ import annotations
 
@@ -20,19 +23,25 @@ from . import config, route_intent, routes
 
 
 def names(loop) -> set:
-    """Every route name a loop (loaded, or a refused file's raw JSON) gives its seats and feeds.
+    """Every route name a loop (loaded, or a refused file's raw JSON) owns: what
+    ``route_intent.routes_of`` lists (both seats, the adjudicator, triage, the observer's, and
+    the App's derived ingress route), the one spelling every route writer reads (#3162 review
+    F7, round 3). Wider where a raw file may be half-written: an urgent route with no observer
+    route beside it, and the route of an App named without the ingress mode, still count.
     Raises TypeError/AttributeError on a shape that is not a loop's."""
-    found = {(seat or {}).get("route") for seat in (loop.get("seats") or {}).values()}
-    obs = loop.get("observer") or {}
-    found |= {obs.get("route"), obs.get("urgent_route"), (loop.get("adjudicator") or {}).get("route")}
-    return {str(name) for name in found if name}
+    found = set(route_intent.routes_of(loop).values())
+    found.add(str((loop.get("observer") or {}).get("urgent_route") or ""))
+    app = loop.get("ingress_app")
+    if app:
+        found.add(config.APP_ROUTE_PREFIX + str(app).lower().removesuffix("[bot]"))
+    return found - {""}
 
 
 def _raw_names(stem: str) -> set | None:
     """A loop file that doesn't load, read raw: its route names, or None when it tells nothing."""
     try:
         return names(json.loads((config.config_dir() / f"{stem}.json").read_text(encoding="utf-8")))
-    except (OSError, ValueError, TypeError, AttributeError):
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
         return None
 
 
@@ -66,10 +75,13 @@ def refuse_foreign(route: str, own: dict) -> None:
     except (OSError, ValueError) as exc:
         raise ValueError(f"can't tell whose route {route!r} is: the route registry can't be "
                          f"read ({type(exc).__name__})") from exc
-    if live is None:
-        return
-    mine = route_intent.load_or_empty(own).get(route)
-    secret = live.get("secret") if isinstance(live, dict) else None
-    if not (isinstance(mine, dict) and secret and mine.get("secret") == secret):
+    if live is not None and not vouched(route, live, own):
         raise ValueError(f"route {route!r} already exists and is not one this destination "
                          "wrote: pick a name of its own, or remove that route first")
+
+
+def vouched(route: str, live, own: dict) -> bool:
+    """Does the destination's intent record vouch for the live entry ``route`` (same secret)?"""
+    mine = route_intent.load_or_empty(own).get(route)
+    secret = live.get("secret") if isinstance(live, dict) else None
+    return bool(isinstance(mine, dict) and secret and mine.get("secret") == secret)

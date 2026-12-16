@@ -173,9 +173,8 @@ def install(entry: dict) -> str:
             except (OSError, ValueError) as undo:
                 raise ValueError(f"{exc}; ROLLBACK FAILED: {undo} — inspect route {name!r}") from undo
             raise ValueError(str(exc)) from exc
-        if old and old != name:
-            _drop_route(loop, old)
-    return f"host notice destination: {describe()}"
+        kept = _drop_route(loop, old) if old and old != name else ""
+    return f"host notice destination: {describe()}{kept}"
 
 
 def clear() -> str:
@@ -184,17 +183,27 @@ def clear() -> str:
     before = read()
     write(None)
     old = (before or {}).get("observer", {}).get("route")
+    kept = ""
     if old:
-        loop = {"id": HOST_ID, "state_dir": str(state_dir())}
-        with route_rebind.rebinding(loop):
-            _drop_route(loop, old)
-    return "host notice destination: removed" + (f" (route {old})" if old else "")
+        with route_rebind.rebinding(_own()):
+            kept = _drop_route(_own(), old)
+    return "host notice destination: removed" + (kept or (f" (route {old})" if old else ""))
 
 
-def _drop_route(loop: dict, name: str) -> None:
+def _drop_route(loop: dict, name: str) -> str:
+    """Remove the destination's old route ``name`` and its intent, under the caller's rebind
+    lock. Only while it is still the route this destination wrote (#3162 review F8): one that
+    was replaced since is someone else's live subscription, and is left. ``""``, or what was
+    left and why, for the operator."""
     from . import route_intent, routes
     try:
+        live = routes.route(name)
+        if live is not None and not host_notice_route.vouched(name, live, loop):
+            route_intent.forget(loop, [name])
+            return f"; route {name!r} left in place: it is no longer the one this destination wrote"
         routes.remove_route(name)
         route_intent.forget(loop, [name])
     except (OSError, ValueError, route_intent.IntentError) as exc:
         log(f"host notice: old route {name!r} not removed: {exc}")
+        return f"; route {name!r} not removed ({type(exc).__name__})"
+    return ""
