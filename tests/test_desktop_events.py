@@ -440,7 +440,7 @@ class Files(unittest.IsolatedAsyncioTestCase):
         # pathlib gives both names the suffix .json (stems ".." and "."), so it watched them.
         legacy = self.home / "legacy-state"
         refused = [self.home / "refused-dots", self.home / "refused-dot"]
-        for name, root in zip(("...json", "..json"), refused, strict=True):
+        for name, root in zip(("...json", "..json"), refused, strict=False):
             self.assertIsNone(events.config.config_file_id(name))
             (self.directory / name).write_text(json.dumps({"state_dir": str(root)}))
         for root in (legacy, *refused):

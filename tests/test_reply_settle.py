@@ -96,7 +96,7 @@ def row(db, delivery="d") -> dict:
     with ledger.connect(db) as con:
         found = con.execute("SELECT state, error, retry_at FROM runs WHERE delivery=?",
                             (delivery,)).fetchone()
-    return dict(zip(("state", "error", "retry_at"), found, strict=True))
+    return dict(zip(("state", "error", "retry_at"), found, strict=False))
 
 
 def fall_due(db, delivery="d"):

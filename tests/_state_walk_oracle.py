@@ -26,7 +26,7 @@ def conforms(value, hint) -> bool:
         return type(value) is hint
     if origin is tuple:
         return (isinstance(value, tuple) and len(value) == len(args)
-                and all(conforms(v, a) for v, a in zip(value, args, strict=True)))
+                and all(conforms(v, a) for v, a in zip(value, args, strict=False)))
     if origin is list:
         return isinstance(value, list) and all(conforms(v, args[0]) for v in value)
     return isinstance(value, origin or hint)

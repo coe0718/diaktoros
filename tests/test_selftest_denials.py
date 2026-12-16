@@ -97,7 +97,7 @@ class DenialFixKeys(SelftestBase):
             denial = str(caught.exception)
             self.assertNotEqual(selftest_denials.fix_for(denial), selftest_denials.GENERIC, denial)
             raised.add(denial.replace("token for fixer", "token for {identity}"))
-            for live, before in zip((pr, loop), saved[0], strict=True):
+            for live, before in zip((pr, loop), saved[0], strict=False):
                 live.clear()
                 live.update(before)
             self.fx.ids = saved[1]

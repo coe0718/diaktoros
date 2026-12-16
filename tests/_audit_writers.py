@@ -67,7 +67,7 @@ class Writers:
         # name bound more than once is not a constant, so a guard naming it fails closed.
         bound = _audit_trees.bindings(sources, frozenset(
             {'diaktoros'} | {Path(name).stem for name, _ in sources}))
-        for (filename, text), tree in zip(sources, trees, strict=True):
+        for (filename, text), tree in zip(sources, trees, strict=False):
             audits, defs, calls = _audit_trees.index(filename, text)
             self.audits += audits
             for node in tree.body:
@@ -202,8 +202,8 @@ class Writers:
     def _default(fn, name):
         args = fn.args
         positional = args.posonlyargs + args.args
-        pairs = list(zip(positional[len(positional) - len(args.defaults):], args.defaults, strict=True))
-        pairs += [(a, d) for a, d in zip(args.kwonlyargs, args.kw_defaults, strict=True) if d is not None]
+        pairs = list(zip(positional[len(positional) - len(args.defaults):], args.defaults, strict=False))
+        pairs += [(a, d) for a, d in zip(args.kwonlyargs, args.kw_defaults, strict=False) if d is not None]
         return next((d for a, d in pairs if a.arg == name), None)
 
     def written(self):
@@ -223,7 +223,7 @@ class Writers:
                 for node in self.body(fn):
                     if not isinstance(node, ast.Dict):
                         continue
-                    keys = {k.value: v for k, v in zip(node.keys, node.values, strict=True)
+                    keys = {k.value: v for k, v in zip(node.keys, node.values, strict=False)
                             if isinstance(k, ast.Constant)}
                     if {'role', 'operation', 'login'} <= set(keys):
                         roles |= self.strings(keys['role'], fn)

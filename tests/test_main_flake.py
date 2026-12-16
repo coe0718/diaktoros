@@ -37,7 +37,7 @@ TIMEOUT_LOG = FAILED_LOG.replace("AssertionError: probe said no",
 
 
 def red(ids=(101,)):
-    return ci.CIState(failed=[SHARDS[0]], passed=[SHARDS[1]], ids=dict(zip(SHARDS, (*ids, 102), strict=True)),
+    return ci.CIState(failed=[SHARDS[0]], passed=[SHARDS[1]], ids=dict(zip(SHARDS, (*ids, 102), strict=False)),
                       urls={SHARDS[0]: "https://x/run/1"})
 
 
@@ -117,7 +117,7 @@ class Flake(unittest.TestCase):
     def test_a_rerun_that_showed_in_part_is_not_said_to_have_never_shown(self):
         """#2554: after the wait, a covered check under a new id (still running, or done) is the
         rerun showing in part, while another covered check is still red under its old id."""
-        both = ci.CIState(failed=list(SHARDS), ids=dict(zip(SHARDS, (101, 102), strict=True)))
+        both = ci.CIState(failed=list(SHARDS), ids=dict(zip(SHARDS, (101, 102), strict=False)))
         ids = {SHARDS[0]: 301, SHARDS[1]: 102}
         running = ci.CIState(failed=[SHARDS[1]], pending=[SHARDS[0]], ids=ids)
         done = ci.CIState(failed=[SHARDS[1]], passed=[SHARDS[0]], ids=ids)

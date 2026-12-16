@@ -705,10 +705,19 @@ class Cli(Base):
                 patch('diaktoros.gh.pr', return_value={'head': {'sha': HEAD}}):
             from diaktoros.cli import operations
             args = SimpleNamespace(loop='loop', run=None, pr=None, seat=None)
-            for key, value in zip(argv[::2], argv[1::2], strict=True):
-                setattr(args, key, value)
+            for key, value in zip(argv[::2], argv[1::2], strict=True):   # a name with no value:
+                setattr(args, key, value)                                # refused, not dropped
             code = operations.cmd_cancel(args)
         return code, out.getvalue()
+
+    def test_the_helper_refuses_a_name_given_no_value(self):
+        """``run_cli('pr')`` used to run the command with no ``pr`` at all and report its
+        answer for that: a test that forgot a value tested something else (review of #3144)."""
+        for argv in (("pr",), ("pr", 7, "seat")):
+            with self.assertRaises(ValueError), \
+                    patch('diaktoros.cli.operations.cmd_cancel') as command:
+                self.run_cli(*argv)
+            command.assert_not_called()
 
     def test_the_command_cancels_and_says_how_to_rearm(self):
         sup = self.sup()
