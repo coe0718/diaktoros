@@ -134,12 +134,17 @@ class ReadbackTests(ReceiptFixture):
             self.submit()
         self.assertEqual(self.receipt(), ('claimed', None))
 
-    def test_absent_needs_the_last_read_to_answer(self):
-        self.mode = 'post-5xx'
-        self.listings = [[]] * (len(review_readback.LISTED_WAITS) - 1) + [None]
-        with self.assertRaises(review_receipt.ReviewPostUnconfirmed):
-            self.submit()
-        self.assertEqual(self.receipt(), ('claimed', None))
+    def test_absent_needs_every_read_to_answer(self):
+        # Vex, round 3, F6: a failed read in the middle of the window, not only the last one.
+        reads = len(review_readback.LISTED_WAITS)
+        for failed in range(reads):
+            with self.subTest(failed=failed):
+                self.setUp()
+                self.mode = 'post-5xx'
+                self.listings = [None if i == failed else [] for i in range(reads)]
+                with self.assertRaises(review_receipt.ReviewPostUnconfirmed):
+                    self.submit()
+                self.assertEqual((self.receipt(), self.posts), (('claimed', None), 1))
 
     def test_only_this_reviewers_review_at_this_head_with_this_body_counts(self):
         others = {'another head': lambda body: [self.review(body, head='c' * 40)],

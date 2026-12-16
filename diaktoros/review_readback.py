@@ -15,9 +15,9 @@ What the reads find:
   in the verdict's state. The run is confirmed and nothing is posted again. Each POST's body
   ends with a mark of that attempt (``mark``), so an earlier review with the same words is never
   taken for this one, even one GitHub was slow to list; a body sent unmarked is never matched.
-- **absent**: the POST named no ID, every list read that answered held no review by this
-  reviewer at this head with this body, at least two answered, and the last one, after the
-  whole window, answered too. Nothing was published: the claim is released and the run is a
+- **absent**: the POST named no ID, and every list read over the whole window answered and
+  held no review by this reviewer at this head with this body; one read that fails is enough
+  to keep the run uncertain (review of #3140, round 3, F6). Nothing was published: the claim is released and the run is a
   pre-write failure that may run again (``ReviewNotPosted``). A listed review whose reviewer,
   head, body or ID can't be read is not proof of absence.
 - anything else is unknown, and the run stays uncertain as before (``ReviewPostUnconfirmed``).
@@ -140,15 +140,15 @@ def _listed(loop, ledger, number, reader, want, failure):
 def _scan(loop, number, reader, want, review_id, waits):
     """``(id, absent)``: the matching review's ID (the lowest, if it was posted twice), or None
     with whether the reads prove it absent (see the module docstring)."""
-    answered, last_answered, unsure = 0, False, False
+    answered, unsure = 0, False
     for wait in waits:
         time.sleep(wait)
         try:
             items, error = gh.reviews_read(loop, number, login=reader)
         except Exception:
             items, error = None, 'unreadable'
-        last_answered = items is not None and not error
-        if not last_answered:
+        if items is None or error:
+            unsure = True             # an interval nothing was read for proves nothing
             continue
         answered += 1
         whose = [(r, _whose(r, want, review_id)) for r in items]
@@ -158,7 +158,7 @@ def _scan(loop, number, reader, want, review_id, waits):
         # A copy in another state (dismissed meanwhile) or a review that can't be told apart from
         # this one: never "absent".
         unsure = unsure or any(w != OTHER for _, w in whose)
-    return None, last_answered and answered >= 2 and not unsure and review_id is None
+    return None, answered >= 2 and not unsure and review_id is None
 
 
 MINE, OTHER, UNKNOWN = 'mine', 'other', 'unknown'
