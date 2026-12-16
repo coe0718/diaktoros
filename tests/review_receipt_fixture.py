@@ -6,12 +6,13 @@ waits (``review_readback``) are cut to nothing.
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import copy
 import os
+from types import SimpleNamespace
 from pathlib import Path
 import tempfile
 import unittest
 from unittest import mock
 
-from diaktoros import gh, review_readback, review_receipt
+from diaktoros import gh, review_readback, review_receipt, run_supervisor, seat_holds, trusted_turn
 from diaktoros.state import ledger
 from diaktoros.broker import ipc as broker_ipc
 from diaktoros.run_supervisor import Supervisor
@@ -132,6 +133,47 @@ class ReceiptFixture(unittest.TestCase):
                     'state': 'APPROVED', 'commit_id': HEAD,
                     'user': {'id': 2, 'login': 'review'}}
         raise AssertionError(path)
+
+    def submit(self, body='reviewed'):
+        with mock.patch.object(gh, 'api', side_effect=self.api):
+            return review_receipt.submit(self.loop, self.scope, self.ledger, 'APPROVE', body)
+
+    def turn(self, body='reviewed'):
+        """The seat's review through the broker, and the turn's end as the worker records it
+        (``trusted_turn._require_published``, ``complete_uncertain``): the run's state."""
+        b = object.__new__(broker_ipc.RunBroker)
+        b._loop, b.scope, b._used, b.completed, b.requests = self.loop, self.scope, True, False, 1
+        b.retry_reason = b.refusal = ''
+        error, retry = None, False
+        with mock.patch.object(gh, 'api', side_effect=self.api), \
+                mock.patch.object(broker_ipc.RunBroker, '_write_done',
+                                  lambda self, *a: setattr(self, 'completed', True)):
+            try:
+                b._submit_review('APPROVE', body)
+            except broker_ipc.ProtocolError:
+                pass                                     # the seat ends its turn here
+            except review_receipt.ReviewPostUnconfirmed:
+                pass
+        try:
+            trusted_turn._require_published(SimpleNamespace(returncode=0), b)
+        except Exception as exc:
+            error, retry = str(exc), run_supervisor.retryable(exc)
+        with ledger.connect(self.sup.db) as con:
+            con.execute("UPDATE runs SET owner='owner' WHERE id=?", (self.run_id,))
+        return self.sup.complete_uncertain(self.run_id, 'owner', 0, error, retry=retry)
+
+    def run_row(self):
+        with ledger.connect(self.sup.db) as con:
+            row = con.execute('SELECT state, error, retry_at FROM runs WHERE id=?',
+                              (self.run_id,)).fetchone()
+        return dict(zip(('state', 'error', 'retry_at'), row))
+
+    def seat_used(self):
+        return seat_holds.occupants(self.sup.db, REPO, 'reviewer')
+
+    def attempt(self):
+        with ledger.connect(self.sup.db) as con:
+            return con.execute('SELECT attempt FROM review_receipts').fetchone()[0]
 
     def receipt(self):
         with ledger.connect(self.sup.db) as con:

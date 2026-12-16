@@ -15,19 +15,19 @@ What the reads find:
   in the verdict's state. The run is confirmed and nothing is posted again. Each POST's body
   ends with a mark of that attempt (``mark``), so an earlier review with the same words is never
   taken for this one, even one GitHub was slow to list; a body sent unmarked is never matched.
-- **absent**: the POST named no ID, and every list read over the whole window answered and
-  held no review by this reviewer at this head with this body; one read that fails is enough
-  to keep the run uncertain (review of #3140, round 3, F6). Nothing was published: the claim is released and the run is a
-  pre-write failure that may run again (``ReviewNotPosted``). A listed review whose reviewer,
-  head, body or ID can't be read is not proof of absence.
-- anything else is unknown, and the run stays uncertain as before (``ReviewPostUnconfirmed``).
+- anything else, an empty review list included, is unknown (``ReviewPostUnconfirmed``): the claim
+  stands and nothing is sent again in the turn. A review GitHub is slow to list may still show
+  up, so a few minutes of empty reads prove nothing (maintainer's decision on #3140, F5). The
+  run ends ``uncertain`` holding only its PR, and the watchdog keeps reading it back
+  (``review_settle``): confirmed when it shows up, re-armable once every read has answered
+  without it for 30 minutes.
 """
 import re
 import secrets
 import time
 
 from . import gh, review_receipt
-from .review_receipt import ReceiptDenied, ReviewedPrIneligible, ReviewPostUnconfirmed
+from .review_receipt import ReviewedPrIneligible, ReviewPostUnconfirmed
 
 # Seconds before each read of the review by the ID its POST named: about a minute in all.
 BY_ID_WAITS = (0, 3, 7, 15, 35)
@@ -42,9 +42,14 @@ _MARK = re.compile(r'<!-- review-attempt [0-9a-f]{16} -->')
 _MARK_AT_END = re.compile(r'\s*' + _MARK.pattern + r'\s*\Z')
 
 
-def mark(body):
-    """``body`` with a new attempt's mark at its end; a fresh one at every call."""
-    return f'{body.rstrip()}\n\n<!-- review-attempt {secrets.token_hex(8)} -->'
+def attempt_mark():
+    """A new attempt's mark: a fresh one at every call."""
+    return f'<!-- review-attempt {secrets.token_hex(8)} -->'
+
+
+def mark(body, attempt=None):
+    """``body`` with an attempt's mark at its end (``attempt``, or a new one)."""
+    return f'{body.rstrip()}\n\n{attempt or attempt_mark()}'
 
 
 def unmark(body):
@@ -52,24 +57,12 @@ def unmark(body):
     return _MARK_AT_END.sub('', body) if isinstance(body, str) else body
 
 
-class ReviewNotPosted(ReceiptDenied):
-    """The review POST failed and the read-back proved the review is not on the PR (#1927).
-
-    Its claim was released, so nothing stands written for the run: a pre-write failure, which the
-    seat may send again in the same turn and the run may run again. ``reason`` is host wording.
-    """
-    def __init__(self, reason):
-        super().__init__(reason)
-        self.reason = reason
-
-
 def post_and_confirm(loop, scope, ledger, verdict, body, state, principal_id, login, path,
                      reader):
     """POST the review, find it on GitHub, re-resolve the PR; return the review ID.
 
-    Everything here runs after the durable claim, so every failure but ``ReviewNotPosted`` is a
-    post-POST failure: ``submit`` answers each as ``ReviewPostUnconfirmed``, never as a
-    pre-write refusal.
+    Everything here runs after the durable claim, so every failure is a post-POST failure:
+    ``submit`` answers each as ``ReviewPostUnconfirmed``, never as a pre-write refusal.
     """
     endpoint = path + '/reviews'
     want = {'state': state, 'head': scope.head, 'principal_id': principal_id, 'login': login,
@@ -83,7 +76,7 @@ def post_and_confirm(loop, scope, ledger, verdict, body, state, principal_id, lo
     if type(review_id) is int and review_id > 0:
         _by_id(loop, endpoint, scope.number, review_id, reader, want)
     else:
-        review_id = _listed(loop, ledger, scope.number, reader, want, _post_failure())
+        review_id = _listed(loop, scope.number, reader, want, _post_failure())
     final = gh.api(loop, path, login=reader)
     reason = review_receipt.ineligibility(final, loop, scope.number)
     if reason:
@@ -120,21 +113,16 @@ def _by_id(loop, endpoint, number, review_id, reader, want):
         raise ReviewPostUnconfirmed('exact-ID readback failed')
 
 
-def _listed(loop, ledger, number, reader, want, failure):
-    """The review a POST with no ID may have made, found in the PR's review list; or, proven
-    absent, its claim released and ``ReviewNotPosted`` raised."""
+def _listed(loop, number, reader, want, failure):
+    """The review a POST with no ID may have made, found in the PR's review list; or
+    ``ReviewPostUnconfirmed``, even when every read answered without it: the claim stands."""
     found, absent = _scan(loop, number, reader, want, None, LISTED_WAITS)
     if found is not None:
         return found
     if not absent:
         raise ReviewPostUnconfirmed(f'{failure} and the PR\'s reviews could not be read back')
-    try:
-        ledger.release(want['principal_id'])
-    except Exception as exc:
-        raise ReviewPostUnconfirmed(f'{failure}; the review is not on the PR, but the host '
-                                    'could not release its claim') from exc
-    raise ReviewNotPosted(f'{failure} and the PR\'s reviews, read back over '
-                          f'{sum(LISTED_WAITS) // 60 or 1} minutes, do not hold it')
+    raise ReviewPostUnconfirmed(f'{failure} and the PR\'s reviews, read back over '
+                                f'{sum(LISTED_WAITS) // 60 or 1} minutes, do not show it yet')
 
 
 def _scan(loop, number, reader, want, review_id, waits):

@@ -58,6 +58,6 @@ def message(sup, row, now: float) -> str:
     return (f"⏳ Diaktoros worker still uncertain after {since}: "
             f"https://github.com/{row['repo']}/{kind}/{row['pr']} seat={row['seat']} "
             f"head={row['head']} run={row['id']}. Reason: {row['error'] or 'unrecorded'}."
-            f"{sup._holds_note(row)} Check the turn's writes on its PR, then settle it: "
+            f"{sup._holds_note(row, row['error'])} Check the turn's writes on its PR, then settle it: "
             f"`python -m diaktoros.run_supervisor reconcile DB {row['id']} --reason REASON "
             "--acknowledge-no-live-worker`.")

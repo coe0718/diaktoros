@@ -237,12 +237,6 @@ REVIEW_UNCONFIRMED = (
     "review outcome uncertain: the review was sent to GitHub but the host could not confirm it "
     "({reason}), so it may be published. Do not retry. In your summary, say the review may be "
     "posted and its outcome is being checked by the host; do not say it was not published.")
-# A review whose POST failed and whose read-back proved it absent (#1927): its claim was released,
-# so nothing was written and the turn's one write is unspent. The reason is host wording.
-REVIEW_NOT_POSTED = (
-    "review not published: {reason}, so nothing was written and your one write is unspent. "
-    "Submit the same review again. If it is refused again, end the turn: the host runs it again "
-    "later.")
 REVIEW_POSTED_UNRECORDED = (
     "review posted, but the host could not record its outcome: the review is on GitHub. Do not "
     "retry. In your summary, say the review was posted; do not say it was not published.")
@@ -724,17 +718,10 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
         ledger = ReceiptLedger(self.scope.ledger_db, self.scope.run_id,
                                self.scope.generation)
         from ..review_receipt import ReviewedPrIneligible, ReviewPostUnconfirmed
-        from ..review_readback import ReviewNotPosted
         try:
             result = submit(self._loop, self.scope, ledger, verdict, body)
         except broker.BrokerConflict as exc:
             return self._end_on_conflict(str(exc), body)     # #1243: nothing claimed or sent
-        except ReviewNotPosted as exc:
-            # #1927: read back as never posted, its claim released. The write is unspent, and a
-            # turn that ends without another runs again later rather than holding the seat.
-            self._used = False
-            self.retry_reason = f"review not posted, tried again later: {exc.reason}"[:400]
-            raise ProtocolError(REVIEW_NOT_POSTED.format(reason=exc.reason)) from None
         except ReviewedPrIneligible as exc:
             # The review exists on GitHub: name it on the run before answering the sandbox.
             try:
@@ -748,7 +735,6 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
             # #1927: the run's error, and so its notice, names what the read-back found.
             self.refusal = f"review outcome uncertain: {exc.reason}"[:400]
             raise
-        self.retry_reason = ""
         return self._write_done('review', body, result)
 
     def _request_write(self, operation, head, verdict, body, after_push, answers) -> object:

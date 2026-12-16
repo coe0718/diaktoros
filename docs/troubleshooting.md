@@ -262,17 +262,20 @@ A review whose POST got an error or no answer is not one of these either (#1927)
 the PR's reviews back over about three minutes. If the reviewer's review at that head is there,
 the run is confirmed and nothing is posted twice. Each POST's body ends with a hidden comment
 marking that attempt, so an earlier review of the same words, even one GitHub lists late, is
-never taken for it. If every read answered and none holds it, the
-claim is released: the seat may send the review again in the same turn, and otherwise the run
-ends `failed`, is retried, and the next event re-arms it. A read-back by the review's ID that
-GitHub answers 404 just after the POST is tried again for about a minute, then the PR's review
-list is read for that ID. Reviews the host can't read, or a listed review whose reviewer, head,
-body or ID can't be read, keep the run uncertain.
-An uncertain run keeps its seat's slot in its repo until it is reconciled, so with every slot
-held, other PRs' turns of that seat wait. `explain` of a waiting PR and `status` name the
-uncertain runs that fill the seat, with the reconcile command, and the uncertain notice says the
-run holds a slot. A run still uncertain a day after that notice gets one more, saying how long it
-has held the slot and how to settle it, whether or not the seat is full.
+never taken for it. A read-back by the review's ID that GitHub answers 404 just after the POST is
+tried again for about a minute, then the PR's review list is read for that ID. If none of that
+finds it, the review is never sent again in the turn, since GitHub may list it later: the run
+ends `uncertain`, and once its worker has exited it holds only its PR and head, not a reviewer
+slot. The watchdog reads the PR's reviews again on each sweep. When the review shows up, the run
+is confirmed (`succeeded`); once every read has answered without it for 30 minutes, the claim is
+released, the run ends `failed`, and the next event or request at that head starts a fresh
+review. A read that fails starts the 30 minutes again; a review with the attempt's mark in
+another state (dismissed, say) is left for you.
+Any other uncertain run keeps its seat's slot in its repo until it is reconciled, so with every
+slot held, other PRs' turns of that seat wait. `explain` of a waiting PR and `status` name the
+uncertain runs that fill the seat, with the reconcile command, and the uncertain notice says
+what the run holds. A run still uncertain a day after that notice gets one more, saying how long
+it has been held and how to settle it, whether or not the seat is full.
 **Action:** preserve evidence, inspect exact external state, establish no worker remains,
 then reconcile. Never retry, redeliver repeatedly, delete locks or reset the ledger.
 

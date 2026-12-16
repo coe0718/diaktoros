@@ -14,6 +14,10 @@ SHA = re.compile(r'[0-9a-f]{40}\Z')
 REF_NAME = re.compile(r'[A-Za-z0-9._/-]{1,60}\Z')
 
 
+# The state GitHub shows each verdict's review in.
+EXPECTED = {'APPROVE': 'APPROVED', 'REQUEST_CHANGES': 'CHANGES_REQUESTED'}
+
+
 class ReceiptDenied(ValueError):
     pass
 
@@ -118,7 +122,9 @@ class ReceiptLedger:
         return ledger.connect(self.db, timeout=ledger.LOCK_WAIT_S, isolation_level=None,
                               pragmas=(ledger.BUSY_TIMEOUT, 'synchronous=FULL'))
 
-    def claim(self, principal_id, verdict=None):
+    def claim(self, principal_id, verdict=None, attempt=None):
+        """The durable point before the review POST, keeping the attempt's mark (``attempt``)
+        and the state its verdict is sent in, so the watchdog can find it later (#1927)."""
         if type(principal_id) is not int or principal_id <= 0:
             raise ReceiptDenied('invalid reviewer principal')
         with ledger.claim_lock(self.db) as held, self._connect() as con:   # #2634 F4: claim_lock
@@ -139,9 +145,10 @@ class ReceiptLedger:
             if verdict == 'APPROVE' and _partial_view(con, self.run_id):
                 raise ReceiptDenied('approval refused: the host could not show this run the '
                                     'whole change')
-            con.execute('INSERT INTO review_receipts(run_id,state,generation,principal_id,created) '
-                        'VALUES(?,?,?,?,?)', (self.run_id, 'claimed', self.generation,
-                                            principal_id, time.time()))
+            con.execute('INSERT INTO review_receipts(run_id,state,generation,principal_id,created,'
+                        'attempt,sent) VALUES(?,?,?,?,?,?,?)',
+                        (self.run_id, 'claimed', self.generation, principal_id, time.time(),
+                         attempt, EXPECTED.get(verdict)))
             con.execute('COMMIT')
 
     def mark_posted(self, review_id, verdict, principal_id):
@@ -153,16 +160,6 @@ class ReceiptLedger:
                 ('posted', review_id, verdict, self.run_id, 'claimed',
                  self.generation, principal_id)).rowcount
             if changed != 1:
-                raise ReceiptDenied('receipt claim unavailable')
-            con.execute('COMMIT')
-
-    def release(self, principal_id):
-        """The review read back as never posted (#1927): the claim goes, so nothing stands written."""
-        with self._connect() as con:
-            con.execute('BEGIN IMMEDIATE')
-            if con.execute('DELETE FROM review_receipts WHERE run_id=? AND state=? AND generation=? '
-                           'AND principal_id=?', (self.run_id, 'claimed', self.generation,
-                                                  principal_id)).rowcount != 1:
                 raise ReceiptDenied('receipt claim unavailable')
             con.execute('COMMIT')
 
@@ -183,7 +180,7 @@ class ReceiptLedger:
 def submit(loop, scope, ledger, verdict, body):
     """Claim before POST, read exact returned ID, then re-resolve generation."""
     from . import broker
-    expected = {'APPROVE': 'APPROVED', 'REQUEST_CHANGES': 'CHANGES_REQUESTED'}
+    expected = EXPECTED
     # Verdicts only (broker.REVIEW_VERDICTS): a COMMENT would spend the one write and stall the PR.
     if verdict not in expected or not isinstance(body, str) or not body.strip():
         raise ReceiptDenied('invalid verdict')
@@ -201,19 +198,20 @@ def submit(loop, scope, ledger, verdict, body):
     # Marked with this attempt (#1927, ``review_readback.mark``) and signed (#197) before the
     # durable point: a body that cannot be signed is never claimed or sent.
     from . import attribution, review_readback
+    attempt = review_readback.attempt_mark()
     try:
-        body = attribution.stamp(loop, review_readback.mark(body), seat='reviewer',
+        body = attribution.stamp(loop, review_readback.mark(body, attempt), seat='reviewer',
                                  head=scope.head)
     except attribution.AttributionError as exc:
         raise ReceiptDenied(str(exc)) from None
-    # The durable point: past it, a retry follows only a read-back that proves no review was
-    # posted (#1927, ``review_readback``), which releases the claim first.
-    ledger.claim(principal_id, verdict)
+    # The durable point: past it the review is never sent again in this turn, whatever the
+    # read-back finds (#1927); the watchdog settles what the turn could not (``review_settle``).
+    ledger.claim(principal_id, verdict, attempt)
     try:
         review_id = review_readback.post_and_confirm(loop, scope, ledger, verdict, body,
                                                      expected[verdict], principal_id, login,
                                                      path, reader)
-    except (ReviewPostUnconfirmed, review_readback.ReviewNotPosted):
+    except ReviewPostUnconfirmed:
         raise
     except Exception as exc:
         # The POST was sent (or its answer lost): whatever failed from here on, the review may
