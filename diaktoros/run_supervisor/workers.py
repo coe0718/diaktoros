@@ -26,7 +26,7 @@ import time
 
 from .. import envnames, run_supervisor, util
 from ..hostdirs import WORKER_ENV, in_worker
-from . import claims, pidpin, poller, retry_terms, waits
+from . import claims, pidpin, poller, retry_terms, review_posts, waits
 
 
 def process_state(pid: int | None, launched: float | None) -> str:
@@ -511,23 +511,20 @@ class WorkerLifecycle:
                            paced_until: float | None = None,
                            cancel: bool = False, recorded: bool = False) -> str | None:
         """Record direct worker completion, including after lease expiry. Only the owner, once
-        its child has stopped, calls it (never operator guesswork); a lost worker stays
-        uncertain until manual reconciliation, never retried.
-
-        A stopped run with no write-ahead record (``write_records``) failed before any write:
-        with ``retry`` it waits for a backed-off relaunch, up to MAX_RETRIES, then fails. A fixer
-        turn the policy held before launch (#81) is ``cancelled`` with that reason (an operator
-        ``retry`` recovers it). A run ``paced_until`` a time (#219: a closed usage window or a
-        daily cap) waits until then without spending a retry, again only when nothing was
-        written. A run asked to stop (#1148, ``cancel_requested``) that would wait or fail is
-        ``cancelled``, never retried, or ``uncertain`` with a write-ahead record; one stopped for
-        the shadow its turn owes keeps that reason (#2634). Returns the state written, or None
+        its child has stopped, calls it; a lost worker stays uncertain until reconciled, never
+        retried (a stopped reviewer's unconfirmed review POST is tagged for the watchdog:
+        ``review_posts.tag``, #1927). A stopped run with no write-ahead record failed before any
+        write: with ``retry`` it waits for a backed-off relaunch, up to MAX_RETRIES. A fixer turn
+        the policy held before launch (#81) is ``cancelled``. A run ``paced_until`` a time (#219)
+        waits without spending a retry, when nothing was written. A run asked to stop (#1148)
+        that would wait or fail is ``cancelled``, or ``uncertain`` with a write-ahead record; one
+        stopped for its owed shadow keeps that reason (#2634). Returns the state written, or None
         when this owner no longer holds the run.
         """
         with self._connect() as con:
             con.execute("BEGIN IMMEDIATE")
-            ambiguous = con.execute("SELECT 1 FROM review_receipts WHERE run_id=? AND state='claimed'",
-                                    (run_id,)).fetchone()
+            ambiguous = con.execute("SELECT attempt FROM review_receipts WHERE run_id=? AND "
+                                    "state='claimed'", (run_id,)).fetchone()
             intent = current = con.execute('SELECT push_intent,retries,error,state FROM runs '
                                            'WHERE id=? AND owner=?', (run_id, owner)).fetchone()
             held = current if current is not None and current['state'] == 'uncertain' else None
@@ -544,7 +541,8 @@ class WorkerLifecycle:
             elif not stopped or ambiguous or post_write:
                 state = 'uncertain'
                 error = (held['error'] if quarantined else
-                         'post-write push quarantine: unresolved push intent') if post_write else error
+                         'post-write push quarantine: unresolved push intent') if post_write \
+                    else review_posts.tag(ambiguous if stopped else None, error)   # #1927
             elif cancel and error:
                 state = 'cancelled'   # no longer eligible before launch (#723): not a failure
             elif recorded or (rc == 0 and error is None):

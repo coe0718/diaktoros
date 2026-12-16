@@ -14,7 +14,7 @@ import sqlite3
 import time
 
 from .. import provider_refusal, ruled_round, run_supervisor
-from . import views
+from . import stall_notices, views
 
 
 FEED_YOU = "you — the adjudicator never merges"
@@ -267,6 +267,8 @@ class OperatorNotices:
                     f"`hermes dk retry --loop {loop_id} --pr {row['pr']} --seat {row['seat']}` "
                     f"(or `python -m diaktoros.run_supervisor retry DB {row['id']}`); a "
                     "redelivered webhook for this head also re-arms it.")
+        if current['state'] == 'uncertain':
+            head += OperatorNotices._holds_note(row, current['error'])
         return (head + f" Possible external write ({wrote}). "
                 "Do not replay this turn or release its seat based on a lease alone. "
                 "Inspect the worker PID and external GitHub writes; use "
@@ -279,6 +281,17 @@ class OperatorNotices:
                    "inspects GitHub and finishes only the missing stage (never pushes); "
                    f"a maintainer may reply `continue {row['id']}`."
                    if row['seat'] == 'issue_fixer' else ""))
+
+    @staticmethod
+    def _holds_note(row, error: str | None = None) -> str:
+        """What the uncertain run keeps (#1927): one of its seat's slots, with the seat's size
+        when its loop's config can be read, or only its PR (``seat_holds.holds_note``)."""
+        from .. import config, seat_holds
+        try:
+            loop = config.by_repo(row['repo']) or {}
+        except Exception:
+            loop = {}
+        return seat_holds.holds_note(loop, row['seat'], error)
 
     def notify(self, deliver) -> int:
         """One bounded alert per failed/uncertain run, retried if delivery fails.
@@ -358,6 +371,7 @@ class OperatorNotices:
                 con.execute("UPDATE ledger_events SET state='delivered',delivered=? WHERE id=? "
                             "AND state='sending'", (time.time(), row['id']))
             count += 1
+        count += stall_notices.notify(self, deliver)      # still uncertain a day on (#1927)
         count += self._notify_rulings(deliver)
         count += self._notify_disputes(deliver)
         return count
