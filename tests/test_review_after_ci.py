@@ -162,11 +162,14 @@ class Hold(sm.Worker):
         self.assertEqual((seen["role"], row[0], reads), ("reviewer", "succeeded", [sm.HEAD]))
 
 
+# One object, made once, as when it was built in the signature below (review of #3144, F2).
+GREEN = ci.CIState(passed=["t"])
+
+
 class ConflictHold(Hold):
     """A PR that conflicts with its base gets no CI from GitHub: hold, spend nothing."""
 
-    def dirty(self, state="dirty", sha=sm.HEAD, checks=None, **extra):
-        checks = ci.CIState(passed=["t"]) if checks is None else checks
+    def dirty(self, state="dirty", sha=sm.HEAD, checks=GREEN, **extra):
         pr = {"number": 7, "state": "open", "draft": False, "head": {"sha": sha, "ref": "fix-7"},
               "base": {"ref": "main"}, "mergeable_state": state, **extra}
         reads = []
