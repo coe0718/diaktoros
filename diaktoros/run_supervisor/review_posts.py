@@ -9,7 +9,9 @@ run ends ``uncertain`` with its error starting ``UNKNOWN`` (``tag``), and from t
   ``_blocked`` and ``seat_holds``), so other PRs' reviews start. Every other uncertain run, a
   worker that may still be alive included, keeps its slot as before;
 * the watchdog reads it back on each sweep (``review_settle``) and ends it here: ``succeeded``
-  with its receipt confirmed when its review shows up, nothing posted again; or ``failed``, its
+  with its receipt confirmed when its review shows up at the generation it was claimed for,
+  nothing posted again (``failed`` and final, its receipt only ``posted``, when the PR changed
+  under it); or ``failed``, its
   claim released, once every read has answered without it for ``SETTLE_AFTER_S`` since the POST,
   so the next event or request at that head starts a fresh turn. A read that fails or can't be
   told apart keeps it uncertain, and its notices still go out.
@@ -42,7 +44,7 @@ def held(sup, repo: str) -> list:
     ``UNKNOWN`` with a claimed receipt that keeps its attempt's mark."""
     with sup._connect() as con:
         return con.execute(
-            "SELECT r.id,r.repo,r.pr,r.head,x.principal_id,x.attempt,x.sent,x.created,"
+            "SELECT r.id,r.repo,r.pr,r.head,r.generation,x.principal_id,x.attempt,x.sent,x.created,"
             "x.absent_since FROM runs r JOIN review_receipts x ON x.run_id=r.id "
             "WHERE r.repo=? AND x.state='claimed' AND x.generation=r.generation AND "
             "x.attempt IS NOT NULL AND " + _FREE.format(r='r.') + " ORDER BY r.updated,r.id",
@@ -64,11 +66,14 @@ def unseen(sup, run_id: str, absent: bool, now: float | None = None) -> float | 
     return row['absent_since'] if row is not None else None
 
 
-def settle(sup, run_id: str, review_id: int | None, now: float | None = None) -> bool:
+def settle(sup, run_id: str, review_id: int | None, now: float | None = None,
+           ineligible: str = '') -> bool:
     """End a run ``held`` lists: ``succeeded`` with its receipt confirmed when ``review_id`` is
-    its review, found on the PR; with None, ``failed`` and its claim released, only once its
-    reads have answered without it for ``SETTLE_AFTER_S``. Checked again under the ledger's lock,
-    with its worker gone. Whether it settled."""
+    its review, found on the PR (``failed`` and final, the receipt only ``posted``, with the
+    ``ineligible`` reason the PR changed under it, as ``record_review_ineligible``); with None,
+    ``failed`` and its claim released, only once its reads have answered without it for
+    ``SETTLE_AFTER_S``. Checked again under the ledger's lock, with its worker gone. Whether
+    it settled: only one caller ever sees True for a run."""
     now = time.time() if now is None else now
     with sup._connect() as con:
         con.execute('BEGIN IMMEDIATE')
@@ -82,7 +87,12 @@ def settle(sup, run_id: str, review_id: int | None, now: float | None = None) ->
                 review_id is not None or _long_absent(con, run_id, receipt, now)):
             con.execute('COMMIT')
             return False
-        if review_id is not None:
+        if review_id is not None and ineligible:
+            from . import REVIEWED_PR_INELIGIBLE
+            con.execute("UPDATE review_receipts SET state='posted',review_id=?,verdict=? "
+                        "WHERE run_id=? AND state='claimed'", (review_id, receipt['sent'], run_id))
+            state, error = 'failed', f'{REVIEWED_PR_INELIGIBLE} {ineligible}'
+        elif review_id is not None:
             con.execute("UPDATE review_receipts SET state='confirmed',review_id=?,verdict=?,"
                         "confirmed=? WHERE run_id=? AND state='claimed'",
                         (review_id, receipt['sent'], now, run_id))
@@ -110,3 +120,14 @@ def _long_absent(con, run_id: str, receipt, now: float) -> bool:
         return False
     return not con.execute("SELECT 1 FROM filed_issues WHERE run_id=? AND state IN "
                            "('recorded','uncertain')", (run_id,)).fetchone()
+
+
+def later_review(sup, run_id: str) -> bool:
+    """Whether a review of the run's PR was claimed after its own (by another run): its findings
+    are already recorded over this one's, which must not be applied on top of them."""
+    with sup._connect() as con:
+        return con.execute(
+            "SELECT 1 FROM review_receipts x JOIN runs r ON r.id=x.run_id "
+            "JOIN runs s ON s.id=? JOIN review_receipts o ON o.run_id=s.id "
+            "WHERE r.repo=s.repo AND r.pr=s.pr AND r.id<>s.id AND x.created>o.created",
+            (run_id,)).fetchone() is not None

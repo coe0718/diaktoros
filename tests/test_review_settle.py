@@ -13,7 +13,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from diaktoros import config, review_receipt
+from diaktoros import config, finding_status, gh, merge_check, review_receipt, run_supervisor
+from diaktoros import state as state_mod
 from diaktoros.run_supervisor import Supervisor, review_posts, workers
 from diaktoros.state import ledger
 from review_receipt_fixture import HEAD, REPO, ReceiptFixture
@@ -26,17 +27,21 @@ class SweepTests(ReceiptFixture):
     def setUp(self):
         super().setUp()
         host_path = config.host_path
-        for patch in (mock.patch.object(workers.sys, 'platform', 'linux'),
+        self.refreshes = []
+        for patch in (mock.patch.object(gh, 'api', side_effect=self.api),
+                      mock.patch.object(merge_check, 'refresh_quietly',
+                                        side_effect=lambda loop, n=None: self.refreshes.append(n)),
+                      mock.patch.object(workers.sys, 'platform', 'linux'),
                       mock.patch.object(workers, 'process_state', return_value='gone'),
                       mock.patch.object(config, 'host_path', side_effect=lambda name: Path(
                           self.sup.db) if name == 'ledger' else host_path(name))):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def ended_unknown(self):
+    def ended_unknown(self, body='reviewed'):
         """A turn whose POST failed and whose three minutes of reads were all empty."""
         self.mode, self.listed = 'post-5xx', []
-        self.assertEqual(self.turn(), 'uncertain')
+        self.assertEqual(self.turn(body), 'uncertain')
         with ledger.connect(self.sup.db) as con:     # its worker, recorded and now gone
             con.execute('UPDATE runs SET pid=4242, launch_intent=1 WHERE id=?', (self.run_id,))
 
@@ -61,6 +66,80 @@ class SweepTests(ReceiptFixture):
         self.assertIn('is on the PR (review 23)', lines[0])
         self.assertEqual(review_receipt.confirmed_receipts(str(self.sup.db), REPO, 7, HEAD,
                                                            'main').keys(), {23})
+
+    def findings(self):
+        return state_mod.state_for({**self.loop, **LOOP}).findings_get(7)
+
+    def test_a_found_review_records_its_findings_and_refreshes_the_merge_check_once(self):
+        self.ended_unknown('Blocking.\n\nF1: the buffer is fixed-size\nF2: no test covers it\n'
+                           '\nNot verified: nothing')
+        self.listed = [self.review(self.sent, review_id=23)]
+        self.assertIn('is on the PR (review 23)', self.sweep()[0])
+        found = self.findings()['findings']
+        self.assertEqual({k: (v['state'], v['review']) for k, v in found.items()},
+                         {'F1': ('open', 23), 'F2': ('open', 23)})
+        self.assertEqual(self.findings()['last_head'], HEAD)
+        # Enforced afterwards like any recorded review: a fixer's status may name F1, not F9.
+        self.assertEqual(finding_status.refusal({'F1': 'fixed'}, self.findings()), '')
+        self.assertIn('F9', finding_status.refusal({'F9': 'fixed'}, self.findings()))
+        self.assertEqual(self.refreshes, [7])
+        self.assertEqual(self.sweep(), [])                    # settled: nothing done twice
+        self.assertEqual((self.refreshes, self.posts), ([7], 1))
+
+    def test_a_later_review_of_the_pr_keeps_its_findings_record(self):
+        self.ended_unknown('Blocking.\n\nF1: the buffer is fixed-size\n\nNot verified: nothing')
+        with ledger.connect(self.sup.db) as con:              # a review at a newer head since
+            con.execute("INSERT INTO runs (id,delivery,repo,pr,head,seat,state,created,updated) "
+                        "VALUES ('later','d9',?,7,?,'reviewer','succeeded',0,0)", (REPO, 'c' * 40))
+            con.execute("INSERT INTO review_receipts (run_id,principal_id,generation,state,"
+                        "created) VALUES ('later',2,'g','confirmed',?)", (time.time() + 5,))
+        self.listed = [self.review(self.sent, review_id=23)]
+        self.assertIn('is on the PR (review 23)', self.sweep()[0])
+        self.assertNotIn('F1', self.findings().get('findings') or {})
+        self.assertEqual(self.refreshes, [7])
+
+    def changed_under_it(self, mode):
+        self.ended_unknown()
+        self.mode = mode
+        self.listed = [self.review(self.sent, review_id=23)]
+        lines = self.sweep()
+        row = self.run_row()
+        self.assertEqual(row['state'], 'failed')
+        self.assertTrue(row['error'].startswith(run_supervisor.REVIEWED_PR_INELIGIBLE))
+        self.assertEqual(self.receipt(), ('posted', 23))       # on GitHub, never trusted
+        self.assertEqual(review_receipt.confirmed_receipts(str(self.sup.db), REPO, 7, HEAD,
+                                                           'main'), {})
+        self.assertEqual((self.refreshes, self.findings().get('findings')), ([], None))
+        with mock.patch.object(Supervisor, '_spawn'):          # final: never re-armed
+            again = Supervisor(self.sup.db, fixture_mode=True)
+            self.assertNotEqual(again.submit('d2', REPO, 7, HEAD, 'reviewer'), 'rearmed')
+            self.assertIsNone(again._claim())
+        self.assertEqual(self.posts, 1)
+        return lines[0]
+
+    def test_a_found_review_on_a_closed_pr_is_not_confirmed(self):
+        self.assertIn('no longer as reviewed (closed)', self.changed_under_it('closed-after-post'))
+
+    def test_a_found_review_on_a_draft_pr_is_not_confirmed(self):
+        self.assertIn('(draft)', self.changed_under_it('draft-after-post'))
+
+    def test_a_found_review_on_a_retargeted_pr_is_not_confirmed(self):
+        self.assertIn('retargeted to "develop"', self.changed_under_it('retarget-after-post'))
+
+    def test_a_found_review_whose_base_moved_since_its_claim_is_not_confirmed(self):
+        self.assertIn('changed after the review was claimed',
+                      self.changed_under_it('stale-after-post'))
+
+    def test_a_found_review_is_not_confirmed_while_the_pr_cannot_be_read(self):
+        self.ended_unknown()
+        self.listed = [self.review(self.sent, review_id=23)]
+        pr, self.pr = self.pr, None                           # the PR read fails
+        self.assertEqual(self.sweep(), [])
+        self.assertEqual((self.run_row()['state'], self.receipt()), ('uncertain', ('claimed', None)))
+        self.assertEqual((self.refreshes, self.posts), ([], 1))
+        self.pr = pr                                          # readable on a later sweep
+        self.assertIn('is on the PR (review 23)', self.sweep()[0])
+        self.assertEqual(self.receipt(), ('confirmed', 23))
 
     def test_absent_for_thirty_minutes_of_answered_reads_rearms_and_a_later_request_posts_once(self):
         self.ended_unknown()
