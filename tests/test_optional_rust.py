@@ -59,7 +59,7 @@ class Sandbox(Layout):
                                  checkout_writable=False)
 
     def path_of(self, argv) -> str:
-        return next(v for f, k, v in zip(argv, argv[1:], argv[2:])
+        return next(v for f, k, v in zip(argv, argv[1:], argv[2:], strict=False)
                     if (f, k) == ("--setenv", "PATH"))
 
     def test_no_toolchain_mounts_nothing_and_stays_off_path(self):
@@ -69,7 +69,7 @@ class Sandbox(Layout):
 
     def test_a_recorded_toolchain_is_mounted_read_only_and_on_path(self):
         argv = self.command(self.rust)
-        binds = list(zip(argv, argv[1:], argv[2:]))
+        binds = list(zip(argv, argv[1:], argv[2:], strict=False))
         self.assertIn(("--ro-bind", str(self.rust), contained.RUST_MOUNT), binds)
         self.assertEqual(self.path_of(argv), "/opt/venv/bin:/opt/rust/bin:/usr/bin:/bin")
 

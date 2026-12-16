@@ -341,14 +341,14 @@ class Callers(unittest.TestCase):
             target.parent.mkdir()
             writers = {"runtime": (runtime_detect, lambda n: runtime_detect.write({"n": n})),
                        "pacing": (pacing, lambda n: pacing._save(target, {"n": n}))}
-            for name, (module, write) in writers.items():
+            for name, (_module, write) in writers.items():
                 real_fsync, real_mkstemp, synced, temps = os.fsync, tempfile.mkstemp, [], []
 
-                def fsync(fd):
+                def fsync(fd, *, synced=synced, real_fsync=real_fsync):
                     synced.append("dir" if stat.S_ISDIR(os.fstat(fd).st_mode) else "file")
                     return real_fsync(fd)
 
-                def mkstemp(*args, **kwargs):
+                def mkstemp(*args, real_mkstemp=real_mkstemp, temps=temps, **kwargs):
                     fd, temp_name = real_mkstemp(*args, **kwargs)
                     temps.append(Path(temp_name))
                     return fd, temp_name

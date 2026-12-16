@@ -180,8 +180,8 @@ class Asks(NoFixer):
                  "your gateway's webhook origin")
         at = [next((i for i, prompt in enumerate(asked) if phrase in prompt), None)
               for phrase in order]
-        self.assertNotIn(None, at, [phrase for phrase, i in zip(order, at) if i is None])
-        self.assertEqual(at, sorted(at), list(zip(order, at)))
+        self.assertNotIn(None, at, [phrase for phrase, i in zip(order, at, strict=True) if i is None])
+        self.assertEqual(at, sorted(at), list(zip(order, at, strict=True)))
         self.assertEqual(at[3:8], list(range(at[3], at[3] + 5)), "the fixer's are not together")
         self.assertEqual(at[2] + 1, at[3], "something is asked between the two seats")
 

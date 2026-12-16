@@ -115,7 +115,7 @@ class TraceIsTheLiveGate(Base):
         # Live: the gateway keeps gateway.loop-tick.<pid>.sock in $HERMES_HOME/state, and the
         # copy failed with "[Errno 6] No such device or address", so every trace did.
         specials = [t.HOME / "state" / "gateway.loop-tick.1.sock", t.STATE_DIR / "a.fifo"]
-        for path, kind in zip(specials, (stat.S_IFSOCK, stat.S_IFIFO)):
+        for path, kind in zip(specials, (stat.S_IFSOCK, stat.S_IFIFO), strict=True):
             path.parent.mkdir(parents=True, exist_ok=True)
             os.mknod(path, kind | 0o600)
             self.addCleanup(path.unlink, missing_ok=True)

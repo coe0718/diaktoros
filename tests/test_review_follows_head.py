@@ -41,8 +41,12 @@ def new_ledger(case) -> Path:
     return db
 
 
-def queue(db, state="pending", seat="reviewer", pr=7, head=None, n=[0]):
+_QUEUED = [0]                      # rows queued so far, in every test: each gets its own id
+
+
+def queue(db, state="pending", seat="reviewer", pr=7, head=None):
     """A turn of the PR in ``state``; its row, as a claim reads it."""
+    n = _QUEUED
     n[0] += 1
     now = time.time()
     with contextlib.closing(sqlite3.connect(db)) as con, con:

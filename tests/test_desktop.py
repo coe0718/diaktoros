@@ -402,7 +402,7 @@ class Pr(unittest.TestCase):
         with ledger.connect(self.db) as con:
             ids = {row[1]: (row[0], row[2])
                    for row in con.execute("SELECT id, delivery, head FROM runs")}
-            for verdict, delivery in zip(("APPROVED", "CHANGES_REQUESTED", "APPROVED"), deliveries):
+            for verdict, delivery in zip(("APPROVED", "CHANGES_REQUESTED", "APPROVED"), deliveries, strict=True):
                 con.execute("INSERT INTO review_receipts(run_id,state,generation,principal_id,"
                             "review_id,verdict,created) VALUES(?,?,?,?,?,?,?)",
                             (ids[delivery][0], "confirmed", "g1", 42, self.n, verdict, time.time()))

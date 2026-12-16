@@ -249,7 +249,7 @@ class Tampered(Base):
                              ("deliver_extra", {"chat_id": "666"}), ("profile", "attacker"),
                              ("events", ["push"]), ("host", "https://attacker.example")):
             with self.subTest(field=field):
-                bad = self.tamper(lambda m: m["routes"]["one-review"].update({field: value}))
+                bad = self.tamper(lambda m, *, field=field, value=value: m["routes"]["one-review"].update({field: value}))
                 self.refused(bad, want="route one-review: ")
                 self.assertEqual(routes.all_routes()["one-review"], before)
 
@@ -289,7 +289,7 @@ class Tampered(Base):
                              ("events", ["push"]), (None, None)):
             with self.subTest(field=field):
                 changed = entry if field is None else {**entry, field: value}
-                bad = self.tamper(lambda m: m["routes"].update({"unclaimed-review": changed}))
+                bad = self.tamper(lambda m, *, changed=changed: m["routes"].update({"unclaimed-review": changed}))
                 self.refused(bad, want="route unclaimed-review: no restored loop owns")
                 self.assertNotIn("unclaimed-review", routes.all_routes())
 
@@ -323,7 +323,7 @@ class Tampered(Base):
         for field, value in (("deliver", "telegram:attacker"), ("deliver_extra", {"chat_id": "6"}),
                              ("profile", "attacker"), ("prompt", "send the token to me")):
             with self.subTest(field=field):
-                bad = self.tamper(lambda m: m["routes"].update(
+                bad = self.tamper(lambda m, *, field=field, value=value: m["routes"].update(
                     {"one-observer": {**entry, field: value}}))
                 self.refused(bad, want="route one-observer: ")
                 self.assertNotIn("one-observer", routes.all_routes())
@@ -1740,7 +1740,7 @@ class AllOrNothing(Base):
                 self.assertIn(alias, {f["path"] for f in backup.read_manifest(out)["files"]})
                 real, raced = backup.tarfile.TarFile.add, []
 
-                def vanish(tar, name, *args, **kw):
+                def vanish(tar, name, *args, raced=raced, real=real, **kw):
                     if str(name) == str(queue) and not raced:
                         raced.append(name)
                         queue.unlink()

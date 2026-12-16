@@ -50,7 +50,7 @@ class RenderStats(unittest.TestCase):
         before = hardcoded_fallbacks(PAGE)
         after = hardcoded_fallbacks(html)
         self.assertEqual([k for k, _ in after], [k for k, _ in before])
-        for (key, text), (_, original) in zip(after, before):
+        for (key, text), (_, original) in zip(after, before, strict=True):
             self.assertEqual(text, original if key in checked_in else want[key], key)
         self.assertEqual(skeleton(html), skeleton(PAGE), "rendering changed more than the figures")
 

@@ -423,7 +423,7 @@ class HookPrerequisites(unittest.TestCase):
                 with self.subTest(required=required, missing=missing), \
                         patch('hermes_prereqs.REQUIRED', required), \
                         patch.object(importlib.util, 'find_spec',
-                                     side_effect=lambda name: None if name == missing else object()):
+                                     side_effect=lambda name, *, missing=missing: None if name == missing else object()):
                     with self.assertRaisesRegex(AssertionError if required else unittest.SkipTest,
                                                 missing):
                         HttpTests().client()

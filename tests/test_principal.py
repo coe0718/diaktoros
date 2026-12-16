@@ -188,7 +188,7 @@ def _formatted(call, env):
     names = [kw.arg for kw in call.keywords]
     values = call.args + [kw.value for kw in call.keywords]
     done = (_filled(chosen[0], chosen[1:len(call.args) + 1],
-                    dict(zip(names, chosen[len(call.args) + 1:])))
+                    dict(zip(names, chosen[len(call.args) + 1:], strict=True)))
             for chosen in _combos([_strings(call.func.value, env)]
                                   + [_strings(value, env) for value in values]))
     return {text for text in done if text is not None}
@@ -240,7 +240,7 @@ def _bindings(tree):
                 pairs.append((target.id, value))
             elif (isinstance(target, ast.Tuple) and isinstance(value, ast.Tuple)
                   and len(target.elts) == len(value.elts)):
-                pairs.extend((t.id, v) for t, v in zip(target.elts, value.elts)
+                pairs.extend((t.id, v) for t, v in zip(target.elts, value.elts, strict=True)
                              if isinstance(t, ast.Name))
     return pairs
 

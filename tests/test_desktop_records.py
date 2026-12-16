@@ -36,7 +36,7 @@ class RecordsPrerequisites(unittest.TestCase):
                 with self.subTest(required=required, dependency=dependency), \
                         patch('hermes_prereqs.REQUIRED', required), \
                         patch.object(importlib.util, 'find_spec',
-                                     side_effect=lambda name: None if name == dependency else object()):
+                                     side_effect=lambda name, *, dependency=dependency: None if name == dependency else object()):
                     with self.assertRaisesRegex(AssertionError if required else unittest.SkipTest, dependency):
                         require_records_prereqs(self)
 
@@ -364,7 +364,7 @@ class Records(unittest.TestCase):
         cases = ((False, 'private secret', True, 'uncertain'),
                  (False, 'private secret', False, 'failed'),
                  (True, '', False, 'delivered'))
-        for number, (delivered, error, uncertain, status) in enumerate(cases, 1):
+        for number, (delivered, error, uncertain, _status) in enumerate(cases, 1):
             self.notice(number=number, receipt=(delivered, error, uncertain))
         rows = self.view()['observer']['items']
         self.assertEqual({row['number']: row['status'] for row in rows},

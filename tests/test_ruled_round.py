@@ -450,7 +450,7 @@ class Launch(Base):
                 at = self.rejected(**first)
                 real, calls = ruled_round.ruling, []
 
-                def lands_between(*args, **kwargs):
+                def lands_between(*args, calls=calls, newer=newer, real=real, **kwargs):
                     calls.append(1)
                     if len(calls) == 2:                 # the work order's read
                         self.rejected(**newer)

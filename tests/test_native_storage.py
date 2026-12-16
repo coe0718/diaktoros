@@ -425,7 +425,7 @@ class NativeStorageBoundary(unittest.TestCase):
             query = paths['code'] / 'query'
             query.touch()
             sockets = (outer / 'inference', outer / 'broker')
-            for endpoint, path in zip((inference, broker), sockets):
+            for endpoint, path in zip((inference, broker), sockets, strict=False):
                 endpoint.bind(str(path))
                 endpoint.listen(1)
             interpreter = Path(sys.executable).resolve()

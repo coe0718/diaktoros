@@ -286,7 +286,7 @@ class GoInTheSandbox(unittest.TestCase):
                                  checkout_writable=False, **extra)
 
     def env(self, argv):
-        return {k: v for f, k, v in zip(argv, argv[1:], argv[2:]) if f == "--setenv"}
+        return {k: v for f, k, v in zip(argv, argv[1:], argv[2:], strict=False) if f == "--setenv"}
 
     def test_none_recorded_mounts_nothing_and_sets_no_go_environment(self):
         argv = self.argv()
@@ -296,7 +296,7 @@ class GoInTheSandbox(unittest.TestCase):
     def test_a_recorded_go_is_read_only_on_path_and_offline(self):
         argv = self.argv(go=self.dirs["go"])
         self.assertIn(("--ro-bind", str(self.dirs["go"]), "/opt/go"),
-                      list(zip(argv, argv[1:], argv[2:])))
+                      list(zip(argv, argv[1:], argv[2:], strict=False)))
         env = self.env(argv)
         self.assertEqual(env["PATH"], "/opt/venv/bin:/opt/go/bin:/usr/bin:/bin")
         self.assertEqual((env["GOPROXY"], env["GOTOOLCHAIN"]), ("off", "local"))

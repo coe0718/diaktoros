@@ -374,7 +374,7 @@ os._exit(91)
                 os.mkfifo(root / filename, 0o600)
                 original_open = native_recovery.os.open
 
-                def safe_open(path, *args, **kwargs):
+                def safe_open(path, *args, filename=filename, original_open=original_open, **kwargs):
                     self.assertNotEqual(path, filename, 'opened a special ownership file')
                     return original_open(path, *args, **kwargs)
 

@@ -75,7 +75,7 @@ def callers():
     for path in sorted([*(ROOT / "diaktoros").rglob("*.py"), *(ROOT / "scripts").rglob("*.py")]):
         rel = path.relative_to(ROOT).as_posix()
 
-        def walk(node, where):
+        def walk(node, where, *, rel=rel):
             for child in ast.iter_child_nodes(node):
                 inner = (child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
                          else where)

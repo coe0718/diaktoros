@@ -594,7 +594,7 @@ class MergeAuthorization(unittest.TestCase):
         for answer in (merge_only.UNKNOWN, self.OLD):
             with self.subTest(answer=answer), \
                     self.assertRaisesRegex(broker.BrokerDenied, "a merge waits for the fixer here"):
-                self.merge_only_push(lambda loop, head: answer if head == tsp.HEAD else "")
+                self.merge_only_push(lambda loop, head, *, answer=answer: answer if head == tsp.HEAD else "")
             self.assertEqual(self.fake.branch_head, tsp.HEAD, "nothing was pushed")
         with self.assertRaisesRegex(broker.BrokerDenied, re.escape(watch_conflicts.UNDECIDED)):
             self.merge_only_push(lambda loop, head: merge_only.UNKNOWN)

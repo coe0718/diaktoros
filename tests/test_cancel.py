@@ -705,7 +705,7 @@ class Cli(Base):
                 patch('diaktoros.gh.pr', return_value={'head': {'sha': HEAD}}):
             from diaktoros.cli import operations
             args = SimpleNamespace(loop='loop', run=None, pr=None, seat=None)
-            for key, value in zip(argv[::2], argv[1::2]):
+            for key, value in zip(argv[::2], argv[1::2], strict=True):
                 setattr(args, key, value)
             code = operations.cmd_cancel(args)
         return code, out.getvalue()

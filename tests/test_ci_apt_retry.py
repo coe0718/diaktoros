@@ -147,7 +147,7 @@ def steps_running_the_script():
         lines = path.read_text(encoding="utf-8").splitlines()
         starts = [n for n, line in enumerate(lines) if STEP_ITEM.match(line)
                   and lines[n].lstrip()[2:].split(":", 1)[0] in ("name", "uses", "run", "if", "id")]
-        for i, start in enumerate(starts):
+        for _i, start in enumerate(starts):
             indent = len(STEP_ITEM.match(lines[start]).group(1))
             end = start + 1
             while end < len(lines) and (not lines[end].strip() or lines[end].lstrip().startswith("#")

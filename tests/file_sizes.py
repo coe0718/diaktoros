@@ -71,7 +71,7 @@ def measure(root: Path = ROOT) -> tuple[dict[str, int], dict[str, int]]:
         lines = text.split("\n")
         seen: dict[str, int] = {}
 
-        def visit(node, prefix=""):
+        def visit(node, prefix="", *, rel=rel, seen=seen, lines=lines):
             for child in ast.iter_child_nodes(node):
                 if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                     name = f"{prefix}{child.name}"

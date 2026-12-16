@@ -286,7 +286,7 @@ class Junk(unittest.TestCase):
                 # The writer that finalizes a delivery (#573 review F1): a junk marker found
                 # after sending must be healed, never indexed.
                 st.breach_deliver(7, dict(entry), lambda: True,
-                                  lambda marker: (st.breach.write_text(json.dumps(junk)), True)[1])
+                                  lambda marker, *, junk=junk: (st.breach.write_text(json.dumps(junk)), True)[1])
 
     def test_transition_ledger_survives_every_shape(self):
         """#790: a stack-transitions.json that is not a mapping holds nothing."""

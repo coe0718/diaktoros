@@ -321,7 +321,7 @@ class ClearHold(tp.ProductionBase):
 
     def cli(self, *argv):
         args = argparse.Namespace(loop="widgets", pr=None, seat=None, clear_hold=False)
-        for flag, value in zip(argv[::2], argv[1::2]):
+        for flag, value in zip(argv[::2], argv[1::2], strict=True):
             setattr(args, flag, value)
         out = io.StringIO()
         with mock.patch.object(config, "load_id", return_value=self.loop), \

@@ -496,10 +496,10 @@ class Worker(tsm.Base):
     def test_the_claim_supersedes_a_fix_turn_whose_change_request_is_not_current(self):
         row = {"repo": "acme/widgets", "pr": 7, "head": tsm.HEAD, "push_admitted": 1,
                "turn_key": RETRY}
-        superseded = run_supervisor.FIX_VERDICT_SUPERSEDED
+        gone = run_supervisor.FIX_VERDICT_SUPERSEDED
         for key, review, state, superseded in (
-                (RETRY, 5, "CHANGES_REQUESTED", None), (RETRY, 6, "CHANGES_REQUESTED", superseded),
-                ("", 6, "CHANGES_REQUESTED", None), ("", 5, "APPROVED", superseded)):
+                (RETRY, 5, "CHANGES_REQUESTED", None), (RETRY, 6, "CHANGES_REQUESTED", gone),
+                ("", 6, "CHANGES_REQUESTED", None), ("", 5, "APPROVED", gone)):
             row["turn_key"] = key
             with self.subTest(key=key, review=review, state=state):
                 read = turns._ClaimRead()

@@ -187,7 +187,7 @@ class Settled(tct.Worker):
                        "docs/commands.md " + b64(second).decode() + "\n")
                 seen, *_ = self.settle(
                     merged_of({"docs/commands.md": CONFLICT}, ["docs/commands.md"]),
-                    sandbox=lambda **kw: subprocess.CompletedProcess([], 0, out, ""))
+                    sandbox=lambda *, out=out, **kw: subprocess.CompletedProcess([], 0, out, ""))
                 self.assertIn("prompt", seen)
                 self.assertEqual(self.pushes, [])
 

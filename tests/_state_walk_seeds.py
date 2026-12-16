@@ -88,7 +88,7 @@ def variants(seed: dict, alts: dict, cap: int | None = None) -> list[dict] | Non
         options.append(values)
     if math.prod(map(len, options)) > (COMBINATIONS if cap is None else cap):
         return None
-    return [dict(zip(files, combo)) for combo in itertools.product(*options)]
+    return [dict(zip(files, combo, strict=True)) for combo in itertools.product(*options)]
 
 
 def seeds(seed: dict, alts: dict, uncovered: set, label: str) -> list[dict]:
@@ -108,7 +108,7 @@ def differ(first, value, at: tuple = ()):
         for k in first.keys() & value.keys():
             yield from differ(first[k], value[k], at + ("*" if str(k).isdigit() else k,))
     elif isinstance(first, list) and isinstance(value, list) and len(first) == len(value):
-        for a, b in zip(first, value):
+        for a, b in zip(first, value, strict=True):
             yield from differ(a, b, at + ("[]",))
     elif type(first) is int and type(value) is int and first != value:
         yield at

@@ -398,7 +398,7 @@ class Step(Base):
             with self.subTest(sent=sent):
                 tries = []
 
-                def flaky(loop, number, head):
+                def flaky(loop, number, head, *, tries=tries):
                     tries.append(head)
                     if len(tries) == 1:
                         raise OSError("disk busy")

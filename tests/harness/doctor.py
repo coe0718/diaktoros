@@ -834,14 +834,14 @@ def group_doctor() -> None:
 
     for malformed in (42, "pull_request", [42]):
         install_doctor_fixture()
-        edit_subs(lambda subs: subs["widgets-review"].update(events=malformed))
+        edit_subs(lambda subs, *, malformed=malformed: subs["widgets-review"].update(events=malformed))
         rc, out = run_doctor("--loop", "widgets")
         check(f"malformed reviewer route events {malformed!r} fail without crashing", rc, 1)
         check("  route is not verified", "❌ route:widgets-review" in out, True)
 
     for field, value in (("prompt", ""), ("events", ["push"]), ("events", 42)):
         install_doctor_fixture()
-        edit_subs(lambda subs: subs["widgets-breach"].update({field: value}))
+        edit_subs(lambda subs, *, field=field, value=value: subs["widgets-breach"].update({field: value}))
         rc, out = run_doctor("--loop", "widgets")
         check(f"adjudicator {field}={value!r} fails without crashing", rc, 1)
         check("  adjudicator route is not verified", "❌ route:widgets-breach" in out, True)

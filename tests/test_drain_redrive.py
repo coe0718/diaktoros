@@ -156,7 +156,7 @@ class Redrive(LateReadFixture):
     def test_an_answer_file_holding_no_json_object_reads_as_no_answer(self):  # review, F2
         for junk in ([1], "broken", 42, True):
             with self.subTest(junk=junk):
-                def fire(route, event, payload, tag, host, on_attempt=None, on_unsent=None):
+                def fire(route, event, payload, tag, host, on_attempt=None, on_unsent=None, *, junk=junk):
                     on_attempt and on_attempt()
                     (self.st.dir / drain_ack.FILE).write_text(json.dumps(junk))
                     return True

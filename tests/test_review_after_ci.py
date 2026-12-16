@@ -165,7 +165,8 @@ class Hold(sm.Worker):
 class ConflictHold(Hold):
     """A PR that conflicts with its base gets no CI from GitHub: hold, spend nothing."""
 
-    def dirty(self, state="dirty", sha=sm.HEAD, checks=ci.CIState(passed=["t"]), **extra):
+    def dirty(self, state="dirty", sha=sm.HEAD, checks=None, **extra):
+        checks = ci.CIState(passed=["t"]) if checks is None else checks
         pr = {"number": 7, "state": "open", "draft": False, "head": {"sha": sha, "ref": "fix-7"},
               "base": {"ref": "main"}, "mergeable_state": state, **extra}
         reads = []
