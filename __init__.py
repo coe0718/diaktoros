@@ -36,7 +36,7 @@ def _settings(ctx) -> dict:
     for key in settings_form.SETTINGS_SCHEMA:
         try:
             value = ctx.get_config(key, None)
-        except Exception:
+        except Exception:  # noqa: S112  a setting Hermes will not give is one that is not set
             continue
         if value is not None and value != "":
             out[key] = value

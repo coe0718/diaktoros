@@ -49,12 +49,15 @@ class LintJob(unittest.TestCase):
         self.assertRegex(lint, r'DIAKTOROS_REQUIRE_RUFF:\s*"1"')
         self.assertRegex(lint, r"python -m unittest discover -s tests -p test_lint_job\.py")
 
-    def test_the_rules_are_pyflakes_pycodestyles_three_groups_and_bugbear(self):
+    def test_the_rules_are_pyflakes_pycodestyles_three_groups_bugbear_and_silent_excepts(self):
         config = tomllib.loads((ROOT / "ruff.toml").read_text())
-        self.assertEqual(config["lint"]["select"], ["E4", "E7", "E9", "F", "B"])
-        # The one exemption by path: the harness's shared star-import namespace, and only its
-        # F405. Bugbear has none: the tests are held to it as the source is (#3131).
-        self.assertEqual(config["lint"]["per-file-ignores"], {"tests/harness/*.py": ["F405"]})
+        self.assertEqual(config["lint"]["select"], ["E4", "E7", "E9", "F", "B", "S110", "S112"])
+        # Two exemptions by path, each for one rule in one place: the harness's shared
+        # star-import namespace (F405), and one skipped file in config's scan for a repository's
+        # loops (S112), which is in ruff.toml because that file has no room for it. Bugbear has
+        # none: the tests are held to it as the source is (#3131).
+        self.assertEqual(config["lint"]["per-file-ignores"],
+                         {"tests/harness/*.py": ["F405"], "diaktoros/config/__init__.py": ["S112"]})
         self.assertNotIn("ignore", config["lint"])   # no rule is off everywhere
         self.assertEqual(config["lint"]["flake8-bugbear"],
                          {"extend-immutable-calls": ["fastapi.Body"]})
@@ -117,6 +120,24 @@ class LintRuns(unittest.TestCase):
                     self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                     self.assertIn(rule, result.stdout)
                     (self.tree / name).unlink()
+
+    def test_an_except_that_swallows_an_error_has_to_say_why(self):
+        for rule, word in (("S110", "pass"), ("S112", "continue")):
+            body = f"for x in (1, 2):\n    try:\n        print(x)\n    except Exception:{{}}\n        {word}\n"
+            for where in ("diaktoros", "scripts", "tests"):
+                silent = self.check({f"{where}/quiet.py": body.format("")})
+                self.assertEqual((silent.returncode, rule in silent.stdout), (1, True), silent.stdout)
+                why = self.check({f"{where}/quiet.py": body.format(f"  # noqa: {rule}  on purpose")})
+                self.assertEqual(why.returncode, 0, why.stdout)
+            said = (body.format("").replace("Exception:", "Exception as exc:")
+                    .replace(word, "print(type(exc).__name__)"))
+            spoken = self.check({"diaktoros/quiet.py": said})
+            self.assertEqual(spoken.returncode, 0, spoken.stdout)
+        # The one file excused, for the one rule: its `pass` still fails.
+        scan = "for x in (1, 2):\n    try:\n        print(x)\n    except Exception:\n        {}\n"
+        self.assertEqual(self.check({"diaktoros/config/__init__.py": scan.format("continue")}).returncode, 0)
+        passed = self.check({"diaktoros/config/__init__.py": scan.format("pass")})
+        self.assertEqual((passed.returncode, "S110" in passed.stdout), (1, True), passed.stdout)
 
     def test_a_zip_must_say_whether_unequal_lengths_are_meant(self):
         bare = self.check({"diaktoros/z.py": "print(list(zip([1], [2])))\n"})

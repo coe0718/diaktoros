@@ -18,6 +18,8 @@ the sweep, which reads the configuration it runs under.
 """
 from __future__ import annotations
 
+from .util import lost
+
 
 def act(loop: dict, number: int, head: str, verdict: str, kind, *, db=None,
         shadow_run=None) -> None:
@@ -40,7 +42,7 @@ def act(loop: dict, number: int, head: str, verdict: str, kind, *, db=None,
         try:
             from . import merge_check
             merge_check.refresh_quietly(loop, number)
-        except Exception:  # noqa: BLE001 - refresh_quietly is best effort by design
+        except Exception:  # noqa: BLE001, S110 - refresh_quietly is best effort by design
             pass
     if verdict != "REJECT":
         return
@@ -51,8 +53,8 @@ def act(loop: dict, number: int, head: str, verdict: str, kind, *, db=None,
         elif kind == "unfinished":
             from . import ruled_round
             ruled_round.queue(loop, number, head, db=db)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        lost("the turn a ruling asks for was not queued here (the sweep queues it)", exc)
 
 
 def _current(launch: dict) -> dict | None:

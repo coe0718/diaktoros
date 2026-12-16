@@ -983,7 +983,7 @@ class ArmRecordsOnboardingTests(unittest.TestCase):
                 patch.object(gh, "api", lambda loop, path, **k: {"id": 9}):
             try:
                 cli_common._install_hooks(loop, "owner")
-            except Exception:              # noqa: BLE001 - only the record before the POST matters
+            except Exception:              # noqa: BLE001, S110 - only the record before the POST matters
                 pass
         self.assertFalse(record.exists())
         rc, out = self.arm(FakeGitHub(hooks(False)))
@@ -1015,7 +1015,7 @@ class ArmRecordsOnboardingTests(unittest.TestCase):
                 patch.object(gh, "api", lambda loop, path, **k: posted.append(path) or {"id": 9}):
             try:
                 cli_common._install_hooks(loop, "owner")
-            except Exception:              # noqa: BLE001 - only the record before the POST matters
+            except Exception:              # noqa: BLE001, S110 - only the record before the POST matters
                 pass
         self.assertTrue(posted)
         entry = self.stored()["armed"]

@@ -66,7 +66,7 @@ def _secrets(loop: dict, seats: dict) -> list:
         try:
             path = gh.token_path(loop, login)
             found.append(path.read_text().strip() if path else "")
-        except Exception:          # noqa: BLE001 - record() withholds when a file is unreadable
+        except Exception:          # noqa: BLE001, S112 - record() withholds when a file is unreadable
             continue
     return [secret for secret in found if secret]
 

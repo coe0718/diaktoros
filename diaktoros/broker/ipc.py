@@ -39,6 +39,7 @@ from .. import broker, ci_decline, config, contained, finding_status, fixer_answ
 from . import issues as broker_issues   # RunBroker's issue writes: broker_issues.IssueWrites, inherited
 from . import fixer_writes   # the fixer's push and note (#2789): fixer_writes.FixerWrites, inherited
 from . import ruling_comment   # the adjudicator's PR comment (#2755)
+from ..util import lost
 
 MAX_REQUEST = 16 * 1024
 MAX_BODY = 12 * 1024
@@ -175,7 +176,7 @@ def policy_hold_reason(loop: dict, *, run_id: str | None = None, repo: str = "",
             return run_supervisor.FIXER_NOT_ADMITTED
         # Legacy row or hand-built scope: trust the loop's current opt-in.
         return "" if config.unattended_fixer_push_enabled(loop) else run_supervisor.FIXER_NOT_ADMITTED
-    except Exception:
+    except Exception:  # noqa: S110
         pass  # an unreadable ledger fails closed: the push itself would refuse too
     return run_supervisor.FIXER_NOT_ADMITTED
 
@@ -766,8 +767,8 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
             from .. import findings
             findings.record(self._loop, self.scope.number, self.scope.head, body,
                             review=result.get("id") if isinstance(result, dict) else None)
-        except Exception:
-            pass
+        except Exception as exc:
+            lost("a review's findings were not recorded", exc)
 
     def _check_required_lines(self, body: str) -> None:
         """Refuse a review body missing a line the host requires, before the capability is spent.
@@ -827,7 +828,7 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
             observer.notify(self._loop, st, "human_paths", self.scope.number, self.scope.head,
                             outcome=f"{why}: the loop would approve, a person must review and "
                                     "approve")
-        except Exception:
+        except Exception:  # noqa: S110
             pass                 # a notice never changes the hold
         self._used = True
         self.completed = True
@@ -914,7 +915,7 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
                 Supervisor(self.scope.ledger_db, create=False).dispute_comment(
                     self.scope.run_id, self.answers_outcome,
                     comment_id=self._answers_comment_id, error=self._answers_error)
-            except Exception:
+            except Exception:  # noqa: S110
                 pass  # stays 'posting'; a finished run's notice then says uncertain
         delivered = self.answers_outcome in ("posted", "uncertain")
         if decline:
@@ -960,8 +961,8 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
             self._answers_error = reason
             try:
                 supervisor.begin_answers(**record, state="denied", error=reason, dispute=dispute)
-            except Exception:
-                pass
+            except Exception as failed:
+                lost("a denied answers comment was not recorded", failed)
             return "denied"
         try:
             supervisor.begin_answers(**record, dispute=dispute)
@@ -978,14 +979,14 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
             try:
                 supervisor.answers_status(self.scope.run_id, "uncertain",
                                           error=f"POST outcome unknown: {_why(exc)}")
-            except Exception:
-                pass
+            except Exception as failed:
+                lost("an answers comment of unknown outcome was not recorded", failed)
             return "uncertain"
         self._answers_comment_id = comment_id
         try:
             supervisor.answers_status(self.scope.run_id, "posted", comment_id=comment_id)
-        except Exception:
-            pass
+        except Exception as exc:
+            lost("a posted answers comment was not recorded", exc)
         return "posted"
 
     def _record_only(self, verdict: str, body: str) -> object:
@@ -1061,7 +1062,7 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
         try:
             _deliver_ruling(self._loop, self.scope, supervisor, recorded["turn_key"], verdict,
                             body + _terms_paragraph(kind, must))
-        except Exception:
+        except Exception:  # noqa: S110
             # Already durable, and the operator outbox reports it regardless.
             pass
         from .. import ruling_lands     # #2951: follow-ups, an ACCEPT's approval, the check, a turn
@@ -1178,7 +1179,7 @@ def _issue_notice(loop: dict | None, scope: RunScope, event: str, outcome: str,
     try:
         observer.notify(loop, state_mod.state_for(loop), event, scope.number, scope.head,
                         identity=scope.run_id, outcome=outcome, next_turn=next_turn, issue=True)
-    except Exception:
+    except Exception:  # noqa: S110
         pass                     # a notice never changes what was written
 
 
@@ -1296,8 +1297,8 @@ def _deliver_ruling(launch_loop: dict, scope: RunScope, supervisor, turn_key: st
         try:
             supervisor.ruling_status(scope.run_id, comment="denied",
                                      comment_error=f"delivery failed: {type(exc).__name__}")
-        except Exception:
-            pass
+        except Exception as failed:
+            lost("a ruling's failed delivery was not recorded", failed)
     supervisor.ruling_feed(loop, scope.run_id)
 
 

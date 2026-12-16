@@ -833,7 +833,7 @@ class ClaimAndLaunch(ClaimReads, TurnHolds):
             loop = loop or config.by_repo(row['repo'])
             if loop is not None:
                 merge_check.refresh_quietly(loop, row['pr'])
-        except Exception:
+        except Exception:  # noqa: S110
             pass    # a lost refresh must not change how the turn ends
 
     def _budget_kill_error(self, turn: _Turn, exc) -> str:
@@ -865,13 +865,13 @@ class ClaimAndLaunch(ClaimReads, TurnHolds):
         run_id, owner, observed = turn.run_id, turn.owner, turn.observed
         try:
             self.record_thinking(run_id, owner, observed.get('thinking'))
-        except Exception:
-            pass    # a lost note must not change how the turn ends
+        except Exception as exc:
+            util.lost("a turn's notes were not recorded", exc)    # a lost note must not change how the turn ends
         try:
             self.record_usage(run_id, owner, observed, turn.loop['id'],
                               'fixer' if turn.row['seat'] == 'issue_fixer' else turn.row['seat'])
-        except Exception:
-            pass    # likewise: a lost count must not change how the turn ends
+        except Exception as exc:
+            util.lost("a turn's usage was not recorded", exc)    # likewise: a lost count must not change how the turn ends
         shadow = turn.row is not None and turn.row['seat'] == run_supervisor.SHADOW
         recorded = False
         if shadow:
@@ -904,8 +904,8 @@ class ClaimAndLaunch(ClaimReads, TurnHolds):
                 if unwritten:
                     turn.breach[0].breach_resume(turn.row['pr'], turn.row['head'], turn.breach[1],
                                                  attempt=turn.breach[2])
-            except Exception:
-                pass
+            except Exception as exc:
+                util.lost("a breach was not handed back", exc)
         claims.release_seat(turn.claim, state)
         # The merge check reads the run's state from the ledger, so it is refreshed once that
         # state is written (#1786 for a shadow, #1163 for its recorded verdict, #753 for a turn

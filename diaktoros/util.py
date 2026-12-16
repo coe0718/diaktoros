@@ -283,7 +283,7 @@ def silence(reason: str = "", decision: str = "declined") -> NoReturn:
         if recorder is not None:
             try:
                 recorder(reason, decision)
-            except BaseException:  # noqa: BLE001 - never change the gate's answer
+            except BaseException:  # noqa: BLE001, S110 - never change the gate's answer
                 pass
     if call is None:
         print("[SILENT]")     # the route's answer; a gate call (#1046) has no route
@@ -301,6 +301,20 @@ def human(n: int) -> str:
 
 def now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def lost(what: str, exc: BaseException) -> None:
+    """Say that something best-effort was lost, where the code went on without it (#3131).
+
+    For an ``except`` that must not change what its caller does: a record not written, a claim
+    not released, a turn not queued. Before this each was silent, and what it lost showed up
+    later as something else. The line names what was lost and the error's type, never its
+    text: several callers sit in the broker, beside credentials and text an agent wrote.
+    It never raises, since its callers are the places that must not."""
+    try:
+        log(f"{what}: {type(exc).__name__}")
+    except Exception:  # noqa: S110  the log itself failed: nowhere left to say so
+        pass
 
 
 def login_key(login) -> str:

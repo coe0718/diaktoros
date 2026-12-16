@@ -27,6 +27,7 @@ import time
 from pathlib import Path
 
 from . import ci_fix, config, finding_status, gh, scope_lock
+from .util import lost
 
 KEY = "bounce:"
 MAX = 2                 # bounces per verdict (#2795 decision)
@@ -115,8 +116,8 @@ def confirm_handoff(loop: dict, where: str, head: str) -> None:
             if isinstance(sent, dict) and isinstance(sent.get("pending"), (int, float)):
                 record[key] = sent["pending"]
                 st.kv_set(st.dir / HANDOFFS, record)
-    except Exception:
-        pass
+    except Exception as exc:
+        lost("a handoff's pending time was not restored", exc)
 
 
 @contextlib.contextmanager
@@ -165,8 +166,8 @@ def forget_handoff(loop: dict, where: str, head: str) -> None:
             record = st.kv_get(st.dir / HANDOFFS, {})
             if isinstance(record, dict) and record.pop(handoff_key(where, head), None) is not None:
                 st.kv_set(st.dir / HANDOFFS, record)
-    except Exception:
-        pass
+    except Exception as exc:
+        lost("a handoff's record was not cleared", exc)
 
 
 def open_at(loop: dict, number: int, head: str, db=None) -> bool | None:

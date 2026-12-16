@@ -1120,7 +1120,7 @@ def _form_settings() -> tuple[dict, bool, str]:
     for field in fields or []:
         try:
             key = str(field["key"])
-        except Exception:                       # a malformed field is skipped, not fatal
+        except Exception:                       # noqa: S112  a malformed field is skipped, not fatal
             continue
         if field.get("value") not in (None, ""):
             values[key] = field["value"]

@@ -377,7 +377,7 @@ def _confirmed_change(loop: dict, action: str, before: dict) -> dict:
     ok = False
     try:
         _, ok = perform(loop, action == 'resume', hooks=before['_hooks'])
-    except Exception:
+    except Exception:  # noqa: S110
         # A failure can follow a write. Still re-read; never claim rollback or success.
         pass
     after = public_plan(plan(loop))

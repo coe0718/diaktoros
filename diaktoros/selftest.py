@@ -96,7 +96,7 @@ class Redactor:
     def add_file(self, path: object) -> None:
         try:
             self.add(Path(str(path)).expanduser().read_text())
-        except Exception:
+        except Exception:  # noqa: S110  a file that cannot be read gives nothing to redact
             pass
 
     def __call__(self, text: object) -> str:

@@ -379,7 +379,7 @@ def refresh_new_head(loop: dict, st, number: int, head: str) -> None:
         if not config.merge_check_on(loop) or has_head(st, number, head):
             return
         refresh_quietly(loop, number)
-    except (Exception, gh.GateBudgetExceeded):
+    except (Exception, gh.GateBudgetExceeded):  # noqa: S110
         pass                   # a gate's spent budget must not turn its decision into a failure
 
 
@@ -395,5 +395,5 @@ def refresh_quietly(loop: dict, number: int | None = None) -> None:
         try:
             from .util import log
             log(f"merge check refresh failed: {type(exc).__name__}: {exc}")
-        except Exception:
+        except Exception:  # noqa: S110  the fallback of the log line itself
             pass

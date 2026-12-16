@@ -591,7 +591,7 @@ class WorkerLifecycle:
                 loop = config.by_repo(repo)
                 if loop is not None:
                     return config.seat_concurrency(loop, seat)
-            except Exception:
+            except Exception:  # noqa: S110  an unreadable loop: the capacity this supervisor was started with
                 pass
         return self.capacity[seat]
 
@@ -767,8 +767,8 @@ def _end_lost_cancel(row) -> None:
         if loop is not None:
             state_mod.state_for(loop).breach_resume(row['pr'], row['head'], rounds,
                                                     attempt=attempt)
-    except Exception:
-        pass
+    except Exception as exc:
+        util.lost("a breach was not handed back", exc)
     _release_claim(row, row['id'])
 
 
@@ -790,5 +790,5 @@ def _release_claim(row, run_id: str) -> None:
             st.release_if(row['seat'], gate.seat_key(loop, row['pr']), row['head'], run=run_id,
                           attempt=claims.attempt_of(run_id, row['launch_intent']),
                           mark=claims.inflight_mark(row))
-    except Exception:
-        pass
+    except Exception as exc:
+        util.lost("a seat's claim was not released", exc)

@@ -59,8 +59,8 @@ class ShadowTurns:
                 if submissions and self.record_shadow(turn.run_id, turn.owner, submissions[-1]):
                     turn.recorded = True
                     self._shadow_escalation(turn)
-            except Exception:
-                pass    # a lost record must not change how the turn ends
+            except Exception as exc:
+                util.lost("a shadow review was not recorded", exc)    # a lost record must not change how the turn ends
         return turn.recorded and _verdict_in(turn, run_supervisor.SHADOW)
 
     def _shadow_escalation(self, turn: _Turn) -> None:
@@ -105,7 +105,7 @@ class ShadowTurns:
             reviews = shadow_notice.read_reviews(loop, st, row['pr'], row['head'])
             shadow_notice.send(loop, st, row['pr'], row['head'], turn.run_id, state, verdict,
                                turn.escalated, reviews, db=self.db)
-        except Exception:
+        except Exception:  # noqa: S110
             pass                             # a notice never changes the run; the sweep retries
 
     def _shadow_ci_gate(self, turn: _Turn) -> None:

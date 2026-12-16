@@ -385,7 +385,7 @@ def sweep(loop: dict, st) -> list[str]:
         if state == "closed":
             try:
                 declared = origin_pr(loop, number) is None    # a person's declared dependency
-            except Exception:
+            except Exception:  # noqa: S112
                 continue                                       # lineage unreadable: retry
             _drop_comment(loop, number, pr, declared)
             st.fix_hold_drop(number)

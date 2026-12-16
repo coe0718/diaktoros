@@ -407,7 +407,7 @@ class LoopState(Breaches, FixAsks):
                 with self.log.open("a") as fh:
                     fh.write(f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {message}\n")
                 self._prune_log()
-        except Exception:
+        except Exception:  # noqa: S110  this is the log: it has nowhere else to say so
             pass
 
     @contextlib.contextmanager
