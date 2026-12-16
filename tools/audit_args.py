@@ -30,7 +30,7 @@ def _expanded(node, name, where):
     on #2587), so it fails closed. A repeated literal key keeps its last value, as Python does
     (fourth review on #2587)."""
     if isinstance(node, ast.Dict) and all(isinstance(k, ast.Constant) for k in node.keys):
-        return ([None] + [v for k, v in zip(node.keys, node.values) if k.value == name])[-1]
+        return ([None] + [v for k, v in zip(node.keys, node.values, strict=True) if k.value == name])[-1]
     if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'dict'
             and not node.args and all(kw.arg is not None for kw in node.keywords)):
         return next((kw.value for kw in node.keywords if kw.arg == name), None)

@@ -122,7 +122,7 @@ def shares(sizes: list[int], total: int, cap: int, floor: int) -> list[int]:
     and never push it out of the record unseen (review on #2890, F4)."""
     keep = [min(size, floor) for size in sizes]
     out, left, kept = [], total, sum(keep)
-    for size, own in zip(sizes, keep):
+    for size, own in zip(sizes, keep, strict=True):
         kept -= own                                   # what the older items still keep
         give = max(min(size, cap, left - kept), 0)
         out.append(give)

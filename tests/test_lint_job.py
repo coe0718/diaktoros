@@ -56,8 +56,7 @@ class LintJob(unittest.TestCase):
         # and bugbear in the tests, which are #3131's next slice.
         self.assertEqual(config["lint"]["per-file-ignores"],
                          {"tests/harness/*.py": ["F405"], "tests/**": ["B"]})
-        # One rule off everywhere, with its reason beside it: `zip` without `strict=`.
-        self.assertEqual(config["lint"]["ignore"], ["B905"])
+        self.assertNotIn("ignore", config["lint"])   # no rule is off everywhere
         self.assertEqual(config["lint"]["flake8-bugbear"],
                          {"extend-immutable-calls": ["fastapi.Body"]})
         text = (ROOT / "ruff.toml").read_text()
@@ -127,9 +126,14 @@ class LintRuns(unittest.TestCase):
         self.assertEqual((unused.returncode, "F401" in unused.stdout, "B023" in unused.stdout),
                          (1, True, False), unused.stdout)
 
-    def test_the_two_bugbear_exceptions_are_as_narrow_as_they_are_written(self):
-        strict = self.check({"diaktoros/z.py": "print(list(zip([1], [2])))\n"})
-        self.assertEqual(strict.returncode, 0, strict.stdout)                # B905: not decided
+    def test_a_zip_must_say_whether_unequal_lengths_are_meant(self):
+        bare = self.check({"diaktoros/z.py": "print(list(zip([1], [2])))\n"})
+        self.assertEqual((bare.returncode, "B905" in bare.stdout), (1, True), bare.stdout)
+        for strict in ("True", "False"):
+            said = self.check({"diaktoros/z.py": f"print(list(zip([1], [2], strict={strict})))\n"})
+            self.assertEqual(said.returncode, 0, said.stdout)
+
+    def test_the_bugbear_exception_is_as_narrow_as_it_is_written(self):
         route = "from fastapi import Body\n\n\ndef route(payload=Body(None)):\n    return payload\n"
         self.assertEqual(self.check({"dashboard/api.py": route}).returncode, 0)
         other = route.replace("fastapi", "somewhere")                        # only FastAPI's Body

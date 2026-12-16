@@ -632,7 +632,7 @@ def check(loop: dict, number: int, verdict: str, body: str) -> str:
     statuses = [found for _, found in marked if found]
     labels = [label for _, label in manual if label is not None]
     tops = set(_top_items(_section(body) or []))
-    top = [line for (line, found), (_, label) in zip(marked, manual)
+    top = [line for (line, found), (_, label) in zip(marked, manual, strict=True)
            if not found and label is None and line in tops]
     if not statuses and not labels:
         named = f" ({json.dumps(_clip(top[0].strip(), 120))} has none)" if top else ""
