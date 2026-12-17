@@ -63,11 +63,17 @@ fail in the sandbox, and the seat is told which packages had scripts it did not 
 ## Directions
 
 1. **Fetch only, never install.** Download exactly the artifacts the lockfile pins, verified by
-   hash, into a read-only cache. The install (`npm ci --offline --ignore-scripts`,
-   `pip install --no-index --find-links /cache --require-hashes`) runs inside the seat's sandbox.
-   For npm the sandbox first loads the read-only tarballs into its own npm cache
-   (`npm cache add <tarball>`, which runs no package code). The host keeps them as plain files.
-   A package that needs a script or a source build is reported as not available.
+   hash, into a read-only cache. The install runs inside the seat's sandbox, from that cache, with
+   no network. The host keeps the artifacts as plain files.
+   - **npm.** The sandbox first loads the tarballs into its own npm cache
+     (`npm cache add <tarball>`, which runs no package code). It then runs
+     `npm ci --offline --ignore-scripts` against a copy of the lockfile in which every entry
+     names its registry URL (`https://registry.npmjs.org/<name>/-/<file>.tgz`) and an
+     `integrity`. The host writes that copy, and the original is put back after the install.
+   - **Python.** The host turns the lock into a requirements list with a `--hash` for every
+     file. The sandbox runs `pip install --no-index --find-links <cache> --require-hashes
+     --only-binary :all: -r <list>`.
+   - A package that needs a script or a source build is reported as not available.
 2. **Install in a second, network-allowed sandbox** with no credentials and no access to the
    host, and hand its output to the turn's sandbox read-only. It covers packages with scripts
    and sdists. But it is a new sandbox that has network access, which none has today: the egress
@@ -79,7 +85,10 @@ fail in the sandbox, and the seat is told which packages had scripts it did not 
 
 ## Measured coverage
 
-Measured on 2026-12-17 against public lockfiles and the PyPI JSON API, for direction 1:
+Measured on 2026-12-17 against public lockfiles and the PyPI JSON API, for direction 1. The sample
+is published in [the measured sample](dependency-prefetch-sample.md). It gives each project's file
+pinned to a commit and git blob, how each was classified, and every per-project result, so each
+count below can be checked.
 
 - **npm:** 34 well-known public repositories that commit a `package-lock.json` (v2 or v3). They
   span libraries, apps, CLIs and GitHub Actions from more than 25 organizations.
@@ -92,14 +101,32 @@ Dev dependencies were counted, since tests need them.
 | --- | --- | --- |
 | npm, strict | 5/34 (15%) | No package with an install script at all, every entry `resolved` to the registry with an `integrity` |
 | npm, scripts skipped | 14/34 (41%) | The same, but the install scripts that are known to be optional (a native speed-up, a banner) are skipped by `--ignore-scripts`: esbuild (18 projects), unrs-resolver, core-js, @parcel/watcher, protobufjs, nx, es5-ext, @swc/core |
-| npm, fetched by name | 18/34 (53%) | The same, plus entries with no `resolved` field and public-npm mirror URLs fetched from the registry by name and version |
-| Python | 18/35 (51%) | Every pinned package has a wheel for Linux x86_64 CPython 3.11–3.13 (17/35 on 3.11 alone) |
+| npm, mirror URLs too | 15/34 (44%) | The same, plus public-npm mirror URLs fetched from the registry by name and version. Every entry still carries its own `integrity` |
+| npm, registry integrity filled in | 18/34 (53%) | The same, plus entries with no `resolved` and no `integrity`, verified against the registry's published integrity for that version |
+| Python, own hashes | 16/35 (46%) | Every pinned package has a wheel for Linux x86_64 CPython 3.11–3.13, and the file has a hash for every package (every lock does; six of the seven requirements files don't) |
+| Python, PyPI hashes filled in | 18/35 (51%) | The same wheels, with each hash taken from PyPI's published digests (17/35 on 3.11 alone) |
+
+**The offline install was checked for each case** with npm 12.0.2, pip 26.0.1 and uv 0.12.5,
+using a local package and no network:
+- **npm.** After `npm cache add <tarball>`, `npm ci --offline --ignore-scripts` installs an entry
+  that has a registry `resolved` and an `integrity`. It refuses three other shapes:
+  - a mirror URL (`EALLOWREMOTE`: a non-registry URL is a remote fetch);
+  - an entry with no `resolved` (`ENOTCACHED`: npm wants the registry's metadata);
+  - an entry with no `integrity` (`ENOTCACHED`).
+
+  That is why the install runs against a copy of the lockfile in which every entry has the
+  working shape. The bytes are the same, since the integrity is.
+- **Python.** `pip install --no-index --find-links <cache> --require-hashes` installs from a
+  requirements list with a `--hash` per package, and so does `uv pip install --offline`. It
+  refuses a list without hashes ("Hashes are required in --require-hashes mode"). So a
+  requirements file with no hashes is served only once the host fills them in.
 
 **What blocks the rest.**
 - **npm:**
   - 13 projects need an install script that does real work: puppeteer downloads Chrome (4 projects); electron-winstaller; native addons such as better-sqlite3; and driver downloaders.
   - 6 have git, GitHub-tarball or private-registry sources.
-  - 5 lockfiles omit `resolved` and usually `integrity` too.
+  - 5 lockfiles omit `resolved` on many entries, and usually `integrity` too (github/docs,
+    netlify/cli, npm/cli, puppeteer, Kong/insomnia).
 - **Python:**
   - Only 50 of 5,463 pinned packages (0.9%) have no usable wheel, but one is enough to block a project. The most common were forbiddenfruit, mysqlclient, python-ldap, sphinx-paramlinks, pywatchman and psycopg2.
   - 8 projects also have git or PyTorch-index sources, mostly for docs or lint tooling.
@@ -125,11 +152,15 @@ rule this plugin holds everywhere else: nothing the pull request chooses runs ou
 
 What the measurement changes in #669's plan:
 
-1. **Fetch npm by name and version, never by the lockfile's URL.** Verify each tarball against
-   the lockfile's `integrity`, or, when the lockfile has none, against the registry's own
-   published integrity for that version. A hash from the registry is as trustworthy as one from
-   the lockfile: the threat is a source the pull request chose, and the registry is fixed. This
-   is the difference between 41% and 53%.
+1. **Fetch by name and version from the fixed registry, and write the install's copy of the
+   lockfile.**
+   - Verify each tarball against the lockfile's `integrity`. When the lockfile has none, verify it
+     against the registry's published integrity for that version (and for Python, PyPI's
+     published digest). A hash from the registry is as trustworthy as one from the lockfile: the
+     threat is a source the pull request chose, and the registry is fixed.
+   - The sandbox's install then runs against a copy of the lockfile, or a requirements list, in
+     which every entry has its registry URL and its hash. Those are the shapes checked above.
+   - This is the difference between 41% and 53% for npm, and between 46% and 51% for Python.
 2. **Serve a project whose install scripts are skipped.** Report each package with a script that
    did not run as a fact for the seat, instead of refusing the project. `--ignore-scripts` is
    what makes the scripts harmless. Refusing them would cut npm coverage from 41% to 15%.
