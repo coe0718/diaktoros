@@ -43,7 +43,6 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import hashlib
-import io
 import json
 import math
 import os
@@ -58,6 +57,7 @@ from collections.abc import Callable
 from .. import config, drain_ack, gh
 from ..util import flock_held, iso_at, log, register_lock
 from .. import envnames
+from .entry import read_delivery
 
 LEDGER = "gate-failures.json"
 PAYLOADS = "gate-failures"
@@ -1235,8 +1235,7 @@ def _resolve_completed(payload, key: str, redrive: bool, started_wall: float) ->
 
 def run(gate: str, main: Callable[[], None]) -> None:
     """Run one gate's ``main`` with a budget, and never let a failure pass as ``[SILENT]``."""
-    raw = sys.stdin.read()
-    sys.stdin = io.StringIO(raw)
+    raw = read_delivery(gate)
     started = time.monotonic()
     started_wall = time.time()
     try:

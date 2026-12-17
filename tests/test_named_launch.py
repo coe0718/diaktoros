@@ -13,6 +13,8 @@ import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_ho
 import argparse
 import os
 import pathlib
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -21,6 +23,8 @@ from harness.fixture import parser_for, run_cli
 
 from diaktoros import config
 from diaktoros.config import launch
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 def leaves(parser: argparse.ArgumentParser):
@@ -59,6 +63,60 @@ class NamedLaunch(unittest.TestCase):
         with self.env(self.root):
             self.assertEqual(config.profile_dir("reviewer"), self.root / "profiles" / "reviewer")
             self.assertEqual(config.profile_dir("default"), self.root)
+
+    def test_profile_exists_refuses_a_named_launch_for_any_name(self):
+        # Review F7: "default" and an invalid name answered before the refusal.
+        with self.env(self.named):
+            for name in ("default", "", "not a name!", "reviewer"):
+                with self.subTest(name=name), self.assertRaises(config.ConfigError):
+                    config.profile_exists(name)
+        with self.env(self.root):
+            self.assertTrue(config.profile_exists("default"))
+            self.assertFalse(config.profile_exists("not a name!"))
+
+    def tree(self) -> list[str]:
+        return sorted(str(p.relative_to(self.root)) for p in self.root.rglob("*"))
+
+    def run_entry(self, argv, home, stdin=""):
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        env.update(HERMES_HOME=str(home), PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE="1")
+        return subprocess.run([sys.executable, *argv], input=stdin, capture_output=True,
+                              text=True, cwd=str(ROOT / "scripts"), env=env, timeout=120)
+
+    def test_a_gate_from_a_named_launch_refuses_before_it_reads_or_writes(self):
+        # Review F8: the real gate script, as the gateway runs it.
+        before = self.tree()
+        for gate in ("gate_reviewer.py", "gate_fixer.py", "gate_triage.py",
+                     "gate_adjudicator.py"):
+            with self.subTest(gate=gate):
+                done = self.run_entry([str(ROOT / "scripts" / gate)], self.named,
+                                      stdin='{"action": "opened", "number": 7}')
+                self.assertEqual(done.returncode, 2, done.stderr)
+                self.assertIn("refused: Diaktoros was started from the named Hermes profile "
+                              "'work'", done.stderr)
+                self.assertNotIn("[SILENT]", done.stdout)
+        self.assertEqual(self.tree(), before, "nothing recorded, queued or claimed")
+
+    def test_the_run_supervisor_from_a_named_launch_refuses_before_any_claim(self):
+        db = self.named / "runs.sqlite"
+        before = self.tree()
+        for operation in ("sweep", "_production-worker", "status"):
+            with self.subTest(operation=operation):
+                done = self.run_entry(["-m", "diaktoros.run_supervisor", operation, str(db)],
+                                      self.named)
+                self.assertEqual(done.returncode, 2, done.stderr)
+                self.assertIn("run supervisor refused", done.stderr)
+        self.assertEqual(self.tree(), before)
+        self.assertFalse(db.exists())
+
+    def test_from_the_default_launch_the_entries_are_not_refused(self):
+        gate = self.run_entry([str(ROOT / "scripts" / "gate_reviewer.py")], self.root,
+                              stdin="{}")
+        sup = self.run_entry(["-m", "diaktoros.run_supervisor", "status",
+                              str(self.root / "missing.sqlite")], self.root)
+        for done in (gate, sup):
+            self.assertNotIn("refused: Diaktoros was started", done.stderr)
+        self.assertIn("no ledger was created", sup.stderr)
 
     def test_every_command_is_refused_before_it_runs_from_a_named_launch(self):
         parser = parser_for(None)

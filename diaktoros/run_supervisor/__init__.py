@@ -1252,6 +1252,8 @@ def _arguments():
 
 
 def main():
+    from ..config import launch
+    launch.refuse_entry("run supervisor")   # before any worker claims (#2944 review, F8)
     p, a = _arguments()
     if a.operation in ('status', 'sweep', 'reconcile', 'rulings', 'retry'):
         # Reading a ledger never creates one (#798): status, rulings and reconcile open an

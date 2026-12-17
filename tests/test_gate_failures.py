@@ -603,16 +603,10 @@ class GateFailureTest(unittest.TestCase):
         self.assertEqual(gate_failures.effective_timeout(muxed)[0], 45)        # host is lower
         self.gateway_config({"platforms": {"webhook": {"script_timeout_seconds": 200}}})
         self.assertEqual(gate_failures.effective_timeout(muxed)[0], 90)        # own is lower
-        # The real gate, run as a standalone profile gateway runs it: HERMES_HOME = the profile.
-        hang = t.TMP / "hang_stub.py"
-        hang.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(60)\n")
-        hang.chmod(0o755)
-        proc, elapsed = gateway_run("gate_reviewer.py", t.pr_payload(7),
-                                    {"DIAKTOROS_GH_STUB": str(hang), "HERMES_HOME": str(solo)})
-        self.assertEqual(proc.returncode, 3)
-        self.assertLess(elapsed, 12)
-        (entry,) = loop_entries().values()
-        self.assertAlmostEqual(entry["budget_s"], gate_failures.plan(12)[0])  # 12s, fitted
+        # The real gate under a standalone profile's gateway was run here as the raw script with
+        # HERMES_HOME = the profile. No installed gateway runs it so (its shim pins the launch
+        # home), and since #2944 a gate whose HERMES_HOME is a named profile's is refused at
+        # entry. Running it through the shim, with the profile's own timeout, is #3182.
 
     def test_gate_shrinks_its_budget_to_a_low_gateway_timeout(self):
         self.gateway_config({"platforms": {"webhook": {"script_timeout_seconds": 10}}})

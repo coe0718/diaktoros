@@ -133,6 +133,7 @@ def profile_dir(name: str) -> pathlib.Path:
 
 
 def profile_exists(name: str) -> bool:
+    profiles_root()                  # a named launch is refused first, any name (#2944, F7)
     name = str(name or "").strip()
     if not name or not _PROFILE_NAME.fullmatch(name):
         return False

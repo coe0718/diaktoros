@@ -4,10 +4,11 @@ Started from a named profile (``hermes -p X dk ...``), ``$HERMES_HOME`` is ``<ro
 Hermes keeps its profiles under ``<root>/profiles``, but Diaktoros reads them under its launch
 home, so the two disagree about every seat profile. Making them agree means sharing seat
 profiles, gate shims, the route registry and seat locks between launch homes: #3172, not built.
-Until then every profile lookup (``config.profile_dir``, ``config.profiles_root``) refuses a named
-launch, with what to run instead. That covers every entry point that resolves a profile: the
-CLI, a gate, and a worker a parent started, since a worker inherits the parent's
-``HERMES_HOME``.
+Until then a named launch is refused, with what to run instead, at every entry point: every
+``dk`` command (``cli._guard``), every gate before it reads its delivery or writes anything
+(``refuse_entry``, from ``gate.failures.run``), and the run supervisor before a worker claims
+anything (``refuse_entry``, from its ``main``). Every profile lookup (``config.profiles_root``,
+``profile_dir``, ``profile_exists``) refuses too, as a backstop.
 """
 from __future__ import annotations
 
@@ -31,3 +32,15 @@ def refuse_named(home: pathlib.Path) -> None:
     if name := named(home):
         from . import ConfigError
         raise ConfigError(refusal(name))
+
+
+def refuse_entry(what: str) -> None:
+    """At a process's entry, before it reads or writes anything: say why on stderr and exit 2
+    when it runs from a named launch profile (#2944 review, F8: a gate or a worker that only
+    refused once it resolved a profile had already enqueued or claimed work). Nothing is
+    recorded, so nothing is re-driven: every attempt refuses the same way."""
+    import sys
+    from . import home
+    if name := named(home()):
+        print(f"[diaktoros] {what} refused: {refusal(name)}", file=sys.stderr)
+        raise SystemExit(2)
