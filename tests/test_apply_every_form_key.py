@@ -105,7 +105,13 @@ PUSHES = {
     "change_proof_max": "7",
     "provider_breaker_failures": "0",
     "attribution": False,
+    "host_notice_route": "dk-host-notice-2",
+    "host_notice_deliver": "discord",
 }
+
+# Host-wide keys (#3132): written to diaktoros-host.json, never the loop file, so a push leaves
+# the loop as it is; tests/test_host_notice.py walks them through apply, init, set and setup.
+HOST_KEYS = {"host_notice_route", "host_notice_deliver"}
 
 # Keys whose push needs the loop to already have a feature (triage, auto-fix labels).
 NEEDS_AUTO_FIX_LABELS = {"auto_fix_daily"}
@@ -171,6 +177,8 @@ class ApplyEveryFormKey(unittest.TestCase):
 
     def every_key(self, state, exit_codes):
         for key in settings_form.SETTINGS_SCHEMA:
+            if key in HOST_KEYS:
+                continue
             with self.subTest(key=key, state=state), \
                     patch.object(cli_common, "_busy_seats", return_value=[]):
                 if key in NEEDS_AUTO_FIX_LABELS:

@@ -16,8 +16,14 @@ refusal and of the events dropped under it:
 
 A notice can't use the refused config, so it goes through another loop's observer: a readable loop
 for the same repository first, then any readable loop whose feed sends the event, then the
-last-good snapshot of a loop's observer settings the sweep keeps here (``last_good``). When none
-can take it, the watchdog's own stdout says it. The snapshot holds the loop's id, repository,
+last-good snapshot of a loop's observer settings the sweep keeps here (``last_good``), then the
+operator's host notice destination (``host_notice``, #3132). When none can take it, the
+watchdog's own stdout says it.
+
+With no watchdog sweeping (none recorded, or the last over ``GATE_SEND_STALE_S`` ago), a gate that
+records a refusal not yet announced starts one sweep itself, detached, at most once per
+``GATE_SEND_EVERY_S`` (#3132): its answer never waits on it, and the sweep's own dedupe keeps a
+webhook burst to one notice. The snapshot holds the loop's id, repository,
 host, base, cap, state directory and observer block: no credential (a loop file names token files,
 never tokens, and none of those is kept).
 
@@ -32,10 +38,14 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import os
+import pathlib
 import secrets
+import subprocess
+import sys
 import time
 
-from . import config, hostdirs, observer, state as state_mod
+from . import config, host_notice, hostdirs, observer, state as state_mod
 from .util import atomic_write, iso_at, log
 
 # How often a notice repeats while one cause persists. A constant, not a setting (#323).
@@ -55,6 +65,12 @@ GATE_LOCK_WAIT_S = 2.0
 SWEEP_LOCK_WAIT_S = 30.0
 # The loop keys a notice sent through a snapshot reads (``observer.notify`` and what it calls).
 SNAPSHOT_KEYS = ("id", "repo", "host", "base", "cap", "state_dir", "observer")
+# A gate sends (starts a sweep) only when the watchdog's last sweep is older than this or never
+# ran, and starts at most one per cause per GATE_SEND_EVERY_S (#3132); its sweep's lines go to a
+# log kept under GATE_LOG_MAX bytes. Constants, not settings (#323).
+GATE_SEND_STALE_S = 15 * 60
+GATE_SEND_EVERY_S = 60
+GATE_LOG_MAX = 256 * 1024
 FIX = "move the stray file to ~/.hermes/backups, or run `hermes dk doctor --loop {id}`"
 
 
@@ -241,12 +257,79 @@ def record_gate(full: str, payload, reason: str, gate: str = "") -> None:
         event = _event(payload, gate, now)
         with _locked(GATE_LOCK_WAIT_S) as file:
             data = _read(file)
-            _keep_event(_open(data, repo, cause, now), event)
+            entry = _open(data, repo, cause, now)
+            _keep_event(entry, event)
+            send = _gate_sends(data, entry, now)
+            if send:
+                entry["gate_send_at"], entry["gate_send_key"] = now, entry.get("key")
             _write(file, data)
+        if send and not _start_sweep():
+            _unsend(repo, now)
     except RecordUnreadable as exc:
         log(f"config refusal not recorded: {unreadable_line(exc)}")
     except Exception as exc:  # noqa: BLE001 - best effort: never the gate's answer
         log(f"config refusal not recorded: {type(exc).__name__}: {exc}")
+
+
+def _gate_sends(data: dict, entry: dict, now: float) -> bool:
+    """Whether a gate recording ``entry`` starts a sweep (#3132): no watchdog sweep recorded or
+    the last stale, this cause not announced within ``REPEAT_S``, and no gate started one for it
+    within ``GATE_SEND_EVERY_S``. Per cause: a burst is one sweep, and another cause in the same
+    minute still gets its own, whether it is another repository's or this one's, changed: the
+    stamp counts only for the cause it was made for (#3162 review F2, both rounds)."""
+    swept = data.get("watchdog_at")
+    stale = not isinstance(swept, (int, float)) or now - swept > GATE_SEND_STALE_S
+    started = entry.get("gate_send_at")
+    recent = (isinstance(started, (int, float)) and 0 <= now - started < GATE_SEND_EVERY_S
+              and entry.get("gate_send_key") == entry.get("key"))
+    return stale and not recent and _due(entry, now)
+
+
+def gate_log():
+    """Where a gate-started sweep's lines go, beside the record: its stdout has no reader."""
+    return path().with_name(path().stem + "-gate.log")
+
+
+def _start_sweep() -> bool:
+    """One sweep, in its own detached process: the gate's answer never waits for a notice. Its
+    lines are appended to :func:`gate_log` (kept under ``GATE_LOG_MAX`` bytes). Whether it
+    started."""
+    root = str(pathlib.Path(__file__).resolve().parents[1])
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); from diaktoros import config_refused; "
+            "[print(line, flush=True) for line in config_refused.sweep(source='gate')]")
+    try:
+        out = gate_log()
+        out.parent.mkdir(parents=True, exist_ok=True)
+        if out.exists() and out.stat().st_size > GATE_LOG_MAX:
+            out.write_text("")                  # a log, not a record: the newest lines matter
+        with open(out, "a", encoding="utf-8") as sink:
+            _STARTED.append(subprocess.Popen(
+                [sys.executable, "-c", code, root], stdin=subprocess.DEVNULL, stdout=sink,
+                stderr=subprocess.STDOUT, close_fds=True, start_new_session=True,
+                env=dict(os.environ)))
+    except OSError as exc:
+        log(f"config refusal sweep not started: {type(exc).__name__}: {exc}")
+        return False
+    return True
+
+
+def _unsend(repo: str, at: float) -> None:
+    """A sweep that didn't start: its cause's stamp is cleared, so the next gate tries again."""
+    try:
+        with _locked(GATE_LOCK_WAIT_S) as file:
+            data = _read(file)
+            entry = data["repos"].get(repo) or {}
+            if entry.get("gate_send_at") == at:
+                del entry["gate_send_at"]
+                entry.pop("gate_send_key", None)
+                _write(file, data)
+    except Exception as exc:  # noqa: BLE001 - best effort, as the record is
+        log(f"config refusal sweep stamp not cleared: {type(exc).__name__}: {exc}")
+
+
+# The sweeps this process started, held so none is collected (and warned about) while it runs;
+# its own session outlives the gate.
+_STARTED: list = []
 
 
 # -- the sweep -------------------------------------------------------------------------------
@@ -340,15 +423,20 @@ def loaded_text(entry: dict, loop_id: str, now: float) -> str:
 
 def _candidates(repo: str, loops: list, snapshots: dict, event: str) -> list:
     """The loops a notice about ``repo`` may go through, in order: readable for ``repo``, readable
-    for another, ``repo``'s snapshots, the other snapshots. Only feeds that send ``event``."""
+    for another, ``repo``'s snapshots, the other snapshots, the host notice destination. Only
+    feeds that send ``event``."""
     snaps = [s for r, table in sorted(snapshots.items(), key=lambda kv: kv[0] != repo)
              for _, s in sorted(table.items())]
+    host = host_notice.pseudo_loop(repo)               # the operator's last resort (#3132)
     ordered = ([lp for lp in loops if lp.get("repo") == repo]
-               + [lp for lp in loops if lp.get("repo") != repo] + snaps)
+               + [lp for lp in loops if lp.get("repo") != repo] + snaps + ([host] if host else []))
     out, seen = [], set()
     for loop in ordered:
-        if (isinstance(loop, dict) and loop.get("id") not in seen and loop.get("state_dir")
-                and not observer.configured(loop) and observer.subscribes(loop, event)):
+        # The host destination is never deduplicated by id: a real loop may be named like it and
+        # still be unable to take the notice (review of #3162, F9).
+        if (isinstance(loop, dict) and (loop is host or loop.get("id") not in seen)
+                and loop.get("state_dir") and not observer.configured(loop)
+                and observer.subscribes(loop, event)):
             seen.add(loop.get("id"))
             out.append(loop)
     return out
@@ -418,8 +506,9 @@ def _mark(data: dict, kind: str, sent: dict, how: str, now: float) -> None:
 
 
 def _line(kind: str, entry: dict, text: str, how: str) -> str:
-    where = how or ("no observer could take the notice (no readable loop or snapshot whose feed "
-                    f"sends {kind}), so this line is the notice")
+    where = how or ("no observer could take the notice (no readable loop, snapshot or host notice "
+                    f"destination whose feed sends {kind}), so this line is the notice; set one "
+                    "with `hermes dk set --host-notice-route NAME --host URL`")
     if kind == "config_loaded":
         return f"✅ Diaktoros config loads again — {text} ({where})"
     prior = entry.get("notified_at")
@@ -427,14 +516,18 @@ def _line(kind: str, entry: dict, text: str, how: str) -> str:
     return f"⚠️ Diaktoros [{_ids(entry.get('files') or [])}] config refused — {text} ({where}{again})"
 
 
-def sweep(now: float | None = None) -> list[str]:
-    """The watchdog's pass: the lines for its stdout, one per notice sent. Never raises."""
+def sweep(now: float | None = None, source: str = "watchdog") -> list[str]:
+    """The watchdog's pass (or, with ``source="gate"``, one a gate started: #3132): the lines for
+    its stdout, one per notice sent. Only the watchdog's stamps ``watchdog_at``. Never raises."""
     now = time.time() if now is None else now
     try:
         loops, _skipped = config.readable_loops()
         with _locked(SWEEP_LOCK_WAIT_S) as file:
             data = _read(file)
             due, orphans, changed = _plan(data, loops, now)
+            if source == "watchdog":
+                data["watchdog_at"] = now
+                changed = True
             if changed:
                 _write(file, data)
             snapshots = json.loads(json.dumps(data["last_good"]))
@@ -453,7 +546,10 @@ def sweep(now: float | None = None) -> list[str]:
                 text, what = refused_text(entry), int(entry.get("notices") or 0)
             how = _send(entry["repo"], kind, _identity(entry, what), text, loops, snapshots)
             lines.append(_line(kind, entry, text, how))
-            done.append((kind, entry, how))
+            if how or source == "watchdog":
+                # A gate's sweep that reached no one marks nothing: its line goes only to a log,
+                # so the cause stays due for the watchdog or a destination set later (#3162 F3).
+                done.append((kind, entry, how))
         if done:
             with _locked(SWEEP_LOCK_WAIT_S) as file:
                 data = _read(file)

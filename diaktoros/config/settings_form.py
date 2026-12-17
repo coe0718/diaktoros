@@ -246,6 +246,11 @@ SETTINGS_SCHEMA: dict = {
                                        "observer feed. An unknown name is refused. 'all' "
                                        "sends every event, including ones added later. "
                                        "Blank = not set here: the loop's own list, else all"},
+    "host_notice_route": {"label": "Host notice route (refused configs)", "type": "str",
+                          "default": "",
+                          "description": "Host-wide route for a refused loop config no loop can report (#3132): one notice destination for the whole host, used after every loop's observer and their snapshots. init and setup write it with the loop's gateway host, and apply writes it when it differs; never a route a loop uses. Blank = not set here: the host keeps its own (set with `hermes dk set --host-notice-route`)"},
+    "host_notice_deliver": {"label": "Host notice platform", "type": "str", "default": "",
+                            "description": "Where the gateway delivers host notices (telegram, discord, ...). Blank = telegram, or the host's own destination's"},
     "ci_fix_cap": {"label": "CI-fix turns per PR", "type": "str", "default": "",
                    "description": "CI-fix turns per PR (across its heads) before a red head's "
                                   "review waits for green or a new head, a whole number 1-10. Red "

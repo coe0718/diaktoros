@@ -69,7 +69,7 @@ FLAGS.update({
 })
 for _gone in ("reviewer_login", "fixer_login", "reviewer_token_file", "fixer_token_file",
               "reviewer_app_id", "reviewer_app_key_file", "fixer_app_id", "fixer_app_key_file",
-              "auto_fix_labels", "auto_fix_daily", "fix_daily_turns"):
+              "auto_fix_labels", "auto_fix_daily", "fix_daily_turns", *ef.HOST_KEYS):
     FLAGS.pop(_gone, None)
 INIT_FLAGS = {
     "reviewer_login": ["--reviewer-seat", "rev-other"],
@@ -87,7 +87,10 @@ SET_FLAGS = {}
 _TRIAGE = "on the triage block, set by `hermes dk triage --loop ID` ({}), not by {}"
 _SEAT_CREDENTIAL = ("a seat's credential moves with the form and `apply` (or `init --token/--app`); "
                     "`set --token/--app` maps the reader or the adjudicator only")
+_HOST = ("host-wide (#3132): `--{}` writes diaktoros-host.json, never the loop file "
+         "(tests/test_host_notice.py)")
 NOT_BY_INIT = {
+    **{key: _HOST.format(key.replace("_", "-")) for key in ef.HOST_KEYS},
     "auto_fix_labels": _TRIAGE.format("--auto-fix-label", "init: a new loop has no triage"),
     "auto_fix_daily": _TRIAGE.format("--auto-fix-daily", "init: a new loop has no triage"),
 }
@@ -96,6 +99,7 @@ INIT_REFUSES = {
                         "cap; init refuses the flag (set it with `dk triage --fix-daily-turns`)"),
 }
 NOT_BY_SET = {
+    **{key: _HOST.format(key.replace("_", "-")) for key in ef.HOST_KEYS},
     "reviewer_profile": "moving a seat to another profile is `apply`'s (cli/seat_flags.py)",
     "fixer_profile": "moving a seat to another profile is `apply`'s (cli/seat_flags.py)",
     "reviewer_login": "a seat login moves with the settings form and `apply`",

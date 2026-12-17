@@ -266,7 +266,7 @@ def _check_turn_limits(loop: dict, seats: dict, where: str) -> None:
 
 def _check_isolation(loop: dict, where: str) -> None:
     """More than one run at once needs isolation: a clone or the isolated worker."""
-    if not loop.get("clone") and not config.isolated_runtime_configured():
+    if not loop.get("clone") and not isolated_runtime_configured():
         # Above one run at once, isolation is not a preference: with no clone to isolate from and
         # no isolated worker to launch the turns, two runs would share whatever checkout they
         # find, which is the wrong-verdict bug. Check the effective value per seat, so a
@@ -279,3 +279,17 @@ def _check_isolation(loop: dict, where: str) -> None:
                     f"{where}: seats.{seat}.concurrency > 1 requires 'clone' "
                     f"(runs must be isolated), or the isolated worker's runtime file "
                     f"{config.host_path('runtime')} (`hermes dk setup` writes it)")
+
+
+def isolated_runtime_configured() -> bool:
+    """Whether this host has the isolated worker's runtime file, so every turn runs isolated.
+
+    The one place that decides when parallel runs need no ``clone``. Production turns are only
+    launched by the isolated worker (``gate.enqueue_isolated``), which gives each its own
+    exact-head export and sandbox and never a shared writable checkout; without this file it
+    cannot start (``gate.resume_isolated`` checks the same file), and ``clone`` stays the only
+    isolation source. Presence only: ``doctor`` and ``selftest`` check the file is valid. The
+    legacy shared-checkout path (``gate.take_seat``) does not rely on this: it queues a run it
+    cannot isolate above concurrency 1 whatever is configured.
+    """
+    return config.host_path("runtime").is_file()

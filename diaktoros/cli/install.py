@@ -15,7 +15,6 @@ import subprocess
 from ..doctor import sweep_wait
 from .. import (
     config,
-    observer,
     route_intent,
     routes,
     util,
@@ -27,6 +26,7 @@ from . import init_interrupt
 from . import init_routes
 from . import seat_flags
 from . import setup_steps
+from . import set_host_notice
 from ..config import credentials
 from ..config.ingress import INGRESS_HELP, loop_form
 from ..config import install_marker
@@ -1070,6 +1070,8 @@ def cmd_init(args) -> int:
         return code
     if isinstance(verified := _init_verify(args, raw), int):
         return verified                 # refused with nothing written, not even the lock
+    if isinstance(notice := set_host_notice.for_init(args, verified[0]), int):
+        return notice                   # #3132: refused before anything is written
     if args.dry_run:
         return _init_dry_run(args, *verified)
     try:
@@ -1087,6 +1089,7 @@ def cmd_init(args) -> int:
     loop, hook_lines = installed
     for line in hook_lines:
         print(f"  {line}")
+    set_host_notice.install_for_init(notice)
     if (code := _init_ingress_and_schedule(args, loop)) is not None:
         return code
     _init_next_steps(args, loop)
@@ -1104,7 +1107,7 @@ def add_init(sub, d, both) -> None:  # noqa: ANN001
     _init_seat_flags(init, d)
     _init_capacity_flags(init, d, both)
     _init_place_flags(init, d)
-    _init_route_flags(init)
+    init_routes.add_flags(init, d)
     _init_switch_flags(init, d)
     _init_review_only_flags(init)
     _init_review_flags(init)
@@ -1185,44 +1188,6 @@ def _init_place_flags(init, d) -> None:  # noqa: ANN001
     init.add_argument("--skill", default="",
                       help="skill the seats are told to load. A plugin-provided skill is "
                            "qualified, e.g. diaktoros:review-loop")
-
-
-def _init_route_flags(init) -> None:  # noqa: ANN001
-    """``init``: the optional adjudicator and observer routes."""
-    init.add_argument("--adjudicator-route", default="",
-                      help="route name for the adjudicator (e.g. <id>-breach): setting it "
-                           "turns adjudication on when the verdict cap is spent")
-    init.add_argument("--adjudicator-login", default=None,
-                      help="optional fourth GitHub account the ruling is also posted as (needs "
-                           "--adjudicator-route and its own --token LOGIN=/path)")
-    init.add_argument("--adjudicator-profile", default="",
-                      help="Hermes profile for the adjudicator (default: the plugin setting, "
-                           "else the launch profile)")
-    init.add_argument("--observer-route", default="",
-                      help="route name for the read-only observer feed "
-                           "(default: <id>-observe)")
-    init.add_argument("--observer-profile", default="",
-                      help="Hermes profile the observer feed belongs to (its chat) — naming "
-                           "one switches the feed on")
-    init.add_argument("--observer-deliver", default="telegram",
-                      help="where the gateway delivers the feed (telegram, discord, ...); "
-                           "the feed never wakes an agent")
-    init.add_argument("--observer-events", default="",
-                      help="comma-separated transitions to send, from "
-                           f"{','.join(observer.EVENTS)} (default: all)")
-    init.add_argument("--observer-digest-min", type=int, default=0,
-                      help="batch the feed into one message per this many minutes "
-                           "(0 = one notice per transition)")
-    init.add_argument("--observer-weekly-report", default="",
-                      help="send the week's report to the feed once a week, at a weekday "
-                           "and UTC time like 'mon 09:00' (default: none)")
-    init.add_argument("--observer-urgent-route", default="",
-                      help="second route for urgent notices (failed, held, escalation, ruling, "
-                           "stall, conflict, uncertain); routine ones keep the main feed")
-    init.add_argument("--observer-urgent-profile", default="",
-                      help="profile for the urgent route (default: the observer profile)")
-    init.add_argument("--observer-urgent-deliver", default="",
-                      help="where the gateway delivers urgent notices (default: the feed's)")
 
 
 def _init_switch_flags(init, d) -> None:  # noqa: ANN001

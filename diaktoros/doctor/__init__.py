@@ -48,6 +48,7 @@ import sys
 from typing import NamedTuple
 
 from .. import ci, config, gh, isolation, route_intent
+from ..config import loop_checks
 
 VERIFIED = "verified"
 ABSENT = "absent"
@@ -589,7 +590,7 @@ def check_clone(loop: dict) -> Check:
     """The clone the runs isolate from — and the one rail that would delete it if it were wrong."""
     raw = str(loop.get("clone") or "")
     if not raw:
-        if config.isolated_runtime_configured():
+        if loop_checks.isolated_runtime_configured():
             return Check("clone", VERIFIED, "none configured — every turn runs in its own "
                                             "exact-head export, so concurrency above 1 needs no clone")
         return Check("clone", VERIFIED, "none configured — runs work in the checkout they find "
@@ -955,8 +956,8 @@ def check_gateway_scripts(loop: dict) -> list[Check]:
 def check_host_names() -> Check:
     """Whether this install still keeps host files under their names from before the rename
     (#425): they work where they are, and ``migrate`` moves them."""
-    old = [config.HOST_FILES[key][1] for key in config.HOST_FILES
-           if (config.home() / config.HOST_FILES[key][1]).exists()]
+    old = [name for _new, name in config.HOST_FILES.values()
+           if name and (config.home() / name).exists()]       # None: no name before (#3132)
     # The ledger's side files (its "a ledger existed" marker, the worker log) carry its old name
     # too, and are left behind if only the ledger moved.
     from ..state.migrate import ledger_sides
