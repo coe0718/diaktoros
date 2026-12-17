@@ -239,7 +239,7 @@ class IssueWrites:
         if getattr(exc, "transient", False):
             try:
                 supervisor.withdraw_issue_fix(self.scope.run_id)
-            except Exception:
+            except Exception:  # noqa: S110
                 pass                    # still recorded: denied below, never retried
             else:
                 self.completed = False

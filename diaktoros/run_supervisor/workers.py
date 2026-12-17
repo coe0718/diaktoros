@@ -589,7 +589,7 @@ class WorkerLifecycle:
                 loop = config.by_repo(repo)
                 if loop is not None:
                     return config.seat_concurrency(loop, seat)
-            except Exception:
+            except Exception:  # noqa: S110  an unreadable loop: the capacity this supervisor was started with
                 pass
         return self.capacity[seat]
 
@@ -755,7 +755,7 @@ def _end_lost_cancel(row) -> None:
     that took them: only what this attempt itself started or claimed is handed back or freed.
     A marker the lost attempt never started (it died before ``breach_start``), or one started
     by a gateway, another run or the retry, is left alone."""
-    attempt = claims.attempt_of(row['id'], row['launch_intent'])
+    attempt, loop = claims.attempt_of(row['id'], row['launch_intent']), None
     try:
         from .. import config, state as state_mod
         from . import pr_facts
@@ -765,8 +765,8 @@ def _end_lost_cancel(row) -> None:
         if loop is not None:
             state_mod.state_for(loop).breach_resume(row['pr'], row['head'], rounds,
                                                     attempt=attempt)
-    except Exception:
-        pass
+    except Exception as exc:
+        util.lost("a breach was not handed back", exc, loop)
     _release_claim(row, row['id'])
 
 
@@ -776,6 +776,7 @@ def _release_claim(row, run_id: str) -> None:
     effort: the ledger row is the decision; a loop no longer configured has none. Only the
     claim of the attempt ``row['launch_intent']`` names: the run may be retried by the time
     this runs, and its retry's claim stays (#1767)."""
+    loop = None
     try:
         from .. import config, gate, state as state_mod
         loop = config.by_repo(row['repo'])
@@ -788,5 +789,5 @@ def _release_claim(row, run_id: str) -> None:
             st.release_if(row['seat'], gate.seat_key(loop, row['pr']), row['head'], run=run_id,
                           attempt=claims.attempt_of(run_id, row['launch_intent']),
                           mark=claims.inflight_mark(row))
-    except Exception:
-        pass
+    except Exception as exc:
+        util.lost("a seat's claim was not released", exc, loop)

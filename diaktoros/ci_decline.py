@@ -150,7 +150,7 @@ def notify(loop: dict, number: int, head: str, run_id: str, name: str, body: str
         observer.notify(loop, state_mod.state_for(loop), "ci_declined", number, head,
                         identity=run_id, outcome=summary(name, body)[:600], next_turn="you",
                         outcome_kind="conflict" if name in CONFLICT_KINDS else "ci")
-    except Exception:  # noqa: BLE001 - observer.notify never raises; the state may
+    except Exception:  # noqa: BLE001, S110 - observer.notify never raises; the state may
         pass
 
 
@@ -166,7 +166,7 @@ def remember(loop: dict, number: int, head: str, name: str, body: str) -> None:
         conflict_person.record(state_mod.state_for(loop), int(number), head,
                                f"the fixer declined to resolve it: {summary(name, body)}",
                                lapse_s=conflict_person.WHOLE_FILE_RETRY_S)
-    except Exception:  # noqa: BLE001 - the decline is recorded and posted; this only saves turns
+    except Exception:  # noqa: BLE001, S110 - the decline is recorded and posted; this only saves turns
         pass
 
 

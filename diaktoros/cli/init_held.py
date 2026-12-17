@@ -56,7 +56,7 @@ class Hold:
         if self.ours and not (config.config_dir() / f"{self.loop['id']}.json").exists():
             try:
                 app_ingress.set_paused(state_mod.state_for(self.loop), False)
-            except Exception:
+            except Exception:  # noqa: S110
                 pass                 # the config is going too: nothing reads this flag
 
 

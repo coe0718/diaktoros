@@ -106,12 +106,12 @@ class OperatorNotices:
                 else:
                     self.ruling_status(row['run_id'], observer='skipped')
                     settled = True
-            except Exception:
+            except Exception:  # noqa: S110
                 pass     # a transient read: still pending, so the next drain tries again
             if not settled:
                 try:
                     self.ruling_status(row['run_id'])     # changes nothing but its `updated`
-                except Exception:
+                except Exception:  # noqa: S110  the same transient ledger: the next drain tries again
                     pass
 
     def _dispute_message(self, row) -> str:
@@ -525,5 +525,5 @@ class OperatorNotices:
             observer.notify(loop, state_mod.state_for(loop), event, row["pr"], row["head"],
                             identity=f"{run_id}:{kind}", outcome=outcome[:400] + tail,
                             issue=row["seat"] in ("triage", "issue_fixer"))
-        except Exception:
+        except Exception:  # noqa: S110
             pass                         # a notice never changes the run

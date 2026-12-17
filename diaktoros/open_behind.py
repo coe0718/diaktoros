@@ -46,7 +46,7 @@ import sys
 import time
 
 from . import config, gh, review_grant, review_kick, watch_mode
-from .util import log
+from .util import log, lost
 
 ACTIONS = frozenset({"opened", "ready_for_review", "reopened"})
 MARKS = "open-behind.json"
@@ -177,8 +177,8 @@ def _keep(st, number: int, mark: dict, head: str, parent: str) -> None:
             merges = {**{k: v for k, v in merges.items() if k != head}, head: parent}
             entry["merges"] = dict(list(merges.items())[-MERGES_KEPT:])
             st.kv_set(st.dir / MARKS, marks)
-    except Exception:
-        pass
+    except Exception as exc:
+        lost("a merge of the base was not recorded", exc, st)
 
 
 def _asked(loop: dict, payload: dict) -> bool:

@@ -61,7 +61,7 @@ class Statistics(harness.SiteCase):
         for route in self.held:
             try:
                 route.abort()
-            except Exception:
+            except Exception:  # noqa: S110
                 pass                           # the page already gave up on it
 
     def wait_held(self, page):

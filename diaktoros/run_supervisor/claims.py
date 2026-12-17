@@ -12,6 +12,7 @@ from __future__ import annotations
 import time
 
 from .. import run_supervisor
+from ..util import lost
 
 
 # Claim order (#481): finish work before starting more. Lower class goes first; a pending row
@@ -120,5 +121,5 @@ def release_seat(claim, state: str | None) -> None:
         # lock. A newer run that has claimed the same seat/PR/head (#98), or this run's retry
         # (#1767), keeps both: it cannot mark the head between the release and the clear.
         st.release_if(seat, key, head, run=run, attempt=attempt, mark=mark)
-    except Exception:
-        pass
+    except Exception as exc:
+        lost("a seat's claim was not released", exc, st)

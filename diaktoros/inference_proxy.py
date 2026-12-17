@@ -365,7 +365,7 @@ class UsageMeter:
             self._tail = lines.pop()[-MAX_REQUEST:]
             for line in lines:
                 self._line(line)
-        except Exception:
+        except Exception:  # noqa: S110  metering reads the provider's stream and must never break it
             pass
 
     def _line(self, line: bytes) -> None:
@@ -393,7 +393,7 @@ class UsageMeter:
                 self._tail = b''
             elif self._whole:
                 self._add(json.loads(bytes(self._whole)))
-        except Exception:
+        except Exception:  # noqa: S110  metering reads the provider's stream and must never break it
             pass
 
 

@@ -231,7 +231,7 @@ def reconsider_ask(st, number, head, reason, ask, reconsider_runs) -> int:
         try:
             if not reconsider_runs():
                 st.reconsider_forget(number, *written)
-        except Exception:  # noqa: BLE001 - the command's answer stands; the prompt never reads it
+        except Exception:  # noqa: BLE001, S110 - the command's answer stands; the prompt never reads it
             pass
 
 

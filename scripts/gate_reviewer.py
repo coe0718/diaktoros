@@ -140,7 +140,7 @@ def loop_worked_on(loop: dict, st, number: int, pr: dict) -> bool:
     try:                                    # #2607: a granted PR; unreadable, the rest decides
         if review_grant.granted(st, number, author.lower()):
             return True
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001, S110
         pass
     try:
         if st.breach_get(number) or st.transition_get(number):

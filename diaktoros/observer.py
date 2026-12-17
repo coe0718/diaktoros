@@ -637,7 +637,7 @@ def base_tip(loop: dict) -> str:
                 and obj.get("type") == "commit" and isinstance(obj.get("sha"), str)
                 and re.fullmatch(r"[0-9a-f]{40}", obj["sha"])):
             return obj["sha"]
-    except Exception:
+    except Exception:  # noqa: S110  unread is unknown: the caller gets no head
         pass
     return ""
 

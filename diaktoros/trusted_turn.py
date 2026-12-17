@@ -261,7 +261,7 @@ def _report(progress, text: str) -> None:
         return
     try:
         progress(text)
-    except Exception:
+    except Exception:  # noqa: S110  the docstring: a failing sink never fails the turn
         pass
 
 

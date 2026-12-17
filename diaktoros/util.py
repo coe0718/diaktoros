@@ -283,7 +283,7 @@ def silence(reason: str = "", decision: str = "declined") -> NoReturn:
         if recorder is not None:
             try:
                 recorder(reason, decision)
-            except BaseException:  # noqa: BLE001 - never change the gate's answer
+            except BaseException:  # noqa: BLE001, S110 - never change the gate's answer
                 pass
     if call is None:
         print("[SILENT]")     # the route's answer; a gate call (#1046) has no route
@@ -301,6 +301,41 @@ def human(n: int) -> str:
 
 def now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+LOST_NOTE_WAIT_S = 1.0     # the longest ``lost`` waits for a loop's log lock
+
+
+def lost(what: str, exc: BaseException, where=None) -> None:
+    """Say that something best-effort was lost, where the code went on without it (#3131).
+
+    For an ``except`` that must not change what its caller does: a record not written, a claim
+    not released, a turn not queued. Before this each was silent, and what it lost showed up
+    later as something else. The line names what was lost and the error's type, never its
+    text: several callers sit in the broker, beside credentials and text an agent wrote.
+
+    Said twice. To the log (stderr, or the gate call's lines), and, given ``where`` (the loop,
+    or its ``LoopState``), to that loop's own log, ``watchdog.log``, through ``LoopState.note``: Hermes
+    discards the stderr of a script that exits 0, which is every gate that answers and the
+    sweep, so the first alone is not seen there (#3159 review F1). ``note`` takes its own leaf
+    lock, so it is still written when what failed was the state lock. It waits for that lock
+    ``LOST_NOTE_WAIT_S`` at most and then drops the line: a stalled log writer must not hold
+    up the gate or the cleanup this is called from (F2).
+
+    It never raises, since its callers are the places that must not."""
+    line = f"{what}: {type(exc).__name__}"
+    try:
+        log(line)
+    except Exception:  # noqa: S110  the log itself failed: the loop's log below may still say so
+        pass
+    try:
+        if where is not None:
+            if not callable(getattr(where, "note", None)):
+                from . import state                  # lazy: state imports this module
+                where = state.state_for(where)
+            where.note(f"lost: {line}", wait_s=LOST_NOTE_WAIT_S)
+    except Exception:  # noqa: S110  nowhere left to say so
+        pass
 
 
 def login_key(login) -> str:

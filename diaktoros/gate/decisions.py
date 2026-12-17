@@ -57,7 +57,7 @@ def record(loop: dict, gate: str, payload: dict, decision: str, reason: str) -> 
     except Exception as exc:  # noqa: BLE001 - best effort by design
         try:
             print(f"{LOG_PREFIX} gate decision not recorded: {type(exc).__name__}", file=sys.stderr)
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001, S110
             pass
 
 

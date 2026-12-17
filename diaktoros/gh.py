@@ -33,7 +33,7 @@ import urllib.parse
 import urllib.request
 from typing import NamedTuple
 
-from .util import epoch, log, login_entry
+from .util import epoch, log, login_entry, lost
 from . import envnames, gh_paging
 
 API = "https://api.github.com"
@@ -477,8 +477,8 @@ def record_failure(loop: dict, method: str, path: str, error: str,
             "method": method, "path": path.split("?", 1)[0], "error": one_line(error, 200),
             "status": status_of(error), "login": login or loop.get("read_token") or "",
             "event": event})
-    except Exception:
-        pass
+    except Exception as exc:
+        lost("a GitHub failure was not recorded", exc, loop)
 
 
 def api(loop: dict, path: str, method: str = "GET", body=None, login: str | None = None):

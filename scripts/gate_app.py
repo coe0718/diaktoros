@@ -74,7 +74,7 @@ def main() -> None:
         reason = app_ingress.drop_reason(loop, flag)
         try:
             gate_decisions.record(loop, name, payload, "declined", reason)
-        except Exception:
+        except Exception:  # noqa: S110  the record is best effort; the drop below is the decision
             pass
         _quiet(reason)
     path = SCRIPTS / f"{name}.py"

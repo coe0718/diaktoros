@@ -1,10 +1,17 @@
 # CI's `lint` job runs `ruff check` with these rules and fails on any finding, so main stays at
 # zero: pyflakes (F), pycodestyle's import, statement and syntax checks (E4, E7, E9), and
-# flake8-bugbear (B, #3131), in the source and the tests alike.
+# flake8-bugbear (B, #3131), in the source and the tests alike, and the two rules against an
+# `except` that swallows an error with `pass` or `continue` (S110, S112): one that is silent on
+# purpose says why on its line (`# noqa: S110  reason`), and one that loses something says so
+# (`util.lost`).
 [lint]
-select = ["E4", "E7", "E9", "F", "B"]
+select = ["E4", "E7", "E9", "F", "B", "S110", "S112"]
 
 [lint.per-file-ignores]
+# One `except ...: continue`, in the scan for a repository's loops: a config file that does not
+# parse is not that repository's. Said here because the file is at its size limit (1500) and a
+# `noqa` with a reason does not fit on the line; splitting config/ is its own piece of work.
+"diaktoros/config/__init__.py" = ["S112"]
 # The harness's area modules share fixture.py's namespace through `from .fixture import *`, on
 # purpose, so every name they use from it is a star-import name.
 "tests/harness/*.py" = ["F405"]

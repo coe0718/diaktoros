@@ -62,7 +62,8 @@ nothing is checked or written (#2008), rather than silently running the plain ch
 
 Main has no lint findings, and CI's `lint` job keeps it that way: it runs `ruff check .` with the
 rules in [`ruff.toml`](../ruff.toml) (pyflakes, pycodestyle's import, statement and syntax
-checks, and flake8-bugbear, in the source and the tests alike) and fails on any
+checks, flake8-bugbear, and the two rules against an `except` that swallows an error with
+`pass` or `continue`, in the source and the tests alike) and fails on any
 finding. Run the same check locally with `ruff check .` from the checkout
 root; the job's pinned version is in [`ci.yml`](../.github/workflows/ci.yml). Ruff is a
 development tool only: the plugin and its tests stay stdlib-only. `tests/test_lint_job.py` also
