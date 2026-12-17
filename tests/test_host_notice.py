@@ -88,6 +88,24 @@ class Destination(Base):
         self.assertIn("via [widgets]", lines[0])
         self.assertEqual(self.host_posts(), [])
 
+    def test_a_real_loop_named_like_the_destination_does_not_hide_it(self):
+        # Review of #3162, F9: a readable loop with the host pseudo-loop's id, whose feed can't
+        # take the notice (its state directory is gone), must not stand in for the destination.
+        self.set_host()
+        t.observer_route()
+        cfg = {**self.widgets(), "id": host_notice.HOST_ID, "repo": "acme/elsewhere",
+               "state_dir": str(t.TMP / "host-notice-gone")}
+        (t.LOOPS_DIR / f"{host_notice.HOST_ID}.json").write_text(json.dumps(cfg))
+        self.addCleanup((t.LOOPS_DIR / f"{host_notice.HOST_ID}.json").unlink, missing_ok=True)
+        widgets = self.widgets()
+        widgets.pop("observer")                                      # widgets: no feed again
+        (t.LOOPS_DIR / "widgets.json").write_text(json.dumps(widgets))
+        self.assertEqual(config.load_id(host_notice.HOST_ID)["id"], host_notice.HOST_ID)
+        self.stray()
+        lines = config_refused.sweep(T0)
+        self.assertIn(f"via [{host_notice.HOST_ID}]", lines[0])
+        self.assertEqual([n["event"] for n in self.host_posts()], ["config_refused"])
+
     def test_moving_and_clearing_the_destination_removes_the_old_route(self):
         self.set_host()
         self.set_host("dk-host-2")

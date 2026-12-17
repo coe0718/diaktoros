@@ -432,8 +432,11 @@ def _candidates(repo: str, loops: list, snapshots: dict, event: str) -> list:
                + [lp for lp in loops if lp.get("repo") != repo] + snaps + ([host] if host else []))
     out, seen = [], set()
     for loop in ordered:
-        if (isinstance(loop, dict) and loop.get("id") not in seen and loop.get("state_dir")
-                and not observer.configured(loop) and observer.subscribes(loop, event)):
+        # The host destination is never deduplicated by id: a real loop may be named like it and
+        # still be unable to take the notice (review of #3162, F9).
+        if (isinstance(loop, dict) and (loop is host or loop.get("id") not in seen)
+                and loop.get("state_dir") and not observer.configured(loop)
+                and observer.subscribes(loop, event)):
             seen.add(loop.get("id"))
             out.append(loop)
     return out
