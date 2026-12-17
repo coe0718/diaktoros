@@ -839,6 +839,26 @@ def _read_pr(reads: dict, number: int, pr_state) -> bool:
     return False
 
 
+def _shared_reads(pr_state):
+    """``pr_state`` read at most once per PR for one ``report`` (#3157): the fix outcomes and
+    the shadow-found count can name the same PR. Only a read actually made is kept (a PR a
+    section skipped at its cap never calls this), a failed read raises again for each section,
+    and nothing outlives the report."""
+    seen: dict = {}
+
+    def read(number):
+        if number not in seen:
+            try:
+                seen[number] = (pr_state(number), None)
+            except Exception as exc:  # noqa: BLE001 - kept, raised again to each section
+                seen[number] = (None, exc)
+        state, failed = seen[number]
+        if failed is not None:
+            raise failed
+        return state
+    return read
+
+
 def _batches(values, size: int | None = None) -> list[list]:
     """``values`` in lists of at most ``size`` (``stats_shadow.IN_BATCH``, #3041), for
     ``IN (...)`` reads; none when empty."""
@@ -1009,6 +1029,7 @@ def report(loop: dict, db: Path, since: float, until: float | None = None,
 
         def pr_state(number):
             return fix_hold.pr_state(loop, number)
+    pr_state = _shared_reads(pr_state)
     return {"repo": repo, "loop": loop.get("id", ""), "since": since, "until": until,
             "operator_agents": sorted(config.operator_agents(loop)),      # #757
             "turns": ledger(db, repo, since, until),

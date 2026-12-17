@@ -460,6 +460,63 @@ class Ledger(unittest.TestCase):
         found = stats_shadow.shadow_found(self.db, REPO, NOW - 7 * DAY, NOW, lambda n: "open")
         self.assertEqual((found["fixed"], found["partial"]), (0, False))
 
+    def shared_fixes(self):
+        """#3157: shadow-filed issues 540 and 541 both fixed by PR 640; issue 900 (not a
+        shadow's) by PR 641, proposed first."""
+        self.shadow_issue(40, "m-a", 540, "posted", NOW - 5000)
+        self.shadow_issue(41, "m-a", 541, "posted", NOW - 4900)
+        self.proposal(900, "pr", 641, NOW - 1100)
+        self.proposal(540, "pr", 640, NOW - 1000)
+        self.proposal(541, "pr", 640, NOW - 900)
+
+    def report(self, states, reads):
+        def pr_state(number):
+            reads.append(number)
+            if number not in states:
+                raise OSError("GitHub down")
+            return states[number]
+        return stats.report({"repo": REPO, "id": "w"}, self.db, NOW - 7 * DAY, NOW,
+                            breaches={}, pr_state=pr_state)
+
+    def test_a_pr_both_sections_name_is_read_once_per_report(self):
+        # #3157: the fix outcomes and the shadow-found count share one lookup per PR, for
+        # overlapping and disjoint PRs and a PR fixing two issues; each section's answer stands.
+        self.shared_fixes()
+        reads = []
+        data = self.report({640: "merged", 641: "open"}, reads)
+        self.assertEqual(sorted(reads), [640, 641])
+        self.assertEqual(data["fixes"]["outcomes"],
+                         {"merged": 2, "closed": 0, "open": 1, "unknown": 0})
+        self.assertEqual((data["shadow_found"]["fixed"], data["shadow_found"]["partial"]),
+                         (2, False))
+        later = []                                # a new report reads again: no cache outlives it
+        data = self.report({640: "closed", 641: "merged"}, later)
+        self.assertEqual(sorted(later), [640, 641])
+        self.assertEqual(data["fixes"]["outcomes"]["closed"], 2)
+        self.assertEqual(data["shadow_found"]["fixed"], 0)
+
+    def test_a_failed_shared_read_is_unknown_in_both_sections_and_made_once(self):
+        self.shared_fixes()
+        reads = []
+        data = self.report({641: "open"}, reads)  # 640's read raises
+        self.assertEqual(sorted(reads), [640, 641])
+        self.assertEqual(data["fixes"]["outcomes"]["unknown"], 2)
+        self.assertEqual((data["shadow_found"]["fixed"], data["shadow_found"]["partial"]),
+                         (0, True))
+
+    def test_a_pr_one_section_skipped_at_its_cap_is_still_read_by_the_other(self):
+        # A section's cap skips a PR without reading it; the skip is not shared, so the other
+        # section, under its own cap, makes the real read.
+        self.shared_fixes()
+        reads = []
+        with mock.patch.object(stats, "FIX_READS_MAX", 1):
+            data = self.report({640: "merged", 641: "open"}, reads)
+        self.assertEqual(reads, [641, 640])
+        self.assertTrue(data["fixes"]["partial"])
+        self.assertEqual(data["fixes"]["outcomes"]["unknown"], 2)
+        self.assertEqual((data["shadow_found"]["fixed"], data["shadow_found"]["partial"]),
+                         (2, False))
+
     def reviewed(self, pr, head, model):
         run_id = self.turn(pr, "reviewer", NOW - 5000)
         with ledger.connect(self.db) as con:
