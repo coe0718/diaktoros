@@ -87,8 +87,8 @@ class GateBudgetExceeded(BaseException):
 
 
 class GateBudgetSpent(GateBudgetExceeded):
-    """The budget was spent before the request was built, so nothing was sent. Only
-    ``_budgeted`` raises it; an overrun after sending (a late failed answer, ``_outcome``) stays a
+    """The budget was spent before the request was built, so nothing was sent. ``_budgeted``
+    raises it, and ``_request`` for a budget spent getting the token (#3163); an overrun after sending (a late failed answer, ``_outcome``) stays a
     plain ``GateBudgetExceeded``, its outcome unknown (review of #3161, round 2)."""
 
 
@@ -269,6 +269,10 @@ def _request(loop: dict, path: str, method: str, body, login: str | None,
         _LAST.unsent = True             # no credential: the request was never built or sent
         gh_calls.record(who, method, path, "unsent")
         return Response(None, str(exc))
+    except GateBudgetSpent:
+        raise
+    except GateBudgetExceeded as exc:   # spent in the App mint (signing, its lock, its own POST):
+        raise GateBudgetSpent(f"{exc} (before {method} {path})") from exc  # this one unsent (#3163)
     timeout = min(timeout, _budgeted(method, path))     # less what the token took
     # #1646: a GET asks whether its stored answer changed; a 304 is free on the rate limit.
     cached = gh_cache.lookup(who, path) if method == "GET" else None
