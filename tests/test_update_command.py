@@ -48,7 +48,7 @@ class UpdateCommand(unittest.TestCase):
                    NEW)]}
         self.fail_compare = ""
         self.calls = []
-        for target, value in (
+        for target, _value in (
                 (mock.patch.object(cli_update, "_one_loop", side_effect=lambda a: self.loop), 0),
                 (mock.patch.object(doctor, "installed_commit", side_effect=self.installed), 0),
                 (mock.patch.object(gh, "request", side_effect=self.fake), 0)):

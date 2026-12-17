@@ -61,7 +61,7 @@ def lookups(mapping):
 def chain(top, bottom, links):
     """A ``lookup`` map: ``top`` merged from ``bottom`` through exactly ``links`` merge-only links."""
     heads = [top] + [f"{i:02x}" * 20 for i in range(1, links)] + [bottom]
-    return dict(zip(heads, heads[1:]))
+    return dict(zip(heads, heads[1:], strict=False))
 
 
 def github(commits, compares):

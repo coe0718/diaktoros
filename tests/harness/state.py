@@ -247,7 +247,7 @@ def group_malformed_marks() -> None:
         state_file("locks.json").write_text(json.dumps({"reviewer": {key: {"at": time.time() - 60,
                                                                           "head": HEAD_A}}}))
         check(f"a {label} ttl_min falls back to the default ttl",
-              sorted(outcome(lambda: broken.live_locks("reviewer"))), [key])
+              sorted(outcome(lambda *, broken=broken: broken.live_locks("reviewer"))), [key])
 
 
 def group_malformed_queue() -> None:

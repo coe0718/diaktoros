@@ -310,7 +310,7 @@ class Lifecycle(unittest.TestCase):
                 self.pending_row(state)
                 db = state / "runs.sqlite"
                 complete = Supervisor.complete_uncertain
-                def swap(sup, *args, **kwargs):
+                def swap(sup, *args, state=state, db=db, content=content, complete=complete, **kwargs):
                     for path in state.iterdir():
                         path.unlink()
                     db.write_bytes(content)

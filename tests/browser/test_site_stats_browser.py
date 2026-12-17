@@ -110,7 +110,7 @@ class Statistics(harness.SiteCase):
                 continue
             heights = [h for _, h in before[selector]], [h for _, h in after[selector]]
             self.assertEqual(len(heights[0]), len(heights[1]), selector)
-            for was, now in zip(*heights):
+            for was, now in zip(*heights, strict=False):
                 self.assertAlmostEqual(was, now, delta=0.5, msg=f"{selector} changed height")
 
     def note_holds_its_text(self):

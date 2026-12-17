@@ -36,7 +36,9 @@ if os.environ.get("DIAKTOROS_LEAK_LOG"):
     _STILL_RUNNING = re.compile(r"subprocess (\d+) is still running")
 
     def _record(leak, _dumps=json.dumps, _open=os.open, _write=os.write, _close=os.close,
-                _flags=os.O_WRONLY | os.O_APPEND | os.O_CREAT, _pid=os.getpid(), _argv=sys.argv):
+                _flags=os.O_WRONLY | os.O_APPEND | os.O_CREAT,
+                _pid=os.getpid(),   # noqa: B008  taken now: at shutdown os may be gone
+                _argv=sys.argv):
         """Append one leak now: a leak found while the interpreter shuts down (a module global
         released after atexit) must reach the log too, so nothing here may need a global."""
         fd = _open(_log, _flags)

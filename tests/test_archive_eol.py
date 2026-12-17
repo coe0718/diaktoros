@@ -158,7 +158,7 @@ class Export(unittest.TestCase):
                     self.setUp()
                     repo = Repo(self, {".gitattributes": ATTRIBUTES, name: REFUSED[name]})
                     trusted_fetch._extract(repo.archive(), self.out, repo.entries(),
-                                           blob=lambda _oid, _length: answer)
+                                           blob=lambda _oid, _length, *, answer=answer: answer)
 
     def test_a_file_the_archive_leaves_out_counts_against_the_byte_bound(self):
         repo = Repo(self, {".gitattributes": ATTRIBUTES, "left-out.txt": b"gone\n"})
@@ -244,9 +244,9 @@ class BlobReader(unittest.TestCase):
     """``_blob_reader``: one bounded, authenticated read per blob, and what it will not accept."""
 
     BLOB = b"$Format:%H$\n"
-    OID = hashlib.sha1(b"blob %d\0" % len(BLOB) + BLOB).hexdigest()
+    OID, SIZE = hashlib.sha1(b"blob %d\0" % len(BLOB) + BLOB).hexdigest(), len(BLOB)
 
-    def read(self, answer, oid=OID, length=len(BLOB), reader=None):
+    def read(self, answer, oid=OID, length=SIZE, reader=None):
         self.calls = []
 
         def request(loop, path, login, limit, accept):

@@ -31,7 +31,7 @@ class SocketPrerequisites(unittest.TestCase):
             with self.subTest(missing=missing), \
                     mock.patch("hermes_prereqs.REQUIRED", False), \
                     mock.patch.object(importlib.util, "find_spec",
-                                      side_effect=lambda name: None if name == missing else object()):
+                                      side_effect=lambda name, *, missing=missing: None if name == missing else object()):
                 with self.assertRaisesRegex(unittest.SkipTest, missing):
                     Socket().test_real_hermes_validator_plugin_route_refusal_disconnect_reconnect()
 
@@ -40,7 +40,7 @@ class SocketPrerequisites(unittest.TestCase):
             with self.subTest(missing=missing), \
                     mock.patch("hermes_prereqs.REQUIRED", True), \
                     mock.patch.object(importlib.util, "find_spec",
-                                      side_effect=lambda name: None if name == missing else object()):
+                                      side_effect=lambda name, *, missing=missing: None if name == missing else object()):
                 with self.assertRaisesRegex(AssertionError, f"DIAKTOROS_REQUIRE_HERMES_SOURCE=1.*{missing}"):
                     Socket().test_real_hermes_validator_plugin_route_refusal_disconnect_reconnect()
 
@@ -440,7 +440,7 @@ class Files(unittest.IsolatedAsyncioTestCase):
         # pathlib gives both names the suffix .json (stems ".." and "."), so it watched them.
         legacy = self.home / "legacy-state"
         refused = [self.home / "refused-dots", self.home / "refused-dot"]
-        for name, root in zip(("...json", "..json"), refused):
+        for name, root in zip(("...json", "..json"), refused, strict=False):
             self.assertIsNone(events.config.config_file_id(name))
             (self.directory / name).write_text(json.dumps({"state_dir": str(root)}))
         for root in (legacy, *refused):

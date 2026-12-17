@@ -98,7 +98,7 @@ class Lines(unittest.TestCase):
         It is said before a repository is chosen, in the words the staged warning uses."""
         missing = try_runtimes.host(self.settings, redactor())[1:]
         self.assertEqual(len(missing), len(toolchains.REGISTRY))
-        for line, (key, entry) in zip(missing, toolchains.REGISTRY.items()):
+        for line, (key, entry) in zip(missing, toolchains.REGISTRY.items(), strict=False):
             self.assertTrue(line.startswith(f"    – {entry.label}: none. {toolchains.WITHOUT[key]}"),
                             "setup's wording, first")
             self.assertTrue(line.endswith(
@@ -107,7 +107,7 @@ class Lines(unittest.TestCase):
                 "part is judged by reading, not by building or testing it."), line)
             (self.root / entry.markers[0]).write_text("x\n")
         warned = try_runtimes.staged(self.root, self.settings, redactor())
-        for line, key in zip(warned, toolchains.REGISTRY):
+        for line, key in zip(warned, toolchains.REGISTRY, strict=False):
             self.assertIn(try_runtimes._means(key), line, "the same consequence, once staged")
         for name in ("cargo", "node", "go"):
             (self.root / "bin").mkdir(exist_ok=True)

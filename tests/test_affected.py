@@ -153,7 +153,7 @@ class Select(unittest.TestCase):
             done = [subprocess.CompletedProcess([], 0, "", "")] * len(order)
             with self.subTest(change=change), redirect_stdout(io.StringIO()), \
                     mock.patch.object(affected.subprocess, "run", side_effect=done) as run:
-                affected.run(order, 360, clock=lambda: next(clock))
+                affected.run(order, 360, clock=lambda *, clock=clock: next(clock))
                 ran = [c.args[0][-1] for c in run.call_args_list]
                 for name in wanted:
                     self.assertIn(f"{name}.py", ran)

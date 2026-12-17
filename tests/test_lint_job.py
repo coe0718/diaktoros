@@ -5,7 +5,7 @@ Two halves. The workflow is read as text (the tests are stdlib-only, so no YAML 
 exists, nothing disables it or masks its failure, it checks the whole tree with the pinned
 release, and it runs the execution half with ruff required. The execution half runs ruff, with a
 copy of ruff.toml, on a scratch tree: a clean file passes, a finding fails, the harness's F405
-exemption covers only F405 and only under tests/harness/, and bugbear is on for the source. Without ruff it skips, except under
+exemption covers only F405 and only under tests/harness/, and bugbear is on everywhere. Without ruff it skips, except under
 ``DIAKTOROS_REQUIRE_RUFF=1`` (CI's lint job), where a missing ruff fails it.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
@@ -49,13 +49,12 @@ class LintJob(unittest.TestCase):
         self.assertRegex(lint, r'DIAKTOROS_REQUIRE_RUFF:\s*"1"')
         self.assertRegex(lint, r"python -m unittest discover -s tests -p test_lint_job\.py")
 
-    def test_the_rules_are_pyflakes_pycodestyles_three_groups_and_bugbear_in_the_source(self):
+    def test_the_rules_are_pyflakes_pycodestyles_three_groups_and_bugbear(self):
         config = tomllib.loads((ROOT / "ruff.toml").read_text())
         self.assertEqual(config["lint"]["select"], ["E4", "E7", "E9", "F", "B"])
-        # Two exemptions by path: the harness's shared star-import namespace, and only its F405;
-        # and bugbear in the tests, which are #3131's next slice.
-        self.assertEqual(config["lint"]["per-file-ignores"],
-                         {"tests/harness/*.py": ["F405"], "tests/**": ["B"]})
+        # The one exemption by path: the harness's shared star-import namespace, and only its
+        # F405. Bugbear has none: the tests are held to it as the source is (#3131).
+        self.assertEqual(config["lint"]["per-file-ignores"], {"tests/harness/*.py": ["F405"]})
         self.assertNotIn("ignore", config["lint"])   # no rule is off everywhere
         self.assertEqual(config["lint"]["flake8-bugbear"],
                          {"extend-immutable-calls": ["fastapi.Body"]})
@@ -108,23 +107,16 @@ class LintRuns(unittest.TestCase):
                 self.assertIn(rule, result.stdout)
                 (self.tree / f"{rule.lower()}.py").unlink()
 
-    def test_bugbear_fails_the_check_in_the_source_and_not_yet_in_the_tests(self):
+    def test_bugbear_fails_the_check_in_the_source_and_in_the_tests(self):
         for rule, text in (("B904", RAISED), ("B023", CLOSURE), ("B006", "def f(a=[]):\n    return a\n"),
                            ("B008", "import time\n\n\ndef f(at=time.time()):\n    return at\n")):
-            for where in ("diaktoros", "scripts", "dashboard", "."):
+            for where in ("diaktoros", "scripts", "dashboard", ".", "tests", "tests/harness"):
                 with self.subTest(rule=rule, where=where):
                     name = f"{where}/{rule.lower()}.py"
                     result = self.check({name: text})
                     self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                     self.assertIn(rule, result.stdout)
                     (self.tree / name).unlink()
-            result = self.check({f"tests/{rule.lower()}.py": text})
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            (self.tree / "tests" / f"{rule.lower()}.py").unlink()
-        # Under tests/ every rule but bugbear still applies.
-        unused = self.check({"tests/test_x.py": "import os\n" + CLOSURE})
-        self.assertEqual((unused.returncode, "F401" in unused.stdout, "B023" in unused.stdout),
-                         (1, True, False), unused.stdout)
 
     def test_a_zip_must_say_whether_unequal_lengths_are_meant(self):
         bare = self.check({"diaktoros/z.py": "print(list(zip([1], [2])))\n"})

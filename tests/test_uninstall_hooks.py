@@ -829,7 +829,7 @@ class PurgeTest(Base):
             readbacks: list = []
             original = cli_common._loop_hooks
 
-            def spy(loop, login):
+            def spy(loop, login, *, readbacks=readbacks, original=original):
                 readbacks.append(login)
                 return original(loop, login)
             cli_common._loop_hooks = spy

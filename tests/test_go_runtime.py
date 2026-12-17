@@ -208,7 +208,7 @@ class Roots(Base):
             {"source": "/s", "venv": "/v", "runtime": "/r", "go": str(self.good)})["go"]
         argv = contained.command(**dirs, rust=None, query=query, entry=["/bin/true"],
                                  checkout_writable=False, go=go)
-        self.assertIn(("--ro-bind", str(self.good), "/opt/go"), list(zip(argv, argv[1:], argv[2:])))
+        self.assertIn(("--ro-bind", str(self.good), "/opt/go"), list(zip(argv, argv[1:], argv[2:], strict=False)))
 
     def test_a_link_to_a_good_root_mounts_the_real_directory(self):
         alias = self.root / "current"

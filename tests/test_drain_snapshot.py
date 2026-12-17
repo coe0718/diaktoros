@@ -530,7 +530,7 @@ class Drain(unittest.TestCase):
                 entry = st.queue_items("reviewer")[key]
                 st.queue_swap_if("reviewer", key, entry, dict(entry, drain={"at": 1.0, "id": "x"}))
 
-                def race_then_replace(st, seat, k, expected, head, url, reason, **kw):
+                def race_then_replace(st, seat, k, expected, head, url, reason, *, race=race, **kw):
                     st.queue_pop(seat, k)
                     if race == "requeue":
                         self.queue(7)

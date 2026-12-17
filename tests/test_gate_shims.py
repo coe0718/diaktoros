@@ -209,7 +209,7 @@ class GatewayResolvesEveryRoute(Base):
         entries = self.loop_routes()
         pairs = [[entry.get("profile", "default"), entry["script"]] for entry in entries.values()]
         real = real_resolve(self, {**os.environ, **self.env}, pairs)
-        for (profile, script), (path, error) in zip(pairs, real):
+        for (profile, script), (path, error) in zip(pairs, real, strict=False):
             self.assertIsNone(error, f"{profile}/{script}: {error}")
             self.assertEqual(pathlib.Path(path),
                              (gateway_home(self.hermes, profile) / "scripts" / script).resolve())
@@ -231,7 +231,7 @@ class GatewayResolvesEveryRoute(Base):
                  "", "  "]
         pairs = [[profile, case] for profile in ("critic", "default") for case in cases]
         real = real_resolve(self, {**os.environ, **self.env}, pairs)
-        for (profile, case), want in zip(pairs, real):
+        for (profile, case), want in zip(pairs, real, strict=False):
             home = gateway_home(self.hermes, profile)
             for ours in (gate_shims.resolve(home, case), gateway_resolve(home, case)):
                 got = [str(ours[0]) if ours[0] else None, ours[1]]
@@ -1594,7 +1594,7 @@ class ObserverStatusDoctor(Base):
         self.install("acme/widgets", "--observer-profile", "default")
         self.forget_intent()
         for bad in ("", "  ", None, 7):
-            self.edit_registry("widgets-observe", lambda e: e.update(profile=bad))
+            self.edit_registry("widgets-observe", lambda e, *, bad=bad: e.update(profile=bad))
             check = self.route_check()
             self.assertEqual(check.status, doctor.MISMATCH, f"{bad!r}: {check.detail}")
             self.assertIsNone(self.feed_target(), repr(bad))
@@ -1633,7 +1633,7 @@ class ObserverStatusDoctor(Base):
         scope: dict = {}
         exec(compile(ast.Module([func], []), str(source), "exec"), scope)
         allows = scope["_route_allows_profile"]
-        for case, ours in zip(cases, expected):
+        for case, ours in zip(cases, expected, strict=False):
             for requested in (None, "arbiter"):
                 self.assertEqual(allows(case, requested),
                                  ours is not None and ours == (requested or "default"),
@@ -1800,7 +1800,7 @@ class ObserverStatusDoctor(Base):
 
     def test_a_disabled_seat_route_is_red_and_the_named_remedy_reenables_it(self):
         # `enabled: false` makes the gateway answer 403 to every event: a seat that is never woken.
-        for role, name, with_record in (("reviewer", "widgets-review", True),
+        for _role, name, with_record in (("reviewer", "widgets-review", True),
                                         ("reviewer", "widgets-review", False),
                                         ("fixer", "widgets-fix", False),
                                         ("adjudicator", "widgets-breach", True),
@@ -1894,7 +1894,7 @@ class ObserverStatusDoctor(Base):
     def test_apply_reports_drift_it_cannot_prove_is_ours(self):
         # A changed prompt breaks the ownership proof, so apply must not rewrite the route — but
         # it must not call the loop clean either.
-        for role, name in (("fixer", "widgets-fix"), ("observer", "widgets-observe")):
+        for _role, name in (("fixer", "widgets-fix"), ("observer", "widgets-observe")):
             with self.subTest(name):
                 self.setUp()
                 self.observer_install()
@@ -1924,7 +1924,7 @@ class ObserverStatusDoctor(Base):
         self.install()
         for bad in ("", "  ", None, 7):
             with self.subTest(profile=bad):
-                self.edit_registry("widgets-review", lambda e: e.update(profile=bad))
+                self.edit_registry("widgets-review", lambda e, *, bad=bad: e.update(profile=bad))
                 detail, fix, status = gate_shims.divergence(config.load_id("widgets"))["widgets-review"]
                 self.assertIn("the gateway refuses", detail)
                 self.assertIn("apply --loop widgets", fix)

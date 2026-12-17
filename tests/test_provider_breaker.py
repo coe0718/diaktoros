@@ -321,8 +321,8 @@ class ClearHold(tp.ProductionBase):
 
     def cli(self, *argv):
         args = argparse.Namespace(loop="widgets", pr=None, seat=None, clear_hold=False)
-        for flag, value in zip(argv[::2], argv[1::2]):
-            setattr(args, flag, value)
+        for flag, value in zip(argv[::2], argv[1::2], strict=True):   # a flag with no value:
+            setattr(args, flag, value)                                # refused, not dropped
         out = io.StringIO()
         with mock.patch.object(config, "load_id", return_value=self.loop), \
                 mock.patch.object(operations, "_ledger_path", return_value=self.ledger), \
@@ -330,6 +330,14 @@ class ClearHold(tp.ProductionBase):
                 redirect_stdout(out):
             rc = operations.cmd_retry(args)
         return rc, out.getvalue()
+
+    def test_the_helper_refuses_a_flag_given_no_value(self):
+        """``cli("seat")`` used to run the command with no seat at all (review of #3144)."""
+        for argv in (("seat",), ("clear_hold", True, "seat")):
+            with self.assertRaises(ValueError), \
+                    mock.patch.object(operations, "cmd_retry") as command:
+                self.cli(*argv)
+            command.assert_not_called()
 
     def test_the_command(self):
         rc, out = self.cli("clear_hold", True)

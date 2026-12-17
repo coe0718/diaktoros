@@ -195,7 +195,7 @@ class TryStage(unittest.TestCase):
                 reads = []
                 self.pr = {**self.pr, "head": {**self.pr["head"], "sha": self.fx.head}}
 
-                def answer(loop, path, login, limit, accept):
+                def answer(loop, path, login, limit, accept, *, reads=reads, moves_on_read=moves_on_read):
                     if path.endswith(f"/pulls/{NUMBER}"):
                         reads.append(path)
                         if len(reads) == moves_on_read:

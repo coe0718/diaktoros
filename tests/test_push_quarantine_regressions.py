@@ -130,7 +130,7 @@ class PostWriteRegressions(unittest.TestCase):
             with self.subTest(attempted=attempted):
                 self.setUp()
 
-                def git(*args, before_push):
+                def git(*args, before_push, attempted=attempted):
                     if attempted:
                         before_push(NEW_HEAD)
                     raise OSError("local git index locked")

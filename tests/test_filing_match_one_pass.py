@@ -127,7 +127,7 @@ class Shadow(unittest.TestCase):
     setUp, recorded, file = fm.Shadow.setUp, fm.Shadow.recorded, fm.Shadow.file
 
     def test_one_run_files_both_of_its_findings_at_one_place_unlinked(self):
-        for title, cite, again, again_cite in ONE_PASS:
+        for title, _cite, again, again_cite in ONE_PASS:
             with self.subTest(again):
                 self.setUp()
                 second(self.db, self.recorded(title), again, again_cite)
@@ -140,7 +140,7 @@ class Ruling(unittest.TestCase):
     setUp, recorded, file = fm.Ruling.setUp, fm.Ruling.recorded, fm.Ruling.file
 
     def test_one_ruling_files_both_of_its_findings_at_one_place_unlinked(self):
-        for title, cite, again, again_cite in ONE_PASS:
+        for title, _cite, again, again_cite in ONE_PASS:
             with self.subTest(again):
                 self.setUp()
                 second(self.db, self.recorded(title), again, again_cite)

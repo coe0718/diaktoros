@@ -381,7 +381,7 @@ class TrustedFetchTests(unittest.TestCase):
             ("/git/commits/", {"tree": "bad"}),
         ):
             with self.subTest(path_fragment=path_fragment, replacement=replacement):
-                def malformed(loop, path, login, limit, accept):
+                def malformed(loop, path, login, limit, accept, *, path_fragment=path_fragment, replacement=replacement):
                     original = self.response(loop, path, login, limit, accept)
                     if path_fragment in path:
                         return json.dumps({**json.loads(original), **replacement}).encode()

@@ -119,7 +119,7 @@ def prepare(output):
         step('spawn_adapter', ['/usr/bin/clang', '-dynamiclib', '-Wall', '-Wextra', '-Werror',
                               '-Wno-deprecated-declarations', *arches, str(REPO/'diaktoros/native_spawn.c'),
                               '-o', str(adapter)])
-        value['paths'] = dict(zip(ENV_PATHS, map(str, (source, rust, fixture, sdk, clang.parent.parent, adapter))))
+        value['paths'] = dict(zip(ENV_PATHS, map(str, (source, rust, fixture, sdk, clang.parent.parent, adapter)), strict=False))
         value['passed'] = True
         save()
         prepared_environment(output/'result.json')

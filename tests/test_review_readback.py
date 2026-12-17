@@ -8,6 +8,7 @@ Offline: ``review_receipt_fixture``.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import re
+import sqlite3
 import unittest
 from unittest import mock
 
@@ -33,7 +34,7 @@ class ReadbackTests(ReceiptFixture):
         self.assertIn('do not show it yet', caught.exception.reason)
         self.assertEqual(self.list_reads, len(review_readback.LISTED_WAITS))
         self.assertEqual(self.receipt(), ('claimed', None))
-        with self.assertRaises(Exception):                     # the claim is spent
+        with self.assertRaises(sqlite3.IntegrityError):        # the claim is spent
             self.submit('again')
         self.assertEqual(self.posts, 1)
 
@@ -80,7 +81,7 @@ class ReadbackTests(ReceiptFixture):
         self.assertEqual(self.submit(), {'id': 19})
         self.assertEqual((self.posts, self.list_reads), (1, 2))
         self.assertEqual(self.receipt(), ('confirmed', 19))
-        with self.assertRaises(Exception):                     # the claim is spent
+        with self.assertRaises(sqlite3.IntegrityError):        # the claim is spent
             self.submit('again')
         self.assertEqual(self.posts, 1)
 

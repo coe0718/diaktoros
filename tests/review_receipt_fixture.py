@@ -166,7 +166,7 @@ class ReceiptFixture(unittest.TestCase):
         with ledger.connect(self.sup.db) as con:
             row = con.execute('SELECT state, error, retry_at FROM runs WHERE id=?',
                               (self.run_id,)).fetchone()
-        return dict(zip(('state', 'error', 'retry_at'), row))
+        return dict(zip(('state', 'error', 'retry_at'), row, strict=False))
 
     def seat_used(self):
         return seat_holds.occupants(self.sup.db, REPO, 'reviewer')

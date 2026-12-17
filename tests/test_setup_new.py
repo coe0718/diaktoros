@@ -99,7 +99,7 @@ class TheWizard(wizard.Step):
 
     def test_the_same_loop_installed_and_held_by_someone_else_meanwhile_is_not_started(self):
         """It matches everything the read-back compares. Its owner is holding it."""
-        def other(argv=[]):
+        def other(argv=()):
             rc = setup_command._verb(*[part for part in argv if part != "--new"])
             self.assertEqual((rc, self.paused(), self.ran), (0, True, ["doctor", "selftest"]))
             self.ran.clear()
