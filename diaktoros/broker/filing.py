@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import sys
 
-from .. import broker, gh
+from .. import broker, gh, related_open
 
 
 # What a reviewer may file from its issue-tier findings (#247): a few short issues, each a title,
@@ -22,7 +22,8 @@ FILED_ISSUE_BODY_MAX = 6 * 1024
 def lineage_note(*, pr: int, head: str, depth: int, by: str = "the Diaktoros reviewer",
                  related: str = "") -> str:
     """The host's line under a filed issue: where it came from, and how deep the chain is;
-    ``related`` (``filing_match.related``, #2809) first, when this may be an issue already filed."""
+    ``related`` first: ``filing_match.related`` (#2809), when this may be an issue already filed
+    from the PR, and ``related_open`` (#487), the open issues a repository search found."""
     note = (f"\n\n{related}" if related else "") + (
             f"\n\n---\nFiled by {by} from PR #{pr} (head `{head[:7]}`). "
             f"Lineage depth {depth}.")
@@ -34,7 +35,9 @@ def lineage_note(*, pr: int, head: str, depth: int, by: str = "the Diaktoros rev
 
 def file_issue(loop: dict, *, repo: str, number: int, head: str, login: str, title: str,
                body: str, labels: list[str], depth: int, related: str = "") -> int:
-    """POST one issue as the reviewer (#247): its number, or raise. Title, body and labels only."""
+    """POST one issue as the reviewer (#247): its number, or raise. Title, body and labels only.
+    ``related`` gains the open issues a repository search ranks alike (#487)."""
+    related = related_open.with_line(loop, repo, title, body, related)
     payload = {"title": title, "labels": labels,
                "body": broker._signed(loop, body.strip() + lineage_note(pr=number, head=head,
                                                                  depth=depth, related=related),
@@ -91,6 +94,7 @@ def file_shadow_issue(loop: dict, *, repo: str, number: int, head: str, title: s
     header = (f"Found by a shadow review (`{model}`) of #{number} at `{head[:7]}`. The reviewer "
               "did not file it. A shadow review is a second model that writes nothing; the host "
               "filed this for it.\n\n")
+    related = related_open.with_line(loop, repo, title, body, related)        # #487
     return _file_as_reader(loop, repo=repo, number=number, head=head, title=title,
                            labels=[*labels, SHADOW_FOUND_LABEL], seat="shadow",
                            operation="file_shadow_issue",
@@ -112,6 +116,7 @@ def file_ruling_issue(loop: dict, *, repo: str, number: int, head: str, title: s
     header = (f"Follow-up to #{number}: a finding the adjudicator ruled valid but not blocking, "
               f"in its {verdict} ruling at `{head[:7]}`. The host filed it for the adjudicator, "
               "which writes nothing but its ruling.\n\n")
+    related = related_open.with_line(loop, repo, title, body, related)        # #487
     return _file_as_reader(loop, repo=repo, number=number, head=head, title=title,
                            labels=[*labels, ADJUDICATOR_FOUND_LABEL], seat="adjudicator",
                            operation="file_ruling_issue",
@@ -136,7 +141,17 @@ def _file_as_reader(loop: dict, *, repo: str, number: int, head: str, title: str
     # a timeout) into a retry, and a retry into a second copy of the issue.
     gh._LAST.unsent = False
     gh._LAST.status = None
-    result, why = broker._write(loop, f"/repos/{repo}/issues", method="POST", body=payload, login=login)
+    try:
+        result, why = broker._write(loop, f"/repos/{repo}/issues", method="POST", body=payload,
+                                    login=login)
+    except gh.GateBudgetSpent as exc:
+        # Raised before the request is built (``gh._budgeted``): nothing was sent, so the claim
+        # is released, not left to settle as an unknown POST (review of #3161, F1); ``budget``
+        # tells the sweep to stop there, as the overrun would have. An overrun after sending (a
+        # late failed answer) is not caught: the POST may have landed, so it stays unknown.
+        refused = broker.BrokerNotSent(f"not sent: {exc}")
+        refused.budget = True
+        raise refused from exc
     if (not isinstance(result, dict) or type(result.get("number")) is not int
             or result["number"] <= 0 or "pull_request" in result):
         if result is None and gh.last_unsent():

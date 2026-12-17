@@ -233,6 +233,8 @@ def _post(loop: dict, sup, row, filing, depth: int, log, send=_send_shadow,
                                         str(exc), MAX_ATTEMPTS)
         log(f"{what} issue for #{number} ({row['title']!r}) not filed, "
             + ("dropped" if state == "denied" else "retried next sweep") + f": {exc}")
+        if getattr(exc, "budget", False):    # the sweep's time ran out: it stops here (#3161 F1)
+            raise gh.GateBudgetExceeded(str(exc)) from exc
         return None, False
     except Exception as exc:
         why = f"POST outcome unknown: {type(exc).__name__}: {exc}"[:200]
