@@ -121,7 +121,9 @@ def section(results: dict[str, str]) -> str:
             "here counts as executed: cite the check. One skipped here too goes under "
             "`Not verified:`, and is not a block unless the requirement is that it runs. \"Could "
             "not run it here\" is never a finding by itself; the broker refuses a block that "
-            "rests on it for a test listed `ok`.\n")
+            "rests on it for a test listed `ok`. These results are read from the log's text, "
+            "which the tests themselves write to: a test can print a line that reads as a pass "
+            "(#2865), so a surprising `ok` is worth a look at the log.\n")
     text += f"- ok ({len(ok)}): " + ", ".join(ok[:OK_SHOWN]) + (
         f", and {len(ok) - OK_SHOWN} more" if len(ok) > OK_SHOWN else "") + "\n"
     if skipped:

@@ -226,6 +226,9 @@ def section(proof: dict | None) -> tuple[str, str]:
         note += (" A test module did not import on the base, so its tests ran nowhere there; that "
                  "counts as failing on the base. Check the cause: it should be what this PR adds, "
                  "not an unrelated import that breaks.")
+    if proof.get("from_text"):      # the macOS backend's runs (#2865)
+        note += (" These results were read from the tests' printed output, which a test can "
+                 "write to: a pass is what the output says, so read the test if it surprises you.")
     if proof.get("why"):
         note += f" Reason: {str(proof['why'])[:200]}."      # host words (``for_head``)
     if rows:

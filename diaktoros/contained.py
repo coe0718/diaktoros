@@ -398,21 +398,37 @@ def run(*, timeout: int = 180, **kwargs) -> subprocess.CompletedProcess:
         return _run(timeout=timeout, etc_dir=write_etc(Path(etc)), **kwargs)
 
 
-def _run(*, timeout: int, stop=None, **kwargs) -> subprocess.CompletedProcess:
+def _run(*, timeout: int, stop=None, stdin: bytes | None = None,
+         **kwargs) -> subprocess.CompletedProcess:
     """``stop``, when given, is a ``threading.Event``: once set, the sandbox's process group is
-    killed exactly as at the deadline and ``Stopped`` is raised (an operator's cancel, #1148)."""
+    killed exactly as at the deadline and ``Stopped`` is raised (an operator's cancel, #1148).
+    ``stdin``: bytes the sandboxed command reads on its standard input (a change proof's key,
+    #2865); without, it inherits the host's, as before."""
     # Parent environment is discarded, not merely filtered by a fragile denylist.
     home = str(Path(kwargs["home"]).resolve(strict=True))
     argv = command(**kwargs)
     return capture(argv, env={"PATH": LAUNCH_PATH, "HOME": home, "HERMES_HOME": home},
-                   timeout=timeout, stop=stop)
+                   timeout=timeout, stop=stop, stdin=stdin)
 
 
 def capture(argv: list[str], *, env: dict[str, str], timeout: int,
-            cwd: Path | None = None, stop=None) -> subprocess.CompletedProcess:
-    """Capture an already-contained command; this function supplies no sandbox."""
+            cwd: Path | None = None, stop=None,
+            stdin: bytes | None = None) -> subprocess.CompletedProcess:
+    """Capture an already-contained command; this function supplies no sandbox. ``stdin`` is
+    written to a pipe and closed before any output is read: it must fit the pipe (a key does)."""
     process = subprocess.Popen(argv, env=env, cwd=cwd, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, start_new_session=True)
+                               stderr=subprocess.PIPE, start_new_session=True,
+                               stdin=None if stdin is None else subprocess.PIPE)
+    if stdin is not None:
+        try:
+            process.stdin.write(stdin)
+        except BrokenPipeError:     # it exited without reading: its output says why
+            pass
+        finally:
+            try:
+                process.stdin.close()
+            except BrokenPipeError:
+                pass
     return capture_process(process, argv=argv, timeout=timeout, stop=stop)
 
 

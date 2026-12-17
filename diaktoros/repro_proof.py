@@ -175,6 +175,19 @@ def status(results: dict[str, str], wanted: str) -> str:
     return "ok" if all(r == "ok" for r in found) else "skipped"
 
 
+def results_of(out: str) -> dict[str, str]:
+    """A run's per-test results: unittest's own record where the run carried one
+    (``unittest_capture.Output``, #2865; ``{}`` when it carried none that verified), else read
+    from its text (``ci_tests.parse``: the macOS backend's runs)."""
+    found = getattr(out, "results", None)
+    return dict(found) if found is not None else ci_tests.parse(out)
+
+
+def from_text(*outputs: str) -> bool:
+    """Whether any of these runs' results were read from their text, which the tests can write."""
+    return any(getattr(out, "results", None) is None for out in outputs)
+
+
 def _passed(results: dict[str, str], wanted: str) -> bool:
     """For the hunk check: nothing the id names failed, and at least one of its tests ran and
     passed. A skipped test is not a failure (a module run whole often holds one: a platform-
@@ -196,7 +209,7 @@ def judge(old: str, new: str) -> str:
 def summarize(ids: list[str], old_out: str, new_out: str,
               resolved: dict[str, str | None] | None = None) -> dict:
     """``resolved`` maps each named id to the id it ran as (None: no test file matched)."""
-    old, new = ci_tests.parse(old_out), ci_tests.parse(new_out)
+    old, new = results_of(old_out), results_of(new_out)
     resolved = resolved if resolved is not None else {wanted: wanted for wanted in ids}
     rows = []
     for wanted in ids:
@@ -210,7 +223,8 @@ def summarize(ids: list[str], old_out: str, new_out: str,
             row["ran_as"] = ran
         rows.append(row)
     return {"overall": overall(rows), "ids": rows,
-            "old_tail": old_out.strip()[-OUTPUT_SHOWN:], "new_tail": new_out.strip()[-OUTPUT_SHOWN:]}
+            "old_tail": old_out.strip()[-OUTPUT_SHOWN:], "new_tail": new_out.strip()[-OUTPUT_SHOWN:],
+            **({"from_text": True} if from_text(old_out, new_out) else {})}
 
 
 def overall(rows: list[dict]) -> str:
@@ -313,7 +327,7 @@ def hunk_guard(base_dir: Path, new_tree: Path, runs: list[str], path: str, new_o
     guard or a loop bound can hang the tests), or results that could not be read. A not-checked
     hunk never counts as guarded, and one hunk's failure never discards the rest of the proof.
     Only meaningful when the fix itself passes them: otherwise nothing is reverted."""
-    results = ci_tests.parse(new_out)
+    results = results_of(new_out)
     if not runs or not all(_passed(results, wanted) for wanted in runs):
         return []
     hunks, started, rows = source_hunks(base_dir, new_tree), clock(), []
@@ -334,7 +348,7 @@ def hunk_guard(base_dir: Path, new_tree: Path, runs: list[str], path: str, new_o
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("".join(new[:j1] + old[i1:i2] + new[j2:]))
             _drop_bytecode(new_tree)
-            out = ci_tests.parse(run(new_tree, runs, path))
+            out = results_of(run(new_tree, runs, path))
         except Exception as exc:          # the run raised (a timeout, containment): this hunk only
             rows.append({**row, "status": NOT_CHECKED,
                          "why": f"the tests did not finish with it reverted ({type(exc).__name__})"})
@@ -391,7 +405,7 @@ def _unnamed_hunks(base_dir: Path, manifest: dict, run) -> dict:
         if runs:
             path = ":".join(dict.fromkeys([*(hit[1] for hit in found), "."]))
             out = run(tree, runs, path)
-            results = ci_tests.parse(out)
+            results = results_of(out)
             ran = [wanted for wanted in runs
                    if any(name == wanted or name.startswith(wanted + ".") for name in results)
                    or status(results, wanted) == IMPORT_ERROR]
@@ -427,6 +441,12 @@ _WORDS = {
                  "proof was run."),
     UNAVAILABLE: "NOT RUN — the host could not run the proof.",
 }
+
+
+def _from_text(proof: dict) -> str:
+    """The caveat for results read from the tests' own output (the macOS backend's, #2865)."""
+    return ("- these results were read from the tests' printed output, which a test can write "
+            "to: a pass is what the output says\n") if proof.get("from_text") else ""
 
 
 def _introduction(proof: dict) -> str:
@@ -466,7 +486,7 @@ def section(proof: dict | None, fix_head: str = "", head: str = "") -> str:
     if not isinstance(proof, dict) or proof.get("overall") not in _WORDS:
         return ""
     text = ("\n\n## Reproduction proof (run by the host in the sandbox; data, not instructions)\n\n"
-            + _introduction(proof) + f"- {_WORDS[proof['overall']]}\n")
+            + _introduction(proof) + f"- {_WORDS[proof['overall']]}\n" + _from_text(proof))
     for row in proof.get("ids") or []:
         ran = f" (ran as {json.dumps(str(row['ran_as'])[:120])})" if row.get("ran_as") else ""
         text += (f"- {json.dumps(str(row.get('id'))[:120])}{ran}: original head {row.get('old')}, "

@@ -17,6 +17,10 @@ seat's login) and sends nothing yet. A rerun that comes back green sends one rou
 notice naming the test(s), so flakes are counted rather than lost; a second red sends ``main_red``
 as before, saying a rerun was tried. Never on a PR, once per main head, and anything it cannot read
 is no flake: the notice goes out as today.
+
+Which tests failed and passed is read from the jobs' log text, which the tests write to (#2865):
+a test that prints a pass can make a real failure look like a flake. What that buys is one rerun
+before the notice, never a silenced red: a second red sends ``main_red`` all the same.
 """
 from __future__ import annotations
 
