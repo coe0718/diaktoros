@@ -71,6 +71,17 @@ runs ruff on a scratch tree, to show a finding fails the check and the harness e
 narrow. Without ruff those tests skip; the lint job sets `DIAKTOROS_REQUIRE_RUFF=1`, so there a
 missing ruff fails them.
 
+The same job runs [actionlint](https://github.com/rhysd/actionlint) over every workflow in
+`.github/workflows/` (#2690), with its shellcheck pass on, so a mistake in an expression, a
+`needs:` that names no job, or a shell bug in a `run:` block fails the PR instead of the run.
+Main has no findings and there is no baseline. The job downloads the pinned release named in
+[`ci.yml`](../.github/workflows/ci.yml), checks its SHA-256 before unpacking it, and fails if
+shellcheck is missing. Locally, with actionlint and shellcheck installed, run
+`actionlint -shellcheck "$(command -v shellcheck)"` from the checkout root.
+`tests/test_actionlint_job.py` runs the job's own command on fixture workflows to show each kind
+of mistake fails it; it skips without the tools, and the lint job sets
+`DIAKTOROS_REQUIRE_ACTIONLINT=1` so there a missing tool fails it.
+
 When an import is there on purpose but unused in its own file, say why on the line:
 `# noqa: F401 - <reason>` (a re-export, or a name tests patch through that module). On a
 multi-line import the `noqa` goes on the opening line. The only standing exemption is the
@@ -362,7 +373,7 @@ Enabling unattended fixer push is a separate policy decision with a documented P
 | Job | What it actually exercises |
 |---|---|
 | `tests` | Python 3.11/3.14 syntax and behavioral harness only |
-| `lint` | `ruff check .` with [`ruff.toml`](../ruff.toml)'s rules at a pinned ruff release; any finding fails it |
+| `lint` | `ruff check .` with [`ruff.toml`](../ruff.toml)'s rules at a pinned ruff release, and actionlint with shellcheck over the workflows at a pinned, checksum-verified release; any finding fails it |
 | `unit` | The leak-guarded unit suite sharded 3 ways across Python 3.11/3.14, with bubblewrap installed so the sandbox tests run; scheduled runs repeat boundary discovery |
 | `plugin-guard` | The Hermes install scanner at the pinned version; also Hermes `main` on scheduled/manual runs |
 | `plugin-validate` | Hermes's own catalog validation action against the manifest and the pinned Hermes checkout |
