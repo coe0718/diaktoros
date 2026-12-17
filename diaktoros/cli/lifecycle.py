@@ -722,8 +722,13 @@ def _restore_write(manifest: dict, archive: pathlib.Path, left: dict | None,
         return 2
     if snapshot:
         lines.append(f"restore: the install as it was is in {snapshot}")
-    backup.put_files(archive, manifest)
+    settled: list[str] = []
+    backup.put_files(archive, manifest, settled)
     lines.append(f"restore: {len(manifest['files'])} file(s) put back")
+    if settled:          # #1053: a turn the backup caught running; check it, never replay it
+        lines.append(f"restore: {len(settled)} run(s) in flight when the backup was taken are "
+                     "now uncertain — check each on GitHub before anything reposts it: "
+                     + ", ".join(settled[:10]) + (" …" if len(settled) > 10 else ""))
     if isinstance(manifest.get("migrating"), dict):
         migrate.keep_paused(manifest["migrating"])      # #1054: the pause these records need
         lines.append("restore: NOT FINISHED — the install is paused by the restored migration "

@@ -55,10 +55,11 @@ class ClaimReads:
     """The claim methods of :class:`~diaktoros.run_supervisor.turns.ClaimAndLaunch`."""
 
     def _claim(self):
-        # A migration holds the install (#431): no run starts under names being moved. The
-        # pending rows wait where they are; the worker that finds nothing here exits as usual.
+        # A migration holds the install (#431): no run starts under names being moved, nor
+        # while a backup copies it (#1053). The pending rows wait where they are; the worker
+        # that finds nothing here exits as usual.
         from ..state import migrate
-        if migrate.migrating() is not None:
+        if migrate.paused() is not None:
             return None
         # Code older than the install never claims (#1337): a process that loaded the plugin
         # before a reinstall leaves the pending rows to a worker on the installed code.

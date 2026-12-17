@@ -82,7 +82,7 @@ def _migration() -> dict | None:
     """The migration marker's facts, or ``None``; never raises (an unreadable check acts)."""
     try:
         from ..state import migrate
-        return migrate.migrating()
+        return migrate.paused()     # a backup's copy holds off too (#1053)
     except Exception as err:  # noqa: BLE001
         log(f"migration marker check failed: {type(err).__name__}: {err}")
         return None

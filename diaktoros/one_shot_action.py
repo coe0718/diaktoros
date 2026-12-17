@@ -491,8 +491,8 @@ def _drain_refusal(loop, seat, expected) -> str:
         return "no confirmed queue snapshot"
     if seat not in ("reviewer", "fixer"):
         return "unknown drain seat"
-    if migrate.migrating() is not None:
-        return "a migration holds the install"
+    if (held := migrate.paused()) is not None:          # or a backup's copy (#1053)
+        return f"{migrate.holder(held)} holds the install"
     armed, error = gate.hooks_read(loop)
     if armed:
         return ""
@@ -600,9 +600,11 @@ def _gate_unfinished(emit, args, payload, exc, started, what):
 
 def _review(loop, args, emit=print):
     from .state import migrate
-    if migrate.migrating() is not None:
-        # A migration holds the install (#431): no gate acts under names being moved.
-        emit(f"#{args.pr}: a migration holds the install — nothing started; ask again after it")
+    if (held := migrate.paused()) is not None:
+        # A migration holds the install (#431): no gate acts under names being moved; nor
+        # while a backup copies it (#1053).
+        emit(f"#{args.pr}: {migrate.holder(held)} holds the install — nothing started; ask "
+             "again after it")
         return 2
     pr = gh.pr(loop, args.pr)
     if not isinstance(pr, dict) or pr.get("number") != args.pr:

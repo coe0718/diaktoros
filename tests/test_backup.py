@@ -1040,6 +1040,8 @@ class LockInventory(unittest.TestCase):
     RUNTIME = {
         ("diaktoros.state.migrate", "lock_path", 'marker_path().with_suffix(".lock")'):
             "the migration marker's lock, in the home's state/ root",
+        ("diaktoros.state.backup_pause", "copying", 'f"{os.getpid()}-{token}.lock"'):
+            "a backup's copy lock (#1053), in backup-copying/ of the home's state/ root",
         ("diaktoros.seat_model", "profile_lock",
          'hashlib.sha256(home.encode()).hexdigest()[:24] + ".lock"'):
             "per-profile locks in the host's seat_locks directory",

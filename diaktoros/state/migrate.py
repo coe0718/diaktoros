@@ -88,6 +88,56 @@ def lock_path() -> pathlib.Path:
     return marker_path().with_suffix(".lock")
 
 
+def copy_locks() -> pathlib.Path:
+    """One lock file per backup copying the install, each held exclusive by its backup for the
+    copy (``backup_pause.copying``); a file no one holds is a crashed backup's, and means nothing."""
+    return marker_path().with_name("backup-copying")
+
+
+def backup_copying() -> dict | None:
+    """A copying backup's facts plus ``"backup": True`` while any backup holds its lock in
+    ``copy_locks`` (#1053), else None. A lock that cannot be asked counts as free: this check
+    never stops work on its own failure, as an unreadable gate check acts."""
+    folder = copy_locks()
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return None
+    for name in names:
+        try:
+            fd = os.open(folder / name, os.O_RDONLY)
+        except OSError:
+            continue
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                continue               # free: no backup holds it (closing releases it)
+            except BlockingIOError:
+                pass
+            except OSError:
+                continue
+            try:
+                facts = json.loads(os.pread(fd, 4096, 0) or b"{}")
+            except ValueError:
+                facts = None
+            return {**(facts if isinstance(facts, dict) else {}), "backup": True}
+        finally:
+            os.close(fd)
+    return None
+
+
+def paused() -> dict | None:
+    """What holds new work off now: the migration marker's facts (#431), else a backup copying
+    the install (#1053, ``backup_copying``); None when neither. ``describe`` words either."""
+    info = migrating()
+    return info if info is not None else backup_copying()
+
+
+def holder(info: dict | None) -> str:
+    """Who ``paused``'s answer says holds the install: "a backup" or "a migration"."""
+    return "a backup" if isinstance(info, dict) and info.get("backup") else "a migration"
+
+
 def _running() -> bool:
     """Whether a migrate holds the lock right now (#447): the lock, not a PID, says so. The probe is
     shared, so a backup's shared hold (#2322) never passes for a migrate's exclusive one."""
@@ -120,6 +170,8 @@ def describe(info: dict | None) -> str:
     since = info.get("started")
     when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(since)) if isinstance(
         since, (int, float)) else "an unknown time"
+    if info.get("backup"):
+        return f"a backup is copying the install (pid {info.get('pid')}, since {when})"
     if not dead(info):
         return f"`migrate` is running (pid {info.get('pid')}, since {when})"
     return (f"a `migrate` started {when} did not finish (pid {info.get('pid')} is gone): its "
