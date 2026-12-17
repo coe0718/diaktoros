@@ -4,6 +4,7 @@ each, with who made it and what could not be read."""
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import contextlib
 import pathlib
 import sqlite3
 import sys
@@ -134,7 +135,7 @@ class Facts(ts.Ledger):
                              [("agent", {}), ("human", {})])
             self.assertEqual(data["gaps"], ["no run ledger: agent work is told from the author "
                                             "alone, and turn counts are missing"])
-        with sqlite3.connect(self.db) as con:
+        with contextlib.closing(sqlite3.connect(self.db)) as con, con:   # closed, not only committed
             con.execute("DROP TABLE issue_fixes")
         with mock.patch.object(release_notes_who, "IN_BATCH", 1):     # two reads: said once
             older = self.collect()
