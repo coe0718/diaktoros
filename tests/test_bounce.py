@@ -496,7 +496,7 @@ class Gate(Home):
                 bounce.record_handoff(self.loop, WHERE, HEAD)
                 calls = []
 
-                def second_fails(*args, **kw):     # the statuses' read: `reason`, below
+                def second_fails(*args, calls=calls, fails=fails, **kw):     # the statuses' read: `reason`, below
                     calls.append(args)
                     if fails == "rows" and len(calls) > 1:
                         raise sqlite3.OperationalError("database is locked")

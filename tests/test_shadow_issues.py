@@ -19,7 +19,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_partial_view_no_approve as fixture  # noqa: E402
-from diaktoros import broker, config, gh, shadow_issues  # noqa: E402
+from diaktoros import broker, config, gh, related_open, shadow_issues  # noqa: E402
 from diaktoros.state import ledger  # noqa: E402
 from diaktoros.broker import filing as broker_filing  # noqa: E402
 from diaktoros.config import blocks  # noqa: E402
@@ -157,6 +157,9 @@ class TypeLabelRuleIsDocumented(unittest.TestCase):
 
 class FilePending(unittest.TestCase):
     def setUp(self):
+        # #487's related-issue search is its own read (tests/test_related_open.py): off here, so
+        # these fakes see only the filing's own calls.
+        self.enterContext(mock.patch.object(related_open, "line", return_value=""))
         import tempfile
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

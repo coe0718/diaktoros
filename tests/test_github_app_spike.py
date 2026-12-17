@@ -246,7 +246,7 @@ class PersonAuth(unittest.TestCase):
         for env, want in (({"SPIKE_PERSON_TOKEN": "dflt"}, "dflt"), ({}, "")):
             with self.subTest(env=env):
                 seen = {}
-                with mock.patch.object(spike, "run", side_effect=lambda s: seen.update(t=s.person_token)), \
+                with mock.patch.object(spike, "run", side_effect=lambda s, *, seen=seen: seen.update(t=s.person_token)), \
                         mock.patch.dict(spike.os.environ, env, clear=True):
                     spike.main(["--repo", "o/r", "--keys", "/k", "--app", "reader=1", "--app",
                                 "reviewer=2", "--app", "fixer=3"])

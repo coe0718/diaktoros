@@ -42,7 +42,7 @@ class Continue(Base):
         self.reviews = []
         self.writes = []
         self.ref_error = ""
-        for target, fake in (
+        for _target, fake in (
                 (gh, mock.patch.object(gh, "fetch", self.fetch)),
                 (gh, mock.patch.object(gh, "reviews_read", lambda loop, n, login=None:
                                        (self.reviews, ""))),

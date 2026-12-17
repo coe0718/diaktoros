@@ -195,7 +195,7 @@ class BudgetStopsPaging(unittest.TestCase):
             with self.subTest(budget=scope is not None):
                 pages = iter([(full(0), ""), ([item(1)], "")])
                 with (scope or mock.MagicMock()), \
-                        mock.patch.object(gh, "fetch", side_effect=lambda *a, **k: next(pages)):
+                        mock.patch.object(gh, "fetch", side_effect=lambda *a, pages=pages, **k: next(pages)):
                     issues, reason = gh.open_issues_read(LOOP, SINCE)
                 self.assertEqual((len(issues), reason), (101, ""))
 

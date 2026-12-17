@@ -153,7 +153,7 @@ class LedgerReadFails(replies.Replies):
         for failing in (1, 2, 3):           # 3: the old head read it again after the wakes
             calls = []
 
-            def flaky(*args):
+            def flaky(*args, calls=calls, failing=failing):
                 calls.append(1)
                 if len(calls) == failing:
                     raise RuntimeError("ledger unavailable")

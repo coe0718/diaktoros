@@ -351,6 +351,13 @@ files it as an issue itself, before submitting its review, instead of listing it
 - ends with a host-written line naming the PR it came from and its **lineage depth**: 1 for a
   finding on a person's PR, one more for a finding on a PR that fixed a filed issue. Past depth 1
   the issue says a person decides whether it goes back to the fixer.
+- links the open issues it may repeat (#487): before filing, the host runs one search of the
+  repository's open issues on the finding's title words and the file it cites first, and adds the
+  best three matches as "Open issues that may be related: #N, …". A person decides; nothing is
+  closed or merged, and a search that fails or finds nothing adds no line and files anyway. The
+  issues a shadow review or an adjudicator ruling asks for get the same line. The search is a
+  read as the reader, under GitHub's separate search limit (30 a minute), which never counts as
+  the reader's own limit.
 
 At most three per review, and one per title per PR, so a retried or later review never files the
 same finding twice. The review lists them under **Issues filed** with their numbers.

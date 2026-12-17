@@ -46,14 +46,14 @@ class Command(Layout):
         etc = self.etc()
         argv = contained.command(**self.dirs, entry=["/bin/true"], etc_dir=etc,
                                  checkout_writable=False)
-        binds = [(f, s, d) for f, s, d in zip(argv, argv[1:], argv[2:])
+        binds = [(f, s, d) for f, s, d in zip(argv, argv[1:], argv[2:], strict=False)
                  if f in ("--ro-bind", "--ro-bind-try", "--bind")]
         self.assertIn(("--ro-bind", str(etc), "/etc"), binds)
         # The staged /etc first, then the host's alternatives symlink farm onto its empty mount
         # point; no other bind targets anything under /etc, and none takes a host /etc source.
         self.assertLess(binds.index(("--ro-bind", str(etc), "/etc")),
                         binds.index(("--ro-bind-try", "/etc/alternatives", "/etc/alternatives")))
-        for flag, source, target in binds:
+        for _flag, source, target in binds:
             if target == "/etc" or target.startswith("/etc/"):
                 self.assertIn((source, target), {(str(etc), "/etc"),
                                                  ("/etc/alternatives", "/etc/alternatives")})

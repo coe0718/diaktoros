@@ -142,7 +142,8 @@ class InterruptedRouteStep(unittest.TestCase):
         Holds the reads left to skip; empty once one has failed."""
         subs, armed = routes.subs_path(), [skip]
         for method in ("read_text", "read_bytes"):
-            def read(path, *args, _real=getattr(pathlib.Path, method), **kwargs):
+            def read(path, *args, _real=getattr(pathlib.Path, method),   # noqa: B008  this turn's
+                     **kwargs):
                 if armed and path == subs and armed[0]:
                     armed[0] -= 1
                 elif armed and path == subs:

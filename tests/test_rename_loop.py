@@ -379,8 +379,8 @@ class Rename(fg.Base):
                 mock.patch.object(migrate, "shim_step", return_value=[]), \
                 mock.patch.object(migrate, "repo_step", return_value=[]), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
-            rc = cli.cmd_migrate(argparse.Namespace(dry_run=dry_run, rename_loop="one=two",
-                                                    admin_token="admin", *extra))
+            rc = cli.cmd_migrate(argparse.Namespace(*extra, dry_run=dry_run, rename_loop="one=two",
+                                                    admin_token="admin"))
         return rc, out.getvalue()
 
     def test_a_proven_rename_moves_everything_and_a_rerun_is_quiet(self):

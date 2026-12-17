@@ -28,7 +28,10 @@ TITLE, CITE, AGAIN, AGAIN_CITE, _ = matching.PAIRS[(2742, 2746)]     # a "band" 
 LINK = "May be the same finding as #"
 
 
-def reviewer_row(db, *, issue=None, at, place=filing_match.place(matching.body(CITE))):
+PLACE = filing_match.place(matching.body(CITE))
+
+
+def reviewer_row(db, *, issue=None, at, place=PLACE):
     """The reviewer's filing of ``TITLE`` at ``CITE``, recorded at ``at``; ``issue`` when posted."""
     with ledger.connect(db) as con:
         con.execute("INSERT INTO runs(id,delivery,repo,pr,head,seat,state,attempts,turn_key,"

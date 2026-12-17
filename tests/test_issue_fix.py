@@ -278,7 +278,7 @@ class Gate(Base):
                 self.live = issue(author=author, labels=())
                 said = []
                 with mock.patch.object(observer, "notify",
-                                       side_effect=lambda *a, **kw: said.append(kw["outcome"])):
+                                       side_effect=lambda *a, said=said, **kw: said.append(kw["outcome"])):
                     self.run_gate(self.labeled())
                 self.assertEqual(self.enqueued, [])
                 (line,) = [x for x in fix_hold.status_lines(self.loop, st) if "#12" in x]
@@ -365,7 +365,7 @@ class Gate(Base):
                 self.live = live
                 said = []
                 with mock.patch.object(observer, "notify",
-                                       side_effect=lambda *a, **kw: said.append(kw["outcome"])):
+                                       side_effect=lambda *a, said=said, **kw: said.append(kw["outcome"])):
                     fix_declined.declined(loop, 12, reason)
                 st = state_mod.state_for(loop)
                 entry = fix_declined.entries(st)[12]

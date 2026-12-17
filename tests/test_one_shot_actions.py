@@ -165,9 +165,9 @@ class ConfirmedActions(fixtures.Base):
                 with self.github() as wake:
                     preview = actions.plan(self.loop, "escalate", pr=7)
                     original = gate.breach
-                    def race(*args, **kwargs):
+                    def race(*args, original=original, change=change, **kwargs):
                         changed = False
-                        def current_pr(*a, **k):
+                        def current_pr(*a, change=change, **k):
                             nonlocal changed
                             # gate.breach calls this only from its locked current-head check.
                             if not changed:
@@ -187,7 +187,7 @@ class ConfirmedActions(fixtures.Base):
                             return original(*args, **kwargs)
                     rows = []
                     calls = 0
-                    def ledger_rows(*args):
+                    def ledger_rows(*args, change=change, rows=rows):
                         nonlocal calls
                         if change == "ledger" and calls == 2:
                             rows.append(("changed", "reviewer", fixtures.HEAD, "finished", "now"))

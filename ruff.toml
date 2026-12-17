@@ -1,13 +1,10 @@
 # CI's `lint` job runs `ruff check` with these rules and fails on any finding, so main stays at
 # zero: pyflakes (F), pycodestyle's import, statement and syntax checks (E4, E7, E9), and
-# flake8-bugbear (B, #3131) in the source.
+# flake8-bugbear (B, #3131), in the source and the tests alike.
 [lint]
 select = ["E4", "E7", "E9", "F", "B"]
 
 [lint.per-file-ignores]
-# Bugbear is on for the source first. The tests have 144 findings of their own, most of them
-# closures over a loop variable inside one iteration; they are the next slice of #3131.
-"tests/**" = ["B"]
 # The harness's area modules share fixture.py's namespace through `from .fixture import *`, on
 # purpose, so every name they use from it is a star-import name.
 "tests/harness/*.py" = ["F405"]

@@ -528,7 +528,7 @@ class FixerInstructions(unittest.TestCase):
         for role in ("fixer", "reviewer"):
             seen = {}
 
-            def run(**kw):
+            def run(*, seen=seen, **kw):
                 turn = Path(kw["client_code"]) / Path(broker_client.TURN_FILE).name
                 seen["turn"] = json.loads(turn.read_text()) if turn.exists() else None
                 seen["mode"] = turn.stat().st_mode & 0o777 if turn.exists() else None

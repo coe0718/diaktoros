@@ -282,7 +282,7 @@ class Routing(unittest.TestCase):
             with mock.patch.object(gate_reviewer.sys, "stdin", io.StringIO(json.dumps(payload))), \
                     mock.patch.object(gate_reviewer.gate, "context", return_value=(LOOP, None)), \
                     mock.patch.object(protection_event, "gate",
-                                      side_effect=lambda *a: handled.append(a)
+                                      side_effect=lambda *a, handled=handled: handled.append(a)
                                       or (_ for _ in ()).throw(SystemExit(0))), \
                     mock.patch.object(gate_reviewer, "decide") as decide, \
                     self.assertRaises(SystemExit):

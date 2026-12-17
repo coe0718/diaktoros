@@ -113,7 +113,7 @@ class Stats(Ledger):
                                False)
         lines = stats.text(report).splitlines()
         head = next(i for i, line in enumerate(lines) if line.startswith("seat") and "retried" in line)
-        cells = dict(zip(lines[head].split(), lines[head + 1].split()))
+        cells = dict(zip(lines[head].split(), lines[head + 1].split(), strict=False))
         self.assertEqual((cells["refused"], cells["failed"]), ("1", "2"), lines[head:head + 2])
         html = stats.as_html(report)
         self.assertIn("<th>refused</th>", html)

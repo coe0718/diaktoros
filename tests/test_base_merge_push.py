@@ -119,7 +119,7 @@ class MergeOnlyUndecided(NotPushed, tbm.Base):
                             (self.OLD, "changes are requested at the head, read again before the "
                              "push")):
             with self.subTest(answer=answer), self.lookup(), \
-                    during_merge(lambda: setattr(self, "answer", answer)), \
+                    during_merge(lambda *, answer=answer: setattr(self, "answer", answer)), \
                     mock.patch.object(base_merge, "log") as log:
                 self.answer = ""
                 self.assertEqual(self.update(), "")
@@ -216,7 +216,7 @@ class LateRuling(NotPushed, tbm.RuledBase):
         for state in ("posting", "uncertain"):
             with self.subTest(state):
                 self.settle()
-                with during_merge(lambda: self.rows[0].__setitem__("dismiss", state)), \
+                with during_merge(lambda *, state=state: self.rows[0].__setitem__("dismiss", state)), \
                         mock.patch.object(base_merge, "log") as log:
                     self.assertEqual(self.update(), "")
                 self.assert_not_pushed()

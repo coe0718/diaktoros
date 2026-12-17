@@ -553,7 +553,9 @@ with the read token outside `gh`) is counted the same way (#1787).
 
 Beside each login it shows the newest rate-limit figure GitHub sent it (used, limit, reset). A
 GitHub figure well past the host's **spent** count means the same credential is spending
-somewhere else.
+somewhere else. The issue searches a filing makes (`/search/issues`, #487) are counted as calls,
+but their figure is GitHub's separate search limit (30 a minute), so it is never shown here or
+taken as the login's limit being spent.
 
 Calls made as a GitHub App itself, with its JWT (minting an installation token, reading the App),
 are listed under `<login> (App JWT)`. GitHub keeps them in a rate-limit bucket of their own, apart

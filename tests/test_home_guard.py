@@ -355,7 +355,7 @@ class RealHomeWrites(unittest.TestCase):
     def test_anywhere_under_the_real_home_is_refused_not_only_its_hermes(self):
         for where in ("projects/x/state", "projects/x/.hermes", "."):
             with self.subTest(where):
-                self.assert_refused(lambda: config.state_dir({"state_dir": str(self.real / where)}))
+                self.assert_refused(lambda *, where=where: config.state_dir({"state_dir": str(self.real / where)}))
 
     def test_env_overrides_of_hermes_home_paths_are_refused(self):
         for var, resolve, target in (
@@ -764,7 +764,7 @@ class NoRealGitHub(unittest.TestCase):
                       subprocess.CompletedProcess([], 128, f"{clone / 'remote.git'}\n", "fatal")):
             ran = []
 
-            def stub_git(*args, **kwargs):
+            def stub_git(*args, ran=ran, probe=probe, **kwargs):
                 ran.append(args[0])
                 return probe if args[0] == "ls-remote" else subprocess.CompletedProcess(args, 0, "", "")
             with mock.patch.object(isolation, "_git", stub_git):

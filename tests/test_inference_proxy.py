@@ -345,7 +345,7 @@ class TransportTests(unittest.TestCase):
         """Live #327: Hermes asked for more output than the cap and the proxy refused the whole
         request (`invalid output token limit`), killing the turn. Every mode now clamps; only a
         malformed limit is refused."""
-        for mode, path, field in (('chat_completions', '/v1/chat/completions', 'max_tokens'),
+        for mode, _path, field in (('chat_completions', '/v1/chat/completions', 'max_tokens'),
                                   ('chat_completions', '/v1/chat/completions',
                                    'max_completion_tokens'),
                                   ('codex_responses', '/v1/responses', 'max_output_tokens')):

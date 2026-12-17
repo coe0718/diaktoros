@@ -395,8 +395,11 @@ class GateFailureTest(unittest.TestCase):
                     patch2 = mock.patch.object(gate_failures, "_write_copy", side_effect=boom)
                 else:
                     patch2 = mock.patch.object(gate_failures, "_noop", create=True)
-                with patch, patch2, self.assertRaises(Exception):
+                with patch, patch2, self.assertRaises(
+                        (OSError, gate_failures.LedgerUnreadable)) as raised:
                     ledger.record("k1", {"gate": "gate_reviewer", "pr": 7}, "{}")
+                # The crash itself, or the refusal it caused: not some other error.
+                self.assertIn(boom, (raised.exception, raised.exception.__cause__))
                 # Nothing lost: the original still sits where it was, byte for byte.
                 self.assertEqual(ledger.path.read_text(), self.GARBAGE)
                 self.assertLessEqual(len(self.corrupt_copies()), 1)

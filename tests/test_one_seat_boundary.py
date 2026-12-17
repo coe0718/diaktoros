@@ -125,7 +125,7 @@ class Boundary(unittest.TestCase):
     def test_no_fixer_operation_is_authorized_and_nothing_is_read_to_say_so(self):
         for operation in ("push", "request_review", "answers"):
             with self.subTest(operation=operation):
-                self.assertEqual(self.denied(lambda: self.write("fixer", operation)),
+                self.assertEqual(self.denied(lambda *, operation=operation: self.write("fixer", operation)),
                                  "this loop has no fixer seat")
         self.assertEqual(self.denied(lambda: issue_prs.authorize_issue_fix(
             self.loop, repo=REPO, number=7)), broker.NO_FIXER)
