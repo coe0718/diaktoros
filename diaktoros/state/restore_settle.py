@@ -81,8 +81,9 @@ def queued_but_finished(ledger: pathlib.Path, loops: list[dict]) -> list[str]:
     the same repo, PR and seat: the archive's queue and ledger are a moment apart. Reported, not
     removed: whether to run it again is the operator's call."""
     from .. import state as state_mod
+    from .ledger import read_only
     try:
-        con = sqlite3.connect(f"file:{ledger}?mode=ro", uri=True, timeout=LOCK_WAIT_S)
+        con = read_only(ledger)
     except sqlite3.Error:
         return []
     lines = []
@@ -111,3 +112,32 @@ def queued_but_finished(ledger: pathlib.Path, loops: list[dict]) -> list[str]:
     finally:
         con.close()
     return lines
+
+
+def settled_lines(settled: list[dict], lines: list[str]) -> list[dict]:
+    """Append a line per settled run to ``lines``; return the ones an operator must settle."""
+    from .. import config, seat_holds
+    db = config.host_path("ledger")
+    held = [run for run in settled if not run["readback"]]
+    for run in settled:
+        where = f"{run['repo']}#{run['pr']} ({run['seat']})"
+        if run["readback"]:
+            lines.append(f"restore: run {run['id']} for {where} was in flight when the backup was "
+                         "taken: now uncertain; the watchdog reads its review back on GitHub "
+                         "and settles it")
+        else:
+            lines.append(f"restore: run {run['id']} for {where} was in flight when the backup was "
+                         "taken: now uncertain and holding its seat. Check what it wrote on "
+                         "GitHub, then: " + seat_holds.SETTLE.format(db=db, run=run["id"]))
+    return held
+
+
+def held_warning(held: list[dict]) -> list[str]:
+    """``restore``'s last line while any settled run holds its seat (``settled_lines``), so a
+    restored host that runs nothing more in a seat says so loudly; none otherwise."""
+    if not held:
+        return []
+    seats = sorted({f"{run['repo']} {run['seat']}" for run in held})
+    return [f"restore: ACTION NEEDED — {len(held)} uncertain run(s) hold their seats "
+            f"({', '.join(seats)}): nothing more runs in those seats until each is settled "
+            "with the command printed above for it"]

@@ -714,7 +714,6 @@ def _restore_write(manifest: dict, archive: pathlib.Path, left: dict | None,
                    lines: list[str]) -> int:
     """``_restore``'s writes, in order, under the install lock its caller holds."""
     from ..state import backup, migrate, restore_settle
-    from . import restore_report
     with backup.nothing_written():                     # #2594 review: no live write yet
         snapshot = backup.existing(manifest) and _pre_restore_snapshot(
             left, frozenset(f["path"] for f in manifest["files"]))
@@ -725,7 +724,7 @@ def _restore_write(manifest: dict, archive: pathlib.Path, left: dict | None,
     settled: list[dict] = []
     backup.put_files(archive, manifest, settled)
     lines.append(f"restore: {len(manifest['files'])} file(s) put back")
-    held = restore_report.settled_lines(settled, lines)     # #1053: checked, never replayed
+    held = restore_settle.settled_lines(settled, lines)     # #1053: checked, never replayed
     lines += restore_settle.queued_but_finished(config.host_path("ledger"), config.all_loops())
     if isinstance(manifest.get("migrating"), dict):
         migrate.keep_paused(manifest["migrating"])      # #1054: the pause these records need
@@ -742,7 +741,7 @@ def _restore_write(manifest: dict, archive: pathlib.Path, left: dict | None,
                                SHIM.format(watchdog=watchdog), dry_run=False)
     lines += _restore_cron(manifest.get("cron"))
     lines += migrate.doctor_step(loops)
-    lines += restore_report.held_warning(held)          # last, so it is the line read
+    lines += restore_settle.held_warning(held)          # last, so it is the line read
     print("\n".join(lines))
     return 1 if any(word in line for line in lines
                     for word in ("REFUSED", "NOT rewritten", "NOT FINISHED", "ACTION NEEDED")) \
