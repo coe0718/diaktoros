@@ -90,14 +90,30 @@ class SharedReads(ts.Ledger):
                 self.assertEqual(fixes["outcomes"]["unknown"], 2)
                 self.assertEqual((found["fixed"], found["partial"]), (0, True))
 
-    def test_each_section_keeps_its_own_cap_and_a_pr_one_skipped_is_read_for_the_other(self):
+    def test_at_the_cap_a_shared_pr_is_asked_once_and_a_skipped_one_is_read_for_the_other(self):
+        # Review of #3164, F1: sharing and the two caps together. 603's fix is now proposed in
+        # the window too, last, so the fixes meet it third. At a cap of 2 the fixes read 650
+        # and 601 and skip 603; shadow-found reads 601 and 603, exactly its cap. 601 is in
+        # both and asked once; 603, skipped by the fixes, is still read for shadow-found.
+        self.proposal(503, "pr", 603, NOW - 100)
+        with mock.patch.object(stats, "FIX_READS_MAX", 2):
+            self.assertEqual(self.apart()[2], {650: 1, 601: 2, 603: 1})      # before: 601 twice
+            self.assertEqual(self.same_sections(), {650: 1, 601: 1, 603: 1})
+            fixes, found, _ = self.report()
+        self.assertEqual((fixes["outcomes"]["open"], fixes["outcomes"]["merged"],
+                          fixes["outcomes"]["unknown"], fixes["outcomes"]["closed"],
+                          fixes["partial"]), (1, 2, 1, 0, True))       # 603 unread there: unknown
+        self.assertEqual((found["filed"], found["fixed"], found["partial"]), (3, 2, False))
+        self.states[603] = "merged"                  # and what shadow-found read of 603 counts
+        with mock.patch.object(stats, "FIX_READS_MAX", 2):
+            fixes, found, asked = self.report()
+        self.assertEqual((found["fixed"], fixes["outcomes"]["unknown"], asked[603]), (3, 1, 1))
+        # Tighter caps, where the two sections read different PRs: each still has its own.
         with mock.patch.object(stats, "FIX_READS_MAX", 1):
-            # The fixes read 650 and skip 601 at their cap; shadow-found reads 601 (and skips
-            # 603 at its own). 601 skipped there is not "read as unknown" here.
-            self.assertEqual(self.same_sections(), {650: 1, 601: 1})
+            self.assertEqual(self.same_sections(), {650: 1, 601: 1})   # fixes: 650; shadow: 601
             fixes, found, _ = self.report()
         self.assertEqual((fixes["outcomes"]["open"], fixes["outcomes"]["unknown"],
-                          fixes["partial"]), (1, 2, True))
+                          fixes["partial"]), (1, 3, True))
         self.assertEqual((found["fixed"], found["partial"]), (2, True))
         with mock.patch.object(stats, "FIX_READS_MAX", 0):                # both at the cap
             self.assertEqual(self.same_sections(), {})
