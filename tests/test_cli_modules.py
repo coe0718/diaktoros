@@ -68,7 +68,8 @@ class Split(unittest.TestCase):
             for command in (n for n in dir(module) if n.startswith("cmd_")):
                 verb = command[4:].replace("_", "-")
                 with self.subTest(verb=verb):
-                    self.assertIs(verbs[verb].get_default("func"), getattr(module, command))
+                    # behind the named-launch refusal (#2944, test_named_launch)
+                    self.assertIs(verbs[verb].get_default("func").__wrapped__, getattr(module, command))
 
     def test_shared_helpers_have_one_binding(self):
         # cli calls them as cli_common.<name>: a second binding in cli would let a test's patch
