@@ -41,8 +41,13 @@ class Said(unittest.TestCase):
         self.state = mock.MagicMock()
         for step in ("locked", "release_if", "breach_resume", "github_failure_record"):
             getattr(self.state, step).side_effect = Boom()
-        self.state.note.side_effect = self.noted.append
+        self.state.note.side_effect = self.note
         self.enterContext(mock.patch("diaktoros.state.state_for", return_value=self.state))
+
+    def note(self, message, *, wait_s):
+        """The loop's log, as ``lost`` must call it: with the bound on its wait (#3159 F2)."""
+        self.assertEqual(wait_s, util.LOST_NOTE_WAIT_S)
+        self.noted.append(message)
 
     def lost(self, what: str) -> None:
         """Exactly that one line, with the error's type and none of its text: in the log, and

@@ -303,6 +303,9 @@ def now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+LOST_NOTE_WAIT_S = 1.0     # the longest ``lost`` waits for a loop's log lock
+
+
 def lost(what: str, exc: BaseException, where=None) -> None:
     """Say that something best-effort was lost, where the code went on without it (#3131).
 
@@ -315,7 +318,9 @@ def lost(what: str, exc: BaseException, where=None) -> None:
     or its ``LoopState``), to that loop's own log, ``watchdog.log``, through ``LoopState.note``: Hermes
     discards the stderr of a script that exits 0, which is every gate that answers and the
     sweep, so the first alone is not seen there (#3159 review F1). ``note`` takes its own leaf
-    lock, so it is still written when what failed was the state lock.
+    lock, so it is still written when what failed was the state lock. It waits for that lock
+    ``LOST_NOTE_WAIT_S`` at most and then drops the line: a stalled log writer must not hold
+    up the gate or the cleanup this is called from (F2).
 
     It never raises, since its callers are the places that must not."""
     line = f"{what}: {type(exc).__name__}"
@@ -328,7 +333,7 @@ def lost(what: str, exc: BaseException, where=None) -> None:
             if not callable(getattr(where, "note", None)):
                 from . import state                  # lazy: state imports this module
                 where = state.state_for(where)
-            where.note(f"lost: {line}")
+            where.note(f"lost: {line}", wait_s=LOST_NOTE_WAIT_S)
     except Exception:  # noqa: S110  nowhere left to say so
         pass
 

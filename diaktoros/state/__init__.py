@@ -396,14 +396,17 @@ class LoopState(Breaches, FixAsks):
         finally:
             os.close(fd)
 
-    def note(self, message: str) -> None:
+    def note(self, message: str, wait_s: float | None = None) -> None:
+        """Append a line to the loop's log. Never raises. ``wait_s`` bounds the wait for the
+        log's lock: past it the line is dropped, for a caller that must not be held up by a
+        stalled log writer (``util.lost``, #3159 review F2). None waits, as every other does."""
         try:
             hostdirs.ensure(self.dir)
             if len(message) > LOG_LINE_MAX:
                 message = message[:LOG_LINE_MAX] + "...[truncated]"
             # The append and the prune's read-and-replace are one step to every other writer:
             # a line appended between the prune's read and its replace would be lost (#732).
-            with self._log_lock():
+            with self._log_lock(wait_s):
                 with self.log.open("a") as fh:
                     fh.write(f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {message}\n")
                 self._prune_log()
@@ -411,12 +414,21 @@ class LoopState(Breaches, FixAsks):
             pass
 
     @contextlib.contextmanager
-    def _log_lock(self):
+    def _log_lock(self, wait_s: float | None = None):
         """Serialize ``note`` across processes. A leaf lock of its own, never the state lock:
-        ``note`` is called from inside ``locked()`` sections and must not wait on others."""
+        ``note`` is called from inside ``locked()`` sections and must not wait on others.
+        With ``wait_s``, raises BlockingIOError when the lock is not had within it."""
         fd = os.open(self.dir / LOG_LOCK, os.O_CREAT | os.O_RDWR, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            give_up = None if wait_s is None else time.monotonic() + wait_s
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | (0 if give_up is None else fcntl.LOCK_NB))
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= give_up:
+                        raise
+                    time.sleep(0.02)
             yield
         finally:
             os.close(fd)  # closing releases the flock
