@@ -269,10 +269,9 @@ hermes dk start
   changed. Each is shown before it runs and is given the terminal. The wizard passes the name and nothing else, writes no file
   in a profile, and does not see what you type there. Say no, or if a command fails, and it
   prints the commands to run by hand. This is offered only at the keyboard: with `--yes`, or
-  for a profile given as `--reviewer-profile`, the missing model is reported as before. It is
-  also not offered when the wizard was started from a named Hermes profile (`hermes -p X dk
-  start`): Hermes would make the profile somewhere Diaktoros does not look, so it says that
-  and asks you to start it from the default profile (`hermes -p default dk start`).
+  for a profile given as `--reviewer-profile`, the missing model is reported as before.
+  Started from a named Hermes profile (`hermes -p X dk start`), it works the same: Diaktoros
+  reads profiles under Hermes's root, where Hermes makes them (#2944).
 - **A run that stopped short is picked up next time.** Once the pull request has been read,
   the wizard keeps the repository, the pull request's number and a reviewer profile's name
   if you named one, in a file of its own beside its other state under the Hermes home
