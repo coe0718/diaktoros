@@ -71,11 +71,11 @@ jobs:
     needs: a
     runs-on: ubuntu-24.04
     steps:
-      - run: echo done
+      - run: echo finished   # not "echo done": shellcheck reads "done" as a keyword (SC1010)
 """
 MISTAKES = {
     "undefined needs": CLEAN.replace("needs: a", "needs: missing"),
-    "bad expression": CLEAN.replace("echo done", "echo ${{ github.no_such_thing( }}"),
+    "bad expression": CLEAN.replace("echo finished", "echo ${{ github.no_such_thing( }}"),
     "unquoted variable (shellcheck)": CLEAN.replace('echo "$GITHUB_SHA"', "ls $GITHUB_SHA"),
 }
 
