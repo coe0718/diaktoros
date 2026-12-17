@@ -176,11 +176,17 @@ jobs:
       # -v names every test, so a skip in the log says which test and why; the loop reads these
       # lines as per-test evidence (diaktoros/ci_tests.py).
       - name: Boundary tests (broker, push, fetch, proxy, supervisor, sandbox)
-        run: python tests/leakguard.py -v $(python tests/shard.py 3 ${{ matrix.shard }})
+        run: |
+          mapfile -t modules < <(python tests/shard.py 3 ${{ matrix.shard }})
+          [ "${#modules[@]}" -gt 0 ] || { echo "shard ${{ matrix.shard }} has no modules"; exit 1; }
+          python tests/leakguard.py -v "${modules[@]}"
       # Scheduled runs repeat the shard: a second pass doubles the chance to catch a timing flake.
       - name: Boundary tests, second pass (scheduled only)
         if: github.event_name == 'schedule'
-        run: python tests/leakguard.py $(python tests/shard.py 3 ${{ matrix.shard }})
+        run: |
+          mapfile -t modules < <(python tests/shard.py 3 ${{ matrix.shard }})
+          [ "${#modules[@]}" -gt 0 ] || { echo "shard ${{ matrix.shard }} has no modules"; exit 1; }
+          python tests/leakguard.py "${modules[@]}"
 
   # Hermes blocks an install whose scan verdict is "dangerous", and --force cannot override it
   # (#37: the plugin passed every test here and still could not be installed). Scan each change
@@ -303,9 +309,11 @@ jobs:
       - name: Put the pinned Hermes on the interpreter's path
         run: |
           pip install -q "croniter==6.0.0" "ruamel.yaml==0.18.16"
-          echo "PYTHONPATH=$GITHUB_WORKSPACE/hermes" >> "$GITHUB_ENV"
-          echo "HERMES_AGENT_SOURCE=$GITHUB_WORKSPACE/hermes" >> "$GITHUB_ENV"
-          echo "DIAKTOROS_REQUIRE_HERMES_SOURCE=1" >> "$GITHUB_ENV"
+          {
+            echo "PYTHONPATH=$GITHUB_WORKSPACE/hermes"
+            echo "HERMES_AGENT_SOURCE=$GITHUB_WORKSPACE/hermes"
+            echo "DIAKTOROS_REQUIRE_HERMES_SOURCE=1"
+          } >> "$GITHUB_ENV"
       # Fail here rather than quietly re-running the standalone mode under a different name.
       - name: Confirm the suite will run in the installed mode
         run: python -c "import hermes_cli; print('installed mode:', hermes_cli.__file__)"
