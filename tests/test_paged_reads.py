@@ -76,6 +76,14 @@ PAGED_BY_HAND = {
     "diaktoros/stats.py::github::/repos/{}/pulls?state=all&sort=created&direction=desc"
     "&per_page=100&page={}":
         "pages newest first until the window ends; past GITHUB_PAGES_MAX it says 'capped'",
+    "diaktoros/release_notes.py::_listed::/repos/{}/pulls?state=closed&sort=updated"
+    "&direction=desc&per_page=100&page={}":
+        "pages newest-updated first until every commit of the range is matched, the list is "
+        "older than the tag, or PR_PAGES_MAX; a failed page and a PR never found are in the "
+        "draft's gaps, and the PR is then read on its own (#3154)",
+    "diaktoros/release_notes.py::_range::/repos/{}/compare/{}...{}?per_page=100&page={}":
+        "pages to total_commits within COMPARE_PAGES_MAX; fewer commits than total_commits is "
+        "a gap that names where the notes stop (#3154)",
     "diaktoros/trace.py::fetch_delivery::{}?per_page=100&page={}":
         "searches MAX_DELIVERY_PAGES pages per hook and says that bound when nothing matched",
     "diaktoros/cli/lifecycle.py::_hook_find_command::repos/{}/hooks?per_page=100":

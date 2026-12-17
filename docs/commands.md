@@ -91,6 +91,7 @@ shared rules. Tables inside `flags:` markers are generated; implementation cavea
 | see what a loop did this week, and how long turns took | [`stats`](#stats) |
 | see which GitHub calls spend the rate limit | [`calls`](#calls) |
 | get the digest across all loops (reviews, rounds, trends, stuck PR) | [`report`](#report) |
+| draft release notes from what merged since a tag | [`release`](#release) |
 | install a loop | [`setup`](#setup) (guided), or [`init`](#init) (flag by flag) |
 | make the loop's GitHub Apps, one click each | [`create-apps`](#create-apps) |
 | check an install before going live | [`doctor`](#doctor), [`selftest`](#selftest) |
@@ -685,6 +686,50 @@ not recorded.
 | `--loop` | `LOOP` |  | one loop id (default: every configured loop) |
 | `--since` | `SINCE` | `7d` | window start: 7d, 24h or a date like 2026-09-28 (default 7d) |
 | `--json` |  |  | print the data as JSON |
+<!-- /flags -->
+
+---
+
+## release
+
+```
+hermes dk release --since v0.7.0
+```
+
+A draft of release notes from what merged since a tag. It prints and does nothing else: no
+tag, release, comment or post is made, and there is no flag that makes one. GitHub is read as
+the loop's reader, and the run ledger is opened read-only.
+
+What it reads, and what it says:
+
+- **The range** is what landed on the target since the tag (`--to`, default the default
+  branch's head): each pull request once, whether it was merged or squashed, and each commit
+  pushed with no pull request, under its own heading. The top says whether the tag is a
+  published release, a prerelease, a draft or only a tag, and that the target is not a release.
+- **Kinds** come from explicit marks only: a `breaking` label, `BREAKING CHANGE` in the
+  description or `!:` in the title; then the `enhancement`, `bug` and `documentation` labels.
+  Within a kind, pull requests are grouped by the title's prefix before its first colon.
+- **A revert and what it reverts,** both in the range, are listed together and not counted as
+  changes. A backport is marked as one.
+- **Who made it,** with the evidence: an agent is one of the loop's own accounts, or a pull
+  request the ledger records the loop's issue fixer opening; a bot is what GitHub marks one;
+  any other author is a person; no author read is unattributed. The loop's turns on each pull
+  request are counts from the ledger. No review, finding or prompt text leaves it.
+- **Gaps** lists everything that could not be read: a pull request a commit names that the
+  listing did not give, a page that failed, a missing or older ledger. Nothing is guessed.
+
+`--announce` prints a few lines made from the same counts. `--format json` prints the facts.
+Not in the draft yet: new commands and settings found from the docs, and benchmark results;
+it shows only what a pull request marks.
+
+<!-- flags:release -->
+| flag | value | default | what it does |
+| --- | --- | --- | --- |
+| `--loop` | `LOOP` |  | loop id (default: the only configured loop) |
+| `--since` | `TAG` | **required** | the last release's tag, such as v0.7.0 |
+| `--to` | `REF` |  | where the notes end: a branch, tag or commit (default: the default branch's head) |
+| `--format` | `markdown` \| `json` | `markdown` | markdown to edit and paste, json for tools (default markdown) |
+| `--announce` |  |  | print a few lines for an announcement instead, from the same counts |
 <!-- /flags -->
 
 ---

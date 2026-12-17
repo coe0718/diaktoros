@@ -1,0 +1,105 @@
+"""A repository's history and GitHub's answers about it, for the release-notes tests (#3154).
+
+``History`` holds a first-parent chain of commits and the pull requests behind them, and
+answers the GETs ``release_notes.collect`` makes: the tag, its release, the default branch,
+the compare range (paged) and the closed pull requests (paged), plus one PR on its own. Every
+path asked is kept in ``asked``.
+"""
+from __future__ import annotations
+
+import re
+
+REPO = "acme/widgets"
+TAG = "v1.0.0"
+
+
+def sha(n: int) -> str:
+    return f"{n:040x}"
+
+
+class History:
+    def __init__(self):
+        self.commits = [{"sha": sha(1), "parents": [], "commit": {"message": "base"}}]
+        self.pulls: dict = {}          # number -> PR payload
+        self.unlisted: set = set()     # PRs the closed list leaves out
+        self.unreadable: set = set()   # PRs whose own read fails
+        self.release = {"draft": False, "prerelease": False,
+                        "published_at": "2026-11-24T01:50:39Z"}
+        self.releases: dict = {}       # other tags' releases
+        self.fail: set = set()         # path prefixes that fail
+        self.asked: list = []
+        self.listing_order = None      # a fixed order for the closed list, when set
+        self.old = 0                   # closed PRs last updated before the tag, after the rest
+
+    # -- building ---------------------------------------------------------------------------
+    def commit(self, subject: str, *, login: str = "bob", extra_parent: bool = False) -> str:
+        """A commit on the target itself. ``extra_parent``: a merge commit, whose second
+        parent (the PR's own commit) is in the range too, off the first-parent chain."""
+        number = len(self.commits) + 1
+        parents = [{"sha": self.commits[-1]["sha"]}]          # as GitHub gives them
+        if extra_parent:
+            side = {"sha": sha(1000 + number), "parents": [dict(parents[0])],
+                    "commit": {"message": "the pull request's own commit"},
+                    "author": {"login": login}}
+            self.side = getattr(self, "side", []) + [side]
+            parents.append({"sha": side["sha"]})
+        self.commits.append({"sha": sha(number), "parents": parents,
+                             "commit": {"message": subject + "\n\nbody"},
+                             "author": {"login": login} if login else None})
+        return sha(number)
+
+    def pull(self, number: int, title: str, *, author: str = "alice", labels=(), body: str = "",
+             merge: bool = False, bot: bool = False, subject: str | None = None) -> dict:
+        """A merged PR and its commit on the target: a squash, or with ``merge`` a merge."""
+        subject = subject or (f"Merge pull request #{number} from x/y" if merge
+                              else f"{title} (#{number})")
+        at = self.commit(subject, login=author, extra_parent=merge)
+        self.pulls[number] = {
+            "number": number, "title": title, "body": body, "merge_commit_sha": at,
+            "merged_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z",
+            "user": {"login": author, "type": "Bot" if bot else "User"} if author else None,
+            "labels": [{"name": name} for name in labels]}
+        return self.pulls[number]
+
+    # -- answering --------------------------------------------------------------------------
+    def get(self, path: str):
+        self.asked.append(path)
+        if any(path.startswith(prefix) for prefix in self.fail):
+            return None, "HTTP 502"
+        rest = path[len(f"/repos/{REPO}"):]
+        if rest == "":
+            return {"default_branch": "main"}, ""
+        if rest == f"/git/ref/tags/{TAG}":
+            return {"object": {"sha": sha(1)}}, ""
+        if rest.startswith("/git/ref/tags/"):
+            return None, "HTTP 404"
+        if rest.startswith("/releases/tags/"):
+            tag = rest.rsplit("/", 1)[1]
+            release = self.release if tag == TAG else self.releases.get(tag)
+            return (release, "") if release else (None, "HTTP 404")
+        match = re.match(r"/compare/.*\?per_page=100&page=(\d+)\Z", rest)
+        if match:
+            ranged = getattr(self, "side", []) + self.commits[1:]
+            start = (int(match.group(1)) - 1) * 100
+            return {"total_commits": getattr(self, "total", len(ranged)),
+                    "merge_base_commit": {"sha": sha(1), "commit": {"committer": {
+                        "date": "2026-11-24T00:00:00Z"}}},
+                    "commits": ranged[start:start + 100]}, ""
+        match = re.match(r"/pulls\?state=closed.*&page=(\d+)\Z", rest)
+        if match:
+            listed = [pr for n, pr in sorted(self.pulls.items(), reverse=True)
+                      if n not in self.unlisted]
+            if self.listing_order:
+                listed = [self.pulls[n] for n in self.listing_order]
+            listed += [{"number": 5000 + n, "merged_at": "2026-10-01T00:00:00Z",
+                        "merge_commit_sha": sha(5000 + n), "updated_at": "2026-10-01T00:00:00Z"}
+                       for n in range(self.old)]
+            start = (int(match.group(1)) - 1) * 100
+            return listed[start:start + 100], ""
+        match = re.match(r"/pulls/(\d+)\Z", rest)
+        if match:
+            number = int(match.group(1))
+            if number in self.unreadable or number not in self.pulls:
+                return None, "HTTP 404"
+            return self.pulls[number], ""
+        raise AssertionError(f"unexpected GitHub read: {path}")

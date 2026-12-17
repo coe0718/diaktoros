@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""``hermes dk release``: the draft as text, and that making it writes nothing (#3154)."""
+from __future__ import annotations
+
+import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import argparse
+import contextlib
+import hashlib
+import io
+import json
+import pathlib
+import re
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import test_stats as ts  # noqa: E402
+from release_fixture import REPO, TAG, History  # noqa: E402
+from diaktoros import gh, release_notes_text, run_supervisor  # noqa: E402
+from diaktoros.cli import release_command  # noqa: E402
+from diaktoros.state import ledger  # noqa: E402
+
+LOOP = {"repo": REPO, "id": "w", "fixers": ["fix-bot"], "operator_agents": ["drey-agent"],
+        "read_token": "reader-bot"}
+PRIVATE = "a finding's text that stays in the ledger"
+TOKEN = "ghp_" + "a1B2" * 9
+
+EXPECTED = f"""# Draft release notes: {REPO} since {TAG}
+
+- Since: `{TAG}`, a published release (2026-11-24).
+- To: `main` at `0000000`, not a published release: this is a draft, and nothing was tagged or published.
+- 5 pull requests, 2 more reverted within the range, 1 direct commit.
+
+## Breaking changes (1)
+- config!: rename a key ([#6](https://github.com/{REPO}/pull/6)) · @alice
+
+## Features (2)
+- wizard: a step ([#1](https://github.com/{REPO}/pull/1)) · @alice
+- report: a new section ([#2](https://github.com/{REPO}/pull/2)) · @drey-agent · loop turns: 2 review, 1 fix
+
+## Fixes (1)
+- [backport] gate: hold ([#5](https://github.com/{REPO}/pull/5)) · @alice · backport of #90
+
+## Other changes (1)
+- [REDACTED] in a title ([#7](https://github.com/{REPO}/pull/7)) · author not read
+
+## Reverted within the range (2)
+- fix: a bug ([#3](https://github.com/{REPO}/pull/3)) · @alice · reverted by #4
+- Revert "fix: a bug" ([#4](https://github.com/{REPO}/pull/4)) · @alice · reverts #3
+
+## Direct commits (1)
+- `0000000` typo fix · @bob
+
+## Who made the changes
+- Agents: 1 (@drey-agent 1). Told by: the author is one of the loop's agent accounts.
+- People: 3 (@alice 3). Told by: the author is not one of the loop's accounts.
+- Unattributed: 1 (@? 1). Told by: no author was read.
+
+## Gaps
+- none: everything in the range was read
+"""
+
+
+class Command(ts.Ledger):
+    for _name in [n for n in dir(ts.Ledger) if n.startswith("test")]:      # not its base's
+        locals()[_name] = None
+    del _name
+
+    def setUp(self):
+        super().setUp()
+        self.h, self.methods = History(), []
+        self.h.pull(1, "wizard: a step", labels=["enhancement"])
+        self.h.pull(2, "report: a new section", author="drey-agent", labels=["enhancement"],
+                    merge=True)
+        self.h.pull(3, "fix: a bug", labels=["bug"])
+        self.h.pull(4, 'Revert "fix: a bug"', body="Reverts #3")
+        self.h.pull(5, "[backport] gate: hold", labels=["bug", "backport"], body="Backport of #90")
+        self.h.pull(6, "config!: rename a key")
+        self.h.pull(7, f"token {TOKEN} in a title", author="")
+        self.h.commit("typo fix")
+        for seat in ("reviewer", "reviewer", "fixer"):
+            run_id = self.turn(2, seat, ts.NOW)
+        with ledger.connect(self.db) as con:               # text the notes must not carry
+            con.execute("INSERT INTO shadow_reviews(run_id,repo,pr,head,model,verdict,body,"
+                        "authorized,created) VALUES(?,?,?,?,?,?,?,?,?)",
+                        (run_id, REPO, 2, "a" * 40, "m", "REQUEST_CHANGES", PRIVATE, 0, ts.NOW))
+
+    def request(self, loop, path, method="GET", body=None, login=None):
+        self.methods.append((method, body, login))
+        data, error = self.h.get(path)
+        return mock.Mock(data=data, error=error)
+
+    def run_cli(self, *argv) -> tuple[int, str]:
+        parser = argparse.ArgumentParser()
+        release_command.add_release(parser.add_subparsers())
+        args = parser.parse_args(["release", *argv])
+        out = io.StringIO()
+        with mock.patch.object(release_command, "_one_loop", return_value=LOOP), \
+                mock.patch.object(gh, "request", self.request), \
+                mock.patch.object(run_supervisor, "production_ledger", return_value=self.db), \
+                contextlib.redirect_stdout(out):
+            rc = args.func(args)
+        return rc, out.getvalue()
+
+    def on_disk(self) -> dict:
+        """Every file beside the ledger and its bytes. SQLite's own -wal and -shm are left out:
+        closing the last connection removes them when the log is empty, whoever it was."""
+        return {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                for p in sorted(self.db.parent.iterdir())
+                if not p.name.endswith(("-wal", "-shm"))}
+
+    def test_the_draft_is_the_same_text_for_the_same_history(self):
+        rc, text = self.run_cli("--since", TAG)
+        self.assertEqual(rc, 0)
+        self.maxDiff = None
+        self.assertEqual(re.sub(r"`0{6}[0-9a-f]`", "`0000000`", text), EXPECTED)
+        self.h.listing_order = [3, 7, 1, 6, 2, 5, 4]         # GitHub lists them another way
+        self.assertEqual(self.run_cli("--since", TAG)[1], text)
+        self.assertNotIn(PRIVATE, text)
+        self.assertNotIn(TOKEN, text)
+
+    def test_every_number_is_a_count_of_the_lines_under_it_and_every_link_is_the_repositorys(self):
+        text = self.run_cli("--since", TAG)[1]
+        sections = re.split(r"\n## ", text)
+        for section in sections[1:]:
+            counted = re.match(r".*\((\d+)\)\n", section)
+            if counted:
+                self.assertEqual(int(counted.group(1)), section.count("\n- "), section)
+        changes = sum(s.count("\n- ") for s in sections[1:] if re.match(
+            r"(Breaking|Features|Fixes|Documentation|Other)", s))
+        self.assertIn(f"- {changes} pull requests, 2 more reverted", text)
+        links = re.findall(r"\]\((\S+?)\)", text)
+        self.assertEqual(len(links), 7)
+        self.assertTrue(all(link.startswith(f"https://github.com/{REPO}/pull/") for link in links))
+        self.assertEqual(len(set(links)), 7)                 # no pull request twice
+
+    def test_making_the_draft_only_reads(self):
+        before = self.on_disk()
+        for argv in (("--since", TAG), ("--since", TAG, "--announce"),
+                     ("--since", TAG, "--format", "json"), ("--since", TAG, "--to", "v1.1.0")):
+            self.assertEqual(self.run_cli(*argv)[0], 0)
+        self.assertEqual(self.on_disk(), before)             # the ledger, and nothing beside it
+        self.assertEqual({(method, body) for method, body, _login in self.methods},
+                         {("GET", None)})
+        self.assertEqual({login for _m, _b, login in self.methods}, {"reader-bot"})
+
+    def test_the_announcement_and_the_json_are_the_same_facts(self):
+        rc, said = self.run_cli("--since", TAG, "--announce")
+        self.assertEqual((rc, said.splitlines()[:2]), (0, [
+            f"{REPO}: 5 pull requests since {TAG} (1 breaking changes, 2 features, 1 fixes, "
+            "1 other changes).",
+            "Made: 1 by agents, 3 by people, 1 by unattributed."]))
+        self.assertRegex(said.splitlines()[2], rf"^https://github.com/{REPO}/compare/{TAG}\.\.\.0{{6}}[0-9a-f]$")
+        self.assertNotIn("Draft:", said)
+        data = json.loads(self.run_cli("--since", TAG, "--format", "json")[1])
+        self.assertEqual(release_notes_text.announce(data), said)
+        self.assertEqual(sorted(e["number"] for e in data["pulls"]), [1, 2, 3, 4, 5, 6, 7])
+        self.h.unlisted, self.h.unreadable = {1}, {1}
+        gapped = self.run_cli("--since", TAG, "--announce")[1]
+        self.assertIn("Draft: 1 gap in what was read; see the notes.", gapped)
+        self.assertIn("4 pull requests since", gapped)
+
+    def test_a_tag_github_does_not_have_and_a_tag_with_no_release(self):
+        rc, said = self.run_cli("--since", "v9.9.9")
+        self.assertEqual((rc, said), (2, f"no tag 'v9.9.9' in {REPO} (HTTP 404)\n"))
+        self.h.release = None
+        self.assertIn(f"- Since: `{TAG}`, a tag with no release on GitHub.",
+                      self.run_cli("--since", TAG)[1])
+        self.h.release = {"prerelease": True, "published_at": "2026-11-01T00:00:00Z"}
+        self.assertIn(f"- Since: `{TAG}`, a prerelease release (2026-11-01).",
+                      self.run_cli("--since", TAG)[1])
+        self.h.releases["v1.1.0"] = {"published_at": "2026-12-10T00:00:00Z"}
+        self.assertRegex(self.run_cli("--since", TAG, "--to", "v1.1.0")[1],
+                         r"- To: `v1\.1\.0` at `\w{7}`, a published release\.")
+        with mock.patch.object(release_command, "_one_loop", return_value=None):
+            parser = argparse.ArgumentParser()
+            release_command.add_release(parser.add_subparsers())
+            args = parser.parse_args(["release", "--since", TAG])
+            self.assertEqual(args.func(args), 2)
+
+    def test_an_area_is_a_sub_heading_only_when_pull_requests_share_it(self):
+        for number, title in ((11, "wizard: b"), (12, "gate: one of a kind"), (13, "wizard: c"),
+                              (14, "no prefix")):
+            self.h.pull(number, title, labels=["enhancement"])
+        text = self.run_cli("--since", TAG)[1]
+        features = text.split("## Features (6)\n")[1].split("\n## ")[0]
+        self.assertEqual(re.findall(r"^### .*|#\d+(?=\])", features, re.M),
+                         ["### wizard", "#1", "#11", "#13", "### other", "#2", "#12", "#14"])
+
+    def test_gaps_and_unmatched_commits_are_in_the_text(self):
+        self.h.unlisted, self.h.unreadable = {1}, {1}
+        text = self.run_cli("--since", TAG)[1]
+        self.assertRegex(text, r"## Gaps\n- #1: named by \w{7}, could not be read \(HTTP 404\)\n\Z")
+        self.assertRegex(text, r"- `\w{7}` wizard: a step \(#1\) · @alice · names #1, which was "
+                               r"not matched\n")
+        self.assertIn("- 4 pull requests, 2 more reverted within the range, 2 direct commits.", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
