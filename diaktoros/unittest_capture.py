@@ -24,9 +24,11 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 import secrets
 
 MARK = "diaktoros-unittest-results:"
+_SIGNATURE = re.compile(r"[0-9a-f]{64}")
 
 # Run inside the sandbox as ``python -c RUNNER <ids>``: stdlib only, no host code imported.
 RUNNER = r'''
@@ -90,6 +92,8 @@ def read(output: str, run_key: bytes) -> Output:
     for index in range(len(lines) - 1, -1, -1):
         parts = lines[index].split(" ", 2)
         if len(parts) != 3 or parts[0] != MARK:
+            continue
+        if not _SIGNATURE.fullmatch(parts[1]):     # compare_digest raises on non-ASCII text
             continue
         good = hmac.new(run_key, parts[2].encode(), hashlib.sha256).hexdigest()
         if not hmac.compare_digest(good, parts[1]):

@@ -6,6 +6,7 @@ issue's own forgery: a test prints a complete, consistent summary of a run, then
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import os
 import pathlib
 import shutil
 import subprocess
@@ -17,6 +18,8 @@ from unittest import mock
 
 from diaktoros import ci_tests, change_proof, contained, repro_proof, trusted_turn
 from diaktoros import unittest_capture as capture
+from diaktoros import main_flake
+import test_repro_proof
 
 FORGED = '''
 import os, unittest
@@ -110,6 +113,88 @@ class Proof(unittest.TestCase):
     def test_ci_results_say_they_come_from_the_log_text(self):
         self.assertIn("read from the log's text, which the tests themselves write to",
                       ci_tests.section({"m.T.test_g": "ok"}))
+
+
+OLD_CODE = "def value():\n    return 1\n"
+NEW_CODE = "def value():\n    return 2\n"
+WIDGET_TEST = ("import unittest\nimport widget\n\n\nclass Case(unittest.TestCase):\n"
+               "    def test_value(self):\n        self.assertEqual(widget.value(), 2)\n")
+ALL_PASS = ("test_value (tests.test_it.Case.test_value) ... ok\n\n" + "-" * 70
+            + "\nRan 1 test in 0s\n\nOK\n")
+
+
+def signed_run(tree, ids, pythonpath="."):
+    """The sandbox runner's protocol, run locally: the key on stdin, the record read back."""
+    key = capture.key()
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    done = subprocess.run([sys.executable, "-c", capture.RUNNER, "-v", *ids], cwd=tree,
+                          input=key + b"\n", capture_output=True, timeout=60, check=False,
+                          env={**env, "PYTHONPATH": pythonpath})
+    return capture.read(done.stdout.decode() + done.stderr.decode(), key)
+
+
+def forged_text(tree, ids, pythonpath="."):
+    """A real signed run whose text a test overwrote with an all-pass transcript."""
+    out = signed_run(tree, ids, pythonpath)
+    fake = capture.Output(ALL_PASS)
+    fake.results = out.results
+    return fake
+
+
+def text_run(tree, ids, pythonpath="."):
+    """The macOS backend's kind of run: plain text, no record."""
+    return str(signed_run(tree, ids, pythonpath))
+
+
+class Hunks(unittest.TestCase):
+    """#2865 review, F2 and F4: the hunk check, named or not, judges by the signed record."""
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp(prefix="capture-hunks-"))
+        self.addCleanup(shutil.rmtree, self.base)
+        (self.base / "tests").mkdir()
+        (self.base / "tests" / "__init__.py").write_text("")
+        (self.base / "widget.py").write_text(OLD_CODE)
+
+    def fix(self):
+        return test_repro_proof.manifest({"widget.py": NEW_CODE, "tests/test_it.py": WIDGET_TEST})
+
+    def test_hunk_guard_counts_a_revert_the_record_fails_though_the_text_passes(self):
+        new = Path(tempfile.mkdtemp(prefix="capture-new-"))
+        self.addCleanup(shutil.rmtree, new)
+        shutil.copytree(self.base, new, dirs_exist_ok=True)
+        repro_proof.apply_manifest(new, self.fix(), only_tests=False)
+        ids = ["tests.test_it"]
+        rows = repro_proof.hunk_guard(self.base, new, ids, ".", forged_text(new, ids), forged_text)
+        self.assertEqual([(r["path"], r["status"]) for r in rows],
+                         [("widget.py", repro_proof.GUARDED)])
+
+    def test_the_unnamed_hunk_check_reads_the_record_and_says_nothing_of_text(self):
+        proof = repro_proof.prove(self.base, self.fix(), [], forged_text)
+        self.assertEqual(proof["hunk_tests"], ["tests.test_it"])
+        self.assertEqual([r["status"] for r in proof["hunks"]], [repro_proof.GUARDED])
+        self.assertNotIn("from_text", proof)
+
+    def test_an_unnamed_hunk_check_read_from_text_says_so(self):
+        proof = repro_proof.prove(self.base, self.fix(), [], text_run)
+        self.assertEqual([r["status"] for r in proof["hunks"]], [repro_proof.GUARDED])
+        self.assertTrue(proof["from_text"])
+        self.assertIn("read from the tests' printed output", repro_proof.section(proof))
+
+
+class Records(unittest.TestCase):
+    def test_a_record_whose_signature_is_not_hex_is_skipped_not_raised(self):
+        # #2865 review, F5: compare_digest raises TypeError on non-ASCII text.
+        key = capture.key()
+        body = '{"m.T.test_g": "ok"}'
+        for sign in ("é" * 64, "g" * 64, "0" * 63, "ＡＢ"):
+            with self.subTest(sign=sign):
+                out = capture.read(f"x\n{capture.MARK} {sign} {body}\n", key)
+                self.assertEqual(out.results, {})
+
+    def test_a_flake_notice_says_its_results_came_from_the_log_text(self):
+        # #2865 review, F3.
+        words = main_flake.flaked_outcome({"tests": ["m.T.test_g"], "why": "timed out"})
+        self.assertIn("read from the jobs' log text, which the tests write to", words)
 
 
 class Plumbing(unittest.TestCase):

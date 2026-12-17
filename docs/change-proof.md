@@ -72,12 +72,15 @@ While it runs, the turn's progress line begins with `proving the changed tests`.
    given on its standard input, read and closed before any test is imported. The host takes the
    line that verifies. A run with no line that verifies (a test ended the process) has no results,
    rather than results read from the text. On the experimental macOS backend the results are
-   still read from the text, and the reviewer's note says so.
+   still read from the text, and the reviewer's note says so. That backend has no stdin to carry
+   the key yet; #3184 adds one.
 4. **Judge and keep.** Each test gets a verdict, the PR gets an overall verdict, and the result is
    kept in the run ledger (table `change_proofs`) for that exact head. The first proof for a head
    stands. A shadow review or a re-review of the same head reads it instead of running it again,
-   except a proof kept before test-only PRs were marked (#3073): it lacks the `scope` field, so the
-   head is proved again and the new proof replaces it, keeping the time it was first kept.
+   except a proof kept by an older version: one with no `scope` field (before test-only PRs were
+   marked, #3073) or with `scope` 1 (before signed results, #2865, when results read from text
+   were not marked). That head is proved again, and the new proof replaces the old one, keeping
+   the time it was first kept.
 
 Three cases skip the run:
 

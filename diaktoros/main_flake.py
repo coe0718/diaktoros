@@ -192,4 +192,10 @@ def flaked_outcome(tried: dict) -> str:
     """The ``main_flaked`` notice's words for a rerun that came back green."""
     tests = ", ".join(tried.get("tests") or []) or "the failed jobs"
     return (f"main flaked: {tests} ({tried.get('why') or 'flake'}); its failed jobs were rerun "
-            f"once as {tried.get('by') or 'a maintainer'} and passed. No PR is blamed.")
+            f"once as {tried.get('by') or 'a maintainer'} and passed. No PR is blamed. "
+            + LOG_TEXT)
+
+
+# What every flake verdict rests on, said with it (#2865 review, F3).
+LOG_TEXT = ("Which tests failed and passed was read from the jobs' log text, which the tests "
+            "write to: check the log if this flake surprises you.")

@@ -415,6 +415,8 @@ def _unnamed_hunks(base_dir: Path, manifest: dict, run) -> dict:
         if runs:
             proof["hunk_tests"] = runs
             proof["hunks"] = hunk_guard(base_dir, tree, runs, path, out, run)
+            if from_text(out):                  # the macOS backend's runs (#2865 review, F2)
+                proof["from_text"] = True
             if not all(_passed(results, wanted) for wanted in runs):   # hunks or none (#2490)
                 proof["hunk_why"] = "the fix's changed tests do not all pass on the fix"
         else:
