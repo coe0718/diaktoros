@@ -92,9 +92,14 @@ class ClaimReads:
                     continue  # a worker spawned with another seat set never claims this row
                 if self.production_config:
                     self._claim_read_live(row, read)
-                claimed = self._claim_commit(row, read)
-                if claimed is None and read.follow_run:
-                    claimed = self._claim_followed(read.follow_run, fences)
+                # The check above was before the reads: checked again, and held through the
+                # commit, a backup that started meanwhile copies after it (#1053 review, F2).
+                with migrate.admitting() as held:
+                    if held is not None:
+                        return None
+                    claimed = self._claim_commit(row, read)
+                    if claimed is None and read.follow_run:
+                        claimed = self._claim_followed(read.follow_run, fences)
             if claimed is not None:
                 return claimed
             waits.note(self, row['id'])         # a claim read that failed backs off (#2080)

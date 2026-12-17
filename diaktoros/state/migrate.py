@@ -38,6 +38,7 @@ from ..config import settings_form
 from .. import config, gh, state as state_mod
 from ..gate import shims as gate_shims
 from .. import envnames
+from ..util import register_lock
 from ..util import atomic_write
 
 OLD_PLUGIN = "hermes-review-loop"
@@ -131,6 +132,53 @@ def paused() -> dict | None:
     the install (#1053, ``backup_copying``); None when neither. ``describe`` words either."""
     info = migrating()
     return info if info is not None else backup_copying()
+
+
+ADMISSION_LOCK = register_lock("admission.lock")
+
+
+def admission_path() -> pathlib.Path:
+    """The lock every start of new work holds shared from its pause check until what it starts
+    is written (``admitting``), and a backup takes exclusive once its copy lock is up, to wait
+    out the starts already past their check (#1053 review, F2). Never removed."""
+    return marker_path().with_name(ADMISSION_LOCK)
+
+
+@contextlib.contextmanager
+def admitting():
+    """``paused()``, held true until the block ends (#1053 review, F2): a backup that starts
+    after this check waits for the block before it copies anything, so what the block starts is
+    written before the copy, never during it. A block that finds work paused starts nothing.
+    Taking the lock never stops work on its own failure, as ``backup_copying`` reads; a backup
+    holding it exclusive (only while it waits out these blocks, its copy lock already up)
+    reads as that backup's pause."""
+    fd = None
+    try:
+        path = admission_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        fd = None
+        yield paused() or {"backup": True, "pid": None}
+        return
+    except OSError:
+        if fd is not None:
+            os.close(fd)
+        fd = None
+    try:
+        yield paused()
+    finally:
+        if fd is not None:
+            os.close(fd)               # closing the descriptor releases the lock
+
+
+def admit() -> tuple[dict | None, contextlib.ExitStack]:
+    """``admitting`` for a caller that cannot nest a ``with`` (the gate's ``run``): what holds
+    work off, and the stack whose ``close()`` ends the hold."""
+    stack = contextlib.ExitStack()
+    return stack.enter_context(admitting()), stack
 
 
 def holder(info: dict | None) -> str:

@@ -8,6 +8,15 @@ running, and the row's lease and PID are no proof of it either (a PID may be reu
 ``uncertain`` (it may have written to GitHub; it is checked there, never replayed, the same
 outcome ``WorkerSupervisor.recover`` gives a lost worker), and a claimed one that never launched
 goes back to ``pending``. ``restore`` names each run it marked uncertain.
+
+What then checks each one on GitHub (#1053 review, F5; decision amended on #1053): a reviewer run
+with a claimed review receipt is marked the way a lost reviewer post is (``review_posts.UNKNOWN``),
+so the watchdog's existing readback (``review_settle``) finds its review or releases it. Every
+other one holds its seat until an operator reconciles it, and ``restore`` prints the command for
+each (``seat_holds.SETTLE``). Automatic checks for the other kinds are #1927.
+
+``queued_but_finished`` is the one cross-file mismatch ``restore`` lists: a restored queue entry
+at a head the ledger already finished a run for. A broader cross-check is #3173.
 """
 from __future__ import annotations
 
@@ -22,10 +31,12 @@ CORE = {"id", "state", "owner", "lease", "error", "created", "updated"}
 PUSH_IN_FLIGHT = "post-write push quarantine: in flight with push intent when the backup was taken"
 
 
-def settle(ledger: pathlib.Path) -> list[str]:
+def settle(ledger: pathlib.Path) -> list[dict]:
     """Settle the in-flight runs of the ledger file at ``ledger`` (a staged copy, never the live
-    one) and return the ids marked uncertain, oldest first. A file without the run ledger's
-    ``runs`` table (``CORE``'s columns) is left as it is."""
+    one) and return those marked uncertain, oldest first, each ``{"id", "seat", "repo", "pr",
+    "readback"}``: ``readback`` when the watchdog reads it back on its own. A file without the
+    run ledger's ``runs`` table (``CORE``'s columns) is left as it is."""
+    from ..run_supervisor.review_posts import UNKNOWN
     now = time.time()
     con = sqlite3.connect(ledger, timeout=LOCK_WAIT_S)
     try:
@@ -33,15 +44,70 @@ def settle(ledger: pathlib.Path) -> list[str]:
             columns = {row[1] for row in con.execute("PRAGMA table_info(runs)")}
             if not CORE <= columns:    # no runs table, or not the run ledger's
                 return []
-            ids = [row[0] for row in con.execute(
-                "SELECT id FROM runs WHERE state IN ('launching','running') ORDER BY created,id")]
+            runs = [{"id": i, "seat": seat, "repo": repo, "pr": pr, "readback": False}
+                    for i, seat, repo, pr in con.execute(
+                        "SELECT id, seat, repo, pr FROM runs WHERE state IN "
+                        "('launching','running') ORDER BY created,id")]
             # An archive from before ``push_intent`` existed has no column for it.
             pushed = "push_intent IS NOT NULL" if "push_intent" in columns else "0"
             con.execute(f"UPDATE runs SET state='uncertain', error=CASE WHEN {pushed} THEN ? "
                         "ELSE ? END, lease=NULL, updated=? WHERE state IN ('launching','running')",
                         (PUSH_IN_FLIGHT, IN_FLIGHT, now))
+            read_back = set(_review_posts(con))
+            con.executemany("UPDATE runs SET error=? WHERE id=?",
+                            [(UNKNOWN + IN_FLIGHT, run["id"]) for run in runs
+                             if run["id"] in read_back])
             con.execute("UPDATE runs SET state='pending', owner=NULL, lease=NULL, updated=? "
                         "WHERE state='claimed'", (now,))
-        return ids
+        return [{**run, "readback": run["id"] in read_back} for run in runs]
     finally:
         con.close()
+
+
+def _review_posts(con) -> list[str]:
+    """The reviewer runs just settled whose review receipt is claimed with its attempt's mark:
+    the ones ``review_posts.held`` reads back. None in an archive without receipts."""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND "
+                       "name='review_receipts'").fetchone():
+        return []
+    return [row[0] for row in con.execute(
+        "SELECT r.id FROM runs r JOIN review_receipts x ON x.run_id=r.id WHERE r.seat='reviewer' "
+        "AND r.state='uncertain' AND r.error IN (?, ?) AND x.state='claimed' "
+        "AND x.generation=r.generation AND x.attempt IS NOT NULL", (IN_FLIGHT, PUSH_IN_FLIGHT))]
+
+
+def queued_but_finished(ledger: pathlib.Path, loops: list[dict]) -> list[str]:
+    """One line per restored queue entry at a head the ledger already finished a run for, in
+    the same repo, PR and seat: the archive's queue and ledger are a moment apart. Reported, not
+    removed: whether to run it again is the operator's call."""
+    from .. import state as state_mod
+    try:
+        con = sqlite3.connect(f"file:{ledger}?mode=ro", uri=True, timeout=LOCK_WAIT_S)
+    except sqlite3.Error:
+        return []
+    lines = []
+    try:
+        for loop in loops:
+            try:
+                queues = state_mod.state_for(loop).queue_all()
+            except Exception:  # noqa: BLE001, S112 - an unreadable queue is the doctor's
+                continue
+            for seat, entries in sorted(queues.items()):
+                for key, entry in sorted(entries.items()):
+                    pr, head = key.rpartition("#")[2], entry.get("head") if isinstance(
+                        entry, dict) else None
+                    if not (pr.isdigit() and isinstance(head, str) and head):
+                        continue
+                    done = con.execute(
+                        "SELECT id FROM runs WHERE repo=? AND pr=? AND seat=? AND head=? AND "
+                        "state='succeeded' ORDER BY updated DESC LIMIT 1",
+                        (loop["repo"], int(pr), seat, head)).fetchone()
+                    if done:
+                        lines.append(f"restore: mismatch — {loop.get('id', '?')}'s {seat} queue "
+                                     f"holds #{pr} @ {head[:7]}, which run {done[0]} already "
+                                     "finished; check it before the queue starts it again")
+    except sqlite3.Error:
+        pass                           # no ledger, or not one: nothing to compare
+    finally:
+        con.close()
+    return lines

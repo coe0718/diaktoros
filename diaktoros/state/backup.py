@@ -693,7 +693,7 @@ def _roll_back(undo: list[tuple[pathlib.Path, pathlib.Path | None]]) -> list[str
     return left
 
 
-def put_files(archive: pathlib.Path, manifest: dict, settled: list[str] | None = None) -> int:
+def put_files(archive: pathlib.Path, manifest: dict, settled: list[dict] | None = None) -> int:
     """``_put_files`` with the host's install lock held (#2923): the loop files a restore puts
     back are the ones ``init`` and ``uninstall`` write, and a config and its marker go back
     together. While a loop is being installed or removed nothing is written, and the restore
@@ -708,7 +708,7 @@ def put_files(archive: pathlib.Path, manifest: dict, settled: list[str] | None =
         raise NothingWritten(str(exc)) from None
 
 
-def _put_files(archive: pathlib.Path, manifest: dict, settled: list[str]) -> int:
+def _put_files(archive: pathlib.Path, manifest: dict, settled: list[dict]) -> int:
     """Put the archive's files back, all or none (#1049).
 
     Every member is first streamed to a temp file beside its target (``_stage``), so a member that
@@ -719,7 +719,7 @@ def _put_files(archive: pathlib.Path, manifest: dict, settled: list[str]) -> int
     rollback that itself fails is named in the ``BackupError``, with where each original was left.
     Directories created for new targets are not removed. Then every absolute state directory the
     manifest declares is created. A staged ledger is settled first (``restore_settle``): the
-    ids of the runs it marks uncertain are appended to ``settled``."""
+    runs it marks uncertain (``restore_settle.settle``) are appended to ``settled``."""
     from . import restore_settle  # noqa: PLC0415 - backup is imported early, this rarely
     staged: list[tuple[pathlib.Path, pathlib.Path, bool]] = []
     undo: list[tuple[pathlib.Path, pathlib.Path | None]] = []

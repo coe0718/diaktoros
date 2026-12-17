@@ -62,7 +62,8 @@ def held_off(held: bool):
         os.close(fd)                   # closing the descriptor releases the lock
 
 
-LOCK_WAIT_S = 5.0       # past this, a backup stops trying to take its own new copy lock
+ADMIT_WAIT_S = 900.0    # past this, a backup stops waiting for work already starting
+UNPUBLISHED_S = 60.0    # an unpublished lock this old, and unheld, is a crashed backup's
 
 
 @contextlib.contextmanager
@@ -71,41 +72,76 @@ def copying():
     claim or one-shot action starts while this backup's lock in ``migrate.copy_locks`` is held
     (``migrate.paused``), so the files and the ledger are of one moment except for turns already
     running, which ``restore`` marks uncertain. Each backup has a lock of its own, so two backups
-    never wait on each other; a gate's check holds one shared only for an instant. A lock that
-    cannot be taken refuses the backup. Locks no one holds (a crashed backup's) are removed."""
+    never wait on each other. A lock that cannot be taken refuses the backup.
+
+    The lock is made under a hidden name, taken, and only then renamed into place, so another
+    backup's sweep never finds it unheld (#1053 review, F1: swept between its creation and its
+    lock, a backup copied with no pause anyone could see). With it up, the backup waits for
+    every start already past its pause check (``migrate.admitting``) before copying (F2)."""
     folder = migrate.copy_locks()
     folder.mkdir(parents=True, exist_ok=True)
     _sweep(folder)
-    token = secrets.token_hex(4)
-    path = folder / f"{os.getpid()}-{token}.lock"
-    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+    name = f"{os.getpid()}-{secrets.token_hex(4)}.lock"
+    hidden, path = folder / f".{name}", folder / name
+    fd = os.open(hidden, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
     try:
-        os.write(fd, json.dumps({"pid": os.getpid(), "started": time.time()}).encode())
-        until = time.monotonic() + LOCK_WAIT_S
-        while True:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:    # a gate's check has it shared for an instant
-                if time.monotonic() >= until:
-                    raise backup.BackupError(f"could not lock {path} to hold new work off "
-                                             "while backing up; nothing was written") from None
-                time.sleep(0.01)
-            except OSError as exc:     # fail closed: unpaused, the copy could be fuzzy again
-                raise backup.BackupError(f"could not lock {path} to hold new work off while "
-                                         f"backing up ({exc}); nothing was written") from exc
+        try:
+            os.write(fd, json.dumps({"pid": os.getpid(), "started": time.time()}).encode())
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            os.rename(hidden, path)
+        except OSError as exc:         # fail closed: unpaused, the copy could be fuzzy again
+            raise backup.BackupError(f"could not lock {path} to hold new work off while "
+                                     f"backing up ({exc}); nothing was written") from exc
+        _wait_out_admissions()
         yield
     finally:
         try:
             with contextlib.suppress(OSError):  # left behind, it is unheld: swept next time
                 path.unlink(missing_ok=True)   # still held: no check reads it as free meanwhile
+                hidden.unlink(missing_ok=True)
         finally:
             os.close(fd)
 
 
+def _wait_out_admissions() -> None:
+    """Wait until no start that passed its pause check before this backup's lock went up is
+    still writing what it starts (``migrate.admitting``); refuse the backup past
+    ``ADMIT_WAIT_S`` (a gate's run is the longest of them) or when it cannot be asked."""
+    path = migrate.admission_path()
+    until = time.monotonic() + ADMIT_WAIT_S
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError as exc:
+        raise backup.BackupError(f"could not open {path} to wait for work already starting "
+                                 f"({exc}); nothing was written") from exc
+    try:
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return                 # none in flight; closing releases it at once
+            except BlockingIOError:
+                if time.monotonic() >= until:
+                    raise backup.BackupError(
+                        f"work that started before this backup was still starting after "
+                        f"{ADMIT_WAIT_S:.0f}s; nothing was written, back up again") from None
+                time.sleep(0.05)
+            except OSError as exc:
+                raise backup.BackupError(f"could not lock {path} to wait for work already "
+                                         f"starting ({exc}); nothing was written") from exc
+    finally:
+        os.close(fd)
+
+
 def _sweep(folder) -> None:
-    """Remove the copy locks no backup holds (each crashed backup leaves one)."""
+    """Remove the copy locks no backup holds (each crashed backup leaves one). A hidden one is
+    a lock not yet taken, and is left alone until ``UNPUBLISHED_S`` old (F1)."""
     for name in os.listdir(folder):
+        if name.startswith("."):
+            try:
+                if time.time() - os.stat(folder / name).st_mtime < UNPUBLISHED_S:
+                    continue
+            except OSError:
+                continue
         try:
             fd = os.open(folder / name, os.O_RDONLY)
         except OSError:

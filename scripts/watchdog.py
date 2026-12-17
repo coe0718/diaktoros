@@ -1321,12 +1321,12 @@ def paused_by_migrate(args: argparse.Namespace) -> bool:
     """Whether a migration holds the install (#431), saying so once per run (not on a drain).
     A migrate that died holding it also sends its observer notice (#1077)."""
     from diaktoros.state import migrate
-    held = migrate.migrating()
+    held = migrate.paused()            # or a backup copying the install (#1053 review, F3)
     if held is None:
         return False
     if not args.drain:
         print(f"⏸️ Diaktoros: paused — {migrate.describe(held)}", flush=True)
-        if migrate.dead(held):
+        if not held.get("backup") and migrate.dead(held):
             notify_dead_migrate(held)
     return True
 

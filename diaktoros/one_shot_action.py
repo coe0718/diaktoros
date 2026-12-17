@@ -439,9 +439,15 @@ def drain_confirmed(loop, seat, expected):
     scheduled for this drain's claim, so an unrelated same-head run or a replaced entry never
     counts.
     """
+    from .state import migrate
+    with migrate.admitting() as held:      # held to the end: a backup waits for it (#1053, F2)
+        return _drain_admitted(loop, seat, expected, held)
+
+
+def _drain_admitted(loop, seat, expected, held):
     from . import util
     out = {"ok": False, "status": "refused", "started": 0, "outcomes": []}
-    why = _drain_refusal(loop, seat, expected)
+    why = _drain_refusal(loop, seat, expected, held)
     if why:
         out["outcomes"].append({"key": "", "number": None, "outcome": "refused", "why": why})
         return out
@@ -482,16 +488,17 @@ def drain_confirmed(loop, seat, expected):
     return out
 
 
-def _drain_refusal(loop, seat, expected) -> str:
+def _drain_refusal(loop, seat, expected, held=None) -> str:
     """Why a confirmed drain starts nothing, or "": checked in this order, each only once the one
-    before it passed, so a refused request never reads the hooks."""
+    before it passed, so a refused request never reads the hooks. ``held``: ``migrate.paused``,
+    as ``drain_confirmed``'s hold read it."""
     from .state import migrate
     if not _snapshot_shape(expected):
         # None is the unconfirmed sweep's (#1407 review, F2): never a confirmation.
         return "no confirmed queue snapshot"
     if seat not in ("reviewer", "fixer"):
         return "unknown drain seat"
-    if (held := migrate.paused()) is not None:          # or a backup's copy (#1053)
+    if held is not None:                                 # or a backup's copy (#1053)
         return f"{migrate.holder(held)} holds the install"
     armed, error = gate.hooks_read(loop)
     if armed:
@@ -600,12 +607,17 @@ def _gate_unfinished(emit, args, payload, exc, started, what):
 
 def _review(loop, args, emit=print):
     from .state import migrate
-    if (held := migrate.paused()) is not None:
-        # A migration holds the install (#431): no gate acts under names being moved; nor
-        # while a backup copies it (#1053).
-        emit(f"#{args.pr}: {migrate.holder(held)} holds the install — nothing started; ask "
-             "again after it")
-        return 2
+    # A migration holds the install (#431): no gate acts under names being moved; nor while a
+    # backup copies it (#1053), held to the end so a backup starting meanwhile waits (F2).
+    with migrate.admitting() as held:
+        if held is not None:
+            emit(f"#{args.pr}: {migrate.holder(held)} holds the install — nothing started; ask "
+                 "again after it")
+            return 2
+        return _review_admitted(loop, args, emit)
+
+
+def _review_admitted(loop, args, emit):
     pr = gh.pr(loop, args.pr)
     if not isinstance(pr, dict) or pr.get("number") != args.pr:
         emit(f"#{args.pr}: the PR could not be read from GitHub — nothing started")

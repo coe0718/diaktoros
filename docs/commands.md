@@ -1687,9 +1687,11 @@ the watchdog job's schedule and delivery target. `migrate` takes one automatical
 moves anything and prints the path.
 
 The files and the ledger are of one moment (#1053): while `backup` copies them, no new gate run,
-claimed run or one-shot action (`review`, a drain) starts, and what would have started waits
-for its next turn; the hold lasts as long as the copy. A turn already running is not stopped,
-so an archive can still catch one in flight: `restore` handles that (see `restore`).
+claimed run, one-shot action (`review`, a drain) or watchdog sweep starts, and what would have
+started waits for its next turn; the hold lasts as long as the copy. Work that had already
+passed its check when the backup started is waited for first, up to 15 minutes; past that the
+backup refuses and writes nothing. A turn already running is not stopped, so an archive can
+still catch one in flight: `restore` handles that (see `restore`).
 
 The archive holds the routes' HMAC secrets, so restored hooks keep working. It is created mode
 `0600`, the command warns about it, and the secrets are never printed. It leaves out GitHub
@@ -1780,8 +1782,13 @@ backup. The files are then put back all or none: every member is first written t
 beside its target, and only when all of them are written are they swapped in; if a swap fails,
 the files already swapped are put back as they were. A run the archive caught in flight
 (launched, not finished) is put back as uncertain, never to be replayed: it may have written to
-GitHub, so check each one there before anything reposts it (the report names them, #1053); a run
-that was claimed but never launched goes back to pending. Route entries and the watchdog job are
+GitHub. A reviewer run whose review post was under way is read back on GitHub by the watchdog,
+which settles it on its own. Every other one holds its seat, and nothing more runs in that seat,
+until you check what it wrote on GitHub and settle it with the `reconcile` command the report
+prints for it; the report then ends with `ACTION NEEDED` and `restore` exits `1` (#1053). A run
+that was claimed but never launched goes back to pending. The report also lists a restored queue
+entry at a head the ledger already finished a run for, so you can drop it before it runs again.
+Route entries and the watchdog job are
 written after the files and are not part of that rollback: if one of those steps fails, restore
 the pre-restore archive.
 

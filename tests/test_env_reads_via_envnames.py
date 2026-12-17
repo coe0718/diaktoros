@@ -317,7 +317,7 @@ class OldSpellingIsRead(unittest.TestCase):
                 mock.patch.object(gate_failures, "signal"), \
                 mock.patch.object(sys, "stdin", io.StringIO("{}")), \
                 mock.patch.object(gate_failures, "effective_timeout", return_value=(None, [])), \
-                mock.patch.object(gate_failures, "_migration", return_value=None), \
+                mock.patch.object(gate_failures, "_run_admitted", side_effect=lambda main: main()), \
                 mock.patch.object(gate_failures.gh, "begin_gate"), \
                 mock.patch.object(gate_failures.gh, "end_gate", return_value=[]), \
                 mock.patch.object(gate_failures, "_resolve_completed",
