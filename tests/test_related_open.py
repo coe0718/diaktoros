@@ -179,11 +179,17 @@ class SweepBudget(unittest.TestCase):
     recorded = shadows.FilePending.recorded
     state = shadows.FilePending.state
 
-    def sweep(self, budget, search=None, lost=False):
+    def sweep(self, budget, search=None, lost=False, mint=None):
         posts = []
 
         def write(loop, path, method, body, login):
             gh._budgeted(method, path)            # the real check every request makes first
+            if mint:                              # the real request, its App token minting
+                stub = gh.envnames.get
+                with mock.patch.object(gh, "token", side_effect=mint), \
+                        mock.patch.object(gh.envnames, "get", side_effect=lambda k, d=None:
+                                          None if k == "GH_STUB" else stub(k, d)):
+                    gh._request(loop, path, method, body, login, 30.0)
             posts.append(path)
             if lost:                              # sent, and its answer lost past the deadline
                 time.sleep(max(0.0, gh.remaining()) + 0.01)
@@ -219,6 +225,18 @@ class SweepBudget(unittest.TestCase):
             self.sweep(-1.0)
         self.assertEqual(self.state(run), "recorded")              # not posting, not uncertain
         self.assertEqual(self.filings(run), [])                    # its filed_issues row released
+        filed, _ = self.sweep(600.0)
+        self.assertEqual((filed, self.state(run)), ([2746], "posted"))
+
+    def test_a_budget_spent_minting_the_app_token_releases_the_post(self):
+        # #3163: the App mint (signing, waiting on its lock) runs out the budget with a plain
+        # GateBudgetExceeded before the POST is built. Nothing was sent: released, filed later.
+        def mint(*_a):
+            raise gh.GateBudgetExceeded("time budget spent waiting for an App token being minted")
+        run = self.recorded("Watchdog recheck drops the uncertain review post")
+        with self.assertRaises(gh.GateBudgetExceeded):    # the sweep still ends, as spent
+            self.sweep(600.0, mint=mint)
+        self.assertEqual((self.state(run), self.filings(run)), ("recorded", []))
         filed, _ = self.sweep(600.0)
         self.assertEqual((filed, self.state(run)), ([2746], "posted"))
 
