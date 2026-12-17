@@ -22,6 +22,7 @@ from . import triage_command
 from ..config import credentials
 from ..config import lists
 from ..config import prices
+from . import set_host_notice
 from .common import BRANCH_PUSH_REFUSAL
 
 
@@ -658,6 +659,16 @@ def cmd_set(args) -> int:
     exactly as it is at init, because a parallel run that cannot be isolated would share a checkout.
     """
     try:
+        if set_host_notice.given(args):
+            if not args.loop and (stray := _loop_flags(args)):
+                print(f"refused: {', '.join(stray)} change a loop: add --loop ID (nothing set)")
+                return 2
+            if set_host_notice.apply(args) != 0:
+                return 2
+            if not args.loop:
+                return 0
+        elif not args.loop:
+            return _needs_loop()
         return _set(args)
     except _Refused:
         return 2
@@ -744,3 +755,28 @@ def _set(args) -> int:
         if "concurrency" in changes or not line.startswith("note:"):
             print(f"  {line}")
     return 0 if shims_ok else 1
+
+
+def _needs_loop() -> int:
+    """``set`` with neither ``--loop`` nor a host notice flag (#3132): refused, naming the loops
+    it could mean and why any file won't load, as every verb answers a broken loop file."""
+    loops, skipped = config.readable_loops()
+    ids = ", ".join(loop["id"] for loop in loops) or "none readable"
+    print(f"refused: set needs --loop ID (loops: {ids}), unless it only sets the host notice "
+          "destination (--host-notice-*)")
+    for loop_id, reason in skipped:
+        print(f"  {loop_id}: {reason}")
+    return 2
+
+
+def _loop_flags(args) -> list[str]:
+    """The loop flags ``args`` sets (each away from its default) besides ``--host`` and the host
+    notice's: refused without ``--loop``, never dropped unsaid (#3162 review F4)."""
+    import argparse                              # here: set_parser imports this module
+    from . import set_parser
+    sub = argparse.ArgumentParser(add_help=False).add_subparsers()
+    set_parser.add_set(sub)
+    host = {*set_host_notice.FLAGS, "host_notice_off", "host", "loop", "help"}
+    return [action.option_strings[0] for action in sub.choices["set"]._actions
+            if action.option_strings and action.dest not in host
+            and getattr(args, action.dest, action.default) != action.default]

@@ -874,6 +874,8 @@ keeps an existing loop; it does not automatically repair every missing hook/rout
 | `--app` | `LOGIN=APP_ID:KEY` (repeatable) |  | a GitHub App identity instead of a PAT, for a seat, the reader, the adjudicator or the hook admin: <app-slug>[bot]=APP_ID:/abs/path/to/key.pem (repeatable); that login's token file is then not asked for |
 | `--admin-token` | `ADMIN_TOKEN` |  | hook admin login: the hooks are created (paused) as it |
 | `--observer-profile` | `OBSERVER_PROFILE` |  | Hermes profile whose chat gets the loop's notices |
+| `--host-notice-route` | `HOST_NOTICE_ROUTE` |  | host-wide route for a refused loop config no loop can report (#3132; blank: none; asked when interactive) |
+| `--host-notice-deliver` | `HOST_NOTICE_DELIVER` |  | where the gateway delivers host notices (default: the form's, else telegram) |
 | `--adjudicator-profile` | `ADJUDICATOR_PROFILE` |  | Hermes profile that rules when a PR's verdict cap is spent; turns adjudication on (blank: off) (default: the plugin setting) |
 | `--review-only-cap` | `N` |  | verdicts the reviewer gives one review-only PR before it waits for `review --another-round`, 1-1000 (default: the plugin setting, else the review cap) |
 | `--ci-fix-cap` | `N` |  | CI-fix turns per PR before a red head waits for you, 1-10 (default: the plugin setting, else 3) |
@@ -1071,6 +1073,8 @@ check sequence. New loops always start with unattended fixer pushes off.
 | `--observer-urgent-route` | `OBSERVER_URGENT_ROUTE` |  | second route for urgent notices (failed, held, escalation, ruling, stall, conflict, uncertain); routine ones keep the main feed |
 | `--observer-urgent-profile` | `OBSERVER_URGENT_PROFILE` |  | profile for the urgent route (default: the observer profile) |
 | `--observer-urgent-deliver` | `OBSERVER_URGENT_DELIVER` |  | where the gateway delivers urgent notices (default: the feed's) |
+| `--host-notice-route` | `HOST_NOTICE_ROUTE` |  | host-wide route for a refused loop config no loop can report (#3132; written with the loop's --host; blank: none) |
+| `--host-notice-deliver` | `HOST_NOTICE_DELIVER` |  | where the gateway delivers host notices (default: telegram) |
 | `--host` | `HOST` |  | your gateway webhook origin (required unless set in plugin settings) |
 | `--grace-min` | `GRACE_MIN` | `35` | minutes a PR may sit quiet before the watchdog reports a stall |
 | `--ttl-min` | `TTL_MIN` | `45` | how long a run may hold its seat slot |
@@ -1189,7 +1193,7 @@ accepts these combinations, and the handler applies flags in order (unmute wins 
 <!-- flags:set -->
 | flag | value | default | what it does |
 | --- | --- | --- | --- |
-| `--loop` | `LOOP` | **required** | loop id (its config file name; `list` shows them) |
+| `--loop` | `LOOP` |  | loop id (its config file name; `list` shows them); required unless only --host-notice-* flags are given |
 | `--concurrency` | `CONCURRENCY` |  | default PRs per seat at once (1 = serialized; above 1 needs a clone unless the isolated worker's runtime file exists, since each run gets its own) |
 | `--cap` | `CAP` |  | verdicts allowed before adjudication |
 | `--clone` | `CLONE` |  | local clone the runs isolate from |
@@ -1293,6 +1297,10 @@ accepts these combinations, and the handler applies flags in order (unmute wins 
 | `--observer-mute` |  |  | stop the feed without forgetting it |
 | `--observer-unmute` |  |  | resume a muted feed |
 | `--observer-disable` |  |  | drop this loop's observer config entirely |
+| `--host-notice-route` | `HOST_NOTICE_ROUTE` |  | host-wide route for a refused loop config no loop can report (writes the route; --host gives the gateway, default: the current one's or the only loop's) |
+| `--host-notice-deliver` | `HOST_NOTICE_DELIVER` |  | where the gateway delivers host notices (default: telegram) |
+| `--host-notice-profile` | `HOST_NOTICE_PROFILE` |  | profile that owns the host notice destination (default: default) |
+| `--host-notice-off` |  |  | remove the host notice destination and its route |
 <!-- /flags -->
 
 ### identity

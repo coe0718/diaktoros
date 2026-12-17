@@ -663,20 +663,6 @@ def seat_daily_turns(loop: dict, seat: str) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
 
-def isolated_runtime_configured() -> bool:
-    """Whether this host has the isolated worker's runtime file, so every turn runs isolated.
-
-    The one place that decides when parallel runs need no ``clone``. Production turns are only
-    launched by the isolated worker (``gate.enqueue_isolated``), which gives each its own
-    exact-head export and sandbox and never a shared writable checkout; without this file it
-    cannot start (``gate.resume_isolated`` checks the same file), and ``clone`` stays the only
-    isolation source. Presence only: ``doctor`` and ``selftest`` check the file is valid. The
-    legacy shared-checkout path (``gate.take_seat``) does not rely on this: it queues a run it
-    cannot isolate above concurrency 1 whatever is configured.
-    """
-    return host_path("runtime").is_file()
-
-
 def seat_concurrency(loop: dict, seat: str) -> int:
     """How many PRs this seat may work at once.
 
@@ -1086,8 +1072,9 @@ def home() -> pathlib.Path:
 # The host files this plugin keeps under $HERMES_HOME, as (new name, name before the rename).
 # Until `migrate` moves an install's files (#425 stage 4), each is used where it already is; a
 # fresh install gets the new name. Every reader and writer goes through ``host_path``, so one
-# process never splits a file across the two names.
-HOST_FILES = {
+# process never splits a file across the two names. A file added after the rename has no old name
+# (None): ``host_path`` gives its one name, and ``doctor``'s old-name check passes it by.
+HOST_FILES: dict[str, tuple[str, str | None]] = {
     "config_dir": ("diaktoros.d", "review-loops.d"),
     "runtime": ("diaktoros-runtime.json", "review-loop-runtime.json"),
     "ledger": ("state/diaktoros-runs.sqlite", "state/review-loop-runs.sqlite"),
@@ -1097,6 +1084,8 @@ HOST_FILES = {
     "seat_locks": ("state/diaktoros-seat-locks", "state/review-loop-seat-locks"),
     "watchdog_shim": ("scripts/diaktoros-watchdog.py", "scripts/review-loop-watchdog.py"),
     "config_refused": ("state/diaktoros-config-refused.json", "state/review-loop-config-refused.json"),
+    "host_notice": ("diaktoros-host.json", None),                  # #3132
+    "host_notice_state": ("state/diaktoros-host-notice", None),
 }
 
 
@@ -1105,7 +1094,7 @@ def host_path(key: str, base: pathlib.Path | None = None) -> pathlib.Path:
     only the old one exists."""
     new, old = HOST_FILES[key]
     root = home() if base is None else base
-    if os.path.lexists(root / old) and not os.path.lexists(root / new):
+    if old and os.path.lexists(root / old) and not os.path.lexists(root / new):
         return root / old
     return root / new
 

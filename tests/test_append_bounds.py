@@ -95,6 +95,9 @@ APPENDS = {
     "diaktoros/run_supervisor/waits.py::note":
         "<ledger>.workers.log: a wait line is appended only while waits.within_cap holds "
         "(at most WORKER_LOG_MAX); the host's next spawn rotates it",
+    "diaktoros/config_refused.py::_start_sweep":
+        "diaktoros-config-refused-gate.log: emptied past GATE_LOG_MAX before a gate's sweep opens "
+        "it; one sweep (at most one a minute per cause) appends a few lines (#3132)",
 }
 
 # The behaviour test that writes past each APPENDS entry's bound and asserts it held.
@@ -107,6 +110,8 @@ PROOF = {
         "test_run_supervisor.Lifecycle.test_a_worker_never_grows_its_log_past_the_cap",
     "diaktoros/run_supervisor/waits.py::note":
         "test_waits.ClaimWaits.test_a_wait_is_not_appended_past_the_log_cap",
+    "diaktoros/config_refused.py::_start_sweep":
+        "test_host_notice.GateSend.test_the_gate_log_is_emptied_past_its_cap",
 }
 
 _AUDIT = ("broker-audit.jsonl, kept whole on purpose (#2302): an audit record that four readers "

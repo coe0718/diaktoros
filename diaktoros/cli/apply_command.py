@@ -19,7 +19,7 @@ from .. import (
 )
 from ..gate import shims as gate_shims
 from . import common as cli_common
-from . import merge_check_off, route_sync
+from . import merge_check_off, route_sync, set_host_notice
 from ..config import credentials
 from ..config import ingress, settings_form
 from .common import GATE_SCRIPT
@@ -42,6 +42,9 @@ def cmd_apply(args) -> int:
     """``apply``, then the explicit extras it was asked for (``--hooks``, ``--watchdog-shim``),
     after the routes are what the config says — their URLs are what the hooks must post to."""
     rc = _apply(args)
+    if rc != 2:                                     # #3132: the form's host-wide destination
+        loop = config.load_id(args.loop)
+        rc = max(rc, set_host_notice.apply_form(_loop_form(loop), loop, args.dry_run))
     if rc == 2 or not (getattr(args, "hooks", False) or getattr(args, "watchdog_shim", False)):
         return rc
     loop = config.load_id(args.loop)

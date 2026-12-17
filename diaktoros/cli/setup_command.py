@@ -244,12 +244,27 @@ def _setup_init_argv(args, repo: str, loop_id: str, interactive: bool) -> tuple[
     argv += [f"--app={pair}" for pair in (getattr(args, "app", None) or [])]
     if observer:
         argv.append(f"--observer-profile={observer}")
+    argv += _host_notice_argv(args, d, interactive)
     if adjudicator:
         argv += [f"--adjudicator-route={loop_id}-breach", f"--adjudicator-profile={adjudicator}"]
     argv += _setup_setting_argv(args, d, interactive)
     if admin:
         argv += ["--hooks", f"--admin-token={admin}"]   # created paused; step 5 arms them
     return argv, admin
+
+
+def _host_notice_argv(args, d: dict, interactive: bool) -> list[str]:
+    """The host notice destination (#3132) as ``init`` flags: from its flag, else asked (the
+    form's value as the default); none when blank, which leaves the host's own as it is."""
+    flag = getattr(args, "host_notice_route", None)   # an older caller's namespace has none
+    route = (flag if flag is not None else
+             _ask("host-wide route for notices about a refused loop config (blank: none)",
+                  d.get("host_notice_route", ""), interactive)).strip()
+    if not route:
+        return []
+    deliver = (getattr(args, "host_notice_deliver", None) or d.get("host_notice_deliver")
+               or "telegram")
+    return [f"--host-notice-route={route}", f"--host-notice-deliver={deliver}"]
 
 
 def _setup_setting_argv(args, d: dict, interactive: bool) -> list[str]:
