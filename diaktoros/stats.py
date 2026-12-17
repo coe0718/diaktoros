@@ -839,6 +839,25 @@ def _read_pr(reads: dict, number: int, pr_state) -> bool:
     return False
 
 
+def _read_once(pr_state):
+    """``pr_state``, asked at most once per PR for one ``report`` (#3157): the issue fixes and
+    the shadow-found count read some of the same PRs, and two reads of one PR cost a GitHub
+    call and can disagree. What the one real read gave is what both get; a read that raised
+    is None, unreadable, which is what ``_read_pr`` makes of it. Only a read that was made is
+    kept: a PR one section skipped at its ``FIX_READS_MAX`` is still read for the other.
+    Nothing outlives the report."""
+    made: dict = {}
+
+    def read(number):
+        if number not in made:
+            try:
+                made[number] = pr_state(number)
+            except Exception:  # noqa: BLE001 - unreadable, as ``_read_pr`` counts it
+                made[number] = None
+        return made[number]
+    return read
+
+
 def _batches(values, size: int | None = None) -> list[list]:
     """``values`` in lists of at most ``size`` (``stats_shadow.IN_BATCH``, #3041), for
     ``IN (...)`` reads; none when empty."""
@@ -998,7 +1017,8 @@ def report(loop: dict, db: Path, since: float, until: float | None = None,
            breaches: dict | None = None, pr_state=None, tracked: dict | None = None) -> dict:
     """The digest for one loop over ``[since, until)`` plus the equal window before it, for
     week-over-week trends. The run ledger and the loop's breach markers, plus one GitHub read
-    (as the reader) per issue-fix PR in the window for its outcome."""
+    (as the reader) per issue-fix PR in the window for its outcome: one per PR for the whole
+    report, shared by the sections that read it (``_read_once``, #3157)."""
     until = time.time() if until is None else until
     before = since - (until - since)
     repo = loop["repo"]
@@ -1009,6 +1029,7 @@ def report(loop: dict, db: Path, since: float, until: float | None = None,
 
         def pr_state(number):
             return fix_hold.pr_state(loop, number)
+    pr_state = _read_once(pr_state)
     return {"repo": repo, "loop": loop.get("id", ""), "since": since, "until": until,
             "operator_agents": sorted(config.operator_agents(loop)),      # #757
             "turns": ledger(db, repo, since, until),
