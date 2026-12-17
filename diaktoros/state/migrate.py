@@ -154,9 +154,9 @@ def admitting():
     reads as that backup's pause."""
     fd = None
     try:
-        path = admission_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        # Never creates the state directory: with none there is no state for a backup to copy,
+        # and creating it would leave a home with state where it had none.
+        fd = os.open(admission_path(), os.O_CREAT | os.O_RDWR, 0o600)
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
     except BlockingIOError:
         os.close(fd)

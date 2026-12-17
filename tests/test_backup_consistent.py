@@ -114,6 +114,20 @@ class Pause(tb.Base):
         self.assertEqual(out["outcomes"][0]["why"], "a backup holds the install")
 
 
+class NoStateYet(unittest.TestCase):
+    def test_an_admission_in_a_home_with_no_state_creates_none(self):
+        # A claim against another ledger (a test's, an isolated seat's) held the lock in the
+        # production state directory and created it; a later reader then made an empty ledger
+        # there. With no state directory there is nothing for a backup to copy.
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(migrate, "marker_path",
+                                  return_value=Path(tmp) / "state" / "migrate.marker"):
+            with migrate.admitting() as held:
+                self.assertIsNone(held)
+            self.assertEqual(os.listdir(tmp), [])
+
+
 class Races(tb.Base):
     """#1053 review: the interleavings a point-in-time check let through."""
 
