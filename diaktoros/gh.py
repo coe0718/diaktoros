@@ -86,6 +86,12 @@ class GateBudgetExceeded(BaseException):
     ``[SILENT]`` again."""
 
 
+class GateBudgetSpent(GateBudgetExceeded):
+    """The budget was spent before the request was built, so nothing was sent. Only
+    ``_budgeted`` raises it; an overrun after sending (a late failed answer, ``_outcome``) stays a
+    plain ``GateBudgetExceeded``, its outcome unknown (review of #3161, round 2)."""
+
+
 # Set only while a gate runs under ``gate_failures.run`` (or the watchdog under its sweep budget): the
 # deadline, the per-call cap and every failed call, so a silence after a failed read is told from a chosen one.
 _GATE: dict = {"deadline": None, "errors": None, "per_call": 30.0}
@@ -143,7 +149,7 @@ def _budgeted(method: str, path: str) -> float:
     if left is None:
         return per_call
     if left <= 0:
-        raise GateBudgetExceeded(f"time budget spent before {method} {path}")
+        raise GateBudgetSpent(f"time budget spent before {method} {path}")
     return max(0.05, min(per_call, left))
 
 

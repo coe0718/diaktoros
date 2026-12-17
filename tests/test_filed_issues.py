@@ -30,7 +30,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from diaktoros import (broker, broker_client, config, gh, prompts,  # noqa: E402
+from diaktoros import (broker, broker_client, config, gh, prompts, related_open,  # noqa: E402
                        run_supervisor)
 from diaktoros.state import ledger  # noqa: E402
 from diaktoros.broker import filing as broker_filing  # noqa: E402
@@ -44,6 +44,9 @@ REPO = "acme/widgets"
 
 class Base(unittest.TestCase):
     def setUp(self):
+        # #487's related-issue search is its own read (tests/test_related_open.py): off here, so
+        # these fakes see only the filing's own calls.
+        self.enterContext(mock.patch.object(related_open, "line", return_value=""))
         temp = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
