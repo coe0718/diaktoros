@@ -303,17 +303,33 @@ def now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-def lost(what: str, exc: BaseException) -> None:
+def lost(what: str, exc: BaseException, where=None) -> None:
     """Say that something best-effort was lost, where the code went on without it (#3131).
 
     For an ``except`` that must not change what its caller does: a record not written, a claim
     not released, a turn not queued. Before this each was silent, and what it lost showed up
     later as something else. The line names what was lost and the error's type, never its
     text: several callers sit in the broker, beside credentials and text an agent wrote.
+
+    Said twice. To the log (stderr, or the gate call's lines), and, given ``where`` (the loop,
+    or its ``LoopState``), to that loop's own log, ``watchdog.log``, through ``LoopState.note``: Hermes
+    discards the stderr of a script that exits 0, which is every gate that answers and the
+    sweep, so the first alone is not seen there (#3159 review F1). ``note`` takes its own leaf
+    lock, so it is still written when what failed was the state lock.
+
     It never raises, since its callers are the places that must not."""
+    line = f"{what}: {type(exc).__name__}"
     try:
-        log(f"{what}: {type(exc).__name__}")
-    except Exception:  # noqa: S110  the log itself failed: nowhere left to say so
+        log(line)
+    except Exception:  # noqa: S110  the log itself failed: the loop's log below may still say so
+        pass
+    try:
+        if where is not None:
+            if not callable(getattr(where, "note", None)):
+                from . import state                  # lazy: state imports this module
+                where = state.state_for(where)
+            where.note(f"lost: {line}")
+    except Exception:  # noqa: S110  nowhere left to say so
         pass
 
 

@@ -129,7 +129,7 @@ def owe_shadow_notice(sup, con, st, loop, first, run_id: str) -> None:
             shadow_notice.owe(loop, st, first['pr'], first['head'], run_id, str(row['state']),
                               str(review['verdict']) if review else '', db=sup.db)
     except Exception as exc:
-        lost("a shadow notice was not recorded as owed", exc)
+        lost("a shadow notice was not recorded as owed", exc, st)
 
 
 def policy(first, st) -> tuple[int | None, str]:

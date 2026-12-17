@@ -478,7 +478,7 @@ def record_failure(loop: dict, method: str, path: str, error: str,
             "status": status_of(error), "login": login or loop.get("read_token") or "",
             "event": event})
     except Exception as exc:
-        lost("a GitHub failure was not recorded", exc)
+        lost("a GitHub failure was not recorded", exc, loop)
 
 
 def api(loop: dict, path: str, method: str = "GET", body=None, login: str | None = None):

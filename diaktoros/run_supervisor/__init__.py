@@ -574,7 +574,7 @@ def _needs_person(loop: dict, row, why: str, *, lapses: bool = False) -> None:
         conflict_person.record(state_mod.state_for(loop), int(row['pr']), str(row['head']), why,
                                lapse_s=conflict_person.WHOLE_FILE_RETRY_S if lapses else None)
     except Exception as exc:
-        util.lost("a conflict left for a person was not recorded", exc)
+        util.lost("a conflict left for a person was not recorded", exc, loop)
 
 
 UNPUBLISHED = 'agent exited without a confirmed scoped write'

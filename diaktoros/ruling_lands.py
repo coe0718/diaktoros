@@ -54,7 +54,7 @@ def act(loop: dict, number: int, head: str, verdict: str, kind, *, db=None,
             from . import ruled_round
             ruled_round.queue(loop, number, head, db=db)
     except Exception as exc:  # noqa: BLE001
-        lost("the turn a ruling asks for was not queued here (the sweep queues it)", exc)
+        lost("the turn a ruling asks for was not queued here (the sweep queues it)", exc, loop)
 
 
 def _current(launch: dict) -> dict | None:

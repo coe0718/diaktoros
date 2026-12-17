@@ -772,7 +772,7 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
             findings.record(self._loop, self.scope.number, self.scope.head, body,
                             review=result.get("id") if isinstance(result, dict) else None)
         except Exception as exc:
-            lost("a review's findings were not recorded", exc)
+            lost("a review's findings were not recorded", exc, self._loop)
 
     def _check_required_lines(self, body: str) -> None:
         """Refuse a review body missing a line the host requires, before the capability is spent.
@@ -966,7 +966,7 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
             try:
                 supervisor.begin_answers(**record, state="denied", error=reason, dispute=dispute)
             except Exception as failed:
-                lost("a denied answers comment was not recorded", failed)
+                lost("a denied answers comment was not recorded", failed, self._loop)
             return "denied"
         try:
             supervisor.begin_answers(**record, dispute=dispute)
@@ -984,13 +984,13 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
                 supervisor.answers_status(self.scope.run_id, "uncertain",
                                           error=f"POST outcome unknown: {_why(exc)}")
             except Exception as failed:
-                lost("an answers comment of unknown outcome was not recorded", failed)
+                lost("an answers comment of unknown outcome was not recorded", failed, self._loop)
             return "uncertain"
         self._answers_comment_id = comment_id
         try:
             supervisor.answers_status(self.scope.run_id, "posted", comment_id=comment_id)
         except Exception as exc:
-            lost("a posted answers comment was not recorded", exc)
+            lost("a posted answers comment was not recorded", exc, self._loop)
         return "posted"
 
     def _record_only(self, verdict: str, body: str) -> object:
@@ -1302,7 +1302,7 @@ def _deliver_ruling(launch_loop: dict, scope: RunScope, supervisor, turn_key: st
             supervisor.ruling_status(scope.run_id, comment="denied",
                                      comment_error=f"delivery failed: {type(exc).__name__}")
         except Exception as failed:
-            lost("a ruling's failed delivery was not recorded", failed)
+            lost("a ruling's failed delivery was not recorded", failed, loop)
     supervisor.ruling_feed(loop, scope.run_id)
 
 

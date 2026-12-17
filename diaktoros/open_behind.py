@@ -178,7 +178,7 @@ def _keep(st, number: int, mark: dict, head: str, parent: str) -> None:
             entry["merges"] = dict(list(merges.items())[-MERGES_KEPT:])
             st.kv_set(st.dir / MARKS, marks)
     except Exception as exc:
-        lost("a merge of the base was not recorded", exc)
+        lost("a merge of the base was not recorded", exc, st)
 
 
 def _asked(loop: dict, payload: dict) -> bool:

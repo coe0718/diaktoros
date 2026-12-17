@@ -866,12 +866,12 @@ class ClaimAndLaunch(ClaimReads, TurnHolds):
         try:
             self.record_thinking(run_id, owner, observed.get('thinking'))
         except Exception as exc:
-            util.lost("a turn's notes were not recorded", exc)    # a lost note must not change how the turn ends
+            util.lost("a turn's notes were not recorded", exc, turn.loop)    # a lost note must not change how the turn ends
         try:
             self.record_usage(run_id, owner, observed, turn.loop['id'],
                               'fixer' if turn.row['seat'] == 'issue_fixer' else turn.row['seat'])
         except Exception as exc:
-            util.lost("a turn's usage was not recorded", exc)    # likewise: a lost count must not change how the turn ends
+            util.lost("a turn's usage was not recorded", exc, turn.loop)    # likewise: a lost count must not change how the turn ends
         shadow = turn.row is not None and turn.row['seat'] == run_supervisor.SHADOW
         recorded = False
         if shadow:
@@ -905,7 +905,7 @@ class ClaimAndLaunch(ClaimReads, TurnHolds):
                     turn.breach[0].breach_resume(turn.row['pr'], turn.row['head'], turn.breach[1],
                                                  attempt=turn.breach[2])
             except Exception as exc:
-                util.lost("a breach was not handed back", exc)
+                util.lost("a breach was not handed back", exc, turn.loop)
         claims.release_seat(turn.claim, state)
         # The merge check reads the run's state from the ledger, so it is refreshed once that
         # state is written (#1786 for a shadow, #1163 for its recorded verdict, #753 for a turn

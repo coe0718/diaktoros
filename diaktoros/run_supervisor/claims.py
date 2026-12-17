@@ -122,4 +122,4 @@ def release_seat(claim, state: str | None) -> None:
         # (#1767), keeps both: it cannot mark the head between the release and the clear.
         st.release_if(seat, key, head, run=run, attempt=attempt, mark=mark)
     except Exception as exc:
-        lost("a seat's claim was not released", exc)
+        lost("a seat's claim was not released", exc, st)

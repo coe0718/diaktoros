@@ -117,7 +117,7 @@ def confirm_handoff(loop: dict, where: str, head: str) -> None:
                 record[key] = sent["pending"]
                 st.kv_set(st.dir / HANDOFFS, record)
     except Exception as exc:
-        lost("a handoff's pending time was not restored", exc)
+        lost("a handoff's pending time was not restored", exc, loop)
 
 
 @contextlib.contextmanager
@@ -167,7 +167,7 @@ def forget_handoff(loop: dict, where: str, head: str) -> None:
             if isinstance(record, dict) and record.pop(handoff_key(where, head), None) is not None:
                 st.kv_set(st.dir / HANDOFFS, record)
     except Exception as exc:
-        lost("a handoff's record was not cleared", exc)
+        lost("a handoff's record was not cleared", exc, loop)
 
 
 def open_at(loop: dict, number: int, head: str, db=None) -> bool | None:

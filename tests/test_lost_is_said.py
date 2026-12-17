@@ -35,29 +35,47 @@ class Boom(RuntimeError):
 
 class Said(unittest.TestCase):
     def setUp(self):
-        self.said = []
+        self.said, self.noted = [], []
         self.enterContext(mock.patch.object(util, "log", side_effect=self.said.append))
+        # The loop's state, every step of it failing; its ``note`` is the loop's own log.
+        self.state = mock.MagicMock()
+        for step in ("locked", "release_if", "breach_resume", "github_failure_record"):
+            getattr(self.state, step).side_effect = Boom()
+        self.state.note.side_effect = self.noted.append
+        self.enterContext(mock.patch("diaktoros.state.state_for", return_value=self.state))
 
     def lost(self, what: str) -> None:
-        """Exactly that one line, with the error's type and none of its text."""
+        """Exactly that one line, with the error's type and none of its text: in the log, and
+        in the loop's own log, which a gate's discarded stderr does not take with it."""
         self.assertEqual(self.said, [f"{what}: Boom"])
+        self.assertEqual(self.noted, [f"lost: {what}: Boom"])
         self.said.clear()
+        self.noted.clear()
 
     def failing_state(self):
-        st = mock.MagicMock()
-        st.locked.side_effect = Boom()
-        st.release_if.side_effect = Boom()
-        st.breach_resume.side_effect = Boom()
-        st.github_failure_record.side_effect = Boom()
-        return st
+        return self.state
 
 
 class TheHelper(Said):
     def test_it_says_what_and_the_type_and_never_the_errors_text(self):
-        util.lost("a thing was not written", Boom())
+        util.lost("a thing was not written", Boom(), {"id": "one"})       # a loop: its state's log
         self.lost("a thing was not written")
-        util.lost("x", KeyError(SECRET))
-        self.assertEqual(self.said, ["x: KeyError"])
+        util.lost("a thing was not written", Boom(), self.state)          # or the state itself
+        self.lost("a thing was not written")
+        util.lost("x", KeyError(SECRET))                                  # no loop known: the log
+        self.assertEqual((self.said, self.noted), (["x: KeyError"], []))
+
+    def test_a_loops_log_that_cannot_be_written_changes_nothing(self):
+        self.state.note.side_effect = OSError("disk full")
+        self.assertIsNone(util.lost("a thing was not written", Boom(), self.state))
+        with mock.patch("diaktoros.state.state_for", side_effect=KeyError("state_dir")):
+            self.assertIsNone(util.lost("a thing was not written", Boom(), {"id": "one"}))
+        self.assertEqual(self.said, ["a thing was not written: Boom"] * 2)
+
+    def test_the_loops_log_is_still_told_when_the_log_fails(self):
+        with mock.patch.object(util, "log", side_effect=OSError("stderr is gone")):
+            util.lost("a thing was not written", Boom(), self.state)
+        self.assertEqual(self.noted, ["lost: a thing was not written: Boom"])
 
     def test_it_never_raises_even_when_the_log_does(self):
         with mock.patch.object(util, "log", side_effect=OSError("stderr is gone")):
@@ -85,7 +103,7 @@ class StateAndLedger(Said):
 
     def test_a_conflict_left_for_a_person_that_cannot_be_recorded(self):
         with mock.patch("diaktoros.conflict_person.record", side_effect=Boom()), \
-                mock.patch("diaktoros.state.state_for"):
+                mock.patch("diaktoros.state.state_for", return_value=self.state):
             self.assertIsNone(run_supervisor._needs_person({"id": "one"}, {"pr": 7, "head": HEAD}, "why"))
         self.lost("a conflict left for a person was not recorded")
 
@@ -93,7 +111,7 @@ class StateAndLedger(Said):
         con = mock.Mock()
         con.execute.side_effect = Boom()
         first = {"seat": run_supervisor.SHADOW, "pr": 7, "head": HEAD}
-        self.assertIsNone(retry_terms.owe_shadow_notice(mock.Mock(), con, mock.Mock(), {"id": "one"},
+        self.assertIsNone(retry_terms.owe_shadow_notice(mock.Mock(), con, self.state, {"id": "one"},
                                                         first, "run-1"))
         self.lost("a shadow notice was not recorded as owed")
 
@@ -111,7 +129,7 @@ class Seats(Said):
         self.assertIsNone(claims.release_seat((st, "fixer", "k", HEAD, None, "run-1", 1), "failed"))
         self.lost("a seat's claim was not released")
         claims.release_seat((st, "fixer", "k", HEAD, None, "run-1", 1), "uncertain")
-        self.assertEqual((self.said, st.release_if.call_count), ([], 1))   # kept on purpose: not a loss
+        self.assertEqual((self.said, self.noted, st.release_if.call_count), ([], [], 1))   # kept on purpose
 
     def row(self, **over) -> dict:
         return {"id": "run-1", "repo": "acme/widgets", "pr": 7, "head": HEAD, "seat": "adjudicator",
@@ -191,7 +209,7 @@ class Turns(Said):
         me = mock.Mock()
         me.record_shadow.side_effect = Boom()
         turn = types.SimpleNamespace(recorded=None, observed={"submissions": [{"x": 1}]},
-                                     run_id="run-1", owner="o")
+                                     run_id="run-1", owner="o", loop={"id": "one"})
         with mock.patch.object(shadow_turns, "_verdict_in", return_value=True):
             self.assertFalse(shadow_turns.ShadowTurns._shadow_verdict_recorded(me, turn))
         self.lost("a shadow review was not recorded")
@@ -220,6 +238,7 @@ class Turns(Said):
         released = self.finished(me)
         self.assertEqual(self.said, ["a turn's notes were not recorded: Boom",
                                      "a turn's usage was not recorded: Boom"])
+        self.assertEqual(self.noted, [f"lost: {line}" for line in self.said])
         self.assertEqual(released, [(("the claim",), "failed")])
         me.complete_uncertain.assert_called_once()
 

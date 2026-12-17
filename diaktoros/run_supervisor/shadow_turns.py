@@ -60,7 +60,7 @@ class ShadowTurns:
                     turn.recorded = True
                     self._shadow_escalation(turn)
             except Exception as exc:
-                util.lost("a shadow review was not recorded", exc)    # a lost record must not change how the turn ends
+                util.lost("a shadow review was not recorded", exc, turn.loop)    # a lost record must not change how the turn ends
         return turn.recorded and _verdict_in(turn, run_supervisor.SHADOW)
 
     def _shadow_escalation(self, turn: _Turn) -> None:
