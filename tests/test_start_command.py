@@ -652,21 +652,22 @@ sys.exit(status.get(verb, 0))
         self.assertIn("Hermes can choose its model now: hermes -p vex model\n", out)
         self.assertEqual(self.ran(log), ["-p vex model"], "no profile was created unasked")
 
-    def test_from_a_named_launch_profile_the_profile_hermes_makes_is_the_one_read(self):
-        # #2944: started from a named profile, Diaktoros reads profiles under Hermes's root,
-        # where Hermes makes them, so the offer is made and the made profile is found.
+    def test_from_a_named_launch_profile_nothing_runs_and_what_to_run_is_said(self):
+        # #2944 (decision changed after the review of #3170): Hermes keeps its profiles under its
+        # root, Diaktoros under its launch home. Started from a named profile the two disagree,
+        # so the command is refused before anything is asked or run, with what to run instead.
         from diaktoros import config
         log = self.hermes()
-        root = self.turn.root / "hermes-root"
-        launch = root / "profiles" / "launch"
+        launch = self.turn.root / "hermes-root" / "profiles" / "launch"
         launch.mkdir(parents=True)
-        code, out = self.start(typed=["acme/widgets", TOKEN, "7", "rev", "", "n"],
+        code, out = self.start(typed=["acme/widgets", TOKEN, "7", "rev", "rev", "rev", "left"],
                                env={**self.env, "HERMES_HOME": str(launch)})
-        self.assertEqual(code, 0, out)
-        self.assertEqual(self.ran(log), ["-p default profile create rev", "-p rev model"])
-        self.assertTrue((root / "profiles" / "rev" / "config.yaml").is_file())
-        self.assertNotIn("but not under", out)
-        self.assertNotEqual(config.profiles_root(), root / "profiles", "the env was put back")
+        self.assertEqual((code, self.ran(log)), (2, []), out)
+        self.assertIn("Diaktoros was started from the named Hermes profile 'launch'. For now it "
+                      "runs only from the default profile", out)
+        self.assertIn("Run it as `hermes -p default dk ...` instead.", out)
+        self.assertEqual(self.left[0], "acme/widgets", "nothing was asked")
+        self.assertNotEqual(config.home(), launch, "the env was put back")
 
     def test_a_profile_hermes_made_somewhere_diaktoros_does_not_read_stops_before_the_picker(self):
         elsewhere = self.turn.root / "elsewhere"

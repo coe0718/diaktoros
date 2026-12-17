@@ -270,8 +270,6 @@ hermes dk start
   in a profile, and does not see what you type there. Say no, or if a command fails, and it
   prints the commands to run by hand. This is offered only at the keyboard: with `--yes`, or
   for a profile given as `--reviewer-profile`, the missing model is reported as before.
-  Started from a named Hermes profile (`hermes -p X dk start`), it works the same: Diaktoros
-  reads profiles under Hermes's root, where Hermes makes them (#2944).
 - **A run that stopped short is picked up next time.** Once the pull request has been read,
   the wizard keeps the repository, the pull request's number and a reviewer profile's name
   if you named one, in a file of its own beside its other state under the Hermes home

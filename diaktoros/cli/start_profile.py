@@ -17,16 +17,17 @@ What is run is exactly what was shown and agreed to: the commands are worked out
 Every command names its profile with ``-p``. Hermes gives a command that names none the
 profile the person last chose with ``hermes profile use``, so a bare ``hermes model`` would
 set the model of that profile, not of the one asked for, and a bare ``profile create`` would
-be made from it. ``-p default`` is Hermes's default profile, its root.
+be made from it. ``-p default`` is the launch profile here: Diaktoros refuses to start from a
+named one (``config.launch``, #2944).
 
 Both commands need a person at a terminal, so this is offered only when the wizard is asking
 questions. Whether the profile can review afterwards is not judged here: the caller asks Hermes
 for its model again, the same way it did before.
 
-Where profiles live. Diaktoros finds profiles where Hermes makes them, under Hermes's root
-(``config.profiles_root``), also when started from a named profile (``hermes -p X dk start``,
-#2944). After a create the profile is still looked for where Diaktoros reads it before anything
-else is run: a Hermes that put it elsewhere stops the wizard there, and says so.
+Where profiles live. Diaktoros looks for a profile under ``$HERMES_HOME/profiles`` (the launch
+profile *is* the Hermes home, ``config.profile_dir``), and it refuses to run from a named launch
+profile, where Hermes's profiles would be elsewhere (#2944). After a create the profile is still
+looked for where Diaktoros reads it before anything else is run.
 """
 from __future__ import annotations
 

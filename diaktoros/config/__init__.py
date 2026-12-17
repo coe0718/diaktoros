@@ -114,23 +114,22 @@ def form_int(value):
     return value
 
 
-def hermes_root() -> pathlib.Path:
-    """Hermes's root, as Hermes finds it from the launch home (``hermes_layout``, #2944)."""
-    from .host_guards import guard_real_home
-    from .hermes_layout import root_of
-    return guard_real_home(root_of(home()))
-
-
 def profiles_root() -> pathlib.Path:
-    return hermes_root() / "profiles"
+    from .launch import refuse_named
+    refuse_named(home())             # a named launch profile is refused (#2944)
+    return home() / "profiles"
 
 
 def profile_dir(name: str) -> pathlib.Path:
-    """Where a Hermes profile lives, whether or not it exists: ``default`` is Hermes's root,
-    any other is under ``profiles/`` there, as Hermes has them (#2944). Nothing is created here
-    on purpose: a validation that mkdir'd would turn a typo into a working-looking install."""
+    """Where a Hermes profile lives, whether or not it exists.
+
+    The launch profile *is* the Hermes home; every other profile is a directory under
+    ``profiles/``. Nothing is created here on purpose — a validation that mkdir'd would turn a
+    typo into what looks like a working install.
+    """
     name = str(name or "").strip()
-    return hermes_root() if name in ("", "default") else profiles_root() / name
+    root = profiles_root()           # refuses a named launch profile, default included (#2944)
+    return home() if name in ("", "default") else root / name
 
 
 def profile_exists(name: str) -> bool:

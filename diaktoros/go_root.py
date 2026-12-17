@@ -44,9 +44,6 @@ def unsafe(root: Path) -> str:
     homes = {home for raw in runtime_detect._homes() for home in (raw, raw.resolve())}
     hermes = os.environ.get("HERMES_HOME")       # profiles, keys and state live here
     stores = {Path(hermes), Path(hermes).resolve()} if hermes else set()
-    if hermes:                                   # a named profile's: the root holds the others
-        from .config.hermes_layout import root_of
-        stores |= {root_of(Path(hermes)), root_of(Path(hermes)).resolve()}
     stores |= {home / name for home in homes for name in _STORES}
     for store in sorted(stores):
         if _within(root, store):
