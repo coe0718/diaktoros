@@ -60,16 +60,28 @@ bytes that were measured, run `git cat-file -p <blob>` in a clone, or read
     or `cp3N-abi3` with N ≤ v.
 - **Blocking.**
   - A package with no usable wheel for any of 3.11 to 3.13, but with an sdist, blocks.
-  - One whose only files are non-Linux wheels (such as `pywin32`) is platform-only and does not
-    block.
-- **Hashes.** Every lock here carries a hash for every package. Six of the seven requirements
-  files carry none.
+  - A package whose only files are non-Linux wheels (such as `pywin32`) blocks too. It is left
+    out only when a marker on every edge that pulls it in excludes Linux CPython 3.11 or later;
+    such entries are skipped before any count, as above.
+  - The one such package in the sample is `pywin32` in posthog/posthog, pulled in by `wmi` with
+    no marker. That project is not covered for other reasons too, so no row changes.
+- **Hashes.** "Has hashes" is checked per wheel, not per package. For a lock, a counted package
+  is served only when the lock lists a usable wheel's file, by name, together with its hash.
+  pip installs only files whose hash is listed (`--require-hashes`), so an sdist's hash alone
+  would not do. For the hash-pinned requirements file, each pin's listed hashes were compared
+  with PyPI's published sha256 of its usable wheels.
+  - Every lock counted as covered passes this check for every counted package.
+  - So does warehouse's requirements file.
+  - The one exception is mitmproxy/mitmproxy on 3.11: five packages list no usable 3.11 wheel.
+    It is already counted as not covered on 3.11.
+  - Six of the seven requirements files carry no hashes at all.
 - **Columns.**
-  - *covered, own hashes*: every dependency has a usable wheel, no source blocks, and the file
-    has hashes.
-  - *covered, PyPI hashes filled in*: drops the hash condition, the hashes being taken from
-    PyPI's published digests.
-  - The per-interpreter columns need every dependency usable on that one interpreter.
+  - *covered, own hashes*: every dependency has a usable wheel whose hash the file lists, and no
+    source blocks.
+  - *covered, PyPI hashes filled in*: drops the hash condition, the hash of the wheel to install
+    being taken from PyPI's published digest.
+  - The per-interpreter columns need every dependency usable on that one interpreter. With the
+    files' own hashes the per-interpreter totals are 15 (3.11), 16 (3.12) and 16 (3.13).
 
 ## npm, per project
 

@@ -103,7 +103,7 @@ Dev dependencies were counted, since tests need them.
 | npm, scripts skipped | 14/34 (41%) | The same, but the install scripts that are known to be optional (a native speed-up, a banner) are skipped by `--ignore-scripts`: esbuild (18 projects), unrs-resolver, core-js, @parcel/watcher, protobufjs, nx, es5-ext, @swc/core |
 | npm, mirror URLs too | 15/34 (44%) | The same, plus public-npm mirror URLs fetched from the registry by name and version. Every entry still carries its own `integrity` |
 | npm, registry integrity filled in | 18/34 (53%) | The same, plus entries with no `resolved` and no `integrity`, verified against the registry's published integrity for that version |
-| Python, own hashes | 16/35 (46%) | Every pinned package has a wheel for Linux x86_64 CPython 3.11–3.13, and the file has a hash for every package (every lock does; six of the seven requirements files don't) |
+| Python, own hashes | 16/35 (46%) | Every pinned package has a wheel for Linux x86_64 CPython 3.11–3.13 whose own hash the file lists (checked per wheel; every covered lock does, six of the seven requirements files carry no hashes); 15/35 on 3.11 alone |
 | Python, PyPI hashes filled in | 18/35 (51%) | The same wheels, with each hash taken from PyPI's published digests (17/35 on 3.11 alone) |
 
 **The offline install was checked for each case** with npm 12.0.2, pip 26.0.1 and uv 0.12.5,
