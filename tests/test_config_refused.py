@@ -15,6 +15,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import time
 import unittest
 from contextlib import redirect_stdout
 from unittest import mock
@@ -44,6 +45,15 @@ class Base(unittest.TestCase):
     def setUp(self):
         t.reset(prs={"7": t.pr(7), "9": t.pr(9)})
         t.STATE_DIR.mkdir(parents=True, exist_ok=True)
+        self.swept()
+
+    def swept(self, at=None) -> None:
+        """A watchdog that swept just now (``at``): the gates leave the notice to it (#3132)."""
+        file = config_refused.path()
+        file.parent.mkdir(parents=True, exist_ok=True)
+        data = json.loads(file.read_text()) if file.exists() else {"repos": {}, "last_good": {}}
+        data["watchdog_at"] = time.time() if at is None else at
+        file.write_text(json.dumps(data))
 
     # -- fixtures ---------------------------------------------------------------------------
 
@@ -83,7 +93,7 @@ class Base(unittest.TestCase):
 class GateRecords(Base):
     def test_a_refused_config_is_recorded_without_changing_the_gates_answer(self):
         baseline = self.gate("gate_reviewer.py", t.pr_payload(7))
-        self.assertFalse(config_refused.path().exists())
+        self.assertEqual(self.record()["repos"], {})
         self.stray()
         proc = self.gate("gate_reviewer.py", t.pr_payload(7))
         self.assertEqual(proc.returncode, baseline.returncode, proc)

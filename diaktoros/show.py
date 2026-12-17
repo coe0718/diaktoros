@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import os
 
-from . import config, observer, util
+from . import config, host_notice, observer, util
 from .config import settings_form
 from .config import lists
 from .config import prices
@@ -392,6 +392,11 @@ def _rows_observer(obs, schema, rows, loop) -> None:  # noqa: ANN001
     # So is the event list (#1424, #2773 review 2): one row, under the form's name.
     schema("observer_events", ("observer", "events"), list(events) if events else "all events",
            note=("hides: " + ", ".join(hidden)) if hidden else "")
+    # The host notice destination (#3132): host-wide, the same in every loop's listing.
+    host = (host_notice.read() or {}).get("observer") or {}
+    schema("host_notice_route", ("host", "notice", "route"), host.get("route") or _UNSET,
+           note="" if host else host_notice.describe())
+    schema("host_notice_deliver", ("host", "notice", "deliver"), host.get("deliver") or _UNSET)
     for key in OBSERVER_KEYS:
         if key in ("weekly_report", "events"):
             continue
