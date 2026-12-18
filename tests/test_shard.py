@@ -61,5 +61,108 @@ class Verticals(unittest.TestCase):
         self.assertLessEqual(files, set(listed), "a *_vertical module is in no part")
 
 
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class Run(unittest.TestCase):
+    """#2690 review: the CI step runs a shard through ``shard.py --run``, which checks the
+    selection itself; a shell pipeline lost the selector's exit status and let a blank line pass."""
+    def run_shard(self, selected):
+        with mock.patch.object(shard, "shards", **selected), \
+                mock.patch.object(shard.subprocess, "call", return_value=7) as call:
+            code = shard.main(["3", "2", "--run", "-v"])
+        return code, call
+
+    def test_a_shard_is_run_through_leakguard_and_its_status_is_the_steps(self):
+        code, call = self.run_shard({"return_value": [["test_a"], ["test_b", "test_c"], []]})
+        self.assertEqual(code, 7)
+        (args,), _ = call.call_args
+        self.assertEqual(args[1:], [str(shard.TESTS / "leakguard.py"), "-v", "test_b", "test_c"])
+
+    def test_a_selection_that_fails_runs_nothing_and_fails(self):
+        code, call = self.run_shard({"side_effect": OSError("weights unreadable")})
+        self.assertEqual(code, 2)
+        call.assert_not_called()
+
+    def test_an_empty_shard_or_a_blank_name_runs_nothing_and_fails(self):
+        for chosen in ([], [""], ["test_a", " "], ["test_a\nrm"]):
+            with self.subTest(chosen=chosen):
+                code, call = self.run_shard({"return_value": [["test_x"], chosen, ["test_y"]]})
+                self.assertEqual(code, 1)
+                call.assert_not_called()
+
+    def workflow_commands(self) -> list[str]:
+        """The ``run:`` of every unit-job step named "Boundary tests…", in whatever form it has:
+        the execution test below must see the old command as well as the new one."""
+        lines = (ROOT / ".github" / "workflows" / "ci.yml").read_text().split("\n")
+        found = []
+        for i, line in enumerate(lines):
+            if not re.match(r" +- name: Boundary tests", line):
+                continue
+            for after in lines[i + 1:]:
+                if re.match(r" +- ", after):
+                    break
+                if one := re.match(r" +run: (\S.*)$", after):
+                    found.append(one.group(1).strip())
+        return found
+
+    def test_both_workflow_steps_run_the_checked_selection(self):
+        self.assertEqual(self.workflow_commands(), [
+            "python tests/shard.py 3 ${{ matrix.shard }} --run -v",
+            "python tests/shard.py 3 ${{ matrix.shard }} --run"])
+        self.assertNotIn("shard.py 3 ${{ matrix.shard }})",
+                         (ROOT / ".github" / "workflows" / "ci.yml").read_text())
+
+    # Appended to the copied shard.py: the selector writes the shard's first module, then fails.
+    PARTIAL = (
+        "_real_shards = shards\n"
+        "def shards(count):\n"
+        "    print(_real_shards(count)[0][0], flush=True)\n"
+        "    raise RuntimeError('selector failed after partial output')\n\n")
+
+    def execute(self, command: str, tree: Path, *, partial: bool = False):
+        import subprocess
+        import sys
+        tests = tree / "tests"
+        tests.mkdir(exist_ok=True)
+        source = (ROOT / "tests" / "shard.py").read_text()
+        if partial:
+            marker = 'if __name__ == "__main__":'
+            self.assertIn(marker, source)
+            source = source.replace(marker, self.PARTIAL + marker, 1)
+        (tests / "shard.py").write_text(source)
+        (tests / "leakguard.py").write_text(
+            "import sys, pathlib\n"
+            "pathlib.Path(__file__).with_name('ran').write_text(' '.join(sys.argv[1:]))\n")
+        (tests / "ran").unlink(missing_ok=True)
+        line = command.replace("${{ matrix.shard }}", "1").replace("python ", f"{sys.executable} ")
+        done = subprocess.run(["bash", "-e", "-c", line], cwd=tree, capture_output=True,
+                              text=True, timeout=60)
+        ran = (tests / "ran").read_text().split() if (tests / "ran").exists() else None
+        return done, ran
+
+    def test_the_workflow_commands_executed_fail_on_a_bad_selection_and_run_a_full_one(self):
+        # Both steps' own commands, run by bash -e as the runner does, beside a stub leakguard
+        # that records what it was asked to run. The old `leakguard $(shard.py …)` form fails
+        # here: bash ignores the selector's status and the stub runs.
+        commands = self.workflow_commands()
+        self.assertEqual(len(commands), 2, commands)
+        for command in commands:
+            with self.subTest(command=command), tempfile.TemporaryDirectory() as tmp:
+                tree = Path(tmp)
+                done, ran = self.execute(command, tree)
+                self.assertNotEqual(done.returncode, 0, "an empty shard passed")
+                self.assertIsNone(ran, "an empty shard ran leakguard")
+                for name in ("test_a", "test_b", "test_c", "test_d"):
+                    (tree / "tests" / f"{name}.py").write_text("")
+                done, ran = self.execute(command, tree, partial=True)
+                self.assertIn("test_", done.stdout + done.stderr)   # it did write part of a shard
+                self.assertNotEqual(done.returncode, 0, "a failed selection passed")
+                self.assertIsNone(ran, f"a failed selection ran leakguard with {ran}")
+                done, ran = self.execute(command, tree)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertTrue(ran and all(n.startswith("test_") or n == "-v" for n in ran), ran)
+
+
 if __name__ == "__main__":
     unittest.main()
