@@ -317,6 +317,19 @@ class Ledger(unittest.TestCase):
         self.assertIn("hunk check: 2 unguarded hunk(s) in 1 fix(es) · guarded 2 · not checked 1",
                       out)
 
+    def test_an_unsigned_proof_whose_run_read_nothing_counts_no_hunk_unguarded(self):
+        # #2865 review round 3, F6: a pre-signing unnamed proof whose text run read no result
+        # stored every hunk unguarded; they are unknown. The same record signed still counts.
+        old = {"overall": "none_named", "ids": [], "hunk_no_tests": ["tests.test_it"],
+               "hunks": [{"status": "unguarded"}]}
+        a = self.proposal(20, "pr", 120, NOW - 4000)
+        b = self.proposal(21, "pr", 121, NOW - 3000)
+        self.sup.record_repro_proof(a, REPO, 1, "e" * 40, json.dumps(old))
+        self.sup.record_repro_proof(b, REPO, 2, "f" * 40, json.dumps({**old, "scope": 2}))
+        data = stats.fix_outcomes(self.db, REPO, NOW - 7 * DAY, NOW, lambda number: "open")
+        self.assertEqual(data["hunks"], {"guarded": 0, "unguarded": 1, "not checked": 0,
+                                         "fixes_unguarded": 1})
+
     def test_an_agent_hold_counts_only_on_an_issue_fix_pr_of_the_window(self):
         # #1587: the docs say so; a hold on an ordinary PR is recorded, never in the report.
         self.proposal(20, "pr", 120, NOW - 4000)

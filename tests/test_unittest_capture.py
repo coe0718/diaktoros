@@ -18,7 +18,7 @@ from unittest import mock
 
 from diaktoros import ci_tests, change_proof, contained, repro_proof, trusted_turn
 from diaktoros import unittest_capture as capture
-from diaktoros import main_flake
+from diaktoros import main_check, main_flake, observer
 import test_repro_proof
 
 FORGED = '''
@@ -250,6 +250,29 @@ class Legacy(unittest.TestCase):
             with self.subTest(covers=covers):
                 self.assertIs(change_proof._named_repro_covers(sup, scope), covers)
 
+    # Round 3, F6: the record main's unnamed path wrote when its text run read no result at all
+    # (the run printed only "Killed"), byte for byte: every changed test file stored as holding
+    # no unittest test, every source hunk unguarded, and no scope.
+    UNREAD_OLD = {"overall": repro_proof.NONE_NAMED, "ids": [], "hunk_no_tests": ["test_it"],
+                  "hunks": [{"path": "widget.py", "lines": "lines 2-2",
+                             "status": repro_proof.UNGUARDED, "why": "no test named or changed"}],
+                  "hunk_why": "the fix names no reproduction test and changes no test file with a "
+                              "test in it, so nothing ran"}
+
+    def test_a_legacy_unnamed_run_that_read_nothing_is_unknown_not_unguarded(self):
+        self.assertTrue(repro_proof.legacy(self.UNREAD_OLD))
+        text = repro_proof.section(self.UNREAD_OLD)
+        self.assertIn("recorded before results were signed", text)
+        self.assertIn("no results could be read from that run, so no hunk was checked", text)
+        self.assertIn(repro_proof.LEGACY_UNREAD, text)
+        self.assertNotIn("unguarded", text)
+        self.assertNotIn("hold no unittest test", text)
+        self.assertNotIn("so nothing ran\n", text)
+        # The same shape signed is a run whose verified results named no test there: it stands.
+        signed = repro_proof.section({**self.UNREAD_OLD, "scope": repro_proof.SCOPE})
+        self.assertIn("hold no unittest test", signed)
+        self.assertIn("0 guarded, 1 unguarded", signed)
+
 
 class Records(unittest.TestCase):
     def test_a_record_whose_signature_is_not_hex_is_skipped_not_raised(self):
@@ -265,6 +288,24 @@ class Records(unittest.TestCase):
         # #2865 review, F3.
         words = main_flake.flaked_outcome({"tests": ["m.T.test_g"], "why": "timed out"})
         self.assertIn("read from the jobs' log text, which the tests write to", words)
+
+    def test_a_flake_notice_keeps_its_whole_caveat_inside_the_bound_it_is_sent_in(self):
+        # Round 3, F7: main_check._green cuts the notice at OUTCOME_MAX, and long test names
+        # pushed the caveat past it. The names give way instead.
+        head = "h" * 40
+        names = [f"tests.test_a_rather_long_module_{i}.SomeTestCase.test_a_long_descriptive_name"
+                 for i in range(10)]
+        for tests, shown in ((names, names[0]), (["x" * 900], "1 test(s)"), ([], "the failed jobs")):
+            st = mock.MagicMock()
+            st.kv_get.return_value = {}
+            with self.subTest(count=len(tests)), mock.patch.object(observer, "notify") as notify:
+                main_check._green({}, st, "p", {"rerun": {"head": head, "why": "timed out",
+                                                          "tests": tests}}, head)
+                sent = notify.call_args.kwargs["outcome"]
+                self.assertTrue(sent.endswith(main_flake.LOG_TEXT), sent)
+                self.assertLessEqual(len(sent), main_check.OUTCOME_MAX)
+                self.assertIn(shown, sent)
+        self.assertRegex(main_flake.flaked_outcome({"tests": names}), r" and \d+ more \(flake\)")
 
 
 class Plumbing(unittest.TestCase):

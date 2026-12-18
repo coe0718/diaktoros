@@ -956,10 +956,12 @@ def fix_outcomes(db: Path, repo: str, since: float, until: float, pr_state) -> d
         if outcome == "merged":
             turns.append((1 if fix["run_id"] in launched else 0)
                          + sum(1 for run in runs[number] if run["created"] >= fix["created"]))
+    from . import repro_proof
     hunks, unguarded_fixes = Counter(), 0
-    for raw in proofs:
+    for raw in proofs:     # an unsigned unread run's hunks are unknown, not unguarded (#2865)
         try:
-            rows = [h for h in (json.loads(raw).get("hunks") or []) if isinstance(h, dict)]
+            rows = [h for h in (repro_proof.as_read(json.loads(raw)).get("hunks") or [])
+                    if isinstance(h, dict)]
         except (ValueError, TypeError, AttributeError):
             continue
         hunks.update(str(h.get("status")) for h in rows)

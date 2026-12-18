@@ -127,7 +127,7 @@ def _green(loop: dict, st, path, memory: dict, head: str) -> None:
     tried = memory.get("rerun")
     if isinstance(tried, dict) and tried.get("head") == head:
         observer.notify(loop, st, "main_flaked", 0, head, identity="main_flaked",
-                        outcome=main_flake.flaked_outcome(tried)[:600], next_turn="")
+                        outcome=main_flake.flaked_outcome(tried)[:OUTCOME_MAX], next_turn="")
 
 
 def sweep(loop: dict, st, log=lambda _msg: None) -> bool:

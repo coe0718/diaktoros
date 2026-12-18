@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 import re
 import time
 
-from . import ci, ci_tests, config, gh, gh_text
+from . import ci, ci_tests, config, gh, gh_text, main_check
 
 TESTS_MAX = 10
 # How long a rerun may take to show at the head before a red read of the old jobs counts as red.
@@ -189,11 +189,25 @@ def _after_rerun(tried: dict, view: ci.CIState, now: float) -> Decision:
 
 
 def flaked_outcome(tried: dict) -> str:
-    """The ``main_flaked`` notice's words for a rerun that came back green."""
-    tests = ", ".join(tried.get("tests") or []) or "the failed jobs"
-    return (f"main flaked: {tests} ({tried.get('why') or 'flake'}); its failed jobs were rerun "
-            f"once as {tried.get('by') or 'a maintainer'} and passed. No PR is blamed. "
+    """The ``main_flaked`` notice's words for a rerun that came back green, within
+    ``main_check.OUTCOME_MAX``: the test names give way, never the log-text caveat (#2865 review, F7)."""
+    tail = (f" ({str(tried.get('why') or 'flake')[:120]}); its failed jobs were rerun once as "
+            f"{str(tried.get('by') or 'a maintainer')[:60]} and passed. No PR is blamed. "
             + LOG_TEXT)
+    lead = "main flaked: "
+    tests = _names_within([str(name) for name in tried.get("tests") or []],
+                          main_check.OUTCOME_MAX - len(lead) - len(tail))
+    return lead + (tests or "the failed jobs") + tail
+
+
+def _names_within(names: list[str], room: int) -> str:
+    """As many of ``names`` as fit in ``room`` characters, then how many more; '' for none."""
+    for count in range(len(names), 0, -1):
+        more = f" and {len(names) - count} more" if count < len(names) else ""
+        shown = ", ".join(names[:count]) + more
+        if len(shown) <= room:
+            return shown
+    return f"{len(names)} test(s)" if names else ""
 
 
 # What every flake verdict rests on, said with it (#2865 review, F3).
