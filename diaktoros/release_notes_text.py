@@ -2,14 +2,14 @@
 
 Markdown, a short announcement, or the facts as they are (JSON, by the caller). Every number
 printed is a count of entries printed with it, and the same facts give the same text: entries
-are sorted, never taken in the order GitHub listed them. Titles and commit subjects pass the
-caller's redactor.
+are sorted, never taken in the order GitHub listed them. The facts arrive already redacted
+(``release_notes.collect``), so nothing here handles a string GitHub supplied unredacted.
 """
 from __future__ import annotations
 
 from collections import Counter
 
-from .release_notes import KINDS
+from .release_notes_entry import KINDS
 
 HEADINGS = {"breaking": "Breaking changes", "feature": "Features", "fix": "Fixes",
             "docs": "Documentation", "other": "Other changes"}
@@ -22,6 +22,8 @@ def _since(data: dict) -> str:
     since, release = data["since"], data["since"]["release"]
     if release is None:
         return f"`{since['tag']}`, a tag with no release on GitHub"
+    if release["kind"] == "unknown":
+        return f"`{since['tag']}`, a tag whose release could not be read (see Gaps)"
     day = str(release.get("published_at") or "")[:10]
     return f"`{since['tag']}`, a {release['kind']} release" + (f" ({day})" if day else "")
 
@@ -31,6 +33,8 @@ def _to(data: dict) -> str:
     at = f"`{to['ref']}` at `{to['sha'][:7]}`"
     if (to["release"] or {}).get("kind") == "published":
         return f"{at}, a published release"
+    if (to["release"] or {}).get("kind") == "unknown":
+        return f"{at}; whether it is a published release could not be read (see Gaps)"
     return f"{at}, not a published release: this is a draft, and nothing was tagged or published"
 
 
@@ -42,19 +46,19 @@ def split(data: dict) -> tuple[list, list]:
             [e for e in data["pulls"] if e["number"] in undone])
 
 
-def _line(entry: dict, redact) -> str:
+def _line(entry: dict) -> str:
     notes = [f"@{entry['author']}" if entry["author"] else "author not read"]
     turns = [f"{entry['turns'][seat]} {word}" for seat, word in SEATS if entry["turns"].get(seat)]
     if turns:
         notes.append("loop turns: " + ", ".join(turns))
     if entry["backport"]:
-        notes.append("backport" + (f" of #{entry['backport_of']}" if entry["backport_of"] else ""))
-    if entry["reverts"] and not entry["reverted_by"]:
-        notes.append(f"reverts #{entry['reverts']}")
-    return f"- {redact(entry['title'])} ([#{entry['number']}]({entry['url']})) · " + " · ".join(notes)
+        notes.append("backport" + (f" of {entry['backport_of']}" if entry["backport_of"] else ""))
+    if entry["reverts_ref"] and not entry["reverted_by"]:
+        notes.append(f"reverts {entry['reverts_ref']}")
+    return f"- {entry['title']} ([#{entry['number']}]({entry['url']})) · " + " · ".join(notes)
 
 
-def markdown(data: dict, redact=str) -> str:
+def markdown(data: dict) -> str:
     changes, undone = split(data)
     out = [f"# Draft release notes: {data['repo']} since {data['since']['tag']}", "",
            f"- Since: {_since(data)}.", f"- To: {_to(data)}.",
@@ -79,16 +83,17 @@ def markdown(data: dict, redact=str) -> str:
             if headed and under(entry) != last:
                 last = under(entry)
                 out += ["", f"### {last or 'other'}"]
-            out.append(_line(entry, redact))
+            out.append(_line(entry))
     if undone:
         out += ["", f"## Reverted within the range ({len(undone)})"]
-        out += [_line(e, redact) + (f" · reverted by #{e['reverted_by']}" if e["reverted_by"] else "")
+        out += [_line(e) + (f" · reverted by #{e['reverted_by']}" if e["reverted_by"] else "")
                 for e in sorted(undone, key=lambda e: e["number"])]
     if data["direct"]:
         out += ["", f"## Direct commits ({len(data['direct'])})"]
-        out += [f"- `{c['sha'][:7]}` {redact(c['subject'])} · "
+        out += [f"- `{c['sha'][:7]}` {c['subject']} · "
                 + (f"@{c['login']}" if c["login"] else "author not read")
-                + (f" · names #{c['names']}, which was not matched" if c["names"] else "")
+                + (f" · part of or names #{c['names']}, not its merge commit" if c["names"] else "")
+                + ("" if c["checked"] else " · not checked for a pull request")
                 for c in data["direct"]]                    # as they landed, newest first
     out += ["", "## Who made the changes"]
     for who, heading in WHO.items():

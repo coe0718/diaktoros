@@ -17,7 +17,7 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import test_stats as ts  # noqa: E402
 from release_fixture import REPO, TAG, History  # noqa: E402
-from diaktoros import gh, release_notes_text, run_supervisor  # noqa: E402
+from diaktoros import gh, release_notes_text, run_supervisor, selftest  # noqa: E402
 from diaktoros.cli import release_command  # noqa: E402
 from diaktoros.state import ledger  # noqa: E402
 
@@ -114,11 +114,39 @@ class Command(ts.Ledger):
         rc, text = self.run_cli("--since", TAG)
         self.assertEqual(rc, 0)
         self.maxDiff = None
-        self.assertEqual(re.sub(r"`0{6}[0-9a-f]`", "`0000000`", text), EXPECTED)
+        self.assertEqual(re.sub(r"`[0-9a-f]{7}`", "`0000000`", text), EXPECTED)
         self.h.listing_order = [3, 7, 1, 6, 2, 5, 4]         # GitHub lists them another way
         self.assertEqual(self.run_cli("--since", TAG)[1], text)
         self.assertNotIn(PRIVATE, text)
-        self.assertNotIn(TOKEN, text)
+
+    def test_no_format_carries_a_secret_github_supplied(self):
+        # Review of #3179, F3: the JSON, an area's sub-heading, a commit's subject, an author
+        # and a failed read's error are redacted as a title is, whatever the format.
+        secret = "Hunter2-Configured-Credential"      # lower-cased, the redactor would miss it
+        self.h.pull(21, f"{TOKEN}: one of two that share a prefix", labels=["bug"])
+        self.h.pull(22, f"{TOKEN}: the other", labels=["bug"])
+        self.h.pull(23, f"{secret}: a prefix that is a configured secret", labels=["docs"])
+        self.h.pull(24, f"{secret}: and its pair", labels=["docs"], author=TOKEN)
+        self.h.commit(f"pushed with {TOKEN} in the subject", login=TOKEN)
+        self.h.unlisted, self.h.unreadable = {1}, {1}
+        self.h.fail = {f"/commits/{self.h.pulls[1]['merge_commit_sha']}/pulls": f"HTTP 502 {TOKEN}"}
+        redactor = selftest.Redactor()
+        redactor.add(secret)
+        with mock.patch.object(selftest, "redactor_for", return_value=redactor):
+            outputs = {flags: self.run_cli("--since", TAG, *flags)[1]
+                       for flags in ((), ("--format", "json"), ("--announce",))}
+        for flags, text in outputs.items():
+            with self.subTest(flags=flags):
+                self.assertNotIn(TOKEN, text)
+                self.assertNotIn(secret, text)
+                self.assertNotIn(secret.lower(), text.lower())
+        self.assertGreaterEqual(outputs[()].count("[REDACTED]"), 8)
+        self.assertGreaterEqual(outputs[("--format", "json")].count("[REDACTED]"), 8)
+        self.assertNotRegex(outputs[()], r"(?m)^### (?!other$)")    # no secret became a heading
+        data = json.loads(outputs[("--format", "json")])
+        self.assertEqual(len(data["pulls"]), 10)
+        self.assertTrue(all(len(e["sha"]) == 40 and e["url"].endswith(f"/pull/{e['number']}")
+                            for e in data["pulls"]))                # ours: left as they are
 
     def test_every_number_is_a_count_of_the_lines_under_it_and_every_link_is_the_repositorys(self):
         text = self.run_cli("--since", TAG)[1]
@@ -151,7 +179,7 @@ class Command(ts.Ledger):
             f"{REPO}: 5 pull requests since {TAG} (1 breaking changes, 2 features, 1 fixes, "
             "1 other changes).",
             "Made: 1 by agents, 3 by people, 1 by unattributed."]))
-        self.assertRegex(said.splitlines()[2], rf"^https://github.com/{REPO}/compare/{TAG}\.\.\.0{{6}}[0-9a-f]$")
+        self.assertRegex(said.splitlines()[2], rf"^https://github.com/{REPO}/compare/{TAG}\.\.\.[0-9a-f]{{7}}$")
         self.assertNotIn("Draft:", said)
         data = json.loads(self.run_cli("--since", TAG, "--format", "json")[1])
         self.assertEqual(release_notes_text.announce(data), said)
@@ -164,6 +192,10 @@ class Command(ts.Ledger):
     def test_a_tag_github_does_not_have_and_a_tag_with_no_release(self):
         rc, said = self.run_cli("--since", "v9.9.9")
         self.assertEqual((rc, said), (2, f"no tag 'v9.9.9' in {REPO} (HTTP 404)\n"))
+        self.h.fail = {"/git/ref/tags/": f"HTTP 502 {TOKEN}"}
+        self.assertEqual(self.run_cli("--since", TAG),
+                         (2, f"no tag '{TAG}' in {REPO} (HTTP 502 [REDACTED])\n"))
+        self.h.fail = {}
         self.h.release = None
         self.assertIn(f"- Since: `{TAG}`, a tag with no release on GitHub.",
                       self.run_cli("--since", TAG)[1])
@@ -191,9 +223,10 @@ class Command(ts.Ledger):
     def test_gaps_and_unmatched_commits_are_in_the_text(self):
         self.h.unlisted, self.h.unreadable = {1}, {1}
         text = self.run_cli("--since", TAG)[1]
-        self.assertRegex(text, r"## Gaps\n- #1: named by \w{7}, could not be read \(HTTP 404\)\n\Z")
-        self.assertRegex(text, r"- `\w{7}` wizard: a step \(#1\) · @alice · names #1, which was "
-                               r"not matched\n")
+        self.assertRegex(text, r"## Gaps\n- \w{7}: its pull request, if it has one, could not be "
+                               r"read \(HTTP 502\)\n\Z")
+        self.assertRegex(text, r"- `\w{7}` wizard: a step \(#1\) · @alice · part of or names #1, "
+                               r"not its merge commit · not checked for a pull request\n")
         self.assertIn("- 4 pull requests, 2 more reverted within the range, 2 direct commits.", text)
 
 

@@ -710,13 +710,19 @@ What it reads, and what it says:
   description or `!:` in the title; then the `enhancement`, `bug` and `documentation` labels.
   Within a kind, pull requests are grouped by the title's prefix before its first colon.
 - **A revert and what it reverts,** both in the range, are listed together and not counted as
-  changes. A backport is marked as one.
+  changes. A backport is marked as one. `owner/name#N` in another repository is not this
+  repository's `#N`.
 - **Who made it,** with the evidence: an agent is one of the loop's own accounts, or a pull
   request the ledger records the loop's issue fixer opening; a bot is what GitHub marks one;
   any other author is a person; no author read is unattributed. The loop's turns on each pull
   request are counts from the ledger. No review, finding or prompt text leaves it.
-- **Gaps** lists everything that could not be read: a pull request a commit names that the
-  listing did not give, a page that failed, a missing or older ledger. Nothing is guessed.
+- **Gaps** lists everything that could not be read: a page that failed, a commit whose pull
+  request could not be asked about, a release that could not be read, a missing or older
+  ledger. A commit the closed list does not match is asked about on its own, whatever its
+  subject says, so a pull request is not mistaken for a direct commit; a range with a part
+  missing lists only what it can follow from the target. Nothing is guessed.
+- **Secrets:** every title, subject, login and error from GitHub passes the loop's redactor
+  before it is printed, in the Markdown, the announcement and the JSON alike.
 
 `--announce` prints a few lines made from the same counts. `--format json` prints the facts.
 Not in the draft yet: new commands and settings found from the docs, and benchmark results;

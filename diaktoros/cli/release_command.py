@@ -21,18 +21,19 @@ def cmd_release(args) -> int:
     def get(path: str):
         return gh.fetch(loop, path, login=reader)        # GET: ``fetch``'s default method
 
+    redact = selftest.redactor_for(loop)
     try:
         data = release_notes.collect(loop, run_supervisor.production_ledger(), args.since,
-                                     args.to, get)
+                                     args.to, get, redact)
     except release_notes.UnknownTag as exc:
-        print(str(exc))
+        print(redact(str(exc)))
         return 2
     if args.format == "json":
         print(json.dumps(data, indent=2, sort_keys=True))
     elif args.announce:
         print(release_notes_text.announce(data), end="")
     else:
-        print(release_notes_text.markdown(data, selftest.redactor_for(loop)), end="")
+        print(release_notes_text.markdown(data), end="")
     return 0
 
 

@@ -22,7 +22,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from diaktoros import cli, config, doctor
+from diaktoros import cli, config, doctor, gh
 from diaktoros.config import credentials
 from diaktoros.doctor import identity_checks
 from diaktoros.cli import operations as cli_operations
@@ -369,6 +369,25 @@ class ReaderIdentityTests(_Loop):
         self.assertNotIn("Traceback", proc.stderr)
         self.assertIn("cannot clean up:", proc.stdout)
         self.assertIn("'read_token' is not set", proc.stdout)
+
+    def test_release_refuses_a_loop_with_no_reader_before_any_github_read(self):
+        # #3154 (review of #3179, F4): the verb exists, and reads GitHub as the reader or not
+        # at all. With and without --loop, a loop file with no reader is the refusal every
+        # other verb gives, and nothing is asked of GitHub.
+        rc, out = self.run_cli(self.init_argv())
+        self.assertEqual(rc, 0, out)
+        data = json.loads(self.loop_file().read_text())
+        del data["read_token"]
+        self.loop_file().write_text(json.dumps(data))
+        asked = []
+        with patch.object(gh, "request", side_effect=lambda *a, **k: asked.append((a, k))), \
+                patch.object(gh, "fetch", side_effect=lambda *a, **k: asked.append((a, k))):
+            for argv in (["release", "--since", "v1.0.0", "--loop", "widgets"],
+                         ["release", "--since", "v1.0.0"]):
+                rc, out = self.run_cli(argv)
+                self.assertEqual(rc, 2, (argv, out))
+                self.assertIn("'read_token' is not set", out, argv)
+        self.assertEqual(asked, [])
 
     def test_set_read_token_repairs_a_file_with_no_reader(self):
         rc, out = self.run_cli(self.init_argv())

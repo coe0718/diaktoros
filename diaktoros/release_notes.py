@@ -15,85 +15,96 @@ review, finding or prompt text.
 """
 from __future__ import annotations
 
-import re
-
 from . import release_notes_who
+from .gh import status_of
+from .release_notes_entry import entry as _entry, named as _named, pair_reverts as _pair_reverts
 from .util import iso_epoch
 
 COMPARE_PAGES_MAX = 30      # 100 commits a page
 PR_PAGES_MAX = 20           # 100 closed PRs a page
-SINGLE_READS_MAX = 50       # PRs a commit names that the listing did not give
+COMMIT_READS_MAX = 50       # commits the closed list did not match, each asked about alone
 
-KINDS = ("breaking", "feature", "fix", "docs", "other")
-_LABEL_KIND = {"breaking": "breaking", "breaking-change": "breaking", "enhancement": "feature",
-               "feature": "feature", "bug": "fix", "documentation": "docs", "docs": "docs"}
-_NAMED = (re.compile(r"Merge pull request #(\d+) "), re.compile(r"\(#(\d+)\)\s*\Z"))
-_REVERTS = re.compile(r"\bReverts (?:[\w.-]+/[\w.-]+)?#(\d+)")
-_BACKPORT_OF = re.compile(r"\b[Bb]ackport(?:s| of)? (?:[\w.-]+/[\w.-]+)?#(\d+)")
-_AREA = re.compile(r"([A-Za-z][\w ./-]{0,30}?)(!?):\s")
+_KEPT = ("sha", "url")      # ours, not text from GitHub: never passed to the redactor
 
 
 class UnknownTag(ValueError):
     """``--since`` names a tag GitHub does not have (or could not be asked about)."""
 
 
-def collect(loop: dict, db, since: str, to: str | None, get) -> dict:
-    """The facts for the notes. ``get(path)`` is one GitHub GET as ``(payload, error)``."""
+def collect(loop: dict, db, since: str, to: str | None, get, redact=str) -> dict:
+    """The facts for the notes. ``get(path)`` is one GitHub GET as ``(payload, error)``.
+    Every string GitHub supplied passes ``redact`` before it is returned, so the Markdown, the
+    announcement and the JSON all carry the redacted text (#3179 review F3)."""
     repo, gaps = loop["repo"], []
-    base = _tag(repo, since, get)
+    base = _tag(repo, since, get, gaps)
     ref = to or _default_branch(repo, get, gaps)
-    commits, total, merge_base = _range(repo, since, ref, get, gaps)
-    chain = _first_parents(commits)
-    if len(commits) < total:
-        gaps.append(f"the range has {total} commits and {len(commits)} were read, oldest "
-                    f"first: the notes stop at {commits[-1]['sha'][:7] if commits else 'the tag'}, "
-                    "short of the target")
-    by_sha = _listed(repo, get, gaps, base["at"] or merge_base["at"], {c["sha"] for c in chain})
-    entries, directs, singles = [], [], 0
+    commits, whole, merge_base = _range(repo, since, ref, get, gaps)
+    chain = _first_parents(repo, ref, commits, whole, merge_base["sha"], get, gaps)
+    by_sha = _listed(repo, get, gaps, merge_base["at"], {c["sha"] for c in chain})
+    entries, directs, asked, unasked = [], [], 0, 0
     for commit in chain:
-        pr = by_sha.get(commit["sha"])
-        named = _named(commit["subject"])
-        if pr is None and named is not None:
-            if singles >= SINGLE_READS_MAX:
-                gaps.append(f"#{named}: named by {commit['sha'][:7]}, not read (more than "
-                            f"{SINGLE_READS_MAX} pull requests were missing from the listing)")
-            else:
-                singles += 1
-                one, error = get(f"/repos/{repo}/pulls/{named}")
-                if not isinstance(one, dict):
-                    gaps.append(f"#{named}: named by {commit['sha'][:7]}, could not be read"
-                                + (f" ({error})" if error else ""))
-                elif one.get("merge_commit_sha") == commit["sha"]:
-                    pr = one
+        pr, checked, named = by_sha.get(commit["sha"]), True, _named(commit["subject"])
+        if pr is None and asked >= COMMIT_READS_MAX:
+            checked, unasked = False, unasked + 1
+        elif pr is None:
+            asked += 1
+            pr, found, error = _of_commit(repo, commit["sha"], get)
+            named = found or named
+            if error:
+                checked = False
+                gaps.append(f"{commit['sha'][:7]}: its pull request, if it has one, could not "
+                            f"be read ({error})")
         if pr is None:
-            directs.append({**commit, "names": named})
-        else:                                   # one merge commit, one PR: never listed twice
-            entries.append(_entry(repo, pr, commit["sha"]))
+            directs.append({"sha": commit["sha"], "subject": redact(commit["subject"]),
+                            "login": commit["login"], "names": named, "checked": checked})
+        else:
+            entries.append(_entry(repo, pr, commit["sha"], redact))
+    if unasked:
+        gaps.append(f"{unasked} commit{'s' * (unasked != 1)} not in the closed list "
+                    f"{'were' if unasked != 1 else 'was'} not asked about (more than "
+                    f"{COMMIT_READS_MAX} were): listed as direct commits, not checked")
     _pair_reverts(entries)
     release_notes_who.attribute(loop, db, entries, gaps)
-    target = {"ref": ref, "sha": commits[-1]["sha"] if commits else merge_base["sha"],
-              "release": _release(repo, to, get) if to else None}
-    return {"repo": repo, "since": base, "to": target, "pulls": entries, "direct": directs,
-            "gaps": list(dict.fromkeys(gaps))}
+    target = {"ref": ref, "sha": chain[0]["sha"] if chain else merge_base["sha"],
+              "release": _release(repo, to, get, gaps) if to else None}
+    return redacted({"repo": repo, "since": base, "to": target, "pulls": entries,
+                     "direct": directs, "gaps": list(dict.fromkeys(gaps))}, redact)
 
 
-def _tag(repo: str, tag: str, get) -> dict:
+def redacted(value, redact):
+    """``value`` with every string in it passed through ``redact``, at any depth."""
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, list):
+        return [redacted(item, redact) for item in value]
+    if isinstance(value, dict):
+        return {key: item if key in _KEPT else redacted(item, redact)
+                for key, item in value.items()}
+    return value
+
+
+def _tag(repo: str, tag: str, get, gaps: list) -> dict:
     ref, error = get(f"/repos/{repo}/git/ref/tags/{tag}")
     if not isinstance(ref, dict):
         raise UnknownTag(f"no tag {tag!r} in {repo}" + (f" ({error})" if error else ""))
-    release = _release(repo, tag, get)
     return {"tag": tag, "sha": str((ref.get("object") or {}).get("sha") or ""),
-            "release": release, "at": iso_epoch((release or {}).get("published_at"))}
+            "release": _release(repo, tag, get, gaps)}
 
 
-def _release(repo: str, tag: str, get) -> dict | None:
-    """What GitHub's release for ``tag`` is: published, a prerelease or a draft. None: a tag
-    (or a branch) with no release."""
-    data, _error = get(f"/repos/{repo}/releases/tags/{tag}")
-    if not isinstance(data, dict):
+def _release(repo: str, tag: str, get, gaps: list) -> dict | None:
+    """What GitHub's release for ``tag`` is: published, a prerelease or a draft. None: GitHub
+    answered that there is none (a 404: a bare tag, or a branch). Any other failure is not
+    "no release" (#3180): the kind is ``unknown`` and the gap says so."""
+    data, error = get(f"/repos/{repo}/releases/tags/{tag}")
+    if isinstance(data, dict):
+        kind = ("draft" if data.get("draft") else "prerelease" if data.get("prerelease")
+                else "published")
+        return {"kind": kind, "published_at": data.get("published_at")}
+    if status_of(error) == 404:
         return None
-    kind = "draft" if data.get("draft") else "prerelease" if data.get("prerelease") else "published"
-    return {"kind": kind, "published_at": data.get("published_at")}
+    gaps.append(f"the release for {tag} could not be read" + (f" ({error})" if error else "")
+                + ": whether it is published is not known")
+    return {"kind": "unknown", "published_at": None}
 
 
 def _default_branch(repo: str, get, gaps: list) -> str:
@@ -105,43 +116,69 @@ def _default_branch(repo: str, get, gaps: list) -> str:
     return str(name or "HEAD")
 
 
-def _range(repo: str, since: str, ref: str, get, gaps: list) -> tuple[list, int, dict]:
-    """The range's commits, oldest first, how many GitHub says there are, and the merge base
-    (its commit and date: where the range starts)."""
-    commits, total, merge_base = [], 0, {"sha": "", "at": None}
-    for page in range(1, COMPARE_PAGES_MAX + 1):
+def _range(repo: str, since: str, ref: str, get, gaps: list) -> tuple[list, bool, dict]:
+    """The range's commits, whether that is all of them, and the merge base (its commit and
+    date: where the range starts). A page that fails is skipped, not the end: the later pages
+    hold the target's own commits."""
+    commits, total, pages, merge_base = [], None, 1, {"sha": "", "at": None}
+    page = 0
+    while page < min(pages, COMPARE_PAGES_MAX):
+        page += 1
         data, error = get(f"/repos/{repo}/compare/{since}...{ref}?per_page=100&page={page}")
         if not isinstance(data, dict):
             gaps.append(f"page {page} of the range could not be read" + (f" ({error})" if error else ""))
-            break
+            continue
         total = int(data.get("total_commits") or 0)
+        pages = -(-total // 100)
         start = data.get("merge_base_commit") or {}
         merge_base = {"sha": str(start.get("sha") or ""), "at": iso_epoch(
             ((start.get("commit") or {}).get("committer") or {}).get("date"))}
-        batch = [c for c in data.get("commits") or [] if isinstance(c, dict) and c.get("sha")]
         commits.extend({"sha": str(c["sha"]),
                         "parents": [str(p.get("sha")) for p in c.get("parents") or []],
                         "subject": str((c.get("commit") or {}).get("message") or "").split("\n")[0],
-                        "login": str((c.get("author") or {}).get("login") or "")} for c in batch)
-        if len(commits) >= total or not batch:
-            break
-    return commits, total, merge_base
+                        "login": str((c.get("author") or {}).get("login") or "")}
+                       for c in data.get("commits") or [] if isinstance(c, dict) and c.get("sha"))
+    whole = total is not None and len(commits) >= total
+    if total is not None and not whole:
+        gaps.append(f"the range has {total} commits and {len(commits)} were read")
+    return commits, whole, merge_base
 
 
-def _first_parents(commits: list) -> list:
-    """The first-parent chain, newest first: the commits that landed on the target itself."""
+def _first_parents(repo: str, ref: str, commits: list, whole: bool, base: str, get,
+                   gaps: list) -> list:
+    """The first-parent chain, newest first: the commits that landed on the target itself.
+
+    It starts at the target's own commit. A whole range ends with it. A range with a part
+    missing may end anywhere, a pull request's own side commit included, so there the target
+    is asked for, and a chain that cannot be started or followed says so (#3181)."""
     by_sha = {c["sha"]: c for c in commits}
-    chain, at = [], commits[-1]["sha"] if commits else None
+    at = commits[-1]["sha"] if commits else None
+    if not whole:
+        data, error = get(f"/repos/{repo}/commits/{ref}")
+        at = str(data.get("sha") or "") if isinstance(data, dict) else None
+        if at not in by_sha:
+            gaps.append("the target's own commit was not among those read"
+                        + (f" ({error})" if error else "") + ": no entry is listed")
+            return []
+    chain = []
     while at in by_sha:
         chain.append(by_sha[at])
         parents = by_sha[at]["parents"]
         at = parents[0] if parents else None
+    if not whole and at and at != base:
+        gaps.append(f"the commits before {chain[-1]['sha'][:7]} were not read: older entries "
+                    "are missing")
     return chain
 
 
 def _listed(repo: str, get, gaps: list, since_at: float | None, wanted: set) -> dict:
     """Merged PRs by merge commit, from the closed list, newest-updated first, until every
-    chain commit is matched, the list is older than the tag, or the page cap."""
+    chain commit is matched, the list is older than the range, or the page cap.
+
+    "Older than the range" is the merge base's date, never the release's: a release is often
+    published days after its tag, and a PR merged between the two is in the range (#3179
+    review F1). A commit this list does not match is asked about on its own by the caller, so
+    stopping early costs reads, never an entry."""
     found: dict = {}
     for page in range(1, PR_PAGES_MAX + 1):
         batch, error = get(f"/repos/{repo}/pulls?state=closed&sort=updated&direction=desc"
@@ -161,44 +198,14 @@ def _listed(repo: str, get, gaps: list, since_at: float | None, wanted: set) -> 
     return found
 
 
-def _named(subject: str) -> int | None:
-    for pattern in _NAMED:
-        match = pattern.search(subject)
-        if match:
-            return int(match.group(1))
-    return None
-
-
-def _entry(repo: str, pr: dict, sha: str) -> dict:
-    title, body = str(pr.get("title") or ""), str(pr.get("body") or "")
-    labels = sorted(str(lb.get("name") or "").lower() for lb in pr.get("labels") or []
-                    if isinstance(lb, dict))
-    area = _AREA.match(title)
-    kinds = [_LABEL_KIND[lb] for lb in labels if lb in _LABEL_KIND]
-    if "BREAKING CHANGE" in body or (area and area.group(2)):
-        kinds.append("breaking")
-    reverts = _REVERTS.search(body)
-    backport = "backport" in labels or bool(re.search(r"\bbackport\b", title, re.I))
-    of = _BACKPORT_OF.search(body)
-    user = pr.get("user") or {}
-    return {"number": int(pr["number"]), "title": title, "sha": sha,
-            "url": f"https://github.com/{repo}/pull/{int(pr['number'])}",
-            "author": str(user.get("login") or ""), "bot": user.get("type") == "Bot",
-            "labels": labels, "kind": min(kinds, key=KINDS.index) if kinds else "other",
-            "area": area.group(1).strip().lower() if area else "",
-            "reverts": int(reverts.group(1)) if reverts
-            else (0 if title.startswith('Revert "') else None),
-            "backport": backport, "backport_of": int(of.group(1)) if backport and of else None,
-            "reverted_by": None}
-
-
-def _pair_reverts(entries: list) -> None:
-    """A revert and the PR it reverts, when both are in the range: neither is a change."""
-    by_number = {e["number"]: e for e in entries}
-    by_title = {e["title"]: e for e in entries}
-    for entry in entries:
-        if entry["reverts"] == 0:            # titled a revert, naming no number: by its title
-            entry["reverts"] = (by_title.get(entry["title"][len('Revert "'):-1]) or {}).get("number")
-        target = by_number.get(entry["reverts"]) if entry["reverts"] else None
-        if target is not None and target is not entry:
-            target["reverted_by"] = entry["number"]
+def _of_commit(repo: str, sha: str, get) -> tuple[dict | None, int | None, str]:
+    """GitHub's own answer for one commit: the PR it is the merge commit of, else the number
+    of a PR it only belongs to (a cherry-pick, a rebased commit), else neither; and the error
+    when the question failed."""
+    data, error = get(f"/repos/{repo}/commits/{sha}/pulls")
+    if not isinstance(data, list):
+        return None, None, error or "no answer"
+    prs = [pr for pr in data if isinstance(pr, dict) and pr.get("number")]
+    merged = next((pr for pr in prs if pr.get("merged_at") and pr.get("merge_commit_sha") == sha),
+                  None)
+    return merged, (None if merged or not prs else int(prs[0]["number"])), ""
