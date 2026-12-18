@@ -6,14 +6,15 @@ whose state files are a moment older or newer. After a restore nothing from that
 running, and the row's lease and PID are no proof of it either (a PID may be reused). So
 ``restore`` settles the staged ledger before it is swapped in: a launched run becomes
 ``uncertain`` (it may have written to GitHub; it is checked there, never replayed, the same
-outcome ``WorkerSupervisor.recover`` gives a lost worker), and a claimed one that never launched
-goes back to ``pending``. ``restore`` names each run it marked uncertain.
+outcome ``WorkerSupervisor.recover`` gives a lost worker). A claimed one is too (#1053 review
+round 2, F2): the claim's admission ends at its commit, so its worker may have launched it, and
+written, after the copy began; put back to ``pending`` it could run a second time.
 
-What then checks each one on GitHub (#1053 review, F5; decision amended on #1053): a reviewer run
-with a claimed review receipt is marked the way a lost reviewer post is (``review_posts.UNKNOWN``),
-so the watchdog's existing readback (``review_settle``) finds its review or releases it. Every
-other one holds its seat until an operator reconciles it, and ``restore`` prints the command for
-each (``seat_holds.SETTLE``). Automatic checks for the other kinds are #1927.
+Each uncertain run holds its seat, and ``restore`` names it with the command that settles it
+(``seat_holds.SETTLE``), then ends with ACTION NEEDED. A reviewer run with a claimed review
+receipt is also marked the way a lost reviewer post is (``review_posts.UNKNOWN``), so the
+watchdog's readback (``review_settle``, #1927) may settle it first, but only once it can prove the
+run's worker gone, which a restored row may never show: the command stays its way out.
 
 ``queued_but_finished`` is the one cross-file mismatch ``restore`` lists: a restored queue entry
 at a head the ledger already finished a run for. A broader cross-check is #3173.
@@ -27,6 +28,7 @@ import time
 from .ledger import LOCK_WAIT_S
 
 IN_FLIGHT = "in flight when the backup was taken: restored as uncertain (#1053)"
+IN_FLIGHT_STATES = ("claimed", "launching", "running")
 CORE = {"id", "state", "owner", "lease", "error", "created", "updated"}
 PUSH_IN_FLIGHT = "post-write push quarantine: in flight with push intent when the backup was taken"
 
@@ -46,19 +48,17 @@ def settle(ledger: pathlib.Path) -> list[dict]:
                 return []
             runs = [{"id": i, "seat": seat, "repo": repo, "pr": pr, "readback": False}
                     for i, seat, repo, pr in con.execute(
-                        "SELECT id, seat, repo, pr FROM runs WHERE state IN "
-                        "('launching','running') ORDER BY created,id")]
+                        "SELECT id, seat, repo, pr FROM runs WHERE state IN (?,?,?) "
+                        "ORDER BY created,id", IN_FLIGHT_STATES)]
             # An archive from before ``push_intent`` existed has no column for it.
             pushed = "push_intent IS NOT NULL" if "push_intent" in columns else "0"
             con.execute(f"UPDATE runs SET state='uncertain', error=CASE WHEN {pushed} THEN ? "
-                        "ELSE ? END, lease=NULL, updated=? WHERE state IN ('launching','running')",
-                        (PUSH_IN_FLIGHT, IN_FLIGHT, now))
+                        "ELSE ? END, lease=NULL, updated=? WHERE state IN (?,?,?)",
+                        (PUSH_IN_FLIGHT, IN_FLIGHT, now, *IN_FLIGHT_STATES))
             read_back = set(_review_posts(con))
             con.executemany("UPDATE runs SET error=? WHERE id=?",
                             [(UNKNOWN + IN_FLIGHT, run["id"]) for run in runs
                              if run["id"] in read_back])
-            con.execute("UPDATE runs SET state='pending', owner=NULL, lease=NULL, updated=? "
-                        "WHERE state='claimed'", (now,))
         return [{**run, "readback": run["id"] in read_back} for run in runs]
     finally:
         con.close()
@@ -115,21 +115,19 @@ def queued_but_finished(ledger: pathlib.Path, loops: list[dict]) -> list[str]:
 
 
 def settled_lines(settled: list[dict], lines: list[str]) -> list[dict]:
-    """Append a line per settled run to ``lines``; return the ones an operator must settle."""
+    """Append a line per settled run to ``lines``, each with its command; return them all: every
+    one holds its seat until settled (#1053 review round 2, F5)."""
     from .. import config, seat_holds
     db = config.host_path("ledger")
-    held = [run for run in settled if not run["readback"]]
     for run in settled:
         where = f"{run['repo']}#{run['pr']} ({run['seat']})"
-        if run["readback"]:
-            lines.append(f"restore: run {run['id']} for {where} was in flight when the backup was "
-                         "taken: now uncertain; the watchdog reads its review back on GitHub "
-                         "and settles it")
-        else:
-            lines.append(f"restore: run {run['id']} for {where} was in flight when the backup was "
-                         "taken: now uncertain and holding its seat. Check what it wrote on "
-                         "GitHub, then: " + seat_holds.SETTLE.format(db=db, run=run["id"]))
-    return held
+        tried = (" The watchdog tries to read its review back on GitHub, but only once it can "
+                 "prove the run's worker gone, which a restored run may never show."
+                 if run["readback"] else "")
+        lines.append(f"restore: run {run['id']} for {where} was in flight when the backup was "
+                     f"taken: now uncertain and holding its seat.{tried} Check what it wrote on "
+                     "GitHub, then: " + seat_holds.SETTLE.format(db=db, run=run["id"]))
+    return list(settled)
 
 
 def held_warning(held: list[dict]) -> list[str]:

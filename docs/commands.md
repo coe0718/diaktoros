@@ -1688,9 +1688,10 @@ moves anything and prints the path.
 
 The files and the ledger are of one moment (#1053): while `backup` copies them, no new gate run,
 claimed run, one-shot action (`review`, a drain) or watchdog sweep starts, and what would have
-started waits for its next turn; the hold lasts as long as the copy. Work that had already
-passed its check when the backup started is waited for first, up to 15 minutes; past that the
-backup refuses and writes nothing. A turn already running is not stopped, so an archive can
+started waits for its next turn; the hold lasts as long as the copy. A delivery the gate defers
+for the copy is re-driven afterwards without spending one of its re-drives. Work that had already
+passed its check when the backup started, a watchdog sweep included, is waited for first, up to
+15 minutes; past that the backup refuses and writes nothing. A turn already running is not stopped, so an archive can
 still catch one in flight: `restore` handles that (see `restore`).
 
 The archive holds the routes' HMAC secrets, so restored hooks keep working. It is created mode
@@ -1781,12 +1782,13 @@ restore onto an install with nothing to overwrite takes no such
 backup. The files are then put back all or none: every member is first written to a temp file
 beside its target, and only when all of them are written are they swapped in; if a swap fails,
 the files already swapped are put back as they were. A run the archive caught in flight
-(launched, not finished) is put back as uncertain, never to be replayed: it may have written to
-GitHub. A reviewer run whose review post was under way is read back on GitHub by the watchdog,
-which settles it on its own. Every other one holds its seat, and nothing more runs in that seat,
-until you check what it wrote on GitHub and settle it with the `reconcile` command the report
-prints for it; the report then ends with `ACTION NEEDED` and `restore` exits `1` (#1053). A run
-that was claimed but never launched goes back to pending. The report also lists a restored queue
+(claimed, launching or running) is put back as uncertain, never to be replayed: it may have
+written to GitHub, a claimed one too (its worker may have launched it after the copy began). Each
+holds its seat, and nothing more runs in that seat, until you check what it wrote on GitHub and
+settle it with the `reconcile` command the report prints for it; the report then ends with
+`ACTION NEEDED` and `restore` exits `1` (#1053). For a reviewer run whose review post was under
+way the watchdog also tries to read the review back, but only once it can prove the run's worker
+gone, which a restored run may never show, so the command is still printed for it. The report also lists a restored queue
 entry at a head the ledger already finished a run for, so you can drop it before it runs again.
 Route entries and the watchdog job are
 written after the files and are not part of that rollback: if one of those steps fails, restore

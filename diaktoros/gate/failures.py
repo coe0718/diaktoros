@@ -58,7 +58,8 @@ from collections.abc import Callable
 from .. import config, drain_ack, gh
 from ..util import flock_held, iso_at, log, register_lock
 from .. import envnames
-from .pause import paused_now as _paused_now, run_admitted as _run_admitted
+from .pause import paused_now as _paused_now, refund_deferred as _refund_deferred
+from .pause import run_admitted as _run_admitted
 
 LEDGER = "gate-failures.json"
 PAYLOADS = "gate-failures"
@@ -1521,12 +1522,13 @@ def sweep(ledger: Ledger, header: str, scripts_dir: pathlib.Path, *, cooldown_s:
             line = _corrupt_line(header, entry)
         else:
             if drive:
+                began = time.time()
                 try:
                     outcome = redrive(ledger, key, str(entry.get("gate")), scripts_dir)
                 except BaseException:
                     ledger.release(key, me, said=False)
                     raise
-                entry = ledger.current(key) or entry
+                entry = _refund_deferred(ledger, key, ledger.current(key) or entry, began)
                 if entry.get("kind") == DEFERRED and entry.get("resolved"):
                     # Held for a migration and now delivered: nothing went wrong, nothing to say.
                     ledger.release(key, me, said=True, attempts=entry.get("attempts"))

@@ -246,13 +246,70 @@ class Races(tb.Base):
 class Watchdog(tb.Base):
     """#1053 review, F3: the watchdog honours a backup's copy as it does a migration."""
 
+    later = Races.later
+
     def test_the_watchdog_sweeps_nothing_while_a_backup_copies(self):
         import argparse
         watchdog = one_shot_action._script("watchdog")
-        with backup_pause.copying(), mock.patch("builtins.print") as said:
-            self.assertTrue(watchdog.paused_by_migrate(argparse.Namespace(drain=False)))
-        self.assertIn("a backup is copying the install", said.call_args.args[0])
-        self.assertFalse(watchdog.paused_by_migrate(argparse.Namespace(drain=False)))
+        args = argparse.Namespace(drain=False, loop=None)
+        with mock.patch.object(watchdog, "_run") as swept:
+            with backup_pause.copying(), mock.patch("builtins.print") as said:
+                watchdog.run(args, 60)
+            swept.assert_not_called()
+            self.assertIn("a backup is copying the install", said.call_args.args[0])
+            watchdog.run(args, 60)
+            swept.assert_called_once()
+
+    def test_a_backup_that_starts_during_a_sweep_copies_after_it(self):
+        # Round 2, F3: the pause check was not a barrier around the sweep.
+        import argparse
+        watchdog = one_shot_action._script("watchdog")
+        seen = {}
+
+        def sweep(args, budget):
+            thread, _ready = self.later(backup_pause.copying, seen, "copy")
+            time.sleep(0.4)            # the backup is waiting now, its lock up
+            self.assertTrue(migrate.paused()["backup"])
+            seen["sweep done"] = time.monotonic()
+        with mock.patch.object(watchdog, "_run", side_effect=sweep):
+            watchdog.run(argparse.Namespace(drain=False, loop=None), 60)
+        for _ in range(100):
+            if "copy" in seen:
+                break
+            time.sleep(0.05)
+        self.assertGreater(seen["copy"], seen["sweep done"], "the copy began after the sweep")
+
+    def test_a_redrive_the_gate_defers_for_a_backup_is_not_spent(self):
+        # Round 2, F3: a backup that starts after the re-drive is claimed makes the gate defer;
+        # the re-drive is given back, and the next sweep after the copy drives it again.
+        from diaktoros.gate import failures
+        ledger = failures.Ledger(self.root / "gate-ledger")
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        (scripts / "gate_reviewer.py").write_text("")
+        entry = {"gate": "gate_reviewer", "kind": "crash", "repo": "owner/one", "pr": 7,
+                 "head": "a" * 40, "error_type": "X", "error": "x", "redrivable": True}
+        ledger.record("k1", entry, '{"x": 1}')
+        driven = []
+
+        def deferred(lg, key, gate, d):        # the child gate saw the copy and deferred
+            driven.append("deferred")
+            lg.record(key, {**entry, "kind": failures.DEFERRED}, '{"x": 1}')
+            return "re-driven — failed again (exit 0)"
+        with mock.patch.object(failures, "redrive", side_effect=deferred):
+            for _ in range(failures.MAX_REDRIVES + 2):
+                failures.sweep(ledger, "h", scripts, cooldown_s=0, emit=lambda line: None)
+        self.assertEqual(ledger.current("k1").get("redrives"), 0, "none spent")
+        self.assertEqual(len(driven), failures.MAX_REDRIVES + 2)
+
+        def delivered(lg, key, gate, d):
+            driven.append("delivered")
+            lg.resolve(key, "delivered")
+            return "re-driven — completed"
+        with mock.patch.object(failures, "redrive", side_effect=delivered):
+            failures.sweep(ledger, "h", scripts, cooldown_s=0, emit=lambda line: None)
+        self.assertEqual(driven[-1], "delivered")
+        self.assertTrue(ledger.current("k1")["resolved"])
 
     def test_a_failed_delivery_is_not_redriven_during_a_long_copy_and_is_after(self):
         from diaktoros.gate import failures
@@ -288,17 +345,17 @@ class Settle(tb.Base):
         got = states(self.db)
         self.assertEqual({k: v[0] for k, v in got.items()},
                          {"r-run": "uncertain", "r-launch": "uncertain", "r-push": "uncertain",
-                          "r-claim": "pending", "r-pend": "pending", "r-done": "done"})
+                          "r-claim": "uncertain", "r-pend": "pending", "r-done": "done"})
         self.assertEqual(got["r-run"][1], restore_settle.IN_FLIGHT)
         self.assertEqual(got["r-push"][1], restore_settle.PUSH_IN_FLIGHT)
-        for run, pr in (("r-run", 7), ("r-launch", 8), ("r-push", 9)):
+        for run, pr in (("r-run", 7), ("r-launch", 8), ("r-push", 9), ("r-claim", 10)):
             self.assertIn(f"restore: run {run} for owner/one#{pr} (fixer) was in flight when the "
                           "backup was taken: now uncertain and holding its seat. Check what it "
                           "wrote on GitHub, then: python -m diaktoros.run_supervisor reconcile "
                           f"{self.db} {run} --reason REASON --acknowledge-no-live-worker", text)
         self.assertEqual(code, 1, "action needed")
         self.assertTrue(text.rstrip().endswith(
-            "restore: ACTION NEEDED — 3 uncertain run(s) hold their seats (owner/one fixer): "
+            "restore: ACTION NEEDED — 4 uncertain run(s) hold their seats (owner/one fixer): "
             "nothing more runs in those seats until each is settled with the command printed "
             "above for it"), text[-400:])
 
@@ -321,11 +378,24 @@ class Settle(tb.Base):
         sup = mock.Mock()
         sup._connect.side_effect = lambda: contextlib.closing(sqlite3.connect(self.db))
         self.assertEqual([row[0] for row in review_posts.held(sup, "owner/one")], ["r-rev"])
+        # Round 2, F5: the readback is no promise. It runs only once the worker is proven gone,
+        # which a restored row never shows (its PID is the archive's): the real sweep reads
+        # nothing and the run stays held. So it has its command and counts as action needed.
+        from diaktoros import review_settle
+        with mock.patch.object(review_settle, "_read_back",
+                               side_effect=AssertionError("read before the worker was gone")):
+            for _ in range(3):
+                self.assertEqual(review_settle.sweep({"id": "one", "repo": "owner/one"}, []), [])
+        self.assertEqual(states(self.db)["r-rev"][0], "uncertain")
         self.assertIn("restore: run r-rev for owner/one#7 (reviewer) was in flight when the backup "
-                      "was taken: now uncertain; the watchdog reads its review back on GitHub "
-                      "and settles it", text)
-        self.assertIn("ACTION NEEDED — 1 uncertain run(s) hold their seats (owner/one fixer)",
-                      text)
+                      "was taken: now uncertain and holding its seat. The watchdog tries to read "
+                      "its review back on GitHub, but only once it can prove the run's worker "
+                      "gone, which a restored run may never show. Check what it wrote on GitHub, "
+                      "then: python -m diaktoros.run_supervisor reconcile "
+                      f"{self.db} r-rev --reason REASON --acknowledge-no-live-worker", text)
+        self.assertIn("ACTION NEEDED — 2 uncertain run(s) hold their seats (owner/one fixer, "
+                      "owner/one reviewer)", text)
+        self.assertEqual(code, 1)
 
     def test_nothing_needs_doing_says_no_action(self):
         real_ledger(self.db, [("r-pend", "pending", None)])

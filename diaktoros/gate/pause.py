@@ -39,3 +39,20 @@ def paused_now() -> dict | None:
     paused, hold = _held()
     hold.close()
     return paused
+
+
+def refund_deferred(ledger, key: str, entry: dict, began: float) -> dict:
+    """A re-drive whose gate found the install paused and deferred again (a backup that started
+    after the re-drive was claimed, #1053 review round 2, F3) did not run the gate: the re-drive
+    it was claimed with is given back, so the cap counts only gate runs. The sweep owns the
+    entry's claim, so no other sweep writes it meanwhile. Returns the entry as it now stands."""
+    from .failures import DEFERRED
+    if (entry.get("kind") != DEFERRED or entry.get("resolved")
+            or float(entry.get("last_at") or 0) < began or not int(entry.get("redrives") or 0)):
+        return entry
+    try:
+        ledger.update(key, {"redrives": int(entry["redrives"]) - 1})
+    except Exception as err:  # noqa: BLE001 - the re-drive stays counted: the cap still holds
+        log(f"re-drive refund failed for {key}: {type(err).__name__}: {err}")
+        return entry
+    return ledger.current(key) or entry
