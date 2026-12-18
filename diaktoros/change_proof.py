@@ -192,7 +192,9 @@ def for_head(loop: dict, scope, head_tree: Path, base_root: Path, run,
 def _named_repro_covers(sup, scope) -> bool:
     """An issue fix whose fixer named reproduction tests, proven at this very head (#484)."""
     found = sup.repro_proof_for_pr(scope.repo, scope.number)
-    return bool(found and found[1] == scope.head and (found[0] or {}).get("ids"))
+    proof = (found[0] or {}) if found else {}
+    return bool(found and found[1] == scope.head and proof.get("ids")
+                and not repro_proof.legacy(proof))      # an unsigned one proves nothing (#2865)
 
 
 _WORDS = {

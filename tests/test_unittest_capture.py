@@ -181,6 +181,76 @@ class Hunks(unittest.TestCase):
         self.assertIn("read from the tests' printed output", repro_proof.section(proof))
 
 
+    def test_the_first_pass_check_reads_the_record_not_a_forged_all_pass(self):
+        # Round 2: the fix's own run gates the hunk check. Its record says FAIL; its text, a
+        # forged all-pass. Read from the text the hunk would be "guarded" by a failing test.
+        new = Path(tempfile.mkdtemp(prefix="capture-new-"))
+        self.addCleanup(shutil.rmtree, new)
+        shutil.copytree(self.base, new, dirs_exist_ok=True)
+        repro_proof.apply_manifest(new, self.fix(), only_tests=False)
+        first = capture.Output(ALL_PASS)
+        first.results = {"tests.test_it.Case.test_value": "FAIL"}
+        rows = repro_proof.hunk_guard(self.base, new, ["tests.test_it"], ".", first, forged_text)
+        self.assertEqual(rows, [])
+
+    def assert_unread(self, proof):
+        self.assertTrue(proof["hunk_unread"])
+        self.assertEqual((proof["hunks"], proof["hunk_tests"]), ([], ["tests.test_it"]))
+        self.assertNotIn("hunk_no_tests", proof)
+        said = repro_proof.section(proof)
+        self.assertIn("no results could be read", said)
+        for wrong in ("hold no unittest test", "guarded", "nothing ran against the original head "
+                      "or against the fix"):
+            self.assertNotIn(wrong, said)
+
+    def test_an_unnamed_run_that_leaves_no_record_is_unknown_not_testless(self):
+        # Round 2, F2: a run with no verified record (it ended early) said the changed module
+        # held no test and listed every hunk unguarded.
+        def no_record(tree, ids, pythonpath="."):
+            out = capture.Output(ALL_PASS)
+            out.results = {}
+            return out
+        proof = repro_proof.prove(self.base, self.fix(), [], no_record)
+        self.assert_unread(proof)
+        self.assertNotIn("from_text", proof)
+
+    def test_an_unnamed_text_run_with_nothing_readable_is_unknown_and_marked(self):
+        proof = repro_proof.prove(self.base, self.fix(), [], lambda *a, **k: "Killed\n")
+        self.assert_unread(proof)
+        self.assertTrue(proof["from_text"])
+        self.assertIn("read from the tests' printed output", repro_proof.section(proof))
+
+
+class Legacy(unittest.TestCase):
+    """Round 2, F6: reproduction proofs recorded before this change read the text, unmarked."""
+    OLD = {"overall": repro_proof.PROVEN, "ids": [
+        {"id": "m.T.test_g", "old": "fail", "new": "ok", "verdict": "fail_then_pass"}]}
+
+    def test_a_proof_recorded_before_signing_says_its_results_came_from_text(self):
+        self.assertTrue(repro_proof.legacy(self.OLD))
+        self.assertIn("recorded before results were signed", repro_proof.section(self.OLD))
+        signed = {**self.OLD, "scope": repro_proof.SCOPE}
+        self.assertFalse(repro_proof.legacy(signed))
+        self.assertNotIn("printed output", repro_proof.section(signed))
+
+    def test_a_new_proof_carries_the_scope(self):
+        tree = Path(tempfile.mkdtemp(prefix="capture-legacy-"))
+        self.addCleanup(shutil.rmtree, tree)
+        fix = test_repro_proof.manifest({"widget.py": NEW_CODE})
+        for ids in ([], ["tests.test_it.Case.test_value"]):     # none named, and named
+            with self.subTest(ids=ids):
+                self.assertEqual(repro_proof.prove(tree, fix, ids, signed_run)["scope"],
+                                 repro_proof.SCOPE)
+
+    def test_a_legacy_named_proof_never_stands_in_for_a_change_proof(self):
+        scope = mock.Mock(repo="o/r", number=7, head="h" * 40)
+        for proof, covers in ((self.OLD, False), ({**self.OLD, "scope": repro_proof.SCOPE}, True)):
+            sup = mock.Mock()
+            sup.repro_proof_for_pr.return_value = (proof, "h" * 40)
+            with self.subTest(covers=covers):
+                self.assertIs(change_proof._named_repro_covers(sup, scope), covers)
+
+
 class Records(unittest.TestCase):
     def test_a_record_whose_signature_is_not_hex_is_skipped_not_raised(self):
         # #2865 review, F5: compare_digest raises TypeError on non-ASCII text.

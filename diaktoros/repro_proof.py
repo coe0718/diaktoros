@@ -236,6 +236,15 @@ def overall(rows: list[dict]) -> str:
             else UNPROVEN)
 
 
+# A proof's version (#2865 review): 2, per-test results from the signed record, or ``from_text``
+# set where they were read from the tests' output. A run proof without it is older and was read
+# from the text unmarked: it is said to be, and never stands in for a change proof.
+SCOPE = 2
+UNREAD = ("no results could be read from the run of the fix's changed test files (it may have "
+          "ended before they were recorded), so whether they hold a test, or notice any hunk, "
+          "is unknown")
+
+
 def none_named() -> dict:
     return {"overall": NONE_NAMED, "ids": []}
 
@@ -249,6 +258,10 @@ def prove(base_dir: Path, manifest: dict, ids: list[str], run) -> dict:
     pythonpath)`` returns the test runner's combined output for a tree (the host's sandbox in
     production); each id is first resolved to the test file it names in the fix (#893), and an
     id that names none is reported as not found rather than run."""
+    return {**_prove(base_dir, manifest, ids, run), "scope": SCOPE}
+
+
+def _prove(base_dir: Path, manifest: dict, ids: list[str], run) -> dict:
     if not ids:
         return _unnamed_hunks(base_dir, manifest, run)
     with tempfile.TemporaryDirectory(prefix="repro-proof-") as temp:
@@ -406,6 +419,12 @@ def _unnamed_hunks(base_dir: Path, manifest: dict, run) -> dict:
             path = ":".join(dict.fromkeys([*(hit[1] for hit in found), "."]))
             out = run(tree, runs, path)
             results = results_of(out)
+            if from_text(out):                  # the macOS backend's runs (#2865 review, F2)
+                proof["from_text"] = True
+            if not results:     # no record (a run that ended early) or no text to read: unknown
+                proof.update(hunk_tests=runs, hunks=[], hunk_unread=True,
+                             hunk_why=UNREAD)
+                return proof
             ran = [wanted for wanted in runs
                    if any(name == wanted or name.startswith(wanted + ".") for name in results)
                    or status(results, wanted) == IMPORT_ERROR]
@@ -415,8 +434,6 @@ def _unnamed_hunks(base_dir: Path, manifest: dict, run) -> dict:
         if runs:
             proof["hunk_tests"] = runs
             proof["hunks"] = hunk_guard(base_dir, tree, runs, path, out, run)
-            if from_text(out):                  # the macOS backend's runs (#2865 review, F2)
-                proof["from_text"] = True
             if not all(_passed(results, wanted) for wanted in runs):   # hunks or none (#2490)
                 proof["hunk_why"] = "the fix's changed tests do not all pass on the fix"
         else:
@@ -445,10 +462,24 @@ _WORDS = {
 }
 
 
+def legacy(proof: dict) -> bool:
+    """A proof that ran tests, recorded before results were signed (no ``scope``): its results
+    were read from the tests' output and it does not say so (#2865 review)."""
+    ran = proof.get("overall") != UNAVAILABLE and (proof.get("ids") or proof.get("hunk_tests"))
+    return bool(ran) and proof.get("scope", 0) < SCOPE
+
+
 def _from_text(proof: dict) -> str:
-    """The caveat for results read from the tests' own output (the macOS backend's, #2865)."""
-    return ("- these results were read from the tests' printed output, which a test can write "
-            "to: a pass is what the output says\n") if proof.get("from_text") else ""
+    """The caveat for results read from the tests' own output (the macOS backend's, #2865), and
+    for a proof recorded before results were signed, which were all read so."""
+    if proof.get("from_text"):
+        return ("- these results were read from the tests' printed output, which a test can write "
+                "to: a pass is what the output says\n")
+    if legacy(proof):
+        return ("- this proof was recorded before results were signed (#2865): they were read "
+                "from the tests' printed output, which a test can write to, so a pass is what the "
+                "output says\n")
+    return ""
 
 
 def _introduction(proof: dict) -> str:
@@ -458,6 +489,10 @@ def _introduction(proof: dict) -> str:
     #2274); changed tests that failed on the fix leave no hunk check to describe (#2274), and
     no hunk means no hunk the check covers, not no source change (#2490 review)."""
     if proof.get("overall") == NONE_NAMED:
+        if proof.get("hunk_unread"):
+            return ("The fixer named no reproduction test, so nothing ran against the original "
+                    "head. The host ran the test files the fix changed against the fix only, but "
+                    "no results could be read from that run, so no hunk was checked.\n")
         if not proof.get("hunk_tests"):
             return ("The fixer named no reproduction test, so nothing ran against the original "
                     "head or against the fix.\n")

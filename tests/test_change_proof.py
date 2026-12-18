@@ -380,7 +380,8 @@ class ForHead(Trees):
         self.assertTrue(any(hostile in line for line in logged), logged)
 
     def test_an_issue_fixers_named_reproduction_at_this_head_is_left_to_that_proof(self):
-        named = ({"overall": "proven", "ids": [{"id": "test_widget.W.test_two"}]}, HEAD)
+        named = ({"overall": "proven", "ids": [{"id": "test_widget.W.test_two"}],
+                  "scope": repro_proof.SCOPE}, HEAD)
         with mock.patch.object(Supervisor, "repro_proof_for_pr", return_value=named):
             self.assertEqual(self.for_head(run=mock.Mock(side_effect=AssertionError)), ("", ""))
         self.assertEqual(self.staged, 0)
