@@ -78,6 +78,29 @@ jobs:
         env:
           DIAKTOROS_REQUIRE_RUFF: "1"
         run: python -m unittest discover -s tests -p test_lint_job.py
+      # Workflow mistakes (#2690): actionlint at a pinned release, its archive checked against the
+      # release's SHA-256, with shellcheck on every run: block. The runner ships shellcheck; a
+      # missing one fails the step instead of running actionlint without it. No baseline file.
+      - name: Install actionlint
+        env:
+          ACTIONLINT_VERSION: "1.7.12"
+          ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+        run: |
+          archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$archive"
+          echo "${ACTIONLINT_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: actionlint
+        run: |
+          shellcheck_bin="$(command -v shellcheck)"
+          actionlint -color -shellcheck "$shellcheck_bin"
+      # The step's own command, executed on fixture workflows: a known mistake fails it.
+      - name: actionlint rules execute as configured
+        env:
+          DIAKTOROS_REQUIRE_ACTIONLINT: "1"
+        run: python -m unittest discover -v -s tests -p test_actionlint_job.py
 
   # The site in a real browser (#3064): layout at desktop and mobile widths, JavaScript off, a slow
   # connection and the run viewer from the keyboard, which a reviewer's sandbox can't check (it has
@@ -153,11 +176,12 @@ jobs:
       # -v names every test, so a skip in the log says which test and why; the loop reads these
       # lines as per-test evidence (diaktoros/ci_tests.py).
       - name: Boundary tests (broker, push, fetch, proxy, supervisor, sandbox)
-        run: python tests/leakguard.py -v $(python tests/shard.py 3 ${{ matrix.shard }})
+        # shard.py selects, checks (a failed selection or an empty shard fails here) and runs.
+        run: python tests/shard.py 3 ${{ matrix.shard }} --run -v
       # Scheduled runs repeat the shard: a second pass doubles the chance to catch a timing flake.
       - name: Boundary tests, second pass (scheduled only)
         if: github.event_name == 'schedule'
-        run: python tests/leakguard.py $(python tests/shard.py 3 ${{ matrix.shard }})
+        run: python tests/shard.py 3 ${{ matrix.shard }} --run
 
   # Hermes blocks an install whose scan verdict is "dangerous", and --force cannot override it
   # (#37: the plugin passed every test here and still could not be installed). Scan each change
@@ -280,9 +304,11 @@ jobs:
       - name: Put the pinned Hermes on the interpreter's path
         run: |
           pip install -q "croniter==6.0.0" "ruamel.yaml==0.18.16"
-          echo "PYTHONPATH=$GITHUB_WORKSPACE/hermes" >> "$GITHUB_ENV"
-          echo "HERMES_AGENT_SOURCE=$GITHUB_WORKSPACE/hermes" >> "$GITHUB_ENV"
-          echo "DIAKTOROS_REQUIRE_HERMES_SOURCE=1" >> "$GITHUB_ENV"
+          {
+            echo "PYTHONPATH=$GITHUB_WORKSPACE/hermes"
+            echo "HERMES_AGENT_SOURCE=$GITHUB_WORKSPACE/hermes"
+            echo "DIAKTOROS_REQUIRE_HERMES_SOURCE=1"
+          } >> "$GITHUB_ENV"
       # Fail here rather than quietly re-running the standalone mode under a different name.
       - name: Confirm the suite will run in the installed mode
         run: python -c "import hermes_cli; print('installed mode:', hermes_cli.__file__)"
