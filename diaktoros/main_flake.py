@@ -17,6 +17,10 @@ seat's login) and sends nothing yet. A rerun that comes back green sends one rou
 notice naming the test(s), so flakes are counted rather than lost; a second red sends ``main_red``
 as before, saying a rerun was tried. Never on a PR, once per main head, and anything it cannot read
 is no flake: the notice goes out as today.
+
+Which tests failed and passed is read from the jobs' log text, which the tests write to (#2865):
+a test that prints a pass can make a real failure look like a flake. What that buys is one rerun
+before the notice, never a silenced red: a second red sends ``main_red`` all the same.
 """
 from __future__ import annotations
 
@@ -24,7 +28,7 @@ from dataclasses import dataclass, field
 import re
 import time
 
-from . import ci, ci_tests, config, gh, gh_text
+from . import ci, ci_tests, config, gh, gh_text, main_check
 
 TESTS_MAX = 10
 # How long a rerun may take to show at the head before a red read of the old jobs counts as red.
@@ -37,10 +41,13 @@ _TIMEOUT = re.compile(r"\b(?:TimeoutExpired|TimeoutError|timed out)\b")
 @dataclass
 class Decision:
     """What ``main_check.sweep`` does with a red main head: ``notice`` (with ``note`` added to the
-    ``main_red`` outcome), ``rerun`` (``record`` it, no notice) or ``wait`` (a rerun under way)."""
+    ``main_red`` outcome), ``rerun`` (``record`` it, no notice) or ``wait`` (a rerun under way).
+    ``keep`` is said in the outcome whole, never cut for length: a flake verdict and the log-text
+    caveat it rests on (#2865 review, F8)."""
     action: str
     note: str = ""
     record: dict = field(default_factory=dict)
+    keep: str = ""
 
 
 def rerun_login(loop: dict) -> str:
@@ -135,8 +142,9 @@ def decide(loop: dict, memory: dict, view: ci.CIState, head: str, now: float | N
         gh.api(loop, f"/repos/{loop['repo']}/actions/runs/{run_id}/rerun-failed-jobs",
                method="POST", login=who)
         if gh.last_error():
-            return Decision("notice", f" It looked like a flake ({found['why']}), but the rerun "
-                                      f"of run {run_id} failed: {gh.last_error()[:120]}.")
+            return Decision("notice", keep=f" It looked like a flake ({found['why']}; {LOG_SOURCE}),"
+                                           f" but the rerun of run {run_id} failed: "
+                                           f"{gh.last_error()[:60]}.")
     ids = sorted(i for i in (view.ids.get(name) for name in view.failed) if type(i) is int)
     return Decision("rerun", record={**found, "head": head, "ids": ids, "checks": list(view.failed),
                                      "at": now, "by": who})
@@ -185,7 +193,29 @@ def _after_rerun(tried: dict, view: ci.CIState, now: float) -> Decision:
 
 
 def flaked_outcome(tried: dict) -> str:
-    """The ``main_flaked`` notice's words for a rerun that came back green."""
-    tests = ", ".join(tried.get("tests") or []) or "the failed jobs"
-    return (f"main flaked: {tests} ({tried.get('why') or 'flake'}); its failed jobs were rerun "
-            f"once as {tried.get('by') or 'a maintainer'} and passed. No PR is blamed.")
+    """The ``main_flaked`` notice's words for a rerun that came back green, within
+    ``main_check.OUTCOME_MAX``: the test names give way, never the log-text caveat (#2865 review, F7)."""
+    tail = (f" ({str(tried.get('why') or 'flake')[:120]}); its failed jobs were rerun once as "
+            f"{str(tried.get('by') or 'a maintainer')[:60]} and passed. No PR is blamed. "
+            + LOG_TEXT)
+    lead = "main flaked: "
+    tests = _names_within([str(name) for name in tried.get("tests") or []],
+                          main_check.OUTCOME_MAX - len(lead) - len(tail))
+    return lead + (tests or "the failed jobs") + tail
+
+
+def _names_within(names: list[str], room: int) -> str:
+    """As many of ``names`` as fit in ``room`` characters, then how many more; '' for none."""
+    for count in range(len(names), 0, -1):
+        more = f" and {len(names) - count} more" if count < len(names) else ""
+        shown = ", ".join(names[:count]) + more
+        if len(shown) <= room:
+            return shown
+    return f"{len(names)} test(s)" if names else ""
+
+
+# What every flake verdict rests on, said with it (#2865 review, F3); LOG_SOURCE is its short
+# form, inside a main_red verdict that must fit beside the merged-PR list (F8).
+LOG_SOURCE = "read from the jobs' log text, which the tests write to"
+LOG_TEXT = ("Which tests failed and passed was read from the jobs' log text, which the tests "
+            "write to: check the log if this flake surprises you.")

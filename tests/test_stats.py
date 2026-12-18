@@ -311,11 +311,47 @@ class Ledger(unittest.TestCase):
             self.sup.record_repro_proof(run_id, REPO, 1, "e" * 40, proof)
         data = stats.fix_outcomes(self.db, REPO, NOW - 7 * DAY, NOW, lambda number: "open")
         self.assertEqual(data["hunks"], {"guarded": 2, "unguarded": 2, "not checked": 1,
-                                         "fixes_unguarded": 1})
+                                         "fixes_unguarded": 1, "from_text": 0,
+                                         "fixes_from_text": 0})
         out = stats.report_text(stats.report({"repo": REPO, "id": "w"}, self.db, NOW - 7 * DAY,
                                              NOW, breaches={}, pr_state=lambda n: "open"))
         self.assertIn("hunk check: 2 unguarded hunk(s) in 1 fix(es) · guarded 2 · not checked 1",
                       out)
+
+    def test_an_unsigned_proof_whose_run_read_nothing_counts_no_hunk_unguarded(self):
+        # #2865 review round 3, F6: a pre-signing unnamed proof whose text run read no result
+        # stored every hunk unguarded; they are unknown. The same record signed still counts.
+        old = {"overall": "none_named", "ids": [], "hunk_no_tests": ["tests.test_it"],
+               "hunks": [{"status": "unguarded"}]}
+        a = self.proposal(20, "pr", 120, NOW - 4000)
+        b = self.proposal(21, "pr", 121, NOW - 3000)
+        self.sup.record_repro_proof(a, REPO, 1, "e" * 40, json.dumps(old))
+        self.sup.record_repro_proof(b, REPO, 2, "f" * 40, json.dumps({**old, "scope": 2}))
+        data = stats.fix_outcomes(self.db, REPO, NOW - 7 * DAY, NOW, lambda number: "open")
+        self.assertEqual(data["hunks"], {"guarded": 0, "unguarded": 1, "not checked": 0,
+                                         "fixes_unguarded": 1, "from_text": 0,
+                                         "fixes_from_text": 0})
+
+    def test_hunks_read_from_printed_output_are_counted_and_said_so(self):
+        # #2865 review round 4, F9: a pre-signing unnamed proof (its hunk_tests run read from
+        # text) and a macOS proof (from_text) were totalled with signed ones, and the report
+        # line said nothing of where their results came from.
+        legacy = {"overall": "none_named", "ids": [], "hunk_tests": ["tests.test_it"],
+                  "hunks": [{"status": "guarded"}]}
+        mac = {**legacy, "scope": 2, "from_text": True,
+               "hunks": [{"status": "guarded"}, {"status": "unguarded"}]}
+        signed = {**legacy, "scope": 2}
+        for n, proof in enumerate((legacy, mac, signed)):
+            run_id = self.proposal(30 + n, "pr", 130 + n, NOW - 4000 + n)
+            self.sup.record_repro_proof(run_id, REPO, 1 + n, f"{n}" * 40, json.dumps(proof))
+        data = stats.fix_outcomes(self.db, REPO, NOW - 7 * DAY, NOW, lambda number: "open")
+        self.assertEqual((data["hunks"]["guarded"], data["hunks"]["from_text"],
+                          data["hunks"]["fixes_from_text"]), (3, 3, 2))
+        out = stats.report_text(stats.report({"repo": REPO, "id": "w"}, self.db, NOW - 7 * DAY,
+                                             NOW, breaches={}, pr_state=lambda n: "open"))
+        self.assertIn("hunk check: 1 unguarded hunk(s) in 1 fix(es) · guarded 3 · not checked 0"
+                      " · 3 of these hunk(s), in 2 fix(es), read from the tests' printed output,"
+                      " which a test can write to", out)
 
     def test_an_agent_hold_counts_only_on_an_issue_fix_pr_of_the_window(self):
         # #1587: the docs say so; a hold on an ordinary PR is recorded, never in the report.

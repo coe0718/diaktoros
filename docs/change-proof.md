@@ -64,13 +64,23 @@ While it runs, the turn's progress line begins with `proving the changed tests`.
    is copied in with its mode. The PR's fixtures, data files, executable helpers and deletions all
    reach the base run, not only its Python. If a test-path file sits where the base has a
    directory (or the reverse), the tests can't be applied faithfully and nothing runs.
-3. **Run twice.** The same `python -m unittest -v <ids>` runs on the staged base and at the head,
-   each in the seat's network-less bubblewrap sandbox, each bounded at 180 seconds.
+3. **Run twice.** The same unittest run of `<ids>` happens on the staged base and at the head,
+   each in the seat's network-less bubblewrap sandbox, each bounded at 180 seconds. Each test's
+   result is taken from unittest's own result object, not from the run's text (#2865): the tests
+   can print anything, including a whole fake summary, so the text can't be trusted. A small
+   runner records each outcome and prints one line signed with a key that only this run was
+   given on its standard input, read and closed before any test is imported. The host takes the
+   line that verifies. A run with no line that verifies (a test ended the process) has no results,
+   rather than results read from the text. On the experimental macOS backend the results are
+   still read from the text, and the reviewer's note says so. That backend has no stdin to carry
+   the key yet; #3184 adds one.
 4. **Judge and keep.** Each test gets a verdict, the PR gets an overall verdict, and the result is
    kept in the run ledger (table `change_proofs`) for that exact head. The first proof for a head
    stands. A shadow review or a re-review of the same head reads it instead of running it again,
-   except a proof kept before test-only PRs were marked (#3073): it lacks the `scope` field, so the
-   head is proved again and the new proof replaces it, keeping the time it was first kept.
+   except a proof kept by an older version: one with no `scope` field (before test-only PRs were
+   marked, #3073) or with `scope` 1 (before signed results, #2865, when results read from text
+   were not marked). That head is proved again, and the new proof replaces the old one, keeping
+   the time it was first kept.
 
 Three cases skip the run:
 
