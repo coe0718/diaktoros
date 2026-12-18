@@ -1786,9 +1786,14 @@ the files already swapped are put back as they were. A run the archive caught in
 written to GitHub, a claimed one too (its worker may have launched it after the copy began). Each
 holds its seat, and nothing more runs in that seat, until you check what it wrote on GitHub and
 settle it with the `reconcile` command the report prints for it; the report then ends with
-`ACTION NEEDED` and `restore` exits `1` (#1053). For a reviewer run whose review post was under
-way the watchdog also tries to read the review back, but only once it can prove the run's worker
-gone, which a restored run may never show, so the command is still printed for it. The report also lists a restored queue
+`ACTION NEEDED` and `restore` exits `1` (#1053). The command works for such a run even with no
+launch intent on record (a claim copied before its launch): your `--acknowledge-no-live-worker`
+is taken for it, while a PID still alive on this host keeps refusing. On macOS it also carries
+`--acknowledge-native-descendants-stopped`: stop the run's native processes (or reboot) first.
+For a reviewer run whose review post was under way the watchdog also tries to read the review
+back, but only once it can prove the run's worker gone, which a restored run may never show, so
+the command is still printed for it, and unlike a lost review post it keeps its reviewer slot
+meanwhile. The report also lists a restored queue
 entry at a head the ledger already finished a run for, so you can drop it before it runs again.
 Route entries and the watchdog job are
 written after the files and are not part of that rollback: if one of those steps fails, restore

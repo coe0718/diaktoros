@@ -63,7 +63,7 @@ def holds_note(loop: dict, seat: str, error: str | None = None) -> str:
     """The uncertain notice's line on what the run keeps (#1927): its seat's slot, or for a
     reviewer run whose review post is unknown (``error``), only its PR."""
     from .run_supervisor import review_posts
-    if str(error or '').startswith(review_posts.UNKNOWN):
+    if review_posts.frees_seat(error):
         return (" It holds only this PR at this head, not a reviewer slot. The watchdog reads "
                 "the PR's reviews back on each sweep: when the review shows up the run is "
                 "confirmed, and once every read has answered without it for "

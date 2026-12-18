@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import contextlib
+import io
 import json
 import os
 import sqlite3
@@ -29,19 +30,20 @@ from diaktoros.state import backup, backup_pause, migrate, restore_settle  # noq
 
 
 def real_ledger(path: Path, rows) -> None:
-    """A run ledger with the real schema and ``rows`` of ``(id, state, push_intent)``."""
+    """A run ledger with the real schema and ``rows`` of ``(id, state, push_intent)``, or with a
+    fourth item, the row's PID (this process's otherwise)."""
     path.unlink(missing_ok=True)
     con = sqlite3.connect(path)
     try:
         con.executescript(ledger_schema.SCHEMA)
         ledger_schema.migrate(con)
         now = time.time()
-        for n, (run, state, push) in enumerate(rows):
+        for n, (run, state, push, *pid) in enumerate(rows):
             con.execute("INSERT INTO runs (id, delivery, repo, pr, head, seat, state, owner, "
                         "lease, pid, created, updated, push_intent) "
                         "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (run, f"d-{run}", "owner/one", 7 + n, "a" * 40, "fixer", state, "w1",
-                         now + 600, os.getpid(), now + n, now, push))
+                         now + 600, pid[0] if pid else os.getpid(), now + n, now, push))
         con.commit()
     finally:
         con.close()
@@ -311,6 +313,63 @@ class Watchdog(tb.Base):
         self.assertEqual(driven[-1], "delivered")
         self.assertTrue(ledger.current("k1")["resolved"])
 
+    def test_a_redrive_deferred_into_the_fallback_ledger_is_not_spent(self):
+        # Round 3, F3: the real gate records a deferral in the host's fallback ledger, not the
+        # loop's. The re-drive is run by the real wrapper, as a child, while a backup's copy
+        # waits on the watchdog's admission (its lock published, so the child sees the pause).
+        # The fallback's own sweep runs too, before the refund on every other pass (its
+        # duplicate check then resolves the deferral first) and after it otherwise.
+        from diaktoros import config
+        from diaktoros.gate import failures
+        home = failures.loop_ledger(config.all_loops()[0])
+        spare = failures.fallback_ledger()
+        self.assertNotEqual(home.path, spare.path)
+        scripts, ran = self.root / "scripts", self.root / "gate-ran"
+        scripts.mkdir()
+        repo_root = Path(__file__).resolve().parents[1]
+        (scripts / "gate_reviewer.py").write_text(
+            f"import sys\nsys.path.insert(0, {str(repo_root)!r})\n"
+            "from diaktoros.gate import failures\n"
+            f"failures.run('gate_reviewer', lambda: open({str(ran)!r}, 'a').write('ran\\n'))\n")
+        raw = json.dumps({"action": "opened", "repository": {"full_name": "owner/one"},
+                          "pull_request": {"number": 7, "head": {"sha": "a" * 40}}})
+        key = failures.fingerprint("gate_reviewer", raw)
+        home.record(key, {"gate": "gate_reviewer", "kind": "crash", "repo": "owner/one", "pr": 7,
+                          "head": "a" * 40, "error_type": "X", "error": "x",
+                          "redrivable": True}, raw)
+        real = failures.redrive
+        quiet = {"cooldown_s": 0, "emit": lambda line: None}
+        passes = []
+
+        def under_a_copy(lg, k, gate, d):
+            seen = {}
+            thread, _ready = self.later(backup_pause.copying, seen, "copy")
+            for _ in range(200):
+                if migrate.paused():
+                    break
+                time.sleep(0.02)
+            self.assertTrue(migrate.paused()["backup"], "the copy's lock is up")
+            outcome = real(lg, k, gate, d)
+            if len(passes) % 2:          # the fallback's sweep gets there before the refund
+                failures.sweep(spare, "h", scripts, **quiet)
+            passes.append(thread)
+            return outcome
+        with mock.patch.object(failures, "redrive", side_effect=under_a_copy):
+            for _ in range(failures.MAX_REDRIVES + 2):
+                with migrate.admitting():
+                    failures.sweep(home, "h", scripts, **quiet)
+                passes[-1].join(10)
+                failures.sweep(spare, "h", scripts, **quiet)
+        self.assertEqual(len(passes), failures.MAX_REDRIVES + 2, "re-driven every sweep")
+        self.assertFalse(ran.exists(), "no gate ran during a copy")
+        self.assertEqual(home.current(key).get("redrives"), 0, "none spent")
+        copy = spare.entries()[key]
+        self.assertEqual((copy["kind"], copy["resolved"], copy.get("duplicate_of")),
+                         (failures.DEFERRED, True, str(home.path)))
+        failures.sweep(home, "h", scripts, **quiet)        # no copy now: the gate runs
+        self.assertEqual(ran.read_text(), "ran\n")
+        self.assertTrue(home.current(key)["resolved"])
+
     def test_a_failed_delivery_is_not_redriven_during_a_long_copy_and_is_after(self):
         from diaktoros.gate import failures
         ledger = failures.Ledger(self.root / "gate-ledger")
@@ -373,8 +432,8 @@ class Settle(tb.Base):
         backup.create(out)
         self.wipe()
         code, text = self.run_cmd(cli.cmd_restore, file=str(out), dry_run=False, force=False)
-        self.assertEqual(states(self.db)["r-rev"],
-                         ("uncertain", review_posts.UNKNOWN + restore_settle.IN_FLIGHT))
+        self.assertEqual(review_posts.RESTORED, review_posts.UNKNOWN + restore_settle.IN_FLIGHT)
+        self.assertEqual(states(self.db)["r-rev"], ("uncertain", review_posts.RESTORED))
         sup = mock.Mock()
         sup._connect.side_effect = lambda: contextlib.closing(sqlite3.connect(self.db))
         self.assertEqual([row[0] for row in review_posts.held(sup, "owner/one")], ["r-rev"])
@@ -396,6 +455,114 @@ class Settle(tb.Base):
         self.assertIn("ACTION NEEDED — 2 uncertain run(s) hold their seats (owner/one fixer, "
                       "owner/one reviewer)", text)
         self.assertEqual(code, 1)
+
+    def restored_with_commands(self, rows, platform="linux"):
+        """Restore an archive of ``rows`` (``real_ledger``'s) on ``platform``; return the text
+        and each run's printed command, its REASON filled in."""
+        real_ledger(self.db, rows)
+        out = self.root / "b.tar.gz"
+        backup.create(out)
+        self.wipe()
+        with mock.patch.object(restore_settle, "sys", mock.Mock(platform=platform)):
+            _code, text = self.run_cmd(cli.cmd_restore, file=str(out), dry_run=False, force=False)
+        commands = {}
+        for line in text.splitlines():
+            if line.startswith("restore: run ") and ", then: python -m " in line:
+                command = line.split(", then: python ", 1)[1].replace("REASON", "checked")
+                commands[line.split()[2]] = command.split()
+        return text, commands
+
+    def test_the_printed_command_settles_a_restored_run_with_no_launch_intent(self):
+        # Round 3, F5: a claim snapshotted before its launch has no PID and no launch intent;
+        # the command restore prints for it, run as printed, settles it.
+        import subprocess
+        text, commands = self.restored_with_commands(
+            [("r-claim", "claimed", None, None), ("r-run", "running", None, None)])
+        self.assertEqual(sorted(commands), ["r-claim", "r-run"], text)
+        root = Path(__file__).resolve().parents[1]
+        for run, command in sorted(commands.items()):
+            done = subprocess.run([sys.executable, *command], cwd=root, capture_output=True,
+                                  text=True, timeout=60,
+                                  env={**os.environ, "PYTHONPATH": str(root)})
+            self.assertEqual((done.returncode, done.stdout.strip()), (0, "reconciled"),
+                             done.stderr[-800:])
+            self.assertEqual(states(self.db)[run][0], "failed")
+
+    def test_on_macos_the_command_carries_the_native_acknowledgement(self):
+        from diaktoros import run_supervisor
+        from diaktoros.run_supervisor import recovery
+        text, commands = self.restored_with_commands([("r-run", "running", None, None)],
+                                                     platform="darwin")
+        self.assertIn("on macOS, also stop its native processes (or reboot), which the command "
+                      "attests, then: ", text)
+        command = commands["r-run"]
+        self.assertEqual(command[-1], "--acknowledge-native-descendants-stopped")
+        with mock.patch.object(recovery, "sys", mock.Mock(platform="darwin")):
+            with mock.patch.object(sys, "argv", ["x", *command[2:-1]]), \
+                    self.assertRaisesRegex(ValueError, "native descendants"):
+                run_supervisor.main()           # without the acknowledgement: refused
+            with mock.patch.object(sys, "argv", ["x", *command[2:]]), \
+                    contextlib.redirect_stdout(io.StringIO()) as said:
+                run_supervisor.main()
+        self.assertEqual(said.getvalue().strip(), "reconciled")
+        self.assertEqual(states(self.db)["r-run"][0], "failed")
+
+    def test_a_restored_run_whose_pid_is_live_or_an_unmarked_one_is_still_refused(self):
+        # The command takes the operator's word only for the missing launch intent of a row a
+        # restore marked: a live PID still blocks, and so does an ordinary row with no intent.
+        from diaktoros.run_supervisor import Supervisor
+        _text, commands = self.restored_with_commands([("r-live", "running", None),
+                                                       ("r-gone", "running", None, None)])
+        con = sqlite3.connect(self.db)
+        con.execute("UPDATE runs SET error='lost worker' WHERE id='r-gone'")
+        con.commit()
+        con.close()
+        sup = Supervisor(self.db, existing_only=True)
+        with self.assertRaisesRegex(ValueError, "worker PID exists"):
+            sup.reconcile_uncertain("r-live", reason="checked", acknowledge_no_live_worker=True,
+                                    acknowledge_native_descendants_stopped=False)
+        with self.assertRaisesRegex(ValueError, "missing launch intent"):
+            sup.reconcile_uncertain("r-gone", reason="checked", acknowledge_no_live_worker=True,
+                                    acknowledge_native_descendants_stopped=False)
+        self.assertEqual([states(self.db)[r][0] for r in ("r-live", "r-gone")],
+                         ["uncertain", "uncertain"])
+
+    def test_a_restored_reviewer_holds_its_slot(self):
+        # Round 3, F6: read back like a lost review post, but it keeps its reviewer slot, as
+        # restore says: with one slot, another PR's review waits.
+        from diaktoros import seat_holds
+        from diaktoros.run_supervisor import claim_reads, review_posts
+        real_ledger(self.db, [("r-rev", "running", None), ("r-next", "pending", None)])
+        con = sqlite3.connect(self.db)
+        con.execute("UPDATE runs SET seat='reviewer', generation='g1'")
+        con.execute("INSERT INTO review_receipts (run_id, state, generation, principal_id, "
+                    "created, attempt) VALUES ('r-rev', 'claimed', 'g1', 1, 0, 'att-1')")
+        con.commit()
+        con.close()
+        out = self.root / "b.tar.gz"
+        backup.create(out)
+        self.wipe()
+        _code, text = self.run_cmd(cli.cmd_restore, file=str(out), dry_run=False, force=False)
+        self.assertIn("r-rev for owner/one#7 (reviewer) was in flight when the backup was "
+                      "taken: now uncertain and holding its seat.", text)
+        self.assertEqual([r["id"] for r in seat_holds.occupants(self.db, "owner/one", "reviewer")],
+                         ["r-rev"])
+        self.assertFalse(review_posts.frees_seat(review_posts.RESTORED))
+        self.assertTrue(review_posts.frees_seat(review_posts.UNKNOWN + "lost"))
+        worker = mock.Mock()
+        worker._capacity_for.return_value = 1
+        con = sqlite3.connect(self.db)
+        con.row_factory = sqlite3.Row
+        try:
+            row = con.execute("SELECT * FROM runs WHERE id='r-next'").fetchone()
+            self.assertTrue(claim_reads.ClaimReads._blocked(worker, con, row),
+                            "PR 8's review waits behind the restored one")
+            con.execute("UPDATE runs SET error=? WHERE id='r-rev'",
+                        (review_posts.UNKNOWN + "lost",))
+            self.assertFalse(claim_reads.ClaimReads._blocked(worker, con, row),
+                             "a lost post (#1927) still holds only its PR")
+        finally:
+            con.close()
 
     def test_nothing_needs_doing_says_no_action(self):
         real_ledger(self.db, [("r-pend", "pending", None)])
