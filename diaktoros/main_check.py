@@ -70,35 +70,51 @@ def merged_since(loop: dict, green: str, head: str) -> Merges | None:
     return Merges(out, len(commits), data.get("total_commits"))
 
 
-def _outcome(failed: list[str], merges: list[int] | None, url: str, note: str = "") -> str:
+def _outcome(failed: list[str], merges: list[int] | None, url: str, note: str = "",
+             keep: str = "") -> str:
+    """The ``main_red`` outcome. ``keep`` (a flake verdict with the log-text source it rests on)
+    is said whole, right after the merges: fewer PR numbers are shown, the rest counted as
+    earlier, until it fits beside the shortest check names (#2865 review, F8)."""
+    link = f" — {url}" if url else ""
+    if not keep:
+        return _bounded(ci._names(failed), f" — {_since(merges, PRS_MAX)}",
+                        f". {ADVICE}{note}{link}")
+    for shown in range(PRS_MAX, 0, -1):
+        since = f" — {_since(merges, shown)}.{keep}"
+        if len(LEAD) + NAMES_MIN + len(since) <= OUTCOME_MAX:
+            break
+    return _bounded(ci._names(failed), since, f" {ADVICE}{note}{link}")
+
+
+def _since(merges: list[int] | None, shown_max: int) -> str:
+    """The merged-PR list (its last ``shown_max`` numbers) with its subject-only caveat."""
     if merges is None:
-        since = "merged PRs unknown (no earlier green main head recorded or readable)"
+        return "merged PRs unknown (no earlier green main head recorded or readable)"
+    partial = bool(getattr(merges, "partial", False))
+    if not merges:
+        since = ("no PR merges found in the part of the compare GitHub returned" if partial
+                 else "no PR merges since main's last green head")
     else:
-        partial = bool(getattr(merges, "partial", False))
-        if not merges:
-            since = ("no PR merges found in the part of the compare GitHub returned" if partial
-                     else "no PR merges since main's last green head")
-        else:
-            shown = ", ".join(f"#{n}" for n in merges[-PRS_MAX:])
-            more = f" (+{len(merges) - PRS_MAX} earlier)" if len(merges) > PRS_MAX else ""
-            since = ("merged PRs seen so far (partial list): " if partial
-                     else "merged since main's last green head: ") + f"{shown}{more}"
-            since += f" ({pr_refs.CAVEAT})"
-        if partial:
-            seen = merges.seen
-            if getattr(merges, "reported", False):
-                said = f"GitHub's compare was truncated ({seen} of {merges.total} commits read)"
-            else:                          # count absent/unreadable: say only what was observed
-                said = (f"could not confirm GitHub's compare was complete "
-                        f"({seen} commit{'' if seen == 1 else 's'} read, total unreported)")
-            since += f" — {said}, so other merged PRs may be missing; this is not the full list"
-    return _bounded(ci._names(failed), f" — {since}",
-                    f". {ADVICE}{note}" + (f" — {url}" if url else ""))
+        shown = ", ".join(f"#{n}" for n in merges[-shown_max:])
+        more = f" (+{len(merges) - shown_max} earlier)" if len(merges) > shown_max else ""
+        since = ("merged PRs seen so far (partial list): " if partial
+                 else "merged since main's last green head: ") + f"{shown}{more}"
+        since += f" ({pr_refs.CAVEAT})"
+    if partial:
+        seen = merges.seen
+        if getattr(merges, "reported", False):
+            said = f"GitHub's compare was truncated ({seen} of {merges.total} commits read)"
+        else:                          # count absent/unreadable: say only what was observed
+            said = (f"could not confirm GitHub's compare was complete "
+                    f"({seen} commit{'' if seen == 1 else 's'} read, total unreported)")
+        since += f" — {said}, so other merged PRs may be missing; this is not the full list"
+    return since
 
 
 def _bounded(names: str, since: str, rest: str) -> str:
     """``main: required check(s) failed: <names><since><rest>`` in at most ``OUTCOME_MAX``
-    characters, with ``since`` (the merged-PR list and its subject-only caveat, #1699) kept whole.
+    characters, with ``since`` (the merged-PR list and its subject-only caveat, #1699, and any
+    flake verdict with its log-text source, #2865) kept whole.
 
     The failed check names are clipped first (to no less than ``NAMES_MIN``), then ``rest`` (the
     advice, the flake note, the link) is cut at the end: the list is never cut off mid-caveat.
@@ -162,12 +178,13 @@ def sweep(loop: dict, st, log=lambda _msg: None) -> bool:
     decided = main_flake.decide(loop, memory, view, head)   # #1784: a flake is rerun first
     if decided.action == "rerun":
         _remember(st, path, "rerun", decided.record)
-        log(f"main @ {head[:7]} looks flaky ({decided.record['why']}): reran runs "
+        log(f"main @ {head[:7]} looks flaky ({decided.record['why']}, read from log text): reran runs "
             f"{decided.record['runs']}")
     if decided.action != "notice":
         return False
     merges = merged_since(loop, memory.get("green") or "", head)
-    outcome = _outcome(view.failed, merges, view.urls.get(view.failed[0], ""), decided.note)
+    outcome = _outcome(view.failed, merges, view.urls.get(view.failed[0], ""), decided.note,
+                       decided.keep)
     _remember(st, path, "notified", head)             # remember first: one notice per head
     observer.notify(loop, st, "main_red", merges[-1] if merges else 0, head,
                     identity="main_red", outcome=outcome, next_turn="you")

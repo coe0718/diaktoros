@@ -485,6 +485,12 @@ def as_read(proof: dict) -> dict:
     return proof
 
 
+def text_read(proof: dict) -> bool:
+    """Whether this proof's results were read from the tests' printed output: the macOS backend's
+    (``from_text``) or one recorded before results were signed (``legacy``)."""
+    return bool(proof.get("from_text")) or legacy(proof)
+
+
 def _from_text(proof: dict) -> str:
     """The caveat for results read from the tests' own output (the macOS backend's, #2865), and
     for a proof recorded before results were signed, which were all read so."""

@@ -41,10 +41,13 @@ _TIMEOUT = re.compile(r"\b(?:TimeoutExpired|TimeoutError|timed out)\b")
 @dataclass
 class Decision:
     """What ``main_check.sweep`` does with a red main head: ``notice`` (with ``note`` added to the
-    ``main_red`` outcome), ``rerun`` (``record`` it, no notice) or ``wait`` (a rerun under way)."""
+    ``main_red`` outcome), ``rerun`` (``record`` it, no notice) or ``wait`` (a rerun under way).
+    ``keep`` is said in the outcome whole, never cut for length: a flake verdict and the log-text
+    caveat it rests on (#2865 review, F8)."""
     action: str
     note: str = ""
     record: dict = field(default_factory=dict)
+    keep: str = ""
 
 
 def rerun_login(loop: dict) -> str:
@@ -139,8 +142,9 @@ def decide(loop: dict, memory: dict, view: ci.CIState, head: str, now: float | N
         gh.api(loop, f"/repos/{loop['repo']}/actions/runs/{run_id}/rerun-failed-jobs",
                method="POST", login=who)
         if gh.last_error():
-            return Decision("notice", f" It looked like a flake ({found['why']}), but the rerun "
-                                      f"of run {run_id} failed: {gh.last_error()[:120]}.")
+            return Decision("notice", keep=f" It looked like a flake ({found['why']}; {LOG_SOURCE}),"
+                                           f" but the rerun of run {run_id} failed: "
+                                           f"{gh.last_error()[:60]}.")
     ids = sorted(i for i in (view.ids.get(name) for name in view.failed) if type(i) is int)
     return Decision("rerun", record={**found, "head": head, "ids": ids, "checks": list(view.failed),
                                      "at": now, "by": who})
@@ -210,6 +214,8 @@ def _names_within(names: list[str], room: int) -> str:
     return f"{len(names)} test(s)" if names else ""
 
 
-# What every flake verdict rests on, said with it (#2865 review, F3).
+# What every flake verdict rests on, said with it (#2865 review, F3); LOG_SOURCE is its short
+# form, inside a main_red verdict that must fit beside the merged-PR list (F8).
+LOG_SOURCE = "read from the jobs' log text, which the tests write to"
 LOG_TEXT = ("Which tests failed and passed was read from the jobs' log text, which the tests "
             "write to: check the log if this flake surprises you.")

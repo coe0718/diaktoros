@@ -164,9 +164,10 @@ def refusal(results: dict[str, str], verdict: str, body: str) -> str:
                 continue
             if outcome == "ok":
                 return (f"finding {fid} blocks on {test}, which this sandbox could not run, but a "
-                        "required check ran it and it passed at this head (see the per-test "
-                        "results section): it counts as executed. Drop the finding, or give a "
-                        "different ground for it; nothing was written, resubmit")
+                        "required check ran it and its job's log text says it passed at this head "
+                        "(see the per-test results section; a test can write that text, #2865): "
+                        "it counts as executed. Drop the finding, or give a different ground for "
+                        "it; nothing was written, resubmit")
             return (f"finding {fid} blocks on {test}, which this sandbox could not run and the "
                     "required checks skipped too: that is not a block by itself. List it under "
                     "`Not verified:` instead (unless the requirement is that it runs); nothing "
