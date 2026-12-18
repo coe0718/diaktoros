@@ -106,11 +106,17 @@ def copying():
 def _wait_out_admissions() -> None:
     """Wait until no start that passed its pause check before this backup's lock went up is
     still writing what it starts (``migrate.admitting``); refuse the backup past
-    ``ADMIT_WAIT_S`` (a gate's run is the longest of them) or when it cannot be asked."""
-    path = migrate.admission_path()
+    ``ADMIT_WAIT_S`` (a gate's run is the longest of them) or when it cannot be asked. A start
+    made before the state directory existed holds the home instead (F7), so both are waited out."""
     until = time.monotonic() + ADMIT_WAIT_S
+    _wait_out(migrate.admission_path(), os.O_CREAT | os.O_RDWR, until)
+    _wait_out(migrate.admission_home(), os.O_RDONLY, until)
+
+
+def _wait_out(path, flags: int, until: float) -> None:
+    """Take ``path`` exclusive, polling until ``until``, and let it go at once."""
     try:
-        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        fd = os.open(path, flags, 0o600)
     except OSError as exc:
         raise backup.BackupError(f"could not open {path} to wait for work already starting "
                                  f"({exc}); nothing was written") from exc

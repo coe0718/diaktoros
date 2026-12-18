@@ -144,6 +144,12 @@ def admission_path() -> pathlib.Path:
     return marker_path().with_name(ADMISSION_LOCK)
 
 
+def admission_home() -> pathlib.Path:
+    """What a start holds instead of ``admission_path`` while the state directory does not exist:
+    the home it would be made in. A first backup makes that directory, so it waits out both."""
+    return marker_path().parent.parent
+
+
 @contextlib.contextmanager
 def admitting():
     """``paused()``, held true until the block ends (#1053 review, F2): a backup that starts
@@ -154,9 +160,12 @@ def admitting():
     reads as that backup's pause."""
     fd = None
     try:
-        # Never creates the state directory: with none there is no state for a backup to copy,
-        # and creating it would leave a home with state where it had none.
-        fd = os.open(admission_path(), os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fd = os.open(admission_path(), os.O_CREAT | os.O_RDWR, 0o600)
+        except FileNotFoundError:
+            # No state directory yet, and none made here (it would leave a home with state where
+            # it had none): the home itself is held, which a backup waits out too (#1053 F7).
+            fd = os.open(admission_home(), os.O_RDONLY)
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
     except BlockingIOError:
         os.close(fd)
