@@ -3,6 +3,7 @@
 
     python tests/shard.py 3 1      # the modules of shard 1 of 3, one per line
     python tests/shard.py 3 --all  # every shard, with its weight (for checking the balance)
+    python tests/shard.py 3 1 --run [-v]  # run shard 1 of 3 through leakguard (CI's step)
 
 Discovery is the source of truth: the files come from the directory, never from a list, so a new
 test file is always run. ``shard_weights.json`` only balances the split: each file's measured
@@ -13,7 +14,9 @@ lightest shard, ties broken by name, so the split is the same on every runner.
 from __future__ import annotations
 
 import json
+import re
 import statistics
+import subprocess
 import sys
 from pathlib import Path
 
@@ -44,7 +47,27 @@ def shards(count: int) -> list[list[str]]:
     return [sorted(shard) for shard in out]
 
 
+def run(count: int, index: int, extra: list[str]) -> int:
+    """Run one shard through ``leakguard.py``. The selection is made and checked here, not in the
+    workflow's shell: a selector that failed after printing part of a shard, or a shard with no
+    modules (or a blank name), runs nothing and fails the step (#2690 review)."""
+    try:
+        chosen = shards(count)[index - 1]
+    except Exception as exc:
+        print(f"shard {index} of {count} could not be selected: {type(exc).__name__}: {exc}",
+              file=sys.stderr)
+        return 2
+    if not chosen or not all(re.fullmatch(r"test_\w+", name) for name in chosen):
+        print(f"shard {index} of {count} has no modules, or a name that is not one: {chosen!r}",
+              file=sys.stderr)
+        return 1
+    return subprocess.call([sys.executable, str(TESTS / "leakguard.py"), *extra, *chosen])
+
+
 def main(argv: list[str]) -> int:
+    if len(argv) >= 3 and argv[2] == "--run" and argv[0].isdigit() and argv[1].isdigit() \
+            and 1 <= int(argv[1]) <= int(argv[0]):
+        return run(int(argv[0]), int(argv[1]), argv[3:])
     if len(argv) != 2 or not argv[0].isdigit():
         print(__doc__.strip().splitlines()[2], file=sys.stderr)
         return 2
