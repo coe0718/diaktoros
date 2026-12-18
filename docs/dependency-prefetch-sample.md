@@ -124,7 +124,7 @@ wheel's hash listed.
 | pallets/click | uv.lock | 73 | all listed | all listed | all listed |
 | pallets/flask | uv.lock | 78 | all listed | all listed | all listed |
 | pallets/jinja | uv.lock | 68 | all listed | all listed | all listed |
-| pdm-project/pdm | pdm.lock | 99 | all listed | all listed | all listed |
+| pdm-project/pdm | pdm.lock | 94 | all listed | all listed | all listed |
 | pypa/warehouse | requirements (hashed) | 47 | all listed | all listed | all listed |
 | python-poetry/poetry | poetry.lock | 77 | all listed | all listed | all listed |
 | python-poetry/poetry-core | poetry.lock | 48 | all listed | all listed | all listed |
