@@ -138,6 +138,53 @@ class Facts(ts.Ledger):
         self.assertNotIn("Secret", str(data))                 # the unredacted titles end there
         self.assertTrue(all("raw_title" not in e for e in data["pulls"]))
 
+    def stand(self) -> tuple:
+        data = self.collect()
+        changes, undone = release_notes_text.split(data)
+        return sorted(e["number"] for e in changes), sorted(e["number"] for e in undone), data
+
+    def test_a_change_whose_revert_was_reverted_stands(self):
+        # Review of #3179, F6: #1, #2 reverts #1, #3 reverts #2. #1 is in the release.
+        self.h.pull(1, "gate: a feature", labels=["enhancement"])
+        self.h.pull(2, "undo it", body="Reverts #1")
+        self.h.pull(3, "put it back", body="Reverts #2")
+        changes, undone, data = self.stand()
+        self.assertEqual((changes, undone), ([1], [2, 3]))
+        facts = {e["number"]: (e["reverted_by"], e["restored"], e["cancels"]) for e in data["pulls"]}
+        self.assertEqual(facts, {1: (None, [2], False), 2: (3, [], True), 3: (None, [], True)})
+        text = release_notes_text.markdown(data)
+        self.assertIn("- 1 pull request, 2 more reverted within the range.", text)
+        self.assertRegex(text, r"## Features \(1\)\n- gate: a feature .* · reverted by #2, which "
+                               r"was reverted in turn: it stands\n")
+        self.assertRegex(text, r"- undo it .* · reverts #1 · reverted by #3\n- put it back .* · "
+                               r"reverts #2\n")
+        self.assertIn("acme/widgets: 1 pull request since v1.0.0 (1 features).",
+                      release_notes_text.announce(data))
+        self.h.pull(4, "undo it again", body="Reverts #3")          # and reverted once more
+        self.assertEqual(self.stand()[:2], ([], [1, 2, 3, 4]))
+        self.h.pull(5, "and back", body="Reverts #4")
+        self.assertEqual(self.stand()[:2], ([1], [2, 3, 4, 5]))
+
+    def test_one_standing_revert_among_several_undoes_the_change_and_a_ring_is_a_gap(self):
+        self.h.pull(1, "gate: a feature")
+        self.h.pull(2, "undo it", body="Reverts #1")
+        self.h.pull(3, "put it back", body="Reverts #2")
+        self.h.pull(4, "undo it another way", body="Reverts #1")    # this one stands
+        changes, undone, data = self.stand()
+        self.assertEqual((changes, undone), ([], [1, 2, 3, 4]))
+        self.assertEqual([(e["reverted_by"], e["restored"]) for e in data["pulls"]
+                          if e["number"] == 1], [(4, [])])
+        self.h = History()
+        self.h.pull(9, "names itself", body="Reverts #9")           # not a revert of anything
+        own = self.stand()
+        self.assertEqual((own[0], own[1], own[2]["gaps"]), ([9], [], []))
+        self.h = History()
+        self.h.pull(1, "each names the other", body="Reverts #2")
+        self.h.pull(2, "each names the other, too", body="Reverts #1")
+        ring = self.collect()                                       # it ends, and says so
+        self.assertEqual([gap for gap in ring["gaps"] if "ring" in gap],
+                         ["#1 is in a ring of reverts: which of them stand could not be told"])
+
     def test_who_made_it_and_the_evidence(self):
         self.h.pull(301, "a", author="Drey-Agent")
         self.h.pull(302, "b", author="fix-bot")

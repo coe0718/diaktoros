@@ -710,7 +710,8 @@ What it reads, and what it says:
   description or `!:` in the title; then the `enhancement`, `bug` and `documentation` labels.
   Within a kind, pull requests are grouped by the title's prefix before its first colon.
 - **A revert and what it reverts,** both in the range, are listed together and not counted as
-  changes. A backport is marked as one. `owner/name#N` in another repository is not this
+  changes. A change whose revert was itself reverted stands, and is counted. A backport is
+  marked as one. `owner/name#N` in another repository is not this
   repository's `#N`.
 - **Who made it,** with the evidence: an agent is one of the loop's own accounts, or a pull
   request the ledger records the loop's issue fixer opening; a bot is what GitHub marks one;

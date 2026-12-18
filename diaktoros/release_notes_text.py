@@ -40,11 +40,11 @@ def _to(data: dict) -> str:
 
 
 def split(data: dict) -> tuple[list, list]:
-    """The PRs that are changes, and those reverted in the range (with their reverts)."""
-    undone = {e["number"] for e in data["pulls"] if e["reverted_by"]}
-    undone |= {e["reverted_by"] for e in data["pulls"] if e["reverted_by"]}
-    return ([e for e in data["pulls"] if e["number"] not in undone],
-            [e for e in data["pulls"] if e["number"] in undone])
+    """The PRs that are changes, and those that are not: reverted in the range by a revert
+    that stands, or a revert of a PR in the range. A change whose revert was itself reverted
+    stands, and is a change."""
+    return ([e for e in data["pulls"] if not (e["reverted_by"] or e["cancels"])],
+            [e for e in data["pulls"] if e["reverted_by"] or e["cancels"]])
 
 
 def _line(entry: dict) -> str:
@@ -54,8 +54,11 @@ def _line(entry: dict) -> str:
         notes.append("loop turns: " + ", ".join(turns))
     if entry["backport"]:
         notes.append("backport" + (f" of {entry['backport_of']}" if entry["backport_of"] else ""))
-    if entry["reverts_ref"] and not entry["reverted_by"]:
+    if entry["reverts_ref"]:
         notes.append(f"reverts {entry['reverts_ref']}")
+    if entry["restored"]:
+        notes.append("reverted by " + ", ".join(f"#{n}" for n in entry["restored"])
+                     + ", which was reverted in turn: it stands")
     return f"- {entry['title']} ([#{entry['number']}]({entry['url']})) · " + " · ".join(notes)
 
 

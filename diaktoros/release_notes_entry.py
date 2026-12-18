@@ -67,11 +67,17 @@ def entry(repo: str, pr: dict, sha: str, redact=str) -> dict:
             "raw_title": raw,
             "backport": backport,
             "backport_of": _ref(repo, _BACKPORT_OF.search(body))[0] if backport else None,
-            "reverted_by": None}
+            "reverted_by": None, "restored": [], "cancels": False}
 
 
 def pair_reverts(entries: list, gaps: list) -> None:
     """A revert and the PR it reverts, when both are in the range: neither is a change.
+
+    Unless the revert was reverted in turn. A PR stands when no revert of it stands, so in
+    #1, #2 `Reverts #1`, #3 `Reverts #2` the change #1 stands again (#3179 review F6). Each
+    entry gets ``reverted_by`` (a revert of it that stands), ``restored`` (reverts of it that
+    do not, when it stands) and ``cancels`` (it is a revert of a PR in the range, so not a
+    change of its own).
 
     A revert that names no number is matched by title: `Revert "X"` and the one PR titled X,
     by the titles as GitHub has them, never the redacted ones. Several PRs titled X is no
@@ -89,8 +95,28 @@ def pair_reverts(entries: list, gaps: list) -> None:
             elif alike:
                 gaps.append(f"#{entry['number']} reverts by title, and {len(alike)} pull requests "
                             "in the range have that title: it is not paired with either")
-        target = by_number.get(entry["reverts"]) if entry["reverts"] else None
-        if target is not None and target is not entry:
-            target["reverted_by"] = entry["number"]
     for entry in entries:
         del entry["raw_title"]
+    reverters: dict = {}
+    for entry in sorted(entries, key=lambda e: e["number"]):
+        target = by_number.get(entry["reverts"]) if entry["reverts"] else None
+        if target is not None and target is not entry:
+            reverters.setdefault(target["number"], []).append(entry)
+            entry["cancels"] = True
+    stood: dict = {}
+
+    def stands(entry: dict, asking: tuple = ()) -> bool:
+        number = entry["number"]
+        if number in asking:                     # PRs that each revert the other: no answer
+            gaps.append(f"#{number} is in a ring of reverts: which of them stand could not "
+                        "be told")
+            return True
+        if number not in stood:
+            stood[number] = not any(stands(revert, (*asking, number))
+                                    for revert in reverters.get(number, []))
+        return stood[number]
+    for entry in entries:
+        mine = reverters.get(entry["number"], [])
+        live = [revert["number"] for revert in mine if stands(revert)]
+        entry["reverted_by"] = live[0] if live else None
+        entry["restored"] = [] if live else [revert["number"] for revert in mine]
