@@ -956,17 +956,24 @@ def fix_outcomes(db: Path, repo: str, since: float, until: float, pr_state) -> d
         if outcome == "merged":
             turns.append((1 if fix["run_id"] in launched else 0)
                          + sum(1 for run in runs[number] if run["created"] >= fix["created"]))
-    hunks, unguarded_fixes = Counter(), 0
-    for raw in proofs:
+    from . import repro_proof
+    hunks, unguarded_fixes, text_hunks, text_fixes = Counter(), 0, 0, 0
+    for raw in proofs:     # an unsigned unread run's hunks are unknown, not unguarded (#2865)
         try:
-            rows = [h for h in (json.loads(raw).get("hunks") or []) if isinstance(h, dict)]
+            proof = json.loads(raw)
+            rows = [h for h in (repro_proof.as_read(proof).get("hunks") or [])
+                    if isinstance(h, dict)]
+            text = repro_proof.text_read(proof)
         except (ValueError, TypeError, AttributeError):
             continue
         hunks.update(str(h.get("status")) for h in rows)
         unguarded_fixes += any(h.get("status") == "unguarded" for h in rows)
+        if text and rows:          # counted, but read from output a test can write (#2865, F9)
+            text_hunks, text_fixes = text_hunks + len(rows), text_fixes + 1
     decided = outcomes["merged"] + outcomes["closed"]
     return {"hunks": {"guarded": hunks["guarded"], "unguarded": hunks["unguarded"],
-                      "not checked": hunks["not checked"], "fixes_unguarded": unguarded_fixes},
+                      "not checked": hunks["not checked"], "fixes_unguarded": unguarded_fixes,
+                      "from_text": text_hunks, "fixes_from_text": text_fixes},
             "proposed": sum(outcomes.values()), "explained": explained,
             "outcomes": {name: outcomes[name] for name in ("merged", "closed", "open", "unknown")},
             "conversion": {"merged": outcomes["merged"], "decided": decided},
@@ -1132,6 +1139,18 @@ def _turns_lines(turns: dict, was) -> list[str]:
     return out
 
 
+def _hunk_lines(hunk: dict) -> list[str]:
+    """The report's hunk-check line, saying how many of its hunks were read from the tests'
+    printed output (a macOS or pre-signing proof), which a test can write to (#2865, F9)."""
+    if not any(hunk.get(k) for k in ("guarded", "unguarded", "not checked")):
+        return []
+    text = (f" · {hunk['from_text']} of these hunk(s), in {hunk['fixes_from_text']} fix(es), "
+            "read from the tests' printed output, which a test can write to"
+            if hunk.get("from_text") else "")
+    return [f"hunk check: {hunk['unguarded']} unguarded hunk(s) in {hunk['fixes_unguarded']} "
+            f"fix(es) · guarded {hunk['guarded']} · not checked {hunk['not checked']}{text}"]
+
+
 def report_text(data: dict) -> str:
     days = (data["until"] - data["since"]) / 86400
     out = [f"{data['repo']} (loop {data['loop']}) · {_day(data['since'])} → "
@@ -1206,11 +1225,7 @@ def report_text(data: dict) -> str:
                       if steps else "none")
                    + (f", recorded from {_day(fixes['steps_from'])}" if fixes["steps_from"]
                       else ", none recorded yet"))
-        hunk = fixes.get("hunks") or {}
-        if any(hunk.get(k) for k in ("guarded", "unguarded", "not checked")):
-            out.append(f"hunk check: {hunk['unguarded']} unguarded hunk(s) in "
-                       f"{hunk['fixes_unguarded']} fix(es) · guarded {hunk['guarded']}"
-                       f" · not checked {hunk['not checked']}")
+        out += _hunk_lines(fixes.get("hunks") or {})
     out += _turns_lines(data["turns"] or {}, data["turns_before"])
     if found and found["models"]:
         rows = [[name, str(g["raised"]), str(g["fixed"]), str(g["withdrawn"]),

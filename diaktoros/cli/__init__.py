@@ -17,6 +17,7 @@ from . import reports as cli_reports
 from . import apply_command
 from . import fix_command
 from . import identity_command
+from . import release_command
 from . import set_parser
 from . import settings as cli_settings
 from . import setup_parser
@@ -97,6 +98,7 @@ from .triage_command import cmd_triage  # noqa: F401
 from .try_command import cmd_try  # noqa: F401
 from .start_command import cmd_start  # noqa: F401
 from .fix_command import cmd_fix  # noqa: F401
+from .release_command import cmd_release  # noqa: F401
 
 # -- verbs ----------------------------------------------------------------------
 
@@ -105,7 +107,7 @@ from .fix_command import cmd_fix  # noqa: F401
 # order help lists them: a new command adds its registrar here, and ``register_cli`` stays as is.
 _COMMANDS = (
     start_command.add_start, try_command.add_try, setup_parser.add_setup, cli_operations.add_status, cli_reports.add_stats, cli_reports.add_calls,
-    cli_reports.add_report,
+    cli_reports.add_report, release_command.add_release,
     cli_operations.add_review, cli_operations.add_escalate, cli_operations.add_depends,
     fix_command.add_fix,
     cli_operations.add_regression, cli_operations.add_explain, cli_reports.add_history,

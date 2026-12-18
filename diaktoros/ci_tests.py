@@ -121,7 +121,9 @@ def section(results: dict[str, str]) -> str:
             "here counts as executed: cite the check. One skipped here too goes under "
             "`Not verified:`, and is not a block unless the requirement is that it runs. \"Could "
             "not run it here\" is never a finding by itself; the broker refuses a block that "
-            "rests on it for a test listed `ok`.\n")
+            "rests on it for a test listed `ok`. These results are read from the log's text, "
+            "which the tests themselves write to: a test can print a line that reads as a pass "
+            "(#2865), so a surprising `ok` is worth a look at the log.\n")
     text += f"- ok ({len(ok)}): " + ", ".join(ok[:OK_SHOWN]) + (
         f", and {len(ok) - OK_SHOWN} more" if len(ok) > OK_SHOWN else "") + "\n"
     if skipped:
@@ -162,9 +164,10 @@ def refusal(results: dict[str, str], verdict: str, body: str) -> str:
                 continue
             if outcome == "ok":
                 return (f"finding {fid} blocks on {test}, which this sandbox could not run, but a "
-                        "required check ran it and it passed at this head (see the per-test "
-                        "results section): it counts as executed. Drop the finding, or give a "
-                        "different ground for it; nothing was written, resubmit")
+                        "required check ran it and its job's log text says it passed at this head "
+                        "(see the per-test results section; a test can write that text, #2865): "
+                        "it counts as executed. Drop the finding, or give a different ground for "
+                        "it; nothing was written, resubmit")
             return (f"finding {fid} blocks on {test}, which this sandbox could not run and the "
                     "required checks skipped too: that is not a block by itself. List it under "
                     "`Not verified:` instead (unless the requirement is that it runs); nothing "

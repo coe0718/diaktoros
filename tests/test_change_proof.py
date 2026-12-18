@@ -288,12 +288,24 @@ class ForHead(Trees):
         self.assertIn("TEST-ONLY PR (#3073)", note)
         self.assertNotIn("is a missing test, unless", note)
         kept = sup.change_proof_at(REPO, 7, HEAD)
-        self.assertEqual((kept["scope"], kept["test_only"]), (1, True))
+        self.assertEqual((kept["scope"], kept["test_only"]), (change_proof.SCOPE, True))
         with closing(sqlite3.connect(self.db)) as con:   # one row, still counted when first kept
             self.assertEqual(con.execute("SELECT created FROM change_proofs").fetchall(),
                              [(created,)])
         again = self.for_head(run=mock.Mock(side_effect=AssertionError("ran twice")))
         self.assertEqual((again[0], self.staged), (note, 1))
+
+    def test_a_proof_kept_before_signed_results_is_proved_again(self):
+        """#2865 review, F6: a scope-1 record read its results from the tests' text and never
+        said so (no ``from_text``); it is not reused as it stands, but proved again."""
+        old = {"overall": repro_proof.PROVEN, "base": "c" * 40, "scope": 1, "ids": [
+            {"id": "tests.test_widget.W.test_one", "old": "fail", "new": "ok",
+             "verdict": "fail_then_pass"}]}
+        sup = Supervisor(self.db, create=False)
+        sup.record_change_proof(REPO, 7, HEAD, json.dumps(old))
+        self.for_head()
+        self.assertEqual(self.staged, 1, "the old record was not reused")
+        self.assertEqual(sup.change_proof_at(REPO, 7, HEAD)["scope"], change_proof.SCOPE)
 
     def test_past_the_bound_proven_covers_only_the_tests_run(self):
         """Review on #1925: the test the bound leaves out passes on the base; the note never says
@@ -368,7 +380,8 @@ class ForHead(Trees):
         self.assertTrue(any(hostile in line for line in logged), logged)
 
     def test_an_issue_fixers_named_reproduction_at_this_head_is_left_to_that_proof(self):
-        named = ({"overall": "proven", "ids": [{"id": "test_widget.W.test_two"}]}, HEAD)
+        named = ({"overall": "proven", "ids": [{"id": "test_widget.W.test_two"}],
+                  "scope": repro_proof.SCOPE}, HEAD)
         with mock.patch.object(Supervisor, "repro_proof_for_pr", return_value=named):
             self.assertEqual(self.for_head(run=mock.Mock(side_effect=AssertionError)), ("", ""))
         self.assertEqual(self.staged, 0)

@@ -350,6 +350,8 @@ class CITestsBroker(pv.Broker):
         reply, server = self.block("test_it_parses_as_an_es_module")
         self.assertFalse(reply["ok"])
         self.assertIn("counts as executed", reply["error"])
+        # #2865 review round 4: the pass it cites was read from log text, and it says so.
+        self.assertIn("its job's log text says it passed", reply["error"])
         self.assertEqual(self.posts, [])
         self.assertFalse(server.completed)
 

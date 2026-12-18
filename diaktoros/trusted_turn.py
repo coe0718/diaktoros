@@ -27,7 +27,7 @@ import time
 
 from . import (broker_client, config, contained, deps,
                hostdirs, inference_proxy, prompts, repro_proof, safe_push,
-               trusted_fetch, util)
+               trusted_fetch, unittest_capture, util)
 from .broker import filing as broker_filing
 from .broker import ipc as broker_ipc
 
@@ -53,18 +53,23 @@ KILL_GRACE_S = 30
 
 def unittest_runner(*, code: Path, venv: Path, runtime: Path, home: Path, rust: Path | None,
                     query: Path, timeout: int = 300, ledger_db: Path | None = None, stop=None):
-    """Run the named unittest ids with their import path; return combined sandbox output."""
+    """Run the named unittest ids with their import path; return combined sandbox output. In
+    the bwrap sandbox it is ``unittest_capture.Output``, whose ``results`` come from unittest's
+    result object under a per-run key, not from the text (#2865); the macOS backend's is plain
+    text, read by ``unittest_log`` as before."""
     def run(tree: Path, ids: list[str], pythonpath: str = ".") -> str:
-        entry = ['/bin/sh', '-c', 'p="$1"; shift; PYTHONPATH="$p" exec /opt/venv/bin/python '
-                 '-m unittest -v "$@" 2>&1', 'sh', pythonpath, *ids]
+        key = unittest_capture.key()
+        entry = ['/bin/sh', '-c', 'p="$1"; r="$2"; shift 2; PYTHONPATH="$p" exec '
+                 '/opt/venv/bin/python -c "$r" -v "$@" 2>&1', 'sh', pythonpath,
+                 unittest_capture.RUNNER, *ids]
         with ExitStack() as stack:
-            options = {}
+            options = {'stdin': key + b'\n'}
             if sys.platform == 'darwin':
                 from . import native_backend
                 ledger = Path(ledger_db) if ledger_db is not None else config.host_path('ledger')
                 # Proofs must not contend with or mutate the live turn's volume.
-                options['workspace'] = stack.enter_context(native_backend.workspace(
-                    pool=ledger.parent.resolve() / 'native-proof-cleanup'))
+                options = {'workspace': stack.enter_context(native_backend.workspace(
+                    pool=ledger.parent.resolve() / 'native-proof-cleanup'))}   # no stdin there
                 # Direct Python lets the backend select the Framework binary and keep the venv.
                 entry = [str(Path(venv).resolve() / 'bin/python'), '-c',
                          'import os,runpy,sys; p=sys.argv.pop(1); '
@@ -75,7 +80,9 @@ def unittest_runner(*, code: Path, venv: Path, runtime: Path, home: Path, rust: 
                 code=code, venv=venv, runtime=runtime, home=home, checkout=tree, rust=rust,
                 query=query, timeout=timeout, entry=entry, **options,
                 **({'stop': stop} if stop is not None else {}))
-        return result.stdout + result.stderr
+        if 'stdin' not in options:
+            return result.stdout + result.stderr
+        return unittest_capture.read(result.stdout + result.stderr, key)
     return run
 
 
