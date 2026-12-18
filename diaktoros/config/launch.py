@@ -35,7 +35,7 @@ def named(home: pathlib.Path) -> str:
     return ""
 
 
-NATIVE_ENV = "DIAKTOROS_LAUNCH_NATIVE_HOME"
+NATIVE_ENV = "LAUNCH_NATIVE_HOME"  # read through envnames: DIAKTOROS_ or the old prefix
 
 
 def native_home() -> pathlib.Path:
@@ -44,7 +44,8 @@ def native_home() -> pathlib.Path:
     with ``HOME`` and ``HERMES_HOME`` both set to the resolved launch home, so its own ``~`` says
     nothing about where the native home is (#2944 review round 6, F10)."""
     import os
-    if handed := os.environ.get(NATIVE_ENV):
+    from .. import envnames
+    if handed := envnames.get(NATIVE_ENV):
         return pathlib.Path(handed)
     return pathlib.Path.home() / (".hermes" + os.environ.get("HERMES_DATA_DIR_SUFFIX", ""))
 
@@ -52,7 +53,8 @@ def native_home() -> pathlib.Path:
 def handed_down() -> dict[str, str]:
     """What a worker's environment carries for ``native_home``: the run supervisor builds it from
     scratch, with ``HOME`` set to the launch home (``run_supervisor.workers``)."""
-    return {NATIVE_ENV: str(native_home())}
+    from .. import envnames
+    return {envnames.name(NATIVE_ENV): str(native_home())}
 
 
 def refusal(name: str) -> str:
