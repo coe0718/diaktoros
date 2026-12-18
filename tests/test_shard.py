@@ -92,8 +92,19 @@ class Run(unittest.TestCase):
                 call.assert_not_called()
 
     def workflow_commands(self) -> list[str]:
-        text = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
-        return re.findall(r"^ +run: (python tests/shard\.py .*)$", text, re.M)
+        """The ``run:`` of every unit-job step named "Boundary tests…", in whatever form it has:
+        the execution test below must see the old command as well as the new one."""
+        lines = (ROOT / ".github" / "workflows" / "ci.yml").read_text().split("\n")
+        found = []
+        for i, line in enumerate(lines):
+            if not re.match(r" +- name: Boundary tests", line):
+                continue
+            for after in lines[i + 1:]:
+                if re.match(r" +- ", after):
+                    break
+                if one := re.match(r" +run: (\S.*)$", after):
+                    found.append(one.group(1).strip())
+        return found
 
     def test_both_workflow_steps_run_the_checked_selection(self):
         self.assertEqual(self.workflow_commands(), [
@@ -102,32 +113,54 @@ class Run(unittest.TestCase):
         self.assertNotIn("shard.py 3 ${{ matrix.shard }})",
                          (ROOT / ".github" / "workflows" / "ci.yml").read_text())
 
-    def test_the_workflow_commands_executed_fail_on_an_empty_shard_and_run_a_full_one(self):
-        # The steps' own commands, run by bash as the runner does, against a copy of shard.py
-        # beside a stub leakguard that records what it was asked to run.
-        import shutil
+    # Appended to the copied shard.py: the selector writes the shard's first module, then fails.
+    PARTIAL = (
+        "_real_shards = shards\n"
+        "def shards(count):\n"
+        "    print(_real_shards(count)[0][0], flush=True)\n"
+        "    raise RuntimeError('selector failed after partial output')\n\n")
+
+    def execute(self, command: str, tree: Path, *, partial: bool = False):
         import subprocess
         import sys
-        for command in self.workflow_commands():
+        tests = tree / "tests"
+        tests.mkdir(exist_ok=True)
+        source = (ROOT / "tests" / "shard.py").read_text()
+        if partial:
+            marker = 'if __name__ == "__main__":'
+            self.assertIn(marker, source)
+            source = source.replace(marker, self.PARTIAL + marker, 1)
+        (tests / "shard.py").write_text(source)
+        (tests / "leakguard.py").write_text(
+            "import sys, pathlib\n"
+            "pathlib.Path(__file__).with_name('ran').write_text(' '.join(sys.argv[1:]))\n")
+        (tests / "ran").unlink(missing_ok=True)
+        line = command.replace("${{ matrix.shard }}", "1").replace("python ", f"{sys.executable} ")
+        done = subprocess.run(["bash", "-e", "-c", line], cwd=tree, capture_output=True,
+                              text=True, timeout=60)
+        ran = (tests / "ran").read_text().split() if (tests / "ran").exists() else None
+        return done, ran
+
+    def test_the_workflow_commands_executed_fail_on_a_bad_selection_and_run_a_full_one(self):
+        # Both steps' own commands, run by bash -e as the runner does, beside a stub leakguard
+        # that records what it was asked to run. The old `leakguard $(shard.py …)` form fails
+        # here: bash ignores the selector's status and the stub runs.
+        commands = self.workflow_commands()
+        self.assertEqual(len(commands), 2, commands)
+        for command in commands:
             with self.subTest(command=command), tempfile.TemporaryDirectory() as tmp:
-                tests = Path(tmp) / "tests"
-                tests.mkdir()
-                shutil.copy(ROOT / "tests" / "shard.py", tests / "shard.py")
-                (tests / "leakguard.py").write_text(
-                    "import sys, pathlib\n"
-                    "pathlib.Path(__file__).with_name('ran').write_text(' '.join(sys.argv[1:]))\n")
-                line = command.replace("${{ matrix.shard }}", "1").replace("python ", f"{sys.executable} ", 1)
-                done = subprocess.run(["bash", "-e", "-c", line], cwd=tmp, capture_output=True,
-                                      text=True, timeout=60)
-                self.assertEqual(done.returncode, 1, done.stderr)
-                self.assertIn("has no modules", done.stderr)
-                self.assertFalse((tests / "ran").exists())
-                for name in ("test_a", "test_b", "test_c"):
-                    (tests / f"{name}.py").write_text("")
-                done = subprocess.run(["bash", "-e", "-c", line], cwd=tmp, capture_output=True,
-                                      text=True, timeout=60)
+                tree = Path(tmp)
+                done, ran = self.execute(command, tree)
+                self.assertNotEqual(done.returncode, 0, "an empty shard passed")
+                self.assertIsNone(ran, "an empty shard ran leakguard")
+                for name in ("test_a", "test_b", "test_c", "test_d"):
+                    (tree / "tests" / f"{name}.py").write_text("")
+                done, ran = self.execute(command, tree, partial=True)
+                self.assertIn("test_", done.stdout + done.stderr)   # it did write part of a shard
+                self.assertNotEqual(done.returncode, 0, "a failed selection passed")
+                self.assertIsNone(ran, f"a failed selection ran leakguard with {ran}")
+                done, ran = self.execute(command, tree)
                 self.assertEqual(done.returncode, 0, done.stderr)
-                ran = (tests / "ran").read_text().split()
                 self.assertTrue(ran and all(n.startswith("test_") or n == "-v" for n in ran), ran)
 
 

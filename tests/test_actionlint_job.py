@@ -5,7 +5,8 @@ Two halves, as in ``test_lint_job``. The workflow is read as text: the job insta
 release, checks its SHA-256, and runs actionlint with shellcheck required. The execution half
 takes the ``actionlint`` step's own ``run:`` block and runs it on a scratch tree: a clean workflow
 passes, and an undefined ``needs:`` job, a bad expression and an unquoted shell variable each fail
-it. Without actionlint or shellcheck it skips, except under ``DIAKTOROS_REQUIRE_ACTIONLINT=1``
+it, and the repository's own workflows pass it (so CI's per-test results cite the scan).
+Without actionlint or shellcheck it skips, except under ``DIAKTOROS_REQUIRE_ACTIONLINT=1``
 (CI's lint job), where a missing tool fails it.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
@@ -128,6 +129,18 @@ class ActionlintRuns(unittest.TestCase):
                 # 1 is "findings"; 2 and 3 are a bad command line and a fatal error, which
                 # would pass a mere "non-zero" without checking anything.
                 self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+
+    def test_the_repository_workflows_pass_the_step(self):
+        # The repository-wide scan, as a named test: CI's per-test results show it ran (with
+        # shellcheck) and found nothing, which the step's exit status alone does not cite.
+        root = pathlib.Path(__file__).resolve().parents[1]
+        workflows = sorted((root / ".github" / "workflows").glob("*.y*ml"))
+        self.assertTrue(workflows)
+        for workflow in workflows:
+            shutil.copy(workflow, self.tree / ".github" / "workflows" / workflow.name)
+        done = subprocess.run(["bash", "-e", "-c", step_run("actionlint")], cwd=self.tree,
+                              capture_output=True, text=True, timeout=300, check=False)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
 
 if __name__ == "__main__":

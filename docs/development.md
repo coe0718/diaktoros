@@ -79,7 +79,8 @@ Main has no findings and there is no baseline. The job downloads the pinned rele
 shellcheck is missing. Locally, with actionlint and shellcheck installed, run
 `actionlint -shellcheck "$(command -v shellcheck)"` from the checkout root.
 `tests/test_actionlint_job.py` runs the job's own command on fixture workflows to show each kind
-of mistake fails it; it skips without the tools, and the lint job sets
+of mistake fails it, and on a copy of this repository's workflows, so the scan shows as a named
+test in CI's per-test results; it skips without the tools, and the lint job sets
 `DIAKTOROS_REQUIRE_ACTIONLINT=1` so there a missing tool fails it.
 
 When an import is there on purpose but unused in its own file, say why on the line:
