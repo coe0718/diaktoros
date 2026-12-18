@@ -102,6 +102,45 @@ class NamedLaunch(unittest.TestCase):
         (target / "profiles" / "work").mkdir(parents=True)
         self.assertEqual(launch.named(native / "profiles" / "work"), "work")
 
+    def spawned_worker(self, hermes_home: pathlib.Path) -> subprocess.CompletedProcess:
+        """Run the worker the real ``Supervisor._spawn`` starts for ``hermes_home``, with the
+        argv and environment it builds (Popen captured, then the worker run to its end)."""
+        from diaktoros.run_supervisor import Supervisor
+        sup = Supervisor(self.root.parent / "ledger.sqlite", fixture_mode=True,
+                         fixture_command=[sys.executable, "-c", "pass"], hermes_home=hermes_home)
+        seen = {}
+
+        def popen(args, env=None, **_kw):
+            seen.update(args=args, env=env)
+            return mock.MagicMock()
+        with mock.patch("diaktoros.run_supervisor.subprocess.Popen", side_effect=popen):
+            sup._spawn()
+        return subprocess.run(seen["args"], env=seen["env"], capture_output=True, text=True,
+                              timeout=120, stdin=subprocess.DEVNULL)
+
+    def test_a_worker_for_a_symlinked_native_home_is_not_refused(self):
+        # Review round 6, F10: _spawn gives the worker HOME and HERMES_HOME both set to the
+        # resolved launch home, so the worker took ~ -> storage/profiles/my-default for a custom
+        # root's named profile and refused every turn its default-launch parent queued.
+        native = self.native()
+        target = self.root.parent / "storage" / "profiles" / "my-default"
+        target.mkdir(parents=True)
+        native.symlink_to(target, target_is_directory=True)
+        with self.env(native):
+            done = self.spawned_worker(native)
+        self.assertNotIn("refused", done.stderr)
+        self.assertEqual(done.returncode, 0, done.stderr[-800:])
+
+    def test_a_worker_for_a_named_profile_is_refused(self):
+        native = self.native()
+        work = native / "profiles" / "work"
+        work.mkdir(parents=True)
+        with self.env(work):
+            done = self.spawned_worker(work)
+        self.assertEqual(done.returncode, 2, done.stderr[-800:])
+        self.assertIn("run supervisor refused: Diaktoros was started from the named Hermes "
+                      "profile 'work'", done.stderr)
+
     def test_outside_the_native_home_a_root_is_read_as_written(self):
         # A custom root (Docker): Hermes takes <root>/profiles/<name> as written, and any other
         # HERMES_HOME as its own root, so an alias there is a root of its own, not a profile.

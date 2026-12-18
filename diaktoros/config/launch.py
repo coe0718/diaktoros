@@ -26,15 +26,33 @@ def named(home: pathlib.Path) -> str:
     - any other home is a custom root, read as written: ``<root>/profiles/<name>`` is named.
 
     Hermes's deleted-profile tombstones (``profiles/.deleted``) are not profiles."""
-    import os
-    native = pathlib.Path.home() / (".hermes" + os.environ.get("HERMES_DATA_DIR_SUFFIX", ""))
     try:
-        parts = home.resolve().relative_to(native.resolve()).parts
+        parts = home.resolve().relative_to(native_home().resolve()).parts
     except ValueError:
         parts = (home.parent.name, home.name)
     if len(parts) == 2 and parts[0] == "profiles" and not parts[1].startswith("."):
         return parts[1]
     return ""
+
+
+NATIVE_ENV = "DIAKTOROS_LAUNCH_NATIVE_HOME"
+
+
+def native_home() -> pathlib.Path:
+    """Hermes's native home (``~/.hermes`` plus ``HERMES_DATA_DIR_SUFFIX``), or, in a worker the
+    run supervisor started, its parent's, which it hands down in ``NATIVE_ENV``: the worker runs
+    with ``HOME`` and ``HERMES_HOME`` both set to the resolved launch home, so its own ``~`` says
+    nothing about where the native home is (#2944 review round 6, F10)."""
+    import os
+    if handed := os.environ.get(NATIVE_ENV):
+        return pathlib.Path(handed)
+    return pathlib.Path.home() / (".hermes" + os.environ.get("HERMES_DATA_DIR_SUFFIX", ""))
+
+
+def handed_down() -> dict[str, str]:
+    """What a worker's environment carries for ``native_home``: the run supervisor builds it from
+    scratch, with ``HOME`` set to the launch home (``run_supervisor.workers``)."""
+    return {NATIVE_ENV: str(native_home())}
 
 
 def refusal(name: str) -> str:
