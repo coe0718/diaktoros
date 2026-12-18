@@ -52,26 +52,64 @@ class NamedLaunch(unittest.TestCase):
         self.assertEqual(launch.named(self.root / "custom"), "")
         self.assertEqual(launch.named(self.root / "profiles" / ".deleted"), "")
 
-    def test_an_alias_to_a_named_profile_is_named_and_a_symlinked_root_is_not(self):
-        # Review F9: a symlink inside the Hermes root to profiles/work passed as a default launch
-        # (only the path as written was read), and the App dispatcher dropped a delivery silently.
-        alias = self.root / "work-alias"
-        alias.symlink_to(self.named, target_is_directory=True)
+    def native(self) -> pathlib.Path:
+        """A user home for this test: ``Path.home()`` and the gates' HOME point at it."""
+        user = self.root.parent / "user"
+        user.mkdir()
+        patcher = mock.patch.dict(os.environ, {"HOME": str(user)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return user / ".hermes"
+
+    def agrees_with_hermes(self, native: pathlib.Path, home: pathlib.Path) -> None:
+        """Named exactly when Hermes's own root for ``home`` is not ``home`` (CI's pinned Hermes)."""
+        try:
+            from hermes_constants import _hermes_root_of
+        except ImportError:
+            return
+        self.assertEqual(bool(launch.named(home)), _hermes_root_of(native, home) != home, home)
+
+    def test_an_alias_inside_the_native_home_to_a_profile_is_named(self):
+        # Review F9: ~/.hermes/work-alias -> ~/.hermes/profiles/work passed as a default launch,
+        # though Hermes resolves it into ~/.hermes, and the App dispatcher dropped a delivery.
+        native = self.native()
+        (native / "profiles" / "work").mkdir(parents=True)
+        alias = native / "work-alias"
+        alias.symlink_to(native / "profiles" / "work", target_is_directory=True)
         self.assertEqual(launch.named(alias), "work")
+        self.assertEqual(launch.named(native), "")
+        self.agrees_with_hermes(native, alias)
         with self.env(alias), self.assertRaises(config.ConfigError):
             config.profiles_root()
         done = self.run_entry([str(ROOT / "scripts" / "gate_app.py")], alias, stdin="{}")
         self.assertEqual(done.returncode, 2, done.stderr)
         self.assertNotIn("[SILENT]", done.stdout)
-        # Control: the default root reached through a symlink stays default.
-        root_link = self.root.parent / "hermes-link"
-        root_link.symlink_to(self.root, target_is_directory=True)
-        self.assertEqual(launch.named(root_link), "")
-        with self.env(root_link):
-            self.assertEqual(config.profile_dir("reviewer"),
-                             root_link / "profiles" / "reviewer")
-        done = self.run_entry([str(ROOT / "scripts" / "gate_app.py")], root_link, stdin="{}")
+
+    def test_a_native_home_symlinked_to_any_directory_stays_default(self):
+        # Review F10: ~/.hermes -> storage/profiles/my-default is the default root to Hermes; a
+        # selector that read the target's shape refused every default launch.
+        native = self.native()
+        target = self.root.parent / "storage" / "profiles" / "my-default"
+        target.mkdir(parents=True)
+        native.symlink_to(target, target_is_directory=True)
+        self.assertEqual(launch.named(native), "")
+        self.agrees_with_hermes(native, native)
+        with self.env(native):
+            self.assertEqual(config.profile_dir("reviewer"), native / "profiles" / "reviewer")
+        done = self.run_entry([str(ROOT / "scripts" / "gate_app.py")], native, stdin="{}")
         self.assertEqual((done.returncode, done.stdout), (0, "[SILENT]\n"), done.stderr)
+        # A named profile under that symlinked root is still named.
+        (target / "profiles" / "work").mkdir(parents=True)
+        self.assertEqual(launch.named(native / "profiles" / "work"), "work")
+
+    def test_outside_the_native_home_a_root_is_read_as_written(self):
+        # A custom root (Docker): Hermes takes <root>/profiles/<name> as written, and any other
+        # HERMES_HOME as its own root, so an alias there is a root of its own, not a profile.
+        self.native()
+        alias = self.root / "work-alias"
+        alias.symlink_to(self.named, target_is_directory=True)
+        self.assertEqual(launch.named(self.named), "work")
+        self.assertEqual(launch.named(alias), "")
 
     def test_profile_lookups_refuse_a_named_launch_default_included(self):
         # What a gate or a spawned worker resolves through: refused, with what to run instead.

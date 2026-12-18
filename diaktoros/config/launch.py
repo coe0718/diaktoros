@@ -16,14 +16,24 @@ import pathlib
 
 
 def named(home: pathlib.Path) -> str:
-    """The profile name when ``home`` is a named Hermes profile's home (``<root>/profiles/<name>``),
-    as written or once its symlinks are resolved (review F9: an alias to a named profile is still
-    that profile to Hermes), else ``""``. A symlinked default root resolves to a directory that is
-    not under ``profiles``, so it stays default. Hermes's own deleted-profile tombstones
-    (``profiles/.deleted``) are not profiles."""
-    for path in (home, home.resolve()):
-        if path.parent.name == "profiles" and not path.name.startswith("."):
-            return path.name
+    """The profile name when ``home`` is a named Hermes profile's home, else ``""``, decided the
+    way Hermes decides its root (``hermes_constants._hermes_root_of``):
+
+    - a home that resolves inside the native home (``~/.hermes``) is that root's: named only when
+      it resolves to ``<native>/profiles/<name>``. So an alias inside the root to a profile is
+      named (review F9), and a native home that is itself a symlink stays default whatever its
+      target is called (review F10);
+    - any other home is a custom root, read as written: ``<root>/profiles/<name>`` is named.
+
+    Hermes's deleted-profile tombstones (``profiles/.deleted``) are not profiles."""
+    import os
+    native = pathlib.Path.home() / (".hermes" + os.environ.get("HERMES_DATA_DIR_SUFFIX", ""))
+    try:
+        parts = home.resolve().relative_to(native.resolve()).parts
+    except ValueError:
+        parts = (home.parent.name, home.name)
+    if len(parts) == 2 and parts[0] == "profiles" and not parts[1].startswith("."):
+        return parts[1]
     return ""
 
 
