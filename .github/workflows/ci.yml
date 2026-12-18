@@ -100,7 +100,7 @@ jobs:
       - name: actionlint rules execute as configured
         env:
           DIAKTOROS_REQUIRE_ACTIONLINT: "1"
-        run: python -m unittest discover -s tests -p test_actionlint_job.py
+        run: python -m unittest -v discover -s tests -p test_actionlint_job.py
 
   # The site in a real browser (#3064): layout at desktop and mobile widths, JavaScript off, a slow
   # connection and the run viewer from the keyboard, which a reviewer's sandbox can't check (it has
@@ -176,17 +176,12 @@ jobs:
       # -v names every test, so a skip in the log says which test and why; the loop reads these
       # lines as per-test evidence (diaktoros/ci_tests.py).
       - name: Boundary tests (broker, push, fetch, proxy, supervisor, sandbox)
-        run: |
-          mapfile -t modules < <(python tests/shard.py 3 ${{ matrix.shard }})
-          [ "${#modules[@]}" -gt 0 ] || { echo "shard ${{ matrix.shard }} has no modules"; exit 1; }
-          python tests/leakguard.py -v "${modules[@]}"
+        # shard.py selects, checks (a failed selection or an empty shard fails here) and runs.
+        run: python tests/shard.py 3 ${{ matrix.shard }} --run -v
       # Scheduled runs repeat the shard: a second pass doubles the chance to catch a timing flake.
       - name: Boundary tests, second pass (scheduled only)
         if: github.event_name == 'schedule'
-        run: |
-          mapfile -t modules < <(python tests/shard.py 3 ${{ matrix.shard }})
-          [ "${#modules[@]}" -gt 0 ] || { echo "shard ${{ matrix.shard }} has no modules"; exit 1; }
-          python tests/leakguard.py "${modules[@]}"
+        run: python tests/shard.py 3 ${{ matrix.shard }} --run
 
   # Hermes blocks an install whose scan verdict is "dangerous", and --force cannot override it
   # (#37: the plugin passed every test here and still could not be installed). Scan each change

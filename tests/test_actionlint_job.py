@@ -57,7 +57,7 @@ class ActionlintJob(unittest.TestCase):
     def test_ci_runs_the_execution_check_with_actionlint_required(self):
         lint = lint_job()
         self.assertRegex(lint, r'DIAKTOROS_REQUIRE_ACTIONLINT:\s*"1"')
-        self.assertRegex(lint, r"python -m unittest discover -s tests -p test_actionlint_job\.py")
+        self.assertRegex(lint, r"python -m unittest -v discover -s tests -p test_actionlint_job\.py")
 
 
 CLEAN = """\

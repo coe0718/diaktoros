@@ -229,11 +229,11 @@ python tests/leakguard.py discover -v -s tests -p 'test_safe_push.py'
 CI runs this suite in three shards per Python (the `unit (3.x, N/3)` jobs), and the harness alone in `tests (3.x)`. To run one shard as CI does:
 
 ```sh
-python tests/leakguard.py -v $(python tests/shard.py 3 1)
+python tests/shard.py 3 1 --run -v
 python tests/shard.py 3 --all
 ```
 
-- `tests/shard.py 3 1` prints the modules of shard 1 of 3. Every `tests/test_*.py` is in exactly one shard, and `test_shard.py` fails otherwise, so a new test file needs no CI change.
+- `tests/shard.py 3 1` prints the modules of shard 1 of 3, and `--run` runs them through `tests/leakguard.py` (any further arguments go to it). A selection that fails or comes out empty runs nothing and fails. Every `tests/test_*.py` is in exactly one shard, and `test_shard.py` fails otherwise, so a new test file needs no CI change.
 - `--all` prints each shard's file count and weight. The weights in `tests/shard_weights.json` are measured seconds per module, from a run with `--durations 0`. Refresh them when one shard's CI time drifts well past the others; a stale weight only unbalances the split, it never drops a test.
 - A loop that gates on this repository's CI must list the `unit` jobs, `installed-mode (resolver)` and `verticals (seats)` in `required_checks` (`hermes dk set --loop <id> --required-check NAME`, once per check; it replaces the list), or a red shard won't hold a review.
 
