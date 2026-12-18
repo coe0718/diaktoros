@@ -103,6 +103,12 @@ class Reads(unittest.TestCase):
             self.assertEqual(self.numbers(self.collect()), [2, 1])       # #1 by its commit
         self.assertEqual(self.asked("pulls?state=closed"), 4)
 
+    def test_nothing_since_the_tag_is_an_empty_draft_at_the_tags_commit(self):
+        data = self.collect()
+        self.assertEqual((data["pulls"], data["direct"], data["gaps"]), ([], [], []))
+        self.assertEqual(data["to"]["sha"], self.h.commits[0]["sha"])
+        self.assertIn("- 0 pull requests.", release_notes_text.markdown(data))
+
     def test_a_long_range_is_read_page_by_page_and_matched_across_list_pages(self):
         for n in range(1, 131):
             self.h.pull(n, f"pr {n}")
@@ -159,6 +165,19 @@ class Reads(unittest.TestCase):
         self.assertEqual(data["gaps"][-1], "the target's own commit was not among those read: "
                                            "no entry is listed")
         self.assertEqual(self.asked(f"/repos/{REPO}/commits/main"), 1)
+        # Round 2: the target is the commit GitHub gave for it, not the merge base or the last
+        # commit read, in the facts, the notes and the announcement's link.
+        target = self.h.commits[-1]["sha"]
+        self.assertEqual(data["to"]["sha"], target)
+        self.assertIn(f"- To: `main` at `{target[:7]}`, not a published release",
+                      release_notes_text.markdown(data))
+        self.assertIn(f"/compare/{TAG}...{target[:7]}\n", release_notes_text.announce(data))
+        self.h.fail[f"/repos/{REPO}/commits/main"] = "HTTP 502"       # and when it is not known
+        data = self.collect()
+        self.assertEqual(data["to"]["sha"], "")
+        self.assertIn("- To: `main` at a commit that could not be read (see Gaps), not a "
+                      "published release", release_notes_text.markdown(data))
+        self.assertIn(f"/compare/{TAG}...main\n", release_notes_text.announce(data))
 
     def test_a_missing_page_in_the_middle_keeps_the_newest_and_says_where_it_stops(self):
         for n in range(1, 251):
@@ -178,6 +197,7 @@ class Reads(unittest.TestCase):
         with mock.patch.object(release_notes, "COMPARE_PAGES_MAX", 1):   # the oldest 100 only
             data = self.collect()
         self.assertEqual((self.asked("/compare/"), data["pulls"]), (1, []))
+        self.assertEqual(data["to"]["sha"], self.h.pulls[130]["merge_commit_sha"])
         self.assertEqual(data["gaps"], ["the range has 130 commits and 100 were read",
                                         "the target's own commit was not among those read: no "
                                         "entry is listed"])

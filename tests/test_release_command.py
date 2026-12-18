@@ -127,6 +127,11 @@ class Command(ts.Ledger):
         self.h.pull(22, f"{TOKEN}: the other", labels=["bug"])
         self.h.pull(23, f"{secret}: a prefix that is a configured secret", labels=["docs"])
         self.h.pull(24, f"{secret}: and its pair", labels=["docs"], author=TOKEN)
+        # Round 2: a label is redacted as GitHub spells it, before its case is changed to
+        # read a mark from it. A reference's repository likewise.
+        self.h.pull(25, "labelled with secrets", labels=[secret, TOKEN, "Bug"],
+                    body=f"Reverts {secret}/repo#1")
+        self.h.pull(26, "a backport", labels=["Backport"], body=f"Backport of {secret}/x#2")
         self.h.commit(f"pushed with {TOKEN} in the subject", login=TOKEN)
         self.h.unlisted, self.h.unreadable = {1}, {1}
         self.h.fail = {f"/commits/{self.h.pulls[1]['merge_commit_sha']}/pulls": f"HTTP 502 {TOKEN}"}
@@ -144,7 +149,12 @@ class Command(ts.Ledger):
         self.assertGreaterEqual(outputs[("--format", "json")].count("[REDACTED]"), 8)
         self.assertNotRegex(outputs[()], r"(?m)^### (?!other$)")    # no secret became a heading
         data = json.loads(outputs[("--format", "json")])
-        self.assertEqual(len(data["pulls"]), 10)
+        self.assertEqual(len(data["pulls"]), 12)
+        by_number = {e["number"]: e for e in data["pulls"]}
+        self.assertEqual((by_number[25]["labels"], by_number[25]["kind"]),
+                         (["Bug", "[REDACTED]", "[REDACTED]"], "fix"))     # the mark still read
+        self.assertEqual((by_number[25]["reverts_ref"], by_number[26]["backport_of"],
+                          by_number[26]["backport"]), ("[REDACTED]/repo#1", "[REDACTED]/x#2", True))
         self.assertTrue(all(len(e["sha"]) == 40 and e["url"].endswith(f"/pull/{e['number']}")
                             for e in data["pulls"]))                # ours: left as they are
 

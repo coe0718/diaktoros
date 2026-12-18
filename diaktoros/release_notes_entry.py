@@ -40,8 +40,8 @@ def _ref(repo: str, match) -> tuple[str | None, int | None]:
 
 def entry(repo: str, pr: dict, sha: str, redact=str) -> dict:
     title, body = redact(str(pr.get("title") or "")), str(pr.get("body") or "")
-    labels = sorted(str(lb.get("name") or "").lower() for lb in pr.get("labels") or []
-                    if isinstance(lb, dict))
+    named = [str(lb.get("name") or "") for lb in pr.get("labels") or [] if isinstance(lb, dict)]
+    labels = sorted(name.lower() for name in named)       # to read marks from: never returned
     area = _AREA.match(title)                 # from the redacted title: lower-casing a secret
     kinds = [_LABEL_KIND[lb] for lb in labels if lb in _LABEL_KIND]      # would hide it
     if "BREAKING CHANGE" in body or (area and area.group(2)):
@@ -52,7 +52,9 @@ def entry(repo: str, pr: dict, sha: str, redact=str) -> dict:
     return {"number": int(pr["number"]), "title": title, "sha": sha,
             "url": f"https://github.com/{repo}/pull/{int(pr['number'])}",
             "author": str(user.get("login") or ""), "bot": user.get("type") == "Bot",
-            "labels": labels, "kind": min(kinds, key=KINDS.index) if kinds else "other",
+            # As GitHub spells them, for ``collect``'s redaction: a changed case would hide a
+            # secret from the redactor (#3179 review F3, round 2).
+            "labels": sorted(named), "kind": min(kinds, key=KINDS.index) if kinds else "other",
             "area": area.group(1).strip().lower() if area else "",
             "reverts": reverts, "reverts_ref": reverts_ref,
             "revert_titled": reverts_ref is None and title.startswith('Revert "'),

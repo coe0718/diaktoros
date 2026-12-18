@@ -39,7 +39,7 @@ def collect(loop: dict, db, since: str, to: str | None, get, redact=str) -> dict
     base = _tag(repo, since, get, gaps)
     ref = to or _default_branch(repo, get, gaps)
     commits, whole, merge_base = _range(repo, since, ref, get, gaps)
-    chain = _first_parents(repo, ref, commits, whole, merge_base["sha"], get, gaps)
+    chain, tip = _first_parents(repo, ref, commits, whole, merge_base["sha"], get, gaps)
     by_sha = _listed(repo, get, gaps, merge_base["at"], {c["sha"] for c in chain})
     entries, directs, asked, unasked = [], [], 0, 0
     for commit in chain:
@@ -65,7 +65,9 @@ def collect(loop: dict, db, since: str, to: str | None, get, redact=str) -> dict
                     f"{COMMIT_READS_MAX} were): listed as direct commits, not checked")
     _pair_reverts(entries)
     release_notes_who.attribute(loop, db, entries, gaps)
-    target = {"ref": ref, "sha": chain[0]["sha"] if chain else merge_base["sha"],
+    # The target's own commit: read, or the tag's commit when the range is whole and empty.
+    # Never a commit that only happens to be the last one read ("" when it is not known, #3181).
+    target = {"ref": ref, "sha": tip if tip is not None else "",
               "release": _release(repo, to, get, gaps) if to else None}
     return redacted({"repo": repo, "since": base, "to": target, "pulls": entries,
                      "direct": directs, "gaps": list(dict.fromkeys(gaps))}, redact)
@@ -145,22 +147,23 @@ def _range(repo: str, since: str, ref: str, get, gaps: list) -> tuple[list, bool
 
 
 def _first_parents(repo: str, ref: str, commits: list, whole: bool, base: str, get,
-                   gaps: list) -> list:
-    """The first-parent chain, newest first: the commits that landed on the target itself.
+                   gaps: list) -> tuple[list, str | None]:
+    """The first-parent chain, newest first (the commits that landed on the target itself),
+    and the target's own commit, None when it could not be learned.
 
     It starts at the target's own commit. A whole range ends with it. A range with a part
     missing may end anywhere, a pull request's own side commit included, so there the target
     is asked for, and a chain that cannot be started or followed says so (#3181)."""
     by_sha = {c["sha"]: c for c in commits}
-    at = commits[-1]["sha"] if commits else None
+    tip = commits[-1]["sha"] if commits else base
     if not whole:
         data, error = get(f"/repos/{repo}/commits/{ref}")
-        at = str(data.get("sha") or "") if isinstance(data, dict) else None
-        if at not in by_sha:
+        tip = (str(data.get("sha") or "") or None) if isinstance(data, dict) else None
+        if tip not in by_sha:
             gaps.append("the target's own commit was not among those read"
                         + (f" ({error})" if error else "") + ": no entry is listed")
-            return []
-    chain = []
+            return [], tip
+    chain, at = [], tip
     while at in by_sha:
         chain.append(by_sha[at])
         parents = by_sha[at]["parents"]
@@ -168,7 +171,7 @@ def _first_parents(repo: str, ref: str, commits: list, whole: bool, base: str, g
     if not whole and at and at != base:
         gaps.append(f"the commits before {chain[-1]['sha'][:7]} were not read: older entries "
                     "are missing")
-    return chain
+    return chain, tip
 
 
 def _listed(repo: str, get, gaps: list, since_at: float | None, wanted: set) -> dict:

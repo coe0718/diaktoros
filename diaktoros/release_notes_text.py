@@ -30,7 +30,8 @@ def _since(data: dict) -> str:
 
 def _to(data: dict) -> str:
     to = data["to"]
-    at = f"`{to['ref']}` at `{to['sha'][:7]}`"
+    at = f"`{to['ref']}` at " + (f"`{to['sha'][:7]}`" if to["sha"] else "a commit that could "
+                                 "not be read (see Gaps)")
     if (to["release"] or {}).get("kind") == "published":
         return f"{at}, a published release"
     if (to["release"] or {}).get("kind") == "unknown":
@@ -119,7 +120,8 @@ def announce(data: dict) -> str:
     lines = [f"{data['repo']}: {len(changes)} pull request{'s' * (len(changes) != 1)} "
              f"since {data['since']['tag']}" + (f" ({', '.join(parts)})" if parts else "") + ".",
              ("Made: " + ", ".join(made) + ".") if made else "",
-             f"https://github.com/{data['repo']}/compare/{data['since']['tag']}...{data['to']['sha'][:7]}"]
+             f"https://github.com/{data['repo']}/compare/{data['since']['tag']}..."
+             f"{data['to']['sha'][:7] or data['to']['ref']}"]
     if data["gaps"]:
         lines.append(f"Draft: {len(data['gaps'])} gap{'s' * (len(data['gaps']) != 1)} in what "
                      "was read; see the notes.")
