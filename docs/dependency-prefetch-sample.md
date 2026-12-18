@@ -88,14 +88,24 @@ bytes that were measured, run `git cat-file -p <blob>` in a clone, or read
 
 Every Python project counted as covered, checked per wheel. Inputs:
 - the pinned files in the table below (path, commit and git blob);
-- for warehouse's requirements file only, PyPI's published sha256 of each pin's files.
+- PyPI's published sha256 of every file of each counted package version (JSON API, fetched
+  2026-12-18).
+
+Population: the same packages the measurement counts, one per name and version. A lock that lists
+a package once per extras variant is counted once: pdm.lock has 99 `[[package]]` entries but 94
+packages, because `coverage`, `hishel`, `httpx2`, `mkdocstrings` and `pbs-installer` each appear
+a second time with an extra. Each project's "checked" below equals its measured total.
 
 Rules:
-- A lock passes a package on an interpreter when it lists, by filename, a wheel that the wheel
-  rule above accepts for that interpreter, and that entry carries a `hash`.
-- The requirements file passes a pin when one of its `--hash=sha256:` values equals PyPI's
-  digest of such a wheel.
+- A file passes a package on an interpreter when it lists, by filename, a wheel that the wheel
+  rule above accepts for that interpreter, and the sha256 it gives for that wheel equals PyPI's
+  digest of the same filename. For a lock that is the entry's `hash`; for a requirements file,
+  any of the pin's `--hash=sha256:` values.
 - Packages left out of the counts (marker-excluded, editable, local) are left out here too.
+
+The package-level result is [dependency-prefetch-audit.tsv](dependency-prefetch-audit.tsv): one
+row per project, package and passing wheel, giving the interpreters it serves and its sha256, and
+one row per interpreter a package fails on, with `-` for the wheel. The counts below are its rows.
 
 "Checked" is the number of packages checked. A cell gives the count of packages with no usable
 wheel's hash listed.
