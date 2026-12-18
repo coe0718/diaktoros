@@ -330,7 +330,10 @@ class Watchdog(tb.Base):
         (scripts / "gate_reviewer.py").write_text(
             f"import sys\nsys.path.insert(0, {str(repo_root)!r})\n"
             "from diaktoros.gate import failures\n"
-            f"failures.run('gate_reviewer', lambda: open({str(ran)!r}, 'a').write('ran\\n'))\n")
+            "def gate():\n"
+            f"    with open({str(ran)!r}, 'a') as out:\n"
+            "        out.write('ran\\n')\n"
+            "failures.run('gate_reviewer', gate)\n")
         raw = json.dumps({"action": "opened", "repository": {"full_name": "owner/one"},
                           "pull_request": {"number": 7, "head": {"sha": "a" * 40}}})
         key = failures.fingerprint("gate_reviewer", raw)
