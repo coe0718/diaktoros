@@ -20,11 +20,13 @@ import unittest
 
 from test_lint_job import lint_job
 
+INNER = "DIAKTOROS_ACTIONLINT_STEP_INNER"
+
 REQUIRED = os.environ.get("DIAKTOROS_REQUIRE_ACTIONLINT") == "1"
 
 
 def step_run(name: str) -> str:
-    """The ``run:`` block of the lint job's step called ``name``, dedented."""
+    """The ``run:`` of the lint job's step called ``name``: its block, dedented, or its one line."""
     lines = lint_job().split("\n")
     start = next(i for i, line in enumerate(lines) if re.match(rf"\s*- name: {name}$", line))
     out, block = [], None
@@ -35,6 +37,8 @@ def step_run(name: str) -> str:
             out.append(line)
         elif re.match(r"\s*run: \|$", line):
             block = True
+        elif one := re.match(r"\s*run: (\S.*)$", line):
+            return one.group(1).strip() + "\n"
     return textwrap.dedent("\n".join(out)).strip() + "\n"
 
 
@@ -57,7 +61,21 @@ class ActionlintJob(unittest.TestCase):
     def test_ci_runs_the_execution_check_with_actionlint_required(self):
         lint = lint_job()
         self.assertRegex(lint, r'DIAKTOROS_REQUIRE_ACTIONLINT:\s*"1"')
-        self.assertRegex(lint, r"python -m unittest -v discover -s tests -p test_actionlint_job\.py")
+        self.assertRegex(lint, r"python -m unittest discover -v -s tests -p test_actionlint_job\.py")
+
+    def test_the_execution_step_command_runs_as_written(self):
+        # #2690: `unittest -v discover -s …` is a usage error (exit 2), which a string match on
+        # the command never noticed. Run the step's own command; inside that run this test
+        # returns at once, so it does not run itself again.
+        if os.environ.get(INNER):
+            return
+        command = step_run("actionlint rules execute as configured").strip()
+        env = {k: v for k, v in os.environ.items() if k != "DIAKTOROS_REQUIRE_ACTIONLINT"}
+        root = pathlib.Path(__file__).resolve().parents[1]
+        done = subprocess.run(["bash", "-e", "-c", command], cwd=root, capture_output=True,
+                              text=True, timeout=300, env={**env, INNER: "1"})
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+        self.assertRegex(done.stderr, r"Ran [1-9]\d* tests?")
 
 
 CLEAN = """\

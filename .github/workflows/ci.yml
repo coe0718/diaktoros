@@ -100,7 +100,7 @@ jobs:
       - name: actionlint rules execute as configured
         env:
           DIAKTOROS_REQUIRE_ACTIONLINT: "1"
-        run: python -m unittest -v discover -s tests -p test_actionlint_job.py
+        run: python -m unittest discover -v -s tests -p test_actionlint_job.py
 
   # The site in a real browser (#3064): layout at desktop and mobile widths, JavaScript off, a slow
   # connection and the run viewer from the keyboard, which a reviewer's sandbox can't check (it has
