@@ -17,8 +17,14 @@ import pathlib
 
 def named(home: pathlib.Path) -> str:
     """The profile name when ``home`` is a named Hermes profile's home (``<root>/profiles/<name>``),
-    else ``""``. Hermes's own deleted-profile tombstones (``profiles/.deleted``) are not profiles."""
-    return home.name if home.parent.name == "profiles" and not home.name.startswith(".") else ""
+    as written or once its symlinks are resolved (review F9: an alias to a named profile is still
+    that profile to Hermes), else ``""``. A symlinked default root resolves to a directory that is
+    not under ``profiles``, so it stays default. Hermes's own deleted-profile tombstones
+    (``profiles/.deleted``) are not profiles."""
+    for path in (home, home.resolve()):
+        if path.parent.name == "profiles" and not path.name.startswith("."):
+            return path.name
+    return ""
 
 
 def refusal(name: str) -> str:

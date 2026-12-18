@@ -52,6 +52,27 @@ class NamedLaunch(unittest.TestCase):
         self.assertEqual(launch.named(self.root / "custom"), "")
         self.assertEqual(launch.named(self.root / "profiles" / ".deleted"), "")
 
+    def test_an_alias_to_a_named_profile_is_named_and_a_symlinked_root_is_not(self):
+        # Review F9: a symlink inside the Hermes root to profiles/work passed as a default launch
+        # (only the path as written was read), and the App dispatcher dropped a delivery silently.
+        alias = self.root / "work-alias"
+        alias.symlink_to(self.named, target_is_directory=True)
+        self.assertEqual(launch.named(alias), "work")
+        with self.env(alias), self.assertRaises(config.ConfigError):
+            config.profiles_root()
+        done = self.run_entry([str(ROOT / "scripts" / "gate_app.py")], alias, stdin="{}")
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertNotIn("[SILENT]", done.stdout)
+        # Control: the default root reached through a symlink stays default.
+        root_link = self.root.parent / "hermes-link"
+        root_link.symlink_to(self.root, target_is_directory=True)
+        self.assertEqual(launch.named(root_link), "")
+        with self.env(root_link):
+            self.assertEqual(config.profile_dir("reviewer"),
+                             root_link / "profiles" / "reviewer")
+        done = self.run_entry([str(ROOT / "scripts" / "gate_app.py")], root_link, stdin="{}")
+        self.assertEqual((done.returncode, done.stdout), (0, "[SILENT]\n"), done.stderr)
+
     def test_profile_lookups_refuse_a_named_launch_default_included(self):
         # What a gate or a spawned worker resolves through: refused, with what to run instead.
         with self.env(self.named):
