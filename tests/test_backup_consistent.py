@@ -13,6 +13,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import sqlite3
 import sys
 import threading
@@ -472,7 +473,7 @@ class Settle(tb.Base):
         for line in text.splitlines():
             if line.startswith("restore: run ") and ", then: python -m " in line:
                 command = line.split(", then: python ", 1)[1].replace("REASON", "checked")
-                commands[line.split()[2]] = command.split()
+                commands[line.split()[2]] = shlex.split(command)
         return text, commands
 
     def test_the_printed_command_settles_a_restored_run_with_no_launch_intent(self):
@@ -490,6 +491,26 @@ class Settle(tb.Base):
             self.assertEqual((done.returncode, done.stdout.strip()), (0, "reconciled"),
                              done.stderr[-800:])
             self.assertEqual(states(self.db)[run][0], "failed")
+
+    def test_the_printed_command_survives_a_ledger_path_a_shell_would_split(self):
+        # Round 4, F5: the path was interpolated bare, so a space split it into arguments and a
+        # shell character ran. The command restore prints (``command``, as settled_lines prints
+        # it), pasted into a shell, settles the run. The odd path is a symlink to the real ledger
+        # because restore itself refuses one; the command only has to carry it whole.
+        import subprocess
+        self.restored_with_commands([("r-claim", "claimed", None, None)])
+        odd = self.root / "my ledgers; $(touch pwned) 'q'"
+        odd.symlink_to(self.db.parent, target_is_directory=True)
+        printed = restore_settle.command(odd / self.db.name, "r-claim").replace("REASON", "checked")
+        self.assertTrue(printed.startswith("python -m "), printed)
+        root = Path(__file__).resolve().parents[1]
+        done = subprocess.run(["bash", "-c", shlex.quote(sys.executable) + printed[len("python"):]],
+                              cwd=self.root, capture_output=True, text=True, timeout=60,
+                              env={**os.environ, "PYTHONPATH": str(root)})
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "reconciled"),
+                         done.stderr[-800:])
+        self.assertEqual(states(self.db)["r-claim"][0], "failed")
+        self.assertFalse((self.root / "pwned").exists(), "nothing in the path ran")
 
     def test_on_macos_the_command_carries_the_native_acknowledgement(self):
         from diaktoros import run_supervisor

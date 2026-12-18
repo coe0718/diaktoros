@@ -131,7 +131,7 @@ def command(db, run: str) -> str:
     """The exact command that settles restored run ``run``, with the native acknowledgement
     ``reconcile`` requires on macOS (#1053 review round 3, F5)."""
     from .. import seat_holds
-    return seat_holds.SETTLE.format(db=db, run=run) + (NATIVE_ACK if sys.platform == "darwin"
+    return seat_holds.settle_command(db, run) + (NATIVE_ACK if sys.platform == "darwin"
                                                        else "")
 
 
