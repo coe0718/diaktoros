@@ -72,7 +72,7 @@ bytes that were measured, run `git cat-file -p <blob>` in a clone, or read
   with PyPI's published sha256 of its usable wheels.
   - Every lock counted as covered passes this check for every counted package.
   - So does warehouse's requirements file.
-  - The one exception is mitmproxy/mitmproxy on 3.11: five packages list no usable 3.11 wheel.
+  - The one exception is mitmproxy/mitmproxy on 3.11: seven packages list no usable 3.11 wheel.
     It is already counted as not covered on 3.11.
   - Six of the seven requirements files carry no hashes at all.
 - **Columns.**
@@ -82,6 +82,55 @@ bytes that were measured, run `git cat-file -p <blob>` in a clone, or read
     being taken from PyPI's published digest.
   - The per-interpreter columns need every dependency usable on that one interpreter. With the
     files' own hashes the per-interpreter totals are 15 (3.11), 16 (3.12) and 16 (3.13).
+
+
+## Python, own-hash audit
+
+Every Python project counted as covered, checked per wheel. Inputs:
+- the pinned files in the table below (path, commit and git blob);
+- for warehouse's requirements file only, PyPI's published sha256 of each pin's files.
+
+Rules:
+- A lock passes a package on an interpreter when it lists, by filename, a wheel that the wheel
+  rule above accepts for that interpreter, and that entry carries a `hash`.
+- The requirements file passes a pin when one of its `--hash=sha256:` values equals PyPI's
+  digest of such a wheel.
+- Packages left out of the counts (marker-excluded, editable, local) are left out here too.
+
+"Checked" is the number of packages checked. A cell gives the count of packages with no usable
+wheel's hash listed.
+
+| repo | kind | checked | 3.11 | 3.12 | 3.13 |
+|---|---|---|---|---|---|
+| Textualize/rich | uv.lock | 56 | all listed | all listed | all listed |
+| anthropics/anthropic-sdk-python | uv.lock | 96 | all listed | all listed | all listed |
+| astral-sh/uv | uv.lock | 99 | all listed | all listed | all listed |
+| healthchecks/healthchecks | requirements | — | no hashes in the file | no hashes in the file | no hashes in the file |
+| hynek/structlog | uv.lock | 109 | all listed | all listed | all listed |
+| langchain-ai/langchain | libs-langchain-uv.lock | 277 | all listed | all listed | all listed |
+| mitmproxy/mitmproxy | uv.lock | 110 | 7 missing | all listed | all listed |
+| netbox-community/netbox | requirements | — | no hashes in the file | no hashes in the file | no hashes in the file |
+| openai/openai-python | uv.lock | 83 | all listed | all listed | all listed |
+| pallets/click | uv.lock | 73 | all listed | all listed | all listed |
+| pallets/flask | uv.lock | 78 | all listed | all listed | all listed |
+| pallets/jinja | uv.lock | 68 | all listed | all listed | all listed |
+| pdm-project/pdm | pdm.lock | 99 | all listed | all listed | all listed |
+| pypa/warehouse | requirements (hashed) | 47 | all listed | all listed | all listed |
+| python-poetry/poetry | poetry.lock | 77 | all listed | all listed | all listed |
+| python-poetry/poetry-core | poetry.lock | 48 | all listed | all listed | all listed |
+| tiangolo/sqlmodel | uv.lock | 89 | all listed | all listed | all listed |
+| wagtail/wagtail | uv.lock | 171 | all listed | all listed | all listed |
+
+mitmproxy/mitmproxy lists no usable 3.11 wheel for seven packages:
+`backports-zstd==1.7.0`, `brotli==1.2.1`, `cffi==2.1.1`, `librt==0.11.0`, `markupsafe==3.0.3`,
+`mitmproxy-rs==0.12.16` and `pyyaml==6.0.3`. It is already counted as not covered on 3.11.
+
+The one platform-only package is `pywin32` in posthog/posthog. Its lock pulls it in from five
+packages:
+- `dagster`, `dlt`, `docker` and `mcp`, each with `sys_platform == 'win32'`;
+- `wmi`, with no marker.
+
+The `wmi` edge is what makes it block. posthog is not covered for other reasons.
 
 ## npm, per project
 
