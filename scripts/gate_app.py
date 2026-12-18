@@ -27,6 +27,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
+from diaktoros.config import launch  # noqa: E402
 from diaktoros import (  # noqa: E402
     app_ingress,
     config,
@@ -47,6 +48,7 @@ def _quiet(reason: str) -> None:
 
 
 def main() -> None:
+    launch.refuse_entry("app events")
     raw = sys.stdin.read()
     try:
         payload = json.loads(raw)

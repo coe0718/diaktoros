@@ -97,6 +97,25 @@ class NamedLaunch(unittest.TestCase):
                 self.assertNotIn("[SILENT]", done.stdout)
         self.assertEqual(self.tree(), before, "nothing recorded, queued or claimed")
 
+    def test_the_app_dispatcher_and_host_scripts_refuse_before_reading_anything(self):
+        # Review round 3, F8: gate_app read stdin, loaded the loop and could record a refusal or
+        # a pause decision (or drop silently) before any gate refused. The watchdog (cron) and
+        # cleanup read config too. observe.py reads no config or state: it only filters.
+        before = self.tree()
+        for argv, stdin in ((["gate_app.py"], "{}"),
+                            (["gate_app.py"], '{"action": "opened", "repository": '
+                                              '{"full_name": "acme/widgets"}}'),
+                            (["watchdog.py", "--loop", "x"], ""),
+                            (["cleanup.py", "--loop", "x", "--sweep"], "")):
+            with self.subTest(argv=argv, stdin=stdin):
+                done = self.run_entry([str(ROOT / "scripts" / argv[0]), *argv[1:]], self.named,
+                                      stdin=stdin)
+                self.assertEqual(done.returncode, 2, done.stderr)
+                self.assertIn("refused: Diaktoros was started from the named Hermes profile "
+                              "'work'", done.stderr)
+                self.assertNotIn("[SILENT]", done.stdout)
+        self.assertEqual(self.tree(), before)
+
     def test_the_run_supervisor_from_a_named_launch_refuses_before_any_claim(self):
         db = self.named / "runs.sqlite"
         before = self.tree()
@@ -114,7 +133,9 @@ class NamedLaunch(unittest.TestCase):
                               stdin="{}")
         sup = self.run_entry(["-m", "diaktoros.run_supervisor", "status",
                               str(self.root / "missing.sqlite")], self.root)
-        for done in (gate, sup):
+        app = self.run_entry([str(ROOT / "scripts" / "gate_app.py")], self.root, stdin="{}")
+        self.assertEqual((app.returncode, app.stdout), (0, "[SILENT]\n"), app.stderr)
+        for done in (gate, sup, app):
             self.assertNotIn("refused: Diaktoros was started", done.stderr)
         self.assertIn("no ledger was created", sup.stderr)
 
