@@ -83,7 +83,9 @@ class ProofRouting(unittest.TestCase):
                 Path('/tree'), ['test_id'], 'tests:.')
         workspace.assert_not_called()
         self.assertEqual(run.call_args.kwargs['entry'][:2], ['/bin/sh', '-c'])
-        self.assertEqual(run.call_args.kwargs['entry'][-2:], ['tests:.', 'test_id'])
+        self.assertEqual(run.call_args.kwargs['entry'][-3:],     # #2865: the capturing runner
+                         ['tests:.', trusted_turn.unittest_capture.RUNNER, 'test_id'])
+        self.assertRegex(run.call_args.kwargs['stdin'], rb'\A[0-9a-f]{64}\n\Z')
         self.assertNotIn('workspace', run.call_args.kwargs)
 
     def test_linux_proof_propagates_cancellation_and_captured_output(self):

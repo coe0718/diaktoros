@@ -51,12 +51,12 @@ class Flake(unittest.TestCase):
         self.st = FakeState(self.tmp.name)
         self.notices, self.posts = [], []
 
-    def sweep(self, state, log=FAILED_LOG, sibling="ok", loop=LOOP, refused=""):
+    def sweep(self, state, log=FAILED_LOG, sibling="ok", loop=LOOP, refused="", compare=COMPARE):
         def api(_loop, path, method="GET", login=None, **_kw):
             if method == "POST":
                 self.posts.append((path, login))
                 return None
-            return {"sha": HEAD} if "/commits/" in path else COMPARE
+            return {"sha": HEAD} if "/commits/" in path else compare
         job = (77, "failure", log)
         with mock.patch.object(gh, "api", side_effect=api), \
                 mock.patch.object(gh, "last_error", return_value=refused), \
@@ -199,6 +199,31 @@ class Flake(unittest.TestCase):
         self.assertTrue(self.sweep(red(), refused="HTTP 403 Resource not accessible"))
         self.assertIn("the rerun of run 77 failed: HTTP 403", self.notices[0][1]["outcome"])
         self.assertNotIn("rerun", self.memory())
+
+    def test_a_refused_rerun_keeps_its_whole_log_text_caveat_inside_the_bound(self):
+        # Review F8: the main_red notice for a refused rerun said "it looked like a flake" with
+        # no word that the verdict was read from log text the tests write. Said through the real
+        # sweep, beside the longest merged-PR list and check names, it stays whole and in bound.
+        verdict = (f"It looked like a flake (passed in a sibling job; {main_flake.LOG_SOURCE}), "
+                   "but the rerun of run 77 failed: ")
+        long_shards = ["unit (3.11, 3/3) " + "x" * 300, "unit (3.14, 3/3) " + "y" * 300]
+        many = {"commits": [{"commit": {"message": f"Fix (#{9999999999 - n})"}} for n in range(15)],
+                "total_commits": None}
+        for compare in (COMPARE, many):
+            for error in ("HTTP 403 Resource not accessible", "HTTP 403 " + "z" * 400):
+                with self.subTest(prs=len(compare["commits"]), error=len(error)):
+                    self.setUp()
+                    self.st.kv_set(self.st.dir / main_check.FILE, {"green": "g" * 40})
+                    state = ci.CIState(failed=[long_shards[0]], passed=[long_shards[1]],
+                                       ids={long_shards[0]: 101, long_shards[1]: 102},
+                                       urls={long_shards[0]: "https://x/run/" + "1" * 200})
+                    loop = {**LOOP, "required_checks": long_shards}
+                    self.assertTrue(self.sweep(state, loop=loop, refused=error, compare=compare))
+                    (args, kw), = self.notices
+                    outcome = kw["outcome"]
+                    self.assertEqual(args[2], "main_red")
+                    self.assertLessEqual(len(outcome), main_check.OUTCOME_MAX)
+                    self.assertIn(verdict + error[:60] + ".", outcome)
 
     def test_the_rerun_login_is_a_maintainer_with_a_token_and_never_a_seat(self):
         self.assertEqual(main_flake.rerun_login(LOOP), "boss")

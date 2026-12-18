@@ -12,8 +12,9 @@ before each reviewer turn instead:
   under the PR's test paths applied, fixtures and deletions included (they should fail), and
   against the head (they should pass), judged as ``repro_proof`` judges a named reproduction;
 - the record: kept per PR head in the ledger (``change_proofs``), so the shadow review and a
-  re-review of the same head read it instead of running it again (one kept before #3073 has no
-  ``scope`` field, so its test-only mark was never decided: that head is proved again).
+  re-review of the same head read it instead of running it again. A record below ``SCOPE`` is
+  proved again: one with no ``scope`` (before #3073) never decided its test-only mark, and one
+  at 1 (before #2865) read its results from the tests' text without saying so.
 
 It informs and never blocks: whether the tests cover the right behaviour stays the reviewer's.
 What it can't see: a changed fixture or ``setUp`` (no test method changed), a test inherited by a
@@ -36,6 +37,11 @@ from .change_scope import test_only
 
 RUN_TIMEOUT_S = 180          # each of the two sandbox runs
 NONE_CHANGED = "none_changed"
+
+
+# What a kept record has decided: 1, test_only and unseen (#3073); 2, results from unittest's own
+# result object, or ``from_text`` set when they were read from the tests' output (#2865).
+SCOPE = 2
 
 
 def _is_test_module(path: str) -> bool:
@@ -153,7 +159,7 @@ def for_head(loop: dict, scope, head_tree: Path, base_root: Path, run,
     try:
         sup = Supervisor(scope.ledger_db, create=False)
         kept = sup.change_proof_at(scope.repo, scope.number, scope.head)
-        stale = kept is not None and "scope" not in kept   # kept before #3073: prove it again
+        stale = kept is not None and kept.get("scope", 0) < SCOPE   # older record: prove again
         kept = None if stale else kept
         if kept is None and _named_repro_covers(sup, scope):
             return "", ""
@@ -171,7 +177,7 @@ def for_head(loop: dict, scope, head_tree: Path, base_root: Path, run,
                 role=scope.role, sandbox_root=base_root, not_exported=omitted)
             step = "the tests could not be applied to the merge base or run"
             kept = {**prove(base, head_tree, run, config.change_proof_max(loop), omitted),
-                    "base": sha, "scope": 1}       # test_only and unseen are decided (#3073)
+                    "base": sha, "scope": SCOPE}
         except Exception as exc:
             log(f"#{scope.number}: change proof not run: {step}: {type(exc).__name__}: {exc}")
             return section(repro_proof.unavailable(f"{step} ({type(exc).__name__})"))
@@ -186,7 +192,9 @@ def for_head(loop: dict, scope, head_tree: Path, base_root: Path, run,
 def _named_repro_covers(sup, scope) -> bool:
     """An issue fix whose fixer named reproduction tests, proven at this very head (#484)."""
     found = sup.repro_proof_for_pr(scope.repo, scope.number)
-    return bool(found and found[1] == scope.head and (found[0] or {}).get("ids"))
+    proof = (found[0] or {}) if found else {}
+    return bool(found and found[1] == scope.head and proof.get("ids")
+                and not repro_proof.legacy(proof))      # an unsigned one proves nothing (#2865)
 
 
 _WORDS = {
@@ -226,6 +234,9 @@ def section(proof: dict | None) -> tuple[str, str]:
         note += (" A test module did not import on the base, so its tests ran nowhere there; that "
                  "counts as failing on the base. Check the cause: it should be what this PR adds, "
                  "not an unrelated import that breaks.")
+    if proof.get("from_text"):      # the macOS backend's runs (#2865)
+        note += (" These results were read from the tests' printed output, which a test can "
+                 "write to: a pass is what the output says, so read the test if it surprises you.")
     if proof.get("why"):
         note += f" Reason: {str(proof['why'])[:200]}."      # host words (``for_head``)
     if rows:
