@@ -1,0 +1,122 @@
+"""One pull request as an entry in a draft of release notes (#3154): its kind and area, what
+it reverts or backports, from explicit marks only.
+
+A kind is a label, ``BREAKING CHANGE`` in the description or ``!:`` in the title. An area is
+the title's prefix before its first colon. A revert or a backport names what it is of by
+``#N`` or ``owner/name#N``, and only this repository's number is this repository's pull
+request. Nothing is inferred from wording beyond those marks.
+"""
+from __future__ import annotations
+
+import re
+
+KINDS = ("breaking", "feature", "fix", "docs", "other")
+_LABEL_KIND = {"breaking": "breaking", "breaking-change": "breaking", "enhancement": "feature",
+               "feature": "feature", "bug": "fix", "documentation": "docs", "docs": "docs"}
+_NAMED = (re.compile(r"Merge pull request #(\d+) "), re.compile(r"\(#(\d+)\)\s*\Z"))
+_REVERTS = re.compile(r"\bReverts (?:([\w.-]+/[\w.-]+))?#(\d+)")
+_BACKPORT_OF = re.compile(r"\b[Bb]ackport(?:s| of)? (?:([\w.-]+/[\w.-]+))?#(\d+)")
+_AREA = re.compile(r"([A-Za-z][\w ./-]{0,30}?)(!?):\s")
+
+
+def named(subject: str) -> int | None:
+    for pattern in _NAMED:
+        match = pattern.search(subject)
+        if match:
+            return int(match.group(1))
+    return None
+
+
+def _ref(repo: str, match) -> tuple[str | None, int | None]:
+    """A ``#N`` or ``owner/name#N`` reference as text, and its number when it is this
+    repository's: another repository's #N is not this one's #N (#3179 review F2)."""
+    if match is None:
+        return None, None
+    other, number = match.group(1), int(match.group(2))
+    if other and other.lower() != repo.lower():
+        return f"{other}#{number}", None
+    return f"#{number}", number
+
+
+def entry(repo: str, pr: dict, sha: str, redact=str) -> dict:
+    raw, body = str(pr.get("title") or ""), str(pr.get("body") or "")
+    title = redact(raw)
+    named = [str(lb.get("name") or "") for lb in pr.get("labels") or [] if isinstance(lb, dict)]
+    labels = sorted(name.lower() for name in named)       # to read marks from: never returned
+    # Marks are read from what GitHub has: redaction can remove one (a `!:` after a secret).
+    # The area is shown only when redaction left the prefix as it was: a prefix with a secret
+    # in it names no area, and it is never lower-cased before the redactor has seen it.
+    mark, shown = _AREA.match(raw), _AREA.match(title)
+    area = shown.group(1) if shown and mark and shown.group(1) == mark.group(1) else ""
+    kinds = [_LABEL_KIND[lb] for lb in labels if lb in _LABEL_KIND]
+    if "BREAKING CHANGE" in body or (mark and mark.group(2)):
+        kinds.append("breaking")
+    reverts_ref, reverts = _ref(repo, _REVERTS.search(body))
+    backport = "backport" in labels or bool(re.search(r"\bbackport\b", raw, re.I))
+    user = pr.get("user") or {}
+    return {"number": int(pr["number"]), "title": title, "sha": sha,
+            "url": f"https://github.com/{repo}/pull/{int(pr['number'])}",
+            "author": str(user.get("login") or ""), "bot": user.get("type") == "Bot",
+            # As GitHub spells them, for ``collect``'s redaction: a changed case would hide a
+            # secret from the redactor (#3179 review F3, round 2).
+            "labels": sorted(named), "kind": min(kinds, key=KINDS.index) if kinds else "other",
+            "area": area.strip().lower(),
+            "reverts": reverts, "reverts_ref": reverts_ref,
+            # For ``pair_reverts`` alone, which removes it: the title as GitHub has it. Two
+            # titles that differ only in a secret are one title once redacted (review F5).
+            "raw_title": raw,
+            "backport": backport,
+            "backport_of": _ref(repo, _BACKPORT_OF.search(body))[0] if backport else None,
+            "reverted_by": None, "restored": [], "cancels": False}
+
+
+def pair_reverts(entries: list, gaps: list) -> None:
+    """A revert and the PR it reverts, when both are in the range: neither is a change.
+
+    Unless the revert was reverted in turn. A PR stands when no revert of it stands, so in
+    #1, #2 `Reverts #1`, #3 `Reverts #2` the change #1 stands again (#3179 review F6). Each
+    entry gets ``reverted_by`` (a revert of it that stands), ``restored`` (reverts of it that
+    do not, when it stands) and ``cancels`` (it is a revert of a PR in the range, so not a
+    change of its own).
+
+    A revert that names no number is matched by title: `Revert "X"` and the one PR titled X,
+    by the titles as GitHub has them, never the redacted ones. Several PRs titled X is no
+    match: the revert stays a change and the gap says so. The unredacted titles end here."""
+    by_number = {e["number"]: e for e in entries}
+    titled: dict = {}
+    for entry in entries:
+        titled.setdefault(entry["raw_title"], []).append(entry)
+    for entry in entries:
+        raw = entry["raw_title"]
+        if entry["reverts_ref"] is None and raw.startswith('Revert "') and raw.endswith('"'):
+            alike = titled.get(raw[len('Revert "'):-1], [])
+            if len(alike) == 1:
+                entry["reverts"], entry["reverts_ref"] = alike[0]["number"], f"#{alike[0]['number']}"
+            elif alike:
+                gaps.append(f"#{entry['number']} reverts by title, and {len(alike)} pull requests "
+                            "in the range have that title: it is not paired with either")
+    for entry in entries:
+        del entry["raw_title"]
+    reverters: dict = {}
+    for entry in sorted(entries, key=lambda e: e["number"]):
+        target = by_number.get(entry["reverts"]) if entry["reverts"] else None
+        if target is not None and target is not entry:
+            reverters.setdefault(target["number"], []).append(entry)
+            entry["cancels"] = True
+    stood: dict = {}
+
+    def stands(entry: dict, asking: tuple = ()) -> bool:
+        number = entry["number"]
+        if number in asking:                     # PRs that each revert the other: no answer
+            gaps.append(f"#{number} is in a ring of reverts: which of them stand could not "
+                        "be told")
+            return True
+        if number not in stood:
+            stood[number] = not any(stands(revert, (*asking, number))
+                                    for revert in reverters.get(number, []))
+        return stood[number]
+    for entry in entries:
+        mine = reverters.get(entry["number"], [])
+        live = [revert["number"] for revert in mine if stands(revert)]
+        entry["reverted_by"] = live[0] if live else None
+        entry["restored"] = [] if live else [revert["number"] for revert in mine]
