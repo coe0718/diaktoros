@@ -39,15 +39,20 @@ def _ref(repo: str, match) -> tuple[str | None, int | None]:
 
 
 def entry(repo: str, pr: dict, sha: str, redact=str) -> dict:
-    title, body = redact(str(pr.get("title") or "")), str(pr.get("body") or "")
+    raw, body = str(pr.get("title") or ""), str(pr.get("body") or "")
+    title = redact(raw)
     named = [str(lb.get("name") or "") for lb in pr.get("labels") or [] if isinstance(lb, dict)]
     labels = sorted(name.lower() for name in named)       # to read marks from: never returned
-    area = _AREA.match(title)                 # from the redacted title: lower-casing a secret
-    kinds = [_LABEL_KIND[lb] for lb in labels if lb in _LABEL_KIND]      # would hide it
-    if "BREAKING CHANGE" in body or (area and area.group(2)):
+    # Marks are read from what GitHub has: redaction can remove one (a `!:` after a secret).
+    # The area is shown only when redaction left the prefix as it was: a prefix with a secret
+    # in it names no area, and it is never lower-cased before the redactor has seen it.
+    mark, shown = _AREA.match(raw), _AREA.match(title)
+    area = shown.group(1) if shown and mark and shown.group(1) == mark.group(1) else ""
+    kinds = [_LABEL_KIND[lb] for lb in labels if lb in _LABEL_KIND]
+    if "BREAKING CHANGE" in body or (mark and mark.group(2)):
         kinds.append("breaking")
     reverts_ref, reverts = _ref(repo, _REVERTS.search(body))
-    backport = "backport" in labels or bool(re.search(r"\bbackport\b", title, re.I))
+    backport = "backport" in labels or bool(re.search(r"\bbackport\b", raw, re.I))
     user = pr.get("user") or {}
     return {"number": int(pr["number"]), "title": title, "sha": sha,
             "url": f"https://github.com/{repo}/pull/{int(pr['number'])}",
@@ -55,23 +60,37 @@ def entry(repo: str, pr: dict, sha: str, redact=str) -> dict:
             # As GitHub spells them, for ``collect``'s redaction: a changed case would hide a
             # secret from the redactor (#3179 review F3, round 2).
             "labels": sorted(named), "kind": min(kinds, key=KINDS.index) if kinds else "other",
-            "area": area.group(1).strip().lower() if area else "",
+            "area": area.strip().lower(),
             "reverts": reverts, "reverts_ref": reverts_ref,
-            "revert_titled": reverts_ref is None and title.startswith('Revert "'),
+            # For ``pair_reverts`` alone, which removes it: the title as GitHub has it. Two
+            # titles that differ only in a secret are one title once redacted (review F5).
+            "raw_title": raw,
             "backport": backport,
             "backport_of": _ref(repo, _BACKPORT_OF.search(body))[0] if backport else None,
             "reverted_by": None}
 
 
-def pair_reverts(entries: list) -> None:
-    """A revert and the PR it reverts, when both are in the range: neither is a change."""
+def pair_reverts(entries: list, gaps: list) -> None:
+    """A revert and the PR it reverts, when both are in the range: neither is a change.
+
+    A revert that names no number is matched by title: `Revert "X"` and the one PR titled X,
+    by the titles as GitHub has them, never the redacted ones. Several PRs titled X is no
+    match: the revert stays a change and the gap says so. The unredacted titles end here."""
     by_number = {e["number"]: e for e in entries}
-    by_title = {e["title"]: e for e in entries}
+    titled: dict = {}
     for entry in entries:
-        if entry.pop("revert_titled"):       # titled a revert, naming no number: by its title
-            target = by_title.get(entry["title"][len('Revert "'):-1])
-            if target is not None:
-                entry["reverts"], entry["reverts_ref"] = target["number"], f"#{target['number']}"
+        titled.setdefault(entry["raw_title"], []).append(entry)
+    for entry in entries:
+        raw = entry["raw_title"]
+        if entry["reverts_ref"] is None and raw.startswith('Revert "') and raw.endswith('"'):
+            alike = titled.get(raw[len('Revert "'):-1], [])
+            if len(alike) == 1:
+                entry["reverts"], entry["reverts_ref"] = alike[0]["number"], f"#{alike[0]['number']}"
+            elif alike:
+                gaps.append(f"#{entry['number']} reverts by title, and {len(alike)} pull requests "
+                            "in the range have that title: it is not paired with either")
         target = by_number.get(entry["reverts"]) if entry["reverts"] else None
         if target is not None and target is not entry:
             target["reverted_by"] = entry["number"]
+    for entry in entries:
+        del entry["raw_title"]

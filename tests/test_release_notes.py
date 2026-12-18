@@ -98,6 +98,46 @@ class Facts(ts.Ledger):
         self.assertNotIn("Reverted within the range", text)
         self.assertIn("· reverts other/repo#1", text)
 
+    def test_a_revert_by_title_is_matched_on_the_titles_github_has_not_the_redacted_ones(self):
+        # Review of #3179, F5: two titles that differ only in a secret are the same text once
+        # redacted, and the revert was paired with the wrong one.
+        secrets = {"AlphaSecret": "[REDACTED]", "BetaSecret": "[REDACTED]"}
+
+        def redact(text):
+            for secret, mask in secrets.items():
+                text = text.replace(secret, mask)
+            return text
+        self.h.pull(1, "fix: BetaSecret")
+        self.h.pull(2, "fix: AlphaSecret")
+        self.h.pull(3, 'Revert "fix: AlphaSecret"')
+        self.h.pull(4, "gate: titled alike")
+        self.h.pull(5, "gate: titled alike")
+        self.h.pull(6, 'Revert "gate: titled alike"')
+        self.h.pull(7, "config AlphaSecret!: a breaking mark after a secret")
+        self.h.pull(8, "AlphaSecret: a prefix that is a secret", labels=["bug"])
+        data = release_notes.collect(LOOP, self.db, TAG, None, self.h.get, redact)
+        marks = {e["number"]: (e["kind"], e["area"]) for e in data["pulls"] if e["number"] > 6}
+        self.assertEqual(marks, {7: ("breaking", ""), 8: ("fix", "")})   # read before redaction
+        secrets.update(AlphaSecret="MASKED")              # a mask that could pass for a prefix
+        masked = release_notes.collect(LOOP, self.db, TAG, None, self.h.get, redact)["pulls"]
+        self.assertEqual([(e["title"], e["area"]) for e in masked if e["number"] == 8],
+                         [("MASKED: a prefix that is a secret", "")])
+        secrets.update(AlphaSecret="[REDACTED]")
+        data["pulls"] = [e for e in data["pulls"] if e["number"] < 7]
+        got = {e["number"]: (e["title"], e["reverts"], e["reverted_by"]) for e in data["pulls"]}
+        self.assertEqual(got, {1: ("fix: [REDACTED]", None, None), 2: ("fix: [REDACTED]", None, 3),
+                               3: ('Revert "fix: [REDACTED]"', 2, None),
+                               4: ("gate: titled alike", None, None),
+                               5: ("gate: titled alike", None, None),
+                               6: ('Revert "gate: titled alike"', None, None)})
+        self.assertEqual(data["gaps"], ["#6 reverts by title, and 2 pull requests in the range "
+                                        "have that title: it is not paired with either"])
+        changes, undone = release_notes_text.split(data)
+        self.assertEqual(([e["number"] for e in changes], [e["number"] for e in undone]),
+                         ([6, 5, 4, 1], [3, 2]))
+        self.assertNotIn("Secret", str(data))                 # the unredacted titles end there
+        self.assertTrue(all("raw_title" not in e for e in data["pulls"]))
+
     def test_who_made_it_and_the_evidence(self):
         self.h.pull(301, "a", author="Drey-Agent")
         self.h.pull(302, "b", author="fix-bot")

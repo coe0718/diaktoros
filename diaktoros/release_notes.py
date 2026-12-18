@@ -63,7 +63,7 @@ def collect(loop: dict, db, since: str, to: str | None, get, redact=str) -> dict
         gaps.append(f"{unasked} commit{'s' * (unasked != 1)} not in the closed list "
                     f"{'were' if unasked != 1 else 'was'} not asked about (more than "
                     f"{COMMIT_READS_MAX} were): listed as direct commits, not checked")
-    _pair_reverts(entries)
+    _pair_reverts(entries, gaps)
     release_notes_who.attribute(loop, db, entries, gaps)
     # The target's own commit: read, or the tag's commit when the range is whole and empty.
     # Never a commit that only happens to be the last one read ("" when it is not known, #3181).
