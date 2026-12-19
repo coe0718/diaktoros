@@ -706,8 +706,10 @@ What it reads, and what it says:
   branch's head): each pull request once, whether it was merged or squashed, and each commit
   pushed with no pull request, under its own heading. The top says whether the tag is a
   published release, a prerelease, a draft or only a tag, and that the target is not a release.
-- **Kinds** come from explicit marks only: a `breaking` label, `BREAKING CHANGE` in the
-  description or `!:` in the title; then the `enhancement`, `bug` and `documentation` labels.
+- **Kinds** come from explicit marks only: a `breaking` label, a line of the description
+  that begins `BREAKING CHANGE:`, or `!:` in the title; then the `enhancement`, `bug` and
+  `documentation` labels. A `Reverts #N` or `Backport of #N` is likewise a line that begins
+  so: the same words inside a sentence or a list are not a mark.
   Within a kind, pull requests are grouped by the title's prefix before its first colon.
 - **A revert and what it reverts,** both in the range, are listed together and not counted as
   changes. A change whose revert was itself reverted stands, and is counted. A backport is

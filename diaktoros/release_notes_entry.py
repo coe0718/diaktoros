@@ -1,7 +1,7 @@
 """One pull request as an entry in a draft of release notes (#3154): its kind and area, what
 it reverts or backports, from explicit marks only.
 
-A kind is a label, ``BREAKING CHANGE`` in the description or ``!:`` in the title. An area is
+A kind is a label, a ``BREAKING CHANGE:`` line in the description or ``!:`` in the title. An area is
 the title's prefix before its first colon. A revert or a backport names what it is of by
 ``#N`` or ``owner/name#N``, and only this repository's number is this repository's pull
 request. Nothing is inferred from wording beyond those marks.
@@ -14,8 +14,13 @@ KINDS = ("breaking", "feature", "fix", "docs", "other")
 _LABEL_KIND = {"breaking": "breaking", "breaking-change": "breaking", "enhancement": "feature",
                "feature": "feature", "bug": "fix", "documentation": "docs", "docs": "docs"}
 _NAMED = (re.compile(r"Merge pull request #(\d+) "), re.compile(r"\(#(\d+)\)\s*\Z"))
-_REVERTS = re.compile(r"\bReverts (?:([\w.-]+/[\w.-]+))?#(\d+)")
-_BACKPORT_OF = re.compile(r"\b[Bb]ackport(?:s| of)? (?:([\w.-]+/[\w.-]+))?#(\d+)")
+# In a description a mark is a line that begins with it, as GitHub writes a revert's and a
+# commit footer is written. The same words inside a sentence, a list item, a quote or code are
+# a description talking about marks: the PR that added this command was listed as breaking and
+# as a revert, for explaining them.
+_BREAKING = re.compile(r"(?m)^BREAKING[ -]CHANGE:")
+_REVERTS = re.compile(r"(?m)^Reverts (?:([\w.-]+/[\w.-]+))?#(\d+)\b")
+_BACKPORT_OF = re.compile(r"(?m)^[Bb]ackport(?:s| of)? (?:([\w.-]+/[\w.-]+))?#(\d+)\b")
 _AREA = re.compile(r"([A-Za-z][\w ./-]{0,30}?)(!?):\s")
 
 
@@ -49,7 +54,7 @@ def entry(repo: str, pr: dict, sha: str, redact=str) -> dict:
     mark, shown = _AREA.match(raw), _AREA.match(title)
     area = shown.group(1) if shown and mark and shown.group(1) == mark.group(1) else ""
     kinds = [_LABEL_KIND[lb] for lb in labels if lb in _LABEL_KIND]
-    if "BREAKING CHANGE" in body or (mark and mark.group(2)):
+    if _BREAKING.search(body) or (mark and mark.group(2)):
         kinds.append("breaking")
     reverts_ref, reverts = _ref(repo, _REVERTS.search(body))
     backport = "backport" in labels or bool(re.search(r"\bbackport\b", raw, re.I))
