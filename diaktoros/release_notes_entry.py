@@ -10,7 +10,13 @@ from __future__ import annotations
 
 import re
 
-KINDS = ("breaking", "feature", "fix", "docs", "other")
+KINDS = ("breaking", "feature", "fix", "docs", "internal", "other")
+# With no kind label, a title's prefix decides (the second cut of #3154): the author typed it,
+# and without this nearly half of a real range was "other". A label always wins.
+_TITLE_KIND = {"docs": "docs", "doc": "docs", "documentation": "docs", "fix": "fix",
+               "feat": "feature", "feature": "feature", "test": "internal", "tests": "internal",
+               "ci": "internal", "lint": "internal", "ruff": "internal", "refactor": "internal",
+               "chore": "internal"}
 _LABEL_KIND = {"breaking": "breaking", "breaking-change": "breaking", "enhancement": "feature",
                "feature": "feature", "bug": "fix", "documentation": "docs", "docs": "docs"}
 _NAMED = (re.compile(r"Merge pull request #(\d+) "), re.compile(r"\(#(\d+)\)\s*\Z"))
@@ -56,6 +62,8 @@ def entry(repo: str, pr: dict, sha: str, redact=str) -> dict:
     kinds = [_LABEL_KIND[lb] for lb in labels if lb in _LABEL_KIND]
     if _BREAKING.search(body) or (mark and mark.group(2)):
         kinds.append("breaking")
+    titled = None if kinds else ("internal" if raw.startswith("Split ") else
+                                 _TITLE_KIND.get(mark.group(1).strip().lower()) if mark else None)
     reverts_ref, reverts = _ref(repo, _REVERTS.search(body))
     backport = "backport" in labels or bool(re.search(r"\bbackport\b", raw, re.I))
     user = pr.get("user") or {}
@@ -64,8 +72,9 @@ def entry(repo: str, pr: dict, sha: str, redact=str) -> dict:
             "author": str(user.get("login") or ""), "bot": user.get("type") == "Bot",
             # As GitHub spells them, for ``collect``'s redaction: a changed case would hide a
             # secret from the redactor (#3179 review F3, round 2).
-            "labels": sorted(named), "kind": min(kinds, key=KINDS.index) if kinds else "other",
-            "area": area.strip().lower(),
+            "labels": sorted(named), "kind": min(kinds, key=KINDS.index) if kinds else titled or "other",
+            "kind_by_title": bool(titled),
+            "area": area.strip().lower().removeprefix("hermes dk "),
             "reverts": reverts, "reverts_ref": reverts_ref,
             # For ``pair_reverts`` alone, which removes it: the title as GitHub has it. Two
             # titles that differ only in a secret are one title once redacted (review F5).

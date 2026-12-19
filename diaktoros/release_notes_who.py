@@ -1,9 +1,15 @@
 """Who made each pull request in a draft of release notes, and on what evidence (#3154).
 
-An agent is told two ways, and the line says which: the author is one of the loop's own
-accounts (its seats, its operator agents), or the run ledger records that the loop's issue
-fixer opened the PR. A bot is what GitHub marks one; anyone else with a login is a person; no
-login is unattributed. Nothing is inferred from a title, a branch name or a commit trailer.
+An agent is told three ways, and the line says which: the author is one of the loop's own
+accounts (its seats, its operator agents), the run ledger records that the loop's issue fixer
+opened the PR, or the PR carries the ``agent-authored`` label. A bot is what GitHub marks one.
+
+Any other author is an account, not a person: an agent working as a maintainer opens pull
+requests under the maintainer's account, and nothing read here tells the two apart. So an
+author who is one of the loop's maintainers (or owns the repository) is a *maintainer's
+account*, said to be the maintainer or an agent working as them; any other author is an
+outside contributor; no login is unattributed. Nothing is inferred from a title, a branch
+name or a commit trailer.
 
 From the ledger only counts leave: whether an issue fix opened the PR, and launched turns per
 seat on it. With no ledger, or an older one, attribution rests on the author alone and the gap
@@ -18,11 +24,13 @@ from . import config
 from .state.ledger import read_only
 
 IN_BATCH = 500      # PR numbers per ``IN (...)`` read
+AGENT_LABEL = "agent-authored"
 
 
 def attribute(loop: dict, db, entries: list, gaps: list) -> None:
     """Who made each PR, with the evidence, and the ledger's turn counts on it."""
     agents = config.seat_accounts(loop) | config.operator_agents(loop)
+    maintainers = config.maintainers(loop) | {loop["repo"].split("/")[0].lower()}
     fixed, turns = _ledger(db, loop["repo"], [e["number"] for e in entries], gaps)
     for entry in entries:
         login = entry["author"].lower()
@@ -30,10 +38,15 @@ def attribute(loop: dict, db, entries: list, gaps: list) -> None:
             who, why = "agent", "the loop's issue fixer opened it (ledger)"
         elif login and login in agents:
             who, why = "agent", "the author is one of the loop's agent accounts"
+        elif AGENT_LABEL in {label.lower() for label in entry["labels"]}:
+            who, why = "marked", f"the pull request is labelled {AGENT_LABEL}"
         elif entry["bot"]:
             who, why = "bot", "GitHub marks the author a bot"
+        elif login in maintainers:
+            who, why = "maintainer", ("the author is a maintainer's account: the maintainer, "
+                                      "or an agent working as them")
         elif login:
-            who, why = "human", "the author is not one of the loop's accounts"
+            who, why = "outside", "the author is neither the loop's account nor a maintainer's"
         else:
             who, why = "unattributed", "no author was read"
         entry.update(who=who, why=why, turns=turns.get(entry["number"], {}))
