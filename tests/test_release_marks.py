@@ -53,7 +53,7 @@ class Marks(unittest.TestCase):
         # Review of #3186, F1: column-zero lines inside a fence were three real marks, and the
         # draft said "0 pull requests, 2 more reverted" for a feature and a docs PR.
         self.h.pull(1, "gate: a feature", labels=["enhancement"])
-        self.h.pull(2, "docs: how the marks are written", labels=["backport"], body=(
+        self.h.pull(2, "guide: how the marks are written", labels=["backport"], body=(
             "An example:\n\n```\nBREAKING CHANGE: example only\nReverts #1\nBackport of #9\n```\n"
             "~~~~text\nReverts #1\n```\nBREAKING CHANGE: still inside: ``` does not close ~~~~\n"
             "~~~\nReverts #1\n~~~~~\n"
