@@ -3,7 +3,8 @@
 One gzip tarball holds everything this plugin owns: the loop files, the runtime file, pacing and
 the gate-failure ledger, the run ledger (through SQLite's online backup, so it is consistent
 while the loop is live), each loop's state directory, this plugin's route-registry entries, and
-the watchdog job's schedule and delivery target.
+the watchdog job's schedule and delivery target. No new work starts while it copies
+(``backup_pause.copying``, #1053); ``restore`` settles a run it caught in flight (``restore_settle``).
 
 What the archive holds is a ``manifest.json`` (where every member goes back to, the routes, the
 job) plus the members. Route entries carry their HMAC secrets so restored hooks keep working, so
@@ -474,36 +475,11 @@ def create(out: pathlib.Path | None = None, keep: int = DEFAULT_KEEP,
         # and its routes, watchdog job and token paths (``_manifest``). With the lock let go in
         # between, a loop removed there was archived as a finished config without its routes,
         # which restores as a loop that loads and has no gates (#2938 review F13).
-        with _loops_at_rest():
-            loops = config.all_loops()
-            files, skipped = _listed_files(loops)
-            manifest = _manifest(loops, skipped, half_moved)
-        ledger = run_supervisor.production_ledger()
-        out.parent.mkdir(parents=True, exist_ok=True)
-        fd, out = _open_new(out, chosen)
-        try:
-            # ``closefd=False``: the lock is on ``fd`` and must outlive the stream (see ``using``).
-            with os.fdopen(fd, "wb", closefd=False) as stream, \
-                    tarfile.open(fileobj=stream, mode="w:gz") as tar, \
-                    tempfile.TemporaryDirectory() as scratch:
-                if not chosen:
-                    tar.addfile(tarfile.TarInfo(DEFAULT_MARK))   # provenance: first member, see prune
-                if ledger.is_file():
-                    snap = pathlib.Path(scratch) / "ledger"
-                    _snapshot_ledger(ledger, snap)
-                    files.append((ledger, snap, "ledger"))
-                _add_files(tar, files, manifest, must_read)
-                raw = json.dumps(manifest, indent=1).encode()
-                info = tarfile.TarInfo(MANIFEST)
-                info.size, info.mtime, info.mode = len(raw), int(time.time()), 0o600
-                tar.addfile(info, io.BytesIO(raw))
-            os.chmod(out, 0o600)           # still locked: no other run's prune can take it from here
-        except BaseException:
-            try:
-                out.unlink(missing_ok=True)
-            finally:
-                os.close(fd)
-            raise
+        from .backup_pause import copying  # noqa: PLC0415 - imports backup
+        with contextlib.ExitStack() as pause:
+            if not held:     # migrate's and restore's own backups: the marker pauses already
+                pause.enter_context(copying())     # files and ledger of one moment (#1053)
+            fd, out = _write(out, chosen, half_moved, must_read)
     with contextlib.ExitStack() as own:
         (own if using is None else using).callback(os.close, fd)
         if not chosen:
@@ -511,6 +487,43 @@ def create(out: pathlib.Path | None = None, keep: int = DEFAULT_KEEP,
             if pruned is not None:
                 pruned.extend(removed)
     return out
+
+
+def _write(out: pathlib.Path, chosen: bool, half_moved: dict | None,
+           must_read: frozenset[str]) -> tuple[int, pathlib.Path]:
+    """``create``'s archive, written and chmodded under its lock; ``(fd, path)``, the lock
+    still held on ``fd``. On failure the archive is removed and ``fd`` closed."""
+    with _loops_at_rest():
+        loops = config.all_loops()
+        files, skipped = _listed_files(loops)
+        manifest = _manifest(loops, skipped, half_moved)
+    ledger = run_supervisor.production_ledger()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fd, out = _open_new(out, chosen)
+    try:
+        # ``closefd=False``: the lock is on ``fd`` and must outlive the stream (see ``using``).
+        with os.fdopen(fd, "wb", closefd=False) as stream, \
+                tarfile.open(fileobj=stream, mode="w:gz") as tar, \
+                tempfile.TemporaryDirectory() as scratch:
+            if not chosen:
+                tar.addfile(tarfile.TarInfo(DEFAULT_MARK))   # provenance: first member, see prune
+            if ledger.is_file():
+                snap = pathlib.Path(scratch) / "ledger"
+                _snapshot_ledger(ledger, snap)
+                files.append((ledger, snap, "ledger"))
+            _add_files(tar, files, manifest, must_read)
+            raw = json.dumps(manifest, indent=1).encode()
+            info = tarfile.TarInfo(MANIFEST)
+            info.size, info.mtime, info.mode = len(raw), int(time.time()), 0o600
+            tar.addfile(info, io.BytesIO(raw))
+        os.chmod(out, 0o600)           # still locked: no other run's prune can take it from here
+    except BaseException:
+        try:
+            out.unlink(missing_ok=True)
+        finally:
+            os.close(fd)
+        raise
+    return fd, out
 
 
 def read_manifest(archive: pathlib.Path) -> dict:
@@ -680,14 +693,14 @@ def _roll_back(undo: list[tuple[pathlib.Path, pathlib.Path | None]]) -> list[str
     return left
 
 
-def put_files(archive: pathlib.Path, manifest: dict) -> int:
+def put_files(archive: pathlib.Path, manifest: dict, settled: list[dict] | None = None) -> int:
     """``_put_files`` with the host's install lock held (#2923): the loop files a restore puts
     back are the ones ``init`` and ``uninstall`` write, and a config and its marker go back
     together. While a loop is being installed or removed nothing is written, and the restore
     is refused (``NothingWritten``)."""
     try:
         with install_marker.held(make_dir=True):
-            return _put_files(archive, manifest)
+            return _put_files(archive, manifest, [] if settled is None else settled)
     except install_marker.Busy:
         raise NothingWritten("a loop is being installed or removed on this host right now; "
                              "restore again when that has finished") from None
@@ -695,7 +708,7 @@ def put_files(archive: pathlib.Path, manifest: dict) -> int:
         raise NothingWritten(str(exc)) from None
 
 
-def _put_files(archive: pathlib.Path, manifest: dict) -> int:
+def _put_files(archive: pathlib.Path, manifest: dict, settled: list[dict]) -> int:
     """Put the archive's files back, all or none (#1049).
 
     Every member is first streamed to a temp file beside its target (``_stage``), so a member that
@@ -705,7 +718,9 @@ def _put_files(archive: pathlib.Path, manifest: dict) -> int:
     fails, the journal is rolled back (``_roll_back``) and the live files are what they were. A
     rollback that itself fails is named in the ``BackupError``, with where each original was left.
     Directories created for new targets are not removed. Then every absolute state directory the
-    manifest declares is created."""
+    manifest declares is created. A staged ledger is settled first (``restore_settle``): the
+    runs it marks uncertain (``restore_settle.settle``) are appended to ``settled``."""
+    from . import restore_settle  # noqa: PLC0415 - backup is imported early, this rarely
     staged: list[tuple[pathlib.Path, pathlib.Path, bool]] = []
     undo: list[tuple[pathlib.Path, pathlib.Path | None]] = []
     try:
@@ -717,6 +732,9 @@ def _put_files(archive: pathlib.Path, manifest: dict) -> int:
                 target = pathlib.Path(entry["path"])
                 staged.append((_stage(tar.extractfile(member), target), target,
                                entry.get("kind") == "ledger"))
+            for tmp, _, ledger in staged:      # before any swap: a failure writes nothing
+                if ledger:
+                    settled += restore_settle.settle(tmp)
         try:
             _swap_in(staged, undo)
         except BaseException as exc:

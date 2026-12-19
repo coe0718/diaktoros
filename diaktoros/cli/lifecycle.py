@@ -713,8 +713,7 @@ def _restore(args, manifest: dict, archive: pathlib.Path, left: dict | None = No
 def _restore_write(manifest: dict, archive: pathlib.Path, left: dict | None,
                    lines: list[str]) -> int:
     """``_restore``'s writes, in order, under the install lock its caller holds."""
-    from ..state import backup
-    from ..state import migrate
+    from ..state import backup, migrate, restore_settle
     with backup.nothing_written():                     # #2594 review: no live write yet
         snapshot = backup.existing(manifest) and _pre_restore_snapshot(
             left, frozenset(f["path"] for f in manifest["files"]))
@@ -722,8 +721,11 @@ def _restore_write(manifest: dict, archive: pathlib.Path, left: dict | None,
         return 2
     if snapshot:
         lines.append(f"restore: the install as it was is in {snapshot}")
-    backup.put_files(archive, manifest)
+    settled: list[dict] = []
+    backup.put_files(archive, manifest, settled)
     lines.append(f"restore: {len(manifest['files'])} file(s) put back")
+    held = restore_settle.settled_lines(settled, lines)     # #1053: checked, never replayed
+    lines += restore_settle.queued_but_finished(config.host_path("ledger"), config.all_loops())
     if isinstance(manifest.get("migrating"), dict):
         migrate.keep_paused(manifest["migrating"])      # #1054: the pause these records need
         lines.append("restore: NOT FINISHED — the install is paused by the restored migration "
@@ -739,9 +741,10 @@ def _restore_write(manifest: dict, archive: pathlib.Path, left: dict | None,
                                SHIM.format(watchdog=watchdog), dry_run=False)
     lines += _restore_cron(manifest.get("cron"))
     lines += migrate.doctor_step(loops)
+    lines += restore_settle.held_warning(held)          # last, so it is the line read
     print("\n".join(lines))
     return 1 if any(word in line for line in lines
-                    for word in ("REFUSED", "NOT rewritten", "NOT FINISHED")) \
+                    for word in ("REFUSED", "NOT rewritten", "NOT FINISHED", "ACTION NEEDED")) \
         or any(line.startswith("doctor:") and line != "doctor: every check verified"
                for line in lines) else 0
 

@@ -37,7 +37,10 @@ def reconcile(worker, run_id: str, *, reason: str, acknowledge_no_live_worker: b
 
     A present or inaccessible PID conservatively blocks release. A missing
     PID still requires acknowledgement: absence alone cannot prove that
-    a GitHub write did not happen before the worker died.
+    a GitHub write did not happen before the worker died. So does a missing
+    launch intent on a row a restore marked (``restore_settle.restored``): a
+    claim snapshotted before its launch has none, and, uncertain now, it can
+    never be launched (#1053 review round 3, F5). Elsewhere it refuses.
     Native release also requires the operator to stop all descendants or
     reboot, then attest to that fact; this is not automatic exit proof.
     """
@@ -46,7 +49,7 @@ def reconcile(worker, run_id: str, *, reason: str, acknowledge_no_live_worker: b
         raise ValueError('explicit reconciliation acknowledgement and reason required')
     with worker._connect() as con:
         con.execute('BEGIN IMMEDIATE')
-        row = con.execute("SELECT pid,state,launch_intent,repo,pr,head,seat FROM runs WHERE id=?",
+        row = con.execute("SELECT pid,state,error,launch_intent,repo,pr,head,seat FROM runs WHERE id=?",
                           (run_id,)).fetchone()
         if row is None or row['state'] != 'uncertain':
             con.execute('COMMIT')
@@ -61,7 +64,8 @@ def reconcile(worker, run_id: str, *, reason: str, acknowledge_no_live_worker: b
                 raise ValueError('cannot establish worker is absent')
             if found == 'alive':
                 raise ValueError('worker PID exists; cannot release uncertain run')
-        if row['launch_intent'] is None:
+        from ..state import restore_settle
+        if row['launch_intent'] is None and not restore_settle.restored(row['error']):
             raise ValueError('missing launch intent; cannot establish worker identity')
         con.execute("UPDATE runs SET state='failed', error=?, lease=NULL, "
                     "push_intent=NULL,updated=? "
