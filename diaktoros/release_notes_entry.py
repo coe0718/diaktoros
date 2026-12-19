@@ -18,18 +18,42 @@ _NAMED = (re.compile(r"Merge pull request #(\d+) "), re.compile(r"\(#(\d+)\)\s*\
 # fenced blocks and comments, and three review rounds each found another construct that fooled
 # a hand-written reader (#3186): the PR that added this command was itself listed as breaking
 # and as a revert, for explaining the marks. So a description is read in one place only, where
-# nothing needs parsing: its first line, when that line is the whole reference, as GitHub's
-# own Revert button writes it ("Reverts owner/name#123"). Anything else in a description is
-# prose. A breaking change is marked by a label or by `!:` in the title, never by the body.
+# nothing needs parsing: its first line of text (``_first_line``), when that line is the whole
+# reference, as GitHub's own Revert button writes it ("Reverts owner/name#123"). Anything
+# else in a description is prose. A breaking change is marked by a label or by `!:` in the title, never by the body.
 _FIRST_REVERTS = re.compile(r"Reverts (?:([\w.-]+/[\w.-]+))?#(\d+)\.?\s*\Z")
 _FIRST_BACKPORT = re.compile(r"[Bb]ackport(?:s| of) (?:([\w.-]+/[\w.-]+))?#(\d+)\.?\s*\Z")
 _AREA = re.compile(r"([A-Za-z][\w ./-]{0,30}?)(!?):\s")
 
 
+_COMMENT_LINE = re.compile(r"\s*(?:<!--(?:(?!-->).)*-->\s*)+\Z")
+
+
 def _first_line(body: str) -> str:
-    """A description's first line that is not blank, as written: no stripping, so an indented
-    or quoted line is not the bare reference."""
-    return next((line for line in body.splitlines() if line.strip()), "")
+    """A description's first line of text, as written: no stripping, so an indented or quoted
+    line is not the bare reference.
+
+    Before it, blank lines are passed over, and so are HTML comments that fill whole lines:
+    a repository's pull request template opens with one, and the revert under it is real
+    (#3186 review F3). That needs no Markdown reading, because nothing can precede the very
+    top: a comment there is not inside a fence or a code span. A comment that shares its last
+    line with text ends the search with nothing, since that text did not begin its line."""
+    comment = False
+    for line in body.splitlines():
+        if comment:
+            end = line.find("-->")
+            if end < 0:
+                continue
+            if line[end + 3:].strip():
+                return ""
+            comment = False
+        elif not line.strip() or _COMMENT_LINE.match(line):
+            continue
+        elif line.lstrip().startswith("<!--") and "-->" not in line:
+            comment = True
+        else:
+            return line
+    return ""
 
 
 def named(subject: str) -> int | None:

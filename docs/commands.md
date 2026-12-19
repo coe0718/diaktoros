@@ -709,8 +709,9 @@ What it reads, and what it says:
 - **Kinds** come from explicit marks only: a `breaking` label or `!:` in the title; then the
   `enhancement`, `bug` and `documentation` labels. A description is never read for a
   breaking change.
-- **What a description is read for** is its first line alone, and only when that line is the
-  whole reference: `Reverts #N` or `Reverts owner/name#N`, as GitHub's Revert button writes
+- **What a description is read for** is its first line of text alone (blank lines and a
+  template's HTML comments above it are passed over), and only when that line is the whole
+  reference: `Reverts #N` or `Reverts owner/name#N`, as GitHub's Revert button writes
   it, or `Backport of #N` on a pull request marked a backport. Everything else in a
   description is prose, whatever it quotes. A revert with no such line is still paired by
   its title, `Revert "the other title"`.
