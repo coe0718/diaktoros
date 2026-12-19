@@ -19,7 +19,8 @@ from release_fixture import REPO, TAG, History  # noqa: E402
 from diaktoros import release_notes, release_notes_text  # noqa: E402
 
 LOOP = {"repo": REPO, "id": "w", "fixers": ["fix-bot"], "reviewers": ["rev-bot"]}
-NO_LEDGER = "no run ledger: agent work is told from the author alone, and turn counts are missing"
+NO_LEDGER = ("no run ledger: agent work is told from the author and the `agent-authored` label "
+             "alone, and turn counts are missing")
 
 
 class Reads(unittest.TestCase):

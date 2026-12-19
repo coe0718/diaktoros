@@ -31,6 +31,9 @@ EXPECTED = f"""# Draft release notes: {REPO} since {TAG}
 - Since: `{TAG}`, a published release (2026-11-24).
 - To: `main` at `0000000`, not a published release: this is a draft, and nothing was tagged or published.
 - 5 pull requests, 2 more reverted within the range, 1 direct commit.
+- By kind: 1 breaking change, 2 features, 1 fix, 1 other change.
+- Loop turns on these: 2 review, 1 fix.
+- Outside contributors: @alice.
 
 ## Breaking changes (1)
 - config!: rename a key ([#6](https://github.com/{REPO}/pull/6)) · @alice
@@ -53,8 +56,8 @@ EXPECTED = f"""# Draft release notes: {REPO} since {TAG}
 - `0000000` typo fix · @bob
 
 ## Who made the changes
-- Agents: 1 (@drey-agent 1). Told by: the author is one of the loop's agent accounts.
-- People: 3 (@alice 3). Told by: the author is not one of the loop's accounts.
+- The loop's agents: 1 (@drey-agent 1). Told by: the author is one of the loop's agent accounts.
+- Outside contributors: 3 (@alice 3). Told by: the author is neither the loop's account nor a maintainer's.
 - Unattributed: 1 (@? 1). Told by: no author was read.
 
 ## Gaps
@@ -186,9 +189,9 @@ class Command(ts.Ledger):
     def test_the_announcement_and_the_json_are_the_same_facts(self):
         rc, said = self.run_cli("--since", TAG, "--announce")
         self.assertEqual((rc, said.splitlines()[:2]), (0, [
-            f"{REPO}: 5 pull requests since {TAG} (1 breaking changes, 2 features, 1 fixes, "
-            "1 other changes).",
-            "Made: 1 by agents, 3 by people, 1 by unattributed."]))
+            f"{REPO}: 5 pull requests since {TAG} (1 breaking change, 2 features, 1 fix, "
+            "1 other change).",
+            "Made: 1 by the loop's agents, 3 by outside contributors, 1 unattributed."]))
         self.assertRegex(said.splitlines()[2], rf"^https://github.com/{REPO}/compare/{TAG}\.\.\.[0-9a-f]{{7}}$")
         self.assertNotIn("Draft:", said)
         data = json.loads(self.run_cli("--since", TAG, "--format", "json")[1])
@@ -228,7 +231,8 @@ class Command(ts.Ledger):
         text = self.run_cli("--since", TAG)[1]
         features = text.split("## Features (6)\n")[1].split("\n## ")[0]
         self.assertEqual(re.findall(r"^### .*|#\d+(?=\])", features, re.M),
-                         ["### wizard", "#1", "#11", "#13", "### other", "#2", "#12", "#14"])
+                         ["### wizard", "#1", "#11", "#13", "### (no shared area)", "#2", "#12",
+                          "#14"])
 
     def test_gaps_and_unmatched_commits_are_in_the_text(self):
         self.h.unlisted, self.h.unreadable = {1}, {1}

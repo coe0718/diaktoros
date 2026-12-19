@@ -17,7 +17,7 @@ from release_fixture import REPO, TAG, History, sha  # noqa: E402
 from diaktoros import release_notes, release_notes_text, release_notes_who  # noqa: E402
 
 LOOP = {"repo": REPO, "id": "w", "fixers": ["fix-bot"], "reviewers": ["rev-bot"],
-        "operator_agents": ["Drey-Agent"]}
+        "operator_agents": ["Drey-Agent"], "maintainers": ["Maint"], "read_token": "reader-bot"}
 
 
 class Facts(ts.Ledger):
@@ -65,7 +65,7 @@ class Facts(ts.Ledger):
         got = {e["number"]: (e["kind"], e["area"]) for e in self.collect()["pulls"]}
         self.assertEqual(got, {1: ("breaking", "config"), 2: ("feature", "wizard"),
                                3: ("fix", ""), 4: ("docs", "docs"), 5: ("other", ""),
-                               6: ("other", "tests")})
+                               6: ("internal", "tests")})
 
     def test_a_revert_is_paired_with_what_it_reverts_and_a_backport_is_marked(self):
         self.h.pull(103, "fix: a bug", labels=["bug"])
@@ -158,7 +158,7 @@ class Facts(ts.Ledger):
                                r"was reverted in turn: it stands\n")
         self.assertRegex(text, r"- undo it .* · reverts #1 · reverted by #3\n- put it back .* · "
                                r"reverts #2\n")
-        self.assertIn("acme/widgets: 1 pull request since v1.0.0 (1 features).",
+        self.assertIn("acme/widgets: 1 pull request since v1.0.0 (1 feature).",
                       release_notes_text.announce(data))
         self.h.pull(4, "undo it again", body="Reverts #3")          # and reverted once more
         self.assertEqual(self.stand()[:2], ([], [1, 2, 3, 4]))
@@ -188,7 +188,12 @@ class Facts(ts.Ledger):
     def test_who_made_it_and_the_evidence(self):
         self.h.pull(301, "a", author="Drey-Agent")
         self.h.pull(302, "b", author="fix-bot")
-        self.h.pull(303, "c", author="alice")
+        self.h.pull(303, "c", author="alice")                 # a stranger to the loop
+        self.h.pull(307, "g", author="Maint")                 # a listed maintainer
+        self.h.pull(308, "h", author="Acme")                  # the repository's owner
+        self.h.pull(309, "i", author="reader-bot")            # the operator's own login
+        self.h.pull(310, "j", author="maint", labels=["Agent-Authored"])
+        self.h.pull(311, "k", author="Drey-Agent", labels=["agent-authored"])   # a loop agent first
         self.h.pull(304, "d", author="dependabot[bot]", bot=True)
         self.h.pull(305, "e", author="")
         self.h.pull(306, "f", author="alice")                 # the ledger: the issue fixer opened it
@@ -201,10 +206,15 @@ class Facts(ts.Ledger):
         self.turn(303, "reviewer", ts.NOW, repo="other/repo")
         got = {e["number"]: (e["who"], e["why"], e["turns"]) for e in self.collect()["pulls"]}
         agent = "the author is one of the loop's agent accounts"
+        account = "the author is a maintainer's account: the maintainer, or an agent working as them"
         self.assertEqual(got, {
             301: ("agent", agent, {}), 302: ("agent", agent, {}),
-            303: ("human", "the author is not one of the loop's accounts",
+            303: ("outside", "the author is neither the loop's account nor a maintainer's",
                   {"reviewer": 2, "fixer": 1}),
+            307: ("maintainer", account, {}), 308: ("maintainer", account, {}),
+            309: ("maintainer", account, {}),
+            310: ("marked", "the pull request is labelled agent-authored", {}),
+            311: ("agent", agent, {}),
             304: ("bot", "GitHub marks the author a bot", {}),
             305: ("unattributed", "no author was read", {}),
             306: ("agent", "the loop's issue fixer opened it (ledger)", {})})
@@ -217,17 +227,19 @@ class Facts(ts.Ledger):
         for db in (None, self.db.parent / "absent.sqlite"):
             data = self.collect(db=db)
             self.assertEqual([(e["who"], e["turns"]) for e in data["pulls"]],
-                             [("agent", {}), ("human", {})])
+                             [("agent", {}), ("outside", {})])
             self.assertEqual(data["gaps"], ["no run ledger: agent work is told from the author "
-                                            "alone, and turn counts are missing"])
+                                            "and the `agent-authored` label alone, and turn "
+                                            "counts are missing"])
         with contextlib.closing(sqlite3.connect(self.db)) as con, con:   # closed, not only committed
             con.execute("DROP TABLE issue_fixes")
         with mock.patch.object(release_notes_who, "IN_BATCH", 1):     # two reads: said once
             older = self.collect()
         self.assertEqual([(e["number"], e["who"], e["turns"]) for e in older["pulls"]],
-                         [(301, "agent", {}), (306, "human", {"reviewer": 1})])
+                         [(301, "agent", {}), (306, "outside", {"reviewer": 1})])
         self.assertEqual(older["gaps"], ["this ledger has no issue-fix records: a PR the issue "
-                                         "fixer opened is told from its author alone"])
+                                         "fixer opened is told from its author and the "
+                                         "`agent-authored` label alone"])
 
 
 if __name__ == "__main__":
