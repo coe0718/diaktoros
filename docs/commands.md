@@ -706,10 +706,14 @@ What it reads, and what it says:
   branch's head): each pull request once, whether it was merged or squashed, and each commit
   pushed with no pull request, under its own heading. The top says whether the tag is a
   published release, a prerelease, a draft or only a tag, and that the target is not a release.
-- **Kinds** come from explicit marks only: a `breaking` label, a line of the description
-  that begins `BREAKING CHANGE:`, or `!:` in the title; then the `enhancement`, `bug` and
-  `documentation` labels. A `Reverts #N` or `Backport of #N` is likewise a line that begins
-  so: the same words inside a sentence or a list are not a mark.
+- **Kinds** come from explicit marks only: a `breaking` label or `!:` in the title; then the
+  `enhancement`, `bug` and `documentation` labels. A description is never read for a
+  breaking change.
+- **What a description is read for** is its first line alone, and only when that line is the
+  whole reference: `Reverts #N` or `Reverts owner/name#N`, as GitHub's Revert button writes
+  it, or `Backport of #N` on a pull request marked a backport. Everything else in a
+  description is prose, whatever it quotes. A revert with no such line is still paired by
+  its title, `Revert "the other title"`.
   Within a kind, pull requests are grouped by the title's prefix before its first colon.
 - **A revert and what it reverts,** both in the range, are listed together and not counted as
   changes. A change whose revert was itself reverted stands, and is counted. A backport is

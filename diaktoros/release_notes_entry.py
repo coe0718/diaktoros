@@ -1,7 +1,7 @@
 """One pull request as an entry in a draft of release notes (#3154): its kind and area, what
 it reverts or backports, from explicit marks only.
 
-A kind is a label, a ``BREAKING CHANGE:`` line in the description or ``!:`` in the title. An area is
+A kind is a label or, for a breaking change, ``!:`` in the title. An area is
 the title's prefix before its first colon. A revert or a backport names what it is of by
 ``#N`` or ``owner/name#N``, and only this repository's number is this repository's pull
 request. Nothing is inferred from wording beyond those marks.
@@ -14,72 +14,22 @@ KINDS = ("breaking", "feature", "fix", "docs", "other")
 _LABEL_KIND = {"breaking": "breaking", "breaking-change": "breaking", "enhancement": "feature",
                "feature": "feature", "bug": "fix", "documentation": "docs", "docs": "docs"}
 _NAMED = (re.compile(r"Merge pull request #(\d+) "), re.compile(r"\(#(\d+)\)\s*\Z"))
-# In a description a mark is a line that begins with it, as GitHub writes a revert's and a
-# commit footer is written. The same words inside a sentence, a list item, a quote or code are
-# a description talking about marks: the PR that added this command was listed as breaking and
-# as a revert, for explaining them.
-# Nor is a line inside a fenced code block or an HTML comment, though it may begin in the first
-# column: an example, or a template's hint (#3186 review F1). ``_said`` removes both.
-_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
-_BREAKING = re.compile(r"(?m)^BREAKING[ -]CHANGE:")
-_REVERTS = re.compile(r"(?m)^Reverts (?:([\w.-]+/[\w.-]+))?#(\d+)\b")
-_BACKPORT_OF = re.compile(r"(?m)^[Bb]ackport(?:s| of)? (?:([\w.-]+/[\w.-]+))?#(\d+)\b")
+# A description is Markdown. Reading a mark out of one means telling prose from code spans,
+# fenced blocks and comments, and three review rounds each found another construct that fooled
+# a hand-written reader (#3186): the PR that added this command was itself listed as breaking
+# and as a revert, for explaining the marks. So a description is read in one place only, where
+# nothing needs parsing: its first line, when that line is the whole reference, as GitHub's
+# own Revert button writes it ("Reverts owner/name#123"). Anything else in a description is
+# prose. A breaking change is marked by a label or by `!:` in the title, never by the body.
+_FIRST_REVERTS = re.compile(r"Reverts (?:([\w.-]+/[\w.-]+))?#(\d+)\.?\s*\Z")
+_FIRST_BACKPORT = re.compile(r"[Bb]ackport(?:s| of) (?:([\w.-]+/[\w.-]+))?#(\d+)\.?\s*\Z")
 _AREA = re.compile(r"([A-Za-z][\w ./-]{0,30}?)(!?):\s")
 
 
-def _said(body: str) -> str:
-    """A description without what it only shows: fenced code blocks and HTML comments.
-
-    Read in source order, one state at a time, so that neither is mistaken inside the other
-    (#3186 review F3): a fence-looking line inside a comment opens nothing, and `<!--` inside
-    a fence is code. A fence is ``` or ~~~ at the start of a line (up to three spaces in),
-    closed by a line of the same character at least as long, or by the end. A comment runs
-    from `<!--` to `-->`, or to the end; `<!--` inside a line's `code span` is text.
-
-    What follows a comment on its own line did not begin that line, and must not come to
-    (F2): it is kept behind a space, where no mark is read."""
-    kept, fence, comment = [], None, False
-    for line in body.splitlines():
-        if fence is not None:
-            closing = _FENCE.match(line)
-            if (closing and len(closing.group(1)) >= len(fence)
-                    and not line.strip().strip(fence[0])):      # only the fence's character
-                fence = None
-            continue
-        if not comment:
-            opened = _FENCE.match(line)
-            if opened:
-                fence = opened.group(1)
-                continue
-        text, at, shifted = [], 0, comment
-        while at < len(line):
-            if comment:
-                end = line.find("-->", at)
-                if end < 0:
-                    break
-                comment, at = False, end + 3
-                continue
-            start = _opens_comment(line, at)
-            if start < 0:
-                text.append(line[at:])
-                break
-            text.append(line[at:start])
-            shifted = shifted or not "".join(text).strip()
-            comment, at = True, start + 2            # `<!-->` and `<!--->` are whole comments
-        kept.append((" " if shifted else "") + "".join(text))
-    return "\n".join(kept)
-
-
-def _opens_comment(line: str, at: int) -> int:
-    """Where the next `<!--` outside a code span starts, from ``at``; -1 when there is none.
-    A code span is counted from ``at``: a comment before it ended any that was open."""
-    code = False
-    for index in range(at, len(line)):
-        if line[index] == "`":
-            code = not code
-        elif not code and line.startswith("<!--", index):
-            return index
-    return -1
+def _first_line(body: str) -> str:
+    """A description's first line that is not blank, as written: no stripping, so an indented
+    or quoted line is not the bare reference."""
+    return next((line for line in body.splitlines() if line.strip()), "")
 
 
 def named(subject: str) -> int | None:
@@ -102,7 +52,7 @@ def _ref(repo: str, match) -> tuple[str | None, int | None]:
 
 
 def entry(repo: str, pr: dict, sha: str, redact=str) -> dict:
-    raw, body = str(pr.get("title") or ""), _said(str(pr.get("body") or ""))
+    raw, first = str(pr.get("title") or ""), _first_line(str(pr.get("body") or ""))
     title = redact(raw)
     named = [str(lb.get("name") or "") for lb in pr.get("labels") or [] if isinstance(lb, dict)]
     labels = sorted(name.lower() for name in named)       # to read marks from: never returned
@@ -112,9 +62,9 @@ def entry(repo: str, pr: dict, sha: str, redact=str) -> dict:
     mark, shown = _AREA.match(raw), _AREA.match(title)
     area = shown.group(1) if shown and mark and shown.group(1) == mark.group(1) else ""
     kinds = [_LABEL_KIND[lb] for lb in labels if lb in _LABEL_KIND]
-    if _BREAKING.search(body) or (mark and mark.group(2)):
+    if mark and mark.group(2):
         kinds.append("breaking")
-    reverts_ref, reverts = _ref(repo, _REVERTS.search(body))
+    reverts_ref, reverts = _ref(repo, _FIRST_REVERTS.match(first))
     backport = "backport" in labels or bool(re.search(r"\bbackport\b", raw, re.I))
     user = pr.get("user") or {}
     return {"number": int(pr["number"]), "title": title, "sha": sha,
@@ -129,7 +79,7 @@ def entry(repo: str, pr: dict, sha: str, redact=str) -> dict:
             # titles that differ only in a secret are one title once redacted (review F5).
             "raw_title": raw,
             "backport": backport,
-            "backport_of": _ref(repo, _BACKPORT_OF.search(body))[0] if backport else None,
+            "backport_of": _ref(repo, _FIRST_BACKPORT.match(first))[0] if backport else None,
             "reverted_by": None, "restored": [], "cancels": False}
 
 
