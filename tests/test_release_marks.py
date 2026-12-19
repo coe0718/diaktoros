@@ -48,6 +48,40 @@ class Marks(unittest.TestCase):
         self.assertNotIn("## Breaking changes", text)
         self.assertNotIn("reverts other/repo#1", text)
 
+    def test_an_example_in_a_code_block_or_a_comment_is_not_a_mark(self):
+        # Review of #3186, F1: column-zero lines inside a fence were three real marks, and the
+        # draft said "0 pull requests, 2 more reverted" for a feature and a docs PR.
+        self.h.pull(1, "gate: a feature", labels=["enhancement"])
+        self.h.pull(2, "docs: how the marks are written", labels=["backport"], body=(
+            "An example:\n\n```\nBREAKING CHANGE: example only\nReverts #1\nBackport of #9\n```\n"
+            "~~~~text\nReverts #1\n```\nBREAKING CHANGE: still inside: ``` does not close ~~~~\n"
+            "~~~\nReverts #1\n~~~~~\n"
+            "   ```python\nReverts #1\n   ```\n"
+            "~~~\n```\nReverts #1\n~~~\n"                        # ``` does not close ~~~
+            "<!-- a template's hint:\nReverts #1\nBREAKING CHANGE: say what breaks\n-->\n"
+            "Backport of #7\n"                                    # a real one, outside them all
+            "<!-- never closed\nReverts #1\n"))
+        self.h.pull(3, "gate: fenced to the end", body=(
+            "```\n```python is no closing fence\nReverts #1\n```\n```\nnever closed\nReverts #1\n"))
+        data = release_notes.collect(LOOP, None, TAG, None, self.h.get)
+        got = {e["number"]: (e["kind"], e["reverts_ref"], e["backport_of"], e["reverted_by"])
+               for e in data["pulls"]}
+        self.assertEqual(got, {1: ("feature", None, None, None), 2: ("other", None, "#7", None),
+                               3: ("other", None, None, None)})
+        text = release_notes_text.markdown(data)
+        self.assertIn("- 3 pull requests.\n", text)
+        self.assertNotIn("Reverted within the range", text)
+        self.assertNotIn("## Breaking changes", text)
+        self.assertIn("· backport of #7\n", text)
+        # A real mark after a block that closed is still a mark.
+        self.h.pull(4, "undo the feature", body="```\nan example\n```\nReverts #1\n"
+                                                "BREAKING CHANGE: the feature is gone\n")
+        data = release_notes.collect(LOOP, None, TAG, None, self.h.get)
+        last = {e["number"]: (e["kind"], e["reverts"], e["cancels"]) for e in data["pulls"]}[4]
+        self.assertEqual(last, ("breaking", 1, True))
+        self.assertIn("- 2 pull requests, 2 more reverted within the range.",
+                      release_notes_text.markdown(data))
+
 
 if __name__ == "__main__":
     unittest.main()
