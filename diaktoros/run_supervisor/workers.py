@@ -25,6 +25,7 @@ import threading
 import time
 
 from .. import envnames, run_supervisor, util
+from ..config import launch
 from ..hostdirs import WORKER_ENV, in_worker
 from . import claims, pidpin, poller, retry_terms, review_posts, waits
 
@@ -345,7 +346,7 @@ class WorkerLifecycle:
         plugin_root = Path(__file__).resolve().parents[2]
         env = {"PATH": "/usr/bin:/bin", "PYTHONPATH": str(plugin_root),
                "HOME": str(host_home), "HERMES_HOME": str(host_home),
-               envnames.name("TEST_FIXTURE"): "1" if self.fixture_mode else "0"}
+               envnames.name("TEST_FIXTURE"): "1" if self.fixture_mode else "0", **launch.handed_down()}
         # The worker's environment is built from scratch; keep the test tripwire armed in it.
         for name in (TEST_HOME_GUARD_ENV, TEST_GUARD_SENTINEL_ENV, TEST_REAL_HOME_ENV):
             if os.environ.get(name):

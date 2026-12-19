@@ -17,18 +17,17 @@ What is run is exactly what was shown and agreed to: the commands are worked out
 Every command names its profile with ``-p``. Hermes gives a command that names none the
 profile the person last chose with ``hermes profile use``, so a bare ``hermes model`` would
 set the model of that profile, not of the one asked for, and a bare ``profile create`` would
-be made from it. ``-p default`` is the launch profile here: a named one is refused below.
+be made from it. ``-p default`` is the launch profile here: Diaktoros refuses to start from a
+named one (``config.launch``, #2944).
 
 Both commands need a person at a terminal, so this is offered only when the wizard is asking
 questions. Whether the profile can review afterwards is not judged here: the caller asks Hermes
 for its model again, the same way it did before.
 
 Where profiles live. Diaktoros looks for a profile under ``$HERMES_HOME/profiles`` (the launch
-profile *is* the Hermes home, ``config.profile_dir``). Hermes, started from a named profile
-(``hermes -p X dk start``), has ``$HERMES_HOME`` at ``<root>/profiles/X`` and makes profiles
-under ``<root>/profiles``. The two then disagree, and a profile Hermes made would not be the
-one Diaktoros reads. So nothing is offered from a named launch profile, and after a create the
-profile is looked for where Diaktoros reads it before anything else is run.
+profile *is* the Hermes home, ``config.profile_dir``), and it refuses to run from a named launch
+profile, where Hermes's profiles would be elsewhere (#2944). After a create the profile is still
+looked for where Diaktoros reads it before anything else is run.
 """
 from __future__ import annotations
 
@@ -46,17 +45,6 @@ def commands(name: str) -> list[list[str]]:
     pick = ["-p", name, "model"]
     made = config.profile_exists(name)
     return [pick] if made else [["-p", "default", "profile", "create", name], pick]
-
-
-def _named_launch() -> str:
-    """Why Hermes's profiles are not where Diaktoros looks, or ``""``."""
-    home = config.home()
-    if home.parent.name != "profiles":
-        return ""
-    return (f"   Diaktoros was started from a named Hermes profile ({home.name}). It looks for "
-            f"profiles under {config.profiles_root()}, and Hermes would make this one under "
-            f"{home.parent}, so the two would not be the same profile.\n   Start it from the "
-            "default profile instead: `hermes -p default dk start`.")
 
 
 def _run(hermes: str, step: list[str]) -> str:
@@ -78,9 +66,6 @@ def set_up(name: str, again="") -> bool:
     if not NAME.fullmatch(name):
         print("   A profile's name is lowercase letters, digits, - and _, starting with a letter "
               "or digit.")
-        return False
-    if nested := _named_launch():
-        print(nested)
         return False
     steps = commands(name)                                   # once: what is shown is what runs
     shown = [f"hermes {' '.join(step)}" for step in steps]

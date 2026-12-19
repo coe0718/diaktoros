@@ -53,7 +53,6 @@ class Profile(Loops):
     def said_no(self, again, answer=lambda _: "n") -> str:
         out = io.StringIO()
         with mock.patch.object(start_profile.config, "profile_exists", return_value=True), \
-                mock.patch.object(start_profile, "_named_launch", return_value=""), \
                 mock.patch.object(start_profile.cli_common, "_hermes_bin", return_value="hermes"), \
                 mock.patch("builtins.input", side_effect=answer), contextlib.redirect_stdout(out):
             self.assertFalse(start_profile.set_up("fixer", again))

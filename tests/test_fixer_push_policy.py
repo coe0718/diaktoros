@@ -104,7 +104,7 @@ class FixerPushPolicyTests(unittest.TestCase):
         ctx.setup(parser)
         args = parser.parse_args(["fixer-push", "--loop", "one", "--enable",
                                   "--acknowledge-pr-race"])
-        self.assertIs(args.func, cli.cmd_fixer_push)
+        self.assertIs(args.func.__wrapped__, cli.cmd_fixer_push)
         for argv in (["fixer-push", "--enable"], ["fixer-push", "--loop", "one"],
                      ["fixer-push", "--loop", "one", "--enable", "--disable"]):
             with self.subTest(argv=argv), redirect_stdout(io.StringIO()), \

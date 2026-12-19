@@ -829,7 +829,7 @@ class RegistrationTests(unittest.TestCase):
         parser = argparse.ArgumentParser()
         captured["setup"](parser)
         args = parser.parse_args(["selftest", "--loop", "demo", "--pr", "7", "--live-turn"])
-        self.assertIs(args.func, cli.cmd_selftest)
+        self.assertIs(args.func.__wrapped__, cli.cmd_selftest)
         # No selftest-only default: None means "the loop's reviewer turn budget" (#49).
         self.assertEqual((args.pr, args.live_turn, args.no_model, args.timeout), (7, True, False, None))
         with mock.patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):

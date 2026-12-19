@@ -51,6 +51,7 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
+from diaktoros.config import launch  # noqa: E402
 from diaktoros import config, gh, state as state_mod  # noqa: E402
 from diaktoros.config import host_guards
 from diaktoros.util import human
@@ -457,6 +458,7 @@ def sweep(loop: dict, dry: bool, quiet: bool) -> int:
 
 
 def main() -> None:
+    launch.refuse_entry("cleanup")
     ap = argparse.ArgumentParser(description="Reclaim local disk for finished PRs")
     ap.add_argument("--loop", help="loop id")
     ap.add_argument("--all", action="store_true", help="every configured loop (sweep only)")

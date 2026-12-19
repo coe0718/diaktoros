@@ -125,6 +125,32 @@ _COMMANDS = (
 )
 
 
+def _refusing_named_launch(func):
+    """``func`` behind the named-launch refusal (#2944, ``config.launch``): started from a named
+    Hermes profile, a command prints what to run instead and exits 2 before it does anything."""
+    def run(args) -> int:  # noqa: ANN001
+        from .. import config
+        from ..config import launch
+        if name := launch.named(config.home()):
+            print(launch.refusal(name))
+            return 2
+        return func(args)
+    run.__wrapped__ = func
+    return run
+
+
+def _guard(parser) -> None:  # noqa: ANN001
+    """Put every command of ``parser``, its subcommands' too, behind the named-launch refusal."""
+    import argparse
+    func = parser.get_default("func")
+    if func is not None and not hasattr(func, "__wrapped__"):
+        parser.set_defaults(func=_refusing_named_launch(func))
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for child in {id(p): p for p in action.choices.values()}.values():
+                _guard(child)
+
+
 def register_cli(ctx, settings: dict | None = None) -> None:
     """Wire ``hermes diaktoros`` and its short name ``hermes dk`` (``hermes review-loop`` went in
     v0.6.0, #1089).
@@ -159,6 +185,7 @@ def register_cli(ctx, settings: dict | None = None) -> None:
         cli_install.add_init(sub, d, both)
         for add in _COMMANDS:                          # the rest, in help order
             add(sub)
+        _guard(parser)                                 # a named launch is refused (#2944)
 
     summary = "Diaktoros — bounded, autonomous software maintenance: review, fix, triage"
     description = ("Configure, inspect and drive Diaktoros loops. Each loop is one JSON file under "

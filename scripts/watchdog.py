@@ -42,6 +42,7 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
+from diaktoros.config import launch  # noqa: E402
 from diaktoros import ci_event, conflict_person  # noqa: E402
 from diaktoros import escalate_pending  # noqa: E402
 from diaktoros import fix_rescue  # noqa: E402
@@ -1236,6 +1237,7 @@ def sweep_ledger(ledger: pathlib.Path, presence: pathlib.Path | None = None) -> 
 
 
 def main() -> None:
+    launch.refuse_entry("watchdog")
     ap = argparse.ArgumentParser(description="Diaktoros stall watchdog for configured loops")
     ap.add_argument("--loop", help="loop id (default: every configured loop)")
     ap.add_argument("--drain", action="store_true", help="start a queued run and print nothing else")
