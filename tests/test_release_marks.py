@@ -46,7 +46,9 @@ class Marks(unittest.TestCase):
             "\n\nReverts #1.\n", "Reverts ACME/Widgets#1  \nmore",
             # Under a template's comments, whole lines of them (review of #3186, F3).
             "<!-- example -->\nReverts #1", "<!-- what -->  <!-- why -->\n\nReverts #1\n",
-            "<!-- example:\n```\n-->\nReverts #1\n", "  <!--\nmany\nlines\n-->  \n\nReverts #1")
+            "<!-- example:\n```\n-->\nReverts #1\n", "  <!--\nmany\nlines\n-->  \n\nReverts #1",
+            "   <!-- three spaces is still a comment -->\nReverts #1", "   <!--\na\n-->\nReverts #1",
+            "<!-- a -->\rReverts #1\rmore", "<!-- a -->\t \n \t\nReverts #1")
         prose = (
             "- **F2:** `Reverts other/repo#1` is not a revert of this repository's #1.",
             "with #1, #2 `Reverts #1`, all left the changes.",
@@ -58,6 +60,13 @@ class Marks(unittest.TestCase):
             "<!-- a\nlong one -->Reverts #1", "<!-- never closed\nReverts #1\n",
             "<!-- a --> text <!-- b -->\nReverts #1", "<!-- a -->\n```\nReverts #1\n```",
             "<!-- a\nlong one --> text\nReverts #1", "<!-- a --> text\n-->\nReverts #1",
+            # Indented as code, a comment is quoted text and ends the search (F8).
+            "    <!-- sample -->\nReverts #1", "\t<!-- sample -->\nReverts #1",
+            "    <!-- a\nb -->\nReverts #1", "\t<!--\nb\n-->\nReverts #1",
+            " \t<!-- sample -->\nReverts #1",
+            # Only a line feed or a carriage return ends a line, and only spaces and tabs are blank.
+            "<!-- a -->\fReverts #1", "<!-- a -->\u2028Reverts #1", "words\x0bReverts #1",
+            "\f\nReverts #1", "<!-- a\n-->\f\nReverts #1", "<!-- a -->\f\nReverts #1",
             "Re<!-- explanation -->verts #1", "Reverts <!-- explanation -->#1",
             "Write ``<!--`` as text.\nReverts #1", "`example\nReverts #1\n`", "")
         for body in reverts:

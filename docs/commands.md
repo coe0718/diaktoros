@@ -1752,6 +1752,14 @@ while the loop is live); each loop's state directory; this plugin's route-regist
 the watchdog job's schedule and delivery target. `migrate` takes one automatically before it
 moves anything and prints the path.
 
+The files and the ledger are of one moment (#1053): while `backup` copies them, no new gate run,
+claimed run, one-shot action (`review`, a drain) or watchdog sweep starts, and what would have
+started waits for its next turn; the hold lasts as long as the copy. A delivery the gate defers
+for the copy is re-driven afterwards without spending one of its re-drives. Work that had already
+passed its check when the backup started, a watchdog sweep included, is waited for first, up to
+15 minutes; past that the backup refuses and writes nothing. A turn already running is not stopped, so an archive can
+still catch one in flight: `restore` handles that (see `restore`).
+
 The archive holds the routes' HMAC secrets, so restored hooks keep working. It is created mode
 `0600`, the command warns about it, and the secrets are never printed. It leaves out GitHub
 tokens (PATs), Hermes profiles and model logins. It never overwrites a file.
@@ -1839,7 +1847,21 @@ file is matched however the archive spells its path (`/./`, repeated slashes). A
 restore onto an install with nothing to overwrite takes no such
 backup. The files are then put back all or none: every member is first written to a temp file
 beside its target, and only when all of them are written are they swapped in; if a swap fails,
-the files already swapped are put back as they were. Route entries and the watchdog job are
+the files already swapped are put back as they were. A run the archive caught in flight
+(claimed, launching or running) is put back as uncertain, never to be replayed: it may have
+written to GitHub, a claimed one too (its worker may have launched it after the copy began). Each
+holds its seat, and nothing more runs in that seat, until you check what it wrote on GitHub and
+settle it with the `reconcile` command the report prints for it; the report then ends with
+`ACTION NEEDED` and `restore` exits `1` (#1053). The command works for such a run even with no
+launch intent on record (a claim copied before its launch): your `--acknowledge-no-live-worker`
+is taken for it, while a PID still alive on this host keeps refusing. On macOS it also carries
+`--acknowledge-native-descendants-stopped`: stop the run's native processes (or reboot) first.
+For a reviewer run whose review post was under way the watchdog also tries to read the review
+back, but only once it can prove the run's worker gone, which a restored run may never show, so
+the command is still printed for it, and unlike a lost review post it keeps its reviewer slot
+meanwhile. The report also lists a restored queue
+entry at a head the ledger already finished a run for, so you can drop it before it runs again.
+Route entries and the watchdog job are
 written after the files and are not part of that rollback: if one of those steps fails, restore
 the pre-restore archive.
 

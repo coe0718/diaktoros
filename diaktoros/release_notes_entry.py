@@ -32,7 +32,11 @@ _FIRST_BACKPORT = re.compile(r"[Bb]ackport(?:s| of) (?:([\w.-]+/[\w.-]+))?#(\d+)
 _AREA = re.compile(r"([A-Za-z][\w ./-]{0,30}?)(!?):\s")
 
 
-_COMMENT_LINE = re.compile(r"\s*(?:<!--(?:(?!-->).)*-->\s*)+\Z")
+# At most three spaces before a comment: four, or a tab, make the line indented code, which is
+# text that quotes a comment and not a comment (#3186 review F8).
+_LINE_END = re.compile(r"\r\n|\r|\n")
+_COMMENT_OPENS = re.compile(r" {0,3}<!--")
+_COMMENT_LINE = re.compile(r" {0,3}(?:<!--(?:(?!-->).)*-->[ \t]*)+\Z")
 
 
 def _first_line(body: str) -> str:
@@ -42,20 +46,21 @@ def _first_line(body: str) -> str:
     Before it, blank lines are passed over, and so are HTML comments that fill whole lines:
     a repository's pull request template opens with one, and the revert under it is real
     (#3186 review F3). That needs no Markdown reading, because nothing can precede the very
-    top: a comment there is not inside a fence or a code span. A comment that shares its last
+    top: a comment there is not inside a fence or a code span, and one indented as code is
+    not passed over, so it ends the search as the text it is. A comment that shares its last
     line with text ends the search with nothing, since that text did not begin its line."""
     comment = False
-    for line in body.splitlines():
+    for line in _LINE_END.split(body):  # not splitlines(): a form feed does not end a line
         if comment:
             end = line.find("-->")
             if end < 0:
                 continue
-            if line[end + 3:].strip():
+            if line[end + 3:].strip(" \t"):
                 return ""
             comment = False
-        elif not line.strip() or _COMMENT_LINE.match(line):
+        elif not line.strip(" \t") or _COMMENT_LINE.match(line):
             continue
-        elif line.lstrip().startswith("<!--") and "-->" not in line:
+        elif _COMMENT_OPENS.match(line) and "-->" not in line:
             comment = True
         else:
             return line

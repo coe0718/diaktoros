@@ -50,6 +50,9 @@ DIFFERENT = {
     "diaktoros/state/migrate.py::keep_left": (
         "puts back the interrupted run's own marker file, kept by ``hold``: a full disk cannot "
         "refuse a rename (#2630 review)", {"os.replace": 1}),
+    "diaktoros/state/backup_pause.py::copying": (
+        "renames a backup's copy lock into place once it is held, so no sweep removes it unheld "
+        "(#1053 review, F1); a lock, not data", {"os.rename": 1}),
     "diaktoros/run_supervisor/workers.py::WorkerLifecycle._worker_log": (
         "rotates a worker log", {"os.replace": 1}),
     "diaktoros/deps.py::prefetch_rust": ("retires and restores a dependency-cache directory",
