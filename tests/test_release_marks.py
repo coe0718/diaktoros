@@ -82,6 +82,43 @@ class Marks(unittest.TestCase):
         self.assertIn("- 2 pull requests, 2 more reverted within the range.",
                       release_notes_text.markdown(data))
 
+    def revert_of_1(self, body: str) -> tuple:
+        """#1, and #2 with ``body``: whether #2 reverts #1, and the draft's count line."""
+        self.h = History()
+        self.h.pull(1, "gate: a feature")
+        self.h.pull(2, "guide: about reverts", body=body)
+        data = release_notes.collect(LOOP, None, TAG, None, self.h.get)
+        reverts = {e["number"]: e["reverts"] for e in data["pulls"]}[2]
+        return reverts, release_notes_text.markdown(data).splitlines()[4]
+
+    def test_comments_and_fences_are_read_in_the_order_they_are_written(self):
+        whole, undone = (None, "- 2 pull requests."), (1, "- 0 pull requests, 2 more reverted "
+                                                          "within the range.")
+        cases = {
+            # Review of #3186, F2: what follows a comment did not begin the line.
+            "<!-- explanation -->Reverts #1": whole,
+            "<!-- a\nlong one -->Reverts #1": whole,
+            "<!-- a --> <!-- b -->Reverts #1": whole,
+            "Reverts #1 <!-- a note after a real mark -->": undone,
+            # F3: a fence-looking line inside a comment opens nothing.
+            "<!-- example:\n```\n-->\nReverts #1\n": undone,
+            "<!--\n~~~\nReverts #1\n-->\nsome text\n": whole,
+            "<!-- example -->\nReverts #1": undone,              # the review's control
+            # And the other way: a comment opener inside a fence is code.
+            "```\n<!--\n```\nReverts #1\n": undone,
+            "```\n<!--\nReverts #1\n```\n-->\n": whole,
+            # In a line's code span it is text, and swallows nothing after it.
+            "Write `<!--` to open one.\nReverts #1\n": undone,
+            "An odd ` then <!-- hidden\nReverts #1\n": undone,
+            "Two `spans` then <!-- hidden\nReverts #1\n-->": whole,
+            "x <!-- ` --> `y` <!-- hidden\nReverts #1\n-->": whole,   # a comment's ` opens no span
+            "<!-->\nReverts #1\n": undone,                       # the shortest comments, closed
+            "<!--->\nReverts #1\n": undone,
+        }
+        for body, expected in cases.items():
+            with self.subTest(body=body):
+                self.assertEqual(self.revert_of_1(body), expected)
+
 
 if __name__ == "__main__":
     unittest.main()
