@@ -58,6 +58,8 @@ from collections.abc import Callable
 from .. import config, drain_ack, gh
 from ..util import flock_held, iso_at, log, register_lock
 from .. import envnames
+from .pause import paused_now as _paused_now, refund_deferred as _refund_deferred
+from .pause import run_admitted as _run_admitted
 
 LEDGER = "gate-failures.json"
 PAYLOADS = "gate-failures"
@@ -78,14 +80,6 @@ REDRIVABLE = frozenset({"gate_reviewer", "gate_fixer"})
 DEFERRED = "deferred"
 
 
-def _migration() -> dict | None:
-    """The migration marker's facts, or ``None``; never raises (an unreadable check acts)."""
-    try:
-        from ..state import migrate
-        return migrate.migrating()
-    except Exception as err:  # noqa: BLE001
-        log(f"migration marker check failed: {type(err).__name__}: {err}")
-        return None
 REDRIVE_ENV = envnames.name("GATE_REDRIVE")
 # A GitHub answer about the resource, not a failure to read it.
 _FACT_ERRORS = re.compile(r"^HTTP (404|410|422)\b")
@@ -1251,16 +1245,13 @@ def run(gate: str, main: Callable[[], None]) -> None:
         signal.setitimer(signal.ITIMER_REAL, budget + backstop)
     signal.signal(signal.SIGTERM, _stopped)
     kind, exc, code = "", None, 0
-    # A migration holds the install (#431): nothing acts under names being moved. The delivery
-    # is recorded below as deferred, with its payload, and re-driven once the migration ends.
-    paused = _migration()
+    # Paused (a migration, #431; a backup's copy, #1053): nothing acts. The delivery is
+    # recorded below as deferred, with its payload, and re-driven once the pause ends.
     try:
         try:
-            if paused is not None:
+            if (paused := _run_admitted(main)) is not None:
                 print("[SILENT]")
                 kind = DEFERRED
-            else:
-                main()
         finally:
             if alarm:
                 signal.setitimer(signal.ITIMER_REAL, 0)
@@ -1522,7 +1513,8 @@ def sweep(ledger: Ledger, header: str, scripts_dir: pathlib.Path, *, cooldown_s:
         claimed = ledger.claim(
             key, me, now=time.time(), cooldown_s=cooldown_s, may_redrive=may_redrive,
             can_drive=lambda e, key=key: ((scripts_dir / f"{e.get('gate')}.py").is_file()
-                                 and (ledger.payload_dir / f"{key}.json").is_file()))
+                                 and (ledger.payload_dir / f"{key}.json").is_file()
+                                 and _paused_now() is None))   # none while paused (#1053 F3)
         if claimed is None:
             continue
         entry, drive = claimed
@@ -1530,12 +1522,13 @@ def sweep(ledger: Ledger, header: str, scripts_dir: pathlib.Path, *, cooldown_s:
             line = _corrupt_line(header, entry)
         else:
             if drive:
+                began = time.time()
                 try:
                     outcome = redrive(ledger, key, str(entry.get("gate")), scripts_dir)
                 except BaseException:
                     ledger.release(key, me, said=False)
                     raise
-                entry = ledger.current(key) or entry
+                entry = _refund_deferred(ledger, key, ledger.current(key) or entry, began)
                 if entry.get("kind") == DEFERRED and entry.get("resolved"):
                     # Held for a migration and now delivered: nothing went wrong, nothing to say.
                     ledger.release(key, me, said=True, attempts=entry.get("attempts"))

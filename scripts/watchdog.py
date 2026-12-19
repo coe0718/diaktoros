@@ -1317,16 +1317,16 @@ def notify_dead_migrate(held: dict) -> None:
                   f"{type(exc).__name__}: {exc}", flush=True)
 
 
-def paused_by_migrate(args: argparse.Namespace) -> bool:
-    """Whether a migration holds the install (#431), saying so once per run (not on a drain).
-    A migrate that died holding it also sends its observer notice (#1077)."""
+def paused_by_migrate(args: argparse.Namespace, held: dict | None) -> bool:
+    """Whether a migration (#431) or a backup's copy (#1053) holds the install, as ``held``
+    (``migrate.admitting``) says, saying so once per run (not on a drain). A migrate that died
+    holding it also sends its observer notice (#1077)."""
     from diaktoros.state import migrate
-    held = migrate.migrating()
     if held is None:
         return False
     if not args.drain:
         print(f"⏸️ Diaktoros: paused — {migrate.describe(held)}", flush=True)
-        if migrate.dead(held):
+        if not held.get("backup") and migrate.dead(held):
             notify_dead_migrate(held)
     return True
 
@@ -1334,9 +1334,16 @@ def paused_by_migrate(args: argparse.Namespace) -> bool:
 def run(args: argparse.Namespace, budget: float) -> None:
     # A migration holds the install (#431): sweeping, draining or healing now would act under
     # names being moved. Say so once per run and do nothing else; the next run after it ends
-    # re-drives what the gates deferred meanwhile.
-    if paused_by_migrate(args):
-        return
+    # re-drives what the gates deferred meanwhile. The check is held through the whole run
+    # (#1053 review round 2, F3): a backup that starts meanwhile waits for this run to end
+    # (``backup_pause.ADMIT_WAIT_S``, past the run's budget) before it copies anything.
+    from diaktoros.state import migrate
+    with migrate.admitting() as held:
+        if not paused_by_migrate(args, held):
+            _run(args, budget)
+
+
+def _run(args: argparse.Namespace, budget: float) -> None:
     # The cron job runs this with no --loop: one loop file the loader refuses (for any repo)
     # is reported by name, like any other per-loop failure, and every other loop still sweeps.
     refused: list[tuple[str, str]] = []

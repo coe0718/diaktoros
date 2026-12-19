@@ -55,10 +55,11 @@ class ClaimReads:
     """The claim methods of :class:`~diaktoros.run_supervisor.turns.ClaimAndLaunch`."""
 
     def _claim(self):
-        # A migration holds the install (#431): no run starts under names being moved. The
-        # pending rows wait where they are; the worker that finds nothing here exits as usual.
+        # A migration holds the install (#431): no run starts under names being moved, nor
+        # while a backup copies it (#1053). The pending rows wait where they are; the worker
+        # that finds nothing here exits as usual.
         from ..state import migrate
-        if migrate.migrating() is not None:
+        if migrate.paused() is not None:
             return None
         # Code older than the install never claims (#1337): a process that loaded the plugin
         # before a reinstall leaves the pending rows to a worker on the installed code.
@@ -91,9 +92,14 @@ class ClaimReads:
                     continue  # a worker spawned with another seat set never claims this row
                 if self.production_config:
                     self._claim_read_live(row, read)
-                claimed = self._claim_commit(row, read)
-                if claimed is None and read.follow_run:
-                    claimed = self._claim_followed(read.follow_run, fences)
+                # The check above was before the reads: checked again, and held through the
+                # commit, a backup that started meanwhile copies after it (#1053 review, F2).
+                with migrate.admitting() as held:
+                    if held is not None:
+                        return None
+                    claimed = self._claim_commit(row, read)
+                    if claimed is None and read.follow_run:
+                        claimed = self._claim_followed(read.follow_run, fences)
             if claimed is not None:
                 return claimed
             waits.note(self, row['id'])         # a claim read that failed backs off (#2080)
