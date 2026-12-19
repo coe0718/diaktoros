@@ -27,7 +27,6 @@ _NAMED = (re.compile(r"Merge pull request #(\d+) "), re.compile(r"\(#(\d+)\)\s*\
 # Nor is a line inside a fenced code block or an HTML comment, though it may begin in the first
 # column: an example, or a template's hint (#3186 review F1). ``_said`` removes both.
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
-_COMMENT = re.compile(r"(?s)<!--.*?(?:-->|\Z)")
 _BREAKING = re.compile(r"(?m)^BREAKING[ -]CHANGE:")
 _REVERTS = re.compile(r"(?m)^Reverts (?:([\w.-]+/[\w.-]+))?#(\d+)\b")
 _BACKPORT_OF = re.compile(r"(?m)^[Bb]ackport(?:s| of)? (?:([\w.-]+/[\w.-]+))?#(\d+)\b")
@@ -35,20 +34,58 @@ _AREA = re.compile(r"([A-Za-z][\w ./-]{0,30}?)(!?):\s")
 
 
 def _said(body: str) -> str:
-    """A description without what it only shows: fenced code blocks (``` or ~~~, closed by a
-    fence of the same character at least as long, or by the end) and HTML comments."""
-    kept, fence = [], None
+    """A description without what it only shows: fenced code blocks and HTML comments.
+
+    Read in source order, one state at a time, so that neither is mistaken inside the other
+    (#3186 review F3): a fence-looking line inside a comment opens nothing, and `<!--` inside
+    a fence is code. A fence is ``` or ~~~ at the start of a line (up to three spaces in),
+    closed by a line of the same character at least as long, or by the end. A comment runs
+    from `<!--` to `-->`, or to the end; `<!--` inside a line's `code span` is text.
+
+    What follows a comment on its own line did not begin that line, and must not come to
+    (F2): it is kept behind a space, where no mark is read."""
+    kept, fence, comment = [], None, False
     for line in body.splitlines():
-        opened = _FENCE.match(line)
-        if fence is None:
+        if fence is not None:
+            closing = _FENCE.match(line)
+            if (closing and len(closing.group(1)) >= len(fence)
+                    and not line.strip().strip(fence[0])):      # only the fence's character
+                fence = None
+            continue
+        if not comment:
+            opened = _FENCE.match(line)
             if opened:
                 fence = opened.group(1)
-            else:
-                kept.append(line)
-        elif (opened and len(opened.group(1)) >= len(fence)
-              and not line.strip().strip(fence[0])):      # only the opening fence's character
-            fence = None
-    return _COMMENT.sub("", "\n".join(kept))
+                continue
+        text, at, shifted = [], 0, comment
+        while at < len(line):
+            if comment:
+                end = line.find("-->", at)
+                if end < 0:
+                    break
+                comment, at = False, end + 3
+                continue
+            start = _opens_comment(line, at)
+            if start < 0:
+                text.append(line[at:])
+                break
+            text.append(line[at:start])
+            shifted = shifted or not "".join(text).strip()
+            comment, at = True, start + 2            # `<!-->` and `<!--->` are whole comments
+        kept.append((" " if shifted else "") + "".join(text))
+    return "\n".join(kept)
+
+
+def _opens_comment(line: str, at: int) -> int:
+    """Where the next `<!--` outside a code span starts, from ``at``; -1 when there is none.
+    A code span is counted from ``at``: a comment before it ended any that was open."""
+    code = False
+    for index in range(at, len(line)):
+        if line[index] == "`":
+            code = not code
+        elif not code and line.startswith("<!--", index):
+            return index
+    return -1
 
 
 def named(subject: str) -> int | None:
