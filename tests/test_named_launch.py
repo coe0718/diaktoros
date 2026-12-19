@@ -104,19 +104,20 @@ class NamedLaunch(unittest.TestCase):
 
     def spawned_worker(self, hermes_home: pathlib.Path) -> subprocess.CompletedProcess:
         """Run the worker the real ``Supervisor._spawn`` starts for ``hermes_home``, with the
-        argv and environment it builds (Popen captured, then the worker run to its end)."""
+        argv, environment and working directory it builds (Popen captured, then the worker run
+        to its end)."""
         from diaktoros.run_supervisor import Supervisor
         sup = Supervisor(self.root.parent / "ledger.sqlite", fixture_mode=True,
                          fixture_command=[sys.executable, "-c", "pass"], hermes_home=hermes_home)
         seen = {}
 
-        def popen(args, env=None, **_kw):
-            seen.update(args=args, env=env)
+        def popen(args, env=None, cwd=None, **_kw):
+            seen.update(args=args, env=env, cwd=cwd)
             return mock.MagicMock()
         with mock.patch("diaktoros.run_supervisor.subprocess.Popen", side_effect=popen):
             sup._spawn()
-        return subprocess.run(seen["args"], env=seen["env"], capture_output=True, text=True,
-                              timeout=120, stdin=subprocess.DEVNULL)
+        return subprocess.run(seen["args"], env=seen["env"], cwd=seen["cwd"], capture_output=True,
+                              text=True, timeout=120, stdin=subprocess.DEVNULL)
 
     def test_a_worker_for_a_symlinked_native_home_is_not_refused(self):
         # Review round 6, F10: _spawn gives the worker HOME and HERMES_HOME both set to the
@@ -155,6 +156,25 @@ class NamedLaunch(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr[-800:])
         with self.env(self.named):
             done = self.spawned_worker(self.named)
+        self.assertEqual(done.returncode, 2, done.stderr[-800:])
+        self.assertIn("named Hermes profile 'work'", done.stderr)
+
+    def test_a_worker_for_a_relative_custom_root_alias_is_not_refused(self):
+        # Review round 9, F13: HERMES_HOME=work-alias, relative to the parent's directory, was
+        # handed down as written; the worker runs in the plugin root, where it named nothing, so
+        # the handoff was ignored and the resolved home read as the profile 'work'.
+        self.native()
+        (self.root.parent / "work-alias").symlink_to(self.named, target_is_directory=True)
+        here = os.getcwd()
+        os.chdir(self.root.parent)
+        self.addCleanup(os.chdir, here)
+        with self.env(pathlib.Path("work-alias")):
+            self.assertEqual(launch.named(pathlib.Path("work-alias")), "")
+            done = self.spawned_worker(None)
+        self.assertNotIn("refused", done.stderr)
+        self.assertEqual(done.returncode, 0, done.stderr[-800:])
+        with self.env(pathlib.Path("hermes") / "profiles" / "work"):
+            done = self.spawned_worker(None)
         self.assertEqual(done.returncode, 2, done.stderr[-800:])
         self.assertIn("named Hermes profile 'work'", done.stderr)
 

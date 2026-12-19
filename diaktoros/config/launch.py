@@ -97,11 +97,13 @@ def as_launched(home: pathlib.Path) -> pathlib.Path:
 def handed_down() -> dict[str, str]:
     """What a worker's environment carries for ``native_home`` and ``as_launched``: the run
     supervisor builds it from scratch, with ``HOME`` and ``HERMES_HOME`` set to the resolved
-    launch home (``run_supervisor.workers``), so the parent's own spelling goes with it."""
+    launch home (``run_supervisor.workers``), so the parent's own spelling goes with it. Both are
+    made absolute against the parent's working directory, which the worker does not share, without
+    resolving a link or a ``..`` away (review round 9, F13: a relative alias missed its home)."""
     from .. import envnames
     from . import home
-    return {envnames.name(NATIVE_ENV): str(native_home()),
-            envnames.name(LAUNCH_ENV): str(as_launched(home()))}
+    return {envnames.name(NATIVE_ENV): str(native_home().absolute()),
+            envnames.name(LAUNCH_ENV): str(as_launched(home()).absolute())}
 
 
 def refusal(name: str) -> str:
