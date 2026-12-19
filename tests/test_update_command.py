@@ -190,7 +190,7 @@ class UpdateCommand(unittest.TestCase):
         parser = argparse.ArgumentParser()
         ctx.setup(parser)
         args = parser.parse_args(["update", "--ref", "v1"])
-        self.assertIs(args.func, cli_update.cmd_update)
+        self.assertIs(args.func.__wrapped__, cli_update.cmd_update)
 
 
 if __name__ == "__main__":

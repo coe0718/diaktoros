@@ -415,7 +415,7 @@ class Command(Fake):
     def test_the_command_is_registered(self):
         import run_tests as t
         parsed = t.parser_for({}).parse_args(["protect", "--loop", "w", "--remove"])
-        self.assertIs(parsed.func, cli_checks.cmd_protect)
+        self.assertIs(parsed.func.__wrapped__, cli_checks.cmd_protect)
 
 
 class Setup(Fake):

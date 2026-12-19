@@ -115,6 +115,8 @@ def form_int(value):
 
 
 def profiles_root() -> pathlib.Path:
+    from .launch import refuse_named
+    refuse_named(home())             # a named launch profile is refused (#2944)
     return home() / "profiles"
 
 
@@ -126,10 +128,12 @@ def profile_dir(name: str) -> pathlib.Path:
     typo into what looks like a working install.
     """
     name = str(name or "").strip()
-    return home() if name in ("", "default") else profiles_root() / name
+    root = profiles_root()           # refuses a named launch profile, default included (#2944)
+    return home() if name in ("", "default") else root / name
 
 
 def profile_exists(name: str) -> bool:
+    profiles_root()                  # a named launch is refused first, any name (#2944, F7)
     name = str(name or "").strip()
     if not name or not _PROFILE_NAME.fullmatch(name):
         return False
