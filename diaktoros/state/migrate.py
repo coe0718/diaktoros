@@ -167,11 +167,9 @@ def admitting():
         except FileNotFoundError:
             # No state directory yet, and none made here (it would leave a home with state where
             # it had none): the nearest directory there is, the home or one of its parents, is
-            # held instead, and a backup waits out each of them too (#1053 F7).
-            there = next((p for p in admission_homes() if p.is_dir()), None)
-            if there is None:
-                raise
-            fd = os.open(there, os.O_RDONLY)
+            # held instead, and a backup waits out each of them too (#1053 F7). One this
+            # process may pass through but not read is skipped, as the backup skips it (F8).
+            fd = _hold_nearest()
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
     except BlockingIOError:
         os.close(fd)
@@ -194,6 +192,18 @@ def admit() -> tuple[dict | None, contextlib.ExitStack]:
     work off, and the stack whose ``close()`` ends the hold."""
     stack = contextlib.ExitStack()
     return stack.enter_context(admitting()), stack
+
+
+def _hold_nearest() -> int:
+    """A descriptor on the first of ``admission_homes`` that is a directory this process can
+    open; ``OSError`` when there is none."""
+    for there in admission_homes():
+        if there.is_dir():
+            try:
+                return os.open(there, os.O_RDONLY)
+            except PermissionError:
+                continue               # traversable, not readable: a backup skips it too
+    raise FileNotFoundError("no directory to hold for the admission")
 
 
 def holder(info: dict | None) -> str:

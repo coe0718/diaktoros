@@ -108,18 +108,22 @@ def _wait_out_admissions() -> None:
     still writing what it starts (``migrate.admitting``); refuse the backup past
     ``ADMIT_WAIT_S`` (a gate's run is the longest of them) or when it cannot be asked. A start
     made before the state directory existed holds the home, or with no home its nearest parent,
-    instead (F7), so each of them is waited out too."""
+    instead (F7), so each of them is waited out too, but one this process may pass through and
+    not read is skipped: no start can hold it either (``migrate._hold_nearest``, F8)."""
     until = time.monotonic() + ADMIT_WAIT_S
     _wait_out(migrate.admission_path(), os.O_CREAT | os.O_RDWR, until)
     for home in migrate.admission_homes():
-        _wait_out(home, os.O_RDONLY, until)
+        _wait_out(home, os.O_RDONLY, until, unreadable_ok=True)
 
 
-def _wait_out(path, flags: int, until: float) -> None:
-    """Take ``path`` exclusive, polling until ``until``, and let it go at once."""
+def _wait_out(path, flags: int, until: float, unreadable_ok: bool = False) -> None:
+    """Take ``path`` exclusive, polling until ``until``, and let it go at once; with
+    ``unreadable_ok``, a ``path`` this process may not open is left alone."""
     try:
         fd = os.open(path, flags, 0o600)
     except OSError as exc:
+        if unreadable_ok and isinstance(exc, PermissionError):
+            return
         raise backup.BackupError(f"could not open {path} to wait for work already starting "
                                  f"({exc}); nothing was written") from exc
     try:

@@ -152,6 +152,38 @@ class NoStateYet(unittest.TestCase):
                     self.assertTrue(migrate.paused()["backup"])
 
 
+    @unittest.skipIf(os.geteuid() == 0, "root reads a directory whatever its mode")
+    def test_a_parent_that_can_be_passed_but_not_read_never_stops_a_backup(self):
+        # F8: every parent of the home was opened to wait on, so one with execute but not read
+        # permission refused every backup of an install that was fully reachable. Neither a start
+        # nor a backup can hold such a directory, so both pass it by.
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            passage = Path(tmp) / "passage"
+            (passage / "installed" / "state").mkdir(parents=True)
+            passage.chmod(0o300)
+            try:
+                with mock.patch.object(migrate, "marker_path", return_value=(
+                        passage / "installed" / "state" / "migrate.marker")):
+                    with backup_pause.copying():
+                        self.assertTrue(migrate.paused()["backup"])
+                # With no home yet, the start holds the next directory up it can read, which the
+                # backup still waits out.
+                with mock.patch.object(migrate, "marker_path", return_value=(
+                        passage / "fresh" / "state" / "migrate.marker")), \
+                        mock.patch.object(backup_pause, "ADMIT_WAIT_S", 0.3):
+                    with migrate.admitting() as held:
+                        self.assertIsNone(held)
+                        self.assertFalse((passage / "fresh").exists())
+                        with self.assertRaisesRegex(backup.BackupError, "still starting"):
+                            with backup_pause.copying():
+                                self.fail("the backup copied while an admitted start still ran")
+                    with backup_pause.copying():
+                        self.assertTrue(migrate.paused()["backup"])
+            finally:
+                passage.chmod(0o700)
+
+
 class Races(tb.Base):
     """#1053 review: the interleavings a point-in-time check let through."""
 
