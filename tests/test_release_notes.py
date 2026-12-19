@@ -60,11 +60,11 @@ class Facts(ts.Ledger):
         self.h.pull(2, "wizard: a step", labels=["enhancement", "maintainer"])
         self.h.pull(3, "no prefix here", labels=["bug"])
         self.h.pull(4, "docs: a page", labels=["documentation"])
-        self.h.pull(5, "tidy", body="BREAKING CHANGE: the flag is gone")
+        self.h.pull(5, "tidy!: the flag is gone")
         self.h.pull(6, "gate: nothing marked")
         got = {e["number"]: (e["kind"], e["area"]) for e in self.collect()["pulls"]}
         self.assertEqual(got, {1: ("breaking", "config"), 2: ("feature", "wizard"),
-                               3: ("fix", ""), 4: ("docs", "docs"), 5: ("breaking", ""),
+                               3: ("fix", ""), 4: ("docs", "docs"), 5: ("breaking", "tidy"),
                                6: ("other", "gate")})
 
     def test_a_revert_is_paired_with_what_it_reverts_and_a_backport_is_marked(self):
