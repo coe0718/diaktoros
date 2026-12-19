@@ -23,7 +23,8 @@ def named(home: pathlib.Path) -> str:
       it resolves to ``<native>/profiles/<name>``. So an alias inside the root to a profile is
       named (review F9), and a native home that is itself a symlink stays default whatever its
       target is called (review F10);
-    - any other home is a custom root, read as written: ``<root>/profiles/<name>`` is named.
+    - any other home is a custom root, read as written once its ``..`` are applied as the OS
+      applies them (``layout_home``): ``<root>/profiles/<name>`` is named (review round 8, F11).
 
     Hermes's deleted-profile tombstones (``profiles/.deleted``) are not profiles. In a worker the
     run supervisor started, ``home`` is read as its parent spelled it (``as_launched``)."""
@@ -31,10 +32,32 @@ def named(home: pathlib.Path) -> str:
     try:
         parts = home.resolve().relative_to(native_home().resolve()).parts
     except ValueError:
-        parts = (home.parent.name, home.name)
+        spelled = layout_home(home)
+        parts = (spelled.parent.name, spelled.name)
     if len(parts) == 2 and parts[0] == "profiles" and not parts[1].startswith("."):
         return parts[1]
     return ""
+
+
+def layout_home(home: pathlib.Path) -> pathlib.Path:
+    """``home`` with its ``..`` applied as the OS applies them, as Hermes's
+    ``hermes_constants._apply_pardir`` does before it reads a profile layout: on POSIX a ``..``
+    after a symlink climbs the link's target, and any other ``..`` drops the component before it,
+    which keeps the spelling of a symlinked root; Windows collapses them lexically. Unchanged
+    with no ``..``. So ``<root>/profiles/x/../work`` is the profile ``work``."""
+    import os
+    spelled = str(home)
+    if os.pardir not in home.parts or "\0" in spelled:
+        return home
+    if os.name == "nt":
+        return pathlib.Path(os.path.normpath(spelled))
+    path = os.sep
+    for part in (spelled if os.path.isabs(spelled) else os.path.join(os.getcwd(), spelled)).split(os.sep):
+        if part == os.pardir:
+            path = os.path.dirname(os.path.realpath(path) if os.path.islink(path) else path)
+        elif part and part != os.curdir:
+            path = os.path.join(path, part)
+    return pathlib.Path(path)
 
 
 NATIVE_ENV = "LAUNCH_NATIVE_HOME"  # read through envnames: DIAKTOROS_ or the old prefix

@@ -167,6 +167,48 @@ class NamedLaunch(unittest.TestCase):
         self.assertEqual(launch.named(self.named), "work")
         self.assertEqual(launch.named(alias), "")
 
+    def test_a_custom_root_profile_spelled_with_dot_dot_is_named(self):
+        # Review round 8, F11: <root>/profiles/x/../work was read as written, its parent "..",
+        # so every guard passed it, and the App gate dropped a delivery silently. Hermes applies
+        # the ".." first, as the OS does (a ".." after a symlink climbs the link's target).
+        self.native()
+        (self.root / "profiles" / "x").mkdir()
+        link = self.root / "link"
+        link.symlink_to(self.root / "profiles" / "x", target_is_directory=True)
+        dotted = self.root / "profiles" / "x" / ".." / "work"
+        for home, name in ((dotted, "work"), (link / ".." / "work", "work"),
+                           (self.named / "sub" / "..", "work"),
+                           (self.root / "profiles" / "work" / "..", ""),
+                           (self.root / "other" / ".." / "custom", "")):
+            with self.subTest(home=str(home)):
+                self.assertEqual(launch.named(home), name)
+                self.agrees_with_hermes(self.root.parent / "user" / ".hermes", home)
+        done = self.run_entry([str(ROOT / "scripts" / "gate_app.py")], dotted, stdin="{}")
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn("named Hermes profile 'work'", done.stderr)
+        self.assertNotIn("[SILENT]", done.stdout)
+        custom = self.root.parent / "elsewhere"
+        custom.mkdir()
+        control = self.run_entry([str(ROOT / "scripts" / "gate_app.py")],
+                                 self.root / ".." / "elsewhere", stdin="{}")
+        self.assertEqual((control.returncode, control.stdout), (0, "[SILENT]\n"), control.stderr)
+
+    def test_a_handed_down_home_counts_only_where_it_resolves_to_the_launch_home(self):
+        # Review round 8, F12: the handoff (as_launched) may only respell the worker's own home.
+        # One resolving anywhere else is ignored, so it cannot pass a named launch as default.
+        from diaktoros import envnames
+        alias = self.root.parent / "work-alias"
+        alias.symlink_to(self.named, target_is_directory=True)
+        handed = envnames.name(launch.LAUNCH_ENV)
+        with mock.patch.dict(os.environ, {handed: str(self.root)}):
+            self.assertEqual(launch.named(self.named), "work")
+            done = self.run_entry([str(ROOT / "scripts" / "gate_app.py")], self.named, stdin="{}")
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn("named Hermes profile 'work'", done.stderr)
+        with mock.patch.dict(os.environ, {handed: str(alias)}):
+            self.assertEqual(launch.named(self.named), "")
+            self.assertEqual(launch.named(self.root / "profiles" / "x"), "x")
+
     def test_profile_lookups_refuse_a_named_launch_default_included(self):
         # What a gate or a spawned worker resolves through: refused, with what to run instead.
         with self.env(self.named):
