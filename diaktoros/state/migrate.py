@@ -144,10 +144,12 @@ def admission_path() -> pathlib.Path:
     return marker_path().with_name(ADMISSION_LOCK)
 
 
-def admission_home() -> pathlib.Path:
+def admission_homes() -> list[pathlib.Path]:
     """What a start holds instead of ``admission_path`` while the state directory does not exist:
-    the home it would be made in. A first backup makes that directory, so it waits out both."""
-    return marker_path().parent.parent
+    the first of these that is a directory, the home it would be made in or, with no home yet,
+    the nearest parent. A first backup makes them, so it waits out every one (review F7)."""
+    home = marker_path().parent.parent
+    return [home, *home.parents]
 
 
 @contextlib.contextmanager
@@ -164,8 +166,12 @@ def admitting():
             fd = os.open(admission_path(), os.O_CREAT | os.O_RDWR, 0o600)
         except FileNotFoundError:
             # No state directory yet, and none made here (it would leave a home with state where
-            # it had none): the home itself is held, which a backup waits out too (#1053 F7).
-            fd = os.open(admission_home(), os.O_RDONLY)
+            # it had none): the nearest directory there is, the home or one of its parents, is
+            # held instead, and a backup waits out each of them too (#1053 F7).
+            there = next((p for p in admission_homes() if p.is_dir()), None)
+            if there is None:
+                raise
+            fd = os.open(there, os.O_RDONLY)
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
     except BlockingIOError:
         os.close(fd)

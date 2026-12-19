@@ -133,19 +133,23 @@ class NoStateYet(unittest.TestCase):
     def test_a_first_backup_waits_out_an_admission_made_before_the_state_directory(self):
         # F7: admitted with no state directory, a start held no lock; a first backup made the
         # directory, took the admission lock at once and copied while that start still ran.
+        # Round 6: the same with no home either (a fresh HERMES_HOME, the loop configured
+        # elsewhere), where holding the home itself could not be done.
         import tempfile
-        with tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.object(migrate, "marker_path",
-                                  return_value=Path(tmp) / "state" / "migrate.marker"), \
-                mock.patch.object(backup_pause, "ADMIT_WAIT_S", 0.3):
-            with migrate.admitting() as held:
-                self.assertIsNone(held)
-                self.assertEqual(os.listdir(tmp), [])
-                with self.assertRaisesRegex(backup.BackupError, "still starting"):
-                    with backup_pause.copying():
-                        self.fail("the backup copied while an admitted start still ran")
-            with backup_pause.copying():
-                self.assertTrue(migrate.paused()["backup"])
+        for home in ("", "fresh-home/nested"):
+            with self.subTest(home=home or "the home exists"), \
+                    tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(migrate, "marker_path", return_value=(
+                        Path(tmp) / home / "state" / "migrate.marker")), \
+                    mock.patch.object(backup_pause, "ADMIT_WAIT_S", 0.3):
+                with migrate.admitting() as held:
+                    self.assertIsNone(held)
+                    self.assertEqual(os.listdir(tmp), [])
+                    with self.assertRaisesRegex(backup.BackupError, "still starting"):
+                        with backup_pause.copying():
+                            self.fail("the backup copied while an admitted start still ran")
+                with backup_pause.copying():
+                    self.assertTrue(migrate.paused()["backup"])
 
 
 class Races(tb.Base):

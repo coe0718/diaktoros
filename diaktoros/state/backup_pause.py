@@ -107,10 +107,12 @@ def _wait_out_admissions() -> None:
     """Wait until no start that passed its pause check before this backup's lock went up is
     still writing what it starts (``migrate.admitting``); refuse the backup past
     ``ADMIT_WAIT_S`` (a gate's run is the longest of them) or when it cannot be asked. A start
-    made before the state directory existed holds the home instead (F7), so both are waited out."""
+    made before the state directory existed holds the home, or with no home its nearest parent,
+    instead (F7), so each of them is waited out too."""
     until = time.monotonic() + ADMIT_WAIT_S
     _wait_out(migrate.admission_path(), os.O_CREAT | os.O_RDWR, until)
-    _wait_out(migrate.admission_home(), os.O_RDONLY, until)
+    for home in migrate.admission_homes():
+        _wait_out(home, os.O_RDONLY, until)
 
 
 def _wait_out(path, flags: int, until: float) -> None:
