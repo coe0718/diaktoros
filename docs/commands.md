@@ -705,7 +705,11 @@ What it reads, and what it says:
   published release, a prerelease, a draft or only a tag, and that the target is not a release.
 - **Kinds** come from explicit marks only: a `breaking` label or `!:` in the title; then the
   `enhancement`, `bug` and `documentation` labels. A description is never read for a
-  breaking change.
+  breaking change. With no kind label, a short fixed list of title prefixes decides, and the
+  line says so: `docs:` is documentation, `fix:` a fix, `feat:` a feature, and `tests:`,
+  `ci:`, `lint:`, `ruff:`, `refactor:`, `chore:` or a title beginning `Split ` are internal
+  changes, which are listed in full inside a block to open. A label always wins. An area
+  drops a leading `hermes dk `, and a longer area joins the one its first word names.
 - **What a description is read for** is its first line of text alone (blank lines and a
   template's HTML comments above it are passed over), and only when that line is the whole
   reference: `Reverts #N` or `Reverts owner/name#N`, as GitHub's Revert button writes
@@ -717,9 +721,12 @@ What it reads, and what it says:
   changes. A change whose revert was itself reverted stands, and is counted. A backport is
   marked as one. `owner/name#N` in another repository is not this
   repository's `#N`.
-- **Who made it,** with the evidence: an agent is one of the loop's own accounts, or a pull
-  request the ledger records the loop's issue fixer opening; a bot is what GitHub marks one;
-  any other author is a person; no author read is unattributed. The loop's turns on each pull
+- **Who made it,** with the evidence: an agent is one of the loop's own accounts, a pull
+  request the ledger records the loop's issue fixer opening, or one labelled `agent-authored`;
+  a bot is what GitHub marks one. Any other author is an account, not a person: one of the
+  loop's maintainers (or the repository's owner) is a maintainer's account, which may be the
+  maintainer or an agent working as them; anyone else is an outside contributor, named at
+  the top; no author read is unattributed. The loop's turns on each pull
   request are counts from the ledger. No review, finding or prompt text leaves it.
 - **Gaps** lists everything that could not be read: a page that failed, a commit whose pull
   request could not be asked about, a release that could not be read, a missing or older

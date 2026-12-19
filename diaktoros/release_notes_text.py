@@ -12,8 +12,22 @@ from collections import Counter
 from .release_notes_entry import KINDS
 
 HEADINGS = {"breaking": "Breaking changes", "feature": "Features", "fix": "Fixes",
-            "docs": "Documentation", "other": "Other changes"}
-WHO = {"agent": "Agents", "human": "People", "bot": "Bots", "unattributed": "Unattributed"}
+            "docs": "Documentation", "internal": "Internal changes", "other": "Other changes"}
+# Who made a change: its heading, and how the announcement says it.
+WHO = {"agent": ("The loop's agents", "by the loop's agents"),
+       "marked": ("Agent-marked", "marked agent-authored"),
+       "bot": ("Bots", "by bots"),
+       "maintainer": ("Maintainers' accounts", "under maintainers' accounts"),
+       "outside": ("Outside contributors", "by outside contributors"),
+       "unattributed": ("Unattributed", "unattributed")}
+FOLDED = "internal"       # listed in full, inside a block a reader opens
+ONE = {"breaking": "breaking change", "feature": "feature", "fix": "fix",
+       "docs": "documentation", "internal": "internal change", "other": "other change"}
+
+
+def _count(kind: str, n: int) -> str:
+    """"1 fix", "2 fixes": a kind's count as a phrase."""
+    return f"{n} {ONE[kind] if n == 1 else HEADINGS[kind].lower()}"
 SEATS = (("reviewer", "review"), ("fixer", "fix"), ("adjudicator", "ruling"))
 AREA_MIN = 2
 
@@ -59,7 +73,32 @@ def _line(entry: dict) -> str:
     if entry["restored"]:
         notes.append("reverted by " + ", ".join(f"#{n}" for n in entry["restored"])
                      + ", which was reverted in turn: it stands")
+    if entry["kind_by_title"]:
+        notes.append("kind from its title")
     return f"- {entry['title']} ([#{entry['number']}]({entry['url']})) · " + " · ".join(notes)
+
+
+def _summary(changes: list) -> list:
+    """The header's counts, each a count of the lines below: by kind, how many kinds came
+    from a title, the loop's turns on these pull requests, and who to thank."""
+    kinds = Counter(e["kind"] for e in changes)
+    out = []
+    if changes:
+        out.append("- By kind: " + ", ".join(_count(k, kinds[k]) for k in KINDS if kinds[k]) + ".")
+    titled = sum(e["kind_by_title"] for e in changes)
+    if titled:
+        out.append(f"- {titled} of these had no kind label and {'were' if titled != 1 else 'was'} "
+                   "sorted by the title's prefix; each says so.")
+    turns = Counter()
+    for entry in changes:
+        turns.update(entry["turns"])
+    seats = [f"{turns[seat]} {word}" for seat, word in SEATS if turns[seat]]
+    if seats:
+        out.append(f"- Loop turns on these: {', '.join(seats)}.")
+    outside = sorted({e["author"] for e in changes if e["who"] == "outside"})
+    if outside:
+        out.append("- Outside contributors: " + ", ".join(f"@{name}" for name in outside) + ".")
+    return out
 
 
 def markdown(data: dict) -> str:
@@ -69,25 +108,36 @@ def markdown(data: dict) -> str:
            f"- {len(changes)} pull request{'s' * (len(changes) != 1)}"
            + (f", {len(undone)} more reverted within the range" if undone else "")
            + (f", {len(data['direct'])} direct commit{'s' * (len(data['direct']) != 1)}"
-              if data["direct"] else "") + "."]
+              if data["direct"] else "") + ".", *_summary(changes)]
     for kind in KINDS:
         rows = [e for e in changes if e["kind"] == kind]
         if not rows:
             continue
         # An area is a sub-heading only when AREA_MIN pull requests of the kind share it: a
         # title's prefix is often one of a kind, and a heading per pull request divides nothing.
-        shared = Counter(e["area"] for e in rows if e["area"])
+        # A longer area whose first word is itself an area here joins it ("desktop retry").
+        exact = {e["area"] for e in rows}
 
-        def under(entry: dict, shared=shared) -> str:
-            return entry["area"] if shared[entry["area"]] >= AREA_MIN else ""
+        def home(area: str, exact=exact) -> str:
+            first = area.split(" ")[0]
+            return first if first != area and first in exact else area
+        shared = Counter(home(e["area"]) for e in rows if e["area"])
+
+        def under(entry: dict, shared=shared, home=home) -> str:
+            return home(entry["area"]) if shared[home(entry["area"])] >= AREA_MIN else ""
         rows.sort(key=lambda e: (under(e) == "", under(e), e["number"]))
         out += ["", f"## {HEADINGS[kind]} ({len(rows)})"]
+        if kind == FOLDED:
+            out += ["<details><summary>Tests, CI, lint and refactors: open to list them"
+                    "</summary>", ""]
         last, headed = None, any(under(e) for e in rows)
         for entry in rows:
             if headed and under(entry) != last:
                 last = under(entry)
                 out += ["", f"### {last or 'other'}"]
             out.append(_line(entry))
+        if kind == FOLDED:
+            out += ["", "</details>"]
     if undone:
         out += ["", f"## Reverted within the range ({len(undone)})"]
         out += [_line(e) + (f" · reverted by #{e['reverted_by']}" if e["reverted_by"] else "")
@@ -100,7 +150,7 @@ def markdown(data: dict) -> str:
                 + ("" if c["checked"] else " · not checked for a pull request")
                 for c in data["direct"]]                    # as they landed, newest first
     out += ["", "## Who made the changes"]
-    for who, heading in WHO.items():
+    for who, (heading, _said) in WHO.items():
         rows = [e for e in changes if e["who"] == who]
         if rows:
             names = Counter(e["author"] or "?" for e in rows)
@@ -118,8 +168,8 @@ def announce(data: dict) -> str:
     changes, _undone = split(data)
     kinds = Counter(e["kind"] for e in changes)
     who = Counter(e["who"] for e in changes)
-    parts = [f"{kinds[k]} {HEADINGS[k].lower()}" for k in KINDS if kinds[k]]
-    made = [f"{who[w]} by {WHO[w].lower()}" for w in WHO if who[w]]
+    parts = [_count(k, kinds[k]) for k in KINDS if kinds[k]]
+    made = [f"{who[w]} {WHO[w][1]}" for w in WHO if who[w]]
     lines = [f"{data['repo']}: {len(changes)} pull request{'s' * (len(changes) != 1)} "
              f"since {data['since']['tag']}" + (f" ({', '.join(parts)})" if parts else "") + ".",
              ("Made: " + ", ".join(made) + ".") if made else "",

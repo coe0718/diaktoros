@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import pathlib
+import re
 import sys
 import unittest
 
@@ -101,6 +102,92 @@ class Marks(unittest.TestCase):
         text = release_notes_text.markdown(data)
         self.assertIn("· backport of other/repo#7\n", text)
         self.assertRegex(text, r"- gate: two .* · backport\n")
+
+
+class TitleKindsAndAreas(unittest.TestCase):
+    """The second cut of #3154, from the first real run: 105 of 237 pull requests had no kind
+    label, docs PRs sat under Other, and one area had two headings."""
+
+    def setUp(self):
+        self.h = History()
+
+    def notes(self) -> tuple[dict, str]:
+        data = release_notes.collect(LOOP, None, TAG, None, self.h.get)
+        return data, release_notes_text.markdown(data)
+
+    def test_with_no_kind_label_the_titles_prefix_decides_and_the_line_says_so(self):
+        titles = {1: "docs: a page", 2: "Doc: another", 3: "fix: a bug", 4: "feat: a thing",
+                  5: "tests: a guard", 6: "CI: a job", 7: "ruff: a rule", 8: "refactor: tidy",
+                  9: "Split gate.main into named steps", 10: "gate: no known prefix",
+                  11: "Splitting hairs", 12: "chore!: a breaking chore"}
+        for number, title in titles.items():
+            self.h.pull(number, title)
+        self.h.pull(13, "docs: labelled a feature", labels=["enhancement"])      # a label wins
+        self.h.pull(14, "tests: labelled a fix", labels=["bug"])
+        data, text = self.notes()
+        got = {e["number"]: (e["kind"], e["kind_by_title"]) for e in data["pulls"]}
+        self.assertEqual(got, {
+            1: ("docs", True), 2: ("docs", True), 3: ("fix", True), 4: ("feature", True),
+            5: ("internal", True), 6: ("internal", True), 7: ("internal", True),
+            8: ("internal", True), 9: ("internal", True), 10: ("other", False),
+            11: ("other", False), 12: ("breaking", False),
+            13: ("feature", False), 14: ("fix", False)})
+        self.assertIn("- By kind: 1 breaking change, 2 features, 2 fixes, 2 documentation, "
+                      "5 internal changes, 2 other changes.", text)
+        self.assertIn("- 9 of these had no kind label and were sorted by the title's prefix; "
+                      "each says so.", text)
+        self.assertEqual(text.count(" · kind from its title\n"), 9)
+        for heading in ("Breaking changes (1)", "Features (2)", "Fixes (2)", "Documentation (2)",
+                        "Internal changes (5)", "Other changes (2)"):     # the summary's counts
+            self.assertEqual(text.count(f"\n## {heading}\n"), 1, heading)
+        self.assertRegex(text, r"- docs: a page .* · kind from its title\n")
+        self.assertNotRegex(text, r"- docs: labelled a feature .* kind from its title")
+
+    def test_internal_changes_are_listed_in_full_inside_a_block_to_open(self):
+        self.h.pull(1, "tests: a guard")
+        self.h.pull(2, "tests: another")
+        self.h.pull(3, "gate: a change", labels=["enhancement"])
+        text = self.notes()[1]
+        block = text.split("## Internal changes (2)\n")[1].split("\n## ")[0]
+        self.assertTrue(block.startswith("<details><summary>Tests, CI, lint and refactors: open "
+                                         "to list them</summary>\n\n"))
+        self.assertTrue(block.rstrip().endswith("</details>"))
+        self.assertEqual(block.count("\n- "), 2)
+        self.assertEqual(text.count("<details>"), 1)              # and only that section
+        self.h.pull(4, "gate: unmarked")
+        self.h.pulls[2]["labels"] = [{"name": "bug"}]             # one left sorted by its title
+        self.assertIn("- 1 of these had no kind label and was sorted by the title's prefix; each "
+                      "says so.", self.notes()[1])
+
+    def test_one_area_has_one_heading(self):
+        for number, title in ((1, "hermes dk start: a step"), (2, "start: another"),
+                              (3, "Desktop: a view"), (4, "Desktop retry: a rule"),
+                              (5, "Desktop retry: its pair"), (6, "broker cli: one"),
+                              (7, "broker cli: two"), (8, "issue fix: alone")):
+            self.h.pull(number, title, labels=["enhancement"])
+        data, text = self.notes()
+        self.assertEqual({e["number"]: e["area"] for e in data["pulls"] if e["number"] < 3},
+                         {1: "start", 2: "start"})
+        features = text.split("## Features (8)\n")[1].split("\n## ")[0]
+        self.assertEqual(re.findall(r"^### .*|#\d+(?=\])", features, re.M),
+                         ["### broker cli", "#6", "#7", "### desktop", "#3", "#4", "#5",
+                          "### start", "#1", "#2", "### other", "#8"])
+
+    def test_the_summary_counts_the_lines_below_and_names_who_to_thank(self):
+        self.h.pull(1, "gate: a change", author="acme")           # the repository's owner
+        self.h.pull(2, "docs: a fix", author="zoe")
+        self.h.pull(3, "docs: another", author="Amy")
+        data, text = self.notes()
+        self.assertIn("- Outside contributors: @Amy, @zoe.\n", text)
+        self.assertNotIn("Loop turns", text)                      # none recorded: no line
+        self.assertIn("- Maintainers' accounts: 1 (@acme 1). Told by: the author is a "
+                      "maintainer's account: the maintainer, or an agent working as them.", text)
+        self.assertIn("Made: 1 under maintainers' accounts, 2 by outside contributors.",
+                      release_notes_text.announce(data))
+        self.h = History()
+        text = self.notes()[1]
+        self.assertNotIn("By kind", text)                         # nothing merged: no summary
+        self.assertNotIn("Outside contributors", text)
 
 
 if __name__ == "__main__":
