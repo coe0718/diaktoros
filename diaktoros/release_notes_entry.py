@@ -1,7 +1,7 @@
 """One pull request as an entry in a draft of release notes (#3154): its kind and area, what
 it reverts or backports, from explicit marks only.
 
-A kind is a label, ``BREAKING CHANGE`` in the description or ``!:`` in the title. An area is
+A kind is a label or, for a breaking change, ``!:`` in the title. An area is
 the title's prefix before its first colon. A revert or a backport names what it is of by
 ``#N`` or ``owner/name#N``, and only this repository's number is this repository's pull
 request. Nothing is inferred from wording beyond those marks.
@@ -14,9 +14,51 @@ KINDS = ("breaking", "feature", "fix", "docs", "other")
 _LABEL_KIND = {"breaking": "breaking", "breaking-change": "breaking", "enhancement": "feature",
                "feature": "feature", "bug": "fix", "documentation": "docs", "docs": "docs"}
 _NAMED = (re.compile(r"Merge pull request #(\d+) "), re.compile(r"\(#(\d+)\)\s*\Z"))
-_REVERTS = re.compile(r"\bReverts (?:([\w.-]+/[\w.-]+))?#(\d+)")
-_BACKPORT_OF = re.compile(r"\b[Bb]ackport(?:s| of)? (?:([\w.-]+/[\w.-]+))?#(\d+)")
+# A description is Markdown. Reading a mark out of one means telling prose from code spans,
+# fenced blocks and comments, and three review rounds each found another construct that fooled
+# a hand-written reader (#3186): the PR that added this command was itself listed as breaking
+# and as a revert, for explaining the marks. So a description is read in one place only, where
+# nothing needs parsing: its first line of text (``_first_line``), when that line is the whole
+# reference, as GitHub's own Revert button writes it ("Reverts owner/name#123"). Anything
+# else in a description is prose. A breaking change is marked by a label or by `!:` in the title, never by the body.
+_FIRST_REVERTS = re.compile(r"Reverts (?:([\w.-]+/[\w.-]+))?#(\d+)\.?\s*\Z")
+_FIRST_BACKPORT = re.compile(r"[Bb]ackport(?:s| of) (?:([\w.-]+/[\w.-]+))?#(\d+)\.?\s*\Z")
 _AREA = re.compile(r"([A-Za-z][\w ./-]{0,30}?)(!?):\s")
+
+
+# At most three spaces before a comment: four, or a tab, make the line indented code, which is
+# text that quotes a comment and not a comment (#3186 review F8).
+_LINE_END = re.compile(r"\r\n|\r|\n")
+_COMMENT_OPENS = re.compile(r" {0,3}<!--")
+_COMMENT_LINE = re.compile(r" {0,3}(?:<!--(?:(?!-->).)*-->[ \t]*)+\Z")
+
+
+def _first_line(body: str) -> str:
+    """A description's first line of text, as written: no stripping, so an indented or quoted
+    line is not the bare reference.
+
+    Before it, blank lines are passed over, and so are HTML comments that fill whole lines:
+    a repository's pull request template opens with one, and the revert under it is real
+    (#3186 review F3). That needs no Markdown reading, because nothing can precede the very
+    top: a comment there is not inside a fence or a code span, and one indented as code is
+    not passed over, so it ends the search as the text it is. A comment that shares its last
+    line with text ends the search with nothing, since that text did not begin its line."""
+    comment = False
+    for line in _LINE_END.split(body):  # not splitlines(): a form feed does not end a line
+        if comment:
+            end = line.find("-->")
+            if end < 0:
+                continue
+            if line[end + 3:].strip(" \t"):
+                return ""
+            comment = False
+        elif not line.strip(" \t") or _COMMENT_LINE.match(line):
+            continue
+        elif _COMMENT_OPENS.match(line) and "-->" not in line:
+            comment = True
+        else:
+            return line
+    return ""
 
 
 def named(subject: str) -> int | None:
@@ -39,7 +81,7 @@ def _ref(repo: str, match) -> tuple[str | None, int | None]:
 
 
 def entry(repo: str, pr: dict, sha: str, redact=str) -> dict:
-    raw, body = str(pr.get("title") or ""), str(pr.get("body") or "")
+    raw, first = str(pr.get("title") or ""), _first_line(str(pr.get("body") or ""))
     title = redact(raw)
     named = [str(lb.get("name") or "") for lb in pr.get("labels") or [] if isinstance(lb, dict)]
     labels = sorted(name.lower() for name in named)       # to read marks from: never returned
@@ -49,9 +91,9 @@ def entry(repo: str, pr: dict, sha: str, redact=str) -> dict:
     mark, shown = _AREA.match(raw), _AREA.match(title)
     area = shown.group(1) if shown and mark and shown.group(1) == mark.group(1) else ""
     kinds = [_LABEL_KIND[lb] for lb in labels if lb in _LABEL_KIND]
-    if "BREAKING CHANGE" in body or (mark and mark.group(2)):
+    if mark and mark.group(2):
         kinds.append("breaking")
-    reverts_ref, reverts = _ref(repo, _REVERTS.search(body))
+    reverts_ref, reverts = _ref(repo, _FIRST_REVERTS.match(first))
     backport = "backport" in labels or bool(re.search(r"\bbackport\b", raw, re.I))
     user = pr.get("user") or {}
     return {"number": int(pr["number"]), "title": title, "sha": sha,
@@ -66,7 +108,7 @@ def entry(repo: str, pr: dict, sha: str, redact=str) -> dict:
             # titles that differ only in a secret are one title once redacted (review F5).
             "raw_title": raw,
             "backport": backport,
-            "backport_of": _ref(repo, _BACKPORT_OF.search(body))[0] if backport else None,
+            "backport_of": _ref(repo, _FIRST_BACKPORT.match(first))[0] if backport else None,
             "reverted_by": None, "restored": [], "cancels": False}
 
 
