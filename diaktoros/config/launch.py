@@ -25,7 +25,9 @@ def named(home: pathlib.Path) -> str:
       target is called (review F10);
     - any other home is a custom root, read as written: ``<root>/profiles/<name>`` is named.
 
-    Hermes's deleted-profile tombstones (``profiles/.deleted``) are not profiles."""
+    Hermes's deleted-profile tombstones (``profiles/.deleted``) are not profiles. In a worker the
+    run supervisor started, ``home`` is read as its parent spelled it (``as_launched``)."""
+    home = as_launched(home)
     try:
         parts = home.resolve().relative_to(native_home().resolve()).parts
     except ValueError:
@@ -50,11 +52,33 @@ def native_home() -> pathlib.Path:
     return pathlib.Path.home() / (".hermes" + os.environ.get("HERMES_DATA_DIR_SUFFIX", ""))
 
 
-def handed_down() -> dict[str, str]:
-    """What a worker's environment carries for ``native_home``: the run supervisor builds it from
-    scratch, with ``HOME`` set to the launch home (``run_supervisor.workers``)."""
+LAUNCH_ENV = "LAUNCH_HOME"  # read through envnames, as NATIVE_ENV
+
+
+def as_launched(home: pathlib.Path) -> pathlib.Path:
+    """``home`` as the run supervisor's parent spelled it, when the parent handed down a home
+    (``LAUNCH_ENV``) that resolves to the same place; else ``home``. The worker gets the resolved
+    home, and a custom default root that is an alias of ``<root>/profiles/<name>`` reads as named
+    resolved, but as its own root as written (#2944 review round 7, F10)."""
     from .. import envnames
-    return {envnames.name(NATIVE_ENV): str(native_home())}
+    handed = envnames.get(LAUNCH_ENV)
+    if handed:
+        try:
+            if pathlib.Path(handed).resolve() == home.resolve():
+                return pathlib.Path(handed)
+        except OSError:
+            pass
+    return home
+
+
+def handed_down() -> dict[str, str]:
+    """What a worker's environment carries for ``native_home`` and ``as_launched``: the run
+    supervisor builds it from scratch, with ``HOME`` and ``HERMES_HOME`` set to the resolved
+    launch home (``run_supervisor.workers``), so the parent's own spelling goes with it."""
+    from .. import envnames
+    from . import home
+    return {envnames.name(NATIVE_ENV): str(native_home()),
+            envnames.name(LAUNCH_ENV): str(as_launched(home()))}
 
 
 def refusal(name: str) -> str:

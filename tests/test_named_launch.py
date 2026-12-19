@@ -141,6 +141,23 @@ class NamedLaunch(unittest.TestCase):
         self.assertIn("run supervisor refused: Diaktoros was started from the named Hermes "
                       "profile 'work'", done.stderr)
 
+    def test_a_worker_for_a_custom_root_aliased_to_a_profile_is_not_refused(self):
+        # Review round 7, F10: a custom default root that is an alias of <root>/profiles/<name>
+        # is its own root as written, but _spawn hands the worker the resolved home, which reads
+        # as the named profile, so the worker refused every turn its parent queued.
+        self.native()
+        alias = self.root.parent / "work-alias"
+        alias.symlink_to(self.named, target_is_directory=True)
+        with self.env(alias):
+            self.assertEqual(launch.named(alias), "")
+            done = self.spawned_worker(alias)
+        self.assertNotIn("refused", done.stderr)
+        self.assertEqual(done.returncode, 0, done.stderr[-800:])
+        with self.env(self.named):
+            done = self.spawned_worker(self.named)
+        self.assertEqual(done.returncode, 2, done.stderr[-800:])
+        self.assertIn("named Hermes profile 'work'", done.stderr)
+
     def test_outside_the_native_home_a_root_is_read_as_written(self):
         # A custom root (Docker): Hermes takes <root>/profiles/<name> as written, and any other
         # HERMES_HOME as its own root, so an alias there is a root of its own, not a profile.
