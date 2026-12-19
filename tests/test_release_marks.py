@@ -163,15 +163,19 @@ class TitleKindsAndAreas(unittest.TestCase):
         for number, title in ((1, "hermes dk start: a step"), (2, "start: another"),
                               (3, "Desktop: a view"), (4, "Desktop retry: a rule"),
                               (5, "Desktop retry: its pair"), (6, "broker cli: one"),
-                              (7, "broker cli: two"), (8, "issue fix: alone")):
+                              (7, "broker cli: two"), (8, "issue fix: alone"),
+                              # An area really named "other" is not the heading over the
+                              # pull requests that share none (review of #3187, F2).
+                              (9, "other: a"), (10, "other thing: b"), (11, "standalone")):
             self.h.pull(number, title, labels=["enhancement"])
         data, text = self.notes()
         self.assertEqual({e["number"]: e["area"] for e in data["pulls"] if e["number"] < 3},
                          {1: "start", 2: "start"})
-        features = text.split("## Features (8)\n")[1].split("\n## ")[0]
+        features = text.split("## Features (11)\n")[1].split("\n## ")[0]
         self.assertEqual(re.findall(r"^### .*|#\d+(?=\])", features, re.M),
                          ["### broker cli", "#6", "#7", "### desktop", "#3", "#4", "#5",
-                          "### start", "#1", "#2", "### other", "#8"])
+                          "### other", "#9", "#10", "### start", "#1", "#2",
+                          "### (no shared area)", "#8", "#11"])
 
     def test_the_summary_counts_the_lines_below_and_names_who_to_thank(self):
         self.h.pull(1, "gate: a change", author="acme")           # the repository's owner

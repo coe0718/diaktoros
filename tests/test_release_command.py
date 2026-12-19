@@ -231,7 +231,8 @@ class Command(ts.Ledger):
         text = self.run_cli("--since", TAG)[1]
         features = text.split("## Features (6)\n")[1].split("\n## ")[0]
         self.assertEqual(re.findall(r"^### .*|#\d+(?=\])", features, re.M),
-                         ["### wizard", "#1", "#11", "#13", "### other", "#2", "#12", "#14"])
+                         ["### wizard", "#1", "#11", "#13", "### (no shared area)", "#2", "#12",
+                          "#14"])
 
     def test_gaps_and_unmatched_commits_are_in_the_text(self):
         self.h.unlisted, self.h.unreadable = {1}, {1}

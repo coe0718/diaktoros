@@ -101,6 +101,11 @@ def _summary(changes: list) -> list:
     return out
 
 
+# The heading over a kind's pull requests that share no area. In brackets, which a title's
+# prefix cannot hold, so it is never also the name of a real area ("other: ...", #3187 F2).
+NO_AREA = "(no shared area)"
+
+
 def markdown(data: dict) -> str:
     changes, undone = split(data)
     out = [f"# Draft release notes: {data['repo']} since {data['since']['tag']}", "",
@@ -134,7 +139,7 @@ def markdown(data: dict) -> str:
         for entry in rows:
             if headed and under(entry) != last:
                 last = under(entry)
-                out += ["", f"### {last or 'other'}"]
+                out += ["", f"### {last or NO_AREA}"]
             out.append(_line(entry))
         if kind == FOLDED:
             out += ["", "</details>"]

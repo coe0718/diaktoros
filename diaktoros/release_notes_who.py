@@ -12,8 +12,8 @@ outside contributor; no login is unattributed. Nothing is inferred from a title,
 name or a commit trailer.
 
 From the ledger only counts leave: whether an issue fix opened the PR, and launched turns per
-seat on it. With no ledger, or an older one, attribution rests on the author alone and the gap
-is said.
+seat on it. With no ledger, or an older one, attribution rests on the author and the
+agent label alone, and the gap says so (#3191).
 """
 from __future__ import annotations
 
@@ -57,8 +57,8 @@ def _ledger(db, repo: str, numbers: list, gaps: list) -> tuple[set, dict]:
     if not numbers:
         return set(), {}
     if db is None or not Path(db).is_file():
-        gaps.append("no run ledger: agent work is told from the author alone, and turn "
-                    "counts are missing")
+        gaps.append(f"no run ledger: agent work is told from the author and the `{AGENT_LABEL}` "
+                    "label alone, and turn counts are missing")
         return set(), {}
     fixed, turns = set(), {}
     con = read_only(Path(db))
@@ -71,8 +71,8 @@ def _ledger(db, repo: str, numbers: list, gaps: list) -> tuple[set, dict]:
                     f"SELECT pr_number FROM issue_fixes WHERE repo=? AND kind='pr' AND "
                     f"pr_number IN ({marks})", (repo, *part))}
             except sqlite3.OperationalError:
-                gaps.append("this ledger has no issue-fix records: a PR the issue fixer "
-                            "opened is told from its author alone")
+                gaps.append("this ledger has no issue-fix records: a PR the issue fixer opened "
+                            f"is told from its author and the `{AGENT_LABEL}` label alone")
                 fixed = set()
             try:
                 for pr, seat, count in con.execute(

@@ -61,11 +61,11 @@ class Facts(ts.Ledger):
         self.h.pull(3, "no prefix here", labels=["bug"])
         self.h.pull(4, "docs: a page", labels=["documentation"])
         self.h.pull(5, "tidy", body="BREAKING CHANGE: a description is not read for one")
-        self.h.pull(6, "gate: nothing marked")
+        self.h.pull(6, "tests: nothing marked")
         got = {e["number"]: (e["kind"], e["area"]) for e in self.collect()["pulls"]}
         self.assertEqual(got, {1: ("breaking", "config"), 2: ("feature", "wizard"),
                                3: ("fix", ""), 4: ("docs", "docs"), 5: ("other", ""),
-                               6: ("other", "gate")})
+                               6: ("internal", "tests")})
 
     def test_a_revert_is_paired_with_what_it_reverts_and_a_backport_is_marked(self):
         self.h.pull(103, "fix: a bug", labels=["bug"])
@@ -229,7 +229,8 @@ class Facts(ts.Ledger):
             self.assertEqual([(e["who"], e["turns"]) for e in data["pulls"]],
                              [("agent", {}), ("outside", {})])
             self.assertEqual(data["gaps"], ["no run ledger: agent work is told from the author "
-                                            "alone, and turn counts are missing"])
+                                            "and the `agent-authored` label alone, and turn "
+                                            "counts are missing"])
         with contextlib.closing(sqlite3.connect(self.db)) as con, con:   # closed, not only committed
             con.execute("DROP TABLE issue_fixes")
         with mock.patch.object(release_notes_who, "IN_BATCH", 1):     # two reads: said once
@@ -237,7 +238,8 @@ class Facts(ts.Ledger):
         self.assertEqual([(e["number"], e["who"], e["turns"]) for e in older["pulls"]],
                          [(301, "agent", {}), (306, "outside", {"reviewer": 1})])
         self.assertEqual(older["gaps"], ["this ledger has no issue-fix records: a PR the issue "
-                                         "fixer opened is told from its author alone"])
+                                         "fixer opened is told from its author and the "
+                                         "`agent-authored` label alone"])
 
 
 if __name__ == "__main__":
