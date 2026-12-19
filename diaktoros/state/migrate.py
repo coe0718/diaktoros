@@ -38,6 +38,7 @@ from ..config import settings_form
 from .. import config, gh, state as state_mod
 from ..gate import shims as gate_shims
 from .. import envnames
+from ..util import register_lock
 from ..util import atomic_write
 
 OLD_PLUGIN = "hermes-review-loop"
@@ -88,6 +89,128 @@ def lock_path() -> pathlib.Path:
     return marker_path().with_suffix(".lock")
 
 
+def copy_locks() -> pathlib.Path:
+    """One lock file per backup copying the install, each held exclusive by its backup for the
+    copy (``backup_pause.copying``); a file no one holds is a crashed backup's, and means nothing."""
+    return marker_path().with_name("backup-copying")
+
+
+def backup_copying() -> dict | None:
+    """A copying backup's facts plus ``"backup": True`` while any backup holds its lock in
+    ``copy_locks`` (#1053), else None. A lock that cannot be asked counts as free: this check
+    never stops work on its own failure, as an unreadable gate check acts."""
+    folder = copy_locks()
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return None
+    for name in names:
+        try:
+            fd = os.open(folder / name, os.O_RDONLY)
+        except OSError:
+            continue
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                continue               # free: no backup holds it (closing releases it)
+            except BlockingIOError:
+                pass
+            except OSError:
+                continue
+            try:
+                facts = json.loads(os.pread(fd, 4096, 0) or b"{}")
+            except ValueError:
+                facts = None
+            return {**(facts if isinstance(facts, dict) else {}), "backup": True}
+        finally:
+            os.close(fd)
+    return None
+
+
+def paused() -> dict | None:
+    """What holds new work off now: the migration marker's facts (#431), else a backup copying
+    the install (#1053, ``backup_copying``); None when neither. ``describe`` words either."""
+    info = migrating()
+    return info if info is not None else backup_copying()
+
+
+ADMISSION_LOCK = register_lock("admission.lock")
+
+
+def admission_path() -> pathlib.Path:
+    """The lock every start of new work holds shared from its pause check until what it starts
+    is written (``admitting``), and a backup takes exclusive once its copy lock is up, to wait
+    out the starts already past their check (#1053 review, F2). Never removed."""
+    return marker_path().with_name(ADMISSION_LOCK)
+
+
+def admission_homes() -> list[pathlib.Path]:
+    """What a start holds instead of ``admission_path`` while the state directory does not exist:
+    the first of these that is a directory, the home it would be made in or, with no home yet,
+    the nearest parent. A first backup makes them, so it waits out every one (review F7)."""
+    home = marker_path().parent.parent
+    return [home, *home.parents]
+
+
+@contextlib.contextmanager
+def admitting():
+    """``paused()``, held true until the block ends (#1053 review, F2): a backup that starts
+    after this check waits for the block before it copies anything, so what the block starts is
+    written before the copy, never during it. A block that finds work paused starts nothing.
+    Taking the lock never stops work on its own failure, as ``backup_copying`` reads; a backup
+    holding it exclusive (only while it waits out these blocks, its copy lock already up)
+    reads as that backup's pause."""
+    fd = None
+    try:
+        try:
+            fd = os.open(admission_path(), os.O_CREAT | os.O_RDWR, 0o600)
+        except FileNotFoundError:
+            # No state directory yet, and none made here (it would leave a home with state where
+            # it had none): the nearest directory there is, the home or one of its parents, is
+            # held instead, and a backup waits out each of them too (#1053 F7). One this
+            # process may pass through but not read is skipped, as the backup skips it (F8).
+            fd = _hold_nearest()
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        fd = None
+        yield paused() or {"backup": True, "pid": None}
+        return
+    except OSError:
+        if fd is not None:
+            os.close(fd)
+        fd = None
+    try:
+        yield paused()
+    finally:
+        if fd is not None:
+            os.close(fd)               # closing the descriptor releases the lock
+
+
+def admit() -> tuple[dict | None, contextlib.ExitStack]:
+    """``admitting`` for a caller that cannot nest a ``with`` (the gate's ``run``): what holds
+    work off, and the stack whose ``close()`` ends the hold."""
+    stack = contextlib.ExitStack()
+    return stack.enter_context(admitting()), stack
+
+
+def _hold_nearest() -> int:
+    """A descriptor on the first of ``admission_homes`` that is a directory this process can
+    open; ``OSError`` when there is none."""
+    for there in admission_homes():
+        if there.is_dir():
+            try:
+                return os.open(there, os.O_RDONLY)
+            except PermissionError:
+                continue               # traversable, not readable: a backup skips it too
+    raise FileNotFoundError("no directory to hold for the admission")
+
+
+def holder(info: dict | None) -> str:
+    """Who ``paused``'s answer says holds the install: "a backup" or "a migration"."""
+    return "a backup" if isinstance(info, dict) and info.get("backup") else "a migration"
+
+
 def _running() -> bool:
     """Whether a migrate holds the lock right now (#447): the lock, not a PID, says so. The probe is
     shared, so a backup's shared hold (#2322) never passes for a migrate's exclusive one."""
@@ -120,6 +243,8 @@ def describe(info: dict | None) -> str:
     since = info.get("started")
     when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(since)) if isinstance(
         since, (int, float)) else "an unknown time"
+    if info.get("backup"):
+        return f"a backup is copying the install (pid {info.get('pid')}, since {when})"
     if not dead(info):
         return f"`migrate` is running (pid {info.get('pid')}, since {when})"
     return (f"a `migrate` started {when} did not finish (pid {info.get('pid')} is gone): its "

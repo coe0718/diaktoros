@@ -657,8 +657,8 @@ class Setup(unittest.TestCase):
                    "from diaktoros.config import install_marker\n"
                    f"with install_marker.removing({LOOP_ID!r}):\n    print('removing')\n")
 
-        def files_then_a_removal(archive, manifest):       # files are back; routes are not yet
-            done = real(archive, manifest)
+        def files_then_a_removal(archive, manifest, *settled):       # files are back; routes are not yet
+            done = real(archive, manifest, *settled)
             tried.append(subprocess.run([sys.executable, "-c", removal], capture_output=True,
                                         text=True, env=dict(os.environ), timeout=120))
             return done

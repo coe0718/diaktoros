@@ -7,7 +7,8 @@ run ends ``uncertain`` with its error starting ``UNKNOWN`` (``tag``), and from t
 
 * it holds only its own PR and head, never a slot of the reviewer seat (``SEAT_FREE``, read by
   ``_blocked`` and ``seat_holds``), so other PRs' reviews start. Every other uncertain run, a
-  worker that may still be alive included, keeps its slot as before;
+  worker that may still be alive included, keeps its slot as before, and so does one a restore
+  marked (``RESTORED``), whose worker the readback may never prove gone;
 * the watchdog reads it back on each sweep (``review_settle``) and ends it here: ``succeeded``
   with its receipt confirmed when its review shows up at the generation it was claimed for,
   nothing posted again (``failed`` and final, its receipt only ``posted``, when the PR changed
@@ -21,13 +22,23 @@ from __future__ import annotations
 import time
 
 UNKNOWN = 'review post outcome unknown: '
+# A reviewer run a restore caught in flight (``state.restore_settle``, #1053): read back like any
+# other, but it keeps its slot (#1053 review round 3, F6) — its worker is never proven gone.
+RESTORED = UNKNOWN + 'in flight when the backup was taken: restored as uncertain (#1053)'
 SETTLED_ABSENT = 'review post settled: not on the PR: '
 # Seconds every read must answer without the review, at the least, before its claim is released.
 SETTLE_AFTER_S = 30 * 60
-# The runs that keep a slot of their seat: all but a reviewer run whose review post is unknown.
-_FREE = ("({r}seat='reviewer' AND {r}state='uncertain' AND "
+# The runs read back: uncertain reviewer runs whose review post is unknown.
+_READ = ("({r}seat='reviewer' AND {r}state='uncertain' AND "
          f"substr(COALESCE({{r}}error,''),1,{len(UNKNOWN)})='{UNKNOWN}')")
-SEAT_FREE = _FREE.format(r='')
+# The runs that keep a slot of their seat: all but those read back, a restored one excepted.
+SEAT_FREE = "(" + _READ.format(r='') + f" AND COALESCE(error,'')<>'{RESTORED}')"
+
+
+def frees_seat(error) -> bool:
+    """Whether an uncertain reviewer run with ``error`` holds only its PR (``SEAT_FREE``)."""
+    error = str(error or '')
+    return error.startswith(UNKNOWN) and error != RESTORED
 
 
 def tag(receipt, error):
@@ -47,7 +58,7 @@ def held(sup, repo: str) -> list:
             "SELECT r.id,r.repo,r.pr,r.head,r.generation,x.principal_id,x.attempt,x.sent,x.created,"
             "x.absent_since FROM runs r JOIN review_receipts x ON x.run_id=r.id "
             "WHERE r.repo=? AND x.state='claimed' AND x.generation=r.generation AND "
-            "x.attempt IS NOT NULL AND " + _FREE.format(r='r.') + " ORDER BY r.updated,r.id",
+            "x.attempt IS NOT NULL AND " + _READ.format(r='r.') + " ORDER BY r.updated,r.id",
             (repo,)).fetchall()
 
 
@@ -78,7 +89,7 @@ def settle(sup, run_id: str, review_id: int | None, now: float | None = None,
     with sup._connect() as con:
         con.execute('BEGIN IMMEDIATE')
         row = con.execute("SELECT pid,state,error,seat,launch_intent,repo,pr,head FROM runs "
-                          "WHERE id=? AND " + SEAT_FREE, (run_id,)).fetchone()
+                          "WHERE id=? AND " + _READ.format(r=''), (run_id,)).fetchone()
         receipt = con.execute("SELECT x.sent,x.created,x.absent_since FROM review_receipts x "
                               "JOIN runs r ON r.id=x.run_id WHERE x.run_id=? AND "
                               "x.state='claimed' AND x.generation=r.generation",
