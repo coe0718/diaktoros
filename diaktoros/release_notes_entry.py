@@ -24,10 +24,31 @@ _NAMED = (re.compile(r"Merge pull request #(\d+) "), re.compile(r"\(#(\d+)\)\s*\
 # commit footer is written. The same words inside a sentence, a list item, a quote or code are
 # a description talking about marks: the PR that added this command was listed as breaking and
 # as a revert, for explaining them.
+# Nor is a line inside a fenced code block or an HTML comment, though it may begin in the first
+# column: an example, or a template's hint (#3186 review F1). ``_said`` removes both.
+_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
+_COMMENT = re.compile(r"(?s)<!--.*?(?:-->|\Z)")
 _BREAKING = re.compile(r"(?m)^BREAKING[ -]CHANGE:")
 _REVERTS = re.compile(r"(?m)^Reverts (?:([\w.-]+/[\w.-]+))?#(\d+)\b")
 _BACKPORT_OF = re.compile(r"(?m)^[Bb]ackport(?:s| of)? (?:([\w.-]+/[\w.-]+))?#(\d+)\b")
 _AREA = re.compile(r"([A-Za-z][\w ./-]{0,30}?)(!?):\s")
+
+
+def _said(body: str) -> str:
+    """A description without what it only shows: fenced code blocks (``` or ~~~, closed by a
+    fence of the same character at least as long, or by the end) and HTML comments."""
+    kept, fence = [], None
+    for line in body.splitlines():
+        opened = _FENCE.match(line)
+        if fence is None:
+            if opened:
+                fence = opened.group(1)
+            else:
+                kept.append(line)
+        elif (opened and len(opened.group(1)) >= len(fence)
+              and not line.strip().strip(fence[0])):      # only the opening fence's character
+            fence = None
+    return _COMMENT.sub("", "\n".join(kept))
 
 
 def named(subject: str) -> int | None:
@@ -50,7 +71,7 @@ def _ref(repo: str, match) -> tuple[str | None, int | None]:
 
 
 def entry(repo: str, pr: dict, sha: str, redact=str) -> dict:
-    raw, body = str(pr.get("title") or ""), str(pr.get("body") or "")
+    raw, body = str(pr.get("title") or ""), _said(str(pr.get("body") or ""))
     title = redact(raw)
     named = [str(lb.get("name") or "") for lb in pr.get("labels") or [] if isinstance(lb, dict)]
     labels = sorted(name.lower() for name in named)       # to read marks from: never returned
