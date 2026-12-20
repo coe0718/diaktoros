@@ -1,0 +1,300 @@
+"""Fetch one registry file onto the host, for a dependency cache (#669, #3198).
+
+The npm and Python prefetchers download what a pull request's lockfile names, so every byte
+here is chosen by a stranger. One file is fetched only when all of this holds:
+
+- **No credentials.** ``http.client`` is used directly: it reads no proxy variable and no netrc,
+  and the request carries no ``Authorization``, cookie or token, only a generic user agent.
+- **Fixed registries.** ``https`` to a host in ``HOSTS`` (exact, lower-case), on the default
+  port, with no user info. A caller narrows the list (``allowed``) and can never widen it.
+- **Public addresses only, and the checked one is the one used.** The host is resolved here,
+  every address it resolves to must be public (``public_address``), and the connection goes to
+  one of exactly those addresses, so a second lookup cannot swap in a private one. TLS is
+  verified against the host name.
+- **Every hop is checked.** Redirects are followed by hand, at most ``MAX_REDIRECTS``, and each
+  new URL passes the same checks, including its addresses.
+- **Bounded.** ``max_bytes`` caps the file (a larger ``Content-Length`` is refused before
+  reading), and ``deadline`` bounds the whole fetch, every read included.
+- **The hash must match.** ``integrity`` is a Subresource Integrity string (npm's lockfile
+  form; Python digests are converted by ``sri_from_hex``). A mismatch writes nothing.
+- **Atomic.** The file is written beside its target under a temporary name, opened without
+  following links, and renamed into place only once its hash matched.
+
+Every refusal is a ``FetchRefused`` whose reason this module wrote, never server text, so it can
+go into the seat's note and the ledger. The cache's byte cap and holds stay the caller's
+(``common.cache_cap``, ``common.hold``): pass the room left as ``max_bytes``.
+
+Under the test guard, resolving a real host and connecting anywhere but loopback both raise
+``RealNetworkError``: tests point ``_resolve`` at a loopback fake.
+"""
+from __future__ import annotations
+
+import base64
+from dataclasses import dataclass
+import hashlib
+import hmac
+import http.client
+import ipaddress
+import os
+from pathlib import Path
+import re
+import socket
+import ssl
+import time
+from urllib.parse import urljoin, urlsplit
+import uuid
+
+HOSTS = frozenset({"registry.npmjs.org", "pypi.org", "files.pythonhosted.org"})
+PORT = 443
+MAX_REDIRECTS = 3
+IO_TIMEOUT = 30.0              # the most any one connect or read may wait, within the deadline
+CHUNK = 64 * 1024
+USER_AGENT = "diaktoros-prefetch"
+_REDIRECTS = frozenset({301, 302, 303, 307, 308})
+# Strongest first: of several digests in one integrity string, the strongest supported is used.
+_ALGORITHMS = {"sha512": hashlib.sha512, "sha384": hashlib.sha384, "sha256": hashlib.sha256,
+               "sha1": hashlib.sha1}
+_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,199}\Z")
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+class FetchRefused(ValueError):
+    """The file was not fetched; ``str()`` is a short reason this module wrote."""
+
+
+@dataclass(frozen=True)
+class Integrity:
+    algorithm: str
+    digest: bytes
+
+
+def parse_integrity(sri: str) -> Integrity:
+    """The strongest supported digest in a Subresource Integrity string (``sha512-<base64>`` …).
+
+    Options after ``?`` are ignored, as the SRI spec says. Refused when no entry is a supported
+    algorithm with a digest of that algorithm's length.
+    """
+    found = {}
+    for entry in str(sri).split():
+        algorithm, _, rest = entry.partition("-")
+        algorithm = algorithm.lower()
+        if algorithm not in _ALGORITHMS or algorithm in found:
+            continue
+        try:
+            digest = base64.b64decode(rest.split("?", 1)[0], validate=True)
+        except ValueError:
+            continue
+        if len(digest) == _ALGORITHMS[algorithm]().digest_size:
+            found[algorithm] = digest
+    for algorithm in _ALGORITHMS:
+        if algorithm in found:
+            return Integrity(algorithm, found[algorithm])
+    raise FetchRefused("no usable integrity hash (sha512, sha384, sha256 or sha1)")
+
+
+def sri_from_hex(algorithm: str, hexdigest: str) -> str:
+    """A hex digest (PyPI's ``sha256``) as an integrity string; refused if it is not one."""
+    algorithm = algorithm.lower()
+    try:
+        digest = bytes.fromhex(hexdigest)
+    except (TypeError, ValueError):
+        raise FetchRefused(f"the {algorithm} digest is not hexadecimal") from None
+    if algorithm not in _ALGORITHMS or len(digest) != _ALGORITHMS[algorithm]().digest_size:
+        raise FetchRefused(f"not a {algorithm} digest")
+    return f"{algorithm}-{base64.b64encode(digest).decode()}"
+
+
+def public_address(address: str) -> bool:
+    """Whether an address is one the host may contact: globally routable and not multicast.
+
+    Loopback, private, link-local, shared (100.64/10), reserved, documentation and unspecified
+    addresses all fail ``is_global``. An IPv6 address that carries an IPv4 one (mapped, 6to4,
+    NAT64's well-known prefix) is judged as that IPv4 address.
+    """
+    try:
+        ip = ipaddress.ip_address(address.split("%", 1)[0])
+    except ValueError:
+        return False
+    if ip.version == 6:
+        embedded = ip.ipv4_mapped or ip.sixtofour
+        if embedded is None and ip in _NAT64:
+            embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        if embedded is not None:
+            ip = embedded
+    return ip.is_global and not ip.is_multicast
+
+
+def _checked_url(url: str, allowed: frozenset) -> tuple[str, str]:
+    """``(host, path)`` of a URL the fetch may request; anything else is refused."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        raise FetchRefused("not a valid URL") from None
+    if parts.scheme != "https":
+        raise FetchRefused("not an https URL")
+    if parts.username is not None or parts.password is not None or port not in (None, PORT):
+        raise FetchRefused("the URL carries user info or another port")
+    host = (parts.hostname or "").lower()
+    if host not in allowed:
+        # Never named: a host the lockfile chose is PR text, and reasons reach the seat's note.
+        raise FetchRefused("the URL's host is not an allowed registry host")
+    path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+    if not path.startswith("/") or any(ord(ch) < 33 or ord(ch) > 126 for ch in path):
+        raise FetchRefused("the URL path is not plain")
+    return host, path
+
+
+def _resolve(host: str) -> list[tuple]:
+    """``(family, sockaddr)`` for each address of ``host`` on ``PORT``: the seam tests replace."""
+    from ..config.host_guards import guard_network
+    guard_network(f"https://{host}/")       # under the test guard no real lookup happens
+    return [(family, sockaddr) for family, _kind, _proto, _name, sockaddr
+            in socket.getaddrinfo(host, PORT, type=socket.SOCK_STREAM)]
+
+
+def _addresses(host: str) -> list[tuple]:
+    """The addresses to connect to: all of ``host``'s, each one public, or a refusal."""
+    try:
+        found = _resolve(host)
+    except OSError:
+        raise FetchRefused(f"{host} did not resolve") from None
+    if not found:
+        raise FetchRefused(f"{host} did not resolve")
+    if not all(public_address(sockaddr[0]) for _family, sockaddr in found):
+        raise FetchRefused(f"{host} resolves to an address that is not public")
+    return found
+
+
+def _tls_context() -> ssl.SSLContext:
+    context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    return context
+
+
+def _left(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise FetchRefused("the fetch timed out")
+    return min(remaining, IO_TIMEOUT)
+
+
+class _Pinned(http.client.HTTPSConnection):
+    """An HTTPS connection to one of the checked addresses, TLS verified against ``host``."""
+
+    def __init__(self, host: str, addresses: list[tuple], deadline: float):
+        super().__init__(host, PORT, timeout=_left(deadline), context=_tls_context())
+        self._addresses, self._deadline = addresses, deadline
+        self.held: ssl.SSLSocket | None = None
+
+    def connect(self) -> None:
+        from ..config.host_guards import guard_network
+        for family, sockaddr in self._addresses:
+            guard_network(f"tcp://{sockaddr[0]}:{sockaddr[1]}")   # loopback only, under tests
+            sock = socket.socket(family, socket.SOCK_STREAM)
+            try:
+                sock.settimeout(_left(self._deadline))
+                sock.connect(sockaddr)
+                self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+                self.held = self.sock
+                return
+            except ssl.SSLError:
+                sock.close()
+                raise FetchRefused(f"{self.host} failed TLS verification") from None
+            except OSError:
+                sock.close()
+        raise FetchRefused(f"could not connect to {self.host}")
+
+    def close(self) -> None:
+        """Kept open: ``http.client`` closes as soon as a closing answer starts, but the body is
+        still read through this socket, each read bounded by the deadline. ``shut`` closes."""
+
+    def shut(self) -> None:
+        held, self.held = self.held, None
+        super().close()
+        if held is not None:
+            held.close()
+
+
+def _store(sock: socket.socket, response, integrity: Integrity, directory: Path, name: str,
+           max_bytes: int, deadline: float) -> Path:
+    """Write the response body to ``directory/name`` if, and only if, its hash matches.
+
+    ``sock`` is the connection's socket: each read waits no longer than the deadline allows."""
+    try:
+        declared = int(response.headers.get("Content-Length") or 0)
+    except ValueError:
+        declared = 0
+    if declared > max_bytes:
+        raise FetchRefused(f"the file is larger than the {max_bytes}-byte limit")
+    dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    part = f".{name}.{uuid.uuid4().hex}.part"
+    done = False
+    try:
+        fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
+                     dir_fd=dir_fd)
+        with os.fdopen(fd, "wb") as out:
+            digest, size = _ALGORITHMS[integrity.algorithm](), 0
+            while True:
+                sock.settimeout(_left(deadline))
+                try:
+                    chunk = response.read1(CHUNK)    # one receive: a dribble cannot outwait the deadline
+                except (OSError, http.client.HTTPException):
+                    raise FetchRefused("the download was cut off or timed out") from None
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > max_bytes:
+                    raise FetchRefused(f"the file is larger than the {max_bytes}-byte limit")
+                digest.update(chunk)
+                out.write(chunk)
+            if not hmac.compare_digest(digest.digest(), integrity.digest):
+                raise FetchRefused(f"the file's {integrity.algorithm} does not match its integrity")
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(part, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        done = True
+        return Path(directory) / name
+    finally:
+        if not done:
+            try:
+                os.unlink(part, dir_fd=dir_fd)
+            except FileNotFoundError:
+                pass
+        os.close(dir_fd)
+
+
+def fetch(url: str, integrity: str, directory: Path, name: str, *, allowed: frozenset,
+          max_bytes: int, deadline: float) -> Path:
+    """Download ``url`` to ``directory/name`` under every rule in this module's docstring.
+
+    ``allowed`` must be a subset of ``HOSTS``; ``deadline`` is a ``time.monotonic()`` value.
+    Returns the written path, or raises ``FetchRefused`` and leaves nothing behind.
+    """
+    allowed = frozenset(allowed)
+    if not allowed or not allowed <= HOSTS:
+        raise ValueError("allowed must be a non-empty subset of fetch.HOSTS")
+    wanted = parse_integrity(integrity)
+    if not _NAME.match(name) or ".." in name:
+        raise FetchRefused("not a plain file name")
+    for _hop in range(MAX_REDIRECTS + 1):
+        host, path = _checked_url(url, allowed)
+        conn, response = _Pinned(host, _addresses(host), deadline), None
+        try:
+            try:
+                conn.request("GET", path, headers={"User-Agent": USER_AGENT, "Accept": "*/*",
+                                                   "Accept-Encoding": "identity"})
+                response = conn.getresponse()
+            except (OSError, http.client.HTTPException):
+                raise FetchRefused(f"{host} did not answer") from None
+            if response.status in _REDIRECTS and response.getheader("Location"):
+                url = urljoin(url, response.getheader("Location"))
+                continue
+            if response.status != 200:
+                raise FetchRefused(f"{host} answered HTTP {response.status}")
+            return _store(conn.held, response, wanted, Path(directory), name, max_bytes, deadline)
+        finally:
+            if response is not None:
+                response.close()        # it holds the socket open until closed
+            conn.shut()
+    raise FetchRefused(f"more than {MAX_REDIRECTS} redirects")
