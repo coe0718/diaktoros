@@ -64,7 +64,8 @@ TARGET = {target!r}
 # runtime file, ledger and state live under the Hermes home this shim was written for, so the gate
 # runs there; HERMES_REAL_HOME, which Hermes sets alongside, is the user's real HOME. The serving
 # home goes on in DIAKTOROS_GATEWAY_HOME: the gate fits its budget to that gateway's script timeout.
-os.environ.pop("DIAKTOROS_GATEWAY_HOME", None)
+for _var in ("DIAKTOROS_GATEWAY_HOME", "REVIEW_LOOP_GATEWAY_HOME"):   # and its pre-rename name
+    os.environ.pop(_var, None)
 if os.environ.get("HERMES_HOME"):
     os.environ["DIAKTOROS_GATEWAY_HOME"] = os.environ["HERMES_HOME"]
 os.environ["HERMES_HOME"] = {home!r}
