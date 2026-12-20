@@ -147,8 +147,7 @@ def admission_path() -> pathlib.Path:
 def admission_homes() -> list[pathlib.Path]:
     """What a start holds instead of ``admission_path`` while the state directory does not exist:
     the first of these that is a directory, the home it would be made in or, with no home yet,
-    the nearest parent. A first backup makes them, so it waits out every one (review F7) until
-    one has, and says so in its seal (``admission_seal``, #3204)."""
+    the nearest parent. A first backup makes them, so it waits out every one (review F7)."""
     home = marker_path().parent.parent
     return [home, *home.parents]
 
@@ -170,12 +169,10 @@ def admitting():
             # it had none): the nearest directory there is, the home or one of its parents, is
             # held instead, and a backup waits out each of them too (#1053 F7). One this
             # process may pass through but not read is skipped, as the backup skips it (F8).
-            fd = _hold_nearest()       # held already, or refused (#3207 review F1)
-        else:
-            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            fd = _hold_nearest()
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
     except BlockingIOError:
-        if fd is not None:
-            os.close(fd)
+        os.close(fd)
         fd = None
         yield paused() or {"backup": True, "pid": None}
         return
@@ -199,33 +196,14 @@ def admit() -> tuple[dict | None, contextlib.ExitStack]:
 
 def _hold_nearest() -> int:
     """A descriptor on the first of ``admission_homes`` that is a directory this process can
-    open, held shared; ``OSError`` when there is none, ``BlockingIOError`` when the hold is
-    refused. Held, the state directory is looked for again: made since, the start holds
-    ``admission_path`` instead, so a start holds a directory only while the state directory is
-    missing, which ``admission_seal`` relies on (#3204). A refused hold is never taken again
-    later: a backup could make and seal the state directory in between (#3207 review F1)."""
+    open; ``OSError`` when there is none."""
     for there in admission_homes():
         if there.is_dir():
             try:
-                fd = os.open(there, os.O_RDONLY)
+                return os.open(there, os.O_RDONLY)
             except PermissionError:
                 continue               # traversable, not readable: a backup skips it too
-            _held(fd)
-            if not admission_path().parent.is_dir():
-                return fd
-            os.close(fd)
-            return _held(os.open(admission_path(), os.O_CREAT | os.O_RDWR, 0o600))
     raise FileNotFoundError("no directory to hold for the admission")
-
-
-def _held(fd: int) -> int:
-    """``fd``, held shared; closed when the hold is refused or fails."""
-    try:
-        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-    except BaseException:
-        os.close(fd)
-        raise
-    return fd
 
 
 def holder(info: dict | None) -> str:

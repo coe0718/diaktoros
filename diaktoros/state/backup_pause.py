@@ -24,7 +24,7 @@ import os
 import secrets
 import time
 
-from . import admission_seal, backup, migrate
+from . import backup, migrate
 
 
 def refuse(held: bool) -> None:
@@ -109,27 +109,11 @@ def _wait_out_admissions() -> None:
     ``ADMIT_WAIT_S`` (a gate's run is the longest of them) or when it cannot be asked. A start
     made before the state directory existed holds the home, or with no home its nearest parent,
     instead (F7), so each of them is waited out too, but one this process may pass through and
-    not read is skipped: no start can hold it either (``migrate._hold_nearest``, F8).
-
-    Once one backup has waited them all out, ``admission_seal`` says so in the state directory,
-    and later backups wait on the admission lock alone (#3204)."""
+    not read is skipped: no start can hold it either (``migrate._hold_nearest``, F8)."""
     until = time.monotonic() + ADMIT_WAIT_S
-    lock = migrate.admission_path()
-    _wait_out(lock, os.O_CREAT | os.O_RDWR, until)
-    try:
-        state = os.open(lock.parent, os.O_RDONLY)  # the seal is of this one, not a later one
-    except OSError:
-        state = None                            # unsealed: the next backup waits them out too
-    try:
-        if state is not None and admission_seal.sealed(state):
-            return
-        for home in migrate.admission_homes():
-            _wait_out(home, os.O_RDONLY, until, unreadable_ok=True)
-        if state is not None:
-            admission_seal.seal(state)
-    finally:
-        if state is not None:
-            os.close(state)
+    _wait_out(migrate.admission_path(), os.O_CREAT | os.O_RDWR, until)
+    for home in migrate.admission_homes():
+        _wait_out(home, os.O_RDONLY, until, unreadable_ok=True)
 
 
 def _wait_out(path, flags: int, until: float, unreadable_ok: bool = False) -> None:

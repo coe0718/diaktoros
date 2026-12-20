@@ -230,7 +230,6 @@ def _transient(path: pathlib.Path, root: pathlib.Path) -> bool:
       for as long as the writer has it open). A first write has no target beside it and is still
       recognised. The name alone proves nothing: a user's file of that name, or a crashed
       writer's leftover, nobody holds, and it is archived, never dropped (#1651).
-    - a backup's seal (``admission_seal.is_seal``): a hard link to the admission lock.
     What is left out is never silent: ``_regular_files`` reports a temp and the manifest lists it."""
     if path.parent != root:
         return False
@@ -239,9 +238,6 @@ def _transient(path: pathlib.Path, root: pathlib.Path) -> bool:
             return path.stat().st_size == 0
         except OSError:
             return True      # gone between the listing and now: nothing to archive
-    from .admission_seal import is_seal  # noqa: PLC0415 - imports migrate
-    if is_seal(path):        # a second name of the admission lock (#3204)
-        return True
     return util.is_temp_name(path.name) and util.temp_in_use(path)
 
 
