@@ -703,6 +703,9 @@ What it reads, and what it says:
   branch's head): each pull request once, whether it was merged or squashed, and each commit
   pushed with no pull request, under its own heading. The top says whether the tag is a
   published release, a prerelease, a draft or only a tag, and that the target is not a release.
+- **Highlights** are the pull requests a maintainer labelled `release-highlight`, and no
+  others: they are listed first, in number order, and again under their kind, where they are
+  counted. Nothing is chosen or written for you. One reverted within the range is not one.
 - **Kinds** come from explicit marks only: a `breaking` label or `!:` in the title; then the
   `enhancement`, `bug` and `documentation` labels. A description is never read for a
   breaking change. With no kind label, a short fixed list of title prefixes decides, and the

@@ -11,6 +11,9 @@ from __future__ import annotations
 import re
 
 KINDS = ("breaking", "feature", "fix", "docs", "internal", "other")
+# The label a maintainer puts on a pull request to list it first in the notes (#3154, third
+# cut). Nothing else selects a highlight: not its size, its kind or its title.
+HIGHLIGHT_LABEL = "release-highlight"
 # With no kind label, a title's prefix decides (the second cut of #3154): the author typed it,
 # and without this nearly half of a real range was "other". A label always wins.
 _TITLE_KIND = {"docs": "docs", "doc": "docs", "documentation": "docs", "fix": "fix",
@@ -110,7 +113,7 @@ def entry(repo: str, pr: dict, sha: str, redact=str) -> dict:
             # As GitHub spells them, for ``collect``'s redaction: a changed case would hide a
             # secret from the redactor (#3179 review F3, round 2).
             "labels": sorted(named), "kind": min(kinds, key=KINDS.index) if kinds else titled or "other",
-            "kind_by_title": bool(titled),
+            "kind_by_title": bool(titled), "highlight": HIGHLIGHT_LABEL in labels,
             "area": area.strip().lower().removeprefix("hermes dk "),
             "reverts": reverts, "reverts_ref": reverts_ref,
             # For ``pair_reverts`` alone, which removes it: the title as GitHub has it. Two
