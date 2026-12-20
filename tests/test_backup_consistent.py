@@ -19,6 +19,7 @@ import sqlite3
 import sys
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -408,6 +409,23 @@ class Watchdog(tb.Base):
         self.assertLess(time.monotonic() - began, self.PAUSE_WAIT_S / 2)
         with backup_pause.copying():
             self.pause_up()                             # and a pause that is up passes
+
+    def test_a_healthy_copy_that_publishes_late_is_waited_for(self):
+        # #3205: a loaded runner published a lock after more than the 4 seconds this once
+        # waited. On a clock of the test's own, so nothing really sleeps: the pause comes up
+        # 4.8 s in, from a copy that is alive throughout.
+        now = [100.0]
+        clock = types.SimpleNamespace(monotonic=lambda: now[0],
+                                      sleep=lambda s: now.__setitem__(0, now[0] + s))
+        alive = mock.Mock(is_alive=lambda: True)
+        with mock.patch.object(sys.modules[__name__], "time", clock), \
+                mock.patch.object(migrate, "paused",
+                                  lambda: {"backup": True} if now[0] >= 104.8 else None):
+            self.pause_up(alive)
+            self.assertGreaterEqual(now[0], 104.8, "it waited for the pause")
+            now[0] = 100.0
+            with self.assertRaisesRegex(AssertionError, "the copy's lock is up"):
+                self.pause_up(alive, wait_s=4.0)        # the old wait gives up on it
 
     def test_a_redrive_deferred_into_the_fallback_ledger_is_not_spent(self):
         # Round 3, F3: the real gate records a deferral in the host's fallback ledger, not the
