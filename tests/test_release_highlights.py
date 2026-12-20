@@ -50,16 +50,30 @@ class Highlights(unittest.TestCase):
         self.h.pull(1, "release-highlight: the title says so", labels=["enhancement"],
                     body="release-highlight")
         self.h.pull(2, "breaking!: a big one", labels=["highlight", "release-highlights"])
+        self.h.pull(3, "the one that is labelled", labels=["release-highlight"])
         data, text = self.notes()
-        self.assertEqual([e["highlight"] for e in data["pulls"]], [False, False])
-        self.assertNotIn("Highlights", text)
+        self.assertEqual({e["number"]: e["highlight"] for e in data["pulls"]},
+                         {1: False, 2: False, 3: True})
+        block = text.split("\n## Highlights (1)\n")[1].split("\n\n## ")[0]
+        self.assertEqual(re.findall(r"#\d+(?=\])", block), ["#3"])
 
     def test_a_highlight_reverted_within_the_range_is_not_one(self):
         self.h.pull(1, "gate: a feature", labels=["enhancement", "release-highlight"])
         self.h.pull(2, "something else", labels=["release-highlight"], body="Reverts #1")
+        self.h.pull(3, "still standing", labels=["release-highlight"])
         text = self.notes()[1]
-        self.assertIn("- 0 pull requests, 2 more reverted within the range.", text)
-        self.assertNotIn("Highlights", text)
+        self.assertIn("- 1 pull request, 2 more reverted within the range.", text)
+        block = text.split("\n## Highlights (1)\n")[1].split("\n\n## ")[0]
+        self.assertEqual(re.findall(r"#\d+(?=\])", block), ["#3"], "the reverted pair is not")
+        self.assertEqual(text.count("- gate: a feature ("), 1, "listed as reverted, only there")
+
+    def test_with_none_labelled_there_is_no_block(self):
+        self.h.pull(1, "gate: a feature", labels=["enhancement"])
+        self.h.pull(2, "one that is", labels=["release-highlight"])
+        self.assertIn("## Highlights (1)", self.notes()[1])
+        self.h = History()
+        self.h.pull(1, "gate: a feature", labels=["enhancement"])
+        self.assertNotIn("Highlights", self.notes()[1])
 
 
 if __name__ == "__main__":
