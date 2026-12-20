@@ -106,6 +106,37 @@ class AdmissionHomes(unittest.TestCase):
                 with backup_pause.copying():
                     self.fail("the backup copied while an admitted start still ran")
 
+    def test_a_start_refused_the_home_is_never_admitted_by_a_later_hold(self):
+        # #3207 review F1: refused, the home was returned unheld and taken again by the caller.
+        # A backup that made and sealed the state directory in between then skipped it.
+        real_flock, home_ino, done = fcntl.flock, self.home.stat().st_ino, []
+
+        def flock(fd, how):
+            if not done and how & fcntl.LOCK_SH and os.fstat(fd).st_ino == home_ino:
+                done.append(fd)
+                self.backup_waits()            # a whole first backup, sealed, in the gap
+                raise BlockingIOError(11, "held by another program")
+            return real_flock(fd, how)
+        with mock.patch.object(migrate.fcntl, "flock", flock), migrate.admitting() as held_:
+            self.assertTrue(done)
+            self.assertTrue(self.seal.exists())
+            self.assertTrue(held_, "refused, the start starts nothing")
+        self.assertLess(self.backup_waits(wait=30), 5)
+
+    def test_a_seal_named_file_holding_data_is_no_seal_and_is_kept(self):
+        # #3207 review F2: a lock-named file holding data is archived, so one can be restored
+        # into a state directory no backup sealed; it proves nothing.
+        with mock.patch.object(backup_pause, "ADMIT_WAIT_S", 0.3), migrate.admitting() as held_:
+            self.assertIsNone(held_)            # holds the home: no state directory yet
+            self.seal.parent.mkdir()
+            self.seal.write_text("restored\n")
+            with self.assertRaisesRegex(backup.BackupError, "still starting"):
+                with backup_pause.copying():
+                    self.fail("the backup copied while an admitted start still ran")
+        self.backup_waits()
+        self.assertEqual(self.seal.read_text(), "restored\n")
+        self.assertFalse(backup._transient(self.seal, self.seal.parent), "it is archived")
+
     def test_a_start_with_no_state_directory_still_holds_the_home(self):
         fd = migrate._hold_nearest()
         try:

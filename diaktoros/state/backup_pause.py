@@ -22,6 +22,7 @@ import fcntl
 import json
 import os
 import secrets
+import stat
 import time
 
 from . import backup, migrate
@@ -120,7 +121,7 @@ def _wait_out_admissions() -> None:
     until = time.monotonic() + ADMIT_WAIT_S
     lock = migrate.admission_path()
     _wait_out(lock, os.O_CREAT | os.O_RDWR, until)
-    if (lock.parent / migrate.ADMISSION_SEAL).exists():
+    if _sealed(lock.parent / migrate.ADMISSION_SEAL):
         return
     try:
         state = os.open(lock.parent, os.O_RDONLY)  # the seal goes here, not in a later one
@@ -130,12 +131,24 @@ def _wait_out_admissions() -> None:
         for home in migrate.admission_homes():
             _wait_out(home, os.O_RDONLY, until, unreadable_ok=True)
         if state is not None:
-            with contextlib.suppress(OSError):
-                os.close(os.open(migrate.ADMISSION_SEAL, os.O_CREAT | os.O_WRONLY, 0o600,
-                                 dir_fd=state))
+            with contextlib.suppress(OSError):  # one already there is left as it is
+                os.close(os.open(migrate.ADMISSION_SEAL, os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                                 0o600, dir_fd=state))
     finally:
         if state is not None:
             os.close(state)
+
+
+def _sealed(path) -> bool:
+    """Whether ``path`` is a seal: an empty regular file. ``backup`` archives a lock-named file
+    holding data, so a restore can bring one back from anywhere; an empty one it never archives,
+    so only a backup in this state directory made it (#3207 review F2). A file holding data is
+    not one, and is never written: it is the user's."""
+    try:
+        facts = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(facts.st_mode) and facts.st_size == 0
 
 
 def _wait_out(path, flags: int, until: float, unreadable_ok: bool = False) -> None:

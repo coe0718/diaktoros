@@ -137,7 +137,8 @@ def paused() -> dict | None:
 ADMISSION_LOCK = register_lock("admission.lock")
 # An empty file a backup leaves beside the admission lock once it has waited out every start
 # holding a directory (``admission_homes``); while it is there, later backups wait on the lock
-# alone (``backup_pause``, #3204). Empty and registered, it is never archived or restored.
+# alone (``backup_pause``, #3204). Empty and registered, it is never archived or restored; one
+# holding data is the user's file, archived like any other, and never read as a seal.
 ADMISSION_SEAL = register_lock("admission.homes-clear")
 
 
@@ -174,10 +175,12 @@ def admitting():
             # it had none): the nearest directory there is, the home or one of its parents, is
             # held instead, and a backup waits out each of them too (#1053 F7). One this
             # process may pass through but not read is skipped, as the backup skips it (F8).
-            fd = _hold_nearest()
-        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            fd = _hold_nearest()       # held already, or refused (#3207 review F1)
+        else:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
     except BlockingIOError:
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)
         fd = None
         yield paused() or {"backup": True, "pid": None}
         return
@@ -201,25 +204,33 @@ def admit() -> tuple[dict | None, contextlib.ExitStack]:
 
 def _hold_nearest() -> int:
     """A descriptor on the first of ``admission_homes`` that is a directory this process can
-    open, held shared; ``OSError`` when there is none. Held, the state directory is looked for
-    again: made since, the start takes ``admission_path`` instead (returned unheld, the caller
-    takes it), so a start holds a directory only while the state directory is missing, which
-    ``ADMISSION_SEAL`` relies on (#3204). A refused hold is returned for the caller to meet."""
+    open, held shared; ``OSError`` when there is none, ``BlockingIOError`` when the hold is
+    refused. Held, the state directory is looked for again: made since, the start holds
+    ``admission_path`` instead, so a start holds a directory only while the state directory is
+    missing, which ``ADMISSION_SEAL`` relies on (#3204). A refused hold is never taken again
+    later: a backup could make and seal the state directory in between (#3207 review F1)."""
     for there in admission_homes():
         if there.is_dir():
             try:
                 fd = os.open(there, os.O_RDONLY)
             except PermissionError:
                 continue               # traversable, not readable: a backup skips it too
-            try:
-                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            except OSError:
-                return fd              # the caller's own flock meets the same refusal
+            _held(fd)
             if not admission_path().parent.is_dir():
                 return fd
             os.close(fd)
-            return os.open(admission_path(), os.O_CREAT | os.O_RDWR, 0o600)
+            return _held(os.open(admission_path(), os.O_CREAT | os.O_RDWR, 0o600))
     raise FileNotFoundError("no directory to hold for the admission")
+
+
+def _held(fd: int) -> int:
+    """``fd``, held shared; closed when the hold is refused or fails."""
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
 
 
 def holder(info: dict | None) -> str:
