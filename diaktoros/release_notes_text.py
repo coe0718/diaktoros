@@ -87,8 +87,9 @@ def _summary(changes: list) -> list:
         out.append("- By kind: " + ", ".join(_count(k, kinds[k]) for k in KINDS if kinds[k]) + ".")
     titled = sum(e["kind_by_title"] for e in changes)
     if titled:
-        out.append(f"- {titled} of these had no kind label and {'were' if titled != 1 else 'was'} "
-                   "sorted by the title's prefix; each says so.")
+        out.append(f"- {titled} of these had no label for {'their' if titled != 1 else 'its'} kind "
+                   f"(feature, fix, documentation) and {'were' if titled != 1 else 'was'} sorted "
+                   "by the title's prefix; each says so.")
     turns = Counter()
     for entry in changes:
         turns.update(entry["turns"])
@@ -130,16 +131,20 @@ def markdown(data: dict) -> str:
 
         def under(entry: dict, shared=shared, home=home) -> str:
             return home(entry["area"]) if shared[home(entry["area"])] >= AREA_MIN else ""
-        rows.sort(key=lambda e: (under(e) == "", under(e), e["number"]))
+        # The pull requests that share no area come last under their own heading, unless they
+        # are the larger part: then they are the section's list, first and unheaded (#3195).
+        loose = sum(not under(e) for e in rows)
+        lead = loose > len(rows) - loose
+        rows.sort(key=lambda e: ((under(e) == "") != lead, under(e), e["number"]))
         out += ["", f"## {HEADINGS[kind]} ({len(rows)})"]
         if kind == FOLDED:
             out += ["<details><summary>Tests, CI, lint and refactors: open to list them"
                     "</summary>", ""]
-        last, headed = None, any(under(e) for e in rows)
+        last, headed = "" if lead else None, any(under(e) for e in rows)
         for entry in rows:
             if headed and under(entry) != last:
                 last = under(entry)
-                out += ["", f"### {last or NO_AREA}"]
+                out += [""] * (out[-1] != "") + [f"### {last or NO_AREA}"]
             out.append(_line(entry))
         if kind == FOLDED:
             out += ["", "</details>"]

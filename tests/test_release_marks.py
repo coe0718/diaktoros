@@ -134,8 +134,8 @@ class TitleKindsAndAreas(unittest.TestCase):
             13: ("feature", False), 14: ("fix", False)})
         self.assertIn("- By kind: 1 breaking change, 2 features, 2 fixes, 2 documentation, "
                       "5 internal changes, 2 other changes.", text)
-        self.assertIn("- 9 of these had no kind label and were sorted by the title's prefix; "
-                      "each says so.", text)
+        self.assertIn("- 9 of these had no label for their kind (feature, fix, documentation) "
+                      "and were sorted by the title's prefix; each says so.", text)
         self.assertEqual(text.count(" · kind from its title\n"), 9)
         for heading in ("Breaking changes (1)", "Features (2)", "Fixes (2)", "Documentation (2)",
                         "Internal changes (5)", "Other changes (2)"):     # the summary's counts
@@ -149,15 +149,16 @@ class TitleKindsAndAreas(unittest.TestCase):
         self.h.pull(3, "gate: a change", labels=["enhancement"])
         text = self.notes()[1]
         block = text.split("## Internal changes (2)\n")[1].split("\n## ")[0]
+        # One blank line after the summary, which Markdown inside the block needs, and no more.
         self.assertTrue(block.startswith("<details><summary>Tests, CI, lint and refactors: open "
-                                         "to list them</summary>\n\n"))
+                                         "to list them</summary>\n\n### tests\n- "), block[:120])
         self.assertTrue(block.rstrip().endswith("</details>"))
         self.assertEqual(block.count("\n- "), 2)
         self.assertEqual(text.count("<details>"), 1)              # and only that section
         self.h.pull(4, "gate: unmarked")
         self.h.pulls[2]["labels"] = [{"name": "bug"}]             # one left sorted by its title
-        self.assertIn("- 1 of these had no kind label and was sorted by the title's prefix; each "
-                      "says so.", self.notes()[1])
+        self.assertIn("- 1 of these had no label for its kind (feature, fix, documentation) "
+                      "and was sorted by the title's prefix; each says so.", self.notes()[1])
 
     def test_one_area_has_one_heading(self):
         for number, title in ((1, "hermes dk start: a step"), (2, "start: another"),
@@ -176,6 +177,16 @@ class TitleKindsAndAreas(unittest.TestCase):
                          ["### broker cli", "#6", "#7", "### desktop", "#3", "#4", "#5",
                           "### other", "#9", "#10", "### start", "#1", "#2",
                           "### (no shared area)", "#8", "#11"])
+
+    def test_the_larger_part_with_no_shared_area_is_the_list_and_has_no_heading(self):
+        for number, title in ((1, "wizard: a"), (2, "wizard: b"), (3, "gate: alone"),
+                              (4, "no prefix"), (5, "try: alone")):
+            self.h.pull(number, title, labels=["bug"])
+        fixes = self.notes()[1].split("## Fixes (5)\n")[1].split("\n## ")[0]
+        self.assertTrue(fixes.startswith("- gate: alone"), fixes[:60])
+        self.assertEqual(re.findall(r"^### .*|#\d+(?=\])|^$", fixes, re.M)[:7],
+                         ["#3", "#4", "#5", "", "### wizard", "#1", "#2"])
+        self.assertNotIn("no shared area", fixes)
 
     def test_the_summary_counts_the_lines_below_and_names_who_to_thank(self):
         self.h.pull(1, "gate: a change", author="acme")           # the repository's owner
