@@ -348,7 +348,7 @@ class RealHomeWrites(unittest.TestCase):
                 ("isolation.ensure", lambda: isolation.ensure({**loop, "clone": str(self.source)}, 7,
                                                               "reviewer")),
                 ("selftest.work_root", lambda: selftest.work_root(loop)),
-                ("deps.cache_root", lambda: deps.cache_root(loop))):
+                ("deps.common.cache_root", lambda: deps.common.cache_root(loop))):
             with self.subTest(name):
                 self.assert_refused(write)
 
@@ -430,7 +430,7 @@ class TripwireOutsideTheHarness(unittest.TestCase):
 
 class CratesIoAllowlist(unittest.TestCase):
     """The one sanctioned network path under the guard: an anonymous, credential-free crates.io
-    fetch by deps._fetch (index.crates.io for the sparse index, static.crates.io for downloads).
+    fetch by deps.rust._fetch (index.crates.io for the sparse index, static.crates.io for downloads).
     cargo is a subprocess, so the check is its effective registry configuration before it runs:
     anything that could point it elsewhere — a source replacement, another registry, a proxy —
     is refused."""
@@ -445,11 +445,11 @@ class CratesIoAllowlist(unittest.TestCase):
         self.work, self.cache, self.home = root / "pkg", root / "cargo", root / "home"
         for directory in (self.work, self.cache, self.home):
             directory.mkdir()
-        self.env = deps.cargo_env(self.home, self.cache, root / "rustc", root / "cargo-bin")
-        self.manifest = deps.synthetic_manifest([("itoa", "1.0.18")])
+        self.env = deps.rust.cargo_env(self.home, self.cache, root / "rustc", root / "cargo-bin")
+        self.manifest = deps.rust.synthetic_manifest([("itoa", "1.0.18")])
 
     def check(self, env=None, manifest=None, lock=None):
-        deps.guard_registry(self.env if env is None else env, self.work, self.cache,
+        deps.rust.guard_registry(self.env if env is None else env, self.work, self.cache,
                             self.manifest if manifest is None else manifest,
                             (self.LOCK if lock is None else lock).encode())
 
@@ -457,14 +457,14 @@ class CratesIoAllowlist(unittest.TestCase):
         self.assertTrue(host_guards.test_guard_active())
         self.check()
         self.assertEqual(self.env["CARGO_REGISTRIES_CRATES_IO_PROTOCOL"], "sparse")
-        self.assertEqual(deps.CRATES_IO_HOSTS, frozenset({"index.crates.io", "static.crates.io"}))
+        self.assertEqual(deps.rust.CRATES_IO_HOSTS, frozenset({"index.crates.io", "static.crates.io"}))
 
     def test_a_crate_named_like_a_registry_is_still_crates_io(self):
         # A real lockfile pins signal-hook-registry: a crate *name*, not a key.
         for name in ("signal-hook-registry", "registry", "source", "patch-rs", "replace_me"):
             with self.subTest(name):
                 lock = self.LOCK.replace('name = "itoa"', f'name = "{name}"')
-                self.check(manifest=deps.synthetic_manifest([(name, "1.0.18")]), lock=lock)
+                self.check(manifest=deps.rust.synthetic_manifest([(name, "1.0.18")]), lock=lock)
 
     def test_parsed_manifest_registry_keys_and_tables_are_refused(self):
         for extra in ('x = { version = "1", registry = "x" }\n', 'y = { registry="x", version="1" }\n',
@@ -521,18 +521,18 @@ class CratesIoAllowlist(unittest.TestCase):
                                               "sparse+https://x.example/"))
 
     def test_fetch_checks_before_cargo_runs(self):
-        # Through deps._fetch itself: a redirecting config refuses, and cargo never starts.
+        # Through deps.rust._fetch itself: a redirecting config refuses, and cargo never starts.
         marker = self.home / "cargo-ran"
         cargo = self.home / "cargo"
         cargo.write_text(f"#!/bin/sh\ntouch {marker}\n")
         cargo.chmod(0o755)
         (self.cache / "config.toml").write_text('[source.crates-io]\nreplace-with = "m"\n')
         with self.assertRaises(host_guards.RealNetworkError):
-            deps._fetch(self.cache, [("itoa", "1.0.18")], self.LOCK.encode(), cargo,
+            deps.rust._fetch(self.cache, [("itoa", "1.0.18")], self.LOCK.encode(), cargo,
                         self.home / "rustc", time.monotonic() + 30, 1 << 30, 30)
         self.assertFalse(marker.exists())
         (self.cache / "config.toml").unlink()          # the canonical fetch does reach cargo
-        deps._fetch(self.cache, [("itoa", "1.0.18")], self.LOCK.encode(), cargo,
+        deps.rust._fetch(self.cache, [("itoa", "1.0.18")], self.LOCK.encode(), cargo,
                     self.home / "rustc", time.monotonic() + 30, 1 << 30, 30)
         self.assertTrue(marker.exists())
 

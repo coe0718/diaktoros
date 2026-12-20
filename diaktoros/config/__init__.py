@@ -395,7 +395,7 @@ def claim_budget(entry) -> float | None:
 def turn_parts(loop: dict, seat: str | None = None, *, recorded: float | None = None) -> dict:
     """The pieces of one isolated turn's worst-case wall clock, launch to end, in seconds.
 
-    Before the budget: the host dependency prefetch (``deps.FETCH_TIMEOUT``, #51). Then the
+    Before the budget: the host dependency prefetch (``deps.common.FETCH_TIMEOUT``, #51). Then the
     budget — ``seat``'s, or the longest seat's — the sandbox kill grace after it
     (``trusted_turn.KILL_GRACE_S``), and the broker drain that lets an in-flight write (a push)
     finish once the sandbox is gone (``trusted_turn.BROKER_DRAIN_S``) — all inside the run, all
@@ -405,7 +405,7 @@ def turn_parts(loop: dict, seat: str | None = None, *, recorded: float | None = 
     from .. import deps, trusted_turn   # imported late: both import this module
     seats = (seat,) if seat else (*SEAT_KEYS, "adjudicator")
     budget = max(max(turn_budget(loop, name) for name in seats), _recorded_budget(recorded))
-    return {"prefetch": deps.FETCH_TIMEOUT, "budget": budget,
+    return {"prefetch": deps.common.FETCH_TIMEOUT, "budget": budget,
             "grace": trusted_turn.KILL_GRACE_S, "drain": trusted_turn.BROKER_DRAIN_S}
 
 

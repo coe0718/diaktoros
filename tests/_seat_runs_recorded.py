@@ -15,5 +15,5 @@ def patch():
     from diaktoros import deps
 
     def answer(venv, runtime, node=None, go=None, rust=None):
-        return deps.Tools(Path(rust) / "bin" / "cargo", Path(rust) / "bin" / "rustc") if rust else None
+        return deps.rust.Tools(Path(rust) / "bin" / "cargo", Path(rust) / "bin" / "rustc") if rust else None
     return mock.patch.object(deps, "seat_tools", side_effect=answer)

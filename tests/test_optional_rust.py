@@ -136,7 +136,7 @@ class Prefetch(Layout):
         (checkout / "Cargo.lock").write_text("version = 3\n")
         results = deps.prepare(checkout, self.root / "cache", None)
         self.assertEqual([(r.ecosystem, r.status, r.reason) for r in results],
-                         [("rust", deps.UNAVAILABLE, deps.NO_TOOLCHAIN)])
+                         [("rust", deps.common.UNAVAILABLE, deps.rust.NO_TOOLCHAIN)])
         note = deps.seat_note(results, "reviewer")
         self.assertIn("records no Rust toolchain", note)
         self.assertIn("run `cargo --version`", note)
@@ -230,8 +230,8 @@ class SelftestBuild(Layout):
             selftest.check_build(report, loop, dict(self.required), pr)
         return {r[1]: (r[2], r[3]) for r in report.results}, asked, builds
 
-    def pair(self, root: Path) -> "deps.Tools":
-        return deps.Tools(root / "bin" / "cargo", root / "bin" / "rustc")
+    def pair(self, root: Path) -> "deps.rust.Tools":
+        return deps.rust.Tools(root / "bin" / "cargo", root / "bin" / "rustc")
 
     def test_the_sandbox_is_asked_with_the_mounts_the_build_will_have(self):
         _, asked, _ = self.build(None)
@@ -242,7 +242,7 @@ class SelftestBuild(Layout):
         # None: no pair runs. And, with nothing recorded, the same for a question that got no
         # answer or named a pair the host could not identify (#2855 review, F6): the selftest
         # says no toolchain is recorded, never that one is, and starts no build.
-        for answer in (None, deps.NO_ANSWER, deps.UNCONFIRMED):
+        for answer in (None, deps.rust.NO_ANSWER, deps.rust.UNCONFIRMED):
             with self.subTest(answer=answer):
                 rows, _, builds = self.build(answer)
                 self.assertEqual(rows["build:rust:fetch"][0], selftest.WARN)

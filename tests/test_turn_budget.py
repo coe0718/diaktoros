@@ -207,7 +207,7 @@ class CliSurfaces(unittest.TestCase):
 class DoctorWallClock(unittest.TestCase):
     """Every clock that judges a turn must fit the whole turn, not just the budget (#49, #51, #98).
 
-    From launch to its end a turn may take the host dependency prefetch (deps.FETCH_TIMEOUT,
+    From launch to its end a turn may take the host dependency prefetch (deps.common.FETCH_TIMEOUT,
     before the budget starts), the budget, the sandbox kill grace after it, and then the broker
     drain (trusted_turn.BROKER_DRAIN_S) that lets an in-flight write finish — all inside the run.
     """
@@ -226,14 +226,14 @@ class DoctorWallClock(unittest.TestCase):
     @staticmethod
     def extra():
         from diaktoros import deps
-        return trusted_turn.KILL_GRACE_S + deps.FETCH_TIMEOUT + trusted_turn.BROKER_DRAIN_S
+        return trusted_turn.KILL_GRACE_S + deps.common.FETCH_TIMEOUT + trusted_turn.BROKER_DRAIN_S
 
     def test_the_worst_case_counts_the_broker_drain(self):
         from diaktoros import deps
         self.assertEqual(config.worst_turn_s(self.loop(900)), 900 + self.extra())
         self.assertEqual(900 + self.extra(), 1830)            # 300 + 900 + 30 + 600
         check = doctor.check_turn_budget(self.loop(900, 31))
-        self.assertIn(f"up to 1830s launch to end ({deps.FETCH_TIMEOUT}s dependency prefetch + "
+        self.assertIn(f"up to 1830s launch to end ({deps.common.FETCH_TIMEOUT}s dependency prefetch + "
                       f"900s budget + {trusted_turn.KILL_GRACE_S}s kill grace + "
                       f"{trusted_turn.BROKER_DRAIN_S}s broker drain)", check.detail)
 
@@ -424,7 +424,7 @@ class MarkerGraceFollowsTheRuling(unittest.TestCase):
 
     def test_a_ruling_with_no_live_run_waits_for_the_whole_adjudicator_turn(self):
         from diaktoros import deps
-        extra = trusted_turn.KILL_GRACE_S + deps.FETCH_TIMEOUT + trusted_turn.BROKER_DRAIN_S
+        extra = trusted_turn.KILL_GRACE_S + deps.common.FETCH_TIMEOUT + trusted_turn.BROKER_DRAIN_S
         # 900 s: the whole turn (1830 s) is under marker_grace_min (60 m), which then decides.
         self.assertEqual(len(self.sweep(900, "adjudicating", 61 * 60)), 1)
         for budget in (7200, 14400):
