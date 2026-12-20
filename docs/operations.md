@@ -515,12 +515,15 @@ could not be written), no notice is sent, and neither `explain` nor `retry` coun
 even if its row could not be withdrawn (#2670), and the run fails. When the POST's outcome is
 unknown, `explain` names the decline and says so (#2036): the reason may not be on the PR.
 
-By default the watchdog sweep notices a red check, a maintainer's reply to the issue fixer and a
-change to the base's protection, so a CI-fix turn or a `main_red` notice can wait up to a sweep
-interval, and a protection change is otherwise seen only by `doctor`. With `ci_webhook`,
-`comment_webhook` or `protection_webhook` on, GitHub's event acts when it arrives instead. The
-sweep stays the backstop for a delivery that never arrives, and `doctor` stays the check of record
-for protection. What each one does: [configuration](configuration.md#write-policy-and-attribution).
+By default the watchdog sweep notices a red check and a maintainer's reply to the issue fixer, so
+a CI-fix turn or a `main_red` notice can wait up to a sweep interval. With `ci_webhook` or
+`comment_webhook` on, GitHub's event acts when it arrives instead, and the sweep stays the backstop
+for a delivery that never arrives.
+
+The sweep does not watch the base's protection: a change to it is otherwise seen only by `doctor`.
+With `protection_webhook` on, a rule change is read when GitHub reports it, but a missing event,
+or an organization ruleset that sends none, goes unseen until `doctor` runs, so `doctor` stays the
+check of record. What each one does: [configuration](configuration.md#write-policy-and-attribution).
 
 CI fixes have their own budget, `ci_fix_cap`, outside the reviewer's verdict cap; a red head goes
 to the fixer first, and once the budget is spent the review waits for you, as the `fix_ci` and
