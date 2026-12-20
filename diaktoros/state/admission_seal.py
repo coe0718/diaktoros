@@ -12,47 +12,55 @@ into a state directory no backup sealed (#3207 review F2), and a device and inod
 in it can be those of a new file once the old one is gone. So the seal is a hard link to the
 admission lock itself, made in the state directory the backup opened before it waited: it counts
 only while both names are the one file now. A file a restore or a copy writes is a file of its
-own, and the admission lock goes with its directory. Empty like the lock, under a registered
-name, the link is never archived.
+own, and the admission lock goes with its directory.
+
+Each seal has a name no other file has (``PREFIX`` and a random part, made with ``link``, which
+never replaces a file), so no file of the user's is ever read as one, replaced or left out of an
+archive (review round 3). ``backup`` leaves the link out (``is_seal``): it is the admission lock.
 """
 from __future__ import annotations
 
 import contextlib
 import os
+import secrets
 import stat
 
-from ..util import register_lock
 from . import migrate
 
-NAME = register_lock("admission.homes-clear")
+PREFIX = "admission.homes-clear."
 
 
-def _facts(name: str, state: int):
-    return os.stat(name, dir_fd=state, follow_symlinks=False)
+def is_seal(path) -> bool:
+    """Whether ``path`` is a seal: a name of ``PREFIX``'s that is the admission lock beside it."""
+    name = os.fspath(path)
+    if not os.path.basename(name).startswith(PREFIX):
+        return False
+    try:
+        lock = os.stat(os.path.join(os.path.dirname(name), migrate.ADMISSION_LOCK),
+                       follow_symlinks=False)
+        return stat.S_ISREG(lock.st_mode) and os.path.samestat(
+            os.stat(name, follow_symlinks=False), lock)
+    except OSError:
+        return False
 
 
 def sealed(state: int) -> bool:
-    """Whether the directory open at ``state`` holds a seal: ``NAME`` is the admission lock."""
+    """Whether the directory open at ``state`` holds a seal."""
     try:
-        seal, lock = _facts(NAME, state), _facts(migrate.ADMISSION_LOCK, state)
+        lock = os.stat(migrate.ADMISSION_LOCK, dir_fd=state, follow_symlinks=False)
+        if not stat.S_ISREG(lock.st_mode) or lock.st_nlink < 2:
+            return False
+        with os.scandir(state) as entries:
+            return any(entry.name.startswith(PREFIX)
+                       and os.path.samestat(entry.stat(follow_symlinks=False), lock)
+                       for entry in entries)
     except OSError:
         return False
-    return stat.S_ISREG(lock.st_mode) and os.path.samestat(seal, lock)
 
 
 def seal(state: int) -> None:
-    """Seal the directory open at ``state``. An empty file at ``NAME`` (a seal whose lock was
-    removed, or scaffolding restored by an older version) is replaced; one holding data is the
-    user's, left as it is, and nothing is sealed. Best effort: an unsealed directory only means
-    the next backup waits the directories out again."""
+    """Seal the directory open at ``state``. Best effort: an unsealed directory only means the
+    next backup waits the directories out again."""
     with contextlib.suppress(OSError):
-        try:
-            there = _facts(NAME, state)
-        except FileNotFoundError:
-            there = None
-        if there is not None:
-            if not stat.S_ISREG(there.st_mode) or there.st_size:
-                return                         # the user's
-            os.unlink(NAME, dir_fd=state)
-        os.link(migrate.ADMISSION_LOCK, NAME, src_dir_fd=state, dst_dir_fd=state,
-                follow_symlinks=False)
+        os.link(migrate.ADMISSION_LOCK, PREFIX + secrets.token_hex(8), src_dir_fd=state,
+                dst_dir_fd=state, follow_symlinks=False)
