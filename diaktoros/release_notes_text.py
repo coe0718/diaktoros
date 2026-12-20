@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from .release_notes_entry import KINDS
+from .release_notes_entry import HIGHLIGHT_LABEL, KINDS
 
 HEADINGS = {"breaking": "Breaking changes", "feature": "Features", "fix": "Fixes",
             "docs": "Documentation", "internal": "Internal changes", "other": "Other changes"}
@@ -115,6 +115,11 @@ def markdown(data: dict) -> str:
            + (f", {len(undone)} more reverted within the range" if undone else "")
            + (f", {len(data['direct'])} direct commit{'s' * (len(data['direct']) != 1)}"
               if data["direct"] else "") + ".", *_summary(changes)]
+    picked = sorted((e for e in changes if e["highlight"]), key=lambda e: e["number"])
+    if picked:
+        out += ["", f"## Highlights ({len(picked)})",
+                f"Chosen by the `{HIGHLIGHT_LABEL}` label. Each is listed again under its kind "
+                "below, and counted there.", "", *map(_line, picked)]
     for kind in KINDS:
         rows = [e for e in changes if e["kind"] == kind]
         if not rows:
