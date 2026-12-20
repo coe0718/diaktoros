@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -215,6 +216,23 @@ class Races(tb.Base):
                 self.assertTrue(migrate.paused()["backup"], "the copy is seen")
         self.assertEqual(os.listdir(folder), [])
 
+    def test_a_pause_check_in_flight_never_makes_a_backup_refuse(self):
+        # #3193: a pause check that had the unpublished lock open, shared, at the instant its
+        # backup took it. The check is stopped mid-read here by keeping what it opened open.
+        real_flock, held, checks = fcntl.flock, [], []
+
+        def taken_during_a_check(fd, how):
+            if how & fcntl.LOCK_EX and not checks:      # the backup's take of its own lock
+                checks.append(fd)
+                with mock.patch.object(migrate.os, "close", held.append):
+                    self.assertIsNone(migrate.backup_copying(), "not published yet: no pause")
+            return real_flock(fd, how)
+        self.addCleanup(lambda: [os.close(fd) for fd in held])
+        with mock.patch.object(backup_pause.fcntl, "flock", taken_during_a_check):
+            with backup_pause.copying():
+                self.assertTrue(migrate.paused()["backup"], "the copy is seen once published")
+        self.assertEqual(os.listdir(migrate.copy_locks()), [])
+
     def test_a_crashed_unpublished_lock_is_swept_once_old(self):
         folder = migrate.copy_locks()
         folder.mkdir(parents=True, exist_ok=True)
@@ -405,7 +423,7 @@ class Watchdog(tb.Base):
                 if migrate.paused():
                     break
                 time.sleep(0.02)
-            self.assertTrue(migrate.paused()["backup"], "the copy's lock is up")
+            self.assertTrue((migrate.paused() or {}).get("backup"), "the copy's lock is up")
             outcome = real(lg, k, gate, d)
             if len(passes) % 2:          # the fallback's sweep gets there before the refund
                 failures.sweep(spare, "h", scripts, **quiet)
