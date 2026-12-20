@@ -122,6 +122,8 @@ def _invocations(path: pathlib.Path):
         if not in_fence or "hermes dk" not in line:
             continue
         start = line.index("hermes dk")
+        if line[:start].strip() == "usage:":    # a generated usage line (tests/commands_doc.py)
+            continue
         command = line[start:]
         # Inside sample output a command is often quoted inline: `hermes dk …` — prose
         # follows the closing backtick, and it is not part of the command.
@@ -188,6 +190,9 @@ def group_docs() -> None:
           _rejects(parser, ["pause", "--loop", "widgets"]) is not None, True)
     check("  and accepts the one that replaced it",
           _rejects(parser, ["arm", "--loop", "widgets", "--pause"]), None)
+    usage = TMP / "usage-sample.md"
+    usage.write_text("```\nusage: hermes dk try --repo REPO --pr PR [options]\n```\n")
+    check("a generated usage line is not read as an invocation", list(_invocations(usage)), [])
 
     # A command quoted inline in sample output ends at its closing backtick: the prose after it is
     # not arguments, and a bad command quoted that way must still be caught.
