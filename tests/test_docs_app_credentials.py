@@ -75,8 +75,8 @@ class AppIdCapIsDocumented(unittest.TestCase):
     def test_settings_and_configuration_state_the_cap(self):
         from diaktoros import config
         cap = f"at most {config.APP_ID_MAX_DIGITS} digits"
-        for role in ("reviewer", "fixer", "adjudicator"):
-            self.assertIn(f"({cap})", row("settings.md", f"| `{role}_app_id` |"))
+        # settings.md's per-field rows went in #3255: the form shows plugin.yaml's description
+        # (checked below), and settings.md states the rule once, under Selecting an App credential.
         self.assertIn(f"An App id is positive ASCII decimal ({cap})",
                       " ".join((ROOT / "docs" / "settings.md").read_text().split()))
         self.assertIn(f"positive App id of {cap}", row("configuration.md", "| `apps` |"))

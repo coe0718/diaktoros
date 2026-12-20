@@ -95,7 +95,7 @@ class DocsMatchTheCap(unittest.TestCase):
 
     def test_review_only_rows_do_not_claim_no_cap(self):
         docs = pathlib.Path(__file__).resolve().parent.parent / "docs"
-        for name in ("configuration.md", "settings.md"):
+        for name in ("configuration.md",):         # settings.md no longer describes keys (#3255)
             rows = [line for line in (docs / name).read_text().splitlines()
                     if line.startswith("| `review_only` |") and "whose PRs" in line
                     or line.startswith("| `review_only` |") and "never fixed" in line]
