@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import test_fixer_gating as fg  # noqa: E402
 import test_review_follows_head as base  # noqa: E402
 from diaktoros import arm_action, config, gate, gh, state as state_mod  # noqa: E402
-from diaktoros import watch_mode, watch_sweep_ingress  # noqa: E402
+from diaktoros import watch_conflicts, watch_mode, watch_sweep_ingress  # noqa: E402
 from diaktoros.run_supervisor import views  # noqa: E402
 from scripts import watchdog  # noqa: E402
 
@@ -50,7 +50,10 @@ class Sweep(base.SweepDeliversIt):
         self.assertEqual(config.sweep_ingress(self.loop), mode == "sweep")
 
     def sweep(self, prs, reviews=(), armed=True, fire=None):
-        """One real sweep over ``prs``, outside test mode (so a wait is a wait). ``armed``:
+        """One real sweep over ``prs``, outside test mode (so arming and cooldown decide as they
+        do live), but with GitHub's mergeability wait at zero (#3243): the fixture answers the
+        same on the re-read, so the five seconds proved nothing. The re-read itself still runs,
+        and ``test_conflict_speed`` checks the real wait. ``armed``:
         what the hook read says, or ``None`` for the loop's real armed state. ``prs`` of ``None``:
         GitHub refused the listing. ``fire``, when
         given, stands in for the gateway and the real ``review_kick.kick`` runs."""
@@ -60,6 +63,7 @@ class Sweep(base.SweepDeliversIt):
         with contextlib.ExitStack() as stack:
             for patch in (
                     mock.patch.object(watch_mode, "TEST", False),
+                    mock.patch.object(watch_conflicts, "MERGEABILITY_WAIT_S", 0),
                     mock.patch.object(watchdog.config, "stall_grace_s", return_value=HOUR),
                     mock.patch.object(watchdog.route_intent, "heal", return_value=[]),
                     mock.patch.object(gh, "open_prs",
@@ -81,6 +85,13 @@ class Sweep(base.SweepDeliversIt):
                 stack.enter_context(mock.patch.object(gate, "hooks_read",
                                                       return_value=(armed, "")))
             return "\n".join(watchdog.sweep_loop(self.loop, self.st))
+
+    def test_a_sweep_rereads_unknown_mergeability_without_a_real_wait(self):
+        """#3243: the fixture's mergeability is never computed, so each sweep takes the re-read
+        path; it still does, but asks ``time.sleep`` for nothing (it once asked five seconds)."""
+        with mock.patch.object(watch_conflicts, "time") as clock:
+            self.sweep([pr(7)])
+        self.assertEqual(clock.sleep.call_args_list, [mock.call(0)], "one re-read, no wait")
 
     def test_a_pull_request_older_than_the_loop_is_reviewed_only_when_the_reviewer_is_asked(self):
         """No burst: a loop armed on a repository with open pull requests reviews none of
