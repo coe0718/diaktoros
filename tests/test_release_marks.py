@@ -79,6 +79,33 @@ class Marks(unittest.TestCase):
         self.assertEqual(self.revert_of_1("What this does.\n\nReverts #1\n",
                                           title='Revert "gate: a feature"'), self.UNDONE)
 
+    def test_a_reverts_line_below_the_first_is_a_hint_in_the_gaps_never_a_pairing(self):
+        # #3190: a hand-written revert with prose above `Reverts #N` and a title of its own was
+        # listed as a second change with nothing to say it may undo the first.
+        self.h.pull(1, "gate: a feature")
+        self.h.pull(2, "docs: x", body="Write ``<!--`` as text.\nReverts #1")
+        self.h.pull(3, "gate: undone", body="Why.\r\n\r\nReverts ACME/Widgets#4\r\n")
+        self.h.pull(4, "gate: a second feature")
+        self.h.pull(5, "gate: no hint", body="Why.\nReverts other/repo#1\nReverts #99\n"
+                    "Reverts #5\n`Reverts #1`\n- Reverts #1\nReverts #1, #4\n    Reverts #4")
+        self.h.pull(6, 'Revert "gate: a second feature"', body="Why.\nReverts #1")  # paired: #4
+        self.h.pull(7, "gate: read", body="Reverts #6\n\nReverts #1")      # first line read
+        data = release_notes.collect(LOOP, None, TAG, None, self.h.get)
+        self.assertEqual({e["number"]: e["reverts"] for e in data["pulls"]},
+                         {1: None, 2: None, 3: None, 4: None, 5: None, 6: 4, 7: 6})
+        self.assertNotIn("reverts_hint", data["pulls"][0])
+        hints = [gap for gap in data["gaps"] if "may revert" in gap]
+        self.assertEqual(hints, [                     # in the range's order, newest first
+            "#3 may revert #4 (a `Reverts #4` line below its first line was not read): check "
+            "before publishing",
+            "#2 may revert #1 (a `Reverts #1` line below its first line was not read): check "
+            "before publishing"])
+        text = release_notes_text.markdown(data)
+        self.assertIn(f"- {hints[1]}\n", text)
+        # Both stay listed as changes: the hint pairs and removes nothing.
+        self.assertIn("docs: x", text)
+        self.assertIn("gate: a feature", text)
+
     def test_a_breaking_change_is_a_label_or_the_title_never_the_description(self):
         self.h.pull(1, "release: explains its marks", body=(
             "BREAKING CHANGE: a footer, as a commit would write it\n\n"
