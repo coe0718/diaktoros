@@ -87,6 +87,46 @@ class AdmissionHomes(unittest.TestCase):
                 with backup_pause.copying():
                     self.fail("the backup copied while an admitted start still ran")
 
+    def test_a_link_to_the_admission_lock_never_lets_a_backup_skip_a_start(self):
+        # #3207 review, rounds 2 to 5: a seal, skipping the home once a backup had waited it out,
+        # could be remade by hand as a link to the admission lock. With no seal, a backup still
+        # waits out a start holding the home, and the link is the user's, archived and kept.
+        state = self.home / "state"
+        alias = state / "admission.homes-clear.mine"
+        with mock.patch.object(backup_pause, "ADMIT_WAIT_S", 0.3), migrate.admitting() as held_:
+            self.assertIsNone(held_)            # holds the home: no state directory yet
+            state.mkdir()
+            lock = state / migrate.ADMISSION_LOCK
+            lock.write_bytes(b"")
+            os.link(lock, alias)
+            was = alias.stat()
+            with self.assertRaisesRegex(backup.BackupError, "still starting"):
+                with backup_pause.copying():
+                    self.fail("the backup copied while an admitted start still ran")
+        now = alias.stat()
+        self.assertEqual((now.st_ino, now.st_mode), (was.st_ino, was.st_mode))
+        self.assertFalse(backup._transient(alias, state), "it is archived")
+
+    def test_a_start_refused_the_home_never_runs_unwaited(self):
+        # #3207 review round 1, F1: refused its hold on the home, a start took it again, after a
+        # whole backup had run in the gap, and a later backup skipped it. A refused start is
+        # treated as paused and starts nothing; were it admitted, a backup would still wait.
+        real_flock, home_ino, done = fcntl.flock, self.home.stat().st_ino, []
+
+        def flock(fd, how):
+            if not done and how & fcntl.LOCK_SH and os.fstat(fd).st_ino == home_ino:
+                done.append(fd)
+                self.backup_waits()            # a whole backup in the gap
+                raise BlockingIOError(11, "held by another program")
+            return real_flock(fd, how)
+        with mock.patch.object(migrate.fcntl, "flock", flock), \
+                mock.patch.object(backup_pause, "ADMIT_WAIT_S", 0.3), migrate.admitting() as held_:
+            self.assertTrue(done)
+            if held_ is None:                   # admitted: it must still be waited out
+                with self.assertRaisesRegex(backup.BackupError, "still starting"):
+                    with backup_pause.copying():
+                        self.fail("the backup copied while an admitted start still ran")
+            self.assertTrue(held_, "refused, the start starts nothing")
 
 if __name__ == "__main__":
     unittest.main()
