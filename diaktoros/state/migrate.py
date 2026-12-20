@@ -135,6 +135,10 @@ def paused() -> dict | None:
 
 
 ADMISSION_LOCK = register_lock("admission.lock")
+# An empty file a backup leaves beside the admission lock once it has waited out every start
+# holding a directory (``admission_homes``); while it is there, later backups wait on the lock
+# alone (``backup_pause``, #3204). Empty and registered, it is never archived or restored.
+ADMISSION_SEAL = register_lock("admission.homes-clear")
 
 
 def admission_path() -> pathlib.Path:
@@ -147,7 +151,8 @@ def admission_path() -> pathlib.Path:
 def admission_homes() -> list[pathlib.Path]:
     """What a start holds instead of ``admission_path`` while the state directory does not exist:
     the first of these that is a directory, the home it would be made in or, with no home yet,
-    the nearest parent. A first backup makes them, so it waits out every one (review F7)."""
+    the nearest parent. A first backup makes them, so it waits out every one (review F7) until
+    one has, and says so in ``ADMISSION_SEAL`` (``backup_pause``, #3204)."""
     home = marker_path().parent.parent
     return [home, *home.parents]
 
@@ -196,13 +201,24 @@ def admit() -> tuple[dict | None, contextlib.ExitStack]:
 
 def _hold_nearest() -> int:
     """A descriptor on the first of ``admission_homes`` that is a directory this process can
-    open; ``OSError`` when there is none."""
+    open, held shared; ``OSError`` when there is none. Held, the state directory is looked for
+    again: made since, the start takes ``admission_path`` instead (returned unheld, the caller
+    takes it), so a start holds a directory only while the state directory is missing, which
+    ``ADMISSION_SEAL`` relies on (#3204). A refused hold is returned for the caller to meet."""
     for there in admission_homes():
         if there.is_dir():
             try:
-                return os.open(there, os.O_RDONLY)
+                fd = os.open(there, os.O_RDONLY)
             except PermissionError:
                 continue               # traversable, not readable: a backup skips it too
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except OSError:
+                return fd              # the caller's own flock meets the same refusal
+            if not admission_path().parent.is_dir():
+                return fd
+            os.close(fd)
+            return os.open(admission_path(), os.O_CREAT | os.O_RDWR, 0o600)
     raise FileNotFoundError("no directory to hold for the admission")
 
 

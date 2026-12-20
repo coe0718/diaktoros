@@ -109,16 +109,43 @@ def _wait_out_admissions() -> None:
     ``ADMIT_WAIT_S`` (a gate's run is the longest of them) or when it cannot be asked. A start
     made before the state directory existed holds the home, or with no home its nearest parent,
     instead (F7), so each of them is waited out too, but one this process may pass through and
-    not read is skipped: no start can hold it either (``migrate._hold_nearest``, F8)."""
+    not read is skipped: no start can hold it either (``migrate._hold_nearest``, F8).
+
+    Those holds end with the start, and a start takes one only while the state directory is
+    missing (``_hold_nearest`` looks again once held). So once a backup has waited them all out
+    with the state directory it opened still there, no start holds one or can take one until
+    the directory goes, and ``migrate.ADMISSION_SEAL`` (made in that directory, gone with it)
+    says so: later backups wait on the admission lock alone, so a lock another program keeps
+    on ``/`` or ``/home`` stops none of them (#3204)."""
     until = time.monotonic() + ADMIT_WAIT_S
-    _wait_out(migrate.admission_path(), os.O_CREAT | os.O_RDWR, until)
-    for home in migrate.admission_homes():
-        _wait_out(home, os.O_RDONLY, until, unreadable_ok=True)
+    lock = migrate.admission_path()
+    _wait_out(lock, os.O_CREAT | os.O_RDWR, until)
+    if (lock.parent / migrate.ADMISSION_SEAL).exists():
+        return
+    try:
+        state = os.open(lock.parent, os.O_RDONLY)  # the seal goes here, not in a later one
+    except OSError:
+        state = None                            # unsealed: the next backup waits them out too
+    try:
+        for home in migrate.admission_homes():
+            _wait_out(home, os.O_RDONLY, until, unreadable_ok=True)
+        if state is not None:
+            with contextlib.suppress(OSError):
+                os.close(os.open(migrate.ADMISSION_SEAL, os.O_CREAT | os.O_WRONLY, 0o600,
+                                 dir_fd=state))
+    finally:
+        if state is not None:
+            os.close(state)
 
 
 def _wait_out(path, flags: int, until: float, unreadable_ok: bool = False) -> None:
     """Take ``path`` exclusive, polling until ``until``, and let it go at once; with
-    ``unreadable_ok``, a ``path`` this process may not open is left alone."""
+    ``unreadable_ok`` (a directory), a ``path`` this process may not open is left alone.
+
+    Held exclusive by another process, ``path`` is not waited on: a start holds its lock shared
+    from its pause check to its end, and no shared hold can stand beside an exclusive one, so no
+    start that began before this backup's lock went up holds it still (#3204: another program's
+    lock on ``/`` held every backup for ``ADMIT_WAIT_S``, then refused it)."""
     try:
         fd = os.open(path, flags, 0o600)
     except OSError as exc:
@@ -132,16 +159,40 @@ def _wait_out(path, flags: int, until: float, unreadable_ok: bool = False) -> No
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 return                 # none in flight; closing releases it at once
             except BlockingIOError:
+                if _held_exclusive(fd):
+                    return             # held exclusive elsewhere: no start holds it now
                 if time.monotonic() >= until:
-                    raise backup.BackupError(
-                        f"work that started before this backup was still starting after "
-                        f"{ADMIT_WAIT_S:.0f}s; nothing was written, back up again") from None
+                    raise backup.BackupError(_still_held(path, unreadable_ok)) from None
                 time.sleep(0.05)
             except OSError as exc:
                 raise backup.BackupError(f"could not lock {path} to wait for work already "
                                          f"starting ({exc}); nothing was written") from exc
     finally:
         os.close(fd)
+
+
+def _held_exclusive(fd: int) -> bool:
+    """Whether another process holds ``fd``'s file exclusive now: a shared hold is refused. A
+    shared hold this takes is let go at once; one it cannot ask about counts as not exclusive,
+    so the wait goes on."""
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    return False
+
+
+def _still_held(path, directory: bool) -> str:
+    """The refusal once ``path`` is still held past ``ADMIT_WAIT_S``, naming it: a directory
+    may be held by any program, not only by a start (#3204)."""
+    who = (f"; a start made before the state directory existed holds it, or another program "
+           f"does" if directory else "")
+    return (f"work that started before this backup was still starting after "
+            f"{ADMIT_WAIT_S:.0f}s ({path} is still locked{who}); nothing was written, back up "
+            f"again")
 
 
 def _sweep(folder) -> None:
