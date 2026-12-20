@@ -176,6 +176,17 @@ class ScanFilters(Detection):
         self.assertEqual(found, 1)
         self.assertEqual([c.args[2] for c in queued.call_args_list], [7])
 
+    def test_outside_test_mode_the_reread_waits_the_production_delay_once(self):
+        """#3243: the ingress sweep tests zero this wait; here a fake sleeper sees the real one."""
+        author = fg.LIVE["user"]["login"]
+        unknown = [(7, fg.HEAD, author), (8, fg.HEAD, author)]
+        with mock.patch.object(watch_mode, "TEST", False), \
+                mock.patch.object(watch_conflicts, "time") as clock, \
+                mock.patch.object(gh, "pr", return_value=UNKNOWN) as read:
+            self.assertEqual(watch_conflicts.recheck_unknown(self.loop, unknown, {}), [])
+        self.assertEqual(clock.sleep.call_args_list, [mock.call(5.0)], "one shared wait")
+        self.assertEqual(read.call_count, 2)
+
     def test_paused_hooks_or_an_unreadable_listing_scan_nothing(self):
         found, queued = self.scan([fg.LIVE], [], armed=False)
         self.assertEqual(found, 0)
