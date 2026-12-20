@@ -98,13 +98,19 @@ def copy_locks() -> pathlib.Path:
 def backup_copying() -> dict | None:
     """A copying backup's facts plus ``"backup": True`` while any backup holds its lock in
     ``copy_locks`` (#1053), else None. A lock that cannot be asked counts as free: this check
-    never stops work on its own failure, as an unreadable gate check acts."""
+    never stops work on its own failure, as an unreadable gate check acts.
+
+    A hidden name is a lock its backup has not published yet, and is not asked: asking takes
+    the lock shared for an instant, and in that instant the backup's own exclusive take failed
+    and the backup refused (#3193, about 1 in 30 backups made beside a busy pause check)."""
     folder = copy_locks()
     try:
         names = sorted(os.listdir(folder))
     except OSError:
         return None
     for name in names:
+        if name.startswith("."):
+            continue
         try:
             fd = os.open(folder / name, os.O_RDONLY)
         except OSError:

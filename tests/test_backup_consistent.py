@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -18,6 +19,7 @@ import sqlite3
 import sys
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -215,6 +217,23 @@ class Races(tb.Base):
                 self.assertTrue(migrate.paused()["backup"], "the copy is seen")
         self.assertEqual(os.listdir(folder), [])
 
+    def test_a_pause_check_in_flight_never_makes_a_backup_refuse(self):
+        # #3193: a pause check that had the unpublished lock open, shared, at the instant its
+        # backup took it. The check is stopped mid-read here by keeping what it opened open.
+        real_flock, held, checks = fcntl.flock, [], []
+
+        def taken_during_a_check(fd, how):
+            if how & fcntl.LOCK_EX and not checks:      # the backup's take of its own lock
+                checks.append(fd)
+                with mock.patch.object(migrate.os, "close", held.append):
+                    self.assertIsNone(migrate.backup_copying(), "not published yet: no pause")
+            return real_flock(fd, how)
+        self.addCleanup(lambda: [os.close(fd) for fd in held])
+        with mock.patch.object(backup_pause.fcntl, "flock", taken_during_a_check):
+            with backup_pause.copying():
+                self.assertTrue(migrate.paused()["backup"], "the copy is seen once published")
+        self.assertEqual(os.listdir(migrate.copy_locks()), [])
+
     def test_a_crashed_unpublished_lock_is_swept_once_old(self):
         folder = migrate.copy_locks()
         folder.mkdir(parents=True, exist_ok=True)
@@ -367,6 +386,47 @@ class Watchdog(tb.Base):
         self.assertEqual(driven[-1], "delivered")
         self.assertTrue(ledger.current("k1")["resolved"])
 
+    PAUSE_WAIT_S = 60.0     # a loaded runner took more than 4 s to publish a lock (#3205)
+
+    def pause_up(self, copy=None, wait_s: float | None = None) -> None:
+        """Wait for a backup's pause, and fail in words if none comes: within ``wait_s``, or
+        sooner once the thread ``copy`` that was to raise it has ended (#3193)."""
+        until = time.monotonic() + (self.PAUSE_WAIT_S if wait_s is None else wait_s)
+        while not migrate.paused() and time.monotonic() < until and (
+                copy is None or copy.is_alive()):
+            time.sleep(0.02)
+        self.assertTrue((migrate.paused() or {}).get("backup"), "the copy's lock is up")
+
+    def test_a_pause_that_never_comes_fails_in_words(self):
+        with self.assertRaisesRegex(AssertionError, "the copy's lock is up"):
+            self.pause_up(wait_s=0.05)                  # no copy at all: the wait runs out
+        ended = threading.Thread(target=lambda: None)
+        ended.start()
+        ended.join()
+        began = time.monotonic()
+        with self.assertRaisesRegex(AssertionError, "the copy's lock is up"):
+            self.pause_up(ended)                        # its copy died: no waiting it out
+        self.assertLess(time.monotonic() - began, self.PAUSE_WAIT_S / 2)
+        with backup_pause.copying():
+            self.pause_up()                             # and a pause that is up passes
+
+    def test_a_healthy_copy_that_publishes_late_is_waited_for(self):
+        # #3205: a loaded runner published a lock after more than the 4 seconds this once
+        # waited. On a clock of the test's own, so nothing really sleeps: the pause comes up
+        # 4.8 s in, from a copy that is alive throughout.
+        now = [100.0]
+        clock = types.SimpleNamespace(monotonic=lambda: now[0],
+                                      sleep=lambda s: now.__setitem__(0, now[0] + s))
+        alive = mock.Mock(is_alive=lambda: True)
+        with mock.patch.object(sys.modules[__name__], "time", clock), \
+                mock.patch.object(migrate, "paused",
+                                  lambda: {"backup": True} if now[0] >= 104.8 else None):
+            self.pause_up(alive)
+            self.assertGreaterEqual(now[0], 104.8, "it waited for the pause")
+            now[0] = 100.0
+            with self.assertRaisesRegex(AssertionError, "the copy's lock is up"):
+                self.pause_up(alive, wait_s=4.0)        # the old wait gives up on it
+
     def test_a_redrive_deferred_into_the_fallback_ledger_is_not_spent(self):
         # Round 3, F3: the real gate records a deferral in the host's fallback ledger, not the
         # loop's. The re-drive is run by the real wrapper, as a child, while a backup's copy
@@ -401,11 +461,7 @@ class Watchdog(tb.Base):
         def under_a_copy(lg, k, gate, d):
             seen = {}
             thread, _ready = self.later(backup_pause.copying, seen, "copy")
-            for _ in range(200):
-                if migrate.paused():
-                    break
-                time.sleep(0.02)
-            self.assertTrue(migrate.paused()["backup"], "the copy's lock is up")
+            self.pause_up(thread)
             outcome = real(lg, k, gate, d)
             if len(passes) % 2:          # the fallback's sweep gets there before the refund
                 failures.sweep(spare, "h", scripts, **quiet)
