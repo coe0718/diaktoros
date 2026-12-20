@@ -1823,7 +1823,7 @@ commits; only the subject identifies the PR, so a commit whose subject ends in `
 #N even when it is a direct push naming an issue, and a commit naming no PR counts as a commit
 only. The shown title is the subject for a squash commit, but for a `Merge pull request #N` commit
 it is the first nonblank line of the body, or empty when the body has none. A `(#N)` inside either
-is dropped, so `Revert "Fix a thing"` shows `Revert "Fix a thing"`), and the exact
+is dropped, so `Revert "Fix a thing (#876)" (#900)` shows `Revert "Fix a thing"`), and the exact
 install line. GitHub's compare lists at most 250 commits, so past that the PR list says it is
 partial.
 
@@ -2589,7 +2589,7 @@ as a review-only PR too: the watchdog's stall and conflict notices, the CI notic
 to a granted PR: `update_behind` and `review_only_update` skip it, and a behind or conflicting
 head gets its author a notice instead. A fork's PR is granted too: its head is staged by its exact
 SHA through the loop's own repository, and nothing ever pushes to a fork. No grant for your own PR,
-or for a PR whose fork was deleted. `explain` names the grant and who made it, and so do `ready` (a line under the PR, ready or not), the `ready_set` notice (`#7 (under a review grant from <maintainer>)`), and the Desktop PR drawer (`Under a review grant from <maintainer>: <author>'s PR, granted at <head> …`, from the `grant` field of `GET /pr`, shown only while the grant is what serves the PR). Exit 2 when:
+or for a PR whose fork was deleted. `explain` names the grant and who made it, and so do `ready` (a line under the PR, ready or not), the `ready_set` notice (`#7 (under a review grant from <maintainer> (#2607))`), and the Desktop PR drawer (`Under a review grant from <maintainer>: <author>'s PR, granted at <head> …`, from the `grant` field of `GET /pr`, shown only while the grant is what serves the PR). Exit 2 when:
 - the loop or the PR cannot be read, or several loops are configured and no `--loop` names one;
 - `--reconsider` and `--another-round` are both given (`--reconsider and --another-round ask for
   different things; use one`): it is refused before any gate runs;

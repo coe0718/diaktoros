@@ -36,6 +36,22 @@ class CommandsDoc(unittest.TestCase):
         self.assertTrue(commands_doc.usage("list", subs["list"], said["list"])
                         .startswith("List configured loops."))
 
+    def test_the_reference_opens_each_command_with_its_usage_line(self):
+        """#3255: the delivered docs/commands.md, not only the generator, has each command's usage
+        block under its heading: a positional, required flags and a required choice included."""
+        text = commands_doc.DOC.read_text()
+        for verb, line in (("restore", "usage: hermes dk restore FILE [options]"),
+                           ("try", "usage: hermes dk try --repo REPO --pr PR [options]"),
+                           ("fixer-push", "usage: hermes dk fixer-push --loop LOOP "
+                                          "(--enable | --disable) [options]"),
+                           ("list", "usage: hermes dk list\n")):
+            heading = "## release\n" if verb == "release" else f"### {verb}\n"
+            section = text.split(heading, 1)[1].split("<!-- flags:", 1)[0]
+            self.assertIn(f"<!-- usage:{verb} -->", section, verb)
+            self.assertIn(line, section, verb)
+        for verb in commands_doc.verbs(commands_doc.parser()):
+            self.assertIn(f"<!-- usage:{verb} -->", text, verb)
+
     def test_a_section_without_a_usage_block_is_named(self):
         root = commands_doc.parser()
         text = commands_doc.DOC.read_text()
