@@ -66,11 +66,12 @@ class BannerMatchesFirstRun(unittest.TestCase):
 
 
 class CapabilityTableNamesShadowReviews(unittest.TestCase):
-    """#1068: the "What it does" table listed every capability but shadow reviews."""
+    """#1068: the "What it does" table listed every capability but shadow reviews. The table
+    moved from the README to the documentation map (#3255)."""
 
     def setUp(self):
-        self.readme = (ROOT / "README.md").read_text()
-        table = self.readme[self.readme.index("## What it does"):self.readme.index("## Before you start")]
+        self.readme = (ROOT / "docs" / "README.md").read_text()
+        table = self.readme[self.readme.index("## What it does"):self.readme.index("## Choose by task")]
         self.rows = [r for r in table.splitlines() if r.startswith("| **")]
 
     def test_the_table_has_a_shadow_row(self):

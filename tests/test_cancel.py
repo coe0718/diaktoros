@@ -233,7 +233,9 @@ class NotStarted(Base):
             parent.parse_args(['cancel', '--help'])
         self.assertIn('blocked', ' '.join(out.getvalue().split()))
         self.assertIn('blocked', ' '.join(operations.cmd_cancel.__doc__.split()).split('(#')[0])
-        readme = [ln for ln in (root / 'README.md').read_text().splitlines() if '`hermes dk cancel`' in ln]
+        # The capability table moved from README.md to the documentation map (#3255).
+        readme = [ln for ln in (root / 'docs' / 'README.md').read_text().splitlines()
+                  if '`hermes dk cancel`' in ln]
         self.assertTrue(readme)
         self.assertTrue(all('blocked' in ln for ln in readme), readme)
         text = (root / 'docs' / 'commands.md').read_text()

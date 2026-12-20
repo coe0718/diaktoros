@@ -148,7 +148,9 @@ def _argv(command: str) -> list[str] | None:
         tokens = shlex.split(re.sub(r"<[^>]*>", "VALUE", tail), comments=True)
     except ValueError:                      # an unbalanced quote in prose
         return None
-    if not tokens or tokens[0].startswith("-") or "..." in tokens:
+    # A verb ending in ":" is the command's own output naming itself in sample output
+    # (`hermes dk try: one reviewer turn on …`), not an invocation (#3255).
+    if not tokens or tokens[0].startswith("-") or tokens[0].endswith(":") or "..." in tokens:
         return None
     # A shell redirect or pipe ends the command (`--json > stats.json`, #2253).
     ends = [i for i, token in enumerate(tokens) if token in (">", ">>", "|", "&&", ";")]
@@ -195,6 +197,8 @@ def group_docs() -> None:
     sample.write_text("```\n  next: run `hermes dk arm --loop widgets --pause` — then wait\n"
                       "  next: run `hermes dk pause --loop widgets` — then wait\n```\n")
     inline = [_argv(command) for _, command in _invocations(sample)]
+    check("a verb ending in ':' is the command's own output, not an invocation",
+          _argv("hermes dk try: one reviewer turn on owner/name#7."), None)
     check("an inline-quoted command stops at its closing backtick",
           inline[0], ["arm", "--loop", "widgets", "--pause"])
     check("  and a bad one quoted that way is still rejected",
