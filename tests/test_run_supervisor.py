@@ -753,6 +753,37 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual({c for c, _, _ in ledger_schema.MIGRATIONS} - ledger_schema
                          ._expected_schema()["runs"], set())
 
+    def test_a_host_open_inspects_runs_once_whatever_it_migrates(self):
+        # #3239: the host's migrate inside BEGIN IMMEDIATE reads runs' columns once, not once
+        # per MIGRATIONS entry, on a current ledger and on one missing some columns alike.
+        db = self.root / "inspect" / "runs.sqlite"
+        Supervisor(db)
+        real_migrate = ledger_schema.migrate
+
+        def traced(con):
+            con.set_trace_callback(seen.append)
+            try:
+                real_migrate(con)
+            finally:
+                con.set_trace_callback(None)
+
+        dropped = [c for c, _, _ in ledger_schema.MIGRATIONS[-2:]]
+        for case in ("current", "partial", "again"):
+            with self.subTest(case):
+                if case == "partial":
+                    with contextlib.closing(sqlite3.connect(db)) as con:
+                        for column in dropped:
+                            con.execute(f"ALTER TABLE runs DROP COLUMN {column}")
+                        con.commit()
+                seen = []
+                with patch.object(ledger_schema, "migrate", traced):
+                    Supervisor(db)
+                inspections = [s for s in seen if s.strip() == "PRAGMA table_info(runs)"]
+                self.assertEqual(len(inspections), 1, seen)
+                alters = [s for s in seen if s.startswith("ALTER TABLE runs")]
+                self.assertEqual(len(alters), 2 if case == "partial" else 0, alters)
+                Supervisor(db, create=False)  # the worker's schema check accepts the result
+
     def test_the_suite_guard_refuses_the_real_ledger(self):
         real = _ledger_guard.REAL_HERMES
         # Installed process-wide by this module's import, so it covers the whole discover run.
