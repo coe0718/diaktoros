@@ -19,7 +19,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from diaktoros.state import backup, backup_pause, migrate
+from diaktoros.state import admission_seal, backup, backup_pause, migrate
 
 
 @contextlib.contextmanager
@@ -44,7 +44,7 @@ class AdmissionHomes(unittest.TestCase):
                                   return_value=self.home / "state" / "migrate.marker")
         patch.start()
         self.addCleanup(patch.stop)
-        self.seal = self.home / "state" / migrate.ADMISSION_SEAL
+        self.seal = self.home / "state" / admission_seal.NAME
 
     def backup_waits(self, wait: float = 0.3) -> float:
         """Seconds a backup took to get past its waits, ``ADMIT_WAIT_S`` set to ``wait``."""
@@ -123,19 +123,44 @@ class AdmissionHomes(unittest.TestCase):
             self.assertTrue(held_, "refused, the start starts nothing")
         self.assertLess(self.backup_waits(wait=30), 5)
 
-    def test_a_seal_named_file_holding_data_is_no_seal_and_is_kept(self):
-        # #3207 review F2: a lock-named file holding data is archived, so one can be restored
-        # into a state directory no backup sealed; it proves nothing.
+    def proves_nothing(self, content: str) -> None:
+        """A file of the seal's name with ``content``, made in the state directory while a start
+        holds the home, lets no backup copy; what it holds is kept."""
         with mock.patch.object(backup_pause, "ADMIT_WAIT_S", 0.3), migrate.admitting() as held_:
             self.assertIsNone(held_)            # holds the home: no state directory yet
             self.seal.parent.mkdir()
-            self.seal.write_text("restored\n")
+            self.seal.write_text(content)
             with self.assertRaisesRegex(backup.BackupError, "still starting"):
                 with backup_pause.copying():
                     self.fail("the backup copied while an admitted start still ran")
         self.backup_waits()
-        self.assertEqual(self.seal.read_text(), "restored\n")
-        self.assertFalse(backup._transient(self.seal, self.seal.parent), "it is archived")
+        self.assertEqual(self.seal.read_text(), content)
+
+    def test_a_file_of_the_seals_name_holding_data_is_no_seal_and_is_kept(self):
+        # #3207 review F2: a lock-named file holding data is archived, so a restore can bring
+        # one into a state directory no backup sealed.
+        self.proves_nothing("restored\n")
+
+    def test_an_empty_file_of_the_seals_name_is_no_seal_and_is_kept(self):
+        # Round 2: an empty one is the user's, or restored from an archive made before the name
+        # was ours.
+        self.proves_nothing("")
+
+    def test_a_seal_written_again_is_no_seal_and_a_full_wait_replaces_it(self):
+        # Round 2: a restore or a copy writes a file of its own; a recorded inode number could
+        # be the new file's (freed numbers are handed out again at once), a link cannot.
+        self.backup_waits()
+        self.assertTrue(backup._transient(self.seal, self.seal.parent), "never archived")
+        self.seal.unlink()
+        self.seal.write_bytes(b"")
+        with held(self.top, fcntl.LOCK_SH):
+            with self.assertRaisesRegex(backup.BackupError, "another program"):
+                self.backup_waits()
+        self.backup_waits()
+        lock = migrate.admission_path()
+        self.assertTrue(os.path.samefile(self.seal, lock), "a full wait sealed it again")
+        with held(self.top, fcntl.LOCK_SH):
+            self.assertLess(self.backup_waits(wait=30), 5)
 
     def test_a_start_with_no_state_directory_still_holds_the_home(self):
         fd = migrate._hold_nearest()
@@ -144,11 +169,18 @@ class AdmissionHomes(unittest.TestCase):
         finally:
             os.close(fd)
 
-    def test_the_seal_is_never_archived(self):
-        # Restored into a home whose state directory is new, a seal would skip a start's hold.
-        self.assertIn(migrate.ADMISSION_SEAL, backup._LOCK_NAMES)
+    def test_a_seal_made_in_another_state_directory_is_no_seal(self):
+        # The state directory went and came back (a start may hold the home meanwhile), and a
+        # restore wrote the old seal into the new one.
         self.backup_waits()
-        self.assertTrue(backup._transient(self.seal, self.seal.parent))
+        state = self.seal.parent
+        state.rename(self.top / "old-state")
+        state.mkdir()
+        (state / migrate.ADMISSION_LOCK).write_bytes(b"")
+        self.seal.write_bytes(b"")
+        with held(self.top, fcntl.LOCK_SH):
+            with self.assertRaisesRegex(backup.BackupError, "another program"):
+                self.backup_waits()
 
 
 if __name__ == "__main__":

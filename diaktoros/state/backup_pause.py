@@ -22,10 +22,9 @@ import fcntl
 import json
 import os
 import secrets
-import stat
 import time
 
-from . import backup, migrate
+from . import admission_seal, backup, migrate
 
 
 def refuse(held: bool) -> None:
@@ -112,43 +111,25 @@ def _wait_out_admissions() -> None:
     instead (F7), so each of them is waited out too, but one this process may pass through and
     not read is skipped: no start can hold it either (``migrate._hold_nearest``, F8).
 
-    Those holds end with the start, and a start takes one only while the state directory is
-    missing (``_hold_nearest`` looks again once held). So once a backup has waited them all out
-    with the state directory it opened still there, no start holds one or can take one until
-    the directory goes, and ``migrate.ADMISSION_SEAL`` (made in that directory, gone with it)
-    says so: later backups wait on the admission lock alone, so a lock another program keeps
-    on ``/`` or ``/home`` stops none of them (#3204)."""
+    Once one backup has waited them all out, ``admission_seal`` says so in the state directory,
+    and later backups wait on the admission lock alone (#3204)."""
     until = time.monotonic() + ADMIT_WAIT_S
     lock = migrate.admission_path()
     _wait_out(lock, os.O_CREAT | os.O_RDWR, until)
-    if _sealed(lock.parent / migrate.ADMISSION_SEAL):
-        return
     try:
-        state = os.open(lock.parent, os.O_RDONLY)  # the seal goes here, not in a later one
+        state = os.open(lock.parent, os.O_RDONLY)  # the seal is of this one, not a later one
     except OSError:
         state = None                            # unsealed: the next backup waits them out too
     try:
+        if state is not None and admission_seal.sealed(state):
+            return
         for home in migrate.admission_homes():
             _wait_out(home, os.O_RDONLY, until, unreadable_ok=True)
         if state is not None:
-            with contextlib.suppress(OSError):  # one already there is left as it is
-                os.close(os.open(migrate.ADMISSION_SEAL, os.O_CREAT | os.O_EXCL | os.O_WRONLY,
-                                 0o600, dir_fd=state))
+            admission_seal.seal(state)
     finally:
         if state is not None:
             os.close(state)
-
-
-def _sealed(path) -> bool:
-    """Whether ``path`` is a seal: an empty regular file. ``backup`` archives a lock-named file
-    holding data, so a restore can bring one back from anywhere; an empty one it never archives,
-    so only a backup in this state directory made it (#3207 review F2). A file holding data is
-    not one, and is never written: it is the user's."""
-    try:
-        facts = os.lstat(path)
-    except OSError:
-        return False
-    return stat.S_ISREG(facts.st_mode) and facts.st_size == 0
 
 
 def _wait_out(path, flags: int, until: float, unreadable_ok: bool = False) -> None:

@@ -135,11 +135,6 @@ def paused() -> dict | None:
 
 
 ADMISSION_LOCK = register_lock("admission.lock")
-# An empty file a backup leaves beside the admission lock once it has waited out every start
-# holding a directory (``admission_homes``); while it is there, later backups wait on the lock
-# alone (``backup_pause``, #3204). Empty and registered, it is never archived or restored; one
-# holding data is the user's file, archived like any other, and never read as a seal.
-ADMISSION_SEAL = register_lock("admission.homes-clear")
 
 
 def admission_path() -> pathlib.Path:
@@ -153,7 +148,7 @@ def admission_homes() -> list[pathlib.Path]:
     """What a start holds instead of ``admission_path`` while the state directory does not exist:
     the first of these that is a directory, the home it would be made in or, with no home yet,
     the nearest parent. A first backup makes them, so it waits out every one (review F7) until
-    one has, and says so in ``ADMISSION_SEAL`` (``backup_pause``, #3204)."""
+    one has, and says so in its seal (``admission_seal``, #3204)."""
     home = marker_path().parent.parent
     return [home, *home.parents]
 
@@ -207,7 +202,7 @@ def _hold_nearest() -> int:
     open, held shared; ``OSError`` when there is none, ``BlockingIOError`` when the hold is
     refused. Held, the state directory is looked for again: made since, the start holds
     ``admission_path`` instead, so a start holds a directory only while the state directory is
-    missing, which ``ADMISSION_SEAL`` relies on (#3204). A refused hold is never taken again
+    missing, which ``admission_seal`` relies on (#3204). A refused hold is never taken again
     later: a backup could make and seal the state directory in between (#3207 review F1)."""
     for there in admission_homes():
         if there.is_dir():
