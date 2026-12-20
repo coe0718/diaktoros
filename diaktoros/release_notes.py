@@ -165,7 +165,13 @@ def _first_parents(repo: str, ref: str, commits: list, whole: bool, base: str, g
 
     It starts at the target's own commit. A whole range ends with it. A range with a part
     missing may end anywhere, a pull request's own side commit included, so there the target
-    is asked for, and a chain that cannot be started or followed says so (#3181)."""
+    is asked for, and a chain that cannot be started or followed says so (#3181).
+
+    A whole range's chain must lead back to where the range starts. Pages can agree with each
+    other and still be cut from two histories: a force-push between two page reads that keeps
+    the count and the merge base. The chain then stops at a commit that was never read (#3251
+    review F1). It may also stop, rightly, at an ancestor of the merge base (a tag on a branch
+    that was merged in), so that one case costs a read to tell apart."""
     by_sha = {c["sha"]: c for c in commits}
     tip = commits[-1]["sha"] if commits else base
     if not whole:
@@ -183,6 +189,12 @@ def _first_parents(repo: str, ref: str, commits: list, whole: bool, base: str, g
     if not whole and at and at != base:
         gaps.append(f"the commits before {chain[-1]['sha'][:7]} were not read: older entries "
                     "are missing")
+    elif chain and at and at != base:
+        data, _error = get(f"/repos/{repo}/compare/{at}...{base}?per_page=1")
+        if not (isinstance(data, dict) and data.get("status") in ("ahead", "identical")):
+            gaps.append(f"the commits before {chain[-1]['sha'][:7]} do not lead back to where "
+                        "the range starts: the target may have been rewritten while it was "
+                        "read, and older entries may be missing")
     return chain, tip
 
 
