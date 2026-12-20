@@ -717,6 +717,8 @@ What it reads, and what it says:
   description is prose, whatever it quotes. A revert with no such line is still paired by
   its title, `Revert "the other title"`.
   Within a kind, pull requests are grouped by the title's prefix before its first colon.
+  Those that share no prefix with another are listed last under `(no shared area)`, or first
+  with no heading when they are the larger part.
 - **A revert and what it reverts,** both in the range, are listed together and not counted as
   changes. A change whose revert was itself reverted stands, and is counted. A backport is
   marked as one. `owner/name#N` in another repository is not this
