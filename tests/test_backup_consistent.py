@@ -385,6 +385,30 @@ class Watchdog(tb.Base):
         self.assertEqual(driven[-1], "delivered")
         self.assertTrue(ledger.current("k1")["resolved"])
 
+    PAUSE_WAIT_S = 60.0     # a loaded runner took more than 4 s to publish a lock (#3205)
+
+    def pause_up(self, copy=None, wait_s: float | None = None) -> None:
+        """Wait for a backup's pause, and fail in words if none comes: within ``wait_s``, or
+        sooner once the thread ``copy`` that was to raise it has ended (#3193)."""
+        until = time.monotonic() + (self.PAUSE_WAIT_S if wait_s is None else wait_s)
+        while not migrate.paused() and time.monotonic() < until and (
+                copy is None or copy.is_alive()):
+            time.sleep(0.02)
+        self.assertTrue((migrate.paused() or {}).get("backup"), "the copy's lock is up")
+
+    def test_a_pause_that_never_comes_fails_in_words(self):
+        with self.assertRaisesRegex(AssertionError, "the copy's lock is up"):
+            self.pause_up(wait_s=0.05)                  # no copy at all: the wait runs out
+        ended = threading.Thread(target=lambda: None)
+        ended.start()
+        ended.join()
+        began = time.monotonic()
+        with self.assertRaisesRegex(AssertionError, "the copy's lock is up"):
+            self.pause_up(ended)                        # its copy died: no waiting it out
+        self.assertLess(time.monotonic() - began, self.PAUSE_WAIT_S / 2)
+        with backup_pause.copying():
+            self.pause_up()                             # and a pause that is up passes
+
     def test_a_redrive_deferred_into_the_fallback_ledger_is_not_spent(self):
         # Round 3, F3: the real gate records a deferral in the host's fallback ledger, not the
         # loop's. The re-drive is run by the real wrapper, as a child, while a backup's copy
@@ -419,11 +443,7 @@ class Watchdog(tb.Base):
         def under_a_copy(lg, k, gate, d):
             seen = {}
             thread, _ready = self.later(backup_pause.copying, seen, "copy")
-            for _ in range(200):
-                if migrate.paused():
-                    break
-                time.sleep(0.02)
-            self.assertTrue((migrate.paused() or {}).get("backup"), "the copy's lock is up")
+            self.pause_up(thread)
             outcome = real(lg, k, gate, d)
             if len(passes) % 2:          # the fallback's sweep gets there before the refund
                 failures.sweep(spare, "h", scripts, **quiet)
