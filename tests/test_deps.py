@@ -196,7 +196,7 @@ class Base(unittest.TestCase):
 class LockfileTests(Base):
     def test_only_crates_io_pairs_are_taken_and_path_packages_skipped(self):
         self.write(LOCK + _package("ryu", "1.0.0-rc.1+b", "sparse+https://index.crates.io/"))
-        self.assertEqual(deps.locked_crates(self.checkout / "Cargo.lock"),
+        self.assertEqual(deps.rust.locked_crates(self.checkout / "Cargo.lock"),
                          [("itoa", "1.0.18"), ("ryu", "1.0.0-rc.1+b")])
 
     def test_git_and_other_registries_are_refused(self):
@@ -205,7 +205,7 @@ class LockfileTests(Base):
             with self.subTest(source=source):
                 self.write(LOCK + _package("x", "1.0.0", source))
                 with self.assertRaisesRegex(ValueError, "non-crates.io"):
-                    deps.locked_crates(self.checkout / "Cargo.lock")
+                    deps.rust.locked_crates(self.checkout / "Cargo.lock")
 
     def test_names_and_versions_cannot_inject_into_the_synthetic_manifest(self):
         for name, version in (('a"b', "1.0.0"), ("a", '1.0.0", path = "/etc'), ("a b", "1.0.0"),
@@ -215,23 +215,23 @@ class LockfileTests(Base):
                     "[[package]]\nname = " + json.dumps(name) + "\nversion = " + json.dumps(version)
                     + f'\nsource = "{CRATES}"\n')
                 with self.assertRaises(ValueError):
-                    deps.locked_crates(self.checkout / "Cargo.lock")
+                    deps.rust.locked_crates(self.checkout / "Cargo.lock")
 
     def test_bounds_and_malformed(self):
         (self.checkout / "Cargo.lock").write_text("not = [toml")
         with self.assertRaises(ValueError):
-            deps.locked_crates(self.checkout / "Cargo.lock")
-        many = "".join(_package(f"c{i}", "1.0.0", CRATES) for i in range(deps.MAX_PACKAGES + 1))
+            deps.rust.locked_crates(self.checkout / "Cargo.lock")
+        many = "".join(_package(f"c{i}", "1.0.0", CRATES) for i in range(deps.rust.MAX_PACKAGES + 1))
         (self.checkout / "Cargo.lock").write_text(many)
         with self.assertRaisesRegex(ValueError, "more than"):
-            deps.locked_crates(self.checkout / "Cargo.lock")
+            deps.rust.locked_crates(self.checkout / "Cargo.lock")
         (self.checkout / "Cargo.lock").unlink()
         (self.checkout / "Cargo.lock").symlink_to("/etc/hostname")
         with self.assertRaises(ValueError):
-            deps.locked_crates(self.checkout / "Cargo.lock")
+            deps.rust.locked_crates(self.checkout / "Cargo.lock")
 
     def test_synthetic_manifest_pins_exact_versions(self):
-        text = deps.synthetic_manifest([("itoa", "1.0.18"), ("ryu", "1.0.0")])
+        text = deps.rust.synthetic_manifest([("itoa", "1.0.18"), ("ryu", "1.0.0")])
         self.assertIn('d0 = { package = "itoa", version = "=1.0.18", default-features = false }', text)
         self.assertIn('d1 = { package = "ryu", version = "=1.0.0"', text)
         self.assertNotIn("path", text)
@@ -292,14 +292,14 @@ class FakeCargo(Base):
 
 class PrefetchTests(FakeCargo):
     def test_not_a_rust_head(self):
-        self.assertIsNone(deps.prefetch_rust(self.checkout, self.cache_parent, self.rust))
+        self.assertIsNone(deps.rust.prefetch_rust(self.checkout, self.cache_parent, self.rust))
         self.assertEqual(deps.prepare(self.checkout, self.cache_parent, self.rust), [])
 
     def seat(self, tools):
         """``deps.seat_tools`` answering ``tools``; the mock records how it was asked."""
         return mock.patch.object(deps, "seat_tools", return_value=tools)
 
-    def fake_tools(self, name: str) -> "deps.Tools":
+    def fake_tools(self, name: str) -> "deps.rust.Tools":
         """A second working fake cargo and rustc, as a seat's answer."""
         root = self.root / name
         (root / "bin").mkdir(parents=True)
@@ -307,7 +307,7 @@ class PrefetchTests(FakeCargo):
             (root / "bin" / binary).write_bytes((self.rust / "bin" / binary).read_bytes())
         (root / "bin" / "cargo").chmod(0o755)
         (root / "bin" / "rustc").write_text("")
-        return deps.Tools(root / "bin" / "cargo", root / "bin" / "rustc")
+        return deps.rust.Tools(root / "bin" / "cargo", root / "bin" / "rustc")
 
     def test_no_recorded_toolchain_fetches_with_exactly_what_the_seat_runs(self):
         """#2836 review, F2 and F6: none recorded is not "no cargo", and the cargo that counts is
@@ -315,7 +315,7 @@ class PrefetchTests(FakeCargo):
         each came from."""
         self.write()
         tools = self.fake_tools("venv")
-        split = deps.Tools(tools.cargo, self.root / "node" / "bin" / "rustc")
+        split = deps.rust.Tools(tools.cargo, self.root / "node" / "bin" / "rustc")
         split.rustc.parent.mkdir(parents=True)
         split.rustc.write_text("")
         with self.seat(split) as asked:
@@ -336,10 +336,10 @@ class PrefetchTests(FakeCargo):
             self.write()
             (result,) = deps.prepare(self.checkout, self.cache_parent, None)
             asked.assert_not_called()       # no seat to ask
-            self.assertEqual(result.reason, deps.NO_TOOLCHAIN)
+            self.assertEqual(result.reason, deps.rust.NO_TOOLCHAIN)
             (result,) = deps.prepare(self.checkout, self.cache_parent, None, seat=("v", "r", None))
             asked.assert_called_once_with("v", "r", None, rust=None)
-        self.assertEqual((result.status, result.reason), (deps.UNAVAILABLE, deps.NO_TOOLCHAIN))
+        self.assertEqual((result.status, result.reason), (deps.common.UNAVAILABLE, deps.rust.NO_TOOLCHAIN))
 
     def test_a_recorded_toolchain_is_asked_about_and_the_host_fetches_with_what_the_seat_runs(self):
         # #2841: /opt/venv/bin is ahead of /opt/rust/bin on a seat's PATH. With a cargo in the
@@ -365,7 +365,7 @@ class PrefetchTests(FakeCargo):
 
     def test_a_recorded_toolchain_the_seat_does_run_is_the_one_fetched_with(self):
         self.write()
-        mine = deps.Tools(self.rust / "bin" / "cargo", self.rust / "bin" / "rustc")
+        mine = deps.rust.Tools(self.rust / "bin" / "cargo", self.rust / "bin" / "rustc")
         with self.seat(mine):
             (result,) = deps.prepare(self.checkout, self.cache_parent, self.rust,
                                      seat=("v", "r", None))
@@ -381,15 +381,15 @@ class PrefetchTests(FakeCargo):
         # and say which, as what the host did.
         self.write()
         for answer, reason, said in (
-                (deps.UNCONFIRMED, deps.SHADOWED, "could not identify"),
-                (deps.NO_ANSWER, deps.UNASKED, "got no answer"),
-                (None, deps.NOT_RUNNING, "found no cargo and rustc that both run")):
+                (deps.rust.UNCONFIRMED, deps.rust.SHADOWED, "could not identify"),
+                (deps.rust.NO_ANSWER, deps.rust.UNASKED, "got no answer"),
+                (None, deps.rust.NOT_RUNNING, "found no cargo and rustc that both run")):
             with self.subTest(answer=answer), self.seat(answer), \
-                    mock.patch.object(deps, "_fetch") as fetch:
+                    mock.patch.object(deps.rust, "_fetch") as fetch:
                 (result,) = deps.prepare(self.checkout, self.cache_parent, self.rust,
                                          seat=("v", "r", None))
                 fetch.assert_not_called()
-                self.assertEqual((result.status, result.reason), (deps.UNAVAILABLE, reason))
+                self.assertEqual((result.status, result.reason), (deps.common.UNAVAILABLE, reason))
                 self.assertFalse(result.ready)
                 for role in ("reviewer", "fixer", "adjudicator"):
                     note = deps.seat_note([result], role)
@@ -404,14 +404,14 @@ class PrefetchTests(FakeCargo):
         # the host could not identify told the seat "this host records a Rust toolchain". The
         # reasons for a recorded toolchain are for a recorded toolchain only.
         self.write()
-        for answer in (deps.NO_ANSWER, deps.UNCONFIRMED, None):
+        for answer in (deps.rust.NO_ANSWER, deps.rust.UNCONFIRMED, None):
             with self.subTest(answer=answer), self.seat(answer), \
-                    mock.patch.object(deps, "_fetch") as fetch:
+                    mock.patch.object(deps.rust, "_fetch") as fetch:
                 (result,) = deps.prepare(self.checkout, self.cache_parent, None,
                                          seat=("v", "r", None))
                 fetch.assert_not_called()
                 self.assertEqual((result.status, result.reason),
-                                 (deps.UNAVAILABLE, deps.NO_TOOLCHAIN))
+                                 (deps.common.UNAVAILABLE, deps.rust.NO_TOOLCHAIN))
                 note = deps.seat_note([result], "fixer")
                 self.assertIn("records no Rust toolchain", note)
                 self.assertNotIn("records a Rust toolchain", note)
@@ -420,7 +420,7 @@ class PrefetchTests(FakeCargo):
                                side_effect=subprocess.TimeoutExpired("bwrap", 30)):
             (result,) = deps.prepare(self.checkout, self.cache_parent, None,
                                      seat=(self.root / "venv", self.root / "rt", None))
-        self.assertEqual(result.reason, deps.NO_TOOLCHAIN, "through the real probe, timed out")
+        self.assertEqual(result.reason, deps.rust.NO_TOOLCHAIN, "through the real probe, timed out")
 
     def test_a_late_probe_never_yields_ready_for_a_cargo_the_turn_does_not_run(self):
         # Review F1, end to end through the real probe: the sandbox times out for the question,
@@ -429,11 +429,11 @@ class PrefetchTests(FakeCargo):
         shadow = self.fake_tools("venv")
         with mock.patch.object(contained, "run",
                                side_effect=subprocess.TimeoutExpired("bwrap", 30)), \
-                mock.patch.object(deps, "_fetch") as fetch:
+                mock.patch.object(deps.rust, "_fetch") as fetch:
             (result,) = deps.prepare(self.checkout, self.cache_parent, self.rust,
                                      seat=(shadow.cargo.parent.parent, self.root / "rt", None))
         fetch.assert_not_called()
-        self.assertEqual((result.status, result.reason), (deps.UNAVAILABLE, deps.UNASKED))
+        self.assertEqual((result.status, result.reason), (deps.common.UNAVAILABLE, deps.rust.UNASKED))
 
     def test_a_venv_only_toolchain_builds_a_dependency_free_project(self):
         """#2836 review, round 2: no recorded Rust, cargo and rustc only in the Hermes venv, a
@@ -455,9 +455,9 @@ class PrefetchTests(FakeCargo):
         """#2844: ``seat_tools`` is None in three cases: the sandbox has no pair that runs, it
         has one the host cannot show to be the same files, or the probe's sandbox never started.
         One sentence covers all three, so it may only say what is true of all three."""
-        self.assertIn("could not confirm", deps.NO_TOOLCHAIN)
+        self.assertIn("could not confirm", deps.rust.NO_TOOLCHAIN)
         for untrue_of_some in ("found no cargo", "has no cargo", "there is no cargo"):
-            self.assertNotIn(untrue_of_some, deps.NO_TOOLCHAIN)
+            self.assertNotIn(untrue_of_some, deps.rust.NO_TOOLCHAIN)
         self.write()
         for answer in (None,):
             with self.seat(answer):
@@ -474,7 +474,7 @@ class PrefetchTests(FakeCargo):
         self.write('version = 4\n[[package]]\nname = "tiny"\nversion = "0.1.0"\n')
         with self.seat(None):
             (result,) = deps.prepare(self.checkout, self.cache_parent, None, seat=("v", "r", None))
-        self.assertEqual((result.status, result.reason), (deps.UNAVAILABLE, deps.NO_TOOLCHAIN))
+        self.assertEqual((result.status, result.reason), (deps.common.UNAVAILABLE, deps.rust.NO_TOOLCHAIN))
         self.assertNotIn("dependencies are available offline", deps.seat_note([result], "fixer"))
 
     def test_the_no_toolchain_note_has_the_seat_confirm_it_before_relying_on_it(self):
@@ -495,21 +495,21 @@ class PrefetchTests(FakeCargo):
 
     def test_manifest_without_lockfile_is_unavailable(self):
         self.write(lock=None)
-        result = deps.prefetch_rust(self.checkout, self.cache_parent, self.rust)
-        self.assertEqual((result.status, result.cache), (deps.UNAVAILABLE, None))
+        result = deps.rust.prefetch_rust(self.checkout, self.cache_parent, self.rust)
+        self.assertEqual((result.status, result.cache), (deps.common.UNAVAILABLE, None))
         self.assertIn("no Cargo.lock", result.reason)
 
     def test_git_source_never_runs_cargo(self):
         self.write(LOCK + _package("x", "1.0.0", "git+https://evil.example/x#a"))
-        with mock.patch.object(deps, "bounded_run", side_effect=AssertionError("ran cargo")):
-            result = deps.prefetch_rust(self.checkout, self.cache_parent, self.rust)
-        self.assertEqual(result.status, deps.UNAVAILABLE)
+        with mock.patch.object(deps.common, "bounded_run", side_effect=AssertionError("ran cargo")):
+            result = deps.rust.prefetch_rust(self.checkout, self.cache_parent, self.rust)
+        self.assertEqual(result.status, deps.common.UNAVAILABLE)
         self.assertIn("non-crates.io", result.reason)
 
     def test_no_registry_crates_is_ready_without_cargo(self):
         self.write('version = 4\n[[package]]\nname = "tiny"\nversion = "0.1.0"\n')
-        with mock.patch.object(deps, "bounded_run", side_effect=AssertionError("ran cargo")):
-            result = deps.prefetch_rust(self.checkout, self.cache_parent, self.rust)
+        with mock.patch.object(deps.common, "bounded_run", side_effect=AssertionError("ran cargo")):
+            result = deps.rust.prefetch_rust(self.checkout, self.cache_parent, self.rust)
         self.assertTrue(result.ready)
         self.assertTrue((result.cache / "registry").is_dir())
 
@@ -525,12 +525,12 @@ class PrefetchTests(FakeCargo):
                       "HTTPS_PROXY": "http://proxy.example", "RUSTC_WRAPPER": "/bin/false",
                       "CARGO_HOME": "/somewhere/else", "RUSTUP_TOOLCHAIN": "nightly"}
         with mock.patch.dict(os.environ, parent_env):
-            result = deps.prefetch_rust(self.checkout, self.cache_parent, self.rust)
+            result = deps.rust.prefetch_rust(self.checkout, self.cache_parent, self.rust)
         self.assertTrue(result.ready, result)
         self.assertEqual(result.cache, self.cache_parent / "cargo")
         record = self.record()
         self.assertEqual(record["argv"], ["fetch"])
-        self.assertEqual(record["manifest"], deps.synthetic_manifest([("itoa", "1.0.18")]))
+        self.assertEqual(record["manifest"], deps.rust.synthetic_manifest([("itoa", "1.0.18")]))
         cwd = Path(record["cwd"])
         self.assertNotEqual(cwd, self.checkout)
         self.assertNotIn(self.checkout, cwd.parents)
@@ -548,24 +548,24 @@ class PrefetchTests(FakeCargo):
     def test_failed_or_incomplete_fetch_is_unavailable_with_detail(self):
         self.write()
         self.mode("fail")
-        result = deps.prefetch_rust(self.checkout, self.cache_parent, self.rust)
-        self.assertEqual(result.status, deps.UNAVAILABLE)
+        result = deps.rust.prefetch_rust(self.checkout, self.cache_parent, self.rust)
+        self.assertEqual(result.status, deps.common.UNAVAILABLE)
         self.assertIn("failed", result.reason)
         self.assertIn("failed to download", result.detail)
         self.mode("noop")                               # rc 0 but nothing downloaded
-        result = deps.prefetch_rust(self.checkout, self.cache_parent, self.rust)
-        self.assertEqual(result.status, deps.UNAVAILABLE)
+        result = deps.rust.prefetch_rust(self.checkout, self.cache_parent, self.rust)
+        self.assertEqual(result.status, deps.common.UNAVAILABLE)
         self.assertIn("1 of 1 crates missing", result.reason)
 
     def test_timeout_kills_the_fetch(self):
         self.write()
         self.mode("sleep")
-        result = deps.prefetch_rust(self.checkout, self.cache_parent, self.rust, timeout=1)
-        self.assertEqual(result.status, deps.UNAVAILABLE)
+        result = deps.rust.prefetch_rust(self.checkout, self.cache_parent, self.rust, timeout=1)
+        self.assertEqual(result.status, deps.common.UNAVAILABLE)
         self.assertIn("timed out", result.reason)
 
     def test_output_is_bounded(self):
-        rc, tail = deps.bounded_run([sys.executable, "-c", "print('x' * 1000000)"],
+        rc, tail = deps.common.bounded_run([sys.executable, "-c", "print('x' * 1000000)"],
                                     env={"PATH": "/usr/bin:/bin"}, cwd=self.root, timeout=20,
                                     limit=1000)
         self.assertEqual(rc, 0)
@@ -575,22 +575,22 @@ class PrefetchTests(FakeCargo):
         self.write()
         with mock.patch.dict(deps.ECOSYSTEMS, {"rust": mock.Mock(side_effect=RuntimeError("x"))}):
             [result] = deps.prepare(self.checkout, self.cache_parent, self.rust)
-        self.assertEqual((result.ecosystem, result.status), ("rust", deps.UNAVAILABLE))
+        self.assertEqual((result.ecosystem, result.status), ("rust", deps.common.UNAVAILABLE))
 
     def test_unusable_cache_is_unavailable_without_cargo(self):
         self.write()
-        with mock.patch.object(deps, "bounded_run", side_effect=AssertionError("ran cargo")):
+        with mock.patch.object(deps.common, "bounded_run", side_effect=AssertionError("ran cargo")):
             [result] = deps.prepare(self.checkout, None, self.rust)
-        self.assertEqual(result.status, deps.UNAVAILABLE)
+        self.assertEqual(result.status, deps.common.UNAVAILABLE)
         self.assertIn("cache is unusable", result.reason)
 
     def test_cache_root_is_private(self):
         loop = {"state_dir": str(self.root / "state")}
-        self.assertEqual(deps.cache_root(loop), self.root / "state/deps")
+        self.assertEqual(deps.common.cache_root(loop), self.root / "state/deps")
         self.assertEqual((self.root / "state/deps").stat().st_mode & 0o777, 0o700)
         (self.root / "state/deps").chmod(0o755)
         with self.assertRaises(PermissionError):
-            deps.cache_root(loop)
+            deps.common.cache_root(loop)
 
 
 MiB = 1024 * 1024
@@ -617,9 +617,9 @@ class ByteCapTests(FakeCargo):
         self.mode("flood")                              # would land 64 MiB
         before = self.seed(1)
         started = time.monotonic()
-        result = deps.prefetch_rust(self.checkout, self.cache_parent, self.rust, cap=4 * MiB)
+        result = deps.rust.prefetch_rust(self.checkout, self.cache_parent, self.rust, cap=4 * MiB)
         self.assertLess(time.monotonic() - started, 20)
-        self.assertEqual(result.status, deps.UNAVAILABLE, result)
+        self.assertEqual(result.status, deps.common.UNAVAILABLE, result)
         self.assertIn("would exceed 4 MiB", result.reason)
         self.assertIsNone(result.cache)
         cache = self.cache_parent / "cargo"
@@ -634,15 +634,15 @@ class ByteCapTests(FakeCargo):
     def test_a_first_fetch_past_the_cap_leaves_no_cache_at_all(self):
         self.write()
         self.mode("flood")
-        result = deps.prefetch_rust(self.checkout, self.cache_parent, self.rust, cap=3 * MiB)
-        self.assertEqual(result.status, deps.UNAVAILABLE)
+        result = deps.rust.prefetch_rust(self.checkout, self.cache_parent, self.rust, cap=3 * MiB)
+        self.assertEqual(result.status, deps.common.UNAVAILABLE)
         self.assertEqual([p for p in (self.cache_parent / "cargo").rglob("*")
                           if p.is_file() and p.stat().st_size], [])
 
     def test_within_the_cap_is_ready(self):
         self.write()
         self.mode("some")                               # 2 MiB
-        result = deps.prefetch_rust(self.checkout, self.cache_parent, self.rust, cap=8 * MiB)
+        result = deps.rust.prefetch_rust(self.checkout, self.cache_parent, self.rust, cap=8 * MiB)
         self.assertTrue(result.ready, result)
         self.assertTrue((result.cache / "finished").exists())
         deps.release([result])
@@ -651,7 +651,7 @@ class ByteCapTests(FakeCargo):
         self.write()
         self.mode("some")                               # 2 MiB of its own
         self.seed(3)                                    # 3 MiB other PRs left behind
-        result = deps.prefetch_rust(self.checkout, self.cache_parent, self.rust, cap=4 * MiB)
+        result = deps.rust.prefetch_rust(self.checkout, self.cache_parent, self.rust, cap=4 * MiB)
         self.assertTrue(result.ready, result)
         self.assertFalse(any("old-1.0.0" in p for p in _inventory(result.cache)))
         self.assertEqual([p.name for p in self.cache_parent.iterdir()
@@ -662,8 +662,8 @@ class ByteCapTests(FakeCargo):
         self.write()
         self.mode("some")
         self.seed(3)
-        running = deps.hold(self.cache_parent / "cargo")    # a turn is building from it
-        result = deps.prefetch_rust(self.checkout, self.cache_parent, self.rust, cap=4 * MiB)
+        running = deps.common.hold(self.cache_parent / "cargo")    # a turn is building from it
+        result = deps.rust.prefetch_rust(self.checkout, self.cache_parent, self.rust, cap=4 * MiB)
         self.assertTrue(result.ready, result)
         [retired] = [p for p in self.cache_parent.iterdir() if p.name.startswith("cargo.retired")]
         self.assertTrue((retired / "registry/src/index.crates.io-1949cf8c6b5b557f/old-1.0.0/f0")
@@ -671,12 +671,12 @@ class ByteCapTests(FakeCargo):
         deps.release([result])
         # A second retirement while the first is still held: refused, never a third copy.
         self.seed(3)
-        blocked = deps.prefetch_rust(self.checkout, self.cache_parent, self.rust, cap=4 * MiB)
-        self.assertEqual(blocked.status, deps.UNAVAILABLE)
+        blocked = deps.rust.prefetch_rust(self.checkout, self.cache_parent, self.rust, cap=4 * MiB)
+        self.assertEqual(blocked.status, deps.common.UNAVAILABLE)
         self.assertIn("would exceed 4 MiB", blocked.reason)
         self.assertIn("still in use", blocked.reason)
         os.close(running)
-        swept = deps.prefetch_rust(self.checkout, self.cache_parent, self.rust, cap=4 * MiB)
+        swept = deps.rust.prefetch_rust(self.checkout, self.cache_parent, self.rust, cap=4 * MiB)
         self.assertTrue(swept.ready, swept)
         self.assertFalse(retired.exists())
         deps.release([swept])
@@ -685,7 +685,7 @@ class ByteCapTests(FakeCargo):
         self.write()
         [result] = deps.prepare(self.checkout, self.cache_parent, self.rust)
         self.assertTrue(result.ready)
-        probe = os.open(result.cache / deps.IN_USE, os.O_RDONLY)
+        probe = os.open(result.cache / deps.common.IN_USE, os.O_RDONLY)
         try:
             with self.assertRaises(BlockingIOError):
                 fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -696,30 +696,30 @@ class ByteCapTests(FakeCargo):
 
     def test_cap_default_and_override(self):
         with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop(deps.CAP_ENV, None)
-            self.assertEqual(deps.cache_cap(), 2 * 1024 * MiB)
-            self.assertEqual(deps.refused_cap_override(), None)
-            os.environ[deps.CAP_ENV] = "5"
-            self.assertEqual(deps.cache_cap(), 5 * 1024 * MiB)
+            os.environ.pop(deps.common.CAP_ENV, None)
+            self.assertEqual(deps.common.cache_cap(), 2 * 1024 * MiB)
+            self.assertEqual(deps.common.refused_cap_override(), None)
+            os.environ[deps.common.CAP_ENV] = "5"
+            self.assertEqual(deps.common.cache_cap(), 5 * 1024 * MiB)
             for bad in ("abc", "0", "2000", "1.5"):
-                os.environ[deps.CAP_ENV] = bad
-                self.assertEqual(deps.cache_cap(), 2 * 1024 * MiB)
-                self.assertIn(bad, deps.refused_cap_override())
-        self.assertEqual(deps.human_bytes(2 * 1024 * MiB), "2 GiB")
-        self.assertEqual(deps.human_bytes(4 * MiB), "4 MiB")
+                os.environ[deps.common.CAP_ENV] = bad
+                self.assertEqual(deps.common.cache_cap(), 2 * 1024 * MiB)
+                self.assertIn(bad, deps.common.refused_cap_override())
+        self.assertEqual(deps.common.human_bytes(2 * 1024 * MiB), "2 GiB")
+        self.assertEqual(deps.common.human_bytes(4 * MiB), "4 MiB")
 
     def test_cap_reads_old_review_loop_spelling(self):
         old = "REVIEW_LOOP_CRATE_CACHE_GIB"
         with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop(deps.CAP_ENV, None)
+            os.environ.pop(deps.common.CAP_ENV, None)
             os.environ[old] = "8"
-            self.assertEqual(deps.cache_cap(), 8 * 1024 * MiB)
-            os.environ[deps.CAP_ENV] = "3"  # the new spelling wins
-            self.assertEqual(deps.cache_cap(), 3 * 1024 * MiB)
-            os.environ.pop(deps.CAP_ENV)
+            self.assertEqual(deps.common.cache_cap(), 8 * 1024 * MiB)
+            os.environ[deps.common.CAP_ENV] = "3"  # the new spelling wins
+            self.assertEqual(deps.common.cache_cap(), 3 * 1024 * MiB)
+            os.environ.pop(deps.common.CAP_ENV)
             os.environ[old] = "abc"
-            self.assertEqual(deps.cache_cap(), 2 * 1024 * MiB)
-            self.assertIn("abc", deps.refused_cap_override())
+            self.assertEqual(deps.common.cache_cap(), 2 * 1024 * MiB)
+            self.assertIn("abc", deps.common.refused_cap_override())
 
     def test_human_bytes_reads_right_at_every_size(self):
         for value, text in ((0, "0 bytes"), (1, "1 byte"), (512, "512 bytes"),
@@ -728,15 +728,15 @@ class ByteCapTests(FakeCargo):
                             (276 * 1000 ** 2, "263.21 MiB"), (1024 * MiB, "1 GiB"),
                             (int(2.5 * 1024 * MiB), "2.5 GiB"), (3 * 1024 ** 4, "3072 GiB")):
             with self.subTest(value):
-                self.assertEqual(deps.human_bytes(value), text)
+                self.assertEqual(deps.common.human_bytes(value), text)
 
     def test_prepare_applies_the_configured_cap(self):
         self.write()
         self.mode("flood")
-        with mock.patch.dict(os.environ, {deps.CAP_ENV: "1"}), \
-             mock.patch.object(deps, "GIB", MiB):          # 1 "GiB" = 1 MiB for the test
+        with mock.patch.dict(os.environ, {deps.common.CAP_ENV: "1"}), \
+             mock.patch.object(deps.common, "GIB", MiB):          # 1 "GiB" = 1 MiB for the test
             [result] = deps.prepare(self.checkout, self.cache_parent, self.rust)
-        self.assertEqual(result.status, deps.UNAVAILABLE)
+        self.assertEqual(result.status, deps.common.UNAVAILABLE)
         self.assertIn("would exceed", result.reason)
 
 
@@ -744,8 +744,8 @@ class GitBoundaryTests(Base):
     def test_git_dependency_note_names_the_boundary_and_its_reason(self):
         self.write(LOCK + _package("x", "1.0.0", "git+https://github.com/o/x#a"))
         rust = self.root / "rust"
-        result = deps.prefetch_rust(self.checkout, self.cache_parent, rust)
-        self.assertEqual(result.status, deps.UNAVAILABLE)
+        result = deps.rust.prefetch_rust(self.checkout, self.cache_parent, rust)
+        self.assertEqual(result.status, deps.common.UNAVAILABLE)
         self.assertIn("git", result.reason)
         self.assertTrue(result.boundary)
         for role in ("reviewer", "fixer", "adjudicator"):
@@ -759,41 +759,41 @@ class GitBoundaryTests(Base):
 
     def test_other_registry_is_the_same_boundary(self):
         self.write(LOCK + _package("x", "1.0.0", "registry+https://evil.example/index"))
-        result = deps.prefetch_rust(self.checkout, self.cache_parent, self.root / "rust")
+        result = deps.rust.prefetch_rust(self.checkout, self.cache_parent, self.root / "rust")
         self.assertTrue(result.boundary)
         self.assertIn("registry other than crates.io", result.reason)
 
 
 class LedgerTextTests(unittest.TestCase):
     def test_outcomes_are_one_bounded_line(self):
-        ready = deps.Prefetch("rust", deps.READY, "224 crates.io crates from Cargo.lock",
+        ready = deps.common.Prefetch("rust", deps.common.READY, "224 crates.io crates from Cargo.lock",
                               Path("/c"), seconds=2.44)
         self.assertEqual(deps.ledger_text([ready]),
                          "rust: ready — 224 crates.io crates from Cargo.lock (2.4s)")
-        gone = deps.Prefetch("rust", deps.UNAVAILABLE, "x" * 5000, detail="SECRET tool output")
+        gone = deps.common.Prefetch("rust", deps.common.UNAVAILABLE, "x" * 5000, detail="SECRET tool output")
         text = deps.ledger_text([gone])
         self.assertTrue(text.startswith("rust: unavailable — "))
         self.assertLessEqual(len(text), deps.LEDGER_MAX)
         self.assertNotIn("SECRET", text)                  # tool output never reaches the ledger
         self.assertEqual(deps.ledger_text([]), "none — no dependency lockfile at the head's root")
-        self.assertNotIn("\n", deps.ledger_text([deps.Prefetch("rust", deps.UNAVAILABLE, "a\nb")]))
+        self.assertNotIn("\n", deps.ledger_text([deps.common.Prefetch("rust", deps.common.UNAVAILABLE, "a\nb")]))
 
 
 class SeatNoteTests(unittest.TestCase):
     def test_unavailable_tells_the_reviewer_to_judge_by_reading(self):
-        note = deps.seat_note([deps.Prefetch("rust", deps.UNAVAILABLE, "no network")], "reviewer")
+        note = deps.seat_note([deps.common.Prefetch("rust", deps.common.UNAVAILABLE, "no network")], "reviewer")
         self.assertIn("NOT available", note)
         self.assertIn("no network", note)
         self.assertIn("Judge by reading", note)
         self.assertIn("not by itself a reason to request changes", note)
-        fixer = deps.seat_note([deps.Prefetch("rust", deps.UNAVAILABLE, "x")], "fixer")
+        fixer = deps.seat_note([deps.common.Prefetch("rust", deps.common.UNAVAILABLE, "x")], "fixer")
         self.assertIn("unbuilt", fixer)
         self.assertIn("answers", fixer)  # the summary is not published; the answers are (#52)
-        adjudicator = deps.seat_note([deps.Prefetch("rust", deps.UNAVAILABLE, "x")], "adjudicator")
+        adjudicator = deps.seat_note([deps.common.Prefetch("rust", deps.common.UNAVAILABLE, "x")], "adjudicator")
         self.assertIn("not evidence either way", adjudicator)
 
     def test_ready_and_absent(self):
-        note = deps.seat_note([deps.Prefetch("rust", deps.READY, "3 crates", Path("/c"))], "reviewer")
+        note = deps.seat_note([deps.common.Prefetch("rust", deps.common.READY, "3 crates", Path("/c"))], "reviewer")
         self.assertIn("available offline", note)
         self.assertNotIn("NOT", note)
         self.assertEqual(deps.seat_note([], "reviewer"), "")
@@ -881,7 +881,7 @@ class TurnPrefetchTests(unittest.TestCase):
         def prepare(checkout, cache, rust, timeout, seat=None):
             events.append(("prepare", time.monotonic()))
             time.sleep(0.4)                     # a slow fetch, before any sandbox exists
-            return [deps.Prefetch("rust", deps.READY, "1 crates.io crates from Cargo.lock",
+            return [deps.common.Prefetch("rust", deps.common.READY, "1 crates.io crates from Cargo.lock",
                                   cache / "cargo", seconds=0.4)]
 
         def run(**kw):
@@ -925,7 +925,7 @@ class TurnPrefetchTests(unittest.TestCase):
         self.assertGreaterEqual(sandbox_at - fetched_at, 0.4)
         self.assertEqual(len(progress), 2, progress)
         self.assertTrue(progress[0].startswith("fetching"), progress)
-        self.assertIn(f"bounded at {deps.FETCH_TIMEOUT}s", progress[0])
+        self.assertIn(f"bounded at {deps.common.FETCH_TIMEOUT}s", progress[0])
         self.assertEqual(progress[1], "rust: ready — 1 crates.io crates from Cargo.lock (0.4s)")
 
     def test_a_repo_with_nothing_to_prefetch_records_that_not_fetching_forever(self):
@@ -1149,11 +1149,11 @@ class LedgerTests(unittest.TestCase):
         from diaktoros.run_supervisor import Supervisor
         sup = Supervisor(self.root / "ledger.sqlite", production_config=self.runtime,
                          hermes_home=self.root)
-        with mock.patch.dict(os.environ, {deps.CAP_ENV: "6", "GH_TOKEN": "ghp_x"}), \
+        with mock.patch.dict(os.environ, {deps.common.CAP_ENV: "6", "GH_TOKEN": "ghp_x"}), \
              mock.patch.object(run_supervisor.subprocess, "Popen") as popen:
             sup._spawn()
         env = popen.call_args.kwargs["env"]
-        self.assertEqual(env[deps.CAP_ENV], "6")
+        self.assertEqual(env[deps.common.CAP_ENV], "6")
         self.assertNotIn("GH_TOKEN", env)
 
 
@@ -1230,7 +1230,7 @@ class SeatProbe(Base):
 
     def test_it_asks_in_a_sandbox_mounted_as_the_turns_is_with_nothing_at_opt_rust(self):
         tools, seen = self.ask(self.good())
-        self.assertEqual(tools, deps.Tools(self.cargo, self.rustc),
+        self.assertEqual(tools, deps.rust.Tools(self.cargo, self.rustc),
                          "each tool from where the seat's PATH found it (F6)")
         self.assertEqual((seen["venv"], seen["runtime"], seen["node"], seen["go"], seen["rust"]),
                          (self.venv, self.root / "runtime", self.node, None, None))
@@ -1246,8 +1246,8 @@ class SeatProbe(Base):
         answer = self.answer((self.digest(cargo), "/opt/go/bin/cargo"),
                              (self.digest(rustc), "/opt/go/bin/rustc"))
         tools, seen = self.ask(answer, go=go)
-        self.assertEqual((tools, seen["go"]), (deps.Tools(cargo, rustc), go))
-        self.assertIs(self.ask(answer)[0], deps.UNCONFIRMED, "/opt/go names nothing unmounted")
+        self.assertEqual((tools, seen["go"]), (deps.rust.Tools(cargo, rustc), go))
+        self.assertIs(self.ask(answer)[0], deps.rust.UNCONFIRMED, "/opt/go names nothing unmounted")
 
     def test_a_recorded_toolchain_is_mounted_for_the_question_and_named_in_the_answer(self):
         # #2841: asked with the recorded toolchain at /opt/rust, as the turn mounts it. Its
@@ -1258,19 +1258,19 @@ class SeatProbe(Base):
         own = self.answer((self.digest(cargo), "/opt/rust/bin/cargo"),
                           (self.digest(rustc), "/opt/rust/bin/rustc"))
         tools, seen = self.ask(own, rust=rust)
-        self.assertEqual(tools, deps.Tools(cargo, rustc))
+        self.assertEqual(tools, deps.rust.Tools(cargo, rustc))
         self.assertEqual(seen["rust"], rust)
         shadowed = self.answer((self.digest(self.cargo), "/opt/venv/bin/cargo"),
                                (self.digest(rustc), "/opt/rust/bin/rustc"))
-        self.assertEqual(self.ask(shadowed, rust=rust)[0], deps.Tools(self.cargo, rustc))
+        self.assertEqual(self.ask(shadowed, rust=rust)[0], deps.rust.Tools(self.cargo, rustc))
         unnamed = self.answer((self.digest(cargo), "/work/cargo"),
                               (self.digest(rustc), "/opt/rust/bin/rustc"))
-        self.assertIs(self.ask(unnamed, rust=rust)[0], deps.UNCONFIRMED)
-        self.assertIs(self.ask(own)[0], deps.UNCONFIRMED, "/opt/rust names nothing unmounted")
+        self.assertIs(self.ask(unnamed, rust=rust)[0], deps.rust.UNCONFIRMED)
+        self.assertIs(self.ask(own)[0], deps.rust.UNCONFIRMED, "/opt/rust names nothing unmounted")
         for kw in ({"stdout": own, "returncode": 1}, {"stdout": ""}, {"raises": OSError()},
                    {"raises": subprocess.TimeoutExpired("bwrap", 30)}):
             with self.subTest(kw=str(kw)[:40]):
-                self.assertIs(self.ask(**kw, rust=rust)[0], deps.NO_ANSWER,
+                self.assertIs(self.ask(**kw, rust=rust)[0], deps.rust.NO_ANSWER,
                               "no answer is neither a shadow nor the recorded pair")
         self.assertIsNone(self.ask(seat_rust.NO_PAIR + "\n", rust=rust)[0],
                           "the sandbox's own word for no pair that runs")
@@ -1284,18 +1284,18 @@ class SeatProbe(Base):
         stray = _tool(self.root / "elsewhere" / "cargo")
         with mock.patch("sys.platform", "darwin"):
             tools, seen = self.ask(f"{self.cargo}\n{rustc}\n", rust=rust)
-            self.assertEqual(tools, deps.Tools(self.cargo, rustc), "the venv's cargo shadows")
+            self.assertEqual(tools, deps.rust.Tools(self.cargo, rustc), "the venv's cargo shadows")
             self.assertEqual(seen["rust"], rust)
             self.assertIn('printf "%s\\n" "$c" "$r"', seen["entry"][2])
             self.assertNotIn("sha256sum", seen["entry"][2], "macOS has no sha256sum")
             self.assertEqual(self.ask(f"{cargo}\n{rustc}\n", rust=rust)[0],
-                             deps.Tools(cargo, rustc))
+                             deps.rust.Tools(cargo, rustc))
             for answer in (f"{stray}\n{rustc}\n", f"{rust}/bin/gone\n{rustc}\n",
                            f"{rust}/bin/../bin/cargo\n{rustc}\n", f"cargo\n{rustc}\n"):
                 with self.subTest(answer=answer[-40:]):
-                    self.assertIs(self.ask(answer, rust=rust)[0], deps.UNCONFIRMED)
+                    self.assertIs(self.ask(answer, rust=rust)[0], deps.rust.UNCONFIRMED)
             self.assertIsNone(self.ask(seat_rust.NO_PAIR + "\n", rust=rust)[0])
-            self.assertIs(self.ask("", returncode=1, rust=rust)[0], deps.NO_ANSWER)
+            self.assertIs(self.ask("", returncode=1, rust=rust)[0], deps.rust.NO_ANSWER)
 
     def test_sandbox_paths_are_named_on_the_host_only_where_the_host_can_name_them(self):
         mounts = {"/opt/venv": Path("/h/venv"), "/opt/node": Path("/h/node")}
@@ -1316,16 +1316,16 @@ class SeatProbe(Base):
         other = self.digest(self.rustc)
         tools, _ = self.ask(self.answer((other, "/opt/venv/bin/cargo"),
                                         (other, "/opt/node/bin/rustc")))
-        self.assertIs(tools, deps.UNCONFIRMED,
+        self.assertIs(tools, deps.rust.UNCONFIRMED,
                       "the host's venv/bin/cargo is not what the sandbox ran")
         good = self.good()
-        self.assertIsInstance(self.ask(good)[0], deps.Tools)
+        self.assertIsInstance(self.ask(good)[0], deps.rust.Tools)
         self.cargo.unlink()
-        self.assertIs(self.ask(good)[0], deps.UNCONFIRMED, "nothing at the host's name for it")
+        self.assertIs(self.ask(good)[0], deps.rust.UNCONFIRMED, "nothing at the host's name for it")
 
     def test_anything_but_two_confirmed_files_and_a_clean_exit_is_not_a_pair(self):
         cargo, rustc = self.digest(self.cargo), self.digest(self.rustc)
-        no_answer, unconfirmed = deps.NO_ANSWER, deps.UNCONFIRMED
+        no_answer, unconfirmed = deps.rust.NO_ANSWER, deps.rust.UNCONFIRMED
         for kw, want in (
                 ({"stdout": self.good(), "returncode": 1}, no_answer),
                 ({"stdout": self.answer((cargo, "/opt/venv/bin/cargo"))}, no_answer),
@@ -1391,8 +1391,8 @@ class RealSandboxTools(Base):
                 self.assertEqual(by_name, expected is not None or shape in RUNS_BUT_UNNAMED,
                                  "the table and the sandbox disagree")
                 tools = deps.seat_tools(venv, runtime, node)
-                want = (deps.Tools(*(root / part for part in expected)) if expected
-                        else deps.UNCONFIRMED if shape in RUNS_BUT_UNNAMED else None)
+                want = (deps.rust.Tools(*(root / part for part in expected)) if expected
+                        else deps.rust.UNCONFIRMED if shape in RUNS_BUT_UNNAMED else None)
                 self.assertEqual(tools, want, "a pair, one it cannot name, or none that runs")
 
     def test_a_pair_inside_a_recorded_go_root_is_the_one_a_seat_runs(self):
@@ -1403,9 +1403,9 @@ class RealSandboxTools(Base):
             directory.mkdir(parents=True)
         _both(go / "bin")
         tools = deps.seat_tools(venv, runtime, None, go)
-        if tools is deps.NO_ANSWER:
+        if tools is deps.rust.NO_ANSWER:
             self.skipTest("bubblewrap could not start here")
-        self.assertEqual(tools, deps.Tools(go / "bin" / "cargo", go / "bin" / "rustc"))
+        self.assertEqual(tools, deps.rust.Tools(go / "bin" / "cargo", go / "bin" / "rustc"))
         self.assertIsNone(deps.seat_tools(venv, runtime, None), "and without it there is none")
 
     def test_a_recorded_toolchain_behind_a_venv_cargo_is_named_as_the_seat_runs_it(self):
@@ -1425,9 +1425,9 @@ class RealSandboxTools(Base):
                 for name, text in (("cargo", "recorded cargo"), ("rustc", "recorded rustc")):
                     _tool(rust / "bin" / name).write_text(f"#!/bin/sh\n# {text}\nexit 0\n")
                 tools = deps.seat_tools(venv, runtime, node, rust=rust)
-                if tools is deps.NO_ANSWER:
+                if tools is deps.rust.NO_ANSWER:
                     self.skipTest("bubblewrap could not start here")
-                self.assertEqual(tools, deps.Tools(*(root / part for part in want)))
+                self.assertEqual(tools, deps.rust.Tools(*(root / part for part in want)))
 
 
 if __name__ == "__main__":

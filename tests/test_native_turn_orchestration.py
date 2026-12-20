@@ -230,7 +230,7 @@ class NativeOrchestration(unittest.TestCase):
                 self.assertEqual(seen['capabilities'][1]['require_receipt'], role == 'reviewer')
 
     def test_prefetched_cache_is_held_and_passed_to_native_launch(self):
-        item = trusted_turn.deps.Prefetch('rust', trusted_turn.deps.READY, 'fixture',
+        item = trusted_turn.deps.common.Prefetch('rust', trusted_turn.deps.common.READY, 'fixture',
                                           Path('/dedicated/cache'))
         seen = self.launch(prefetched=[item])
         self.assertNotIn('error', seen)

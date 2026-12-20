@@ -41,7 +41,7 @@ def dependency_cache(loop: dict) -> Path | None:
     try:
         if hostdirs.in_worker():
             hostdirs.ensure(Path(loop['state_dir']).expanduser() / 'deps')
-        return deps.cache_root(loop)
+        return deps.common.cache_root(loop)
     except OSError:  # includes a non-private cache: never fetched into, never mounted
         return None
 
@@ -1054,7 +1054,7 @@ def run_turn(loop: dict, scope: broker_ipc.RunScope, *, source: Path, venv: Path
              no_write: bool = False, observed: dict | None = None,
              api_mode: str = 'chat_completions', credential=None, proxy_model: str = '',
              client_identity: str = '', review_diff: str | None = None,
-             prefetch_timeout: int = deps.FETCH_TIMEOUT, progress=None,
+             prefetch_timeout: int = deps.common.FETCH_TIMEOUT, progress=None,
              merged: dict | None = None, steps: int | None = None,
              reasoning_effort: str = '', stop=None, on_launch=None,
              node: Path | None = None, go: Path | None = None, sample=None) -> int:

@@ -378,7 +378,7 @@ def _no_cargo(rust) -> bool:
     """``check_build`` has no offline build to try: the head is not Rust, or the host has no
     toolchain to fetch with (``build:rust:fetch`` said so). A /usr toolchain still gets one."""
     from . import deps
-    return rust is None or rust.reason == deps.NO_TOOLCHAIN
+    return rust is None or rust.reason == deps.rust.NO_TOOLCHAIN
 
 
 def _check_rust_runtime(report: Report, settings: dict) -> bool:
@@ -1024,6 +1024,14 @@ def check_authorization(report: Report, loop: dict, number: int | None) -> dict 
     return pr
 
 
+def _cache_cap_text() -> str:
+    """The dependency cache's byte cap, as ``check_build`` reports it, with any refused override."""
+    from .deps import common
+    cap = f"cap {common.human_bytes(common.cache_cap())}"
+    refused = common.refused_cap_override()
+    return f"{cap} — {refused}" if refused else cap
+
+
 def check_build(report: Report, loop: dict, settings: dict | None, pr: dict | None) -> None:
     """Step 5 (cont.): can the seat build this head? Host prefetch, then offline resolve in bwrap.
 
@@ -1032,6 +1040,7 @@ def check_build(report: Report, loop: dict, settings: dict | None, pr: dict | No
     the sandbox is a failure — the seat would be told it can build when it cannot.
     """
     from . import contained, deps, trusted_fetch
+    from .deps import common
     step = "authorization"
     if settings is None or pr is None:
         report.add(step, "build:deps", SKIP,
@@ -1040,7 +1049,7 @@ def check_build(report: Report, loop: dict, settings: dict | None, pr: dict | No
     number, head, ref = pr["number"], pr["head"]["sha"], pr["head"]["ref"]
     try:
         parent = work_root(loop)
-        cache = deps.cache_root(loop)
+        cache = common.cache_root(loop)
     except Exception as exc:
         report.add(step, "build:deps", FAIL, f"work root or dependency cache unusable: {exc}",
                    f"`chmod 700 {Path(loop['state_dir']).expanduser()}/isolated-runs "
@@ -1060,15 +1069,12 @@ def check_build(report: Report, loop: dict, settings: dict | None, pr: dict | No
             report.add(step, "build:deps", SKIP,
                        "no Cargo.lock/Cargo.toml at the head's root: nothing to prefetch")
             return
-        cap = f"cap {deps.human_bytes(deps.cache_cap())}"
-        refused = deps.refused_cap_override()
-        if refused:
-            cap += f" — {refused}"
+        cap = _cache_cap_text()
         for result in results:
             if result.ready:
                 report.add(step, f"build:{result.ecosystem}:fetch", PASS,
                            f"host prefetch: {result.reason} in {result.seconds:.1f}s (cache "
-                           f"{result.cache}, {deps.human_bytes(deps._usage(result.cache))} of "
+                           f"{result.cache}, {common.human_bytes(common._usage(result.cache))} of "
                            f"the {cap}; read-only in the sandbox)")
             else:
                 tail = [line for line in result.detail.splitlines() if line.strip()][-1:]

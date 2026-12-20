@@ -1,7 +1,7 @@
 # Dependency prefetch for Node and Python: threat model and decision
 
 Design for #2861, ahead of any code (#669 is the implementation issue). Nothing here is built yet:
-today only Rust's dependencies are prefetched ([`deps.py`](../diaktoros/deps.py)), and a Node or
+today only Rust's dependencies are prefetched ([`deps/rust.py`](../diaktoros/deps/rust.py)), and a Node or
 Python seat runs with its runtime but without its dependencies.
 
 ## The problem

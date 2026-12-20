@@ -16,7 +16,7 @@
   toolchain, else a ``stable-*`` one, else a system cargo's prefix (never the rustup proxy in
   ``~/.cargo/bin``). Absent or ``""`` is none: nothing is mounted at ``/opt/rust``, and a seat
   runs only a cargo already on its PATH (``deps.seat_tools`` asks the sandbox); with none there
-  either, ``deps.prefetch_rust`` tells the seat why a Rust head cannot build;
+  either, ``deps.rust.prefetch_rust`` tells the seat why a Rust head cannot build;
 * ``node`` (optional, #1149): the Node install root a seat's sandbox mounts at ``/opt/node``
   (``node_root``), found here in the operator's environment. The worker never looks it up: its
   clean ``PATH`` and ``HOME`` hide it. Absent or ``""`` is none; a ``/usr`` Node needs no mount.

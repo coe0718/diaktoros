@@ -55,7 +55,7 @@ DIFFERENT = {
         "(#1053 review, F1); a lock, not data", {"os.rename": 1}),
     "diaktoros/run_supervisor/workers.py::WorkerLifecycle._worker_log": (
         "rotates a worker log", {"os.replace": 1}),
-    "diaktoros/deps.py::prefetch_rust": ("retires and restores a dependency-cache directory",
+    "diaktoros/deps/rust.py::prefetch_rust": ("retires and restores a dependency-cache directory",
                                          {"cache.rename": 1, "retired.rename": 1}),
 }
 # The writers that publish through the helper; a writer that stops calling it fails here.
