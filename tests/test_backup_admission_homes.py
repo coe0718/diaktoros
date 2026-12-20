@@ -158,6 +158,24 @@ class AdmissionHomes(unittest.TestCase):
                     self.setUp()
                     self.proves_nothing(name, content)
 
+    def test_a_link_to_an_admission_lock_holding_data_is_no_seal_and_is_archived(self):
+        # Round 4: the plugin never writes the admission lock, so one holding data is not ours.
+        alias = self.state / (admission_seal.PREFIX + "mine")
+        lock = self.state / migrate.ADMISSION_LOCK
+        with mock.patch.object(backup_pause, "ADMIT_WAIT_S", 0.3), migrate.admitting() as held_:
+            self.assertIsNone(held_)            # holds the home: no state directory yet
+            self.state.mkdir()
+            lock.write_text("user data\n")
+            os.link(lock, alias)
+            self.assertFalse(admission_seal.is_seal(alias))
+            with self.assertRaisesRegex(backup.BackupError, "still starting"):
+                with backup_pause.copying():
+                    self.fail("the backup copied while an admitted start still ran")
+        self.backup_waits()
+        self.assertEqual(lock.stat().st_nlink, 2, "no seal is linked to it")
+        self.assertFalse(backup._transient(alias, self.state), "it is archived")
+        self.assertEqual(alias.read_text(), "user data\n")
+
     def test_a_seal_written_again_is_no_seal_and_a_full_wait_seals_beside_it(self):
         # Round 2: a restore or a copy writes a file of its own; a recorded inode number could
         # be the new file's (freed numbers are handed out again at once), a link cannot.
