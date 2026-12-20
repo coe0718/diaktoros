@@ -706,8 +706,10 @@ What it reads, and what it says:
 - **Highlights** are the pull requests a maintainer labelled `release-highlight`, and no
   others: they are listed first, in number order, and again under their kind, where they are
   counted. Nothing is chosen or written for you. One reverted within the range is not one.
-- **Kinds** come from explicit marks only: a `breaking` label or `!:` in the title; then the
-  `enhancement`, `bug` and `documentation` labels. A description is never read for a
+- **Kinds** come from explicit marks only: a `breaking` label or `!:` in the title; then an
+  `internal` label, which says the change is not for the notes' readers and so beats the
+  labels below it (an `enhancement` to the tests is not a feature); then the `enhancement`,
+  `bug` and `documentation` labels. A description is never read for a
   breaking change. With no kind label, a short fixed list of title prefixes decides, and the
   line says so: `docs:` is documentation, `fix:` a fix, `feat:` a feature, and `tests:`,
   `ci:`, `lint:`, `ruff:`, `refactor:`, `chore:` or a title beginning `Split ` are internal

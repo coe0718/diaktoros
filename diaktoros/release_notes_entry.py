@@ -21,7 +21,13 @@ _TITLE_KIND = {"docs": "docs", "doc": "docs", "documentation": "docs", "fix": "f
                "ci": "internal", "lint": "internal", "ruff": "internal", "refactor": "internal",
                "chore": "internal"}
 _LABEL_KIND = {"breaking": "breaking", "breaking-change": "breaking", "enhancement": "feature",
-               "feature": "feature", "bug": "fix", "documentation": "docs", "docs": "docs"}
+               "feature": "feature", "bug": "fix", "documentation": "docs", "docs": "docs",
+               "internal": "internal"}
+# Which kind a pull request with several kind labels is. `internal` is put on by a person to
+# say "not for the notes' readers", so it beats the labels that came with the issue: an
+# `enhancement` to the test suite or CI is not a feature (#3154, third cut). Only a breaking
+# change beats it: that one a reader must see.
+_PICK = ("breaking", "internal", "feature", "fix", "docs")
 _NAMED = (re.compile(r"Merge pull request #(\d+) "), re.compile(r"\(#(\d+)\)\s*\Z"))
 # A description is Markdown. Reading a mark out of one means telling prose from code spans,
 # fenced blocks and comments, and three review rounds each found another construct that fooled
@@ -112,7 +118,7 @@ def entry(repo: str, pr: dict, sha: str, redact=str) -> dict:
             "author": str(user.get("login") or ""), "bot": user.get("type") == "Bot",
             # As GitHub spells them, for ``collect``'s redaction: a changed case would hide a
             # secret from the redactor (#3179 review F3, round 2).
-            "labels": sorted(named), "kind": min(kinds, key=KINDS.index) if kinds else titled or "other",
+            "labels": sorted(named), "kind": min(kinds, key=_PICK.index) if kinds else titled or "other",
             "kind_by_title": bool(titled), "highlight": HIGHLIGHT_LABEL in labels,
             "area": area.strip().lower().removeprefix("hermes dk "),
             "reverts": reverts, "reverts_ref": reverts_ref,
