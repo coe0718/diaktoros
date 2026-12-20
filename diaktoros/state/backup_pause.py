@@ -188,11 +188,11 @@ def _held_exclusive(fd: int) -> bool:
 def _still_held(path, directory: bool) -> str:
     """The refusal once ``path`` is still held past ``ADMIT_WAIT_S``, naming it: a directory
     may be held by any program, not only by a start (#3204)."""
-    who = (f"; a start made before the state directory existed holds it, or another program "
-           f"does" if directory else "")
-    return (f"work that started before this backup was still starting after "
+    who = ("; a start made before the state directory existed holds it, or another program "
+           "does" if directory else "")
+    return ("work that started before this backup was still starting after "
             f"{ADMIT_WAIT_S:.0f}s ({path} is still locked{who}); nothing was written, back up "
-            f"again")
+            "again")
 
 
 def _sweep(folder) -> None:
