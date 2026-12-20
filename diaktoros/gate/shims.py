@@ -18,6 +18,8 @@ serving profile's home. The loop's config, runtime file, run ledger and state ar
 home ``init`` wrote them to, so the shim pins ``HERMES_HOME`` back to that root (and ``HOME`` to
 ``HERMES_REAL_HOME``) before it runs the gate. Without it, every ``/p/<name>/`` gate looked for its
 loop under the profile, found none and answered ``[SILENT]``, which the gateway does not log.
+The home it overwrites goes on in ``entry.SERVING_ENV``: a standalone profile gateway reads its
+own script timeout there, and the gate fits its budget to it (#3182).
 
 So for every loop route, the plugin writes a small shim named after the gate into that profile's
 ``scripts/``. The shim ``runpy``s the plugin's own script by absolute path, with the script's own
@@ -60,7 +62,11 @@ TARGET = {target!r}
 # The gateway runs this script with HERMES_HOME set to the *serving profile's* home (Hermes's
 # build_subprocess_env bridges the profile scope), and HOME per its home mode. The loop's config,
 # runtime file, ledger and state live under the Hermes home this shim was written for, so the gate
-# runs there; HERMES_REAL_HOME, which Hermes sets alongside, is the user's real HOME.
+# runs there; HERMES_REAL_HOME, which Hermes sets alongside, is the user's real HOME. The serving
+# home goes on in DIAKTOROS_GATEWAY_HOME: the gate fits its budget to that gateway's script timeout.
+os.environ.pop("DIAKTOROS_GATEWAY_HOME", None)
+if os.environ.get("HERMES_HOME"):
+    os.environ["DIAKTOROS_GATEWAY_HOME"] = os.environ["HERMES_HOME"]
 os.environ["HERMES_HOME"] = {home!r}
 # Hermes also re-points TMPDIR/TMP/TEMP at the serving profile's scratch dir; follow HERMES_HOME so
 # the temp root matches the home the gate reports (what Hermes sets for this home: cache/scratch).
