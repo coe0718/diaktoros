@@ -321,9 +321,12 @@ def migrate(con: sqlite3.Connection) -> None:
     for column, kind in (('place', 'TEXT'), ('numbered', 'INTEGER'), ('seen', 'INTEGER')):
         if column not in have:                                          # #2809, #2814
             con.execute(f'ALTER TABLE filed_issues ADD COLUMN {column} {kind}')
+    # One inspection of runs for every entry (#3239), kept current as this call adds columns.
+    have = {r[1] for r in con.execute('PRAGMA table_info(runs)')}
     for column, alter, follow in MIGRATIONS:
-        if column not in {r[1] for r in con.execute('PRAGMA table_info(runs)')}:
+        if column not in have:
             con.execute(alter)
+            have.add(column)
             for statement in follow:
                 con.execute(statement)
 
