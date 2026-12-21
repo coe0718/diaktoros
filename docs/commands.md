@@ -513,8 +513,8 @@ Two sources:
   get little from the cache is the provider missing. One whose requests rewrite it is the client,
   and the line names the kind of item that changed first (`reasoning`, `instructions/tools`, a
   message role). Turns recorded before the request trace was kept have no trace.
-- **GitHub**, with `--github`: PRs opened, merged and
-  still open, by author; open → merge time; each reviewer's verdicts and time to their first
+- **GitHub**, with `--github`: PRs opened in the window, and whether each is merged or still
+  open now, by author; open → merge time; each reviewer's verdicts and time to their first
   review; and how many change-request rounds the loop's reviewer needed per PR.
 
 Read-only: the ledger is opened read-only, and GitHub is only read.
