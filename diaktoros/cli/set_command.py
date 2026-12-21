@@ -335,9 +335,9 @@ def _refuse_busy_identity(args, loop: dict) -> None:
 
 def _seat_capacity(args, loop: dict, changes: dict, seats: dict, seat_changes: dict,
                    adj_before: str, adj_after: str) -> None:
-    """The adjudicator seat's login and each seat's own concurrency. A seat's value is weighed
-    against what the seat would run at once this ``set`` lands, the new loop default included:
-    one equal to that is left inherited, and any other is pinned."""
+    """The adjudicator seat's login and each seat's own concurrency. A seat's value is pinned
+    unless the seat already runs at it and still would once this ``set`` lands, the new loop
+    default included: a limit named beside a moving default is kept when the default moves."""
     if adj_after != adj_before:
         adj_seat = dict(seats.get("adjudicator") or {})
         if adj_after:
@@ -355,7 +355,8 @@ def _seat_capacity(args, loop: dict, changes: dict, seats: dict, seat_changes: d
             seats.pop("adjudicator", None)
     pending = {**loop, **changes}
     for seat, value in (("reviewer", args.reviewer_concurrency), ("fixer", args.fixer_concurrency)):
-        if value is not None and value != config.seat_concurrency(pending, seat):
+        if value is not None and {value} != {config.seat_concurrency(loop, seat),
+                                             config.seat_concurrency(pending, seat)}:
             seats[seat]["concurrency"] = value
             seat_changes[seat] = value
     # The shadow and triage seats' own capacity: no loop default reaches them (seat_concurrency),

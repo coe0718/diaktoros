@@ -82,13 +82,19 @@ class SetSeatAgainstPendingDefault(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.seats(loop), (2, 1))
 
-    def test_a_seat_equal_to_the_new_default_stays_inherited(self):
-        rc, out, loop = self.run_set(_loop(1), "--concurrency", "2", "--reviewer-concurrency", "2")
+    def test_a_seat_named_at_the_new_default_keeps_it_when_the_default_moves_later(self):
+        for flag, want in (("--reviewer-concurrency", (2, 3)), ("--fixer-concurrency", (3, 2))):
+            with self.subTest(flag=flag):
+                rc, out, loop = self.run_set(_loop(1), "--concurrency", "2", flag, "2")
+                self.assertEqual((rc, self.seats(loop)), (0, (2, 2)), out)
+                rc, out, loop = self.run_set(loop, "--concurrency", "3")
+                self.assertEqual(self.seats(loop), want, out)
+
+    def test_a_seat_named_at_the_value_it_runs_and_keeps_is_no_change(self):
+        rc, out, loop = self.run_set(_loop(2), "--reviewer-concurrency", "2")
         self.assertEqual(rc, 0, out)
-        self.assertEqual(self.seats(loop), (2, 2))
+        self.assertIn("nothing to change", out)
         self.assertNotIn("concurrency", loop["seats"]["reviewer"])
-        rc, out, loop = self.run_set(loop, "--concurrency", "3")
-        self.assertEqual(self.seats(loop), (3, 3), out)
 
     def test_an_untouched_pin_and_an_omitted_seat(self):
         raw = _loop(1)
