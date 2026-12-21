@@ -712,9 +712,10 @@ What it reads, and what it says:
   fixed list of title prefixes decides, and the line says so: `docs:`, `doc:` or
   `documentation:` is documentation, `fix:` a fix, `feat:` or `feature:` a feature, and
   `test:`, `tests:`, `ci:`, `lint:`, `ruff:`, `refactor:`, `chore:` or a title beginning
-  `Split ` are internal changes, which are listed in full inside a block to open. A label
-  always wins. An area drops a leading `hermes dk `, and a longer area joins the one its
-  first word names.
+  `Split ` are internal changes, which are listed in full inside a block to open. A kind
+  label always wins over a title prefix, and `!:` in a title makes the change breaking
+  whatever its labels say. An area drops a leading `hermes dk `, and a longer area joins the
+  one its first word names.
 - **What a description is read for** is its first line of text alone (blank lines and a
   template's HTML comments above it are passed over), and only when that line is the whole
   reference: `Reverts #N` or `Reverts owner/name#N`, as GitHub's Revert button writes
