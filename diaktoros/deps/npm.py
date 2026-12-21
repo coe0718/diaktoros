@@ -8,7 +8,8 @@ The lockfile is pull-request text, so everything here is a check on it
   module wrote, never a crash.
 - **Not fetched, because they are the project's own or come inside another package:** the root
   entry, workspace folders (keys outside ``node_modules/``), workspace links (``link: true`` to
-  a folder inside the repository) and bundled entries (``inBundle``).
+  a folder inside the repository, reached without a symlink) and bundled entries
+  (``inBundle`` under a package that is fetched, with no source of its own that is refused).
 - **Fetched by name and version, from the public registry only.** The tarball URL is built
   here (``tarball_url``), never taken from the lockfile; an entry's ``resolved`` may only say
   the same thing. An entry with no ``resolved`` is fetched by its name and version.
@@ -56,6 +57,7 @@ _VERSION = re.compile(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\Z
 _KEY = re.compile(r"[A-Za-z0-9@._~/+-]{1,400}\Z")
 _GIT = ("git+", "git:", "github:", "gitlab:", "bitbucket:", "gist:")
 _UNUSUAL = "an entry with an unusual key"
+_HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\Z")
 
 
 class LockfileRefused(ValueError):
@@ -121,12 +123,15 @@ def read_lockfile_at(checkout: Path, *, max_bytes: int = MAX_LOCKFILE_BYTES) -> 
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise LockfileRefused("the lockfile is not a regular file")
         data = handle.read(max_bytes + 1)
-    return read_lockfile(data, max_bytes=max_bytes)
+    return read_lockfile(data, checkout=checkout, max_bytes=max_bytes)
 
 
-def read_lockfile(data: bytes, *, max_bytes: int = MAX_LOCKFILE_BYTES,
-                  max_entries: int = MAX_ENTRIES) -> NpmLock:
-    """The packages ``data`` (a ``package-lock.json``) locks, and the entries refused."""
+def read_lockfile(data: bytes, *, checkout: Path | None = None,
+                  max_bytes: int = MAX_LOCKFILE_BYTES, max_entries: int = MAX_ENTRIES) -> NpmLock:
+    """The packages ``data`` (a ``package-lock.json``) locks, and the entries refused.
+
+    A workspace link is checked against the folders of ``checkout``; with no checkout to
+    check it against, it is refused."""
     if len(data) > max_bytes:
         raise LockfileRefused(f"the lockfile is larger than {max_bytes} bytes")
     try:
@@ -143,10 +148,10 @@ def read_lockfile(data: bytes, *, max_bytes: int = MAX_LOCKFILE_BYTES,
         raise LockfileRefused("the lockfile has no packages map")
     if len(entries) > max_entries:
         raise LockfileRefused(f"the lockfile has more than {max_entries} entries")
-    return _collect(entries)
+    return _collect(entries, checkout)
 
 
-def _collect(entries: dict) -> NpmLock:
+def _collect(entries: dict, checkout: Path | None) -> NpmLock:
     """Each entry read, then one package per name and version."""
     found: dict[tuple[str, str], NpmPackage] = {}
     keys: dict[tuple[str, str], list[str]] = {}
@@ -154,7 +159,7 @@ def _collect(entries: dict) -> NpmLock:
     for key, entry in entries.items():
         if not _under_node_modules(key):
             continue                        # the root and workspace folders: the project's own
-        outcome = _package(key, entry)
+        outcome = _entry(key, entry, entries, checkout)
         if isinstance(outcome, Refused):
             refused.append(outcome)
         elif outcome is not None:
@@ -173,15 +178,40 @@ def _under_node_modules(key: str) -> bool:
     return key.startswith("node_modules/") or "/node_modules/" in key
 
 
-def _package(key: str, entry) -> NpmPackage | Refused | None:
+def _entry(key: str, entry, entries: dict, checkout: Path | None) -> NpmPackage | Refused | None:
     """One ``node_modules`` entry: the package to fetch, a refusal, or None (comes with another)."""
+    if isinstance(entry, dict) and entry.get("inBundle") is True:
+        return _bundled(key, entry, entries)
+    if isinstance(entry, dict) and entry.get("link") is True:
+        return _link(_named(key), entry.get("resolved"), checkout)
+    return _package(key, entry)
+
+
+def _bundled(key: str, entry: dict, entries: dict) -> Refused | None:
+    """A bundled entry comes inside the tarball of the package it sits under: only under one
+    the lockfile fetches, and a source of its own is checked like any entry's (the flag is
+    pull-request text, never a way past a refusal)."""
+    parent = key
+    while True:
+        if "/node_modules/" not in parent:
+            return Refused(_named(key), "a bundled entry with no package to come inside")
+        parent = parent.rsplit("/node_modules/", 1)[0]
+        above = entries.get(parent)
+        if not isinstance(above, dict) or above.get("link") is True:
+            return Refused(_named(key), "a bundled entry with no package to come inside")
+        if above.get("inBundle") is not True:
+            break
+    if entry.get("resolved") is None:
+        return None
+    outcome = _package(key, entry)
+    return outcome if isinstance(outcome, Refused) else None
+
+
+def _package(key: str, entry) -> NpmPackage | Refused:
+    """One entry fetched by name and version, or refused."""
     named = _named(key)
     if not isinstance(entry, dict):
         return Refused(named, "the entry is not an object")
-    if entry.get("inBundle") is True:
-        return None                         # inside its parent's tarball
-    if entry.get("link") is True:
-        return _link(named, entry.get("resolved"))
     name = entry.get("name", key.rsplit("node_modules/", 1)[-1])
     if not isinstance(name, str) or len(name) > 214 or not _NAME.match(name):
         return Refused(named, "not a plain package name")
@@ -203,14 +233,38 @@ def _package(key: str, entry) -> NpmPackage | Refused | None:
                       _strings(entry.get("cpu")))
 
 
-def _link(named: str, resolved) -> Refused | None:
-    """A workspace link inside the repository comes with it; one that leaves it is refused."""
+def _link(named: str, resolved, checkout: Path | None) -> Refused | None:
+    """A workspace link to a folder inside the repository comes with it; one that leaves it,
+    or whose target is not a folder reached without a symlink, is refused."""
     if not isinstance(resolved, str) or not resolved:
         return Refused(named, "a link with no target")
     target = posixpath.normpath(resolved.replace("\\", "/"))
     if target.startswith("/") or target == ".." or target.startswith("../") or ":" in target:
         return Refused(named, "a link that leaves the repository")
+    if checkout is None or not _folder_inside(Path(checkout), target):
+        return Refused(named, "a link whose target is not a folder inside the repository")
     return None
+
+
+def _folder_inside(checkout: Path, target: str) -> bool:
+    """Whether ``target`` names a folder under ``checkout`` reached one component at a time,
+    never through a symlink (which could lead anywhere)."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return False
+    try:
+        for part in (p for p in target.split("/") if p not in ("", ".")):
+            try:
+                inner = os.open(part, flags, dir_fd=fd)
+            except OSError:
+                return False
+            os.close(fd)
+            fd = inner
+        return True
+    finally:
+        os.close(fd)
 
 
 _MIRROR = "mirror"                          # ``_source``: another registry's copy of the tarball
@@ -236,6 +290,8 @@ def _source(resolved, name: str, version: str) -> str | None:
         parts = urlsplit(resolved)
         host, port = (parts.hostname or "").lower(), parts.port
     except ValueError:
+        return "a source that is not the public registry"
+    if host != REGISTRY and not _HOST.match(host):
         return "a source that is not the public registry"
     if host != REGISTRY:
         # Fetched from the public registry by name and version, never from this URL: its own

@@ -79,11 +79,18 @@ class Reads(unittest.TestCase):
                           ("@s/n", f"{REG}/@s/n/-/n-1.0.0.tgz", SHA)])
 
     def test_the_projects_own_entries_and_bundled_ones_are_not_fetched_or_refused(self):
+        checkout = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(checkout))
+        (checkout / "packages" / "web").mkdir(parents=True)
         read = npm.read_lockfile(lock({
             "packages/web": {"name": "web", "version": "1.0.0"},          # a workspace folder
             "node_modules/web": {"resolved": "packages/web", "link": True},  # its link
             "node_modules/a": entry("a"),
-            "node_modules/a/node_modules/inner": {"version": "1.0.0", "inBundle": True}}))
+            "node_modules/a/node_modules/inner": {"version": "1.0.0", "inBundle": True},
+            "node_modules/a/node_modules/inner/node_modules/deeper": {
+                "version": "1.0.0", "inBundle": True},
+            "node_modules/a/node_modules/listed": {**entry("listed"), "inBundle": True}}),
+            checkout=checkout)
         self.assertEqual(([p.name for p in read.packages], read.refused), (["a"], ()))
 
     def test_one_name_and_version_at_several_keys_is_one_package(self):
@@ -128,7 +135,10 @@ class RefusesEntries(unittest.TestCase):
             {"resolved": f"{REG}/x/-/x-9.9.9.tgz"},
             {"resolved": f"{REG}/x/-/x-1.0.0.tgz?token=1"},
             {"resolved": f"{REG}/x/-/x-1.0.0.tgz/../../evil"}],
-        "a source that is not the public registry": [{"resolved": "ftp://example/x.tgz"}],
+        "a source that is not the public registry": [
+            {"resolved": "ftp://example/x.tgz"}, {"resolved": "https:///x/-/x-1.0.0.tgz"},
+            {"resolved": "https://:443/x/-/x-1.0.0.tgz"},
+            {"resolved": "https://bad_host/x/-/x-1.0.0.tgz"}],
         "a source that is not a URL": [{"resolved": ["x"]}],
         "not a registry version": [{"version": "git+https://x"}, {"version": "^1.0.0"},
                                    {"version": None}, {"version": "1.0"}],
@@ -141,6 +151,11 @@ class RefusesEntries(unittest.TestCase):
                                               {"link": True, "resolved": "a/../../out"},
                                               {"link": True, "resolved": "C:/x"}],
         "a link with no target": [{"link": True, "resolved": None}],
+        "a link whose target is not a folder inside the repository": [  # no checkout given
+            {"link": True, "resolved": "packages/web"}],
+        "a bundled entry with no package to come inside": [
+            {"inBundle": True, "resolved": "git+https://example.com/repo.git"},
+            {"inBundle": True}],
     }
 
     def test_each_refused_kind_is_named_with_its_reason(self):
@@ -196,6 +211,63 @@ class RefusesLockfiles(unittest.TestCase):
         with self.assertRaisesRegex(npm.LockfileRefused, "more than 5 entries"):
             npm.read_lockfile(data, max_entries=5)          # five packages and the root
         self.assertEqual(len(npm.read_lockfile(data, max_bytes=len(data), max_entries=6).packages), 5)
+
+
+class RefusesBundled(unittest.TestCase):
+    def test_the_flag_hides_no_source_and_needs_a_fetched_package_above(self):
+        bundled = {"version": "1.0.0", "inBundle": True}
+        cases = {
+            "a git source": {"node_modules/a": entry("a"), "node_modules/a/node_modules/x": {
+                **bundled, "resolved": "git+https://example.com/repo.git"}},
+            "a bundled entry with no package to come inside": {
+                "node_modules/a/node_modules/x": bundled},                 # no parent entry
+        }
+        for reason, packages in cases.items():
+            with self.subTest(reason=reason):
+                read = npm.read_lockfile(lock(packages))
+                self.assertEqual(read.refused, (npm.Refused("node_modules/a/node_modules/x",
+                                                            reason),))
+        read = npm.read_lockfile(lock({"node_modules/w": {"link": True, "resolved": "w"},
+                                       "node_modules/w/node_modules/x": bundled}))
+        self.assertIn(npm.Refused("node_modules/w/node_modules/x",
+                                  "a bundled entry with no package to come inside"), read.refused)
+
+
+class Links(unittest.TestCase):
+    OUT = "a link whose target is not a folder inside the repository"
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.dir))
+        (self.dir / "packages" / "web").mkdir(parents=True)
+        (self.dir / "file").write_text("")
+
+    def read(self, target):
+        return npm.read_lockfile(lock({"node_modules/x": {"link": True, "resolved": target}}),
+                                 checkout=self.dir).refused
+
+    def test_a_folder_inside_is_allowed(self):
+        for target in ("packages/web", "./packages//web/", "packages/web/../web", "."):
+            with self.subTest(target=target):
+                self.assertEqual(self.read(target), ())
+
+    def test_a_symlink_anywhere_on_the_way_or_no_folder_is_refused(self):
+        outside = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(outside))
+        (outside / "web").mkdir()
+        (self.dir / "escape").symlink_to(outside)
+        (self.dir / "packages" / "away").symlink_to(outside / "web")
+        for target in ("escape", "escape/web", "packages/away", "missing", "file"):
+            with self.subTest(target=target):
+                self.assertEqual(self.read(target), (npm.Refused("node_modules/x", self.OUT),))
+
+    def test_the_checkout_is_used_when_read_from_it(self):
+        (self.dir / "escape").symlink_to("/etc")
+        (self.dir / "package-lock.json").write_bytes(lock({
+            "node_modules/x": {"link": True, "resolved": "escape"},
+            "node_modules/web": {"link": True, "resolved": "packages/web"}}))
+        self.assertEqual(npm.read_lockfile_at(self.dir).refused,
+                         (npm.Refused("node_modules/x", self.OUT),))
 
 
 class ReadsFromTheCheckout(unittest.TestCase):
