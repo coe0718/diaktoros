@@ -70,7 +70,10 @@ class Hints(unittest.TestCase):
                   "```\nexample\n```\nReverts #1", "~~~\nx\n~~~~\nReverts #1",
                   "<!--\n`\n-->\nWhy.\nReverts #1", "<pre>\nReverts #1\n</pre>",
                   "<code>\nReverts #1", "Why <b>\nReverts #1", "> Why\nReverts #1",
-                  "> Why\nmore\nReverts #1")
+                  "> Why\nmore\nReverts #1",
+                  # #3278: a quote inside a list item takes the next line in too.
+                  "- > quoted\nReverts #1", "1. > quoted\nReverts #1", "* - > a\nReverts #1",
+                  "- a\n  > b\nReverts #1", "- a\n      > b\nReverts #1", "10) > a\nReverts #1")
         for body in quoted:
             with self.subTest(quoted=body):
                 self.assertEqual(self.draft((1, "gate: a", ""), (2, "docs: b", body))[1], [])
@@ -79,7 +82,7 @@ class Hints(unittest.TestCase):
                 "A ``<!--`` in a span.\nReverts #1", "--> stray\nReverts #1",
                 "Literal \\` only\nReverts #1", "\\<!-- not a comment\nReverts #1",
                 "`a\\`\nReverts #1", "`a\\` and \\`\nReverts #1",
-                "Why <!-- a \\-->\nReverts #1")
+                "Why <!-- a \\-->\nReverts #1", "- > quoted\n\nReverts #1", "- item\nReverts #1")
         for body in bare:
             with self.subTest(bare=body):
                 self.assertEqual(self.draft((1, "gate: a", ""), (2, "docs: b", body))[1],
