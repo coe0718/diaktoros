@@ -75,7 +75,7 @@ def _batch(loop: dict, issue: int, batch: list[int]) -> int:
 def add_fix(sub) -> None:  # noqa: ANN001
     """The ``fix`` subcommand's parser, registered by ``cli.register_cli``."""
     fix = sub.add_parser("fix", help="Restart an issue's fix from a closed PR whose ruled round "
-                                     "failed (#2794), or fix related issues in one PR (#2565)")
+                                     "failed, or fix related issues in one PR")
     fix.add_argument("--loop", help="loop id (default: the only configured loop)")
     fix.add_argument("--issue", type=int, required=True,
                      help="the issue to fix (a batch's primary: its number names the branch)")

@@ -113,7 +113,8 @@ class ApplyNestedKeys(Base):
         rc, out = self.cli("triage", "--loop", LOOP_ID, "--fix-daily-turns", "9")
         self.assertEqual(rc, 2, out)
         self.assertIn(f"add --enable (with {', '.join(config.TRIAGE_ENABLE_FLAGS)})", out)
-        docs = (pathlib.Path(__file__).resolve().parents[1] / "docs" / "settings.md").read_text()
+        # The settings form's rows moved to configuration.md's triage table (#3255).
+        docs = (pathlib.Path(__file__).resolve().parents[1] / "docs" / "configuration.md").read_text()
         self.assertIn(config.triage_enable_command(then="--fix-daily-turns N")
                       .removeprefix("hermes dk "), docs)
 

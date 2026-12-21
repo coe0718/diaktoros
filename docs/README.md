@@ -9,6 +9,37 @@
 3. [Getting started](getting-started.md): prerequisites, installation, guided or explicit configuration, checks and first PR. Running the seats as GitHub Apps instead of PATs? Follow [Getting started with GitHub Apps](github-apps.md) here.
 4. [Operations](operations.md): watch the loop, change it, diagnose failures and remove it.
 
+## What it does
+
+Every capability below is on `main` and driven by the command named beside it. Run `hermes dk <command> --help` for the exact flags; [Commands](commands.md) is the full reference.
+
+| Capability | What happens | Command |
+| --- | --- | --- |
+| **Try it first** | One sandboxed reviewer turn on any open PR you can read, printed and not posted; no loop is installed. `start` asks for what it needs and then offers a loop that only reviews, and after that a fixer for it | `hermes dk start`, `hermes dk try` |
+| **Review** | An isolated reviewer posts a real GitHub review at the exact head | hooks, or `hermes dk review` |
+| **Fix** | The fixer answers the findings on the PR branch | hooks, or manual |
+| **Issue triage** | New issues are classified; small ones are fixed | `hermes dk triage` |
+| **CI repair** | Red CI goes to the fixer before the reviewer spends a verdict | `hermes dk set` |
+| **Affected tests** | The fixer runs only the tests its change touches | `hermes dk set` |
+| **Change proof** | Off until turned on: before each review the host runs the PR's new or changed Python `unittest` tests on its merge base, where they should fail, and at the head, where they should pass, and tells the reviewer which it found ([Change proof](change-proof.md)) | `hermes dk set --change-proof on` |
+| **Rounds and the cap** | Verdicts are counted; at the cap the PR escalates | built in |
+| **Adjudication** | A dispute goes to an adjudicator for a ruling | `hermes dk escalate` |
+| **Shadow review** | Off until a shadow profile is set: a second model reviews the same head in no-write mode and posts nothing; where it disagrees with the real review is recorded | `hermes dk set --shadow-profile`, then `hermes dk report` |
+| **Stalls** | A watchdog reports sleeps, drains queued work, repairs owned routes | scheduled job |
+| **Merge readiness** | Open PRs that are safe to merge, in a safe order | `hermes dk ready` |
+| **History** | Seat turns, timings, verdicts and cost over a window | `hermes dk stats` |
+| **Why a PR is stuck** | The current gate, and what has to happen next | `hermes dk explain` |
+| **Re-arm a failed run** | Retry a run that failed before writing anything | `hermes dk retry` |
+| **Unstick a PR** | Take the next step a stuck PR is owed (queue or re-arm its fix, or ask for its review), or say whose move it is | `hermes dk unstick` |
+| **Stop a run** | Cancel a queued, blocked, waiting or running run; only a retry re-arms it | `hermes dk cancel` |
+| **Queue** | A queued run starts once its seat frees | `hermes dk drain` |
+| **Disk** | Local review artifacts for merged or closed PRs are reclaimed | `hermes dk cleanup` |
+| **Backup and restore** | One private archive of everything the plugin owns | `hermes dk backup`, `hermes dk restore` |
+| **Desktop** | An optional page and status-bar item in Hermes Desktop | Desktop -> Capabilities |
+| **Notices** | An optional observer feed posts transitions to a chat | [Observer](observer.md) |
+| **Diagnosis** | Preflight, live-path selftest, and a webhook dry-run | `hermes dk doctor`, `hermes dk selftest`, `hermes dk trace` |
+| **Regression replay** | Historical PRs with known problems, run end to end | `hermes dk corpus` |
+
 ## Choose by task
 
 | Task | Page | Scope |

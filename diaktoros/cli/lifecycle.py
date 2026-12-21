@@ -1294,7 +1294,7 @@ def _uninstall(args) -> int:
 def add_migrate(sub) -> None:  # noqa: ANN001
     """The ``migrate`` subcommand's parser, registered by ``cli.register_cli`` (#676)."""
     move = sub.add_parser("migrate", help="Move an install from the hermes-review-loop plugin to "
-                                          "this one: settings, a renamed repository, shims (#425)")
+                                          "this one: settings, a renamed repository, shims")
     move.add_argument("--dry-run", action="store_true",
                       help="report every step and write nothing")
     move.add_argument("--rename-loop", metavar="OLD=NEW", default=None,
@@ -1310,7 +1310,7 @@ def add_migrate(sub) -> None:  # noqa: ANN001
 def add_backup(sub) -> None:  # noqa: ANN001
     """The ``backup`` subcommand's parser, registered by ``cli.register_cli`` (#676)."""
     bak = sub.add_parser("backup", help="Write one 0600 archive of everything the plugin owns "
-                                        "(loops, ledger, state, routes, watchdog job) (#496)")
+                                        "(loops, ledger, state, routes, watchdog job)")
     bak.add_argument("--out", metavar="FILE", default=None,
                      help="where to write it (default: $HERMES_HOME/backups/…); never "
                           "overwrites a file")
@@ -1318,7 +1318,7 @@ def add_backup(sub) -> None:  # noqa: ANN001
                      help="after a backup to the default place, keep the newest N archives "
                           "written there and delete older ones; 0 keeps all (default: 10). "
                           "Archives written with --out, before this existed, or by hand are "
-                          "never counted or deleted (#1079)")
+                          "never counted or deleted")
     bak.add_argument("--verify", metavar="FILE", default=None,
                      help="write nothing: read this archive back (manifest, every member, the "
                           "ledger snapshot's SQLite integrity check) and report whether it is "
@@ -1329,7 +1329,7 @@ def add_backup(sub) -> None:  # noqa: ANN001
 def add_restore(sub) -> None:  # noqa: ANN001
     """The ``restore`` subcommand's parser, registered by ``cli.register_cli`` (#676)."""
     rest = sub.add_parser("restore", help="Put a backup back: files, routes, shims, the "
-                                          "watchdog job; ends with doctor (#496)")
+                                          "watchdog job; ends with doctor")
     rest.add_argument("file", metavar="FILE", help="an archive `backup` wrote")
     rest.add_argument("--dry-run", action="store_true",
                       help="report what would be restored and overwritten, and read the archive "

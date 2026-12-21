@@ -205,17 +205,14 @@ class Cache(fg.Base):
         self.assertIn("A retry that stops before that point fetches nothing", text)
         self.assertIn("fetches the branch and the base again", text)
 
-    def test_the_settings_page_agrees_on_what_the_cache_saves(self):
-        """docs/settings.md said the cache saves the fetch only and that a retry fetches again;
-        configuration.md says it saves the fetch and the dry merge, and a retry that stops before
-        the broker's update fetches nothing (#1686)."""
+    def test_the_settings_page_says_nothing_of_its_own_about_the_cache(self):
+        """docs/settings.md once said the cache saves the fetch only, against configuration.md
+        (#1686). It no longer describes settings (#3255): its row is the generated index."""
         docs = Path(__file__).resolve().parents[1] / "docs" / "settings.md"
         row = next(line for line in docs.read_text().splitlines()
                    if line.startswith("| `review_only_update` |"))
-        self.assertNotIn("fetch only", row)
-        self.assertIn("saves the assessment's fetch and dry merge", row)
-        self.assertIn("one that stops before it, such as while unattended pushes are off, "
-                      "fetches nothing", row)
+        self.assertNotIn("fetch", row)
+        self.assertIn("configuration.md#", row)
 
     def test_turning_the_setting_on_assesses_again(self):
         self.sweep(CLEAN)
