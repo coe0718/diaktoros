@@ -87,6 +87,12 @@ class SeatInheritance(unittest.TestCase):
                                                                   settings))
 
     def test_a_whole_number_float_counts_as_that_number(self):
+        # Both named, one at the value it runs: only the other moves, and the first keeps
+        # following the loop default.
+        changes, kept = _apply(_loop(cap=3, concurrency=2),
+                               {"reviewer_concurrency": 2.0, "fixer_concurrency": 3})
+        self.assertEqual(changes, [("fixer concurrency", 2, 3)])
+        self.assertEqual(_later(kept, 4), (4, 3))
         changes, kept = _apply(_loop(cap=3, concurrency=1),
                                {"reviewer_concurrency": 1.0, "fixer_concurrency": 2})
         self.assertEqual(changes, [("fixer concurrency", 1, 2)])
