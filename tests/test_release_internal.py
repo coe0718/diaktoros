@@ -36,6 +36,8 @@ class Internal(unittest.TestCase):
         text = release_notes_text.markdown(data)
         self.assertIn("- By kind: 1 breaking change, 2 features, 1 fix, 4 internal changes.", text)
         block = text.split("## Internal changes (4)\n")[1].split("</details>")[0]
+        # Not only tests, CI, lint and refactors are folded here, so the summary names none (#3275).
+        self.assertTrue(block.startswith("<details><summary>Open to list them</summary>\n"))
         self.assertEqual(re.findall(r"#\d+(?=\])", block), ["#1", "#2", "#3", "#6"])
         self.assertNotIn("kind from its title", block, "a label said so, not a title")
         features = text.split("## Features (2)\n")[1].split("\n\n## ")[0]

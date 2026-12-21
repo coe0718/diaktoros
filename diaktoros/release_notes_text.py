@@ -170,8 +170,9 @@ def markdown(data: dict) -> str:
             continue
         out += ["", f"## {HEADINGS[kind]} ({len(rows)})"]
         if kind == FOLDED:
-            out += ["<details><summary>Tests, CI, lint and refactors: open to list them"
-                    "</summary>", ""]
+            # The heading names the kind; the summary claims nothing about what is inside, since
+            # an `internal` label folds any change here, not only tests, CI, lint and refactors.
+            out += ["<details><summary>Open to list them</summary>", ""]
         out += kind_lines(rows, after_blank=kind == FOLDED)
         if kind == FOLDED:
             out += ["", "</details>"]
