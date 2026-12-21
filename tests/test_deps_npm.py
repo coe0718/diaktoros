@@ -222,6 +222,14 @@ class RefusesBundled(unittest.TestCase):
             "a bundled entry with no package to come inside": {
                 "node_modules/a/node_modules/x": bundled},                 # no parent entry
         }
+        for parent in ({"packages/a": {"name": "a", "version": "1.0.0"}},   # a workspace folder
+                       {"packages/a": {"name": "a", "version": "1.0.0", "inBundle": True}},
+                       {"node_modules/a": {**entry("a"), "resolved": "file:a"}}):  # refused
+            key = next(iter(parent)) + "/node_modules/x"
+            with self.subTest(parent=parent):
+                read = npm.read_lockfile(lock({**parent, key: bundled}))
+                self.assertIn(npm.Refused(key, "a bundled entry with no package to come inside"),
+                              read.refused)
         for reason, packages in cases.items():
             with self.subTest(reason=reason):
                 read = npm.read_lockfile(lock(packages))
@@ -266,7 +274,8 @@ class Links(unittest.TestCase):
         (self.dir / "escape").symlink_to(outside)
         (self.dir / "packages" / "away").symlink_to(outside / "web")
         (self.dir / "web").mkdir()                                   # also outside/web
-        for target in ("escape", "escape/web", "packages/away", "missing", "file",
+        for target in ("escape", "escape/web", "packages/away", "missing", "file", "pack\x00ages",
+                       "packages/web\x00x",
                        "escape/../web", "packages/away/../web", "missing/../packages/web",
                        "file/../packages/web"):
             with self.subTest(target=target):

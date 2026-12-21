@@ -201,6 +201,9 @@ def _bundled(key: str, entry: dict, entries: dict) -> Refused | None:
             return Refused(_named(key), "a bundled entry with no package to come inside")
         if above.get("inBundle") is not True:
             break
+    if not _under_node_modules(parent) or not isinstance(_package(parent, above), NpmPackage):
+        # A workspace folder or a refused entry is no tarball for this one to come inside.
+        return Refused(_named(key), "a bundled entry with no package to come inside")
     if entry.get("resolved") is None:
         return None
     outcome = _package(key, entry)
@@ -265,7 +268,7 @@ def _folder_inside(checkout: Path, target: str) -> bool:
                 continue
             try:
                 opened.append(os.open(part, flags, dir_fd=opened[-1]))
-            except OSError:
+            except (OSError, ValueError):               # ValueError: a NUL in the name
                 return False
         return True
     finally:
