@@ -1071,7 +1071,7 @@ def add_review(sub) -> None:  # noqa: ANN001
 def add_escalate(sub) -> None:  # noqa: ANN001
     """The ``escalate`` subcommand's parser, registered by ``cli.register_cli`` (#676)."""
     escalate = sub.add_parser("escalate", help="Send one PR to the adjudicator now, whatever "
-                                               "its verdict count (#459)")
+                                               "its verdict count")
     escalate.add_argument("--loop", help="loop id (default: the only configured loop)")
     escalate.add_argument("--pr", type=int, required=True, help="the pull request to escalate")
     escalate.add_argument("--reason", default="", help="why, for the ruling's record (one line)")
@@ -1085,7 +1085,7 @@ def add_depends(sub) -> None:  # noqa: ANN001
     """The ``depends`` subcommand's parser, registered by ``cli.register_cli`` (#676)."""
     depends = sub.add_parser("depends",
                              help="Make one issue's fix wait for another issue's merged "
-                                  "implementation (#671), waive it, or list them")
+                                  "implementation, waive it, or list them")
     depends.add_argument("--loop", help="loop id (default: the only configured loop)")
     depends.add_argument("--issue", type=int, default=None,
                          help="the issue that waits (with --on/--waive; alone: its list)")
@@ -1101,7 +1101,7 @@ def add_regression(sub) -> None:  # noqa: ANN001
     """The ``regression`` subcommand's parser, registered by ``cli.register_cli`` (#676)."""
     regression = sub.add_parser("regression",
                                 help="Link a later bug to the approved PR that shipped it, "
-                                     "for the report (#661); checked against GitHub")
+                                     "for the report; checked against GitHub")
     regression.add_argument("--loop", help="loop id (default: the only configured loop)")
     regression.add_argument("--issue", type=int, required=True,
                             help="the bug report (an issue opened after the PR merged)")
@@ -1161,7 +1161,7 @@ def add_retry(sub) -> None:  # noqa: ANN001
     retry.add_argument("--seat", choices=["reviewer", "fixer", "adjudicator", "triage", "issue_fixer", "shadow"],
                        help="only that seat's run (default: whichever failed at the PR's "
                             "newest head; a shadow run only when named)")
-    retry.add_argument("--run", help="only this run of the PR (`status` lists it), at its own head (#2742)")
+    retry.add_argument("--run", help="only this run of the PR (`status` lists it), at its own head")
     retry.add_argument("--clear-hold", action="store_true",
                        help="with --seat: reopen the account that seat draws on (a provider "
                             "outage or usage-window hold) and run its held turns now, e.g. after "

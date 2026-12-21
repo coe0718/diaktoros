@@ -146,26 +146,26 @@ def _set_check_flags(change) -> None:  # noqa: ANN001
     setup_steps.add(change, replaces=True)
     shadows = change.add_mutually_exclusive_group()
     shadows.add_argument("--shadow-profile", default=None,
-                         help="the Hermes profile shadow reviews run as (#218): a second reviewer "
+                         help="the Hermes profile shadow reviews run as: a second reviewer "
                               "model whose verdicts are recorded, never posted; 'off' turns them off")
     shadows.add_argument("--no-shadow", action="store_true",
                          help="turn shadow reviews off")
     change.add_argument("--shadow-every", type=int, default=None,
                         help="shadow one in this many reviewer turns, 1-1000 (needs a shadow profile)")
     change.add_argument("--shadow-escalate", choices=("on", "off"), default=None,
-                        help="on: a PR is not ready to merge while its shadow review is running, or after it requested changes (#1004); needs --shadow-every 1 or a --shadow-always-path")
+                        help="on: a PR is not ready to merge while its shadow review is running, or after it requested changes; needs --shadow-every 1 or a --shadow-always-path")
     change.add_argument("--shadow-file-issues", choices=("on", "off"), default=None,
-                        help="on: the issues a shadow review asks to file are filed by the reader once the real review exists and did not file them, labelled shadow-found, up to --shadow-issues-daily a day (#914); needs a shadow profile")
+                        help="on: the issues a shadow review asks to file are filed by the reader once the real review exists and did not file them, labelled shadow-found, up to --shadow-issues-daily a day; needs a shadow profile")
     change.add_argument("--shadow-issues-daily", default=None, metavar="N",
-                        help="most shadow-found issues filed per rolling 24 hours, 0-1000; 0 = no cap (#1515, default 25); needs a shadow profile")
+                        help="most shadow-found issues filed per rolling 24 hours, 0-1000; 0 = no cap (default 25); needs a shadow profile")
     always = change.add_mutually_exclusive_group()
     always.add_argument("--shadow-always-path", action="append", default=None, metavar="GLOB",
-                        help="a glob for paths whose change always gets a shadow review, whatever --shadow-every says (#1788; repeat it; '*' also matches '/'); replaces the list; needs a shadow profile")
+                        help="a glob for paths whose change always gets a shadow review, whatever --shadow-every says (repeat it; '*' also matches '/'); replaces the list; needs a shadow profile")
     always.add_argument("--no-shadow-always-paths", action="store_true",
                         help="clear the list: no path always gets a shadow review")
     never = change.add_mutually_exclusive_group()
     never.add_argument("--shadow-never-path", action="append", default=None, metavar="GLOB",
-                       help="a glob for paths a PR may change without a shadow review: one that changes only these gets none (#1788; repeat it; an always path wins); replaces the list; needs a shadow profile")
+                       help="a glob for paths a PR may change without a shadow review: one that changes only these gets none (repeat it; an always path wins); replaces the list; needs a shadow profile")
     never.add_argument("--no-shadow-never-paths", action="store_true",
                        help="clear the list: every PR may be sampled for a shadow review")
 
@@ -179,7 +179,7 @@ def _set_path_flags(change) -> None:  # noqa: ANN001
                         help="clear the list: no path is reserved for a human")
     covers = change.add_mutually_exclusive_group()
     covers.add_argument("--ci-covers", action="append", default=None, metavar="CHECK=COVERS",
-                        help="what a CI check covers, told to the reviewer (#756): CHECK=COVERS, e.g. 'tests (3.14)=full unit suite and harness' (repeat it); replaces the map")
+                        help="what a CI check covers, told to the reviewer: CHECK=COVERS, e.g. 'tests (3.14)=full unit suite and harness' (repeat it); replaces the map")
     covers.add_argument("--no-ci-coverage", action="store_true",
                         help="clear the map: the reviewer is told nothing about what a check covers")
     priced = change.add_mutually_exclusive_group()

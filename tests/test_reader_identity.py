@@ -1,6 +1,6 @@
 """The reader is its own account: init, set and doctor hold the four-identity rule (#56).
 
-Also runs README's own install command through ``init --dry-run`` — parsing it is not enough
+Also runs the docs' minimal install command (in getting-started since #3255) through ``init --dry-run`` — parsing it is not enough
 (it parsed while every copy of it was refused), so the example is extracted from the file and
 validated against a fixture home after its allowlisted placeholders resolve to fixture identities.
 
@@ -29,6 +29,7 @@ from diaktoros.cli import operations as cli_operations
 from diaktoros.cli import common as cli_common  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
+INSTALL_DOC = ROOT / "docs" / "getting-started.md"   # the minimal init example (#3255)
 READER, REV, FIX, ADJ = "reader-acct", "rev-acct", "fix-acct", "adj-acct"
 SENTINEL = "pat-fixture"
 
@@ -39,8 +40,8 @@ class _Ctx:
 
 
 def readme_install_argv() -> list[str]:
-    """The argv of README's ``hermes dk init`` example, continuations joined."""
-    lines = (ROOT / "README.md").read_text().splitlines()
+    """The argv of the docs' first ``hermes dk init`` example, continuations joined."""
+    lines = INSTALL_DOC.read_text().splitlines()
     in_fence = False
     for index, line in enumerate(lines):
         if line.strip().startswith("```"):
@@ -52,7 +53,7 @@ def readme_install_argv() -> list[str]:
                 index += 1
                 command = command[:-1] + " " + lines[index].strip()
             return shlex.split(re.sub(r"^hermes\s+(?:dk|diaktoros|review-loop)\s+", "", command), comments=True)
-    raise AssertionError("README.md has no fenced `hermes dk init` example")
+    raise AssertionError(f"{INSTALL_DOC.name} has no fenced `hermes dk init` example")
 
 
 def resolve_readme_install_placeholders(argv: list[str]) -> list[str]:
@@ -146,7 +147,7 @@ class _Loop(_Home):
 
 class ReadmeInstallTests(_Home):
     def test_readme_install_command_passes_init_dry_run(self):
-        readme = ROOT / "README.md"
+        readme = INSTALL_DOC
         before = readme.read_bytes()
         documented_argv = readme_install_argv()
         argv = resolve_readme_install_placeholders(documented_argv)

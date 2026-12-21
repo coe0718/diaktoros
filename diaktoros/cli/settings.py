@@ -99,5 +99,5 @@ def add_show(sub) -> None:  # noqa: ANN001
                               help="Every setting of one loop: value, source, meaning")
     show_cmd.add_argument("--loop", required=True,
                           help="loop id (its config file name; `list` shows them)")
-    show_cmd.add_argument("--json", action="store_true", help="machine-readable output")
+    show_cmd.add_argument("--json", action="store_true", help="print the same rows as JSON")
     show_cmd.set_defaults(func=cmd_show)

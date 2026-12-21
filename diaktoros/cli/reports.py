@@ -315,7 +315,7 @@ def add_stats(sub) -> None:  # noqa: ANN001
                            help="also write one self-contained HTML page to FILE")
     stats_cmd.add_argument("--public", action="store_true",
                            help="with --json: only what the site may publish, what the shadow "
-                                "and arbiter caught, as counts and PR numbers (#2253)")
+                                "and arbiter caught, as counts and PR numbers")
     stats_cmd.add_argument("--models", action="store_true",
                            help="with --public: add the reviewer-model comparison")
     stats_cmd.set_defaults(func=cmd_stats)

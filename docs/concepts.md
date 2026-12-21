@@ -73,6 +73,16 @@ Gates answer `[SILENT]` so Hermes does **not** launch a normal gateway agent for
 
 Explicit `review_requested` events must name the configured reviewer seat and come from an allowlisted fixer/reviewer sender, or from a loop maintainer (`maintainers`). A maintainer's request asks for a fresh review at the current head; unlike the fixer's own request, it is not a hand-back, so it never frees a fixer that still holds the PR (the review queues behind it). Anyone else's request is ignored. Without maintainers, toggling the PR to draft and back starts a review too (`ready_for_review`). Out-of-scope authors, fork PRs, draft PRs and wrong-base PRs do not qualify for the ordinary loop. Stacked PR/retarget handling has additional reconciliation rules; see [architecture](architecture.md), not assumptions based only on this simplified lifecycle.
 
+### An example from this repository
+
+[#1988](https://github.com/coe0718/diaktoros/pull/1988) shows the whole loop. Every commit in it was written by the fixer seat:
+
+1. Issue [#1362](https://github.com/coe0718/diaktoros/issues/1362), a `P3` bug, is labelled `agent-fix`, which hands it to the fixer seat.
+2. The fixer opens #1988 from a `diaktoros/issue-1362` branch. CI goes red on a file handle a test leaked; the fixer repairs CI before the reviewer spends a verdict, and says how in a comment.
+3. The reviewer requests changes with numbered findings, each cited to a line in the diff. The fixer answers every finding and pushes a new head. That happens twice.
+4. The third change request reaches the cap (3 of 3). The adjudicator checks each finding against the code at that head, rules **ACCEPT** because the one finding left is a gap in the review's evidence rather than a defect, approves the head and dismisses the overruled request.
+5. The maintainer merges.
+
 ### When the fixer disputes the review
 
 A fixer turn may answer a changes-requested verdict with a **dispute** instead of a fix: it marks

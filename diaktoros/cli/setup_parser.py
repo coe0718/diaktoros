@@ -119,25 +119,25 @@ def _setup_review_flags(first) -> None:  # noqa: ANN001
                        help="a check run or status context that gates an approval, exactly as GitHub names it (repeat it; none = every check gates) (default: the plugin setting)")
     setup_steps.add(first)
     first.add_argument("--shadow-profile", default=None,
-                      help="the Hermes profile shadow reviews run as (#218): a second reviewer model whose verdicts are recorded, never posted (default: the plugin setting, else none)")
+                      help="the Hermes profile shadow reviews run as: a second reviewer model whose verdicts are recorded, never posted (default: the plugin setting, else none)")
     first.add_argument("--shadow-every", type=int, default=None,
                       help="shadow one in this many reviewer turns, 1-1000 (default: the plugin setting, else 5)")
     first.add_argument("--shadow-escalate", choices=("on", "off"), default=None,
-                       help="on: a PR is not ready to merge while its shadow review is running, or after it requested changes (#1004); needs --shadow-every 1 or a --shadow-always-path (default: the plugin setting, else off)")
+                       help="on: a PR is not ready to merge while its shadow review is running, or after it requested changes; needs --shadow-every 1 or a --shadow-always-path (default: the plugin setting, else off)")
     first.add_argument("--shadow-file-issues", choices=("on", "off"), default=None,
-                       help="on: the issues a shadow review asks to file are filed by the reader once the real review exists and did not file them, labelled shadow-found, up to --shadow-issues-daily a day (#914) (default: the plugin setting, else off)")
+                       help="on: the issues a shadow review asks to file are filed by the reader once the real review exists and did not file them, labelled shadow-found, up to --shadow-issues-daily a day (default: the plugin setting, else off)")
     first.add_argument("--shadow-issues-daily", default=None, metavar="N",
-                       help="most shadow-found issues filed per rolling 24 hours, 0-1000; 0 = no cap (#1515) (default: the plugin setting, else 25)")
+                       help="most shadow-found issues filed per rolling 24 hours, 0-1000; 0 = no cap (default: the plugin setting, else 25)")
     first.add_argument("--shadow-always-path", action="append", default=None, metavar="GLOB",
-                       help="a glob for paths whose change always gets a shadow review, whatever --shadow-every says (#1788; repeat it; '*' also matches '/') (default: the plugin setting)")
+                       help="a glob for paths whose change always gets a shadow review, whatever --shadow-every says (repeat it; '*' also matches '/') (default: the plugin setting)")
     first.add_argument("--shadow-never-path", action="append", default=None, metavar="GLOB",
-                       help="a glob for paths a PR may change without a shadow review: one that changes only these gets none (#1788; repeat it; an always path wins) (default: the plugin setting)")
+                       help="a glob for paths a PR may change without a shadow review: one that changes only these gets none (repeat it; an always path wins) (default: the plugin setting)")
     first.add_argument("--human-path", action="append", default=None,
                        help="a glob pattern for paths only a human may approve: the loop's approval of a diff touching one is left to a person (repeat it; none = no path reserved) (default: the plugin setting)")
     first.add_argument("--generated", action="append", default=None, metavar="PATH[,PATH]=COMMAND",
                        help="generated files the host regenerates when a PR's only merge conflicts are in them: PATH[,PATH...]=COMMAND, run in the sandbox on the merged tree (repeat it; none = off) (default: the plugin setting)")
     first.add_argument("--ci-covers", action="append", default=None, metavar="CHECK=COVERS",
-                       help="what a CI check covers, told to the reviewer (#756): CHECK=COVERS, e.g. 'tests (3.14)=full unit suite and harness' (repeat it; none = the reviewer is told nothing) (default: the plugin setting)")
+                       help="what a CI check covers, told to the reviewer: CHECK=COVERS, e.g. 'tests (3.14)=full unit suite and harness' (repeat it; none = the reviewer is told nothing) (default: the plugin setting)")
     first.add_argument("--price", action="append", default=None, metavar="MODEL=IN/CACHED/OUT",
                        help=prices.HELP + " (default: the plugin setting)")
 

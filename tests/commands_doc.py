@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
-"""The flag tables in docs/commands.md, generated from the real ``hermes dk`` parser.
+"""The generated parts of docs/commands.md, from the real ``hermes dk`` parser.
 
-Each command's section in docs/commands.md holds a table between two markers:
+Each command's section in docs/commands.md holds two generated blocks, each between markers:
+
+    <!-- usage:init -->
+    ...the command's one-line purpose (its parser ``help``) and its usage line...
+    <!-- /usage -->
 
     <!-- flags:init -->
-    ...generated...
+    ...a table of its flags...
     <!-- /flags -->
 
-Everything outside the markers is written by hand. ``python3 tests/commands_doc.py --write``
-regenerates the tables after a flag changes; ``tests/test_commands_doc.py`` fails when a table is
-stale or a command has no section, so the reference cannot drift from the CLI.
+The usage line names what the command requires (positionals, required flags, a required choice
+of flags) and ends ``[options]`` when it takes others; the table lists every flag. Everything
+outside the markers is written by hand. ``python3 tests/commands_doc.py --write`` regenerates the
+blocks after the parser changes; ``tests/test_commands_doc.py`` fails when a block is stale or a
+command has no section, so the reference cannot drift from the CLI.
 """
 from __future__ import annotations
 
@@ -21,6 +27,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DOC = ROOT / "docs" / "commands.md"
 MARKER = re.compile(r"<!-- flags:(?P<verb>[a-z-]+) -->\n.*?<!-- /flags -->", re.S)
+USAGE = re.compile(r"<!-- usage:(?P<verb>[a-z-]+) -->\n.*?<!-- /usage -->", re.S)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -36,9 +43,36 @@ def parser() -> argparse.ArgumentParser:
     return root
 
 
+def _subparsers(root: argparse.ArgumentParser) -> argparse._SubParsersAction:
+    return next(a for a in root._actions if isinstance(a, argparse._SubParsersAction))
+
+
 def verbs(root: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser]:
-    action = next(a for a in root._actions if isinstance(a, argparse._SubParsersAction))
-    return dict(action.choices)
+    return dict(_subparsers(root).choices)
+
+
+def purposes(root: argparse.ArgumentParser) -> dict[str, str]:
+    """Each command's one-line ``help``, as ``hermes dk --help`` lists it."""
+    return {a.dest: a.help or "" for a in _subparsers(root)._choices_actions}
+
+
+def usage(verb: str, sub: argparse.ArgumentParser, purpose: str) -> str:
+    """The purpose as a sentence, then the usage line: what is required, then ``[options]``."""
+    needed = [a for a in sub._actions if not isinstance(a, argparse._HelpAction)
+              and (a.required or not a.option_strings)]
+    groups = [g for g in sub._mutually_exclusive_groups if g.required]
+    for group in groups:
+        needed += [a for a in group._group_actions if a not in needed]
+    formatter = argparse.HelpFormatter(f"hermes dk {verb}", width=10_000)
+    formatter.add_usage(None, needed, groups, prefix="usage: ")
+    line = formatter.format_help().strip()
+    if any(a.option_strings and a not in needed and not isinstance(a, argparse._HelpAction)
+           for a in sub._actions):
+        line += " [options]"
+    text = " ".join(purpose.split())
+    if text and text[-1] not in ".?!":
+        text += "."
+    return f"{text}\n\n```\n{line}\n```"
 
 
 def _cell(text: str) -> str:
@@ -78,19 +112,29 @@ def table(sub: argparse.ArgumentParser) -> str:
 
 
 def render(text: str, root: argparse.ArgumentParser) -> str:
-    subs = verbs(root)
+    subs, said = verbs(root), purposes(root)
 
-    def replace(match: re.Match) -> str:
-        verb = match["verb"]
+    def known(verb: str, what: str) -> str:
         if verb not in subs:
-            raise SystemExit(f"docs/commands.md has a table for unknown command {verb!r}")
+            raise SystemExit(f"docs/commands.md has a {what} for unknown command {verb!r}")
+        return verb
+
+    def flags(match: re.Match) -> str:
+        verb = known(match["verb"], "table")
         return f"<!-- flags:{verb} -->\n{table(subs[verb])}\n<!-- /flags -->"
-    return MARKER.sub(replace, text)
+
+    def used(match: re.Match) -> str:
+        verb = known(match["verb"], "usage line")
+        return f"<!-- usage:{verb} -->\n{usage(verb, subs[verb], said[verb])}\n<!-- /usage -->"
+    return USAGE.sub(used, MARKER.sub(flags, text))
 
 
 def missing(text: str, root: argparse.ArgumentParser) -> list[str]:
-    have = {m["verb"] for m in MARKER.finditer(text)}
-    return sorted(set(verbs(root)) - have)
+    """Commands without both blocks, as ``verb`` (no table) or ``verb (usage)``."""
+    tables = {m["verb"] for m in MARKER.finditer(text)}
+    lines = {m["verb"] for m in USAGE.finditer(text)}
+    return sorted([v for v in verbs(root) if v not in tables]
+                  + [f"{v} (usage)" for v in verbs(root) if v not in lines])
 
 
 def main() -> int:
@@ -100,13 +144,14 @@ def main() -> int:
     fresh = render(text, root)
     gaps = missing(text, root)
     if gaps:
-        print("docs/commands.md has no section (flags marker) for: " + ", ".join(gaps))
+        print("docs/commands.md has no flags or usage marker for: " + ", ".join(gaps))
     if write:
         DOC.write_text(fresh)
-        print("docs/commands.md tables regenerated")
+        print("docs/commands.md usage lines and tables regenerated")
         return 1 if gaps else 0
     if fresh != text:
-        print("docs/commands.md flag tables are stale: run `python3 tests/commands_doc.py --write`")
+        print("docs/commands.md usage lines or flag tables are stale: run "
+              "`python3 tests/commands_doc.py --write`")
         return 1
     return 1 if gaps else 0
 

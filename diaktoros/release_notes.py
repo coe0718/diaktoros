@@ -8,8 +8,10 @@ on it is one entry: a pull request's merge commit (a merge or a squash), or a co
 directly. A PR is matched by ``merge_commit_sha``, so it is listed once however many of its own
 commits are in the range.
 
-Every statement is from something read: a kind is a label or an explicit mark, an agent is a
-loop login or a ledger row, and what could not be read is in ``gaps`` rather than guessed. From
+Every statement is from something read: a kind is a label, an explicit mark or a listed title
+prefix; an agent is a loop login, a ledger row or the ``agent-authored`` label, and a
+maintainer's account may be the maintainer or an agent working as them; and what could not
+be read is in ``gaps`` rather than guessed. From
 the ledger only counts leave (turns per seat on a PR, whether the issue fixer opened it): no
 review, finding or prompt text.
 """
@@ -40,7 +42,7 @@ def collect(loop: dict, db, since: str, to: str | None, get, redact=str) -> dict
     ref = to or _default_branch(repo, get, gaps)
     commits, whole, merge_base = _range(repo, since, ref, get, gaps)
     chain, tip = _first_parents(repo, ref, commits, whole, merge_base["sha"], get, gaps)
-    by_sha = _listed(repo, get, gaps, merge_base["at"], {c["sha"] for c in chain})
+    by_sha = _listed(repo, get, gaps, merge_base["at"], {c["sha"] for c in chain}) if chain else {}
     entries, directs, asked, unasked = [], [], 0, 0
     for commit in chain:
         pr, checked, named = by_sha.get(commit["sha"]), True, _named(commit["subject"])
@@ -121,27 +123,39 @@ def _default_branch(repo: str, get, gaps: list) -> str:
 def _range(repo: str, since: str, ref: str, get, gaps: list) -> tuple[list, bool, dict]:
     """The range's commits, whether that is all of them, and the merge base (its commit and
     date: where the range starts). A page that fails is skipped, not the end: the later pages
-    hold the target's own commits."""
+    hold the target's own commits.
+
+    Pages that do not agree are not a whole range, however many commits they hold: a commit
+    given twice, or a total or a merge base that changed between pages, is what a target that
+    moved while it was read looks like, and counting a repeat once made 100 commits pass for
+    101 (#3241)."""
     commits, total, pages, merge_base = [], None, 1, {"sha": "", "at": None}
-    page = 0
+    page, agree = 0, True
     while page < min(pages, COMPARE_PAGES_MAX):
         page += 1
         data, error = get(f"/repos/{repo}/compare/{since}...{ref}?per_page=100&page={page}")
         if not isinstance(data, dict):
             gaps.append(f"page {page} of the range could not be read" + (f" ({error})" if error else ""))
             continue
+        start = data.get("merge_base_commit") or {}
+        was = (total, merge_base["sha"])
         total = int(data.get("total_commits") or 0)
         pages = -(-total // 100)
-        start = data.get("merge_base_commit") or {}
         merge_base = {"sha": str(start.get("sha") or ""), "at": iso_epoch(
             ((start.get("commit") or {}).get("committer") or {}).get("date"))}
+        agree = agree and was in ((None, ""), (total, merge_base["sha"]))
         commits.extend({"sha": str(c["sha"]),
                         "parents": [str(p.get("sha")) for p in c.get("parents") or []],
                         "subject": str((c.get("commit") or {}).get("message") or "").split("\n")[0],
                         "login": str((c.get("author") or {}).get("login") or "")}
                        for c in data.get("commits") or [] if isinstance(c, dict) and c.get("sha"))
-    whole = total is not None and len(commits) >= total
-    if total is not None and not whole:
+    agree = agree and len({c["sha"] for c in commits}) == len(commits)
+    whole = total is not None and agree and len(commits) == total
+    if not agree:
+        gaps.append("the pages of the range do not agree (a commit given twice, or a total or a "
+                    "starting point that changed between pages): the target may have moved "
+                    "while it was read, and the range is not taken as whole")
+    elif total is not None and not whole:
         gaps.append(f"the range has {total} commits and {len(commits)} were read")
     return commits, whole, merge_base
 
@@ -153,7 +167,13 @@ def _first_parents(repo: str, ref: str, commits: list, whole: bool, base: str, g
 
     It starts at the target's own commit. A whole range ends with it. A range with a part
     missing may end anywhere, a pull request's own side commit included, so there the target
-    is asked for, and a chain that cannot be started or followed says so (#3181)."""
+    is asked for, and a chain that cannot be started or followed says so (#3181).
+
+    A whole range's chain must lead back to where the range starts. Pages can agree with each
+    other and still be cut from two histories: a force-push between two page reads that keeps
+    the count and the merge base. The chain then stops at a commit that was never read (#3251
+    review F1). It may also stop, rightly, at an ancestor of the merge base (a tag on a branch
+    that was merged in), so that one case costs a read to tell apart."""
     by_sha = {c["sha"]: c for c in commits}
     tip = commits[-1]["sha"] if commits else base
     if not whole:
@@ -171,6 +191,12 @@ def _first_parents(repo: str, ref: str, commits: list, whole: bool, base: str, g
     if not whole and at and at != base:
         gaps.append(f"the commits before {chain[-1]['sha'][:7]} were not read: older entries "
                     "are missing")
+    elif chain and at and at != base:
+        data, _error = get(f"/repos/{repo}/compare/{at}...{base}?per_page=1")
+        if not (isinstance(data, dict) and data.get("status") in ("ahead", "identical")):
+            gaps.append(f"the commits before {chain[-1]['sha'][:7]} do not lead back to where "
+                        "the range starts: the target may have been rewritten while it was "
+                        "read, and older entries may be missing")
     return chain, tip
 
 

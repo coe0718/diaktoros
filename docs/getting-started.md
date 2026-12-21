@@ -20,7 +20,7 @@ This guide installs one loop for one repository, verifies isolation before produ
 | Prerequisite | What to prepare | Why it matters |
 | --- | --- | --- |
 | Linux | Install `bwrap` from your distribution and enable working unprivileged user namespaces | Every seat turn uses bubblewrap; native macOS is unsupported. A Linux VM must run both Hermes and the plugin, not just hold the repository |
-| Hermes | Manifest requires >=0.21.5; keep a Git checkout with `run_agent.py`, `.git`, and a venv containing `bin/hermes` and `bin/python` | The isolated runtime mounts a filtered Hermes source snapshot and the environment; a desktop installation alone is not proof these paths exist |
+| Hermes | Manifest requires >=0.21.5; keep a Git checkout with `run_agent.py`, `.git`, and a venv containing `bin/hermes` and `bin/python` | The isolated runtime mounts a filtered Hermes source snapshot and the environment; a desktop installation alone is not proof these paths exist. A version number alone does not prove sandbox or provider compatibility: run `selftest` |
 | Python runtime | Directory containing the venv interpreter's target and resolved installation | Mounting only the venv can leave its Python symlink broken |
 | Rust (optional on Linux) | Actual toolchain directory with `bin/cargo`, only if seats should build Rust | Without one, setup records none and nothing is mounted at `/opt/rust`: seats run only a cargo already on their PATH (the Hermes venv, a recorded Node or `/usr`), and with none there a Rust PR is reviewed by reading. The rustup proxy directory is not the toolchain |
 | Go (optional) | A Go install root with `bin/go`, only if seats should build Go | Without one, setup records none. `doctor` fails a loop whose repository has `go.mod` at its root until you record Go or waive it (`set --waive-toolchain go`); the same rule covers Rust (`Cargo.toml`) and Node (`package.json`) |
@@ -50,9 +50,9 @@ Examples assume the operator/gateway Hermes home is `~/.hermes`. All commands mu
 hermes plugins install diaktoros
 ```
 
-This installs the plugin from the Hermes plugin catalog, at the commit the catalog reviewed and pinned; Desktop can install it from the catalog as well. It is the plugin, **not** the repository to review; reviewed-repository examples remain placeholders.
+This installs the plugin from the Hermes plugin catalog, at the commit the catalog reviewed and pinned; Desktop can install it from the catalog as well. Catalog updates arrive only through a reviewed pin bump. It is the plugin, **not** the repository to review; reviewed-repository examples remain placeholders.
 
-The install scanner rates the plugin **caution**, which a catalog install accepts without a prompt. To update later, run `hermes plugins update diaktoros`: it moves to the commit the catalog has reviewed. Typical findings concern subprocesses (`bwrap`, Git, workers and fixtures), security probes, and setup advice mentioning privileged commands; review the actual report rather than assuming a fixed finding count. Plugins execute trusted host code, so a scanner pass is not proof of safety.
+The install scanner rates the plugin **caution**, which a catalog install accepts without a prompt, because the catalog reviewed it at admission. A caution verdict is not a security audit. To update later, run `hermes plugins update diaktoros`: it moves to the commit the catalog has reviewed. Typical findings concern subprocesses (`bwrap`, Git, workers and fixtures), security probes, and setup advice mentioning privileged commands; review the actual report rather than assuming a fixed finding count. Plugins execute trusted host code, so a scanner pass is not proof of safety.
 
 ## See a review before setting anything up
 
@@ -132,7 +132,21 @@ If detection fails, supply the relevant `--source`, `--venv` or `--runtime` path
 
 ### B. Explicit init (for controlled wiring)
 
-`init` writes loop configuration and routes; it **does not create the runtime file**. This example uses a local clone and two reviewer slots, with paused hooks:
+`init` writes loop configuration and routes; it **does not create the runtime file**. The smallest form previews the wiring:
+
+```bash
+hermes dk init \
+  --repo "<owner>/<repository>" \
+  --fixer "<fixer-login>" --reviewer "<reviewer-login>" \
+  --fixer-profile "<fixer-profile>" --reviewer-profile "<reviewer-profile>" \
+  --read-token "<reader-login>" \
+  --token "<reader-login>=~/.hermes/keys/<reader-login>-pat" \
+  --token "<reviewer-login>=~/.hermes/keys/<reviewer-login>-pat" \
+  --token "<fixer-login>=~/.hermes/keys/<fixer-login>-pat" \
+  --host "https://<gateway-host>" --dry-run
+```
+
+This minimal preview does not install repository hooks, a watchdog schedule or the runtime file. The fuller example below uses a local clone and two reviewer slots, with paused hooks:
 
 ```bash
 hermes dk init \
