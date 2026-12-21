@@ -976,8 +976,13 @@ class LoopState(Breaches, FixAsks):
         return self.fix_holds().get(number)
 
     def fix_hold_set(self, number: int, pr: int) -> None:
+        """Record ``number``'s hold on ``pr``. Decided under the lock on a fresh read: when the
+        same mapping is already on disk nothing is written (#3325); the caller still goes on to
+        claim and post any outstanding notice."""
         with self.locked():
             data = {str(k): v for k, v in self.fix_holds().items()}
+            if data.get(str(number)) == pr:
+                return
             data[str(number)] = pr
             self._save_strict(self.dir / "held-fixes.json", data)
 
@@ -1159,8 +1164,14 @@ class LoopState(Breaches, FixAsks):
         return sorted({n for n in raw if type(n) is int}) if isinstance(raw, list) else []
 
     def dep_wait_set(self, issue: int) -> None:
+        """Record that ``issue`` waits for a prerequisite. Decided under the lock on a fresh
+        read: an issue already waiting writes nothing (#3325); the caller still goes on to
+        claim and post any outstanding notice."""
         with self.locked():
-            waits = set(self.dep_waits()) | {issue}
+            waits = set(self.dep_waits())
+            if issue in waits:
+                return
+            waits.add(issue)
             self._save_strict(self.dir / "dep-waits.json", sorted(waits))
 
     def dep_wait_drop(self, issue: int) -> None:
