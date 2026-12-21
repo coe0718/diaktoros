@@ -720,8 +720,9 @@ What it reads, and what it says:
   description is prose, whatever it quotes. A revert with no such line is still paired by
   its title, `Revert "the other title"`. A later line that is exactly `Reverts #N`, naming a
   pull request in the range, is never read as a revert: when nothing else paired the two, the
-  gaps say that one may revert the other, for you to check. A line inside a fence, an HTML
-  comment or a code span is an example and gives no such hint.
+  gaps say that one may revert the other, for you to check. A line in a block quote gives no
+  such hint, and neither does any line after one that may open a fence, a code span, an HTML
+  comment or other raw HTML: a hint can be lost, never added by an example.
   Within a kind, pull requests are grouped by the title's prefix before its first colon.
   Those that share no prefix with another are listed last under `(no shared area)`, or first
   with no heading when they are the larger part.

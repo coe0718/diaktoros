@@ -61,13 +61,25 @@ class Hints(unittest.TestCase):
                   "Example ``code ` still\nReverts #1\n``", "<!-- open `\nReverts #1\n-->",
                   "Unclosed `\n\nReverts #1", "Never closed <!--\n\nReverts #1",
                   "```\nnot closed by ~~~\n~~~\nReverts #1", "````\n```\nReverts #1\n",
-                  "``` info with ` is no fence, so an open span\nReverts #1\n")
+                  "``` info with ` is no fence, so an open span\nReverts #1\n",
+                  # #3270 review F3: an escaped backtick opens nothing, so the next one does.
+                  "Literal \\` then `example\nReverts #1\n`", "\\\\`a\nReverts #1\n`",
+                  "`a\\` then `b\nReverts #1\n`",
+                  # Nothing carries from line to line, so after what may have opened a fence,
+                  # a span, a comment or raw HTML, no later line hints: lost, never added.
+                  "```\nexample\n```\nReverts #1", "~~~\nx\n~~~~\nReverts #1",
+                  "<!--\n`\n-->\nWhy.\nReverts #1", "<pre>\nReverts #1\n</pre>",
+                  "<code>\nReverts #1", "Why <b>\nReverts #1", "> Why\nReverts #1",
+                  "> Why\nmore\nReverts #1")
         for body in quoted:
             with self.subTest(quoted=body):
                 self.assertEqual(self.draft((1, "gate: a", ""), (2, "docs: b", body))[1], [])
-        bare = ("```\nexample\n```\nReverts #1", "<!-- a -->\nWhy.\nReverts #1",
-                "`a` and ``b``\nReverts #1", "<!--\n`\n-->\nWhy.\nReverts #1",
-                "A ``<!--`` in a span.\nReverts #1", "~~~\nx\n~~~~\nReverts #1", "--> stray\nReverts #1")
+        bare = ("<!-- a -->\nWhy.\nReverts #1", "> quoted\n\nReverts #1",
+                "`a` and ``b``\nReverts #1",
+                "A ``<!--`` in a span.\nReverts #1", "--> stray\nReverts #1",
+                "Literal \\` only\nReverts #1", "\\<!-- not a comment\nReverts #1",
+                "`a\\`\nReverts #1", "`a\\` and \\`\nReverts #1",
+                "Why <!-- a \\-->\nReverts #1")
         for body in bare:
             with self.subTest(bare=body):
                 self.assertEqual(self.draft((1, "gate: a", ""), (2, "docs: b", body))[1],
@@ -99,6 +111,11 @@ class Hints(unittest.TestCase):
         self.assertEqual(named("Merge pull request #0000000001 from x/y"), 1)
         self.assertEqual(named(f"subject (#{zeros}1)"), 1)
         self.assertIsNone(named("subject (#1000000000)"))
+        # Review F2 (round 3): ``\\d`` and ``int()`` read any script's digits, zeroes too.
+        arabic = "\u0660" * 9 + "\u0661"                        # ten Arabic-Indic digits: #1
+        data, _ = self.draft((1, "gate: a", ""), (2, "docs: b", f"Reverts #{arabic}"))
+        self.assertEqual({e["number"]: e["reverts"] for e in data["pulls"]}, {1: None, 2: 1})
+        self.assertEqual(named(f"subject (#{arabic})"), 1)
 
 if __name__ == "__main__":
     unittest.main()

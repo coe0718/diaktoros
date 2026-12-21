@@ -9,6 +9,7 @@ request. Nothing is inferred from wording beyond those marks.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from .release_notes_bare import bare_lines
 
@@ -76,8 +77,9 @@ def _first_line(body: str) -> str:
 def _number(digits: str) -> int | None:
     """A reference's number, or None when its value has over nine digits: that names no pull
     request, and ``int()`` refuses over 4,300 digits, which aborted a whole draft (#3270 review
-    F1). Leading zeroes are not digits of the value: ``#0001`` is #1, as it always was (F2)."""
-    value = digits.lstrip("0") or "0"
+    F1). Leading zeroes are not digits of the value: ``#0001`` is #1, as it always was, in any
+    script ``\d`` matches, as ``int()`` read them (F2)."""
+    value = "".join(str(unicodedata.decimal(digit)) for digit in digits).lstrip("0") or "0"
     return int(value) if len(value) <= 9 else None
 
 
