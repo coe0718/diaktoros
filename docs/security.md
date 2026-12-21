@@ -117,6 +117,14 @@ write/readback or failed resume ping reports
 Pausing stops webhook delivery, not running turns; sweeps may still recover events. This is
 not a global stop, drain, rollback or merge permission. Diaktoros never merges.
 
+**First-run setup (#2967):** `GET /setup` lists the wizard's steps, the loops on this host and
+which step is next; `GET /setup/preflight` runs the terminal's host check and returns each
+missing thing with its fix. `POST /setup/command` accepts exactly `{step, answers}`, checks the
+answers by the terminal's own rules and returns the `hermes dk start` command to run in a
+terminal. It writes nothing, runs nothing and reads nothing from GitHub. The page never takes a
+GitHub token or a model key: a body that carries one is refused before it is read, and the
+command it returns leaves the token for the terminal to ask for.
+
 **Confirmed one-shot control (#644):** `GET /actions` reads a PR using the host's existing
 credential selection and returns only a per-target offer. `POST /actions` accepts exactly
 `{loop, action, pr, seat, confirmation}`, never a token, path, arbitrary reason, grant or command.

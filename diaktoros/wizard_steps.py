@@ -189,6 +189,19 @@ def problem(ask: Ask, text: str) -> str:
     return ask.check(str(text or "").strip())
 
 
+def read(asks: tuple, ask: Ask, text: str) -> tuple[dict, str]:
+    """What ``text``, given for ``ask``, answers among ``asks``, and what is wrong with it ("").
+
+    A pull request's address answers two questions, so the answers can be more than ``ask``'s
+    own, and every one is checked. Text that is no answer to ``ask`` itself is wrong whatever
+    else it says. Both faces check through this, so neither has a rule of its own."""
+    found = ask.read(text) if ask.read and text else {ask.key: text}
+    if ask.key not in found:
+        return found, problem(ask, text)
+    return found, next((problem(a, found[a.key]) for a in asks
+                        if a.key in found and problem(a, found[a.key])), "")
+
+
 def describe() -> list[dict]:
     """The list as plain data, for a face that cannot import this module (the desktop page)."""
     return [{"key": found.key, "title": found.title, "needs": found.needs,
