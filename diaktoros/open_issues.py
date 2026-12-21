@@ -18,7 +18,10 @@ a sweep (``MAX_BATCHES * BATCH`` issues), in issue-number order from just past `
 last issue the previous sweep reached, wrapping round. Up to that many listed issues, every
 one is read every sweep, so a closed issue's runs leave the views on the next sweep; past it,
 each is read within ``ceil(listed / (MAX_BATCHES * BATCH))`` sweeps, however many new ones
-arrive, since a new issue takes its place in number order rather than the front. The reads have
+arrive, since a new issue takes its place in number order rather than the front. A closed
+issue's row may then stay, or come back, until its next turn, as it may when a sweep is short of
+time: that is the scope the maintainer set for "leaves the views on the next sweep" (#2709), as
+a closed row shown is the safer mistake than an open one hidden. The reads have
 their own budget, ``CHECK_S``, only out of what the sweep can spare past ``RESERVE_S``; running
 out ends the reads, never the sweep (round 1, F2).
 
