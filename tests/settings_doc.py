@@ -55,7 +55,9 @@ def section(path: str, sections: list[tuple[str, str]] | None = None) -> str:
     names = [f"`{path}`"]
     if path.startswith("seats."):
         names.append(f"`seats.<seat>.{path.rsplit('.', 1)[-1]}`")
-    for anchor, text in sections if sections is not None else _sections():
+    if sections is None:
+        sections = _sections()
+    for anchor, text in sections:
         # A table row's first cell, a bullet's lead (`- `shadow.every`: ...`) or a bold lead.
         for lead in re.findall(r"(?m)^(?:\|([^|\n]*)\||- ([^:\n]*):|\*\*([^*\n]*)\*\*)", text):
             if any(name in cell for cell in lead for name in names):

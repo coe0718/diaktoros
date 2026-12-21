@@ -115,15 +115,22 @@ def _say(failed: list, redact) -> None:
             print(f"      fix: {_line(redact, fix)}")
 
 
-def host_ready(scratch: pathlib.Path, redact):
-    """The runtime settings when this host can run a sandboxed turn, or ``None`` after printing
-    each thing missing with its fix. Asks nothing and resolves no profile."""
+def host_check(scratch: pathlib.Path, redact) -> tuple:
+    """The runtime settings, and each thing this host is missing to run a sandboxed turn as
+    (name, detail, fix). Asks nothing, resolves no profile and prints nothing: the terminal
+    and the desktop page both say what it found (#2967)."""
     from .. import selftest
     report = selftest.Report(io.StringIO(), redact)
     settings = _runtime(report, scratch)
     selftest._sandbox_prerequisites(report, sys.platform == "darwin")
-    failed = [(name, detail, fix) for _step, name, status, detail, fix in report.results
-              if status == selftest.FAIL]
+    return settings, [(name, detail, fix) for _step, name, status, detail, fix in report.results
+                      if status == selftest.FAIL]
+
+
+def host_ready(scratch: pathlib.Path, redact):
+    """The runtime settings when this host can run a sandboxed turn, or ``None`` after printing
+    each thing missing with its fix."""
+    settings, failed = host_check(scratch, redact)
     _say(failed, redact)
     return None if failed else settings
 

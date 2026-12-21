@@ -25,7 +25,7 @@ if str(_ROOT) not in sys.path:          # Hermes imports this file by path, not 
 
 from fastapi import APIRouter, Body, HTTPException, Request, WebSocket  # noqa: E402
 
-from diaktoros import desktop_api, desktop_events  # noqa: E402
+from diaktoros import desktop_api, desktop_events, desktop_setup  # noqa: E402
 
 router = APIRouter()
 
@@ -112,6 +112,24 @@ def health(request: Request, loop: str | None = None, probe: bool = False):
 @router.get("/settings")
 def settings():
     return _read_answer(desktop_api.settings_view)
+
+
+@router.get("/setup")
+def setup():
+    return _read_answer(desktop_setup.setup_view)
+
+
+@router.get("/setup/preflight")
+def setup_preflight():
+    return _read_answer(desktop_setup.preflight_view)
+
+
+@router.post("/setup/command")
+def setup_command(payload: Any = Body(None)):
+    # A POST that writes nothing: what a person typed goes in a body, never in an address.
+    if not isinstance(payload, dict) or set(payload) - {"step", "answers"}:
+        raise HTTPException(status_code=400, detail="body must be {step, answers}")
+    return _answer(desktop_setup.command_view, payload.get("step"), payload.get("answers", {}))
 
 
 @router.get("/deps")

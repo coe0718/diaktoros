@@ -69,13 +69,9 @@ def _answer(ask, answers: dict, given: str, interactive: bool, also=None) -> boo
     text = str(given or "").strip()
     for _attempt in range(TRIES if interactive and not text else 1):
         text = text or (_typed(ask) if interactive else "")
-        found = ask.read(text) if ask.read and text else {ask.key: text}
-        if ask.key not in found:          # not an answer to this question, whatever else it is
-            wrong = wizard_steps.problem(ask, text)
-        else:                             # an address is checked in every answer it gives
-            wrong = next((wizard_steps.problem(a, found[a.key]) for a in _STEP.asks
-                          if a.key in found and wizard_steps.problem(a, found[a.key])), "")
-            wrong = wrong or (also({**answers, **found}) if also else "")
+        found, wrong = wizard_steps.read(_STEP.asks, ask, text)
+        if not wrong and also:
+            wrong = also({**answers, **found})
         if not wrong:
             for key, value in found.items():     # an address can change an earlier answer
                 if answers.get(key) not in (None, value):
