@@ -337,11 +337,12 @@ class _Writer:
     The thread opens the cache directory (no links followed) and a private part file beside
     the target, writes the chunks it is handed, and on ``commit`` syncs the file and renames
     it into place. The fetch waits for each step only as long as its deadline allows; past
-    it, the fetch is refused and the writer abandoned. An abandoned writer stops at its next
-    step, removes its part file when (if ever) the filesystem lets it, and never starts the
-    rename. The rename is the commit point: once decided it cannot be called back, so a
-    writer abandoned at or just before it may still land the whole, verified file, never a
-    part of it. ``settled`` is set when the thread is done with the disk, landed or not.
+    it, the fetch is refused and the writer abandoned. Abandoned before it decides to rename,
+    a writer stops at its next step, removes its part file when (if ever) the filesystem lets
+    it, and never starts the rename. That decision (``_may_rename``, under ``abandon``'s lock)
+    is the commit point: abandoned after it, even past the fetch's deadline, the writer still
+    renames, so the whole, verified file may land late, never a part of it. ``settled`` is set
+    when the thread is done with the disk, landed or not.
 
     Renames are one at a time per cache directory (``_publish_lock``), so a late rename
     finishes before a newer one starts. A part file it cannot remove is ``leftover``.
