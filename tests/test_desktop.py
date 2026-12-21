@@ -628,11 +628,14 @@ class Health(unittest.TestCase):
 
 
 DASHBOARD_ROUTES = {"/loops", "/stats", "/now", "/overview", "/pr", "/health", "/settings", "/hooks", "/actions", "/records",
-                    "/deps"}
+                    "/deps", "/setup", "/setup/preflight"}
 # Confirmed writes only: retry, hook pause/resume, and host-owned one-shot escalation.
 # Review/drain are refused until the page's confirmed controls are wired (the core binds both).
 DASHBOARD_WRITE_ROUTES = {"/retry", "/hooks", "/actions"}
 DASHBOARD_SOCKET_ROUTES = {"/events"}
+# A POST that writes nothing (#2967): what a person typed is checked and a command line is
+# returned. It is a POST so that a mistyped answer is in a body and never in an address.
+DASHBOARD_BODY_READS = {"/setup/command"}
 
 
 class RouteListing(unittest.TestCase):
@@ -648,16 +651,17 @@ class RouteListing(unittest.TestCase):
         found = self.decorators()
         self.assertTrue(found)
         writes = {path for verb, path in found if verb == "post"}
-        self.assertEqual(writes, DASHBOARD_WRITE_ROUTES)
+        self.assertEqual(writes, DASHBOARD_WRITE_ROUTES | DASHBOARD_BODY_READS)
         self.assertEqual({verb for verb, _ in found}, {"get", "post", "websocket"})
         self.assertEqual({path for verb, path in found if verb == "websocket"}, DASHBOARD_SOCKET_ROUTES)
         for verb, path in found:
             if verb == "post":
-                self.assertIn(path, DASHBOARD_WRITE_ROUTES)
+                self.assertIn(path, DASHBOARD_WRITE_ROUTES | DASHBOARD_BODY_READS)
         paths = [path for _, path in found]
         self.assertEqual(len(found), len(set(found)))
         self.assertEqual({path for path in paths if paths.count(path) > 1}, {"/hooks", "/actions"})
-        self.assertEqual(set(paths), DASHBOARD_ROUTES | DASHBOARD_WRITE_ROUTES | DASHBOARD_SOCKET_ROUTES)
+        self.assertEqual(set(paths), DASHBOARD_ROUTES | DASHBOARD_WRITE_ROUTES
+                         | DASHBOARD_SOCKET_ROUTES | DASHBOARD_BODY_READS)
 
     def test_no_route_is_registered_another_way(self):
         text = self.source()
@@ -681,9 +685,10 @@ class Routes(unittest.TestCase):
         verbs = {(m, route.path) for route in self.api.router.routes for m in getattr(route, "methods", ())}
         self.assertEqual({method for method, _ in verbs}, {"GET", "POST"})
         self.assertEqual({path for method, path in verbs if method == "POST"},
-                         DASHBOARD_WRITE_ROUTES)
+                         DASHBOARD_WRITE_ROUTES | DASHBOARD_BODY_READS)
         paths = {route.path for route in self.api.router.routes}
-        self.assertEqual(paths, DASHBOARD_ROUTES | DASHBOARD_WRITE_ROUTES | DASHBOARD_SOCKET_ROUTES)
+        self.assertEqual(paths, DASHBOARD_ROUTES | DASHBOARD_WRITE_ROUTES | DASHBOARD_SOCKET_ROUTES
+                         | DASHBOARD_BODY_READS)
         from fastapi.routing import APIWebSocketRoute
         self.assertEqual({r.path for r in self.api.router.routes if isinstance(r, APIWebSocketRoute)},
                          DASHBOARD_SOCKET_ROUTES)
