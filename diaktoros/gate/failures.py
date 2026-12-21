@@ -57,7 +57,7 @@ from collections.abc import Callable
 from .. import config, drain_ack, gh
 from ..util import flock_held, iso_at, log, register_lock
 from .. import envnames
-from .entry import read_delivery
+from .entry import read_delivery, serving_home
 from .pause import paused_now as _paused_now, refund_deferred as _refund_deferred
 from .pause import run_admitted as _run_admitted
 
@@ -146,8 +146,8 @@ def _profile_standalone(home: pathlib.Path) -> bool | None:
 
 def gateway_hosts(home: pathlib.Path | None = None) -> list[tuple[str, pathlib.Path]]:
     """``(label, home)`` of every gateway that may be running a route script under ``home``
-    (default: the ``HERMES_HOME`` this process inherited from its gateway)."""
-    home = pathlib.Path(home) if home is not None else config.home()
+    (default: the home this gate's gateway serves, ``entry.serving_home``)."""
+    home = pathlib.Path(home) if home is not None else serving_home()
     if home.parent.name != "profiles":
         return [("default gateway", home)]
     name, root = home.name, home.parent.parent

@@ -603,10 +603,57 @@ class GateFailureTest(unittest.TestCase):
         self.assertEqual(gate_failures.effective_timeout(muxed)[0], 45)        # host is lower
         self.gateway_config({"platforms": {"webhook": {"script_timeout_seconds": 200}}})
         self.assertEqual(gate_failures.effective_timeout(muxed)[0], 90)        # own is lower
-        # The real gate under a standalone profile's gateway was run here as the raw script with
-        # HERMES_HOME = the profile. No installed gateway runs it so (its shim pins the launch
-        # home), and since #2944 a gate whose HERMES_HOME is a named profile's is refused at
-        # entry. Running it through the shim, with the profile's own timeout, is #3182.
+
+    def test_a_gate_behind_its_shim_fits_a_standalone_profile_gateways_timeout(self):
+        """#3182: the gateway runs a route's shim, which pins HERMES_HOME to the launch home
+        before the gate starts. The gate used to read only the launch home's gateways, so under
+        a standalone profile gateway at 12s (the root at 45s) it fitted 45s and was killed at 12s
+        with nothing recorded. The shim now hands the serving home on, and the gate fits 12s."""
+        from diaktoros.gate import shims as gate_shims
+        self.gateway_config({"platforms": {"webhook": {"script_timeout_seconds": 45}}})
+        solo = self.profile_config("solo", {"gateway": {"standalone": True},
+                                            "platforms": {"webhook": {"script_timeout_seconds": 12}}})
+        shim = solo / "scripts" / "gate_reviewer.py"
+        shim.parent.mkdir(exist_ok=True)
+        shim.write_text(gate_shims.render("gate_reviewer.py"))
+        self.addCleanup(shim.unlink, missing_ok=True)
+        # The gateway's child env: the serving profile as HERMES_HOME (and a stale value of the
+        # hand-off variable, which the shim must replace, not trust).
+        env = {**t.env(), "HERMES_HOME": str(solo), "DIAKTOROS_GH_STUB": str(self.hang_stub()),
+               "DIAKTOROS_GATEWAY_HOME": str(t.HOME)}
+        started = time.monotonic()
+        try:
+            proc = subprocess.run([sys.executable, str(shim)], input=json.dumps(t.pr_payload(7)),
+                                  capture_output=True, text=True, cwd=str(shim.parent),
+                                  timeout=12, env=env)
+        except subprocess.TimeoutExpired:
+            self.fail("the standalone gateway killed the gate at 12s before it recorded anything")
+        self.assertEqual(proc.returncode, 3, proc.stderr)
+        self.assertLess(time.monotonic() - started, 12)
+        (entry,) = loop_entries().values()                # recorded in the launch home's ledger
+        self.assertEqual(entry["kind"], "timeout")
+        self.assertAlmostEqual(entry["budget_s"], gate_failures.plan(12)[0])
+
+    def test_the_serving_home_counts_only_the_launch_home_or_one_of_its_profiles(self):
+        from diaktoros.gate import entry
+        linked = t.HOME / "profiles" / "linked"
+        if not linked.is_symlink():
+            (t.TMP / "linked-target").mkdir(exist_ok=True)
+            linked.parent.mkdir(exist_ok=True)
+            linked.symlink_to(t.TMP / "linked-target")
+        self.addCleanup(linked.unlink, missing_ok=True)
+        cases = {str(linked): linked, None: t.HOME, str(t.HOME): t.HOME,
+                 str(t.HOME / "profiles" / "solo"): t.HOME / "profiles" / "solo",
+                 str(t.HOME / "profiles" / "solo" / ".." / "solo"): t.HOME / "profiles" / "solo",
+                 str(t.HOME / "profiles" / ".deleted"): t.HOME, str(t.TMP / "elsewhere"): t.HOME,
+                 str(t.HOME / "profiles"): t.HOME, "": t.HOME}
+        for handed, want in cases.items():
+            env = {k: v for k, v in os.environ.items()
+                   if k not in ("DIAKTOROS_GATEWAY_HOME", "REVIEW_LOOP_GATEWAY_HOME")}
+            if handed is not None:
+                env["DIAKTOROS_GATEWAY_HOME"] = handed
+            with self.subTest(handed=handed), mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(entry.serving_home(), want)
 
     def test_gate_shrinks_its_budget_to_a_low_gateway_timeout(self):
         self.gateway_config({"platforms": {"webhook": {"script_timeout_seconds": 10}}})
