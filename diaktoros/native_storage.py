@@ -31,6 +31,9 @@ EJECT_SETTLE_SECONDS = 30
 # it, so the forced attempt, its holder listing and the detach checks still have time.
 # A short deadline reserves at most half of what is left, so normal attempts get time too.
 FORCE_RESERVE = 10
+# One listing of a busy image's holders (lsof). It is only evidence: past this it is recorded as
+# `diagnostic_error` and the cleanup goes on (#2826).
+HOLDERS_S = 5
 # A bounded caller's monotonic end for disk commands (#2826): every hdiutil and lsof
 # timeout is capped by it, so the caller reports before its own budget kills it.
 _DISK_DEADLINE: ContextVar[float | None] = ContextVar('native_disk_deadline', default=None)
@@ -405,7 +408,7 @@ class Workspace:
                         for attachment in event['attachments'] for e in attachment['entities']):
                     users = subprocess.run(['/usr/sbin/lsof', '-nP', '+f', '--', str(self.mount)],
                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                           timeout=_time_left(5), check=False)
+                                           timeout=_time_left(HOLDERS_S), check=False)
                     event['volume_users'] = (users.stdout + users.stderr).decode(
                         errors='replace')[-6000:]
                     event['volume_users_returncode'] = users.returncode
@@ -425,7 +428,7 @@ class Workspace:
                     event['backing_users_targets'] = targets
                     users = subprocess.run(['/usr/sbin/lsof', '-nP', '--', *targets],
                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                           timeout=_time_left(5), check=False)
+                                           timeout=_time_left(HOLDERS_S), check=False)
                     event['backing_users'] = users.stdout.decode(errors='replace')[-6000:]
                     event['backing_users_returncode'] = users.returncode
                     event['backing_users_stderr'] = users.stderr.decode(errors='replace')[-2000:]

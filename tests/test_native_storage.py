@@ -602,7 +602,10 @@ print('ENOSPC_ALL_ROOTS')
                     raise native_storage.StorageError('Resource busy diagnostic fixture')
                 return run(argv)
 
-            with mock.patch.object(native_storage, '_run', side_effect=fail_detach_only):
+            # The real query is what is proven here, not a slow runner's speed: lsof has taken
+            # longer than the product's cap on macos-15-intel. The cap has its own tests above.
+            with mock.patch.object(native_storage, '_run', side_effect=fail_detach_only), \
+                    mock.patch.object(native_storage, 'HOLDERS_S', 60):
                 with self.assertRaisesRegex(native_storage.StorageError, 'diagnostic fixture'):
                     workspace._eject(workspace._devices()[0], force=False)
             event, = workspace.cleanup_events
