@@ -28,7 +28,8 @@ The lockfile is pull-request text, so everything here is a check on it
   through ``fetch.fetch_document``). A registry hash is as trustworthy as a lockfile's: the
   registry is fixed.
 - **Install scripts.** Packages marked ``hasInstallScript`` are kept and listed
-  (``NpmLock.scripts``): the sandbox installs with ``--ignore-scripts``, and the seat is told.
+  (``NpmLock.scripts``), bundled ones too (``NpmLock.bundled``, not fetched): the sandbox
+  installs with ``--ignore-scripts``, and the seat is told.
 
 Reasons are this module's own words. An entry is named by its lockfile key only when the key
 is made of plain package-name characters; otherwise it is "an entry with an unusual key".
@@ -89,13 +90,17 @@ class Refused:
 
 @dataclass(frozen=True)
 class NpmLock:
+    """``packages`` are fetched. ``bundled`` come inside one of them and are not fetched; they
+    are kept only when they have an install script, so the seat is told about it too."""
     packages: tuple[NpmPackage, ...]
     refused: tuple[Refused, ...]
+    bundled: tuple[NpmPackage, ...] = ()
 
     @property
     def scripts(self) -> tuple[NpmPackage, ...]:
-        """The packages whose install scripts will not run."""
-        return tuple(package for package in self.packages if package.install_script)
+        """The packages, fetched or bundled, whose install scripts will not run."""
+        return tuple(package for package in self.packages + self.bundled
+                     if package.install_script)
 
 
 def tarball_url(name: str, version: str) -> str:
@@ -156,12 +161,15 @@ def _collect(entries: dict, checkout: Path | None) -> NpmLock:
     found: dict[tuple[str, str], NpmPackage] = {}
     keys: dict[tuple[str, str], list[str]] = {}
     refused: list[Refused] = []
+    bundled: dict[tuple[str, str], NpmPackage] = {}
     for key, entry in entries.items():
         if not _under_node_modules(key):
             continue                        # the root and workspace folders: the project's own
         outcome = _entry(key, entry, entries, checkout)
         if isinstance(outcome, Refused):
             refused.append(outcome)
+        elif isinstance(outcome, _Bundled):
+            bundled.setdefault((outcome.package.name, outcome.package.version), outcome.package)
         elif outcome is not None:
             at = (outcome.name, outcome.version)
             keys.setdefault(at, []).append(_named(key))
@@ -171,15 +179,23 @@ def _collect(entries: dict, checkout: Path | None) -> NpmLock:
         del found[at]
         refused.extend(Refused(key, "the same name and version is locked with two different "
                                     "integrities") for key in keys[at])
-    return NpmLock(tuple(found.values()), tuple(refused))
+    return NpmLock(tuple(found.values()), tuple(refused), tuple(bundled.values()))
+
+
+@dataclass(frozen=True)
+class _Bundled:
+    """``_entry``: a bundled package with an install script, listed but not fetched."""
+    package: NpmPackage
 
 
 def _under_node_modules(key: str) -> bool:
     return key.startswith("node_modules/") or "/node_modules/" in key
 
 
-def _entry(key: str, entry, entries: dict, checkout: Path | None) -> NpmPackage | Refused | None:
-    """One ``node_modules`` entry: the package to fetch, a refusal, or None (comes with another)."""
+def _entry(key: str, entry, entries: dict,
+           checkout: Path | None) -> NpmPackage | Refused | _Bundled | None:
+    """One ``node_modules`` entry: the package to fetch, a refusal, a bundled package with an
+    install script, or None (comes with another)."""
     if isinstance(entry, dict) and entry.get("link") is True:     # first: no flag hides it
         return _link(_named(key), entry.get("resolved"), checkout)
     if isinstance(entry, dict) and entry.get("inBundle") is True:
@@ -187,7 +203,7 @@ def _entry(key: str, entry, entries: dict, checkout: Path | None) -> NpmPackage 
     return _package(key, entry)
 
 
-def _bundled(key: str, entry: dict, entries: dict) -> Refused | None:
+def _bundled(key: str, entry: dict, entries: dict) -> Refused | _Bundled | None:
     """A bundled entry comes inside the tarball of the package it sits under: only under one
     the lockfile fetches, and a source of its own is checked like any entry's (the flag is
     pull-request text, never a way past a refusal)."""
@@ -204,10 +220,12 @@ def _bundled(key: str, entry: dict, entries: dict) -> Refused | None:
     if not _under_node_modules(parent) or not isinstance(_package(parent, above), NpmPackage):
         # A workspace folder or a refused entry is no tarball for this one to come inside.
         return Refused(_named(key), "a bundled entry with no package to come inside")
-    if entry.get("resolved") is None:
+    if entry.get("resolved") is None and entry.get("hasInstallScript") is not True:
         return None
-    outcome = _package(key, entry)
-    return outcome if isinstance(outcome, Refused) else None
+    outcome = _package(key, entry)         # a source, or a name and version to tell the seat
+    if isinstance(outcome, Refused):
+        return outcome
+    return _Bundled(outcome) if outcome.install_script else None
 
 
 def _package(key: str, entry) -> NpmPackage | Refused:
@@ -374,7 +392,7 @@ def fill_integrity(lock: NpmLock, lookup) -> NpmLock:
                                    f"{why}"))
             continue
         packages.append(replace(package, integrity=integrity))
-    return NpmLock(tuple(packages), tuple(refused))
+    return NpmLock(tuple(packages), tuple(refused), lock.bundled)
 
 
 def registry_integrity(name: str, version: str, *, deadline: float,

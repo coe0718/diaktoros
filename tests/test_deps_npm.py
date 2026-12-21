@@ -93,6 +93,27 @@ class Reads(unittest.TestCase):
             checkout=checkout)
         self.assertEqual(([p.name for p in read.packages], read.refused), (["a"], ()))
 
+    def test_a_bundled_package_with_an_install_script_is_listed_but_not_fetched(self):
+        read = npm.read_lockfile(lock({
+            "node_modules/a": entry("a"),
+            "node_modules/a/node_modules/x": {"version": "1.0.0", "inBundle": True,
+                                              "hasInstallScript": True},
+            "node_modules/b/node_modules/x": {"version": "1.0.0", "inBundle": True,
+                                              "hasInstallScript": True},   # same one, twice
+            "node_modules/b": entry("b"),
+            "node_modules/a/node_modules/quiet": {"version": "1.0.0", "inBundle": True}}))
+        self.assertEqual(([p.name for p in read.packages], read.refused), (["a", "b"], ()))
+        self.assertEqual([(p.name, p.version) for p in read.bundled], [("x", "1.0.0")])
+        self.assertEqual([p.name for p in read.scripts], ["x"])
+        filled = npm.fill_integrity(read, lambda name, version: SHA)
+        self.assertEqual([p.name for p in filled.scripts], ["x"], "kept through the fill")
+        odd = npm.read_lockfile(lock({"node_modules/a": entry("a"),
+                                      "node_modules/a/node_modules/x": {
+                                          "version": "^1", "inBundle": True,
+                                          "hasInstallScript": True}}))
+        self.assertEqual(odd.refused, (npm.Refused("node_modules/a/node_modules/x",
+                                                   "not a registry version"),))
+
     def test_one_name_and_version_at_several_keys_is_one_package(self):
         read = npm.read_lockfile(lock({
             "node_modules/a": entry("a", integrity=None, optional=True),
