@@ -198,6 +198,24 @@ class ReadyAndExplain(unittest.TestCase):
         self.assertIn("shadow review: waiting on the shadow review", text)
         self.assertNotIn("2. #2", text)
 
+    def test_a_dangling_ledger_symlink_holds_ready_and_an_absent_ledger_does_not(self):
+        # #3329 review F4: a dangling symlink at the ledger path exists, but ``path.exists()``
+        # follows it and said "no run ledger yet", so ``ready`` listed the PR while the shadow
+        # review it must wait for could not be read. Through the real ``shadow_state``.
+        self.loop["shadow"] = {"profile": "critic", "every": 1, "escalate": True}
+        self.add(1)
+        link = pathlib.Path(self.loop["state_dir"]).parent / "runs.sqlite"
+        link.symlink_to(link.with_name("gone.sqlite"))
+        with mock.patch("diaktoros.run_supervisor.production_ledger", return_value=link):
+            text = self.run_ready()
+        self.assertNotIn("1. #1", text)
+        self.assertIn("shadow review: the run ledger is unreadable (OSError)", text)
+        link.unlink()                                   # nothing at the path: a fresh loop
+        with mock.patch("diaktoros.run_supervisor.production_ledger", return_value=link):
+            text = self.run_ready()
+        self.assertIn("1. #1", text)
+        self.assertNotIn("shadow review:", text)
+
     def test_explain_names_the_hold_as_a_blocker_and_the_note_in_the_report(self):
         facts = {"pr": None, "pr_error": "", "reviews": [], "armed": True, "read_at": 0}
         report = explain.explain(self.loop, self.st, 7, {**facts,

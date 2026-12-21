@@ -219,13 +219,14 @@ def shadow_state(loop: dict, number: int, head: str, db=None,
     from .. import run_supervisor
     short = str(head)[:7]
     path = Path(db or run_supervisor.production_ledger())
-    if not path.exists():
-        # A loop whose ledger was never created holds no shadow review (shadow review of #1097).
-        return "", "", f"no run ledger yet, so no shadow review of {short} exists: nothing to wait for"
     try:
-        con = run_supervisor.views.read_only_connect(path)
+        # ``strict``, as ``shadow_open_heads`` reads the same path (#3329 review F4): only a path
+        # where nothing exists is "no ledger yet". One that exists but is not a regular file (a
+        # directory, a dangling symlink) raises, and holds below: unknown is not ready.
+        con = run_supervisor.views.read_only_connect(path, strict=True)
         if con is None:
-            return "pending", f"the run ledger is unreadable, so the shadow review at {short} is unknown", ""
+            # A loop whose ledger was never created holds no shadow review (shadow review of #1097).
+            return "", "", f"no run ledger yet, so no shadow review of {short} exists: nothing to wait for"
         try:
             review, run, ruling, pending, lost = _shadow_view(con, loop["repo"], number, head)
         finally:

@@ -137,6 +137,31 @@ class Retention(unittest.TestCase):
         self.assertEqual(st.shadow_findings_get(7, ts.HEAD), {})
         supervisor.submit.assert_called_once()                        # the shadow is still queued
 
+    def test_a_dangling_ledger_symlink_evicts_nothing_and_an_absent_ledger_evicts(self):
+        # #3329 review F5: a dangling symlink at the ledger path exists but cannot be read;
+        # ``path.exists()`` follows it and answered "no open runs", letting the cap evict the
+        # oldest snapshot. Only a path where nothing exists is an absent ledger.
+        import tempfile
+        loop = {**self.fx.loop, "shadow": {"profile": "shadow", "every": 1}}
+        st = state_mod.state_for(loop)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        link = Path(temp.name) / "runs.sqlite"
+        link.symlink_to(Path(temp.name) / "gone.sqlite")
+        self.fill(st, st.SHADOW_FINDINGS_KEPT)
+        with mock.patch("diaktoros.run_supervisor.production_ledger", return_value=link):
+            with self.assertRaises(OSError):
+                gate.shadows.shadow_open_heads("acme/widgets")
+            gate.shadows.enqueue_shadow(loop, mock.Mock(), 7, ts.HEAD)
+        self.assertEqual(st.shadow_findings_get(1000, ts.HEAD), {})   # the oldest: not evicted
+        self.assertEqual(st.shadow_findings_get(7, ts.HEAD), {})
+        link.unlink()                                  # nothing at the path: no open runs
+        with mock.patch("diaktoros.run_supervisor.production_ledger", return_value=link):
+            self.assertEqual(gate.shadows.shadow_open_heads("acme/widgets"), set())
+            gate.shadows.enqueue_shadow(loop, mock.Mock(), 8, ts.HEAD)
+        self.assertIsNone(st.shadow_findings_get(1000, ts.HEAD))      # the cap evicts the oldest
+        self.assertEqual(st.shadow_findings_get(8, ts.HEAD), {})
+
     def test_queueing_through_the_gate_keeps_the_snapshot_of_a_delayed_shadow(self):
         loop = {**self.fx.loop, "shadow": {"profile": "shadow", "every": 1}}
         st = state_mod.state_for(loop)
