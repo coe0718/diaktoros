@@ -18,11 +18,18 @@ here is chosen by a stranger. One file is fetched only when all of this holds:
   only that long; at the deadline a watchdog shuts the connection, so no network phase
   (connect, TLS handshake, headers, body) can outlast it however slowly the peer answers; and
   every disk step (open, write, sync, rename) runs on a writer thread, likewise waited for
-  only that long and abandoned after. No rename starts after the deadline (``_Writer``).
+  only that long and abandoned after (``_Writer``).
 - **The hash must match.** ``integrity`` is a Subresource Integrity string (npm's lockfile
   form; Python digests are converted by ``sri_from_hex``). A mismatch writes nothing.
 - **Atomic.** The file is written beside its target under a temporary name, opened without
   following links, and renamed into place only once its hash matched and it is synced.
+- **Settled before the hold goes.** A refusal's ``settled`` event is set once nothing the
+  fetch started can still change the cache: at once, unless the deadline left a writer
+  running. A rename is the one step that cannot be called back, so a writer abandoned at or
+  just before it may still land the whole, verified file later; the caller keeps its cache
+  hold (``common.hold``) until ``settled``. Two fetches never write one file at once: the
+  later waits (within its deadline) until the earlier is settled, so a late rename can never
+  replace a newer copy.
 
 Every refusal is a ``FetchRefused`` whose reason this module wrote, never server text or a
 host path, so it can go into the seat's note and the ledger; that includes a cache directory
@@ -51,7 +58,8 @@ import time
 from urllib.parse import urljoin, urlsplit
 import uuid
 
-HOSTS = frozenset({"registry.npmjs.org", "pypi.org", "files.pythonhosted.org"})
+# The public npm registry and PyPI's file host (#3198); nothing else, whatever a caller asks.
+HOSTS = frozenset({"registry.npmjs.org", "files.pythonhosted.org"})
 PORT = 443
 MAX_REDIRECTS = 3
 IO_TIMEOUT = 30.0              # the most any one connect or read may wait, within the deadline
@@ -66,7 +74,19 @@ _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
 
 class FetchRefused(ValueError):
-    """The file was not fetched; ``str()`` is a short reason this module wrote."""
+    """The file was not fetched; ``str()`` is a short reason this module wrote.
+
+    ``settled`` is set once nothing this fetch started can still change the cache; keep the
+    cache hold until then (``settled.wait(...)``). It is already set unless the deadline
+    left the fetch's writer running."""
+
+    def __init__(self, reason: str, *, settled: threading.Event | None = None):
+        super().__init__(reason)
+        self.settled = settled if settled is not None else _SETTLED
+
+
+_SETTLED = threading.Event()
+_SETTLED.set()
 
 
 @dataclass(frozen=True)
@@ -306,15 +326,33 @@ class _Writer:
     it into place. The fetch waits for each step only as long as its deadline allows; past
     it, the fetch is refused and the writer abandoned. An abandoned writer stops at its next
     step, removes its part file when (if ever) the filesystem lets it, and never starts the
-    rename. The rename is the commit point: once started it cannot be called back, so one
-    already under way when the deadline passes may still land later, and what lands is the
-    whole, verified file, never a part of it.
+    rename. The rename is the commit point: once decided it cannot be called back, so a
+    writer abandoned at or just before it may still land the whole, verified file, never a
+    part of it. ``settled`` is set when the thread is done with the disk, landed or not.
+
+    One writer at a time per file (``claim``): a later fetch of the same file waits for the
+    earlier writer to settle, so a late rename cannot replace a newer copy.
     """
 
     _COMMIT, _POLL = object(), 0.5
+    _writing: dict = {}                 # (directory, name) -> the writer that may still change it
+    _writing_lock = threading.Lock()
 
-    def __init__(self, directory: Path, name: str):
-        self._directory, self._name = directory, name
+    @classmethod
+    def claim(cls, directory: Path, name: str, deadline: float) -> "_Writer":
+        """The writer for ``directory/name``, once no earlier one can still change that file."""
+        key = (os.path.abspath(directory), name)
+        while True:
+            with cls._writing_lock:
+                earlier = cls._writing.get(key)
+                if earlier is None:
+                    cls._writing[key] = writer = cls(directory, name, key)
+                    return writer
+            if not earlier.settled.wait(_left(deadline, capped=False)):
+                raise FetchRefused("an earlier fetch of this file is still being written")
+
+    def __init__(self, directory: Path, name: str, key: tuple):
+        self._directory, self._name, self._key = directory, name, key
         self._chunks: queue.Queue = queue.Queue(maxsize=16)
         self._lock = threading.Lock()
         self._abandoned = self._renaming = False
@@ -323,6 +361,10 @@ class _Writer:
         threading.Thread(target=self._run, name="dk-fetch-write", daemon=True).start()
 
     # The fetch's side: each call waits no longer than the deadline allows.
+
+    @property
+    def settled(self) -> threading.Event:
+        return self._done
 
     def opened(self, deadline: float) -> None:
         self._wait(self._opened, deadline)
@@ -424,6 +466,9 @@ class _Writer:
 
     def _finish(self, error: str | None) -> None:
         self._error = error
+        with self._writing_lock:
+            if self._writing.get(self._key) is self:
+                del self._writing[self._key]
         self._opened.set()
         self._done.set()
 
@@ -440,7 +485,7 @@ def _store(sock: socket.socket, response, integrity: Integrity, directory: Path,
         declared = 0
     if declared > max_bytes:
         raise FetchRefused(f"the file is larger than the {max_bytes}-byte limit")
-    writer, committed = _Writer(directory, name), False
+    writer, committed = _Writer.claim(directory, name, deadline), False
     try:
         writer.opened(deadline)
         digest, size = _ALGORITHMS[integrity.algorithm](), 0
@@ -462,6 +507,9 @@ def _store(sock: socket.socket, response, integrity: Integrity, directory: Path,
         writer.commit(deadline)
         committed = True
         return Path(directory) / name
+    except FetchRefused as refused:
+        refused.settled = writer.settled        # the hold stays until the writer is done
+        raise
     finally:
         if not committed:
             writer.discard(deadline)
@@ -472,7 +520,9 @@ def fetch(url: str, integrity: str, directory: Path, name: str, *, allowed: froz
     """Download ``url`` to ``directory/name`` under every rule in this module's docstring.
 
     ``allowed`` must be a subset of ``HOSTS``; ``deadline`` is a ``time.monotonic()`` value.
-    Returns the written path, or raises ``FetchRefused`` and leaves nothing behind.
+    Returns the written path, or raises ``FetchRefused``: once its ``settled`` is set, no
+    part file is left, and nothing was published unless the deadline caught a writer at its
+    rename, which lands the whole, verified file (module docstring).
     """
     allowed = frozenset(allowed)
     if not allowed or not allowed <= HOSTS:
@@ -483,9 +533,9 @@ def fetch(url: str, integrity: str, directory: Path, name: str, *, allowed: froz
     watch = _Watch(deadline)
     try:
         return _hops(url, wanted, Path(directory), name, allowed, max_bytes, deadline, watch)
-    except FetchRefused:
+    except FetchRefused as refused:
         if watch.fired:     # whatever the cut-off connection looked like, the cause was time
-            raise FetchRefused("the fetch timed out") from None
+            raise FetchRefused("the fetch timed out", settled=refused.settled) from None
         raise
     finally:
         watch.stop()

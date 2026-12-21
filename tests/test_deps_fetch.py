@@ -150,6 +150,8 @@ class FetchCase(unittest.TestCase):
         with self.assertRaises(fetch.FetchRefused) as caught:
             self.get(**kwargs)
         self.assertIn(why, str(caught.exception))
+        if not timed_out:
+            self.assertTrue(caught.exception.settled.is_set(), "nothing left running: settled")
         left = self.settled() if timed_out else os.listdir(self.dir)
         self.assertEqual(left, [], "a refused fetch leaves nothing behind")
 
@@ -209,7 +211,17 @@ class Refuses(FetchCase):
 
     def test_a_host_off_the_list_is_never_contacted(self):
         self.refused("not an allowed registry host", url="https://evil.example/pkg.tgz")
-        self.refused("not an allowed registry host", url="https://pypi.org/x.whl")  # not allowed here
+        self.refused("not an allowed registry host",          # a registry, but not allowed here
+                     url="https://files.pythonhosted.org/x.whl")
+        self.assertEqual(self.registry.seen, [])
+
+    def test_the_fixed_hosts_are_the_npm_registry_and_pypis_file_host_only(self):
+        self.assertEqual(fetch.HOSTS, frozenset({NPM, "files.pythonhosted.org"}))
+        with self.assertRaises(ValueError) as caught:       # PyPI's index is not a file host
+            self.get(url="https://pypi.org/x.whl", allowed=frozenset({"pypi.org"}))
+        self.assertNotIsInstance(caught.exception, fetch.FetchRefused)
+        self.refused("not an allowed registry host", url="https://pypi.org/x.whl",
+                     allowed=fetch.HOSTS)
         self.assertEqual(self.registry.seen, [])
 
     def test_a_caller_cannot_widen_the_host_list(self):
@@ -222,10 +234,12 @@ class Refuses(FetchCase):
         self.assertEqual(self.registry.seen, [])
 
     def test_a_redirect_off_the_list_is_refused_before_it_is_followed(self):
-        # pypi.org is a registry host the fixture's certificate covers and that resolves to the
-        # fake, so only the allowed-host check stands between the redirect and a good download.
+        # PyPI's file host is a registry host the fixture's certificate covers and that resolves
+        # to the fake, so only the allowed-host check stands between the redirect and a good
+        # download.
         self.registry.serve("/pkg.tgz")
-        for location, why in (("https://pypi.org/pkg.tgz", "not an allowed registry host"),
+        for location, why in (("https://files.pythonhosted.org/pkg.tgz",
+                               "not an allowed registry host"),
                               ("http://registry.npmjs.org/pkg.tgz", "not an https URL"),
                               ("https://registry.npmjs.org:8443/pkg.tgz", "another port")):
             with self.subTest(location=location):
@@ -234,8 +248,9 @@ class Refuses(FetchCase):
                                                        "Content-Length": "0"})
                 self.refused(why, path="/old")
                 self.assertEqual([path for path, _ in self.registry.seen], ["/old"])
-        self.assertEqual(self.get(url="https://pypi.org/pkg.tgz", allowed=frozenset({"pypi.org"}))
-                         .read_bytes(), BODY, "allowed, that target would have been fetched")
+        self.assertEqual(self.get(url="https://files.pythonhosted.org/pkg.tgz",
+                                  allowed=frozenset({"files.pythonhosted.org"})).read_bytes(),
+                         BODY, "allowed, that target would have been fetched")
 
     def test_too_many_redirects(self):
         self.registry.serve("/loop", b"", 302, {"Location": "/loop", "Content-Length": "0"})
@@ -350,23 +365,49 @@ class Refuses(FetchCase):
                                side_effect=lambda fd, data: real_write(fd, bytes(data[:100]))):
             self.assertEqual(self.get().read_bytes(), BODY)
 
-    def test_a_rename_under_way_at_the_deadline_is_refused_and_lands_whole(self):
-        # The rename is the commit point: once started it cannot be called back. The fetch
-        # still ends at its deadline, and what lands later is the whole, verified file.
+    def test_a_rename_under_way_at_the_deadline_is_refused_unsettled_and_lands_whole(self):
+        # The rename is the commit point: once decided it cannot be called back. The fetch
+        # still ends at its deadline, its refusal unsettled so the caller keeps its hold, and
+        # what lands later is the whole, verified file.
         self.registry.serve("/pkg/-/pkg-1.0.0.tgz")
-        release, patch = self.held("replace")
+        release, patch = self.held("replace")   # paused after the decision, before the rename
         started = time.monotonic()
         with patch:
             with self.assertRaises(fetch.FetchRefused) as caught:
                 self.get(seconds=0.5)
             self.assertLess(time.monotonic() - started, 2)
             self.assertEqual(str(caught.exception), "the fetch timed out")
+            self.assertFalse(caught.exception.settled.is_set(), "the hold must stay")
             release.set()
-            give_up = time.monotonic() + 3
-            while not (self.dir / "pkg.tgz").exists() and time.monotonic() < give_up:
-                time.sleep(0.05)
+            self.assertTrue(caught.exception.settled.wait(3))
         self.assertEqual(self.settled(), ["pkg.tgz"])
         self.assertEqual((self.dir / "pkg.tgz").read_bytes(), BODY)
+
+    def test_a_late_rename_never_replaces_a_newer_copy_of_the_same_file(self):
+        newer = b"the next release's bytes " * 60
+        newer_sri = "sha512-" + base64.b64encode(hashlib.sha512(newer).digest()).decode()
+        self.registry.serve("/pkg/-/pkg-1.0.0.tgz")
+        self.registry.serve("/pkg/-/pkg-1.0.1.tgz", newer)
+        calls = []
+        release, patch = self.held("replace", only=lambda *a, **k: (calls.append(1), len(calls) == 1)[1])
+        with patch:
+            with self.assertRaises(fetch.FetchRefused) as first:    # paused before its rename
+                self.get(seconds=0.5)
+            # A newer fetch of the same file, while the first may still rename: it waits, and
+            # out of time it is refused without writing anything. (Its deadline is the
+            # watchdog's too, so the reason may be either.)
+            with self.assertRaises(fetch.FetchRefused) as second:
+                self.get("/pkg/-/pkg-1.0.1.tgz", integrity=newer_sri, seconds=0.3)
+            self.assertRegex(str(second.exception), "still being written|timed out")
+            self.assertTrue(second.exception.settled.is_set(), "it started no writer")
+            self.assertEqual(len(os.listdir(self.dir)), 1, "only the first fetch's part file")
+            self.assertFalse(first.exception.settled.is_set())
+            # With time to wait, it waits: the first lands, then the newer copy replaces it.
+            threading.Timer(0.3, release.set).start()
+            path = self.get("/pkg/-/pkg-1.0.1.tgz", integrity=newer_sri, seconds=5)
+            self.assertTrue(first.exception.settled.is_set())
+        self.assertEqual(self.settled(), ["pkg.tgz"])
+        self.assertEqual(path.read_bytes(), newer, "the late rename did not replace the newer copy")
 
     def test_a_cache_directory_that_cannot_be_opened(self):
         self.registry.serve("/pkg/-/pkg-1.0.0.tgz")
