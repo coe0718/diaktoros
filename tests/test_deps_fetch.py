@@ -521,6 +521,47 @@ class Refuses(FetchCase):
         self.assertEqual(self.registry.seen, [])
 
 
+class Documents(FetchCase):
+    """``fetch_document``: the same rules but the hash, read into memory, nothing on disk."""
+
+    def doc(self, path="/left-pad/1.3.0", *, url=None, max_bytes=1 << 20, seconds=10.0,
+            allowed=frozenset({NPM})):
+        return fetch.fetch_document(url or f"https://{NPM}{path}", allowed=allowed,
+                                    max_bytes=max_bytes, deadline=time.monotonic() + seconds)
+
+    def test_a_document_is_read_into_memory(self):
+        self.registry.serve("/old", b"", 302, {"Location": "/left-pad/1.3.0",
+                                               "Content-Length": "0"})
+        self.registry.serve("/left-pad/1.3.0", b'{"name": "left-pad"}')
+        self.assertEqual(self.doc("/old"), b'{"name": "left-pad"}')
+        self.assertEqual(os.listdir(self.dir), [])
+
+    def test_the_same_host_and_scheme_rules(self):
+        for url in ("https://evil.example/x", "https://files.pythonhosted.org/x",
+                    "http://registry.npmjs.org/x"):
+            with self.subTest(url=url):
+                with self.assertRaises(fetch.FetchRefused):
+                    self.doc(url=url)
+        with self.assertRaisesRegex(ValueError, "subset of fetch.HOSTS"):
+            self.doc(allowed=frozenset({"pypi.org"}))
+        self.assertEqual(self.registry.seen, [])
+
+    def test_a_document_over_its_bound_declared_or_streamed(self):
+        self.registry.serve("/big", headers={"Content-Length": str(10 ** 9)})
+        with self.assertRaisesRegex(fetch.FetchRefused, "larger than"):
+            self.doc("/big")
+        self.registry.serve("/big", headers={})
+        with self.assertRaisesRegex(fetch.FetchRefused, "larger than the 100-byte limit"):
+            self.doc("/big", max_bytes=100)
+
+    def test_a_slow_document_is_cut_off_at_the_deadline(self):
+        self.registry.serve("/slow", BODY * 8, pace=0.2)
+        started = time.monotonic()
+        with self.assertRaisesRegex(fetch.FetchRefused, "timed out"):
+            self.doc("/slow", seconds=0.3)
+        self.assertLess(time.monotonic() - started, 2)
+
+
 class Addresses(FetchCase):
     """Real ``public_address`` here: what a host resolves to decides whether it is contacted."""
 
