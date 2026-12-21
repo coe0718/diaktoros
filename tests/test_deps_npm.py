@@ -114,6 +114,16 @@ class Reads(unittest.TestCase):
         self.assertEqual(odd.refused, (npm.Refused("node_modules/a/node_modules/x",
                                                    "not a registry version"),))
 
+    def test_a_package_both_fetched_and_bundled_is_listed_once(self):
+        for fetched_script in (True, False):
+            read = npm.read_lockfile(lock({
+                "node_modules/x": entry("x", hasInstallScript=fetched_script),
+                "node_modules/a": entry("a"),
+                "node_modules/a/node_modules/x": {"version": "1.0.0", "inBundle": True,
+                                                  "hasInstallScript": True}}))
+            self.assertEqual([(p.name, p.version) for p in read.scripts], [("x", "1.0.0")],
+                             f"marked on the fetched one too: {fetched_script} (#3298)")
+
     def test_one_name_and_version_at_several_keys_is_one_package(self):
         read = npm.read_lockfile(lock({
             "node_modules/a": entry("a", integrity=None, optional=True),
