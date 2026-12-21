@@ -1308,7 +1308,8 @@ def _table(head: list[str], rows: list[list[str]]) -> list[str]:
 def _github_parts(gh_report: dict) -> tuple[list[str], list[tuple[str, list[str], list]]]:
     """The GitHub section as notes and (title, head, rows) tables, for text and HTML alike."""
     notes = [f"PRs opened {gh_report['opened']} · merged {gh_report['merged']} · "
-             f"open {gh_report['open']} (merged and open as of now)"
+             f"open {gh_report['open']} (merges, open PRs and reviews as of now, after the "
+             "window too)"
              + ("  (a GitHub read failed: these are lower bounds)" if gh_report["partial"] else "")
              + (f"  (the window may hold more than the {GITHUB_PAGES_MAX * 100} newest PRs "
                 "read: these are lower bounds)" if gh_report.get("capped") else "")]
