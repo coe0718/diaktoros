@@ -175,9 +175,11 @@ class RefusesEntries(unittest.TestCase):
 
 class RefusesLockfiles(unittest.TestCase):
     def test_a_malformed_or_oversized_lockfile_is_refused_with_a_reason(self):
-        deep = b"[" * 100_000 + b"]" * 100_000
+        # Deep nesting is refused, never a crash: as invalid where the parser's recursion
+        # limit stops it, as no lockfile where it parses (3.14's C parser on CI does).
+        deep = b'{"lockfileVersion": 3, "packages": ' + b"[" * 100_000 + b"]" * 100_000 + b"}"
         for data, why in ((b"{not json", "not valid JSON"), (b"\xff\xfe\x00", "not valid JSON"),
-                          (deep, "not valid JSON"), (b"[]", "not a JSON object"),
+                          (deep, "not valid JSON|no packages map"), (b"[]", "not a JSON object"),
                           (lock({}, 1), "not lockfileVersion 2 or 3"),
                           (lock({}, "3"), "not lockfileVersion 2 or 3"),
                           (json.dumps({"lockfileVersion": 3, "packages": []}).encode(),
@@ -185,7 +187,7 @@ class RefusesLockfiles(unittest.TestCase):
             with self.subTest(why=why, data=data[:20]):
                 with self.assertRaises(npm.LockfileRefused) as caught:
                     npm.read_lockfile(data)
-                self.assertIn(why, str(caught.exception))
+                self.assertRegex(str(caught.exception), why)
 
     def test_the_byte_and_entry_bounds(self):
         data = lock({f"node_modules/p{i}": entry(f"p{i}") for i in range(5)})

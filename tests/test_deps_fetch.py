@@ -555,11 +555,33 @@ class Documents(FetchCase):
             self.doc("/big", max_bytes=100)
 
     def test_a_slow_document_is_cut_off_at_the_deadline(self):
-        self.registry.serve("/slow", BODY * 8, pace=0.2)
-        started = time.monotonic()
+        # Declared or not: the watchdog's shut socket reads as the document's end, and what
+        # was read by then is not the document. (A file is saved by its hash; this has none.)
+        for headers in (None, {}):
+            with self.subTest(declared=headers is None):
+                self.registry.serve("/slow", BODY * 8, headers=headers, pace=0.2)
+                started = time.monotonic()
+                with self.assertRaisesRegex(fetch.FetchRefused, "timed out"):
+                    self.doc("/slow", seconds=0.3)
+                self.assertLess(time.monotonic() - started, 2)
+
+    def test_whatever_is_delivered_after_the_watchdog_fired_is_refused(self):
+        # How a shut socket reads depends on the platform (an error here, an early end on CI's
+        # 3.14): a result delivered once the deadline's watchdog fired is never trusted.
+        self.registry.serve("/x", b"{}")
+
+        def deliver_late(sock, response):
+            time.sleep(0.6)
+            return b"partial"
+
         with self.assertRaisesRegex(fetch.FetchRefused, "timed out"):
-            self.doc("/slow", seconds=0.3)
-        self.assertLess(time.monotonic() - started, 2)
+            fetch._watched(f"https://{NPM}/x", frozenset({NPM}), time.monotonic() + 0.3,
+                           deliver_late)
+
+    def test_a_document_shorter_than_declared_is_refused(self):
+        self.registry.serve("/short", BODY, headers={"Content-Length": str(len(BODY) + 100)})
+        with self.assertRaisesRegex(fetch.FetchRefused, "cut off"):
+            self.doc("/short")
 
 
 class Addresses(FetchCase):

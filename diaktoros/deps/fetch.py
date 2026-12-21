@@ -571,7 +571,10 @@ def _watched(url: str, allowed: frozenset, deadline: float, deliver):
     """``_hops`` under the deadline's watchdog; a refusal after it fires reads as time."""
     watch = _Watch(deadline)
     try:
-        return _hops(url, allowed, deadline, watch, deliver)
+        delivered = _hops(url, allowed, deadline, watch, deliver)
+        if watch.fired:     # the shut socket read as the end: what came may be cut short
+            raise FetchRefused("the fetch timed out")
+        return delivered
     except FetchRefused as refused:
         if watch.fired:     # whatever the cut-off connection looked like, the cause was time
             raise FetchRefused("the fetch timed out", writer=refused._writer) from None
@@ -596,6 +599,8 @@ def _read_document(sock: socket.socket, response, max_bytes: int, deadline: floa
         except (OSError, http.client.HTTPException):
             raise FetchRefused("the download was cut off or timed out") from None
         if not chunk:
+            if declared and len(body) != declared:
+                raise FetchRefused("the download was cut off or timed out")
             return bytes(body)
         body += chunk
         if len(body) > max_bytes:
