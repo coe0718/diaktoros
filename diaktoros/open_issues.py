@@ -1,28 +1,29 @@
 """The watchdog's check of whether the issues behind listed issue runs are still open (#2709).
 
 The issue seats' runs (``triage``, ``issue_fixer``) are keyed by issue number, so the open-PR
-listing cannot say their issue has closed. Each sweep reads the state of some of the issues of
-the runs the views would list (failed, waiting or cancelled; not an uncertain one, which always
-stays), and records in the loop's watch state::
+listing cannot say their issue has closed. Each sweep reads the state of the issues of the runs
+the views would list (failed, waiting or cancelled; not an uncertain one, which always stays),
+``BATCH`` issues to a GraphQL query, and records in the loop's watch state::
 
-    open_issues: {'at': <the sweep>, 'closed': [[issue, at], ...], 'tried': [[issue, at], ...]}
+    open_issues: {'at': <the sweep>, 'closed': [issue, ...], 'next': <cursor>}
 
-``closed``: each issue last read closed, as of when; ``tried``: when each issue was last tried.
-``run_supervisor.views`` leaves out a run whose issue is in ``closed`` as of a time no older than
-``views.ISSUE_TRUST_S`` and no earlier than the run.
+``closed``: the issues THIS sweep read closed, nothing else. ``run_supervisor.views`` leaves out
+a run whose issue is in it and that is no newer than ``at``. Nothing is carried from one sweep to
+the next (review of #3307, round 2, F3 and F5): an issue whose read failed, or that was not
+read, is simply not in ``closed``, so unknown is never "closed" and a damaged record can never
+be laundered into a fresh one. Only ``next`` is kept, and it only decides where to start.
 
-Fair and bounded (review of #3307, F1, F2): at most ``MAX_CHECKED`` reads a sweep, the issues
-tried longest ago (never tried first, then the newest runs'), so a closed issue whose run stays
-in the ledger is read again in its turn, never in every sweep ahead of the rest; an issue is
-marked tried before its read, so one whose read fails goes to the back. The reads have their own
-budget, ``CHECK_S``, and only out of what the sweep's own budget can spare past ``RESERVE_S``;
-running out ends the reads, never the sweep, and what was read is still recorded.
+Bounded, and fair under any arrivals (round 1 F1, round 2 F1): at most ``MAX_BATCHES`` queries
+a sweep (``MAX_BATCHES * BATCH`` issues), in issue-number order from just past ``next``, the
+last issue the previous sweep reached, wrapping round. Up to that many listed issues, every
+one is read every sweep, so a closed issue's runs leave the views on the next sweep; past it,
+each is read within ``ceil(listed / (MAX_BATCHES * BATCH))`` sweeps, however many new ones
+arrive, since a new issue takes its place in number order rather than the front. The reads have
+their own budget, ``CHECK_S``, only out of what the sweep can spare past ``RESERVE_S``; running
+out ends the reads, never the sweep (round 1, F2).
 
 Reading only those issues, not a listing of every open one, costs nothing when no issue run
 needs a person, and never competes with the triage sweep's issue listing for its read budget.
-Each read is a conditional GET (``gh_cache``): an unchanged issue is a 304. An issue not read
-(not its turn, or its read failed) keeps what was last read of it, until that is too old to
-trust; an issue read open loses its ``closed`` entry at once. Unknown is never "closed".
 """
 from __future__ import annotations
 
@@ -32,67 +33,79 @@ from . import config, gh
 from .run_supervisor import ISSUE_SEATS, views
 from .util import log
 
-MAX_CHECKED = 50
+BATCH = 100                 # issues a query
+MAX_BATCHES = 10            # queries a sweep
 CHECK_S = 60.0              # the reads' own budget, a sweep
-PER_READ_S = 10.0
+PER_READ_S = 15.0
 RESERVE_S = 120.0           # what the sweep keeps of its own budget for what comes after
 MIN_ROOM_S = 5.0
 
 
 def record(loop: dict, watch: dict, at: float) -> None:
-    """Check the issues of the loop's listed issue runs, in turn, and record them in ``watch``
-    (saved by the sweep) as of ``at``, the time before the reads: an issue reopened after it, or
-    a run created after it, is newer than the record, never closed by it. Never raises."""
-    listed = _issues_to_check(loop)
+    """Read the issues of the loop's listed issue runs and record those read closed in
+    ``watch`` (saved by the sweep) as of ``at``, the time before the reads: an issue reopened
+    after it, or a run created after it, is newer than the record, never closed by it. Never
+    raises."""
+    listed = sorted(_issues_to_check(loop))
     old = watch.get("open_issues")
-    keep = set(listed)
-    tried = {n: t for n, t in _pairs(old, "tried").items() if n in keep}
-    closed = {n: t for n, t in _pairs(old, "closed").items() if n in keep}
-    turn = sorted(listed, key=lambda n: tried.get(n, float("-inf")))[:MAX_CHECKED]  # stable
-    _read(loop, turn, at, tried, closed)
-    watch["open_issues"] = {"at": at, "closed": sorted([n, t] for n, t in closed.items()),
-                            "tried": sorted([n, t] for n, t in tried.items())}
+    cursor = old.get("next") if isinstance(old, dict) else None
+    cursor = cursor if type(cursor) is int and cursor >= 0 else 0      # malformed: from the start
+    turn = ([n for n in listed if n > cursor] + [n for n in listed if n <= cursor])
+    turn = turn[:BATCH * MAX_BATCHES]
+    closed: set[int] = set()
+    reached = _read(loop, turn, closed)
+    done = reached == len(turn) and len(turn) == len(listed)
+    watch["open_issues"] = {"at": at, "closed": sorted(closed),
+                            "next": 0 if done else turn[reached - 1] if reached else cursor}
 
 
-def _read(loop: dict, turn: list[int], at: float, tried: dict, closed: dict) -> None:
-    """Read each issue in ``turn`` inside the check's own budget, updating ``tried`` and
-    ``closed``; running out, or anything raised, ends the reads with what was read kept."""
+def _read(loop: dict, turn: list[int], closed: set[int]) -> int:
+    """Read ``turn`` a batch at a time inside the check's own budget, adding each issue read
+    closed to ``closed``; how many of ``turn`` the reads reached. A failed query leaves its
+    issues unknown and the reads go on; running out, or anything raised, ends them."""
     if not turn:
-        return
+        return 0
     left = gh.remaining()                     # the sweep's budget, None outside one
     room = CHECK_S if left is None else min(CHECK_S, left - RESERVE_S)
     if room < MIN_ROOM_S:
         log(f"{loop['id']}: issue runs not checked: the sweep needs the time left")
-        return
+        return 0
+    reached = 0
     try:
         with gh.gate_scope(time.monotonic() + room, per_call=min(PER_READ_S, room)):
-            for number in turn:
-                tried[number] = at            # first: a failing read goes to the back
-                issue, error = gh.fetch(loop, f"/repos/{loop['repo']}/issues/{number}")
-                state = issue.get("state") if isinstance(issue, dict) and not error else None
-                if state == "closed":
-                    closed[number] = at
-                elif state == "open":
-                    closed.pop(number, None)
+            for start in range(0, len(turn), BATCH):
+                batch = turn[start:start + BATCH]
+                closed.update(_closed_of(loop, batch))
+                reached = start + len(batch)
     except (Exception, gh.GateBudgetExceeded) as exc:  # noqa: BLE001 - optional: say, never raise
         log(f"{loop['id']}: issue runs' check stopped: {type(exc).__name__}: {gh.one_line(str(exc))}")
+    return reached
 
 
-def _pairs(raw, key: str) -> dict[int, float]:
-    """``raw[key]``'s well-formed ``[issue, at]`` pairs as a dict; anything else is dropped
-    (the views refuse a malformed record whole; the next check just starts over for it)."""
-    pairs = raw.get(key) if isinstance(raw, dict) else None
-    out: dict[int, float] = {}
-    for pair in pairs if isinstance(pairs, list) else ():
-        if (isinstance(pair, list) and len(pair) == 2 and type(pair[0]) is int
-                and views.valid_time(pair[1])):
-            out[pair[0]] = float(pair[1])
-    return out
+def query(numbers: list[int]) -> str:
+    """One GraphQL query reading each issue's state, aliased ``i<number>``."""
+    fields = " ".join(f"i{int(n)}: issue(number: {int(n)}) {{ state }}" for n in numbers)
+    return ("query($owner: String!, $name: String!) "
+            f"{{ repository(owner: $owner, name: $name) {{ {fields} }} }}")
+
+
+def _closed_of(loop: dict, batch: list[int]) -> list[int]:
+    """The issues of ``batch`` GitHub answers CLOSED. An issue it does not answer for (a failed
+    query, an error for that issue, a missing or odd node) is unknown: not closed."""
+    owner, _, name = str(loop["repo"]).partition("/")
+    data, error = gh.fetch(loop, "/graphql", "POST",
+                           {"query": query(batch), "variables": {"owner": owner, "name": name}},
+                           loop.get("read_token"))
+    answer = data.get("data") if isinstance(data, dict) and not error else None
+    repo = answer.get("repository") if isinstance(answer, dict) else None
+    if not isinstance(repo, dict):
+        return []
+    return [n for n in batch
+            if isinstance(repo.get(f"i{n}"), dict) and repo[f"i{n}"].get("state") == "CLOSED"]
 
 
 def _issues_to_check(loop: dict) -> list[int]:
-    """The issue numbers of the loop's listed issue runs, newest run first; none when the
-    ledger cannot be read."""
+    """The issue numbers of the loop's listed issue runs; none when the ledger cannot be read."""
     try:
         con = views.read_only_connect(config.host_path("ledger"))
         if con is None:
@@ -105,10 +118,6 @@ def _issues_to_check(loop: dict) -> list[int]:
         log(f"{loop['id']}: issue runs not checked: the run ledger is unreadable "
             f"({type(exc).__name__})")
         return []
-    numbers: dict[int, None] = {}                  # ordered, and unique
-    for row in reversed(rows):                    # attention_view is oldest first
-        number = row.get("pr")
-        if (row.get("seat") in ISSUE_SEATS and row.get("state") != "uncertain"
-                and type(number) is int):
-            numbers.setdefault(number)
-    return list(numbers)
+    return list({row["pr"] for row in rows
+                 if row.get("seat") in ISSUE_SEATS and row.get("state") != "uncertain"
+                 and type(row.get("pr")) is int and row["pr"] > 0})

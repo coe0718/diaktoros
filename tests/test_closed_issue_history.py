@@ -9,6 +9,7 @@ The ledger and the loop's watch state live in a temporary HERMES_HOME; GitHub is
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import itertools
+import re
 import sys
 import time
 import unittest
@@ -32,16 +33,15 @@ class ClosedIssueRuns(unittest.TestCase):
     run_row = closed_rows.LedgerClosedRows.run_row
     printed = closed_rows.LedgerClosedRows.printed
 
-    def record(self, prs=(), closed=(), age=0, closed_age=0, raw=None):
+    def record(self, prs=(), closed=(), age=0, raw=None):
         """Save a listing of ``prs`` and an issue record reading ``closed`` closed, ``age``
-        seconds ago (each issue ``closed_age`` before that), or ``raw``; the fresh listing."""
+        seconds ago, or ``raw``; the fresh listing."""
         st = state_mod.state_for(self.loop)
         watch = st.watch()
         now = time.time()
         watch["open_prs"] = {"at": now, "numbers": list(prs)}
         watch["open_issues"] = raw if raw is not None else {
-            "at": now - age, "closed": [[n, now - age - closed_age] for n in sorted(closed)],
-            "tried": []}
+            "at": now - age, "closed": sorted(closed), "next": 0}
         st.watch_save(watch)
         return views.fresh_listing(views.open_listing(self.loop))
 
@@ -74,36 +74,37 @@ class ClosedIssueRuns(unittest.TestCase):
         self.assertIn("issue #20 is not open (merged or closed): history", text)
 
     def test_a_stale_missing_or_malformed_record_hides_nothing(self):
-        now = time.time()                 # created before even the oldest read below
-        self.run_row(20, "issue_fixer", "failed", "turn exited with status 3",
-                     created=now - 2 * views.ISSUE_TRUST_S)
+        self.run_row(20, "issue_fixer", "failed", "turn exited with status 3")
+        now = time.time()
 
-        def damaged(*extra):              # issue 20 well recorded closed, beside ``extra``
-            return {"raw": {"at": now, "closed": [[20, now], *extra], "tried": []}}
+        def damaged(closed=(20,), **more):    # issue 20 recorded closed, beside the damage
+            return {"raw": {"at": now, "closed": list(closed), "next": 0, **more}}
         for name, kw in (("stale", {"closed": [20], "age": views.WATCH_INTERVAL_S + 60}),
-                         ("read too long ago", {"closed": [20],
-                                                "closed_age": views.ISSUE_TRUST_S + 60}),
                          ("missing", {"raw": {}}),
-                         ("no closed list", {"raw": {"at": now, "tried": []}}),
-                         ("a bool time", {"raw": {"at": True, "closed": [[20, now]]}}),
-                         ("a string number", damaged(["1", now])),       # #3307 review, F3
-                         ("a short pair", damaged([1])),
-                         ("a long pair", damaged([1, now, now])),
-                         ("a bool number", damaged([True, now])),
-                         ("a string time", damaged([1, "now"])),
-                         ("a bool time in a pair", damaged([1, True])),
-                         ("an infinite time", damaged([1, float("inf")])),
-                         ("not a pair", damaged({"1": now}))):
+                         ("no closed list", {"raw": {"at": now, "next": 0}}),
+                         ("closed not a list", {"raw": {"at": now, "closed": {"20": now},
+                                                        "next": 0}}),
+                         ("a bool time", damaged(at=True)),
+                         ("an infinite time", damaged(at=float("inf"))),
+                         ("a string number", damaged([20, "1"])),        # #3307 review, F3
+                         ("a bool number", damaged([20, True])),
+                         ("a float number", damaged([20, 1.0])),
+                         ("a zero number", damaged([20, 0])),
+                         ("a pair, as round 2 wrote", damaged([[20, now]])),
+                         ("no cursor", {"raw": {"at": now, "closed": [20]}}),
+                         ("a string cursor", damaged(next="20")),        # round 2, F3
+                         ("a bool cursor", damaged(next=True)),
+                         ("a negative cursor", damaged(next=-1))):
             with self.subTest(name):
                 self.record(**kw)
                 live, history, _unknown = self.rows()
                 self.assertEqual(([r["pr"] for r in live], history), ([20], []))
-        self.record(raw=damaged()["raw"])
+        self.record(**damaged())
         self.assertEqual([r["pr"] for r in self.rows()[1]], [20], "the control: well formed")
 
     def test_a_run_created_after_the_record_stays(self):
         listing = self.record(closed=[20])
-        self.run_row(20, "issue_fixer", "failed", created=listing["issues"]["closed"][20] + 5)
+        self.run_row(20, "issue_fixer", "failed", created=listing["issues"]["at"] + 5)
         live, history, _unknown = self.rows()
         self.assertEqual(([r["pr"] for r in live], history), ([20], []))
 
@@ -118,7 +119,7 @@ class ClosedIssueRuns(unittest.TestCase):
     def test_closed_sql_and_closed_history_agree_with_an_issue_record(self):
         at = self.clock + 1000
         listing = {"at": at, "numbers": set(),
-                   "issues": {"at": at + 3, "closed": {}}}
+                   "issues": {"at": at + 3, "closed": set()}}
         number = 0
         for state, seat, standing, when in itertools.product(
                 ("failed", "uncertain"),
@@ -127,7 +128,7 @@ class ClosedIssueRuns(unittest.TestCase):
             number += 1
             issue = seat in ("issue_fixer", "triage")
             if issue and standing == "closed":
-                listing["issues"]["closed"][number] = at + 3
+                listing["issues"]["closed"].add(number)
             if standing == "open" and not issue:
                 listing["numbers"].add(number)
             self.run_row(number, seat, state, "held: ci", created=when)
@@ -152,101 +153,131 @@ class ClosedIssueRuns(unittest.TestCase):
     # -- the watchdog's check --------------------------------------------------------------------
 
     def check(self, states, watch=None, at=50.0):
-        """``open_issues.record`` into ``watch`` with each issue's read answering ``states[n]``
-        (a state, or None for a failed read); returns (the record, the issues read in order)."""
-        read = []
+        """``open_issues.record`` into ``watch`` with GitHub answering each issue ``states[n]``
+        ('open' or 'closed'; None: no node for it); returns (the record, the issues each query
+        read). A query reading an issue in ``self.failing`` fails whole."""
+        queries = []
 
-        def fetch(loop, path, **kw):
-            read.append(int(path.rsplit("/", 1)[1]))
-            state = states.get(read[-1])
-            return ({"state": state}, "") if state else (None, "HTTP 502")
+        def fetch(loop, path, method="GET", body=None, login=None):
+            self.assertEqual((path, method, login), ("/graphql", "POST", "reader"))
+            self.assertEqual(body["variables"], {"owner": "acme", "name": "widgets"})
+            asked = [int(n) for n in re.findall(r"i(\d+): issue\(number: \1\)", body["query"])]
+            queries.append(asked)
+            if set(asked) & getattr(self, "failing", set()):
+                return None, "HTTP 502"
+            nodes = {f"i{n}": ({"state": states[n].upper()} if states.get(n) else None)
+                     for n in asked}
+            return {"data": {"repository": nodes}}, ""
         watch = {} if watch is None else watch
         with mock.patch.object(gh, "fetch", side_effect=fetch), \
                 mock.patch.object(config, "host_path", return_value=self.db):
             open_issues.record(self.loop, watch, at)
-        return watch["open_issues"], read
+        return watch["open_issues"], queries
 
     def test_the_check_reads_only_listed_issue_runs_issues(self):
         self.run_row(20, "issue_fixer", "failed", "x")
         self.run_row(21, "triage", "waiting", "held: ci")
         self.run_row(22, "issue_fixer", "uncertain", "worker lost")      # never hidden: not read
         self.run_row(23, "reviewer", "failed", "conflict")               # a PR: not read
-        self.run_row(30, "issue_fixer", "failed", "x")                   # its read fails
-        record, read = self.check({20: "closed", 21: "open", 30: None})
-        self.assertEqual(record, {"at": 50.0, "closed": [[20, 50.0]],
-                                  "tried": [[20, 50.0], [21, 50.0], [30, 50.0]]})
-        self.assertEqual(read, [30, 21, 20], "the newest runs' first")
+        self.run_row(30, "issue_fixer", "failed", "x")                   # no node for it
+        record, queries = self.check({20: "closed", 21: "open", 30: None})
+        self.assertEqual(record, {"at": 50.0, "closed": [20], "next": 0})
+        self.assertEqual(queries, [[20, 21, 30]], "one query")
 
     def test_no_issue_run_reads_nothing(self):
-        record, read = self.check({})
-        self.assertEqual((record, read), ({"at": 50.0, "closed": [], "tried": []}, []))
+        record, queries = self.check({})
+        self.assertEqual((record, queries), ({"at": 50.0, "closed": [], "next": 0}, []))
 
-    def test_every_closed_issue_is_read_in_its_turn(self):
-        # #3307 review, F1: closed issues' runs stay in the ledger, so the newest ones must not
-        # take every sweep's reads: one past the bound is read on the next sweep, and a closed
-        # issue keeps being read again (it may reopen), in turn.
-        for number in range(1, open_issues.MAX_CHECKED + 2):
-            self.run_row(number, "issue_fixer", "failed", "x")
-        everyone = range(1, open_issues.MAX_CHECKED + 2)
-        watch = {}
-        record, read = self.check(dict.fromkeys(everyone, "closed"), watch, at=50.0)
-        self.assertEqual(read, list(everyone)[:0:-1], "the newest first, to the bound")
-        self.assertNotIn(1, dict(map(tuple, record["closed"])))
-        record, read = self.check(dict.fromkeys(everyone, "closed"), watch, at=60.0)
-        self.assertEqual(read[0], 1, "never read before: first")
-        self.assertEqual(len(read), open_issues.MAX_CHECKED)
-        self.assertEqual(sorted(dict(map(tuple, record["closed"]))), list(everyone))
-        self.check({}, watch, at=70.0)
-        self.assertEqual(dict(map(tuple, watch["open_issues"]["tried"]))[1], 60.0,
-                         "read last sweep, so it waits while the one left over is read")
-
-    def test_a_failing_read_goes_to_the_back(self):
-        for number in (1, 2, 3):
+    def test_every_listed_issue_is_read_every_sweep_up_to_the_bound(self):
+        # Round 2, F1: a closed issue's run leaves the views on the NEXT sweep, past one batch.
+        everyone = range(1, open_issues.BATCH + 52)
+        for number in everyone:
             self.run_row(number, "issue_fixer", "failed", "x")
         watch = {}
-        with mock.patch.object(open_issues, "MAX_CHECKED", 2):
-            _record, first = self.check({1: "closed", 2: "closed", 3: None}, watch, at=50.0)
-            _record, second = self.check({1: "closed", 2: "closed", 3: None}, watch, at=60.0)
-        self.assertEqual((first, second), ([3, 2], [1, 3]), "issue 1 is not starved by 3")
+        for at in (50.0, 60.0):
+            record, queries = self.check(dict.fromkeys(everyone, "closed"), watch, at)
+            self.assertEqual([len(q) for q in queries], [open_issues.BATCH, 51])
+            self.assertEqual(record, {"at": at, "closed": list(everyone), "next": 0})
+        self.assertGreaterEqual(open_issues.BATCH * open_issues.MAX_BATCHES, 1000)
 
-    def test_a_reopened_issue_is_open_at_once_and_a_failed_read_keeps_the_last(self):
+    def test_past_the_bound_every_issue_is_read_in_turn_however_many_arrive(self):
+        # Round 2, F1: 60 listed, 50 read a sweep, 40 new issue runs every sweep. Read newest
+        # first, issues 1-10 would wait forever; in number order from the cursor, each is read.
+        watch, last, read_when = {}, 0, {}
+        with mock.patch.object(open_issues, "BATCH", 25), \
+                mock.patch.object(open_issues, "MAX_BATCHES", 2):
+            for sweep in range(6):
+                arriving = 60 if sweep == 0 else 40
+                for number in range(last + 1, last + arriving + 1):
+                    self.run_row(number, "issue_fixer", "failed", "x")
+                last += arriving
+                _record, queries = self.check({}, watch, at=50.0 + sweep)
+                self.assertEqual(sum(map(len, queries)), 50, "the bound")
+                for number in sum(queries, []):
+                    read_when.setdefault(number, sweep)
+        self.assertEqual([n for n in range(1, 61) if read_when.get(n, 99) > 2], [],
+                         "the first 60 all read within three sweeps")
+        self.assertEqual(read_when[1], 0)
+
+    def test_a_failed_read_is_unknown_not_what_was_last_read(self):
+        # Round 2, F5: a reopened issue whose next read fails is no longer called closed.
         self.run_row(20, "issue_fixer", "failed", "x")
         self.run_row(21, "issue_fixer", "failed", "x")
         watch = {}
         self.check({20: "closed", 21: "closed"}, watch, at=50.0)
-        record, _read = self.check({20: "open", 21: None}, watch, at=60.0)
-        self.assertEqual(record["closed"], [[21, 50.0]], "21 as last read, from its own time")
+        self.failing = {20}
+        record, _queries = self.check({20: "closed", 21: "closed"}, watch, at=60.0)
+        self.assertEqual(record["closed"], [], "the whole query failed: both unknown")
+        self.failing = set()
+        record, _queries = self.check({20: None, 21: "open"}, watch, at=70.0)
+        self.assertEqual(record["closed"], [], "no node, or reopened: not closed")
 
-    def test_an_issue_no_longer_listed_leaves_the_record(self):
+    def test_a_failed_read_after_a_closed_one_shows_the_run_in_both_views(self):
+        self.run_row(20, "issue_fixer", "failed", "x", created=time.time() - 50)
+        for failing, live in ((set(), []), ({20}, [20])):
+            self.failing = failing
+            watch = state_mod.state_for(self.loop).watch()
+            self.check({20: "closed"}, watch, at=time.time())
+            self.record(raw=watch["open_issues"])
+            self.assertEqual([r["pr"] for r in self.rows()[0]], live)   # rows(): SQL agrees
+
+    def test_a_damaged_record_is_never_carried_into_the_next(self):
+        # Round 2, F3: nothing but the cursor is reused, and a damaged cursor starts over.
         self.run_row(20, "issue_fixer", "failed", "x")
-        watch = {"open_issues": {"at": 1.0, "closed": [[20, 1.0], [99, 1.0]],
-                                 "tried": [[20, 1.0], [99, 1.0], ["junk", 1.0]]}}
-        record, _read = self.check({20: "closed"}, watch)
-        self.assertEqual(record, {"at": 50.0, "closed": [[20, 50.0]], "tried": [[20, 50.0]]})
+        self.failing = {20}
+        for old in ({"at": 1.0, "closed": [20, "1"], "next": 0},
+                    {"at": 1.0, "closed": [[20, 1.0]], "tried": [[20, 1.0]]},
+                    {"at": 1.0, "closed": [20], "next": "junk"}, "junk"):
+            with self.subTest(old=old):
+                record, queries = self.check({20: "closed"}, {"open_issues": old}, at=60.0)
+                self.assertEqual((record, queries),
+                                 ({"at": 60.0, "closed": [], "next": 0}, [[20]]))
 
     def test_an_unreadable_ledger_checks_nothing(self):
         self.run_row(20, "issue_fixer", "failed", "x")
         Path(self.db).write_bytes(b"not a database" * 100)
-        record, read = self.check({20: "closed"})
-        self.assertEqual((record["closed"], read), ([], []))
+        record, queries = self.check({20: "closed"})
+        self.assertEqual((record["closed"], queries), ([], []))
 
     # -- its budget (#3307 review, F2) -------------------------------------------------------------
 
     def test_the_reads_run_on_their_own_budget_and_stop_at_its_end(self):
-        for number in (1, 2, 3, 4):
+        for number in range(1, 9):
             self.run_row(number, "issue_fixer", "failed", "x")
         seen = []
 
-        def slow(loop, path, **kw):       # the real per-call budget check, then a slow answer
-            gh._budgeted("GET", path)
+        def slow(loop, path, method="GET", body=None, login=None):
+            gh._budgeted(method, path)    # the real per-call budget check, then a slow answer
             seen.append(gh.remaining())
             time.sleep(0.2)
-            return {"state": "closed"}, ""
+            asked = re.findall(r"i(\d+):", body["query"])
+            return {"data": {"repository": {f"i{n}": {"state": "CLOSED"} for n in asked}}}, ""
         watch = {}
         gh.begin_gate(time.monotonic() + 600)
         self.addCleanup(gh.end_gate)
         with mock.patch.object(gh, "fetch", side_effect=slow), \
                 mock.patch.object(config, "host_path", return_value=self.db), \
+                mock.patch.object(open_issues, "BATCH", 2), \
                 mock.patch.object(open_issues, "CHECK_S", 0.5), \
                 mock.patch.object(open_issues, "MIN_ROOM_S", 0.1):
             open_issues.record(self.loop, watch, 50.0)
@@ -254,40 +285,50 @@ class ClosedIssueRuns(unittest.TestCase):
         self.assertTrue(seen and all(left <= 0.5 for left in seen), seen)
         self.assertGreater(gh.remaining(), 590, "the sweep's own budget is its own again")
         self.assertEqual(gh.failed_calls(), [], "none of its failures are the sweep's")
-        self.assertEqual(len(watch["open_issues"]["closed"]), len(seen), "what it read is kept")
+        record = watch["open_issues"]
+        self.assertEqual(len(record["closed"]), 2 * len(seen), "what it read is kept")
+        self.assertEqual(record["next"], record["closed"][-1], "the next sweep goes on from there")
 
-    def test_a_sweep_short_of_time_reads_none_and_records_what_it_had(self):
+    def test_a_sweep_short_of_time_reads_none_and_keeps_its_place(self):
         self.run_row(20, "issue_fixer", "failed", "x")
-        watch = {"open_issues": {"at": 1.0, "closed": [[20, 1.0]], "tried": [[20, 1.0]]}}
         gh.begin_gate(time.monotonic() + open_issues.RESERVE_S + 1)
         self.addCleanup(gh.end_gate)
-        record, read = self.check({20: "open"}, watch)
-        self.assertEqual((read, record["closed"]), ([], [[20, 1.0]]))
+        watch = {"open_issues": {"at": 1.0, "closed": [20], "next": 7}}
+        record, queries = self.check({20: "closed"}, watch)
+        self.assertEqual((queries, record), ([], {"at": 50.0, "closed": [], "next": 7}))
 
     def test_anything_a_read_raises_ends_the_reads_never_the_sweep(self):
         self.run_row(20, "issue_fixer", "failed", "x")
         self.run_row(21, "issue_fixer", "failed", "x")
         for raised in (gh.GateBudgetExceeded("slow"), RuntimeError("bug")):
             with self.subTest(type(raised).__name__):
-                answers = iter([({"state": "closed"}, ""), raised])
+                answers = iter([({"data": {"repository": {"i20": {"state": "CLOSED"}}}}, ""),
+                                raised])
 
-                def fetch(loop, path, answers=answers, **kw):
+                def fetch(loop, path, method="GET", body=None, login=None, answers=answers):
                     answer = next(answers)
                     if isinstance(answer, BaseException):
                         raise answer
                     return answer
                 watch = {}
                 with mock.patch.object(gh, "fetch", side_effect=fetch), \
-                        mock.patch.object(config, "host_path", return_value=self.db):
+                        mock.patch.object(config, "host_path", return_value=self.db), \
+                        mock.patch.object(open_issues, "BATCH", 1):
                     open_issues.record(self.loop, watch, 50.0)
-                self.assertEqual(watch["open_issues"]["closed"], [[21, 50.0]])
+                self.assertEqual(watch["open_issues"], {"at": 50.0, "closed": [20], "next": 20})
+
+    def test_the_query_names_each_issue_once_by_number(self):
+        self.assertEqual(open_issues.query([3, 17]),
+                         "query($owner: String!, $name: String!) { repository(owner: $owner, "
+                         "name: $name) { i3: issue(number: 3) { state } "
+                         "i17: issue(number: 17) { state } } }")
 
 
 class NoNumber(unittest.TestCase):
     def test_a_run_with_no_number_is_never_closed_as_in_sql(self):
         # SQL's ``NULL NOT IN (...)`` is not true, so ``closed_history`` must not say closed.
         listing = {"at": 10.0, "numbers": set(),
-                   "issues": {"at": 10.0, "closed": {None: 10.0}}}
+                   "issues": {"at": 10.0, "closed": {None}}}
         for seat in ("fixer", "issue_fixer"):
             with self.subTest(seat=seat):
                 self.assertFalse(views.closed_history(

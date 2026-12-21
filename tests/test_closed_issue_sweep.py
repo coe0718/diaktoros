@@ -7,6 +7,7 @@ the listed issue runs and saves the record; ``status``'s and the Desktop's view 
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import re
 import sys
 import time
 import unittest
@@ -28,21 +29,24 @@ class ClosedIssueSweep(twq.Quiet):
         super().setUp()
         self.db = config.host_path("ledger")
         Supervisor(self.db, fixture_mode=True, fixture_command=["true"])._spawn = lambda: None
-        self.issues: dict[int, str | None] = {}         # each issue's state; None: read fails
+        self.issues: dict[int, str | None] = {}         # each issue's state; None: no node
+        self.failing = False                             # the whole query fails
         self.read: list[int] = []
         self.overrun = False                             # each issue read overruns the budget
         real = gh.fetch
-        prefix = f"/repos/{self.loop['repo']}/issues/"
 
-        def fetch(loop, path, *args, **kw):
-            tail = path[len(prefix):] if path.startswith(prefix) else ""
-            if not tail.isdigit():
-                return real(loop, path, *args, **kw)
-            self.read.append(int(tail))
+        def fetch(loop, path, method="GET", body=None, login=None):
+            if path != "/graphql" or "issue(number:" not in str((body or {}).get("query")):
+                return real(loop, path, method, body, login)
+            asked = [int(n) for n in re.findall(r"i(\d+): issue", body["query"])]
+            self.read.extend(asked)
             if self.overrun:
-                raise gh.GateBudgetExceeded(f"GET {path} did not finish within the time budget")
-            state = self.issues.get(int(tail))
-            return ({"number": int(tail), "state": state}, "") if state else (None, "HTTP 502")
+                raise gh.GateBudgetExceeded(f"POST {path} did not finish within the time budget")
+            if self.failing:
+                return None, "HTTP 502"
+            return {"data": {"repository": {
+                f"i{n}": {"state": self.issues[n].upper()} if self.issues.get(n) else None
+                for n in asked}}}, ""
         patch = mock.patch.object(gh, "fetch", side_effect=fetch)
         patch.start()
         self.addCleanup(patch.stop)
@@ -69,7 +73,7 @@ class ClosedIssueSweep(twq.Quiet):
         self.run_row(20, "issue_fixer", "failed")         # closed: leaves
         self.run_row(21, "triage", "failed")              # open, closes before the quiet pass
         self.run_row(22, "issue_fixer", "uncertain")      # closed, but uncertain: stays
-        self.run_row(23, "issue_fixer", "failed")         # its read fails: stays
+        self.run_row(23, "issue_fixer", "failed")         # GitHub gives no node: stays
         self.issues = {20: "closed", 21: "open", 22: "closed", 23: None}
         self.assertEqual(self.listed(), ([20, 21, 22, 23], []), "no sweep yet: nothing hidden")
         prs = [twq.pr(7)]
@@ -82,6 +86,9 @@ class ClosedIssueSweep(twq.Quiet):
         self.issues[21] = "open"                          # reopened
         self.assertFalse(self.run_once(prs))
         self.assertEqual(self.listed(), ([21, 22, 23], [20]))
+        self.failing = True                               # round 2, F5: a failed read
+        self.assertFalse(self.run_once(prs))
+        self.assertEqual(self.listed(), ([20, 21, 22, 23], []), "unknown: none hidden")
 
     def test_a_slow_issue_read_never_stops_the_recovery(self):
         # #3307 review, F2: the check comes after the recovery, and its overrun is its own.
@@ -91,8 +98,8 @@ class ClosedIssueSweep(twq.Quiet):
             self.assertTrue(self.run_once([twq.pr(7)]))
         self.assertEqual((self.read, triage.call_count), ([20], 1))
         saved = self.st.watch()
-        self.assertEqual((saved["open_issues"]["closed"], saved["open_issues"]["tried"]),
-                         ([], [[20, saved["open_prs"]["at"]]]), "saved, with the try noted")
+        self.assertEqual(saved["open_issues"], {"at": saved["open_prs"]["at"], "closed": [],
+                                                "next": 0}, "saved")
         self.assertEqual(self.listed(), ([20], []))
 
 
