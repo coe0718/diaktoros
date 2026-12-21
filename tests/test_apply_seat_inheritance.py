@@ -75,10 +75,16 @@ class SeatInheritance(unittest.TestCase):
         self.assertEqual(changes, [])
         self.assertEqual(_later(twice, 3), (2, 3))
 
-    def test_a_value_that_is_no_number_is_still_refused(self):
-        with self.assertRaises(config.ConfigError):
-            config.normalize(settings_form.apply_settings(_loop(cap=3, concurrency=1),
-                                                          {"reviewer_concurrency": "one"}))
+    def test_a_value_that_is_no_whole_number_is_refused_whatever_the_other_seat_says(self):
+        for bad in ("one", "1.5", True):
+            for other in (None, 1, 2):
+                settings = {"reviewer_concurrency": bad}
+                if other is not None:
+                    settings["fixer_concurrency"] = other
+                with self.subTest(bad=bad, other=other), self.assertRaisesRegex(
+                        config.ConfigError, "reviewer"):
+                    config.normalize(settings_form.apply_settings(_loop(cap=3, concurrency=1),
+                                                                  settings))
 
     def test_a_review_only_loop(self):
         loop = {**_loop(cap=3, concurrency=1), "fixers": [], "review_only": ["someone"]}

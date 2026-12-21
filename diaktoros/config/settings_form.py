@@ -664,12 +664,12 @@ def apply_settings(loop_raw: dict, settings: dict | None) -> dict:
     return apply_seats(overlaid, settings)
 
 
-def _same_number(value, number: int) -> bool:
-    """Whether a typed form value reads as ``number``; one that is no whole number is not."""
+def _whole(value) -> int | None:
+    """A typed form value as a whole number, or None when it is not one."""
     try:
-        return int(str(value).strip()) == number
+        return None if isinstance(value, bool) else int(str(value).strip())
     except ValueError:
-        return False
+        return None
 
 
 def _apply_capacity(seats: dict, loop_raw: dict, d: dict, settings: dict | None):
@@ -682,8 +682,14 @@ def _apply_capacity(seats: dict, loop_raw: dict, d: dict, settings: dict | None)
     seat_set = {seat: _form_value(settings, f"{seat}_concurrency") for seat in ("reviewer", "fixer")}
     # A named seat already at that value is not a change: its pin, or its inheritance of the loop
     # default, stays as it is, so nothing the form leaves the same moves what a later default does.
+    malformed = {seat: v for seat, v in seat_set.items() if v is not None and _whole(v) is None}
+    if malformed:
+        # Written as typed, so normalize refuses it by name; nothing else of the form's moves.
+        for seat, value in malformed.items():
+            seats.setdefault(seat, {})["concurrency"] = value
+        return loop_raw.get("concurrency")
     for seat, value in list(seat_set.items()):
-        if value is not None and _same_number(value, config.seat_concurrency(loop_raw, seat)):
+        if value is not None and _whole(value) == config.seat_concurrency(loop_raw, seat):
             seat_set[seat] = None
     if all(v is not None for v in seat_set.values()):
         # Both seats named: the form owns both, and they land as the loop default they agree on
