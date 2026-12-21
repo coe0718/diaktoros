@@ -664,6 +664,14 @@ def apply_settings(loop_raw: dict, settings: dict | None) -> dict:
     return apply_seats(overlaid, settings)
 
 
+def _same_number(value, number: int) -> bool:
+    """Whether a typed form value reads as ``number``; one that is no whole number is not."""
+    try:
+        return int(str(value).strip()) == number
+    except ValueError:
+        return False
+
+
 def _apply_capacity(seats: dict, loop_raw: dict, d: dict, settings: dict | None):
     """``apply_settings``: the two seats' capacity, written into ``seats``; returns the loop's
     default capacity to write (None: leave the loop's as it is)."""
@@ -672,6 +680,11 @@ def _apply_capacity(seats: dict, loop_raw: dict, d: dict, settings: dict | None)
     # `set --concurrency` would move nothing (#76). The effective per-seat values are the form's —
     # but only for a seat the operator actually named: a blank form moves no seat at all (#59).
     seat_set = {seat: _form_value(settings, f"{seat}_concurrency") for seat in ("reviewer", "fixer")}
+    # A named seat already at that value is not a change: its pin, or its inheritance of the loop
+    # default, stays as it is, so nothing the form leaves the same moves what a later default does.
+    for seat, value in list(seat_set.items()):
+        if value is not None and _same_number(value, config.seat_concurrency(loop_raw, seat)):
+            seat_set[seat] = None
     if all(v is not None for v in seat_set.values()):
         # Both seats named: the form owns both, and they land as the loop default they agree on
         # (or each pinned where they differ) — the original, untouched semantics.
