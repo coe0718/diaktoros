@@ -383,31 +383,78 @@ class Refuses(FetchCase):
         self.assertEqual(self.settled(), ["pkg.tgz"])
         self.assertEqual((self.dir / "pkg.tgz").read_bytes(), BODY)
 
-    def test_a_late_rename_never_replaces_a_newer_copy_of_the_same_file(self):
+    def test_a_late_rename_never_replaces_a_newer_copy_however_the_directory_is_named(self):
+        # The older fetch's writer is paused after its decision to rename, before the rename;
+        # the newer fetches name the directory by the same path, or through a symlinked parent.
+        for alias in (False, True):
+            with self.subTest(alias=alias):
+                self.dir = Path(tempfile.mkdtemp(dir=self.tmp.name))
+                newer_dir = self.dir
+                if alias:
+                    link = Path(tempfile.mkdtemp(dir=self.tmp.name)) / "alias"
+                    link.symlink_to(self.dir.parent)
+                    newer_dir = link / self.dir.name
+                self.late_rename_then_newer_copy(newer_dir)
+
+    def late_rename_then_newer_copy(self, newer_dir: Path) -> None:
         newer = b"the next release's bytes " * 60
         newer_sri = "sha512-" + base64.b64encode(hashlib.sha512(newer).digest()).decode()
         self.registry.serve("/pkg/-/pkg-1.0.0.tgz")
         self.registry.serve("/pkg/-/pkg-1.0.1.tgz", newer)
+
+        def newer_fetch(seconds):
+            return fetch.fetch(f"https://{NPM}/pkg/-/pkg-1.0.1.tgz", newer_sri, newer_dir,
+                               "pkg.tgz", allowed=frozenset({NPM}), max_bytes=1 << 20,
+                               deadline=time.monotonic() + seconds)
+
         calls = []
         release, patch = self.held("replace", only=lambda *a, **k: (calls.append(1), len(calls) == 1)[1])
         with patch:
-            with self.assertRaises(fetch.FetchRefused) as first:    # paused before its rename
+            with self.assertRaises(fetch.FetchRefused) as first:
                 self.get(seconds=0.5)
-            # A newer fetch of the same file, while the first may still rename: it waits, and
-            # out of time it is refused without writing anything. (Its deadline is the
-            # watchdog's too, so the reason may be either.)
+            # Out of time while the first may still rename, the newer fetch is refused and
+            # its writer, waiting for the rename lock, gives up without renaming.
             with self.assertRaises(fetch.FetchRefused) as second:
-                self.get("/pkg/-/pkg-1.0.1.tgz", integrity=newer_sri, seconds=0.3)
-            self.assertRegex(str(second.exception), "still being written|timed out")
-            self.assertTrue(second.exception.settled.is_set(), "it started no writer")
-            self.assertEqual(len(os.listdir(self.dir)), 1, "only the first fetch's part file")
+                newer_fetch(0.3)
+            self.assertIn("timed out", str(second.exception))
+            self.assertTrue(second.exception.settled.wait(2), "an abandoned writer stops waiting")
+            self.assertNotIn("pkg.tgz", os.listdir(self.dir))
             self.assertFalse(first.exception.settled.is_set())
             # With time to wait, it waits: the first lands, then the newer copy replaces it.
             threading.Timer(0.3, release.set).start()
-            path = self.get("/pkg/-/pkg-1.0.1.tgz", integrity=newer_sri, seconds=5)
-            self.assertTrue(first.exception.settled.is_set())
+            path = newer_fetch(5)
+            self.assertTrue(first.exception.settled.wait(2))
         self.assertEqual(self.settled(), ["pkg.tgz"])
         self.assertEqual(path.read_bytes(), newer, "the late rename did not replace the newer copy")
+
+    def test_a_rename_waits_for_another_process_renaming_in_the_same_directory(self):
+        # Another process holds the directory's rename lock, as a fetch renaming there would.
+        holder = subprocess.Popen(
+            [sys.executable, "-c", "import fcntl, os, sys\n"
+             "fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY)\n"
+             "fcntl.flock(fd, fcntl.LOCK_EX)\nprint('held', flush=True)\nsys.stdin.read()\n",
+             str(self.dir)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "held")
+            self.registry.serve("/pkg/-/pkg-1.0.0.tgz")
+            self.refused("timed out", timed_out=True, seconds=0.5)
+        finally:
+            holder.stdin.close()
+            holder.wait(10)
+            holder.stdout.close()
+        self.assertEqual(self.get().read_bytes(), BODY, "once it lets go, the rename runs")
+
+    def test_a_part_file_that_cannot_be_removed_is_named_by_the_refusal(self):
+        self.registry.serve("/pkg/-/pkg-1.0.0.tgz", BODY + b"!")
+        stuck = OSError(16, "Device or resource busy", str(self.dir))
+        with mock.patch.object(fetch.os, "unlink", side_effect=stuck):
+            with self.assertRaises(fetch.FetchRefused) as caught:
+                self.get()
+        self.assertTrue(caught.exception.settled.is_set())
+        leftover = caught.exception.leftover()
+        self.assertIsNotNone(leftover, "the refusal says what it left behind")
+        self.assertEqual(os.listdir(self.dir), [leftover])
+        self.assertNotIn(str(self.dir), str(caught.exception), "the reason names no host path")
 
     def test_a_cache_directory_that_cannot_be_opened(self):
         self.registry.serve("/pkg/-/pkg-1.0.0.tgz")

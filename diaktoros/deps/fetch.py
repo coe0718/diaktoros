@@ -27,9 +27,13 @@ here is chosen by a stranger. One file is fetched only when all of this holds:
   fetch started can still change the cache: at once, unless the deadline left a writer
   running. A rename is the one step that cannot be called back, so a writer abandoned at or
   just before it may still land the whole, verified file later; the caller keeps its cache
-  hold (``common.hold``) until ``settled``. Two fetches never write one file at once: the
-  later waits (within its deadline) until the earlier is settled, so a late rename can never
-  replace a newer copy.
+  hold (``common.hold``) until ``settled``. A part file the writer could not remove is
+  named by the refusal's ``leftover()``; it stays in the cache directory, so the cache's
+  usage counts it.
+- **One rename at a time per cache directory.** The decision to rename and the rename run
+  under an exclusive ``flock`` on the opened directory: the directory itself, whatever path
+  named it, and across processes. A writer waits for it only while not abandoned, so a
+  late rename always finishes before a newer one starts and can never replace it.
 
 Every refusal is a ``FetchRefused`` whose reason this module wrote, never server text or a
 host path, so it can go into the seat's note and the ledger; that includes a cache directory
@@ -43,6 +47,7 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass
+import fcntl
 import hashlib
 import hmac
 import http.client
@@ -78,11 +83,19 @@ class FetchRefused(ValueError):
 
     ``settled`` is set once nothing this fetch started can still change the cache; keep the
     cache hold until then (``settled.wait(...)``). It is already set unless the deadline
-    left the fetch's writer running."""
+    left the fetch's writer running. Once settled, ``leftover()`` names a part file the
+    writer could not remove from the cache directory, or is None."""
 
-    def __init__(self, reason: str, *, settled: threading.Event | None = None):
+    def __init__(self, reason: str, *, writer: "_Writer | None" = None):
         super().__init__(reason)
-        self.settled = settled if settled is not None else _SETTLED
+        self._writer = writer
+
+    @property
+    def settled(self) -> threading.Event:
+        return _SETTLED if self._writer is None else self._writer.settled
+
+    def leftover(self) -> str | None:
+        return None if self._writer is None else self._writer.leftover   # set as it settles
 
 
 _SETTLED = threading.Event()
@@ -330,29 +343,15 @@ class _Writer:
     writer abandoned at or just before it may still land the whole, verified file, never a
     part of it. ``settled`` is set when the thread is done with the disk, landed or not.
 
-    One writer at a time per file (``claim``): a later fetch of the same file waits for the
-    earlier writer to settle, so a late rename cannot replace a newer copy.
+    Renames are one at a time per cache directory (``_publish_lock``), so a late rename
+    finishes before a newer one starts. A part file it cannot remove is ``leftover``.
     """
 
-    _COMMIT, _POLL = object(), 0.5
-    _writing: dict = {}                 # (directory, name) -> the writer that may still change it
-    _writing_lock = threading.Lock()
+    _COMMIT, _POLL, _LOCK_POLL = object(), 0.5, 0.05
 
-    @classmethod
-    def claim(cls, directory: Path, name: str, deadline: float) -> "_Writer":
-        """The writer for ``directory/name``, once no earlier one can still change that file."""
-        key = (os.path.abspath(directory), name)
-        while True:
-            with cls._writing_lock:
-                earlier = cls._writing.get(key)
-                if earlier is None:
-                    cls._writing[key] = writer = cls(directory, name, key)
-                    return writer
-            if not earlier.settled.wait(_left(deadline, capped=False)):
-                raise FetchRefused("an earlier fetch of this file is still being written")
-
-    def __init__(self, directory: Path, name: str, key: tuple):
-        self._directory, self._name, self._key = directory, name, key
+    def __init__(self, directory: Path, name: str):
+        self._directory, self._name = directory, name
+        self.leftover: str | None = None
         self._chunks: queue.Queue = queue.Queue(maxsize=16)
         self._lock = threading.Lock()
         self._abandoned = self._renaming = False
@@ -424,9 +423,13 @@ class _Writer:
                 committed = self._write_all(fd)
             finally:
                 os.close(fd)
-            if committed and self._may_rename():
-                os.replace(part, self._name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-                published = True
+            if committed and self._publish_lock(dir_fd):
+                try:
+                    if self._may_rename():
+                        os.replace(part, self._name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+                        published = True
+                finally:
+                    fcntl.flock(dir_fd, fcntl.LOCK_UN)
             error = None
         except OSError:
             pass
@@ -434,10 +437,12 @@ class _Writer:
             if not published:
                 try:
                     os.unlink(part, dir_fd=dir_fd)
-                except OSError:
+                except FileNotFoundError:
                     pass
+                except OSError:
+                    self.leftover = part    # still in the cache: the refusal names it
             os.close(dir_fd)
-            self._finish(error)     # last: "done" means the part file is gone
+            self._finish(error)     # last: "done" means the part file is gone or ``leftover``
 
     def _write_all(self, fd: int) -> bool:
         """Write each chunk handed over; True at ``commit`` once synced, False if abandoned."""
@@ -459,6 +464,19 @@ class _Writer:
         with self._lock:
             return self._abandoned
 
+    def _publish_lock(self, dir_fd: int) -> bool:
+        """Take the directory's exclusive ``flock``, held through the rename; False if the
+        writer is abandoned while it waits. ``flock`` belongs to the opened directory, so
+        it holds for every path to it and for every process."""
+        while True:
+            try:
+                fcntl.flock(dir_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except BlockingIOError:
+                if self._is_abandoned():
+                    return False
+                time.sleep(self._LOCK_POLL)
+
     def _may_rename(self) -> bool:
         with self._lock:
             self._renaming = not self._abandoned
@@ -466,9 +484,6 @@ class _Writer:
 
     def _finish(self, error: str | None) -> None:
         self._error = error
-        with self._writing_lock:
-            if self._writing.get(self._key) is self:
-                del self._writing[self._key]
         self._opened.set()
         self._done.set()
 
@@ -485,7 +500,7 @@ def _store(sock: socket.socket, response, integrity: Integrity, directory: Path,
         declared = 0
     if declared > max_bytes:
         raise FetchRefused(f"the file is larger than the {max_bytes}-byte limit")
-    writer, committed = _Writer.claim(directory, name, deadline), False
+    writer, committed = _Writer(directory, name), False
     try:
         writer.opened(deadline)
         digest, size = _ALGORITHMS[integrity.algorithm](), 0
@@ -508,7 +523,7 @@ def _store(sock: socket.socket, response, integrity: Integrity, directory: Path,
         committed = True
         return Path(directory) / name
     except FetchRefused as refused:
-        refused.settled = writer.settled        # the hold stays until the writer is done
+        refused._writer = writer                # the hold stays until the writer is done
         raise
     finally:
         if not committed:
@@ -521,8 +536,8 @@ def fetch(url: str, integrity: str, directory: Path, name: str, *, allowed: froz
 
     ``allowed`` must be a subset of ``HOSTS``; ``deadline`` is a ``time.monotonic()`` value.
     Returns the written path, or raises ``FetchRefused``: once its ``settled`` is set, no
-    part file is left, and nothing was published unless the deadline caught a writer at its
-    rename, which lands the whole, verified file (module docstring).
+    part file is left but its ``leftover()``, and nothing was published unless the deadline
+    caught a writer at its rename, which lands the whole, verified file (module docstring).
     """
     allowed = frozenset(allowed)
     if not allowed or not allowed <= HOSTS:
@@ -535,7 +550,7 @@ def fetch(url: str, integrity: str, directory: Path, name: str, *, allowed: froz
         return _hops(url, wanted, Path(directory), name, allowed, max_bytes, deadline, watch)
     except FetchRefused as refused:
         if watch.fired:     # whatever the cut-off connection looked like, the cause was time
-            raise FetchRefused("the fetch timed out", settled=refused.settled) from None
+            raise FetchRefused("the fetch timed out", writer=refused._writer) from None
         raise
     finally:
         watch.stop()
