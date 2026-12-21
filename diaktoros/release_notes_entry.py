@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import re
 
+from .release_notes_bare import bare_lines
+
 KINDS = ("breaking", "feature", "fix", "docs", "internal", "other")
 # The label a maintainer puts on a pull request to list it first in the notes (#3154, third
 # cut). Nothing else selects a highlight: not its size, its kind or its title.
@@ -22,7 +24,9 @@ _TITLE_KIND = {"docs": "docs", "doc": "docs", "documentation": "docs", "fix": "f
                "chore": "internal"}
 _LABEL_KIND = {"breaking": "breaking", "breaking-change": "breaking", "enhancement": "feature",
                "feature": "feature", "bug": "fix", "documentation": "docs", "docs": "docs"}
-_NAMED = (re.compile(r"Merge pull request #(\d+) "), re.compile(r"\(#(\d+)\)\s*\Z"))
+# A number is at most nine digits: a longer one names no pull request, and ``int()`` refuses a
+# string of over 4,300 digits, which aborted a whole draft (#3270 review F1).
+_NAMED = (re.compile(r"Merge pull request #(\d{1,9}) "), re.compile(r"\(#(\d{1,9})\)\s*\Z"))
 # A description is Markdown. Reading a mark out of one means telling prose from code spans,
 # fenced blocks and comments, and three review rounds each found another construct that fooled
 # a hand-written reader (#3186): the PR that added this command was itself listed as breaking
@@ -31,8 +35,8 @@ _NAMED = (re.compile(r"Merge pull request #(\d+) "), re.compile(r"\(#(\d+)\)\s*\
 # reference, as GitHub's own Revert button writes it ("Reverts owner/name#123"). Anything
 # else in a description is prose: a later line of that same shape is only a hint in the gaps,
 # never a pairing (#3190). A breaking change is marked by a label or by `!:` in the title, never by the body.
-_FIRST_REVERTS = re.compile(r"Reverts (?:([\w.-]+/[\w.-]+))?#(\d+)\.?\s*\Z")
-_FIRST_BACKPORT = re.compile(r"[Bb]ackport(?:s| of) (?:([\w.-]+/[\w.-]+))?#(\d+)\.?\s*\Z")
+_FIRST_REVERTS = re.compile(r"Reverts (?:([\w.-]+/[\w.-]+))?#(\d{1,9})\.?\s*\Z")
+_FIRST_BACKPORT = re.compile(r"[Bb]ackport(?:s| of) (?:([\w.-]+/[\w.-]+))?#(\d{1,9})\.?\s*\Z")
 _AREA = re.compile(r"([A-Za-z][\w ./-]{0,30}?)(!?):\s")
 
 
@@ -108,8 +112,9 @@ def entry(repo: str, pr: dict, sha: str, redact=str) -> dict:
     reverts_ref, reverts = _ref(repo, _FIRST_REVERTS.match(first))
     # A line further down that is exactly ``Reverts #N`` is never read as a revert (#3186): it
     # only lets ``pair_reverts`` say that this PR may undo #N, for an editor to check (#3190).
+    # A line inside a fence, a comment or a code span is an example, not a hint (#3274).
     hints = {_ref(repo, _FIRST_REVERTS.match(line))[1]
-             for line in _LINE_END.split(str(pr.get("body") or ""))} - {None}
+             for line in bare_lines(str(pr.get("body") or ""))} - {None}
     backport = "backport" in labels or bool(re.search(r"\bbackport\b", raw, re.I))
     user = pr.get("user") or {}
     return {"number": int(pr["number"]), "title": title, "sha": sha,
