@@ -299,8 +299,9 @@ class ShimRunsUnderTheLoopsHome(Base):
         probe.write_text(textwrap.dedent(f"""
             import json, os, sys
             sys.path.insert(0, {str(ROOT)!r})
-            from diaktoros import config
+            from diaktoros import config, envnames
             print(json.dumps({{"hermes_home": os.environ.get("HERMES_HOME"),
+                              "serving": envnames.get("GATEWAY_HOME"),
                               "home": os.environ.get("HOME"),
                               "tmp": [os.environ.get(v) for v in ("TMPDIR", "TMP", "TEMP")],
                               "config_dir": str(config.config_dir())}}))
@@ -331,6 +332,20 @@ class ShimRunsUnderTheLoopsHome(Base):
         self.assertEqual(seen["home"], str(self.home))
         scratch = str(self.hermes / "cache" / "scratch")
         self.assertEqual(seen["tmp"], [scratch] * 3)
+
+    def test_a_stale_hand_off_under_either_name_is_never_passed_on(self):
+        """#3265: the shim dropped only DIAKTOROS_GATEWAY_HOME, and the gate reads the
+        pre-rename REVIEW_LOOP_GATEWAY_HOME when the new name is absent (``envnames``). With no
+        HERMES_HOME to hand on, a stale old-name value reached the gate as its serving home."""
+        stale = str(self.hermes / "profiles" / "stale")
+        base = {"PATH": os.environ["PATH"], "HOME": str(self.home),
+                "DIAKTOROS_GATEWAY_HOME": stale, "REVIEW_LOOP_GATEWAY_HOME": stale}
+        self.assertIsNone(self.run_shim(base)["serving"])
+        self.assertIsNone(self.run_shim({**base, "HERMES_HOME": ""})["serving"])
+        only_old = {k: v for k, v in base.items() if k != "DIAKTOROS_GATEWAY_HOME"}
+        self.assertIsNone(self.run_shim(only_old)["serving"])
+        profile = str(self.hermes / "profiles" / "critic")
+        self.assertEqual(self.run_shim({**only_old, "HERMES_HOME": profile})["serving"], profile)
 
     def test_with_hermes_own_gateway_env(self):
         """The same, with the env Hermes itself builds for a critic-scoped route script."""

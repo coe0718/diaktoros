@@ -1,6 +1,6 @@
-"""docs/commands.md covers every command, and its flag tables match the live parser.
+"""docs/commands.md covers every command, and its usage lines and flag tables match the live parser.
 
-The tables are generated (``python3 tests/commands_doc.py --write``); this test fails when a flag
+The usage lines and tables are generated (``python3 tests/commands_doc.py --write``); this test fails when a flag
 changed without regenerating them, or when a new command has no section — so the reference a
 newcomer reads can never quietly fall behind the CLI they run.
 """
@@ -21,6 +21,43 @@ class CommandsDoc(unittest.TestCase):
                          "add a section with a <!-- flags:VERB --> marker to docs/commands.md")
         self.assertEqual(commands_doc.render(text, root), text,
                          "flag tables are stale: run `python3 tests/commands_doc.py --write`")
+
+    def test_each_usage_line_names_what_the_parser_requires(self):
+        """#3255: a section opens with the command's own ``help`` and a usage line naming its
+        positionals, required flags and required choices, then ``[options]`` for the rest."""
+        root = commands_doc.parser()
+        subs, said = commands_doc.verbs(root), commands_doc.purposes(root)
+        self.assertEqual(commands_doc.usage("try", subs["try"], said["try"]).splitlines()[-2],
+                         "usage: hermes dk try --repo REPO --pr PR [options]")
+        self.assertIn("usage: hermes dk fixer-push --loop LOOP (--enable | --disable) [options]",
+                      commands_doc.usage("fixer-push", subs["fixer-push"], said["fixer-push"]))
+        self.assertIn("usage: hermes dk list\n",
+                      commands_doc.usage("list", subs["list"], said["list"]))
+        self.assertTrue(commands_doc.usage("list", subs["list"], said["list"])
+                        .startswith("List configured loops."))
+
+    def test_the_reference_opens_each_command_with_its_usage_line(self):
+        """#3255: the delivered docs/commands.md, not only the generator, has each command's usage
+        block under its heading: a positional, required flags and a required choice included."""
+        text = commands_doc.DOC.read_text()
+        for verb, line in (("restore", "usage: hermes dk restore FILE [options]"),
+                           ("try", "usage: hermes dk try --repo REPO --pr PR [options]"),
+                           ("fixer-push", "usage: hermes dk fixer-push --loop LOOP "
+                                          "(--enable | --disable) [options]"),
+                           ("list", "usage: hermes dk list\n")):
+            heading = "## release\n" if verb == "release" else f"### {verb}\n"
+            section = text.split(heading, 1)[1].split("<!-- flags:", 1)[0]
+            self.assertIn(f"<!-- usage:{verb} -->", section, verb)
+            self.assertIn(line, section, verb)
+        for verb in commands_doc.verbs(commands_doc.parser()):
+            self.assertIn(f"<!-- usage:{verb} -->", text, verb)
+
+    def test_a_section_without_a_usage_block_is_named(self):
+        root = commands_doc.parser()
+        text = commands_doc.DOC.read_text()
+        stripped = commands_doc.USAGE.sub("", text, count=1)
+        self.assertEqual(len(commands_doc.missing(stripped, root)), 1)
+        self.assertTrue(commands_doc.missing(stripped, root)[0].endswith(" (usage)"))
 
     def test_no_flag_is_one_hermes_takes_for_itself(self):
         """`hermes` reads -p/--profile from anywhere on its command line, after the subcommand

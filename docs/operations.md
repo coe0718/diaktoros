@@ -41,36 +41,25 @@ hermes dk setup
 ```
 
 The interactive wizard checks prerequisites, collects configuration/account mappings,
-and prepares the runtime and routes. No flags are required. If it stops, preserve the
-exact failure and inspect both local state and repository hooks before resuming:
-a partial install is not necessarily a rollback. Setup does not grant fixer push permission.
+and prepares the runtime and routes. No flags are required. If it stops, see
+[troubleshooting](troubleshooting.md#setup-stopped-before-the-loop-was-live). Setup does not grant fixer push permission.
 
 ## What `init` writes
 
-`init` is the non-wizard path. It writes loop JSON under `$HERMES_HOME/diaktoros.d/`,
-role routes in the gateway registry and gate shims; the configured skill name is a
-reference, not a promise to generate a new skill. Optional
-observer/adjudicator routes depend on supplied settings. The private runtime file is
-separate: having a route is not enough to launch an isolated turn. Repository hooks
-require explicit installation and are paused by default (`init --arm` explicitly
-requests live hooks and requires `--hooks`). A requested `--schedule` installs the shared
-watchdog job/shim; a scheduler failure can leave config/routes/hooks installed while
-init reports incomplete. Inspect those partial effects before repeating installation.
-See [configuration](configuration.md)
-for file layouts and [commands](commands.md) for `init`, `apply` and `arm`.
+`init` is the non-wizard path; what it installs, which hooks start paused and how a failure
+leaves a partial install are in [commands](commands.md#init). The configured skill name is a
+reference, not a promise to generate a new skill. The private runtime file is separate: having a
+route is not enough to launch an isolated turn. See [configuration](configuration.md) for file
+layouts.
 
 `status` prints the effective loop state directory. Default state is under
 `$HERMES_HOME/state/diaktoros/`. Keep the gateway and CLI on the same Hermes home.
 
 ## First run
 
-1. Run `doctor`; resolve failures and explicitly decide warnings.
-2. Run `selftest --no-model`, then a model-enabled test if desired.
-3. Confirm hook destination, event coverage and signatures using `arm`.
-4. Open a non-draft PR from an allowlisted fixer against the configured base.
-5. Inspect the actual review on GitHub. With pushes off, changes requested produce
-   a held fixer, not a broken loop. Fix by hand or explicitly opt in below.
-6. After a manual fix, request the configured reviewer. A push alone does not start review.
+Verify and arm the loop, then exercise the first review, as
+[getting started](getting-started.md#verify-and-arm) walks through. With pushes off, changes
+requested produce a held fixer, not a broken loop.
 
 ### Choose whether to permit unattended fixer pushes
 
@@ -114,9 +103,7 @@ a kill switch for a worker already running.
 | Drain a queue | `hermes dk drain --loop "<loop-id>" --seat reviewer` | State-changing scheduling request with eligibility rechecks |
 | Enable and verify hooks | `hermes dk arm --loop "<loop-id>" --admin-token "<hook-admin-login>"` | Activates loop hooks and verifies signed pings |
 
-For drain, `--seat reviewer` is the default; `--seat fixer` chooses the fixer queue and
-still respects push policy. `--admin-token` names a mapped login with hook-management
-permission, never a token value. For a deliberate hook pause use the workflow in
+For a deliberate hook pause use the workflow in
 [commands](commands.md), confirm GitHub hook state, and inspect existing runs separately.
 
 ## A loop with no webhook: `ingress sweep`
@@ -265,34 +252,18 @@ List your login (or any account whose PRs you fix yourself) as review-only:
 hermes dk set --loop "<loop-id>" --review-only "<your-login>"
 ```
 
-The reviewer then reviews those PRs like a fixer's. A changes-requested verdict comes back
-to you, and the observer notice says so ("returned to the author"); the fixer never gets a
-turn on them. Automatic adjudication is disabled, but a person may request an advisory ruling with
-`hermes dk escalate --loop "<loop-id>" --pr N` after a verdict; the loop never merges a review-only PR, and pushes to one only when
-`review_only_update` and unattended fixer pushes are both on (a clean merge of the base, under a lease). There is still a verdict cap: `review_only_cap` (default: the loop's `cap`). At the cap the reviewer declines further
-reviews of that PR with nothing spent, says so once per head, and `explain` shows
-`review cap reached`. A maintainer or the operator allows exactly one more verdict on the
-current head with `hermes dk review --loop "<loop-id>" --pr N --another-round`. With
-`review_only_rerequest_grants` on (#2496, off by default), a maintainer's re-request of the
-reviewer on GitHub, from the web or the mobile app, grants that verdict too, under the same rules
-(one per head, and never for a head that already has a verdict); an urgent `granted` notice names
-who granted it, at once, even with a digest set, and the grant takes effect only once that notice
-is recorded delivered. A feed must send it: with none, a muted one, a route the gateway can't
-deliver to (`urgent_route` when set), or an `observer.events` list without `granted`, a re-request grants nothing (`doctor`
-says so). Anything holding a maintainer's token can re-request, so turn it on only when every
-such agent is one you trust to grant a round.
-`review_only_daily` (off by default) caps reviewer turns per local day on review-only PRs;
-it is a separate pool from the reviewer's `daily_turns` (neither spends the other; with both
-set the reviewer may run up to their sum a day, and the reviewer's token budget stays shared).
-Once spent they wait until midnight. Unset, review-only turns count against `daily_turns`. Set both with
-`set --review-only-cap N --review-only-daily N` (0 clears), `init`, `setup` or the settings
-form. Push your
-fix and re-request the reviewer on the PR to get the next review: the reviewer gate
-accepts that request from the PR's own review-only author. `explain` shows `next: author-push`
-while a verdict waits for you (once a person has escalated the head it shows the adjudication
-next-step instead, then the ruling, as its blockers do), and the watchdog never reports a fixer
-stall on these PRs.
-`set --no-review-only` clears the list. A login can't be review-only and also a fixer or a reviewer.
+The reviewer then reviews those PRs like a fixer's, but a changes-requested verdict comes back
+to you and the fixer never gets a turn on them. Their verdict cap, daily cap, re-request grants,
+adjudication and base merges are in [configuration](configuration.md#write-policy-and-attribution)
+(`review_only`, `review_only_cap`, `review_only_rerequest_grants`, `review_only_daily`,
+`review_only_update`). At the cap the reviewer says so once per head, and `explain` shows
+`review cap reached`. With `review_only_rerequest_grants` on, a maintainer's re-request counts from
+the web or the mobile app; turn it on only when you trust every agent that holds a maintainer's
+token. Set the caps with `set --review-only-cap N --review-only-daily N` (0 clears), `init`,
+`setup` or the settings form. Push your fix and re-request the reviewer on the PR to get the next
+review: the reviewer gate accepts that request from the PR's own review-only author. `explain`
+shows `next: author-push` while a verdict waits for you (once a person has escalated the head it
+shows the adjudication next-step instead, then the ruling, as its blockers do).
 
 ## A loop that only reviews
 
@@ -412,8 +383,9 @@ display attribution, not proof of authorship; receipts and the run ledger establ
 The reviewer prompt grades findings P0–P3 and separates **blocks** from **issue**.
 P0/P1, regressions, silent data loss, wrong-seat dispatch, false safety greens, and a
 build/test broken by the change block and require REQUEST_CHANGES. Other real findings
-(usually P2/P3) belong under **Issues to file**, with suggested issue titles, and need
-not consume another round: this heading does not automatically create GitHub issues.
+(usually P2/P3) need not consume another round: the reviewer files them as issues itself and
+lists them under **Issues filed**, and lists only the ones the broker refused under **Issues to
+file**, with suggested titles ([issues](issues.md#issues-the-reviewer-files)).
 Every finding needs `file:line` and observed verification evidence. Only APPROVE or
 REQUEST_CHANGES is a valid review verdict; a comment-only review cannot advance the loop.
 Missing offline dependencies or insufficient sandbox build space are environment notes,
@@ -543,40 +515,24 @@ could not be written), no notice is sent, and neither `explain` nor `retry` coun
 even if its row could not be withdrawn (#2670), and the run fails. When the POST's outcome is
 unknown, `explain` names the decline and says so (#2036): the reason may not be on the PR.
 
-By default the watchdog sweep notices a red check, so a CI-fix turn or a `main_red` notice
-can wait up to a sweep interval. With `ci_webhook` on (#681), GitHub's `check_suite` event
-does it when the run finishes: the host re-reads that commit's checks and runs the sweep's own
-passes for it alone, and wakes a review held for CI at that head. Green after a CI fix with
-no review turn at that head at all (its review request was lost), it delivers the request to the
-reviewer gate, as the sweep does for one that started no review. A suite that finishes while
-a sweep is running is noted, and that sweep acts on it before it ends, including one noted
-while it is acting. The sweep stays the backstop for a delivery that never arrives.
+By default the watchdog sweep notices a red check and a maintainer's reply to the issue fixer, so
+a CI-fix turn or a `main_red` notice can wait up to a sweep interval. With `ci_webhook` or
+`comment_webhook` on, GitHub's event acts when it arrives instead, and the sweep stays the backstop
+for a delivery that never arrives.
 
-Likewise a maintainer's reply to the issue fixer's comment or ask waits for the sweep (#663)
-unless `comment_webhook` is on (#680): then GitHub's `issue_comment` event queues the next fix
-turn when the reply is posted, on the same terms. The sweep stays the backstop.
+The sweep does not watch the base's protection: a change to it is otherwise seen only by `doctor`.
+With `protection_webhook` on, a rule change is read when GitHub reports it, but a missing event,
+or an organization ruleset that sends none, goes unseen until `doctor` runs, so `doctor` stays the
+check of record. What each one does: [configuration](configuration.md#write-policy-and-attribution).
 
-A change to the base's protection is otherwise seen only by `doctor`. With `protection_webhook`
-on (#683), GitHub's `branch_protection_rule` and `repository_ruleset` events re-read the base's
-protection when a rule changes, and an urgent `protection` notice names any check the loop
-expects that the base no longer requires: a check in `required_checks`, or `diaktoros/review`
-when the loop posts it. A rule created or deleted on another branch reads nothing when its
-`changes` is empty or absent; any other change (a non-empty `changes`, an edited rule, or an
-unknown or missing action) is always read, since it may have narrowed the rule off the base
-(#2030, #2672). `doctor` stays the check of record, for organization rulesets too, which may send
-no repository event.
-
-CI fixes have their own budget, `ci_fix_cap` CI-fix turns per PR (default 3, across its
-heads), outside the reviewer's verdict cap (#539). A red head goes to the fixer first,
-whether or not `review_after_ci` is on (#579): the reviewer's turn is held and its CI-fix turn queued at once, so no
-review verdict is spent on code that does not build. Once the budget is spent, or the head's
-CI-fix turn ended without a new head, the review waits for you (#1110): it starts once the
-checks pass at that head (a re-run) or a new head is pushed, and the `ci_failed` notice says
-so. While the fixer has a red head, the watchdog does not call the reviewer's silence a stall. The first review after any CI-fix commits
-is shown them, with the test files each changed, and blocks one that weakened, skipped or
-removed a test. `explain` shows `CI fixes N/CAP`. Normal fixer capacity, pacing, checks and
-push safety still apply. See [configuration](configuration.md#write-policy-and-attribution)
-for `fix_ci` and [observer](observer.md#events-and-meaning) for the `ci_failed` notice.
+CI fixes have their own budget, `ci_fix_cap`, outside the reviewer's verdict cap; a red head goes
+to the fixer first, and once the budget is spent the review waits for you, as the `fix_ci` and
+`ci_fix_cap` rows in [configuration](configuration.md#write-policy-and-attribution) say. The review
+also waits for you when the head's CI-fix turn ended without a new head. While the fixer has a red
+head, the watchdog does not call the reviewer's silence a stall. The first review after any CI-fix
+commits is shown them, with the test files each changed, and blocks one that weakened, skipped or
+removed a test. `explain` shows `CI fixes N/CAP`. Normal fixer capacity, pacing, checks and push
+safety still apply. See [observer](observer.md#events-and-meaning) for the `ci_failed` notice.
 
 #### Infrastructure failures on a PR
 
@@ -627,11 +583,6 @@ Each failed job is one `ci_failed` notice, keyed by the job, naming the step it 
 who acts next, and a stalled or uncertain rerun is one more; the worker's held line and `explain`
 say the same. A new head starts over.
 
-Fixer answers
-are published as a bounded PR comment before a fresh review request; a final model
-summary is not a receipt. At the cap, adjudication records `ACCEPT`, `REJECT` or `RESPEC`.
-A ruling is not a merge and does not grant permission to blindly resume the old loop.
-
 ## Credential files: one per account
 
 Each GitHub login maps to its own nonempty private credential file readable by the gateway user:
@@ -639,30 +590,13 @@ a PAT, or a GitHub App's private key (see [GitHub Apps](github-apps.md)). A loop
 Apps needs no PAT files.
 Reviewer/fixer writes use their own identities; read/control identity is separate. A
 profile name does not establish GitHub identity: the broker checks the token principal.
-See [accounts](accounts.md) for separation, least privilege and rotation.
-
-```bash
-hermes dk set --loop "<loop-id>" --token "<github-login>=<absolute-token-file>"
-```
-
-`--token` maps a login to a path (repeatable), not to literal token contents. Never paste
-credentials into commands, chats, issues, profiles or diagnostic reports.
+Storing the files, mapping them with `set --token` and rotating them: [accounts](accounts.md).
 
 ## Token scopes by role
 
-| Role | Needed capabilities |
-| --- | --- |
-| Read/control | Read repository contents, PRs, reviews, issues, hook state, check runs and commit statuses |
-| Hook administrator | Inspect/create/activate/delete repository webhooks |
-| Reviewer | Submit PR reviews; read contents |
-| Fixer | Write contents, PR comments and review requests; open PRs; issues write for issue comments |
-| Triage | Issues write for labels and optional comments |
-| Adjudicator with comment identity | Post PR conversation comments |
-
-Fine-grained permissions commonly include Contents, Pull requests, Issues, Webhooks, Checks and Commit statuses
-at the level appropriate to these operations; classic `repo` tokens bundle broad access.
-Use [accounts](accounts.md) for details. File-mode checks cannot establish GitHub scopes,
-repository access, expiry, SSO approval or identity. Do not use the read token as triage writer.
+Each role's permissions are in [accounts](accounts.md#choose-pat-type-and-permissions). The
+read/control token also reads issues: a PR hold is read from issue events and comments
+([Holding one PR](#holding-one-pr)).
 
 ## Preflight: `doctor`
 
@@ -671,9 +605,8 @@ hermes dk doctor --loop "<loop-id>"
 hermes dk doctor --loop "<loop-id>" --repair
 ```
 
-Inspect the first report before mutating anything. `--repair` permits local route/shim
-restoration from recorded installation intent, not general credential, GitHub, or run
-recovery. Follow the specific remedy for observer destination mismatches. A push-policy
+Inspect the first report before mutating anything. [`--repair`](commands.md#doctor) restores
+local routes and shims, not general credential, GitHub, or run recovery. Follow the specific remedy for observer destination mismatches. A push-policy
 warning is expected if you intentionally keep pushes off.
 
 ## Verifying the isolated setup: `selftest`
@@ -684,27 +617,18 @@ hermes dk selftest --loop "<loop-id>" --pr "<pr-number>"
 hermes dk selftest --loop "<loop-id>" --pr "<pr-number>" --live-turn
 ```
 
-`--no-model` skips the tiny real completion while checking containment/runtime.
-`--pr` adds a dry-run reviewer authorization check against that live PR. `--live-turn`
-requires a PR and runs a real isolated reviewer conversation, printing rather than
-posting its verdict; model/build costs may apply.
-
-The private `$HERMES_HOME/diaktoros-runtime.json` must be mode `0600`. It supplies
-launcher settings; seat models resolve from the configured Hermes profiles. Selftest
-success is not assurance that every build fits the sandbox or later write remains eligible.
-See [configuration](configuration.md) for runtime keys and [troubleshooting](troubleshooting.md)
+What each stage checks and costs: [commands](commands.md#selftest). Selftest success is not
+assurance that every build fits the sandbox or later write remains eligible. See
+[configuration](configuration.md) for runtime keys and [troubleshooting](troubleshooting.md)
 when doctor and selftest disagree.
 
 ## Sandbox size caps: the two writable mounts
 
-Checkout and scratch are independently bounded; Rust dependency prefetch also has a
-host crate-cache limit. Relevant gateway-environment overrides are
-`DIAKTOROS_CHECKOUT_SIZE_GIB`, `DIAKTOROS_SCRATCH_SIZE_GIB` and
-`DIAKTOROS_CRATE_CACHE_GIB`. Consult [configuration](configuration.md) for defaults,
-units and accepted bounds. Set them in the **gateway launch environment**, not only
-the shell running selftest, and restart/reload through your normal service procedure.
-Production workers inherit them. Raising a cap increases disk exposure, not network
-permission; verify a fresh turn and the actual filesystem failure before increasing it.
+Checkout and scratch are independently bounded, and Rust dependency prefetch has a host
+crate-cache limit. The variables, their defaults and where to set them (the gateway's launch
+environment, then a restart) are in [configuration](configuration.md#environment-overrides).
+Raising a cap increases disk exposure, not network permission; verify a fresh turn and the
+actual filesystem failure before increasing it.
 
 ## The loop stops with RealHomeError or RealNetworkError
 
@@ -744,12 +668,9 @@ hermes dk trace --loop "<loop-id>" --delivery "<delivery-id>" --admin-token "<ho
 hermes dk trace --loop "<loop-id>" --payload "<payload-json-file>" --event pull_request_review --route "<fixer-route>"
 ```
 
-The two sources are alternatives. `--delivery` selects a numeric hook-delivery ID or
-`X-GitHub-Delivery` GUID; `--admin-token` chooses a mapped login able to read deliveries.
-`--payload` reads a local JSON object; `--event` names the event it was (`pull_request`,
-`pull_request_review` or `issues`; by default it is read from the payload); `--route` selects the destination. Trace runs the actual gate
-on a copied home without production writes or model launch. It uses **current** facts,
-not a historical reconstruction. An `issues` delivery replays through the triage gate.
+Trace runs the actual gate on a copied home without production writes or model launch; its
+flags are in [commands](commands.md#trace). It uses **current** facts, not a historical
+reconstruction. An `issues` delivery replays through the triage gate.
 
 ## Pacing: usage windows and daily caps
 
@@ -764,18 +685,13 @@ notice, and spend no retry. The signature is matched in the failed turn's own ou
 only after a turn that ran and failed that way (a turn that wrote is never parked), and the
 window's length is a guess, not the provider's reset time. A bare 429 with no reset time is still
 an ordinary failure on its own.
-A run of provider errors holds the account the same way (#1155). A turn that exits non-zero
-counts as a provider failure when the inference proxy recorded an HTTP error from the provider
-(`HTTP 4xx/5xx: …`, a bare 429 included) or an upstream it couldn't reach. The proxy's own
-refusals (`proxy refused: …`) never count. After `provider_breaker_failures` of them in a row on
-one account (default 3, 0 = off), the account is held: `held: <seat> provider unavailable (3 turns
-in a row: HTTP 400: …)`. The run that trips it spends no retry, though the ones before it did.
-Any other failure of a turn that ran ends the run of them, and a success clears it; a turn that
-never reached the provider (a launch or staging failure, a budget kill) leaves the count as it
-is. Once tripped, the first provider
-failure after the hold lapses holds it again at once, for a doubled window. The proxy keeps the
-turn's **last** provider error, so a turn that recovered from one error and then failed for
-another reason still counts.
+A run of provider errors holds the account the same way, after `provider_breaker_failures` turns
+in a row on one account; what counts and what resets the count are in that setting's row in
+[configuration](configuration.md#write-policy-and-attribution). A tripped account reads `held:
+<seat> provider unavailable (3 turns in a row: HTTP 400: …)`. The run that trips it spends no
+retry, though the ones before it did. Once tripped, the first provider failure after the hold
+lapses holds it again at once, for a doubled window. The proxy keeps the turn's **last** provider
+error, so a turn that recovered from one error and then failed for another reason still counts.
 To reopen an account by hand, for example after switching the seat's model, run
 `hermes dk retry --loop <id> --seat <seat> --clear-hold` (see [retry](commands.md#retry)).
 A held run's next step in `status` and `explain` gives its recorded recheck by the clock as well
@@ -783,7 +699,7 @@ as in seconds, and names that command for a closed account, or the cap setting t
 daily cap (#619). The observer's `held` notice names the same remedy.
 Daily caps reset at local midnight; zero removes the cap. An armed scheduling path must
 still resume work. Status shows reviewer/fixer daily counts and every closed usage window held for the reviewer, fixer, adjudicator or triage profile (a triage seat's window is listed too, though triage has no daily counts there); `triage --loop` shows triage settings.
-Issue fixes have concurrency one, their own daily cap (`triage.fix_daily_turns`, default 10, and issue fixes are always capped), and the fixer's turn budget (else the loop's, #2754). Raising
+Issue fixes have their own limits ([issues](issues.md#caps-and-costs)). Raising
 concurrency increases aggregate model/storage use, not individual turn speed.
 
 ## Issue triage
@@ -828,12 +744,9 @@ watchdog sends it to the observer feed only with `observer.weekly_report` set (a
 
 ## When a gate crashes or runs out of time
 
-Gate failures are separate from model failures. The watchdog records/reports crashes,
-budget exhaustion and failed-read deliveries and may safely re-drive eligible failures.
-Paused loops are not re-driven; unknown hook state fails closed. Resolve the actual
-read/runtime/route error first; inspect gateway logs and delivery responses before
-redelivery, and check for ambiguous runs/writes. See
-[gate troubleshooting](troubleshooting.md#a-gate-crashed-or-timed-out).
+Gate failures are separate from model failures, and unknown hook state fails closed. What the
+watchdog re-drives and what to inspect first: [gate
+troubleshooting](troubleshooting.md#a-gate-crashed-or-timed-out).
 
 ## When the host refuses a loop config
 
@@ -917,8 +830,8 @@ and sends no refusal notice until you move it aside.
 
 ## When an isolated run fails
 
-The host commits durable work and launch intent before spawning. Unique
-repo/number/head/seat/turn keys deduplicate deliveries. The supervisor SQLite ledger is
+The host commits durable work and launch intent before spawning, and deduplicates deliveries by
+key ([security](security.md#ledger-and-ambiguous-outcomes)). The supervisor SQLite ledger is
 `$HERMES_HOME/state/diaktoros-runs.sqlite`; **it is safety state, not disposable cache**.
 Worker stderr is beside it in `.workers.log`, with bounded rotation. Each time a run is parked
 in `waiting`, the worker adds one line there saying when, which run (repo, PR, short head, seat,
@@ -950,14 +863,9 @@ with a nudge to publish. If that attempt also exits without calling the broker, 
 for operator review. This is not a retry path for a denied or uncertain write.
 
 Before that happens, a reviewer or fixer turn is nudged from five steps before its step cap
-(`seats.<seat>.max_steps`) to submit what it has verified and put the rest under
-`Not verified:` (#554). The nudge is a host-written message appended to every model request from
-there to the cap. It never enters the agent's own history, so the host adds it to each request
-again; one copy on one request was gone by the next (#1789). A turn that finishes early never
-sees it. It cannot
-save a turn whose budget (wall clock) runs out, and it is not sent to an adjudicator or triage
-turn. An unpublished exit that is retried is separate: its retry's prompt opens with the
-publish nudge above.
+to submit what it has verified ([`seats.<seat>.max_steps`](configuration.md#capacity-and-pacing)).
+An unpublished exit that is retried is separate: its retry's prompt opens with the publish nudge
+above.
 
 Write-ahead evidence, not exit code, decides replay safety. Review claims, push intents,
 rulings, answers, triage results and issue-fix records may prohibit replay even if a
@@ -1077,7 +985,8 @@ the base, or a check that never ran, is still caught by the regular sweep. One c
 time and stops after about five minutes (half the watchdog's GitHub budget); a merge after that
 starts another.
 
-A PR that opens behind is brought up to date before its first review (#3015): the reviewer gate hands it to `watchdog.py --loop <id> --open-behind <pr>:<head>`, started detached, which makes the same merge (`update_behind`, or `review_only_update` for a review-only PR) and then asks for the review at the PR's new head. Its stderr is discarded; what it says (a merge that failed, a review it could not ask for) is in the loop's `watchdog.log`, on lines starting `open-behind:`. `docs/configuration.md` (`update_behind`) has the rules.
+A PR that opens behind is brought up to date before its first review, as the `update_behind` row
+in [configuration](configuration.md#write-policy-and-attribution) says. That step's stderr is discarded; what it says (a merge that failed, a review it could not ask for) is in the loop's `watchdog.log`, on lines starting `open-behind:`.
 
 The loop does not resolve, and hands to you instead (the run ends `failed` with
 `conflict needs a person: …`):
@@ -1208,8 +1117,7 @@ A `migrate` that dies leaves the marker. The install stays paused, because its r
 half moved, and the watchdog says so until you run `migrate` again, which finishes the job.
 A marker that cannot be read or parsed also keeps the install paused; it is not safe to
 remove it as stale by guesswork. Inspect the filesystem and migration state, then rerun
-`migrate` to recover through the supported workflow. During the pause gates defer deliveries
-for later re-drive, workers claim no new runs, and the watchdog skips its sweep.
+`migrate` to recover through the supported workflow.
 
 ### Renaming a loop
 
@@ -1235,8 +1143,7 @@ It's refused while one of the loop's runs is in flight or uncertain. Then, in th
    id. The new loop file is written and the old one removed.
 4. Each old route is removed once every hook that pointed at it has answered on the new one.
 
-`--admin-token` names the mapped login whose credential may edit the repo hooks (a token, or a
-GitHub App with Webhooks: Read and write), as for `apply --hooks`. Running it again after it finished is a no-op.
+Its flags are in [commands](commands.md#migrate). Running it again after it finished is a no-op.
 
 ## The Desktop page
 
@@ -1253,10 +1160,8 @@ file that won't load and may name it, or a second loop file for it) gets a **Con
 warning at the top of the page, not here: see
 [a refused loop config](#when-the-host-refuses-a-loop-config). The pane has no mutation controls, row links, toasts or auto-navigation.
 It shares the page's validated `/now` React Query key and 30-second polling/freshness configuration,
-not a separate polling mechanism. A shared authenticated invalidation socket now
-accelerates REST refreshes after local ledger/state/config changes; the existing
-polling remains the fallback on OAuth, disconnected or unsupported sockets. Events
-carry no view data and never turn an unavailable read into verified empty. Last-good timestamps, loading, unavailable,
+not a separate polling mechanism; an invalidation socket speeds refreshes where it can, with
+polling as the fallback ([security](security.md#scoped-write-policy)). Last-good timestamps, loading, unavailable,
 verified-empty and stale disclosures remain visible; missing ledgers are unavailable, not empty.
 Successful reads expire after 60 seconds even if refresh hangs or the wall clock moves backward.
 Run reasons describe the recorded state, not new remedies inferred by the pane. Use the page for
@@ -1287,7 +1192,7 @@ The page shows:
   state it read back. A run that may have written (an uncertain run, or one with a receipt, push
   intent or ruling on record) has no button: inspect the PR and reconcile from the CLI. A moved
   head is refused rather than retried, and a fixer run is only offered while unattended fixer
-  pushes are on, with the command that turns them on as its hover reason..
+  pushes are on, with the command that turns them on as its hover reason.
 - **Local loop records:** bounded local artifacts for the selected loop, served by
   `GET /records?loop=...` with no GitHub calls or mutations:
   - **Unresolved gate failures:** recorded failures to finish (including repository-matched
@@ -1343,43 +1248,28 @@ It refreshes every 30–60 seconds. Both halves ship **off**:
 2. **The Desktop half:** turn on **Diaktoros** under **Capabilities → Plugins**.
 
 The backend (`dashboard/plugin_api.py`, mounted at `/api/plugins/diaktoros/` behind the
-gateway's own auth) has ten GET routes: `loops`, `stats`, `now`, `overview`, `pr`, `health`, `settings`, `hooks`, `actions` and `records`.
+gateway's own auth) has eleven GET routes: `loops`, `stats`, `now`, `overview`, `pr`, `health`, `settings`, `deps`, `hooks`, `actions` and `records`.
 They read the loop's config, the run ledger and — for `health` — the installation's own files,
 without mutating loop state. `settings` returns the plugin form's schema and effective values plus
 each loop's effective seats, budgets and flags, so the Desktop form can render what a loop runs
 as without applying anything; a token field is a path and the file is never opened.
-Its ledger write is `POST /retry` with `{loop, pr, seat, head}`, the Retry button's confirmation:
-it re-reads the ledger, runs the same `retry_action` / `Supervisor.retry` path `hermes dk retry`
-runs, answers 409 with the host's own reason for anything that retry refuses (including a head
-that moved since the operator confirmed), and never calls GitHub or reads a token. `head` is a
-7–40 hex SHA; a triage run, which the ledger records at the word `issue` rather than a commit,
-is confirmed with exactly `issue` — accepted on an issue seat only, matched exactly (#1696).
+Its one ledger write is `POST /retry` with `{loop, pr, seat, head}`, the Retry button's
+confirmation; how it re-reads the ledger and what it refuses are in
+[security](security.md#scoped-write-policy).
 For a loop whose events arrive through the GitHub App's webhook (`ingress: app-webhook`),
 `GET /hooks` reads the host's pause flag instead, calls no GitHub API and offers no control:
-pause or resume it on the host with `hermes dk arm`. Otherwise `GET /hooks?loop=<id>` reads GitHub using `arm`'s default token resolution (the loop's
-mapped reader login, which must have hook-admin permission), returning armed, paused or unknown. Missing, mixed or
-unreadable hooks never mean paused. Eligibility is direction-specific: a complete, verified
-owned all-active set offers **Pause** even with wrong event/content type, URL slash or route
-binding; its public reason explicitly warns that wiring needs repair. Here armed describes
-observed hook activity, not healthy delivery or wake readiness. A paused miswired set does not
-offer **Resume** until its wiring is repaired. Only a fresh, eligible read offers a control.
-`POST /hooks` takes `{loop, action, confirmation}` (`action` is `pause` or `resume`). The
-confirmation names the loop and consequences; the host re-reads loop identity, route targets
-and hook identity/wiring/state, rejecting a stale confirmation with 409. It calls the same
-`arm_action.perform` as `hermes dk arm --pause` / `hermes dk arm`, including resume ping,
-and reads back the resulting state. A partial action is not rollback or success: the answer
-reports the observed state with `ok:false` and withholds controls until a fresh read.
-Pausing stops webhook delivery, not turns already running. Sweeps may still recover events;
-this is not a global stop or drain. Tokens, paths and raw transport diagnostics never reach
-this UI. Both hook routes use gateway authentication; unlike `health?probe=1`, they are not
-local-only. No merge control exists.
+pause or resume it on the host with `hermes dk arm`. Otherwise `GET /hooks?loop=<id>` reads GitHub
+and `POST /hooks` pauses or resumes the hooks with the same action as `hermes dk arm --pause` /
+`hermes dk arm`, after a confirmation that names the loop and consequences. Only a fresh, eligible
+read offers a control. What each read means, when Pause and Resume are offered, and what a partial
+action reports are in [security](security.md#scoped-write-policy); pausing stops webhook delivery,
+not turns already running. No merge control exists.
 
 ### Confirmed one-shot actions (#644)
 
 The **One-shot actions** panel looks up a PR independently of the live-run table. The panel
-offers **Escalate** for a PR number you enter; Re-review and Drain queue are shown as "host CLI
-only" and can't be chosen. The `/actions` route also accepts a confirmed `cancel` (a PR and an
-optional seat, #1148) that the page does not draw a control for yet. Preview is read-only and returns the host's
+offers **Escalate** for a PR number you enter, and **Cancel runs** for a PR and an optional seat;
+Re-review and Drain queue are shown as "host CLI only" and can't be chosen. Preview is read-only and returns the host's
 per-target eligibility; the page never infers it from a run state.
 
 `GET /actions?loop=<id>&action=escalate&pr=<n>` returns an opaque confirmation bound to
@@ -1420,54 +1310,32 @@ marker. Verified means parked awaiting adjudication, **not** a completed ruling.
 pending is partial; missing/changed/unreadable read-back is unknown. Neither is success, and
 the consumed preview offers no follow-up control without another safe read.
 
-**Re-review and Drain are currently refused in Desktop.** A re-review would ask the existing
-reviewer gate for a fresh review (not erase a verdict or bypass its cap). Its core entry point
-now runs as a call bound to a confirmed head (#1046), with nothing process-wide changed; the
-page's confirmed control for it is a follow-up. A drain
-would start queued work for a seat and may lead to GitHub writes. Its core entry point now
-binds the confirmed queue snapshot (#1047: if the seat's queue changed, nothing starts) and
-reports each queued run's outcome; the page's control for it is a follow-up too. It reports a
-run as started only when the gate acknowledged that drain's claim, naming the run (#1417). A
-gate that started no run of its own says why (a refusal, a hold, or a run another event had
-already armed at that head), and the drain reports that reason as not started and puts an entry
-the gate left back in the queue unclaimed. The gate writes its answer only once it has
-finished all its work, and an answer from a delivery that did not complete (a GitHub read that
-failed before or after the answer, also the merge-check refresh a decline makes, or a crash,
-timeout or stop) is not settled: the gateway saves that delivery for the watchdog to re-drive,
-and the re-drive may still start the request, so the drain reports it as uncertain, naming the
-failed read, and marks a claim the gate left queued an unverified POST instead of handing it back. The re-drive that settles clears that mark: a decline puts the entry back as it was before the claim, a scheduled turn drops it, and a newer request that replaced the mark is left alone; a re-drive that fails again keeps it for manual reconciliation. The re-drive's answer and the drain's record of the mark are checked under one lock, so whichever comes second applies the answer. A settled answer whose queue write fails is kept, and the watchdog's sweep applies it; an answer that cannot be written at all stays owed, so the watchdog re-drives the delivery again. A record whose mark has left the queue, for instance after it was reconciled by hand, is dropped by the sweep; a queue or record file that cannot be read is never taken for an empty one, so nothing is dropped or rewritten until it reads. A request the route accepted with no answer from the
-gate is reported as not started, with what the queue says now, and a claim it left queued is
-marked an unverified POST. An acknowledged start whose run id could not be read is uncertain. The watchdog's sweep and `hermes dk drain` send no claim, so they still
-read a start from the queue entry leaving the queue. These are disclosed refusals, not
-inert buttons or weaker gates. The CLI still calls those core entry points through the shared
-host owner; `review --another-round` remains CLI-only. CLI drain exits 0 when the watchdog script returned, and prints that
-queue and run outcomes are unconfirmed. That code does not prove the sweep covered the queue:
-the script also returns normally when a migration holds the install, when hooks are paused or
-unreadable, or when its own budget ran out (it prints a line saying so first), so read the
-output. Exit 2 is refused input: an unknown seat, a loop file `--loop` cannot load (it prints
-`no such loop: ...`), or a budget that escaped the script. Exit 1 is only the script refusing a
-loop that loaded a moment earlier and then failed to load again. Running `scripts/watchdog.py
---drain` directly differs: with an explicit `--loop <id>`, a refused loop file exits 1; without
-`--loop`, a refused file is only named on stderr (`not drained: ConfigError`), the other loops
-still drain and the exit is 0, so 0 does not rule out a refused file. A spent budget there prints
-its line and exits 0. Inspect `explain`
-and the queue before asking again. Escalation also refuses corrupt marker stores and unknown
-ledger outcomes through either caller. No action grants merge authority.
+**Re-review and Drain are currently refused in Desktop.** Their core entry points, and how a
+drain reports a start, a decline and an unsettled answer, are in
+[security](security.md#scoped-write-policy); the marks a drain leaves are in
+`drain-acks.json` ([configuration](configuration.md#state-files)). A re-drive that fails again
+keeps a mark for manual reconciliation, and a queue or record file that cannot be read is never
+taken for an empty one, so nothing is dropped or rewritten until it reads. A request the route
+accepted with no answer from the gate is reported as not started, with what the queue says now,
+and a claim it left queued is marked an unverified POST. An acknowledged start whose run id could
+not be read is uncertain. The watchdog's sweep and `hermes dk drain` send no claim, so they still
+read a start from the queue entry leaving the queue. `review --another-round` remains CLI-only.
 
-`health?probe=1` also reads a credential: the loop's own tokens, to read GitHub for
-the hook, expiry and scope checks the offline pass leaves unprobed. It is refused unless the caller
-is on this machine — a non-loopback peer, or any forwarding header at all (`Forwarded`,
-any `X-Forwarded-*` such as `-For`, `-Host` or `-Proto`, and `X-Real-IP`; present is what counts, so an empty one refuses
-too) gets 403 — because the dashboard is the surface Caddy exposes off-host. Desktop then
-requests validated offline health for that loop and discloses “GitHub not probed from this
-caller”. A transport failure also falls back, labeled “GitHub probe unavailable”
-(not evidence of a GitHub outage), and so does an HTTP error whose body is not brace-delimited,
-such as a proxy's HTML 503 or a JSON array, since the page reads a status only from an error body
-that starts with `{` and ends with `}`, parsed or not (#2470, #2538); an HTTP 503
-with a brace-delimited body falls back labeled “Probed health read failed (HTTP 503)”, which names no origin: the route maps any unexpected error in the probed read
-(local or network) to 503, and a proxy can return one too. Offline results show local checks only; unprobed checks are
-not passing. If both reads fail, the panel shows unavailable or retains last-good data with a
-bounded failure disclosure. Refresh GitHub explicitly retries the probe first. The stable
-per-loop ten-minute cache has no automatic retries, polling or socket invalidation; see
-[Desktop read diagnostics](desktop-read-diagnostics.md). GitHub-side numbers stay with
-`stats --github`.
+CLI drain exits 0 when the watchdog script returned, and prints that queue and run outcomes are
+unconfirmed. That code does not prove the sweep covered the queue: the script also returns
+normally when a migration holds the install, when hooks are paused or unreadable, or when its own
+budget ran out (it prints a line saying so first), so read the output. Exit 2 is refused input:
+an unknown seat, a loop file `--loop` cannot load (it prints `no such loop: ...`), or a budget that
+escaped the script. Exit 1 is only the script refusing a loop that loaded a moment earlier and
+then failed to load again. Running `scripts/watchdog.py --drain` directly differs: with an explicit
+`--loop <id>`, a refused loop file exits 1; without `--loop`, a refused file is only named on
+stderr (`not drained: ConfigError`), the other loops still drain and the exit is 0, so 0 does not
+rule out a refused file. A spent budget there prints its line and exits 0. Inspect `explain` and
+the queue before asking again. Escalation also refuses corrupt marker stores and unknown ledger
+outcomes through either caller. No action grants merge authority.
+
+`health?probe=1` also reads a credential (the loop's own tokens) and is refused unless the caller
+is on this machine; Desktop then falls back to offline health and says why, including when an
+error body is not brace-delimited. The fallbacks, labels and cache are in [Desktop read
+diagnostics](desktop-read-diagnostics.md) and [security](security.md#scoped-write-policy).
+GitHub-side numbers stay with `stats --github`.

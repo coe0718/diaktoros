@@ -30,9 +30,7 @@ that no GitHub write happened.** Never delete safety state to bypass a refusal.
 - [Behind PRs](#an-approved-pr-fell-behind-and-was-reviewed-again)
 - [Escalation evidence](#still-stuck)
 
-Replace quoted angle-bracket placeholders, including brackets, with your values.
-`--loop` selects the saved loop ID; `--pr` selects a numeric PR number (issue number for
-issue-run retry). `--admin-token` names an already mapped login, never a secret.
+Placeholders and the shared flags work as [commands](commands.md#conventions-and-shared-option-rules) describes.
 
 ## First, three commands
 
@@ -45,19 +43,16 @@ hermes dk trace --loop "<loop-id>" --delivery "<delivery-id>" --admin-token "<ho
 | Check | Question answered | Limit |
 | --- | --- | --- |
 | Doctor | Is the install wired correctly? | Credential-file checks do not prove token scopes |
-| Explain | Why is this PR not moving now? | PRs only; depends on readable live state |
+| Explain | Why is this PR not moving now? | Full detail for PRs only; depends on readable live state |
 | Trace | What would this delivery do now? | Copied-home gate dry run; not original-time reconstruction; `issues` replays the triage gate |
 
-Trace's `--delivery` takes numeric delivery ID or `X-GitHub-Delivery` GUID; hook-admin
-permission may be needed to retrieve it. A local payload is an alternative:
+A local payload is an alternative to a delivery ID ([trace's flags](commands.md#trace)):
 
 ```bash
 hermes dk trace --loop "<loop-id>" --payload "<payload-json-file>" --event pull_request --route "<reviewer-route>"
 ```
 
-`--payload` is a JSON-object file, `--event` names the event (`pull_request`,
-`pull_request_review` or `issues`; by default read from the payload), and `--route` selects the intended route. None of these trace
-examples starts a production model or writes GitHub. Use status for local queues/runs:
+None of these trace examples starts a production model or writes GitHub. Use status for local queues/runs:
 
 ```bash
 hermes dk status --loop "<loop-id>"
@@ -123,11 +118,9 @@ hermes dk fixer-push --loop "<loop-id>" --enable --acknowledge-pr-race
 hermes dk drain --loop "<loop-id>" --seat fixer
 ```
 
-`--enable` authorizes host policy; `--acknowledge-pr-race` accepts non-atomic PR metadata
-versus ref publication, **not GitHub owner consent**. `--seat fixer` selects that queue;
-drain rechecks live eligibility and cannot override quarantine or cap. Existing queue
-holds can start after opt-in; a ledgered policy-cancelled run needs operator retry after
-opt-in, not redelivery. A fixer turn that started before pushes were turned off cannot
+What the two flags accept, and what happens to held and cancelled runs after opt-in, is in
+[push policy](operations.md#choose-whether-to-permit-unattended-fixer-pushes). Drain rechecks
+live eligibility and cannot override quarantine or cap. A fixer turn that started before pushes were turned off cannot
 publish either; `explain` names its recovery by the run ledger: a run `retry` offers (failed,
 policy-cancelled) is re-armed by `hermes dk retry --loop "<loop-id>" --pr N --seat fixer`
 once it has ended without a push; a run that may have written (uncertain) is reconciled
@@ -159,8 +152,8 @@ permission. Do not treat a failed broker push as a harmless retryable model fail
   supersede a queued adjudication.
 - Failed/uncertain turn: follow run recovery below. Do not reset the marker to force
   another ruling. ACCEPT/REJECT/RESPEC never automatically merges the PR. With
-  `adjudicator_approves` on, an ACCEPT is approved and its change request dismissed once
-  the required checks are green; `ready` then lists it for you to merge.
+  `adjudicator_approves` on, `ready` lists an approved ACCEPT for you to merge
+  ([configuration](configuration.md#write-policy-and-attribution)).
 
 ## Runtime file problems
 
@@ -180,7 +173,6 @@ Both gateway and CLI must address the same home. Never place credentials in this
 hermes dk selftest --loop "<loop-id>" --no-model
 ```
 
-`--no-model` skips the tiny paid completion but still exercises containment/runtime.
 A missing runtime can prevent enqueue entirely; a worker spawn failure after commit
 can instead leave a pending row. Determine which before asking GitHub to redeliver.
 After fixing the runtime, request scheduling for already queued reviewer work:
@@ -204,16 +196,12 @@ hermes dk selftest --loop "<loop-id>" --pr "<pr-number>"
 hermes dk selftest --loop "<loop-id>" --pr "<pr-number>" --live-turn
 ```
 
-`--pr` adds live reviewer-authorization dry run. `--live-turn` runs a real isolated
-reviewer conversation whose verdict is printed, never posted; model/build costs apply.
-No green local check overrides later live PR eligibility.
+What `--pr` and `--live-turn` add, and what they cost: [commands](commands.md#selftest). No green local check overrides later live PR eligibility.
 
 ## A turn failed, is waiting, or was retried
 
 Read the reason and `retry_at`, not just state. Supervisor details include bounded output
-tail (the ledger's `runs.detail` keeps the last 8 KB of stdout and 2 KB of stderr, redacted;
-the operator notice shows only its last 1200 bytes; see
-[durable state](architecture.md#durable-state-and-recovery)); worker stderr is beside the
+tail (how much is kept and shown: [durable state](architecture.md#durable-state-and-recovery)); worker stderr is beside the
 ledger in `.workers.log` with rotation.
 
 | Reason | Meaning | Action |
@@ -222,7 +210,7 @@ ledger in `.workers.log` with rotation.
 | Retry limit reached | Automatic budget exhausted | Fix cause, then operator retry if write-free |
 | Killed at turn budget | Whole turn exceeded recorded budget | Diagnose build/model time; raise appropriate seat budget before safe retry |
 | `the model provider refused the turn (safety filter: …)` | The seat's model provider refused the request (its safety filter), usually over what the turn was writing or running, such as a probe script around keys or permissions. The provider's own words follow `safety filter:`. The host retries it once, then fails it, since the same diff usually draws the same refusal (#3025) | Re-arm it later with `hermes dk retry --loop ID --pr N --seat SEAT`, or run the seat on another model (its Hermes profile's model). A refusal is never the PR's verdict |
-| `turn exited with status 1`, output tail ends in a plan or summary with "no write" | The agent used its step or model-call cap before writing, or ran long tests until the budget; each retry starts from scratch | Read the tail. A task too large for one turn needs a narrower issue or finding; otherwise raise the seat's `--fixer-max-steps` or turn budget, then `retry`. A reviewer or fixer turn is nudged on every request from five steps before its cap to submit what it has verified (`Not verified:` the rest) — that nudge is the host's last warning, not a substitute for a turn the task does not fit in |
+| `turn exited with status 1`, output tail ends in a plan or summary with "no write" | The agent used its step or model-call cap before writing, or ran long tests until the budget; each retry starts from scratch | Read the tail. A task too large for one turn needs a narrower issue or finding; otherwise raise the seat's `--fixer-max-steps` or turn budget, then `retry`. The host's nudge to submit before the step cap ([`max_steps`](configuration.md#capacity-and-pacing)) is a last warning, not a substitute for a turn the task does not fit in |
 | `turn exited with status 1`, "custom didn't respond" or a timed-out API call, with `[last provider error] upstream unreachable: …` | The host's inference proxy could not connect to the provider: no address of its host answered within 10 s each (#1993). The provider may be fine (a direct `hermes -p <profile> chat` can still work), and the host's network is not: often a dead IPv6 route, where the host has an IPv6 address and route but no IPv6 traffic gets through | Test each address the provider's host resolves to from this machine (IPv6 and IPv4); fix the route or turn IPv6 off on that interface, then `retry` |
 | `claim-time read failed: … [claimant pid …]` | A pending run's reads at its claim failed, then backed off (#1337). The bracket names the process that claimed it: its PID, executable, entry script and the plugin commit it loaded, with `installed …` beside it when that differs | If the bracket shows `installed …`, that process runs code older than the plugin: restart it (a service that loads plugins once at start, such as the gateway). Otherwise fix the read, then `retry` |
 | `claim refused: this process loaded plugin …` in the worker log | A process that loaded the plugin before it was reinstalled found a pending run and left it (#1337): code older than the install never claims, so a worker on the installed code claims it | Restart the process the line names; the run itself needs nothing |
@@ -236,9 +224,7 @@ ledger in `.workers.log` with rotation.
 hermes dk retry --loop "<loop-id>" --pr "<pr-number>" --seat reviewer
 ```
 
-`--seat` restricts the candidate seat; omit to consider eligible problem runs at the
-newest offerable head. Retry resets automatic retry accounting and uses current budget.
-A `failed` state alone does not establish replay safety: host write evidence prohibits
+Which runs `retry` considers is in [operations recovery](operations.md#when-an-isolated-run-fails). A `failed` state alone does not establish replay safety: host write evidence prohibits
 retry even when the process exited unsuccessfully. See [operations recovery](operations.md#when-an-isolated-run-fails).
 
 ## A run says "uncertain"
@@ -258,23 +244,20 @@ the run's head, and the broker audit has no push attempt for that head since the
 run then ends `failed` with that evidence as its error, its seat is freed, and `retry` or the next
 event re-arms it. Anything the sweep can't read, a push the host saw publish, and a PR that
 closed stay held for you to reconcile.
-A review whose POST got an error or no answer is not one of these either (#1927): the host reads
-the PR's reviews back over about three minutes. If the reviewer's review at that head is there,
-the run is confirmed and nothing is posted twice. Each POST's body ends with a hidden comment
-marking that attempt, so an earlier review of the same words, even one GitHub lists late, is
-never taken for it. A read-back by the review's ID that GitHub answers 404 just after the POST is
-tried again for about a minute, then the PR's review list is read for that ID. If none of that
-finds it, the review is never sent again in the turn, since GitHub may list it later: the run
-ends `uncertain`, and once its worker has exited it holds only its PR and head, not a reviewer
-slot. The watchdog reads the PR's reviews again on each sweep. When the review shows up, it
-reads the PR again, as the turn would have: if the PR can't be read whole the run stays held; if it was
+A review whose POST got an error or no answer is not one of these either: the host reads the
+PR's reviews back over about three minutes, and a read-back by the review's ID that GitHub answers
+404 just after the POST is tried again for about a minute, then the PR's review list is read for
+that ID. If none of that finds it, the run ends `uncertain`, holding only its PR and head, and the
+watchdog reads the PR's reviews again on each sweep
+([security](security.md#ledger-and-ambiguous-outcomes)). When the review shows up, it reads the
+PR again, as the turn would have: if the PR can't be read whole the run stays held; if it was
 closed, made a draft, retargeted or moved since the review was claimed, the review is not counted
-and the run ends `failed` for good, as in the turn; otherwise the review's findings are recorded
-(once, even if the sweep is interrupted and repeats it), the run is confirmed (`succeeded`) and
-the PR's merge check refreshed. Once every read has answered without it for 30 minutes, the claim is
-released, the run ends `failed`, and the next event or request at that head starts a fresh
-review. A read that fails starts the 30 minutes again; a review with the attempt's mark in
-another state (dismissed, say) is left for you.
+and the run ends `failed` for good; otherwise the review's findings are recorded (once, even if
+the sweep is interrupted and repeats it), the run is confirmed (`succeeded`) and the PR's merge
+check refreshed. Once every read has answered without it for 30 minutes, the claim is released,
+the run ends `failed`, and the next event or request at that head starts a fresh review. A read that fails starts
+the 30 minutes again; a review with the attempt's mark in another state (dismissed, say) is left
+for you.
 Any other uncertain run keeps its seat's slot in its repo until it is reconciled, so with every
 slot held, other PRs' turns of that seat wait. `explain` of a waiting PR and `status` name the
 uncertain runs that fill the seat, with the reconcile command, and the uncertain notice says
@@ -283,17 +266,9 @@ it has been held and how to settle it, whether or not the seat is full.
 **Action:** preserve evidence, inspect exact external state, establish no worker remains,
 then reconcile. Never retry, redeliver repeatedly, delete locks or reset the ledger.
 
-```bash
-python -m diaktoros.run_supervisor status "<ledger-path>"
-python -m diaktoros.run_supervisor reconcile "<ledger-path>" "<run-id>" --reason "<inspection-summary>" --acknowledge-no-live-worker
-```
-
-Run in the installed module environment or plugin checkout. `<ledger-path>` is the SQLite
-file; `<run-id>` is exact, not PR number. `--reason` records inspection of reviews,
-comments, remote refs, PR creation and review requests (nonempty, at most 512 characters);
-the explicit acknowledgement is mandatory. A live/inaccessible PID or missing launch
-intent blocks release. Reconcile releases the uncertainty
-hold but does not replay the old turn or make it retryable. A new head gets fresh work.
+The commands, what `--reason` must record and what blocks a release are in
+[reconcile an uncertain run](operations.md#reconcile-an-uncertain-run-only-after-inspection).
+Reconcile releases the uncertainty hold but does not replay the old turn or make it retryable.
 Observer uncertainty is different: settle it with `hermes dk observer --settle KEY --delivered` or
 `--not-delivered`; see [observer](observer.md).
 
@@ -331,16 +306,8 @@ so a subscription limit may appear as ordinary failure rather than a timed windo
 
 ## Token and identity refusals
 
-| Symptom | Likely cause | Action |
-| --- | --- | --- |
-| File missing/empty/mode refusal | Mapping or filesystem problem | Correct mapped private path; don't paste token into CLI |
-| Principal mismatch | Token belongs to another login | Replace mapping with that account's own credential |
-| Reader used as writer | Identity boundary violated | Restore separate write principal |
-| 401/403 | Expired token, insufficient scope/access, SSO or hook-admin permission | Inspect actual GitHub refusal and rotate/grant only needed permissions |
-| Missing hook admin mapping | `--admin-token` names unmapped account | Map a private file first, then retry administrative operation |
-
-Doctor file checks alone cannot distinguish scopes, repository selection or SSO.
-See [accounts](accounts.md). The watchdog alerts 401/403 immediately; other outages
+The refusals and their fixes are in [accounts](accounts.md#common-refusals-and-their-fixes).
+Doctor file checks alone cannot distinguish scopes, repository selection or SSO. The watchdog alerts 401/403 immediately; other outages
 need repeated failed sweeps and re-alert on cooldown. Read failure means unknown state,
 never an empty review list or permission to approve.
 
@@ -408,8 +375,7 @@ eligibility before changing caps or deleting anything.
 hermes dk cleanup --loop "<loop-id>" --pr "<pr-number>" --dry-run
 ```
 
-`--pr` limits cleanup to one closed PR; omit to inspect all known closed PRs. `--dry-run`
-prints planned cleanup without deleting. Review allowed roots and artifacts before
+What the flags do is in [commands](commands.md#cleanup). Review allowed roots and artifacts before
 running without it. A `closed` observer notice only says cleanup was attempted.
 Never clean an active work directory or supervisor safety ledger to free space.
 Overrides belong in the gateway environment, not merely selftest's shell; see
@@ -417,12 +383,11 @@ Overrides belong in the gateway environment, not merely selftest's shell; see
 
 ## After `uninstall`, things are left behind
 
-**Cause:** uninstall does not reverse GitHub comments/reviews/commits/PRs, delete credential
-files, erase shared resources owned by another loop, or necessarily purge custom state.
-Administrative hook deletion can fail before local removal.
+**Cause:** uninstall does not reverse GitHub comments/reviews/commits/PRs; what else it leaves
+and how a refused hook deletion stops it are in [commands](commands.md#uninstall).
 **Action:** inspect the exact result and remaining hooks/routes/jobs. Confirm remote
-hook deletion instead of assuming a success-looking local message covers it. Use the
-uninstall options in [commands](commands.md); inspect purge scope before opting in.
+hook deletion instead of assuming a success-looking local message covers it; inspect purge scope
+before opting in.
 Retain safety history needed to reconcile external writes. Do not purge another active
 loop's shared ledger or home.
 
@@ -454,8 +419,7 @@ triage gate. A safe failed pre-write triage run can use:
 hermes dk retry --loop "<loop-id>" --pr "<issue-number>" --seat triage
 ```
 
-Here `--pr` is the issue number; `--seat triage` restricts the retry. Recorded write
-results and uncertain outcomes cannot be re-armed. With the observer's `triaged` event subscribed, every triage result is announced, `nothing` included.
+Which runs can be re-armed is in [issue recovery](issues.md#when-it-doesnt-work). With the observer's `triaged` event subscribed, every triage result is announced, `nothing` included.
 
 ## A fix label was applied and no PR came
 
@@ -475,14 +439,8 @@ use `retry --loop "<loop-id>" --pr "<issue-number>" --seat issue_fixer`; each op
 the same meaning as the triage retry above. An uncertain branch push is not fixed by
 deleting the branch and reapplying the label. If the event was rejected before enqueue,
 only after fixing the prerequisite and confirming no durable/possible write should
-an authorized maintainer reapply the label or redeliver the event. For an intentional
-new attempt blocked by an existing `diaktoros/issue-N` branch, first inspect the
-prior run, branch, PR, comments and review request. Only when that inspection establishes
-a safe new attempt (not an ambiguous or already published result), deliberately remove
-the inspected remote branch so the required absent-ref lease can pass, then reapply the
-label for eligible fresh work or retry an eligible pre-write run. Do not blindly delete
-remote branches: deletion neither erases broker records nor makes recorded work retryable.
-See [issue recovery](issues.md#when-it-doesnt-work).
+an authorized maintainer reapply the label or redeliver the event. For an intentional new attempt blocked by an existing `diaktoros/issue-N` branch,
+follow the inspection steps in [issue recovery](issues.md#when-it-doesnt-work).
 
 ## The loop's posts carry a footer or trailer you did not expect
 
@@ -493,9 +451,8 @@ See [issue recovery](issues.md#when-it-doesnt-work).
 hermes dk set --loop "<loop-id>" --attribution off
 ```
 
-`--attribution off` disables future footer/trailer addition; `on` restores it. Existing
-posts/commits remain. Keep plugin settings consistent before apply. See
-[signing](operations.md#what-the-loop-signs).
+It changes future writes only ([signing](operations.md#what-the-loop-signs)); existing
+posts/commits remain. Keep plugin settings consistent before apply.
 
 ## An approved PR fell behind and was reviewed again
 

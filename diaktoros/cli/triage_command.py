@@ -350,7 +350,7 @@ def cmd_triage(args) -> int:
 def add_triage(sub) -> None:  # noqa: ANN001
     """The ``triage`` subcommand's parser, registered by ``cli.register_cli`` (#676)."""
     triage = sub.add_parser("triage", help="Issue triage for one loop: --enable, --disable, "
-                                           "or show it (#213)")
+                                           "or show it")
     triage.add_argument("--loop", required=True,
                         help="loop id (its config file name; `list` shows them)")
     switch = triage.add_mutually_exclusive_group()
@@ -392,7 +392,7 @@ def add_triage(sub) -> None:  # noqa: ANN001
                              "capped")
     triage.add_argument("--auto-fix-label", action="append", default=None,
                         help="a triage label that hands an issue to the fixer without a "
-                             "maintainer (#232; repeatable; never P0-P2; '' clears the list)")
+                             "maintainer (repeatable; never P0-P2; '' clears the list)")
     triage.add_argument("--auto-fix-daily", type=int, default=None,
                         help="at most this many automatic issue fixes per day (0 = the "
                              f"default, {config.DEFAULT_AUTO_FIX_DAILY})")

@@ -19,6 +19,7 @@ import test_stats as ts  # noqa: E402
 from release_fixture import REPO, TAG, History  # noqa: E402
 from diaktoros import gh, release_notes_text, run_supervisor, selftest  # noqa: E402
 from diaktoros.cli import release_command  # noqa: E402
+from diaktoros.release_notes_public import release as public  # noqa: E402
 from diaktoros.state import ledger  # noqa: E402
 
 LOOP = {"repo": REPO, "id": "w", "fixers": ["fix-bot"], "operator_agents": ["drey-agent"],
@@ -142,7 +143,7 @@ class Command(ts.Ledger):
         redactor.add(secret)
         with mock.patch.object(selftest, "redactor_for", return_value=redactor):
             outputs = {flags: self.run_cli("--since", TAG, *flags)[1]
-                       for flags in ((), ("--format", "json"), ("--announce",))}
+                       for flags in ((), ("--format", "json"), ("--announce",), ("--format", "release"))}
         for flags, text in outputs.items():
             with self.subTest(flags=flags):
                 self.assertNotIn(TOKEN, text)
@@ -196,6 +197,7 @@ class Command(ts.Ledger):
         self.assertNotIn("Draft:", said)
         data = json.loads(self.run_cli("--since", TAG, "--format", "json")[1])
         self.assertEqual(release_notes_text.announce(data), said)
+        self.assertEqual(public(data), self.run_cli("--since", TAG, "--format", "release")[1])
         self.assertEqual(sorted(e["number"] for e in data["pulls"]), [1, 2, 3, 4, 5, 6, 7])
         self.h.unlisted, self.h.unreadable = {1}, {1}
         gapped = self.run_cli("--since", TAG, "--announce")[1]
