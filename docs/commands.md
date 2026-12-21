@@ -57,31 +57,25 @@ name and appears in `list`. PR numbers in examples are illustrative.
 ### Accepted values and effective defaults
 
 These rules supplement the generated tables and apply wherever the option is offered.
-No setting named here is an extra CLI flag.
+No setting named here is an extra CLI flag. Each setting's meaning, range and default is in
+[Configuration](configuration.md).
 
 | Option family | Accepted value and effective default | Behavior / boundary |
 | --- | --- | --- |
-| `--repo`, `--id` | Repository in owner/repository form; id defaults to repository component | `init` rejects leading-dot/path ids. Loader checks one slash, not complete GitHub name syntax; use real repository identifiers. |
-| Profile options | Existing profile name; reviewer/fixer blank until supplied or saved in settings | Names start alphanumeric and use letters, digits, `.`, `_`, `-`; reviewer/fixer profile homes must differ. Adjudicator profile comes from flag, setting, then launch profile. |
+| `--repo`, `--id` | Repository in owner/repository form; id defaults to repository component | `init` rejects leading-dot/path ids. |
+| Profile options | Existing profile name; reviewer/fixer blank until supplied or saved in settings | Adjudicator profile comes from flag, setting, then launch profile. |
 | Login / allowlist options | GitHub login; working-seat allowlists must not be empty | Reviewer/fixer/reader and optional adjudicator comment identity must differ. Live principal checks in selftest/broker establish actual credential principals, not spelling alone (a PAT through `GET /user`; an App through `GET /app` and `GET /users/<slug>[bot]`, since an installation token cannot call `/user`). |
 | Token-file options | File path, not a PAT; absolute paths or `~` paths recommended | Form paths, `set --token` and adjudicator mappings require an owned regular file with no group/other permission bits; symlinks are followed for metadata. `init --token` is checked the same way; doctor/selftest are still required. |
-| `--cap` | Integer >= 2; fresh default 3 | Counts verdicts, not pushes; at cap, adjudication requires an adjudicator route. |
-| Concurrency options | Integer >= 1; fresh default 1 | Reviewer/fixer inherit loop default unless pinned. Above 1 requires a nonblank clone path unless the runtime file exists; validity of the checkout is checked separately. No CLI flag clears a seat override. |
-| `--turn-budget`, per-seat budget options | Integer seconds 60–14400; fresh loop default 900 | Seat override wins; queued rows retain recorded budgets. `retry` uses current seat budget. Prefetch, kill grace and broker drain are outside the model budget. |
-| Daily-turn options | Integer 1–1000; omitted means existing value or no cap; CLI 0 removes cap | Later turns wait for local midnight; applies only to the named seat. |
-| Grace / TTL options | Integer minutes; fresh grace 35, marker grace 60, slot TTL 45, in-flight TTL 10 | Parser enforces integer type but loader has no positive range for these fields. Use positive values; actual slot/stall clocks also cover the seat's whole worst-case turn. |
-| `--base` | Branch string; fresh default `main` | Gates select eligible PR targets; loader does not validate Git ref syntax. |
-| `--clone`, `--root`, `--state-dir` | Local path strings; fresh clone/roots empty, state derived under `$HERMES_HOME/state/diaktoros/` | Roots authorize destructive cleanup of PR-named children; use dedicated directories. Dangerous broad roots are refused. Clone is not a seat's writable shared checkout. |
-| `--host` | HTTP(S) gateway origin, optional port, no path/query/fragment/userinfo | Fresh unset; `init` requires it even without hooks. HTTPS is recommended. Trailing slash stripped. `set` refuses clearing it. |
-| `--skill`, display-name options | String; fresh empty | Skill is a prompt instruction, not installed by this flag. Plugin skill identifier: `diaktoros:review-loop` (a loop that still names `hermes-review-loop:review-loop` is read as the new name). Agent display names are cosmetic, not identities. |
-| `--attribution`, `--comment` | Exactly `on` or `off` | Attribution fresh on; triage comments fresh off. Attribution signs only plugin-mediated writes. |
-| Observer events | Comma-separated, from `opened,handoff,verdict,approved,escalation,ruling,stall,closed,triaged,fixing,fixed,failed,held,conflict,ci_failed,updated,main_red,stale_approval,human_paths,ready_set,protection,ci_declined,main_flaked,granted,retargeted,shadow,config_refused,config_loaded`; blank = all | Unknown names remain stored without a misconfiguration warning. Unknown-only input matches no transitions, so the feed is silent; use the listed names. |
-| Observer digest | Integer minutes; non-positive = per-transition, positive = watchdog-flushed batches | Negative values silently normalize to immediate delivery, not a misconfigured feed. Hand-edited unparseable values do the same; CLI flags require integers. Muting preserves configuration; disabling removes its route but retains delivery history. |
-| Delivery targets | Gateway/Hermes delivery string; observer fresh `telegram`, watchdog fresh `local` | Parser does not enumerate or verify configured destinations. Observer sends notices to another chat; verify privacy first. |
-| `--schedule` | Hermes cron schedule string, e.g. `15m`; init omitted = no cron, setup default `15m` | Delegated to Hermes cron parsing, not independently validated by plugin argparse. One shared watchdog job is reused. |
+| Concurrency options | Integer >= 1; fresh default 1 | No CLI flag clears a seat override. |
+| `--turn-budget`, per-seat budget options | Integer seconds 60–14400; fresh loop default 900 | `retry` uses current seat budget. |
+| Grace / TTL options | Integer minutes | The CLI parser takes integers only. |
+| `--host` | HTTP(S) gateway origin | `set` refuses clearing it. |
+| `--skill`, display-name options | String; fresh empty | Skill is a prompt instruction, not installed by this flag. Plugin skill identifier: `diaktoros:review-loop` (a loop that still names `hermes-review-loop:review-loop` is read as the new name). |
+| Delivery targets | Gateway/Hermes delivery string | Parser does not enumerate or verify configured destinations. Observer sends notices to another chat; verify privacy first. |
+| `--schedule` | Hermes cron schedule string | Delegated to Hermes cron parsing, not independently validated by plugin argparse. |
 
 Every flag used in each example below is explained either in that command's table or in these
-shared rules. Tables inside `flags:` markers are generated; implementation caveats remain prose.
+shared rules.
 
 | I want to… | command |
 | --- | --- |
@@ -147,8 +141,7 @@ It goes one step at a time, asks only what the step in front of it needs, and of
    a Hermes checkout and venv), each with its fix, and stops there if anything is.
 1. **See one review.** Asks for a repository and a GitHub token that can read it, shows the
    repository's open pull requests and asks which one, then runs [`try`](#try): one reviewer
-   turn, the review printed, nothing posted and nothing installed. A Hermes profile is asked
-   for only when the launch profile has no model to give.
+   turn, the review printed, nothing posted and nothing installed.
 2. **Review real pull requests.** Offered after a review was printed: a loop that only
    reviews, found by the watchdog's sweep, with no webhook, no public address and no fixer
    ([a loop that only reviews](operations.md#a-loop-that-only-reviews)). It asks for one new
@@ -165,8 +158,7 @@ It goes one step at a time, asks only what the step in front of it needs, and of
    GitHub answers is the account's role, and whether a token granted less than its account,
    such as a fine-grained one limited to reading, is told apart has not been confirmed
    against GitHub, so do not count on the check to catch one) and a second Hermes
-   profile (one that is not there is made
-   by Hermes's own commands, as in step 1), says what will change and asks. Yes runs
+   profile, says what will change and asks. Yes runs
    [`setup --add-fixer`](#setup). Then, as its own question whose answer to take is no,
    whether to turn fixer pushes on; yes runs `fixer-push --enable --acknowledge-pr-race` for
    that loop. Until they are on the loop goes on only reviewing; a paused loop (one found on
@@ -239,12 +231,10 @@ It goes one step at a time, asks only what the step in front of it needs, and of
   So after the install the step says what `doctor` can vouch for: the job's own interval
   (and how to shorten a slow one), that the job will not sweep the loop and `doctor` says
   why, or that the job could not be verified either way.
-- **The reviewer is a second account.** GitHub lets no account review its own pull requests,
-  and the loop keeps its reader and its reviewer apart. The reviewer's token is checked
-  before anything is installed: GitHub is asked whose it is, it must not be the first
-  token's account, and it must be able to read the pull request you chose. A wrong one typed
-  at the keyboard is asked for again, three times in all. Its account needs write access to
-  the repository to post a review.
+- **The reviewer is a second account.** Its token is checked before anything is installed:
+  GitHub is asked whose it is, it must not be the first token's account, and it must be able
+  to read the pull request you chose. A wrong one typed at the keyboard is asked for again,
+  three times in all.
 - **Whose pull requests it reviews** is asked with the first token's account as the answer
   to take (your own). The loop reviews nobody else's.
 - **The address it uses is this machine's own.** The sweep hands a pull request to the Hermes
@@ -255,18 +245,17 @@ It goes one step at a time, asks only what the step in front of it needs, and of
 - **Step 0 separates what blocks a review from what only matters later.** A missing Hermes
   checkout, venv or sandbox stops it, with the fix. Rust, Node and Go do not: each is listed
   as mounted, with where; as already on a seat's PATH, with where; or as none, with what
-  that means for a seat, in the words `setup` uses, and what it means for a review: the
-  reviewer checks for itself, and if the command does not answer, that part of a repository
-  is judged by reading, not by building or testing it. They matter only for a repository that
+  that means for a seat, in the words `setup` uses, and what it means for a review, as
+  `try` describes it. They matter only for a repository that
   uses them, and step 1 says so for the one you chose (see `try`, below). On macOS a Rust
   toolchain is needed for every turn: a missing one stops step 0, and one that is there is
   listed as needed, apart from the optional ones.
 - **A pull request's address answers two questions.** At the repository question, paste the
   address (`https://github.com/owner/name/pull/7`) or write `owner/name#7`, and the number is
   not asked for. The number may be written `7` or `#7`.
-- **A profile that cannot review yet is made by Hermes, not by the wizard.** When the launch
-  profile has no model, you are asked for a profile. Name one that is there and has a model
-  and the review goes on. Name one that has no model, or a new name, and the wizard offers to
+- **A profile that cannot review yet is made by Hermes, not by the wizard.** Name a profile
+  that is there and has a model and the review goes on. Name one that has no model, or a new
+  name, and the wizard offers to
   run Hermes's own commands for it: `hermes -p default profile create NAME` (only for a new
   name), then `hermes -p NAME model`, Hermes's picker for a provider and model. Each names
   its profile with `-p`, so a profile you chose with `hermes profile use` is not the one
@@ -300,14 +289,14 @@ It goes one step at a time, asks only what the step in front of it needs, and of
   question, ends it. Both reads are GETs with the token you gave, through the bounded transport `try` reads the pull request with.
 - **A typo is asked again.** At a terminal a wrong answer is explained and the question asked
   again, three times in all. An empty answer, and a wrong flag, end it: there is nobody to ask.
-- Every answer is also a flag, so it needs no terminal. With `--yes`, or with no terminal, it
-  asks nothing: a missing answer is named with its flag, and it stops after the review.
+- Every answer is also a flag, so it needs no terminal. With no terminal it acts as with
+  `--yes`, and a missing answer is named with its flag.
 - **What you answered goes on to `setup`:** the repository, and a reviewer profile if you named
-  one. Ctrl-C at any point ends it with one line and exit status 130.
+  one. Ctrl-C at any point ends it with one line.
 - The token typed at the prompt is not echoed and is never an argument. If the terminal cannot
   be told to hide typing, the token is not read at all: give it as a file or in the environment. It is held in a
-  private temporary file for the run, as `try` holds one from the environment. As a flag the
-  token is a file (`--token-file`), or it comes from `$GH_TOKEN` / `$GITHUB_TOKEN`.
+  private temporary file for the run, as `try` holds one from the environment. The
+  environment's is `$GH_TOKEN` or `$GITHUB_TOKEN`.
 - Steps 0 and 1 leave what `try` leaves, which is described under [`try`](#try). There is no
   record of having stopped after the review: before a loop exists there is nothing to record
   it against, and `start` can simply be run again.
@@ -328,8 +317,7 @@ usage: hermes dk try --repo REPO --pr PR [options]
 ```
 <!-- /usage -->
 
-It needs no loop: a repository, a pull request number, a GitHub token that can read
-them, and a Hermes profile for the model.
+It needs no loop.
 
 ```
 GH_TOKEN=... hermes dk try --repo owner/name --pr 123
@@ -442,20 +430,12 @@ usage: hermes dk status [options]
 ```
 <!-- /usage -->
 
-It shows who serves each seat, the routes as they are
-actually installed, the token files (paths, never contents), the observer feed, pacing (daily
-caps, and any seat waiting for its usage window), queued and running turns, the shadow seat
-(with shadow reviews on, #1070: its profile and today's tokens and turns against
-`seats.shadow`'s caps), how shadow reviews are chosen (`shadow.every`, and the newest choices
-made by path, #1788), and when the watchdog last ran.
+It shows who serves each seat, the routes as they are actually installed, the token files
+(paths, never contents), the observer feed, pacing (daily caps, and any seat waiting for its
+usage window), queued and running turns, the shadow seat (with shadow reviews on: its profile and
+today's tokens and turns against `seats.shadow`'s caps), how shadow reviews are chosen
+(`shadow.every`, and the newest choices made by path), and when the watchdog last ran.
 Read-only.
-
-```bash
-hermes dk status --loop "<loop-id>"
-```
-
-Use it to answer "what is this loop set to?" Use
-[`explain`](#explain) to answer "why is this PR stuck?"
 
 <!-- flags:status -->
 | flag | value | default | what it does |
@@ -473,11 +453,8 @@ usage: hermes dk settings
 ```
 <!-- /usage -->
 
-This is the plugin's settings form, and what `apply` would push onto a loop. Each value is marked `[set]` (you changed it) or `[default]`. It also shows
-the seat mapping the form holds and what each existing loop actually runs as. Read-only.
-
-The form lives in the Hermes desktop app under **Capabilities → Plugins → diaktoros**. See
-[settings.md](settings.md).
+It also shows the seat mapping the form holds and what each existing loop actually runs as.
+Read-only. The form and its `[set]` / `[default]` marks: [settings.md](settings.md).
 
 <!-- flags:settings -->
 No flags.
@@ -493,10 +470,10 @@ usage: hermes dk show --loop LOOP [options]
 ```
 <!-- /usage -->
 
-Every setting one loop has: the whole settings schema, the loop-file-only keys, and the nested
-`triage`, `observer` and `adjudicator` keys. Each row shows the effective value (the one the loop
-runs with), where it came from (`loop file`, `default`, or `derived`, e.g. `review_only_cap`
-falling back to `cap`) and a one-line meaning. Settings that are on come first; settings that are
+It covers the whole settings schema, the loop-file-only keys, and the nested `triage`,
+`observer` and `adjudicator` keys. The value is the one the loop runs with; the source is
+`loop file`, `default`, or `derived` (e.g. `review_only_cap` falling back to `cap`). Settings
+that are on come first; settings that are
 off but matter say what that means (`fix_ci: off — red CI on fixer PRs waits for a review`).
 The plugin settings form is not a source for a running loop: a form value the loop does not hold
 is a note, since `apply` pushes it. Token values are never read, only file paths. Read-only.
@@ -525,32 +502,30 @@ Two sources:
   succeeded turn **ran**, and how long turns **waited** before starting (queues, daily caps,
   usage windows, CI holds). GitHub cannot tell you how long a turn took; this can. It also
   sums tokens per seat and model, with the share the provider's prompt cache served, the cost
-  the provider reported (none of today's do), and one estimated from the loop's `prices`
- : `unpriced` for a model with no entry, `subscription` for a model marked as one
-  (left out of the estimated-spend total, with an API-equivalent column and total when
-  its API list prices are given: never added to spend), `at most` (or `at least`, when cached input is priced
-  above uncached) where some turns did not report their
-  cache, the figure rounded away from what it bounds (in `--json`, `exact` is the unrounded
-  sum and `dollars` the nearest float on the bound's side, whether read as a float or as the
-  decimal written). It says per seat how many of its model requests kept the previous request's history
-  unchanged and, at most, how much of what those resent the cache served (an upper bound: a
-  provider reports how many input tokens its cache served, not which). A turn whose requests keep
-  their history but get little from the cache is the provider missing. One whose requests
-  rewrite it is the client, and the line names the kind of item that changed first
-  (`reasoning`, `instructions/tools`, a message role). Turns from before #1790 have no trace.
-- **GitHub**, with `--github`, read as the reader (one request per PR): PRs opened, merged and
+  the provider reported, and one estimated from the loop's `prices` (what `unpriced`,
+  `subscription`, its API-equivalent figure and an `at most` / `at least` bound mean is in that
+  setting's row in [configuration](configuration.md#write-policy-and-attribution)). A bound is
+  rounded away from what it bounds (in `--json`, `exact` is the unrounded sum and `dollars` the
+  nearest float on the bound's side, whether read as a float or as the decimal written). It says
+  per seat how many of its model requests kept the previous request's history unchanged and, at
+  most, how much of what those resent the cache served (an upper bound: a provider reports how
+  many input tokens its cache served, not which). A turn whose requests keep their history but
+  get little from the cache is the provider missing. One whose requests rewrite it is the client,
+  and the line names the kind of item that changed first (`reasoning`, `instructions/tools`, a
+  message role). Turns recorded before the request trace was kept have no trace.
+- **GitHub**, with `--github`: PRs opened, merged and
   still open, by author; open → merge time; each reviewer's verdicts and time to their first
   review; and how many change-request rounds the loop's reviewer needed per PR.
 
 Read-only: the ledger is opened read-only, and GitHub is only read.
 
 ```bash
-hermes dk stats --loop "<loop-id>"
 hermes dk stats --loop "<loop-id>" --since 30d --github --html ~/stats/index.html
 ```
 
-The `--html` page has no scripts or remote assets. The page and the `--json` data hold totals and timings only, with no error text, paths or prompt
-content, so they are safe to publish: see [Publishing stats](operations.md#publishing-stats).
+The `--html` page (no scripts or remote assets) and the `--json` data hold totals and timings
+only, never error text, paths or prompt content: see
+[Publishing stats](operations.md#publishing-stats).
 
 `--public --json` prints only what the project site's "What the second opinion caught" section
 publishes: heads the reviewer approved that the shadow and the arbiter stopped before
@@ -597,7 +572,7 @@ with the read token outside `gh`) is counted the same way.
 
 Beside each login it shows the newest rate-limit figure GitHub sent it (used, limit, reset). A
 GitHub figure well past the host's **spent** count means the same credential is spending
-somewhere else. The issue searches a filing makes (`/search/issues`, #487) are counted as calls,
+somewhere else. The issue searches a filing makes (`/search/issues`) are counted as calls,
 but their figure is GitHub's separate search limit (30 a minute), so it is never shown here or
 taken as the login's limit being spent.
 
@@ -605,18 +580,12 @@ Calls made as a GitHub App itself, with its JWT (minting an installation token, 
 are listed under `<login> (App JWT)`. GitHub keeps them in a rate-limit bucket of their own, apart
 from the installation token's, so each figure is set against its own count.
 
-```bash
-hermes dk calls --since 24h --top 30
-```
-
-Counts are kept in whole hours, in one small file per process under
-`$HERMES_HOME/state/diaktoros-gh-calls/`, for two days (a long-running process drops its own
-older hours as it writes). Only the processes that keep the read
+Counts are kept for two days in
+[`$HERMES_HOME/state/diaktoros-gh-calls/`](configuration.md#state-files) (a long-running
+process drops its own older hours as it writes). Only the processes that keep the read
 cache keep a count: the watchdog, the gates and the turn workers, which make nearly every call,
 and any process that runs a gate in-process (`hermes dk review`, or a review from the Desktop),
-from the moment its gate starts until that process exits. No other process is counted: not the
-other `hermes dk` commands (`doctor`, `explain`, `status`, `stats --github`, `update` and the
-rest), and not the Desktop until it runs a review. Read-only. The files hold logins and path
+from the moment its gate starts until that process exits. Read-only. The files hold logins and path
 shapes only: no token, body or error text.
 
 Each login also lists which programs made its calls: `by worker`, `by gate_reviewer.py`,
@@ -642,13 +611,11 @@ usage: hermes dk report [options]
 ```
 <!-- /usage -->
 
-The digest on demand, across every configured loop (or one with `--loop`), from the run ledger
-and the loop's breach markers: PRs reviewed, approvals vs changes requested, review rounds per PR,
-median request → verdict time, escalations, adjudicator rulings, what became of the reviewer's
-findings, what became of the issue fixes,
-turns and failures per seat and per resolved model, the change against the window just before
-(week over week for the default `7d`), and the most stuck PR with its host-written reason (a hold,
-a wait or an uncertain run).
+It reads the run ledger and the loop's breach markers. Reviews are split into approvals and
+changes requested, rounds are per PR, time to verdict is the median from request to verdict,
+turns and failures are per seat and per resolved model, trends are the change against the window
+just before (week over week for the default `7d`), and the stuck PR comes with its host-written
+reason (a hold, a wait or an uncertain run).
 
 Escalations are counted apart from rulings. One escalation is one adjudicator turn, whether a
 spent cap or `escalate` started it, dated when it was committed; a redelivered breach is the same
@@ -659,11 +626,7 @@ from the breach marker, which keeps only each PR's latest head: an older escalat
 marker is gone, reads `unknown`. A marker with no `escalated` record is the spent cap; otherwise
 `escalated.by` names it: the fixer's dispute (`dispute`), the shadow review requesting changes at an
 approved head (`shadow`), the fixer gate parking a PR whose blocking finding asks for the PR's own
-work (`cycle`, #754) or `escalate` (`operator`, which is also what an unrecognised `by` reads).
-
-```bash
-hermes dk report --since 7d
-```
+work (`cycle`) or `escalate` (`operator`, which is also what an unrecognised `by` reads).
 
 Issue fixes: the cohort is the issue-fix writes recorded in the window, so a PR opened last week
 and merged this week stays in last week's cohort, and its outcome is read from GitHub (as the
@@ -680,7 +643,7 @@ bound. Human overrides are not among them.
 
 Findings: the reviewer's numbered findings (`F1`, `F2`…) raised in the window, each counted
 once however many rounds restate it. `fixed`, `withdrawn` or `deferred` (to a follow-up issue,
-in a ruled round, #2793) is the reviewer's own latest state,
+in a ruled round) is the reviewer's own latest state,
 and a ruling never claims such a finding: a ruling decides the findings still open. A finding
 still open is `upheld` (a REJECT ruling on its PR after it was raised, at that head or a later
 one), `overruled` (an ACCEPT ruling after it), `respecified` (a RESPEC ruling after it),
@@ -699,9 +662,9 @@ what the reviewer approved, or the reverse), and findings matched by cited file 
 lines; a citation with no line matches the file). A shadow whose head has no real verdict yet is
 counted, not compared. Shadow-found issues (with `shadow.file_issues` on): the issues the
 sweep filed for shadow reviews whose request was recorded in the window, per shadow model, and how
-many were later fixed, meaning an issue-fix PR the loop proposed for the issue has merged (read
-now, as the issue fixes' PRs are). A fix made outside the loop is not counted as fixed; one not
-filed (duplicate, denied, waiting) is not counted at all, and the adjudicator's `adjudicator-found`
+many were later fixed ([what counts](configuration.md#shadow-reviews); read now, as the issue
+fixes' PRs are). One not filed (duplicate, denied, waiting) is not counted at all, and the
+adjudicator's `adjudicator-found`
 issues are not in it. With `file_issues` off nothing new is filed, but the line still appears for
 issues filed in the window while it was on. Request → verdict is
 measured from the review run's creation to its receipt.
@@ -750,24 +713,19 @@ usage: hermes dk release --since TAG [options]
 ```
 <!-- /usage -->
 
-```
-hermes dk release --since v0.7.0
-```
-
 It prints and does nothing else: no
 tag, release, comment or post is made, and there is no flag that makes one. GitHub is read as
 the loop's reader, and the run ledger is opened read-only.
 
 What it reads, and what it says:
 
-- **The range** is what landed on the target since the tag (`--to`, default the default
-  branch's head): each pull request once, whether it was merged or squashed, and each commit
+- **The range** is what landed on the target since the tag (`--to`): each pull
+  request once, whether it was merged or squashed, and each commit
   pushed with no pull request, under its own heading. The top says whether the tag is a
   published release, a prerelease, a draft or only a tag, and that the target is not a release.
-- **`--format release`** is the same draft in the shape a release page wants: a title, one
-  line of counts (each count only when it is not zero, so an empty range has no such line),
-  who to thank, the highlights, then each kind folded shut with the same lines inside, and
-  the gaps when there are any. Nothing is written for you there either.
+- **`--format release`** gives a title, one line of counts (each count only when it is not
+  zero, so an empty range has no such line), who to thank, the highlights, then each kind
+  folded, and the gaps when there are any. Nothing is written for you there either.
 - **Highlights** are the pull requests a maintainer labelled `release-highlight`, and no
   others: they are listed first, in number order, and again under their kind, where they are
   counted. Nothing is chosen or written for you. One reverted within the range is not one.
@@ -845,8 +803,7 @@ usage: hermes dk create-apps --owner OWNER [options]
 ```
 <!-- /usage -->
 
-One "Create GitHub App" click per App, with the name, permissions, events and webhook filled in, and no key or secret copied by hand. For each
-role it serves a page on `127.0.0.1` and opens it in your browser; the page posts the App's
+For each role it serves a page on `127.0.0.1` and opens it in your browser; the page posts the App's
 manifest to GitHub, and GitHub sends the browser back to that page with a one-time code. The host
 exchanges the code for the App's id and private key, and writes the key to
 `<key-dir>/<app-slug>.pem` (mode 600, never over an existing file, never printed).
@@ -856,15 +813,12 @@ hermes dk create-apps --owner "<you-or-org>" --loop "<loop-id>"
 hermes dk create-apps --owner "<org>" --org --prefix widgets-dk --host https://gw.example --roles reader,reviewer,fixer
 ```
 
-The Apps are named `<prefix>-<role>` (`<loop-id>-dk-…` with `--loop`), private, and get the
-permissions in [Accounts](accounts.md#a-github-app-identity-instead-of-an-account). The reader gets Webhooks and
-Administration **Read and write**, so it can also be the hook admin and run `protect`, Issues
-**Read and write**, so it can file the issues `shadow.file_issues` and `adjudicator_file_issues`
-ask for, and the only webhook that can be active: it points at the loop's App route
-(`<host>/webhooks/dk-app-<slug>`), which `hermes dk app-webhook --set` then gives its secret. That
-webhook is active without `--loop` and for a loop on `ingress: app-webhook`; for a loop on repo
-hooks it is made inactive (there is no App route to deliver to), and the `set --ingress
-app-webhook` steps are not printed. A rerun resumes the Apps it already made and does not remake
+The Apps are private and get the permissions in
+[Accounts](accounts.md#a-github-app-identity-instead-of-an-account), which says when the reader's
+webhook, the only one that can be active, is made active. It points at the loop's App route
+(`<host>/webhooks/dk-app-<slug>`). For a loop on repo hooks, where it is made inactive, the
+`set --ingress app-webhook` steps are not printed. A rerun resumes the Apps it already made and
+does not remake
 them: GitHub reads the webhook state only when an App is created, so the session records the state
 the reader was made with, and the next steps weigh it against the loop's ingress now. A rerun on an
 `app-webhook` loop that resumes a reader made inactive says so and does not print the switch: the
@@ -874,19 +828,18 @@ switch, or switch to App ingress with the two steps that follow and leave it Act
 state recorded (a session from an older version) on an `app-webhook` loop, it says to check Active in
 the App's settings first; without `--loop`, the `init --ingress app-webhook` alternative says so for
 a reader not made active. Nothing reads the
-state back from GitHub, so a change made later in the App's settings is not seen. The defaults are reader, reviewer and
-fixer, plus the adjudicator when the loop has one. The local page answers only requests made
-to its own address and port, and takes a code only with the random state it issued.
+state back from GitHub, so a change made later in the App's settings is not seen. The local page
+answers only requests made to its own address and port, and takes a code only with the random
+state it issued.
 
-A rerun skips the Apps it already made (`apps-wizard.json` in the key directory records them,
-with no secrets), so an interrupted run picks up where it stopped. When it is done it prints each
+`apps-wizard.json` in the key directory records the Apps already made, with no secrets, so an
+interrupted run picks up where it stopped. When it is done it prints each
 App's install link (install it on the loop's repository only), then the commands that map the
 Apps to the loop: `identity`, `set --ingress app-webhook`, `app-webhook --set` and `protect`;
 without `--loop`, the `setup` line for a new loop.
 
-When the browser is on another machine, `--no-browser` writes the page to a file (mode 600) to
-open there; after the click, paste the address GitHub sends that browser to (its state is
-checked, so the code cannot come from another App's page).
+`--no-browser` writes each page at mode 600, and the address you paste back has its state
+checked, so the code cannot come from another App's page.
 
 <!-- flags:create-apps -->
 | flag | value | default | what it does |
@@ -911,8 +864,7 @@ usage: hermes dk setup [options]
 ```
 <!-- /usage -->
 
-It is the easiest way to start. It walks through six steps, each
-using the same code as the command named in it:
+It walks through six steps, each using the same code as the command named in it:
 
 1. **Runtime paths.** It finds the Hermes checkout, its virtualenv, the Python installation and,
    when the host has one, a Rust toolchain (optional on Linux, where none is recorded as none; required on macOS), and writes the private runtime file `~/.hermes/diaktoros-runtime.json`
@@ -951,9 +903,8 @@ using the same code as the command named in it:
    against it`). A stale `identities`, `loop` or `model` stage, or `armed` invalidated by an
    earlier stage re-recorded against other inputs, still asks again.
 
-At the end (also when step 4 stops it) `setup` prints the [`onboard`](#onboard) summary: each
-stage's status and the next command, read-only. `--dry-run` stops before steps 4 to 6 and
-prints no summary.
+At the end (also when step 4 stops it) `setup` prints the [`onboard`](#onboard) summary.
+`--dry-run` stops before steps 4 to 6 and prints no summary.
 
 ```bash
 hermes dk setup --repo "<owner>/<repository>"
@@ -961,12 +912,13 @@ hermes dk setup --repo "<owner>/<repository>" --dry-run
 ```
 
 Running it again is safe: whatever is already in place is kept, so a second run only repairs what
-is missing or broken. `--yes` asks no questions:
-your flags and the settings form are the answers and every confirmation is yes, except requiring
-the merge check and arming, which still need `--protect` and `--arm`. Without a terminal (in a script), it refuses unless you pass `--yes`.
+is missing or broken, though not every missing hook or route: check its output. Under `--yes`,
+requiring the merge check still needs `--protect`, as arming needs `--arm`. Without a terminal
+(in a script), it refuses unless you pass `--yes`.
 
 Resuming reads the onboarding record, which `selftest` and `arm` write. A loop whose
-checks were never recorded (verified by hand, or before #1617) runs every step as before. The
+checks were never recorded (verified by hand, or before diaktoros kept the record) runs every step
+as before. The
 record does not know about `doctor`: a `runtime:*` problem `doctor` alone finds is not seen
 while the record is current, so run `hermes dk doctor` yourself after changing the host.
 Every check `selftest --no-model` can fail belongs to a stage: a ❌ in the repo hooks
@@ -975,9 +927,9 @@ watchdog's cron shim or job (`cron:*`) or the observer route records `loop` as `
 ❌ in a seat's model (`seat:*`, which `--no-model` still resolves) records `model` as `failed`
 rather than `skipped`, so the next `setup` runs step 4 again. Only `inputs:changed` is
 not a stage's check: it marks the stage whose inputs changed as failed instead. An entry judged
-under other rules or before #2588 (each entry keeps a hash of which checks count for its stage),
-or fingerprinted over other inputs by an older diaktoros (#2122: #1689 added each role's login),
-reads `stale`: the first `setup` after an upgrade runs step 4 (and asks about arming) once again.
+under other rules for which checks count (each entry keeps a hash of them), or recorded before
+entries kept that hash, or fingerprinted over other inputs by an older diaktoros, reads `stale`:
+the first `setup` after an upgrade runs step 4 (and asks about arming) once again.
 What does make the record stale: a change to the loop's own settings (a `set` or an
 edit of the loop file: `host`, `base`, `required_checks`, `hook_admin`, `fixer_check`, ...)
 makes `loop` stale, and a new token or App key written into the same credential file makes
@@ -992,19 +944,14 @@ that is removed or no longer loads at any point in the run fails every stage.
 `setup` never changes `unattended_fixer_push`.
 
 `setup` asks "Adjudicate a PR whose rounds are spent? Profile [blank = no]" (or takes
-`--adjudicator-profile`; the plugin setting is the default) and, on a profile, passes
-`--adjudicator-route <id>-breach` to `init`. It never turns on issue triage. Turn adjudication on or off
-later with `set --adjudicator-profile P` / `set --adjudicator off`
-([configuration](configuration.md#adjudication)). For triage, see [`triage`](#triage).
+`--adjudicator-profile`) and, on a profile, passes `--adjudicator-route <id>-breach` to `init`;
+[`set`](#set) turns adjudication on or off later ([configuration](configuration.md#adjudication)).
+It never turns on issue triage: see [`triage`](#triage).
 
-**Defaults and limits.** Seat/login/host defaults come from the form; missing answers are
-prompted interactively. Token paths default to the form or a suggested key-file path. Runtime
-`--source` (Hermes checkout), `--venv` (its Python environment), `--runtime` (Python base install)
-override detection, and so do `--rust` (the toolchain root, optional on Linux), `--node` (the optional
-Node root seats get) and `--go` (the optional Go root); `""` for any of the three records none (not `--rust` on macOS, which requires one). `--admin-token` is a login; its separate file
-flag maps it. `--observer-profile` names a destination profile, not a model seat. The setup
-example uses `--repo` to select a repository and `--dry-run` to preview every step. Re-running
-keeps an existing loop; it does not automatically repair every missing hook/route. Check output.
+**Defaults and limits.** Token paths default to the form or a suggested key-file path.
+`--source` (the Hermes checkout), `--venv` (its virtualenv) and `--runtime` (the Python
+installation) override step 1's detection; `--rust ""` records none except on macOS, which
+requires a toolchain.
 
 <!-- flags:setup -->
 | flag | value | default | what it does |
@@ -1112,15 +1059,13 @@ For one repository, through a staged installation, it writes:
 
 1. the loop config: `~/.hermes/diaktoros.d/<id>.json`;
 2. the webhook routes in the gateway's registry: `<id>-review`, `<id>-fix`, plus the adjudicator
-   route with `--adjudicator-route NAME` (any name; `<id>-breach` by convention) and `<id>-observe`
-   with `--observer-profile`. Each gets a fresh secret. The adjudicator route never wakes an agent
-   itself: naming it is what turns adjudication on;
+   route with `--adjudicator-route` and the observer route with `--observer-profile`. Each gets a
+   fresh secret. The adjudicator route never wakes an agent itself;
 3. the gate shims in each seat profile's `scripts/` directory, the small files the gateway runs
    when a route is called;
 4. with `--hooks`, the two GitHub repo hooks, created **paused** (nothing happens until
-   [`arm`](#arm)). A loop with `--ingress app-webhook` gets no repo hooks: its events arrive on the
-   App's own route, and `init` names the [`app-webhook --set`](#app-webhook) command to run next.
-   A loop with `--ingress sweep` gets none either, and needs nothing GitHub can reach: see
+   [`arm`](#arm)). Under `--ingress app-webhook` or `sweep` there are none: for the first, `init`
+   names the [`app-webhook --set`](#app-webhook) command to run next; for the second, see
    [A loop with no webhook](operations.md#a-loop-with-no-webhook-ingress-sweep);
 5. with `--schedule`, the shared watchdog cron job, created only if it does not exist yet.
 
@@ -1129,8 +1074,7 @@ their allowlists, the four accounts (reader, reviewer, fixer, optional adjudicat
 and each has its own credential (a PAT's token file, or a GitHub App's key file), and no route name belongs to someone else. A refused `init`
 writes no installed loop. A config, route, gate-shim or hook step that fails takes back what
 `init` had written (and says so if part of that could not be undone); cron and ping failures
-can leave a partial install. This is not one atomic transaction across
-GitHub, routes and cron. Follow the failure output before retrying.
+can leave a partial install: follow the failure output before retrying.
 
 **Ctrl-C takes an install back.** Interrupted between its first write and the removal of its
 marker, `init` puts back what it had written, in reverse: the hooks it created (once the hook
@@ -1170,29 +1114,26 @@ loop halfway through an install; either is refused while one is running.
 hermes dk init --repo "<owner>/<repository>" --fixer "<fixer-login>" --reviewer "<reviewer-login>" --fixer-profile "<fixer-profile>" --reviewer-profile "<reviewer-profile>" --read-token "<reader-login>" --token "<reader-login>=<absolute-reader-token-file>" --token "<reviewer-login>=<absolute-reviewer-token-file>" --token "<fixer-login>=<absolute-fixer-token-file>" --host "<gateway-origin>" --hooks --admin-token "<reader-login>" --schedule 15m --dry-run
 ```
 
-**Always run it with `--dry-run` first.** That prints the seat mapping, the route URLs and the
-credentials it would use, and writes nothing. Drop `--dry-run` to install.
+**Always run it with `--dry-run` first.** Besides the seat mapping, it prints the route URLs and
+the credentials it would use.
 
 Notes:
 
 - `init` refuses a loop id that already exists. To change a loop, use [`set`](#set) or
   [`apply`](#apply).
-- Flags you leave out come from the settings form (`--fixer`, `--reviewer`, the profiles, the
-  token files, `--host`, the numbers). Explicit flags normally win. When the form names a
+- Flags you leave out come from the settings form, the token files included. Explicit flags
+  normally win. When the form names a
   fixer login, it must be in the explicit fixer allowlist; the handler selects that login.
   The reviewer comes from `--reviewer-seat`, a matching form login or a single reviewer.
 - Exit `1` means it installed but something was not finished, for example the watchdog job could
   not be created or a hook's ping failed. The output names the command that finishes it.
 - Accounts and tokens, step by step: [accounts.md](accounts.md).
 
-**Example flag guide.** The long preview names the repository, fixer/reviewer allowlists,
-two distinct seat profiles, reader login and three PAT-file mappings. It sets the gateway origin,
-requests paused hooks using the mapped reader login as hook admin, schedules a 15-minute
-watchdog and stops before installation with `--dry-run`. That reader account must have hook
-write permission for this example. A separate hook-admin account instead requires an extra
-`--token "<hook-admin-login>=<absolute-admin-token-file>"` mapping and its login in `--admin-token`.
-`--arm` requires `--hooks` and makes hooks live immediately, without doctor's/setup's arming
-check sequence. New loops always start with unattended fixer pushes off.
+In the example the reader is also the hook admin, so its token needs hook write access. A separate
+hook-admin account needs its own `--token "<hook-admin-login>=<absolute-admin-token-file>"`
+mapping and its login in `--admin-token`. `--arm` (with `--hooks`) makes the hooks live at once,
+without doctor's or setup's arming checks. New loops always start with unattended fixer pushes
+off.
 
 <!-- flags:init -->
 | flag | value | default | what it does |
@@ -1316,27 +1257,14 @@ It uses the same checks `init` uses. Only the flags you pass change; everything 
 
 ```bash
 hermes dk set --loop "<loop-id>" --cap 4
-hermes dk set --loop "<loop-id>" --reviewer-turn-budget 1800
-hermes dk set --loop "<loop-id>" --reviewer-daily-turns 40
 hermes dk set --loop "<loop-id>" --read-token "<reader-login>" --token "<reader-login>=<absolute-reader-token-file>"
 hermes dk set --loop "<loop-id>" --observer-events opened,verdict,approved,escalation,ruling
 ```
 
-What it is for:
-
-- numbers: the verdict cap, concurrency, turn budgets, daily caps, the watchdog's patience
-  (`--grace-min`, and `--marker-grace-min`: how long an adjudication may wait before the watchdog
-  reports it);
-- signing: `--attribution off` stops adding the "Automated by Diaktoros" footer and commit
-  trailer to what this loop posts, and `on` restores it (see
-  [what the loop signs](operations.md));
-- the reader account, or the adjudicator's comment account;
-- the gateway host (`--host`), which updates the loop config; use `apply` to reconcile installed route/hook origins afterwards;
-- the observer feed: its route, profile, destination and events, plus `--observer-mute` and
-  `--observer-unmute` to pause and resume it;
-- the `diaktoros/review` merge check (`--merge-check`). Turning it off says that a ruleset
-  [`protect`](#protect) wrote still blocks every PR until posting is back on or the ruleset is
-  removed; `set` does not read the ruleset, `doctor` and `protect` do.
+`--host` updates the loop config; run [`apply`](#apply) afterwards to reconcile the installed route
+and hook origins. Turning `--merge-check` off prints the warning described under
+[`apply`](#apply) about a ruleset [`protect`](#protect) wrote; `set` does not read the ruleset,
+`doctor` and `protect` do.
 
 `set` never changes the reviewer/fixer profile or login. That comes from the settings form
 through [`apply`](#apply), so one place decides seat identity. Concurrency above 1 needs a
@@ -1345,9 +1273,9 @@ exists. Without either it is refused, exactly as at `init`.
 
 **Write and validation limits.** There is no `set --dry-run`. A cap-only/numeric update does
 not rerun every profile/credential preflight; the handler normalizes the result and selectively
-checks changed reader/adjudicator credentials and observer destinations. `--token` can also
-map an extra hook-admin account, despite the narrower generated help; it cannot rotate a
-working-seat credential or the current reader without explicitly naming that reader.
+checks changed reader/adjudicator credentials and observer destinations. `--token` cannot
+rotate a working-seat credential, or the current reader's without naming that reader with
+`--read-token`.
 An empty adjudicator login removes only PR-comment attribution; it does not disable adjudication.
 Moving the reader or the adjudicator's login (or remapping its credential) is refused while that
 identity has a run in flight, exactly as [`identity`](#identity) refuses it: any run of the loop
@@ -1457,7 +1385,7 @@ accepts these combinations, and the handler applies flags in order (unmute wins 
 | `--adjudicator-route` | `ADJUDICATOR_ROUTE` |  | with --adjudicator-profile: the route's name (default: <id>-breach) |
 | `--adjudicator` | `off` |  | turn adjudication off: removes the route and the block (breach markers and rulings stay in the ledger) |
 | `--read-token` | `READ_TOKEN` |  | the login the gates read GitHub as — its own account, never a seat or the adjudicator login (the four-identity rule); map a new login with --token LOGIN=/path |
-| `--token` | `TOKEN` (repeatable) |  | LOGIN=/path/to/pat for the --read-token or --adjudicator-login login only (a path, never the token) |
+| `--token` | `TOKEN` (repeatable) |  | LOGIN=/path/to/pat for the --read-token or --adjudicator-login login, or an extra login such as a hook admin (--admin-token); never a seat or the current reader (a path, never the token) |
 | `--app` | `LOGIN=APP_ID:KEY` (repeatable) |  | <app-slug>[bot]=APP_ID:/abs/path/to/key.pem: a GitHub App identity instead of a PAT for the --read-token or --adjudicator-login login, or an extra login such as a hook admin (--admin-token); the key stays on the host, mode 0600 |
 | `--observer-route` | `OBSERVER_ROUTE` |  | route the observer feed delivers through |
 | `--observer-profile` | `OBSERVER_PROFILE` |  | profile that owns the observer destination |
@@ -1487,9 +1415,6 @@ usage: hermes dk identity --loop LOOP --seat {reviewer,fixer,read,adjudicator} [
 ```
 <!-- /usage -->
 
-Run it once per identity, with
-`doctor` in between, to move a loop onto Apps one step at a time.
-
 ```bash
 hermes dk identity --loop "<loop-id>" --seat reviewer --app "acme-reviewer[bot]=12345:/abs/reviewer.pem" --dry-run
 hermes dk identity --loop "<loop-id>" --seat reviewer --app "acme-reviewer[bot]=12345:/abs/reviewer.pem"
@@ -1498,8 +1423,7 @@ hermes dk identity --loop "<loop-id>" --seat reviewer --pat "rev-account=/abs/re
 
 - **The new identity is proven first.** Its key (or PAT) file is checked, then it's resolved
   live on GitHub: an App mints an installation token for the loop's repository, so an App that
-  isn't installed there is refused. Nothing is written until that succeeds; `--dry-run` stops
-  right after it.
+  isn't installed there is refused. Nothing is written until that succeeds.
 - **The identities stay distinct accounts.** The same checks as `init` and `set` apply: a seat
   can't take another seat's or the reader's login, nor the reader a seat's (the broker would deny
   every write).
@@ -1535,14 +1459,13 @@ usage: hermes dk apply --loop LOOP [options]
 ```
 <!-- /usage -->
 
-It works on **one** loop. It shows the difference first, then rewrites the
+It shows the difference first, then rewrites the
 loop config and any route whose profile, prompt or event no longer matches. A form that changed
 never touches a running loop until you run `apply` for it.
 
 It never moves a seat off a GitHub App identity on its own. If the loop's reviewer, fixer or
 adjudicator is an App (moved there with [`identity`](#identity)) and the form still names
-another login for it, `apply` refuses and says so. Fix the form, or pass
-`--identity-from-form` to let the form's login win.
+another login for it, `apply` refuses and says so: fix the form, or pass `--identity-from-form`.
 
 As with `identity --pat`'s old login, `--identity-from-form` leaves the App's `apps` entry and
 its login on the allowlist in place (open PRs keep their verdicts and authorship), and `apply`
@@ -1582,30 +1505,18 @@ hermes dk apply --loop "<loop-id>" --dry-run
 hermes dk apply --loop "<loop-id>"
 ```
 
-It also repairs:
-
-- `--recreate-routes` writes routes the gateway's registry lost, from the loop config, with a
-  new secret, and re-keys the repo hooks that point at them. Use it when `doctor` says a route
-  is missing and `doctor --repair` cannot restore it.
-- `--hooks` makes every repo hook the loop's routes need (reviewer and fixer, plus triage's `issues` hook when triage is on) match its routes: it creates a missing one (paused),
-  repoints one at the route's exact URL, and adds a missing event. It needs a token with hook
-  write access (`--admin-token`).
-- `--watchdog-shim` rewrites the small script the watchdog cron job runs, pointing it at this
-  version of the plugin.
+Use `--recreate-routes` when `doctor` says a route is missing and `doctor --repair` cannot restore
+it.
 
 If a seat is in the middle of a turn, rebinding its profile or login is refused until the turn
-ends. `--while-busy` does it anyway; that turn finishes as the identity it started with.
+ends, unless you pass `--while-busy`.
 
-**Reconciliation and caveats.** Omitted switches are off; the admin login defaults to the
-reader. `--hooks` also covers an enabled triage hook, not just the two working-seat hooks.
-A plain apply may fix an owned hook URL's trailing slash even without `--hooks`. Dry runs can
-read hook listings but do not make requested writes. Route/hook rebinds are read back and
-rolled back on failure; installed gate shims and explicitly requested route recreation have
-separate lifecycles, so inspect partial-failure output. Missing routes require intent repair
-or explicit recreation; apply never silently invents them.
-To change signing explicitly, use `hermes dk set --loop "<loop-id>" --attribution on`
-or `--attribution off`, then verify `status`.
-A dry run also previews before the live busy-seat check; it is not proof a busy rebind will run.
+**Reconciliation and caveats.** A plain apply may fix an owned hook URL's trailing slash even
+without `--hooks`. A dry run may read hook listings but makes no requested write, and it previews
+before the live busy-seat check, so it is not proof a busy rebind will run. Route and hook
+rebinds are read back and rolled back on failure; installed gate shims and explicitly requested
+route recreation have separate lifecycles, so inspect partial-failure output. Missing routes
+require intent repair or explicit recreation; apply never silently invents them.
 
 <!-- flags:apply -->
 | flag | value | default | what it does |
@@ -1629,10 +1540,6 @@ Explicit per-repository unattended fixer push policy.
 usage: hermes dk fixer-push --loop LOOP (--enable | --disable) [options]
 ```
 <!-- /usage -->
-
-Unattended fixer pushes are off by default. While
-off, a "changes requested" verdict is held for you and no fixer turn starts. You fix it by hand,
-or turn this on.
 
 ```bash
 hermes dk fixer-push --loop "<loop-id>" --enable --acknowledge-pr-race --dry-run
@@ -1665,10 +1572,8 @@ usage: hermes dk triage --loop LOOP [options]
 ```
 <!-- /usage -->
 
-When an issue opens, a
-sandboxed triage seat reads it and adds labels from a fixed list, before any agent works on it.
-Off unless you turn it on. New to it? [Issue triage and issue fixes, step by step](issues.md)
-walks through the whole setup and a first test.
+New to it? [Issue triage and issue fixes, step by step](issues.md) walks through the whole
+setup and a first test.
 
 ```bash
 hermes dk triage --loop "<loop-id>"
@@ -1679,49 +1584,29 @@ hermes dk triage --loop "<loop-id>" --disable --admin-token "<hook-admin-login>"
 
 - **Only issues from `--author` logins are triaged.** Anyone else's issue is dropped before any
   model sees it, so spam or a prompt-injection attempt on a public repository costs nothing.
-- **Only labels from `--labels` can be applied**, at most `--max-labels` per issue (default 3),
-  and a comment only with `--comment on`. The issue text is untrusted, and this list is the
-  boundary; the host broker enforces it, not the model.
-- **People win.** Labels are only ever added. If the issue already has a label from the list,
-  triage writes nothing.
-- **It labels as `--login`** (default: the reviewer seat's account), which needs `issues: write`
-  and can never be the reader.
-- With `--admin-token`, `--enable` also reconciles the repo hook for `issues` events. A new hook
-  is created paused: run [`arm`](#arm) afterwards. An existing hook can remain active.
-  Without it, `apply --hooks` creates the hook later.
+- **Only labels from `--labels` can be applied.** The issue text is untrusted, and this list
+  is the boundary; the host broker enforces it, not the model.
+- With `--admin-token`, `--enable` also reconciles the repo hook for `issues` events: a new hook
+  is created paused (run [`arm`](#arm) afterwards), but an existing hook can remain active, so
+  do not assume every update pauses a live hook.
 
-**Issue fixes.** With `--fix-label LABEL --maintainer LOGIN`, a maintainer applying that label
-to an allowlisted author's open issue hands it to the fixer seat. It opens a PR from a new branch
-`diaktoros/issue-N` that the loop then reviews, or comments on the issue when it cannot fix it.
-This needs unattended fixer pushes on ([`fixer-push`](#fixer-push)), and the label can't be one of
-the triage labels, so only a person can trigger it.
+**Issue fixes** (a maintainer's label hands an issue to the fixer; needs
+[`fixer-push`](#fixer-push) on), step by step: [issues.md](issues.md#turn-on-issue-fixes).
 
 ```bash
 hermes dk triage --loop "<loop-id>" --enable --fix-label agent-fix --maintainer "<maintainer-login>"
 ```
 
-Step by step: [issues.md](issues.md). Details: [Issue triage](operations.md) and
-[issue fixes](operations.md).
-
 **Accepted labels and defaults.** Fresh enable needs a profile, nonempty authors and labels;
-subsequent enables reuse omitted values. Authors and maintainers are repeatable replacement
-lists, not append-to-old-list updates. Labels: 1–100 distinct names (case-insensitive), each
-1–50 characters, no comma, braces, backtick or control characters; `--max-labels` is 1–10,
-fresh default 3. The handler treats zero as omitted, not an allowed zero-label limit.
-The triage turn budget (`seats.triage.turn_budget_s`) is a file-only setting; triage concurrency
-(`seats.triage.concurrency`) is set with `--triage-concurrency` on `set`, `init` and `setup`, not here. This
-command offers only `--daily-turns` for seat pacing.
-`--fix-label ""` disables issue handoff; a nonempty fix label must not be a triage label and
-requires maintainers. `--token` maps paths for the
-selected writing/admin identities; it never accepts token values. A first enable's default
-login is the reviewer. With neither `--enable` nor `--disable` and no other flag, the command
-only displays current triage (including the `auto-offer:` line). Any update flag given alone
+subsequent enables reuse omitted values. Labels must be distinct (case-insensitive). The handler
+treats a `--max-labels` of zero as omitted, not an allowed zero-label limit. A nonempty fix label
+must not be a triage label and requires maintainers. `--token` never accepts token values. With
+no flag but `--loop`, the command only displays current triage (including the `auto-offer:`
+line). Any update flag given alone
 (for example `hermes dk triage --loop "<loop-id>" --auto-fix-label P3 --auto-fix-daily 25`)
 applies like `--enable` when triage is on, keeping the route's secret and hook; when triage is
-off it is refused, naming `--enable`. Disable without admin leaves any GitHub issues hook
-posting to a removed route (404); delete it separately. Triage enable rewrites its route;
-verify secrets/hooks when changing an already installed route. Existing hook reconciliation
-may preserve activation; do not assume every update pauses a live hook.
+off it is refused, naming `--enable`. Triage enable rewrites its route; verify secrets/hooks when
+changing an already installed route.
 
 <!-- flags:triage -->
 | flag | value | default | what it does |
@@ -1760,18 +1645,17 @@ usage: hermes dk doctor [options]
 ```
 <!-- /usage -->
 
-A read-only preflight: can this machine run the loop at all? It checks the config, the profiles,
-the token files, the routes in the gateway's registry, the gate shims, the runtime file's paths,
-each seat's model (from its profile, without using a credential), the watchdog job, the clone,
-the state directory, the gateway's reachability and the repo hooks. Each line is ✅ verified,
+It also checks the config, the routes in the gateway's registry, the runtime file's paths, each
+seat's model (from its profile, without using a credential), the state directory and the
+gateway's reachability. Each line is ✅ verified,
 ❌ absent or mismatched (with a `fix:` line), or ⚠️ unknown (it could not tell).
 An unknown hook state is not a paused hook. Verify it with an authorized hook-admin account;
 see [account access and token permissions](accounts.md#choose-pat-type-and-permissions).
 
 `backup:fresh` is the matching check for [`backup`](#backup): it warns (⚠️, never ❌) when
 `$HERMES_HOME/backups/` holds no non-empty `*.tar.gz` written in the last 30 days, and names
-`hermes dk backup`. So `doctor` still exits `0` on an install that was never backed up, and only
-`--strict` makes the warning a failure. It reads that one directory by file age, with a fixed 30 days:
+`hermes dk backup`. So without `--strict`, `doctor` still exits `0` on an install that was never
+backed up. It reads that one directory by file age, with a fixed 30 days:
 `backup` has no output-directory or retention setting to follow. An archive written with `--out`
 somewhere else, or a backup taken some other way, is not seen, and the check warns although a backup
 exists. It does not open the archive, so it shows that one exists, not that it would restore. An
@@ -1787,22 +1671,15 @@ only where the filesystem supports `flock`. A backup covers the whole install, s
 carries the same line, and `--offline` does
 not skip it (it reads only local files).
 
-```bash
-hermes dk doctor --loop "<loop-id>"
-hermes dk doctor --loop "<loop-id>" --offline
-```
-
 - Exit `1` means at least one ❌. With `--strict`, a ⚠️ counts as a failure too.
-- `--offline` skips every network probe and lists each as `not probed (--offline)`: gateway
-  reachability, repo hooks, review-only push access, token expiry and scopes, triage labels,
-  branch protection and the plugin-version comparison. Triage labels, branch protection and
-  review-only push access only appear when the loop enables them.
-- `--repair` is the one write `doctor` can make: it puts this loop's own routes back from the
-  plugin's record of them (same secret), and heals plugin-owned gate shims, when another tool overwrote or removed them.
+- `--offline` lists each skipped probe as `not probed (--offline)`. Triage labels, branch
+  protection and review-only push access appear only when the loop enables them.
+- `--repair` also heals plugin-owned gate shims; use it when another tool overwrote or removed
+  the loop's routes or shims.
 
 `doctor` never starts a turn and never fires a route: a test call to a seat's route could enqueue
-a real isolated seat turn. To prove the isolated path end to end, use [`selftest`](#selftest).
-`doctor` is the quick check; `selftest` is the authoritative one for the sandbox and models.
+a real isolated seat turn. To prove the isolated path end to end, and for the authoritative check
+of the sandbox and models, use [`selftest`](#selftest).
 
 <!-- flags:doctor -->
 | flag | value | default | what it does |
@@ -1828,12 +1705,7 @@ Hermes's own
 with `main`'s head (or `--ref`) on GitHub, through the same comparison doctor's `plugin-version`
 check reads.
 
-```bash
-hermes dk update --loop "<loop-id>"
-hermes dk update --loop "<loop-id>" --ref v0.3.0
-```
-
-By default it only reads. It prints the installed commit, the target commit, how many commits the
+It prints the installed commit, the target commit, how many commits the
 update picks up, the merged PRs among them (squash `title (#N)` and `Merge pull request #N`
 commits; only the subject identifies the PR, so a commit whose subject ends in `(#N)` counts as PR
 #N even when it is a direct push naming an issue, and a commit naming no PR counts as a commit
@@ -1850,7 +1722,6 @@ partial.
   `hermes dk doctor`.
 - Offline or unreadable (no network, no read token, GitHub error, an install that is not a git
   checkout): it says the count is unknown, guesses none, and still prints the install line.
-- It needs a configured loop only for its read token; it does not change the loop.
 - The running process keeps the old code until Hermes restarts: restart the gateway after an
   update.
 
@@ -1871,31 +1742,10 @@ usage: hermes dk migrate [options]
 ```
 <!-- /usage -->
 
-Moves an install to a renamed plugin, a renamed GitHub repository, or both, in one step run
-between turns. It copies the old plugin's settings into the new plugin's form, keeping any value
-already set there. It moves a renamed repository's ledger rows, state and loop file to the new
-name, after checking by id that both names are the same repository, and refuses while one of its
-runs is in flight. It points the gate and watchdog shims at this plugin's scripts, then lists the
-`doctor` checks that aren't verified. See
+Run it between turns. What each step does, and how the install stays paused while it runs:
 [moving to a renamed plugin or repository](operations.md#moving-to-a-renamed-plugin-or-repository).
-
-```bash
-hermes dk migrate --dry-run
-hermes dk migrate
-```
-
-`--rename-loop OLD=NEW` also renames a loop: its file, its default state directory, its routes
-and the URLs its repo hooks post to. Each hook is pinged on its new route before the old route
-is removed. See [renaming a loop](operations.md#renaming-a-loop).
-
-The install is paused while it runs: gates defer their deliveries for a later re-drive, and the
-worker and the watchdog wait. If it dies before it finishes, the pause stays until `migrate` runs
-again; the watchdog sweep then sends each loop's observer one urgent `held` notice naming the
-marker file and the command. A loop with no observer configured, or whose state
-directory is missing, gets only the cron line.
-
-Exit `1` means a step was refused or isn't finished, and the line says why. Running it again
-finishes what an interrupted run began.
+A renamed repository's records move only after a check by id that both names are the same
+repository.
 
 <!-- flags:migrate -->
 | flag | value | default | what it does |
@@ -1929,13 +1779,12 @@ passed its check when the backup started, a watchdog sweep included, is waited f
 15 minutes; past that the backup refuses and writes nothing. A turn already running is not stopped, so an archive can
 still catch one in flight: `restore` handles that (see `restore`).
 
-The archive holds the routes' HMAC secrets, so restored hooks keep working. It is created mode
-`0600`, the command warns about it, and the secrets are never printed. It leaves out GitHub
-tokens (PATs), Hermes profiles and model logins. It never overwrites a file.
+The archive holds the routes' HMAC secrets, so restored hooks keep working; the command warns
+about that, and the secrets are never printed. It leaves out GitHub tokens (PATs), Hermes
+profiles and model logins.
 
-Writer scaffolding is deliberately left out as well: the plugin's lock files (an empty file with
-the name of one of its own locks directly in a state directory; a lock-named file that holds data
-is archived) and in-progress temp files (a writer's temp name that the writer holds open). A file
+It also leaves out the plugin's empty lock files directly in a state directory and the temp files
+a writer holds open (see the `*.lock` row in [State files](configuration.md#state-files)). A file
 that is listed but removed before it is read (for example under a loop's `artifacts/<n>/` by
 cleanup) is left out too instead of failing the backup. The manifest lists each temp and vanished
 file it skipped, and both `backup` and `migrate`'s automatic backup print a `left out` line with
@@ -1950,11 +1799,10 @@ is taken under its own marker, and when it picks up an interrupted run it record
 marker in the archive, so restoring that archive leaves the install paused (`NOT FINISHED`, exit
 `1`) until `migrate` runs again.
 
-Retention: a backup written to the default place (`$HERMES_HOME/backups`, no `--out`)
-is followed by deleting the oldest archives written there (`diaktoros-backup-<stamp>[-n].tar.gz`,
-regular files only) beyond the newest `--keep N` (default 10; `0` keeps every archive). Such an
-archive carries a `default-place` first member; only archives that carry it are counted or
-deleted. So an archive written with `--out` (even one with a default-shaped name inside
+Retention (`--keep`) counts and deletes only regular files named
+`diaktoros-backup-<stamp>[-n].tar.gz` in `$HERMES_HOME/backups` that carry the `default-place`
+first member a backup to the default place writes. So an archive written with `--out` (even one
+with a default-shaped name inside
 `$HERMES_HOME/backups`), an archive written by an earlier version (no mark: delete those by
 hand once), and any other file in that directory are never counted or deleted. An archive that
 another run still holds open is skipped too: a run holds its archive from before its first byte
@@ -1963,18 +1811,12 @@ migration ends, since the archive is its only undo). A held archive is not prune
 and is not counted, so it is pruned by a later backup once its run is over. The hold is a `flock`
 on the file, which a filesystem without `flock` does not give. `migrate`'s automatic backup
 prunes with the default of 10. `--keep` is a per-run flag, not a plugin setting, so a scheduled
-backup must pass it to use another count; there is no output-directory setting. `doctor`'s
-`backup:fresh` check looks only in `$HERMES_HOME/backups/`, for an archive from the last 30 days.
+backup must pass it to use another count; there is no output-directory setting.
 
-```bash
-hermes dk backup --out "<archive-file>"
-hermes dk backup --verify "<archive-file>"
-```
-
-`--verify` writes nothing: it re-reads the manifest, reads every member the manifest names to its
-end, reads the whole gzip stream to its end (so a cut or damaged gzip trailer is caught even when
-every member reads), and opens the ledger snapshot with SQLite's `PRAGMA integrity_check` on a
-temporary copy (deleted afterwards). Exit `0` if the archive reads back, `2` with each problem
+`--verify` reads every member the manifest names, and the whole gzip stream, to its end (so a cut
+or damaged gzip trailer is caught even when every member reads), and runs SQLite's `PRAGMA
+integrity_check` on a temporary copy of the ledger snapshot (deleted afterwards). Exit `0` if the
+archive reads back, `2` with each problem
 named if not (corrupt gzip, truncated tar or trailer, a missing member, a ledger that is not
 SQLite). It checks that the
 bytes are restorable, not that restoring is safe here (paths, routes, secrets): `restore
@@ -2001,11 +1843,10 @@ usage: hermes dk restore FILE [options]
 
 It holds `migrate`'s pause marker for its run (gates defer, the worker
 claims nothing), refuses to overwrite existing files, routes or the watchdog job without
-`--force`, rewrites the shims, recreates the watchdog job through `hermes cron` and reads it
-back, then runs `doctor`. It checks that the token files the loops name exist and lists any that
-are missing; the tokens themselves are not in the archive. `--dry-run` lists what it would
-restore and overwrite, reads the archive back like `backup --verify` (exit `2`, `NOT RESTORABLE`,
-if it cannot) and writes nothing. Exit `1` means a step is not finished or `doctor`
+`--force`, rewrites the shims, and recreates the watchdog job through `hermes cron` and reads it
+back. It checks that the token files the loops name exist and lists any that are missing.
+`--dry-run` reads the archive back like `backup --verify` and exits `2`, `NOT RESTORABLE`, if it
+cannot. Exit `1` means a step is not finished or `doctor`
 listed a check that is not verified.
 
 Not restored, because the archive does not hold them: GitHub tokens (PATs) and App private keys,
@@ -2047,9 +1888,8 @@ An archive is treated as outside input. `restore` refuses it (exit `2`, nothing 
   directory and the state directories the archive declares) or behind a symlink;
 - a loop's state directory lies outside the Hermes home (a custom `state_dir`) and you did not
   name it with `--allow-state-dir DIR`. **The directory comes from the archive**, not from this
-  machine, so check it in the dry run (which lists each one) before you allow it. Only the exact
-  directory you name is written: naming a parent allows nothing, and repeat the flag for each
-  directory;
+  machine, so check it in the dry run before you allow it. Only the exact directory you name is
+  written: naming a parent allows nothing;
 - a route in it is not one of this plugin's gates, or names one of its scripts but carries
   fields the plugin would not write for it: a different `prompt`, `events`, `profile`,
   `host`, `deliver` or `deliver_extra`, delivery-only mode on a seat, or `enabled: false`. The
@@ -2089,10 +1929,8 @@ usage: hermes dk selftest --loop LOOP [options]
 ```
 <!-- /usage -->
 
-Proves the isolated turn path step by step: the runtime file and its paths, the bubblewrap
-sandbox (no network, no credentials visible inside), each seat's model, the GitHub identities,
-the broker and the run ledger. It never writes to GitHub, except `--ping`, which asks GitHub to
-ping the hooks (on a loop with `ingress: app-webhook`, to redeliver the App's newest ping).
+Its runtime step checks the runtime file and its paths; its sandbox step, that the bubblewrap
+sandbox has no network and no credentials visible inside.
 
 Run it in three stages, each one costing a little more:
 
@@ -2105,9 +1943,8 @@ hermes dk selftest --loop "<loop-id>" --pr 12 --live-turn
 1. `--no-model` skips tiny completions, not all model/credential resolution. It can read and
    refresh host credentials and make GitHub reads; it does not spend completion tokens.
 2. Without `--no-model`, each distinct seat model resolution gets one tiny real completion (a few tokens).
-   `--pr N` adds a dry run of the reviewer's write authorization on that PR.
-3. `--live-turn` runs one real reviewer turn on that PR in the sandbox. Its verdict is printed
-   and **never posted**. It takes as long as a real review (up to the reviewer's turn budget).
+3. `--live-turn` takes as long as a real review (up to the reviewer's turn budget). Its verdict
+   is **never posted**.
 
 Every failed step prints a `fix:` line. Exit `1` means a step failed. When `doctor` and
 `selftest` disagree (for example about the runtime path), trust `selftest`: it runs the same
@@ -2115,8 +1952,8 @@ checks the worker does.
 
 **Side effects.** This is not a no-op preflight: it creates temporary sandbox/broker/ledger
 fixtures, resolves host model credentials (OAuth may refresh), queries GitHub and optionally
-calls providers. `--ping` is the explicit GitHub POST exception. `--live-turn` needs `--pr`
-and cannot be combined with `--no-model`. `--timeout` accepts any positive integer, unlike the
+calls providers. `--live-turn` cannot be combined with `--no-model`. `--timeout` accepts any
+positive integer, unlike the
 production budget's 60–14400 range; setting it only changes this diagnostic live-turn budget.
 It is ignored for ordinary tiny probes. Live turn verdicts never post a review or push.
 
@@ -2153,18 +1990,12 @@ file, a seat's model, the PR head, the hook state), that it was recorded under o
 which checks count (an older diaktoros), or that an earlier
 stale stage is the cause. A stage whose inputs cannot be read now is stale, never passed.
 
-```bash
-hermes dk onboard --loop "<loop-id>"
-hermes dk onboard --loop "<loop-id>" --pr 12
-```
-
 - The `next:` line is the first stage that is not `passed`, with its command and what running it
   costs: `live read` (`selftest --no-model`), `model-spending` (`selftest`), `live turn`
-  (`selftest --pr N --live-turn`) or `hook write` (`arm`). `--pr` fills in the PR for the live turn
-  (default: the PR recorded, else the placeholder `N`).
-- There is no `--run`: `onboard` never runs the command it names, never calls `arm` or
-  `fixer-push`, and never edits the loop file. Run each yourself, with its own flags. It reports
-  only whether unattended fixer pushes are on, and the command that turns them on.
+  (`selftest --pr N --live-turn`) or `hook write` (`arm`).
+- There is no `--run`: run each command yourself, with its own flags. `onboard` never calls `arm`
+  or `fixer-push`; it reports only whether unattended fixer pushes are on, and the command that
+  turns them on.
 - To tell whether the `live_turn` and `armed` stages are still current, it reads the PR's head
   and the repo's hooks from GitHub, and only for stages that were recorded. Every request to the
   repository is a GET. The only POST is authentication: a reader that is a GitHub App with no
@@ -2214,19 +2045,19 @@ usage: hermes dk corpus --loop LOOP [options]
 ```
 <!-- /usage -->
 
-Golden corpus: replays historical PRs with known P1s through the reviewer and reports,
-per case, which findings were caught and which missed. On demand only (it costs model tokens)
-and no-write, like `selftest --live-turn`. Cases are JSON files in `<state dir>/corpus/`:
+A golden corpus: each case is a historical PR with known P1s, and each run reports, per case,
+which findings were caught and which missed. On demand only (it costs model tokens). Cases are
+JSON files in `<state dir>/corpus/`:
 `{"id": "...", "pr": 12, "head": "<sha>", "findings": [{"id": "...", "pattern": "<regex>"}]}`;
 `head` is optional and, when given, must be the PR's current head: a case at an earlier head is
 refused with "only the PR's final head is supported yet" (exit 2), never scored as missed. The
 replay is a first look (round 1: no earlier review or fixer answer reaches the prompt). A finding
 is caught only when the review the turn would submit is REQUEST_CHANGES **and** its regex
-(case-insensitive) matches inside a numbered finding line (`F1: ...`, #475); a mention in an
-APPROVE, or outside a finding line, is a miss. Seed cases (PRs #460, #497, #503, #506; their
-patterns are starting points to tune) are in `docs/corpus/`. Each run is
+(case-insensitive) matches inside a numbered finding line (`F1: ...`); a mention in an
+APPROVE, or outside a finding line, is a miss. Seed cases, whose patterns are starting points to
+tune, are in `docs/corpus/`. Each run is
 appended to `<state dir>/corpus_scores.jsonl` with the prompt revision and model; the file keeps
-the last 500 runs (`corpus.SCORES_KEEP`, #2302), older ones are pruned. Exit 1 when
+the last 500 runs (`corpus.SCORES_KEEP`), older ones are pruned. Exit 1 when
 anything was missed; a malformed case file stops the run (exit 2).
 
 <!-- flags:corpus -->
@@ -2248,21 +2079,12 @@ usage: hermes dk models [options]
 ```
 <!-- /usage -->
 
-It never uses a credential.
-
-```bash
-hermes dk models --seat reviewer --loop "<loop-id>"
-hermes dk models --profile-name "<reviewer-profile>"
-```
-
-To change the model a seat uses, change that profile's model in Hermes (`hermes -p "<reviewer-profile>" model`).
-Normally the loop uses the profile model; explicit runtime overrides and legacy fallback take precedence as documented in [Configuration](configuration.md).
-
-Pass exactly one of `--profile-name` or `--seat`; the handler, not an argparse mutually exclusive
-group, enforces this. `--loop` selects the seat's loop (omission requires exactly one loop);
-it has no role with an explicit profile. Catalog and profile-declared models are reported;
-this is not a live provider entitlement check. Exit 1 means profile/provider/catalog could
-not supply models. The Hermes example's `-p` selects which profile's model to change.
+It never uses a credential. Pass exactly one of `--profile-name` or `--seat`; the handler, not
+an argparse mutually exclusive group, enforces this. `--loop` has no role with an explicit
+profile. Catalog and profile-declared models are reported; this is not a live provider
+entitlement check. Exit 1 means profile/provider/catalog could not supply models. To change a
+seat's model, and which model a seat actually uses:
+[model precedence](configuration.md#model-precedence).
 
 <!-- flags:models -->
 | flag | value | default | what it does |
@@ -2286,8 +2108,8 @@ usage: hermes dk arm [options]
 ```
 <!-- /usage -->
 
-Arms (turns on) or pauses (turns off) the loop's repo hooks. `init --hooks` creates them paused,
-so nothing happens until you arm. After arming, it asks GitHub to ping each hook and reports
+`init --hooks` creates the loop's repo hooks paused, so nothing happens until you arm. After
+arming, it asks GitHub to ping each hook and reports
 whether your gateway accepted the signature. A hook that looks armed but cannot authenticate
 wakes nothing, and this catches it.
 
@@ -2297,8 +2119,8 @@ hermes dk arm --loop "<loop-id>" --pause --admin-token "<hook-admin-login>"
 ```
 
 Run it after `doctor` and `selftest` pass. It reads back each hook and exits `1` unless GitHub
-confirms every one is in the state you asked for. It edits the hooks as `--admin-token`'s login
-(default: the reader), which needs hook write access: for a PAT, `repository_hooks: write` (or
+confirms every one is in the state you asked for. It edits the hooks as `--admin-token`'s
+login, which needs hook write access: for a PAT, `repository_hooks: write` (or
 classic `repo` or `admin:repo_hook`); for a GitHub App login, the App's Webhooks: Read and write
 permission, with the App installed on the repo.
 
@@ -2331,21 +2153,11 @@ usage: hermes dk app-webhook --loop LOOP [options]
 ```
 <!-- /usage -->
 
-Shows, or with `--set` writes, the webhook of the GitHub App that delivers an `app-webhook` loop's
-events: its URL against the App's route (`dk-app-<slug>`), its content type, and the
-events it subscribes to against what the loop needs (`pull_request`, `pull_request_review`,
-`issues` with triage on, `check_suite` with `ci_webhook` on, `issue_comment` with
-`comment_webhook` on, and `branch_protection_rule` and `repository_ruleset` with
-`protection_webhook` on).
-
-```bash
-hermes dk app-webhook --loop "<loop-id>"
-hermes dk app-webhook --loop "<loop-id>" --set
-```
-
-`--set` points the App's webhook at the route, with the route's own secret, through the App's
-JWT; the secret is never printed. Subscribing to events is an App setting GitHub only lets you
-change on the App's page (Permissions & events → Subscribe to events); the command names what is
+It checks the webhook's URL against the App's route (`dk-app-<slug>`), its content type, and
+the events it subscribes to against what the loop needs (listed under `ingress_app` in
+[configuration](configuration.md#write-policy-and-attribution)). `--set` writes through the
+App's JWT; the secret is never printed. GitHub lets you change the subscribed events only on
+the App's page (Permissions & events → Subscribe to events); the command names what is
 missing. Exit `1` when anything still disagrees, `2` for a loop on repo hooks.
 
 <!-- flags:app-webhook -->
@@ -2365,7 +2177,7 @@ usage: hermes dk protect --loop LOOP [options]
 ```
 <!-- /usage -->
 
-With it, the merge button honours the loop's verdict. It adds one ruleset of the loop's own, named `diaktoros/review`, beside
+It adds one ruleset of the loop's own, named `diaktoros/review`, beside
 whatever protection the base already has, and never edits another rule. With a GitHub App
 reviewer the requirement is pinned to that App, so no one else's status of the same name counts;
 a PAT reviewer's commit status cannot be pinned. The ruleset has no bypass: no one, admins
@@ -2377,11 +2189,10 @@ hermes dk protect --loop "<loop-id>" --admin-token "<admin-login>" --remove
 ```
 
 It refuses a loop that does not post the check (requiring it would block every PR). The login
-needs admin access to the repository (classic `repo`, or Administration: write). GitHub never
-counts a GitHub App's approval, so with an App reviewer a base that still requires approvals
-needs a person's approval on every PR. `protect` and `doctor` say so; turning required approvals
-off is yours to do, in repo settings → rules. `doctor`'s `merge-check` line reads the base
-either way.
+needs admin access to the repository (classic `repo`, or Administration: write). With an App
+reviewer, turning required approvals off on the base is yours to do: see
+[turn required approvals off](github-apps.md#3-turn-required-approvals-off). `doctor`'s
+`merge-check` line reads the base either way.
 
 <!-- flags:protect -->
 | flag | value | default | what it does |
@@ -2418,24 +2229,14 @@ It reads GitHub and the loop's state and shows:
   whether they agree, its first findings). These are data for comparing models: a shadow is never
   a turn the PR waits for, so a queued or failed one is not listed among the PR's turns. Another
   `shadow:` line says whether the current head gets a shadow review and why: sampled by
-  `shadow.every`, or chosen by the paths it changes (`shadow.always_paths`, `shadow.never_paths`,
-  #1788);
+  `shadow.every`, or chosen by the paths it changes (`shadow.always_paths`,
+  `shadow.never_paths`);
 - when the number is an issue, a `depends:` line for each dependency it declares and each waiver,
   the same sentences [`depends --issue N`](#depends) lists, and the line `the issue
   dependency record could not be read ...` when it cannot be read, never "none".
 
-Read-only.
-
-```bash
-hermes dk explain --loop "<loop-id>" --pr 12
-```
-
-Its conclusions come from the same checks the live gates run, so it is not a second opinion. It
-exits `2` only when it cannot ask: an unknown loop, a refused loop file, or several loops and no
-`--loop`.
-
-`explain` shows where a PR stands now. For how it got there, round by round, use
-[`history`](#history).
+Read-only. Its conclusions come from the same checks the live gates run, so it is not a second
+opinion. Exit codes: [why isn't this PR moving?](operations.md#why-isnt-this-pr-moving).
 
 <!-- flags:explain -->
 | flag | value | default | what it does |
@@ -2473,7 +2274,7 @@ raised, 1 fixed, 1 overruled`. It counts only what is on record: a turn with no 
 is named as unrecorded, not guessed, and with `--offline` there is no merge time to count to.
 
 A round whose head only merged the base since an earlier head, with the PR's own diff unchanged
-(merge-only, #2743, the same check the sweep and the gates use), says so in its header: `round 3
+(merge-only, the same check the sweep and the gates use), says so in its header: `round 3
 @ abc1234 (only merges the base since def5678)`. A change request before it still stands there.
 With `--offline` this is not read, and a failed read is a `gap:`.
 
@@ -2481,21 +2282,18 @@ Under the timeline, each finding gets a one-line life: the round it was raised a
 withdrawn, overruled or upheld by a ruling, disputed, or still open. The outcome is the one
 [`report`](#report) counts, from the same rule.
 
-Read-only. It never claims a step that has no record: a store it cannot read, or a turn that ended
+It never claims a step that has no record: a store it cannot read, or a turn that ended
 with nothing it wrote on record, is printed as a `gap:`. Every free text (review bodies, answers,
 a failed turn's output tail) passes the loop's redactor before it is printed.
 
 ```bash
 hermes dk history --loop "<loop-id>" --pr 12
-hermes dk history --loop "<loop-id>" --pr 12 --format markdown
-hermes dk history --loop "<loop-id>" --pr 12 --offline --format json
 hermes dk history --loop "<loop-id>" --since 2026-11-01 --out cycles --format json
 ```
 
-`--since DATE --out DIR` (instead of `--pr`) writes every merged PR the loop took a turn on since
-`DATE` (`7d`, `24h` or `2026-11-01`) to its own file in `DIR`: `pr-N.json`, `pr-N.md` or
-`pr-N.txt`, each exactly what `--pr N` prints in that format, with the PR's whole cycle (turns
-before the date included). It lists what it wrote and which PRs it skipped as not merged. With
+Each file `--since` writes is exactly what `--pr N` prints in that format, with the PR's whole
+cycle (turns before the date included). It lists what it wrote and which PRs it skipped as not
+merged. With
 `--offline` the merge is not read, so a PR with a turn in the window is written whether it merged or
 not, unless a write fails first (see below). A file of the same name in `DIR` is replaced; nothing
 is written anywhere else. With no PR turn in the window, `DIR` is not created: a temporary file
@@ -2503,14 +2301,13 @@ opened and removed at once in it, or in its nearest existing parent, checks that
 with a turn there creates it, even one then skipped as not merged. Use it to publish several cycles
 to the site's run viewer at once.
 
-`--format markdown` gives the same timeline as a document, for a PR comment, a write-up or an
-archive: a findings table, a heading per round, and links to each review, commit, comment, answers
-and filed issue. `--format json` gives the same data for tools, with a `schema` number that changes only
-when a key is renamed, removed or changes meaning. No output names a local path: an absolute path
+`--format markdown` adds a findings table, a heading per round, and links to each review, commit,
+comment, answers and filed issue. `--format json` carries the same data, with a `schema` number
+that changes only when a key is renamed, removed or changes meaning. No output names a local
+path: an absolute path
 (`/…`, `~/…`, a Windows `C:\…` or a `\\server\share\…` share, doubled slashes included) or a `file://` URL in a free text, such
 as a failed turn's output tail, is cut to its last part (`…/state.json`). A path may hold spaces, so the cut goes to its last `/` and can take a few words
-before it with it. `--offline` leaves GitHub out and
-lists what that leaves missing. It exits `2` when no loop can be chosen, or when it gets neither
+before it with it. It exits `2` when no loop can be chosen, or when it gets neither
 or both of `--pr` and `--since`, or `--since` without `--out`, or when `--out` cannot be written
 (it names a file or a link to nothing, say). A file that fails to write stops the export there: the listing names it and
 says the export is partial, the files before it are kept, and it exits `2`.
@@ -2551,14 +2348,9 @@ another, lowest number first, with a note to re-check the later ones.
 With no `required_checks` set, every reported check gates. Branch protection is not read; a
 protection rule GitHub reports as `blocked` excludes the PR.
 
-The command itself never messages you. When the observer feed subscribes to `ready_set`, the
-watchdog sweep sends one routine notice when the set changes (a PR joins or leaves, the order
-changes, or nothing is ready any more); with a digest set, a batch of changes is one message. The
-first sweep only records the set. With no scheduled watchdog or no observer feed, nothing is sent.
-
-```bash
-hermes dk ready --loop "<loop-id>"
-```
+The command itself never messages you; the observer's
+[`ready_set`](observer.md#events-and-meaning) notice does, when the feed subscribes to it and
+the set changes.
 
 <!-- flags:ready -->
 | flag | value | default | what it does |
@@ -2583,12 +2375,11 @@ reviewer or a maintainer (`maintainers`), so this is the path for everyone else,
 loops without triage.
 
 ```bash
-hermes dk review --loop "<loop-id>" --pr 12
 hermes dk review --loop "<loop-id>" --pr 12 --reconsider "the issue's requirement must be met, not deferred"
 ```
 
-The real reviewer gate decides, fed a `ready_for_review` event built from the live PR, so the
-rules are the webhook's: open, not a draft, a fixer's PR on the loop's base, no verdict or run
+The gate is fed a `ready_for_review` event built from the live PR, so the rules are the
+webhook's: open, not a draft, a fixer's PR on the loop's base, no verdict or run
 already at this head, and the verdict cap. It makes no GitHub write; the review itself is the only
 write, as usual. It prints `review queued` (exit 0), or `no review started —` and the gate's own
 reason (exit 1).
@@ -2596,9 +2387,8 @@ reason (exit 1).
 **An outside contributor's PR.** On a PR whose author is neither a fixer nor review-only,
 `review` first records your grant of a review of that one PR (it prints `a review of <author>'s
 PR granted`), as a maintainer's request for the reviewer seat on GitHub does. The PR is then
-served as a review-only PR: reviewed, a change request goes back to its author (never to the
-fixer), under `review_only_cap`, and its author may ask again after a push. The author is not added
-to `review_only`, so their next PR is not served. The grant lets the PR's code run in the
+served as a review-only PR (see [`review_only`](configuration.md#write-policy-and-attribution)),
+and its author may ask again after a push. The grant lets the PR's code run in the
 reviewer's sandbox (no network, read-only), where its tests run. The rest of the loop serves it
 as a review-only PR too: the watchdog's stall and conflict notices, the CI notice, `ready`,
 `unstick`, `escalate`, and the review-only turn pool (`review_only_daily`). The host never pushes
@@ -2641,15 +2431,12 @@ for a busy ledger. If it gives up, the earlier entry stays open (it can alert ag
 failure recorded afterwards in the no-loop ledger is still reported as its own, because it
 carries when its run began and the older open entry predates that.
 
-`--reconsider REASON` sends a head that **already has a verdict** back for one fresh review: for
-example, an approved fixer PR that a maintainer says must still meet a requirement. Your reason
-goes into the reviewer's prompt as a requirement, next to the maintainers' PR comments. If that
-review requests changes, the fixer takes it as usual. An approval adds no round, since only
-changes-requested verdicts count toward the cap. One per head: a second reconsider of the same
-head is refused, and a new head gets its own review. It's the host operator's alone. No webhook
-or GitHub comment can start one, so a re-request on GitHub still gets "head already has a
-reviewer's verdict". It can't be combined with `--another-round` (exit 2), and it's refused at a
-head that has no verdict yet (a plain `review` asks for one) or that is escalated to adjudication.
+`--reconsider` suits, for example, an approved fixer PR that a maintainer says must still meet a
+requirement. Your reason sits next to the maintainers' PR comments in the reviewer's prompt. An
+approval adds no round. A second reconsider of the same head is refused; a new head gets its own
+review. No webhook or GitHub comment can start one, so a re-request on GitHub still gets "head
+already has a reviewer's verdict". It's refused at a head that has no verdict yet (a plain
+`review` asks for one) or that is escalated to adjudication.
 It's also refused when the verdict cap is spent: at a fixer PR with `cap` or more
 changes-requested verdicts (say, a cap lowered after the approval) the gate would park the PR for
 adjudication instead of reviewing it, so a reconsider never reaches the gate there and never
@@ -2689,10 +2476,8 @@ usage: hermes dk depends [options]
 ```
 <!-- /usage -->
 
-Makes one issue's fix wait for another issue's implementation: issue B (`--issue`) is
-not handed to the fixer until issue A (`--on`) has its implementation merged into the loop's
-base. Only you declare a dependency; the loop never reads one from issue text, and a
-maintainer's comment can't declare one either (closed as not planned).
+Only you declare a dependency; the loop never reads one from issue text, and a maintainer's
+comment can't declare one either.
 
 ```bash
 hermes dk depends --loop "<loop-id>" --issue 42 --on 41
@@ -2713,8 +2498,8 @@ hermes dk depends --loop "<loop-id>" --issue 42 --waive 41
 - **While it waits**, labelling 42 spends no turn: one comment names the prerequisite, and
   `status` shows the wait. The watchdog sweep queues 42's fix from the base's current commit
   once every prerequisite is done, after re-checking that 42 is still eligible, and only once.
-- **With no `--on` or `--waive`** it lists every dependency (or one issue's, with `--issue`) and
-  whether it's met, and why, then every waiver as `#42 no longer waits on #41 — waived by
+- **With no `--on` or `--waive`** it lists every dependency and whether it's met, and why, then
+  every waiver as `#42 no longer waits on #41 — waived by
   operator at <time>` (`desktop` when it was waived from the Desktop page).
 - **`--waive`** removes a dependency and records who waived it and when; the next sweep releases
   42 if nothing else holds it. A waiver never holds anything. Declaring the same dependency again
@@ -2738,18 +2523,10 @@ history` — unless the history still holds an older waiver of the same dependen
 redeclaration could not clear), when nothing is waived (exit `2`), so that older waiver is never
 listed as this one.
 
-The Desktop page shows the same list under **Issue dependencies** (`GET /deps`, #1301): each
-row is met, waiting or unknown, with why. It reads GitHub for each prerequisite, so the page reads
-it when you select the loop and when you press Refresh, and never polls it. Declaring or waiving
-one there is the confirmed `depends` / `waive` action (`GET`/`POST /actions` with `on`), which
-runs the same checks as this command. A refusal (itself, a cycle, a pull request, an issue of
-another repository, an issue it can't read) is shown in the preview and writes nothing. The confirmation is bound to the issue's
-dependency record, so if that record changes before you confirm, nothing is written. A waiver
-removes the dependency and is listed below the dependencies with who waived it and when, exactly as
-this command lists it. The PR drawer shows the same rows for its issue: the number itself when the
-issue fixer worked it, or the issue the ledger recorded a fix PR for. It shows them from the page's
-read and never starts another one; when the ledger names no issue, it says so and shows none.
-`hermes dk explain --pr N` prints the same sentences for issue N on its `depends:` lines.
+The Desktop page's **Issue dependencies** section, its declare and waive actions and the PR
+drawer's rows are described in [Operations](operations.md#confirmed-one-shot-actions-644). The
+actions run the same checks as this command; a refusal writes nothing, and if the issue's
+dependency record changes before you confirm, nothing is written.
 
 <!-- flags:depends -->
 | flag | value | default | what it does |
@@ -2770,12 +2547,11 @@ usage: hermes dk fix --issue ISSUE [options]
 ```
 <!-- /usage -->
 
-Two operator commands for issue fixes: restart one from a closed PR (`--from-pr`), or fix related
-issues together in one PR (`--with`). Give one of them.
+Give exactly one of `--from-pr` and `--with`.
 
 #### Fix related issues in one PR (`--with`)
 
-Fixes up to 3 related issues in one fixer turn and one PR, so one merge closes all of them:
+One fixer turn fixes them all in one PR, so one merge closes all of them:
 
 ```bash
 hermes dk fix --loop "<loop-id>" --issue 41 --with 42
@@ -2812,17 +2588,15 @@ batch ends, to its own fix unless the batch's open PR fixes it.
 
 #### Restart from a closed PR (`--from-pr`)
 
-Restarts an issue's fix from a closed PR whose ruled round failed, so the work that was
-already right isn't lost. When a PR's ruled round ends in a second REJECT, it comes back to you.
-Close it, then run:
+When a PR's ruled round ends in a second REJECT, it comes back to you. Close it, then run:
 
 ```bash
 hermes dk fix --loop "<loop-id>" --issue 2025 --from-pr 2738
 ```
 
-The issue's next fix starts from that PR's last head, not from the base. Its prompt shows the PR's
-ruled round's two REJECTs, the one that granted the round and the one that ended it, each with its
-must-do list, as the list of what's still required. When the restarted fixer asks a question or
+Its prompt shows both REJECTs of the ruled round, the one that granted it and the one that ended
+it, each with its must-do list, as the list of what's still required. When the restarted fixer
+asks a question or
 posts a plan, or comments and a maintainer replies, the resumed turn is still a restart: the
 checks below run again, and it starts from the same head. If it pushed its branch but stopped before
 opening its PR, `hermes dk continue` opens that PR, saying which one it restarts. The closed PRs
@@ -2933,8 +2707,7 @@ usage: hermes dk regression --issue ISSUE --pr PR [options]
 ```
 <!-- /usage -->
 
-`report` then says which approvals were followed by a regression. You say which PR caused the bug; the loop records the link only
-as far as GitHub confirms it:
+The loop records the link only as far as GitHub confirms it:
 - `--issue` is an issue, not a pull request;
 - `--pr` merged, and the issue was opened after that merge (an older bug is a pre-existing
   defect, not one this approval let through);
@@ -2973,7 +2746,7 @@ usage: hermes dk trace --loop LOOP (--delivery DELIVERY | --payload PAYLOAD) [op
 ```
 <!-- /usage -->
 
-Answers "why did this webhook start nothing?" A gate that declines an event exits quietly, and
+A gate that declines an event exits quietly, and
 GitHub shows the same `200 {"status": "ignored", "reason": "script"}` for every delivery,
 declined or queued alike. `trace` replays one delivery through the **real** gate script, on a
 temporary copy of this loop's home, and prints the gate's own reasons:
@@ -2983,20 +2756,18 @@ hermes dk trace --loop "<loop-id>" --delivery "<delivery-guid-or-id>" --admin-to
 hermes dk trace --loop "<loop-id>" --payload "<payload-json-file>" --event pull_request
 ```
 
-- `--delivery` takes the GUID from the hook's **Recent Deliveries** page on GitHub (repo →
-  Settings → Webhooks → the hook → Recent Deliveries), or its numeric id. Reading deliveries
-  needs hook read access (`--admin-token`). On a loop with `ingress: app-webhook` there are no
-  repo hooks: the delivery comes from the App's own log (the App's settings → Advanced → Recent
-  Deliveries), read with the App's key, and runs through the App's dispatcher (`gate_app.py`).
-- `--payload` replays a payload you saved to a file instead.
+- For `--delivery`, the GUID is on the hook's **Recent Deliveries** page on GitHub (repo →
+  Settings → Webhooks → the hook → Recent Deliveries). On a loop with `ingress: app-webhook`
+  there are no repo hooks: the delivery comes from the App's own log (the App's settings →
+  Advanced → Recent Deliveries), read with the App's key, and runs through the App's dispatcher
+  (`gate_app.py`).
 
 The last line is the outcome: `would start a reviewer run` (or `would queue a … run`),
 `held — <why>` or `declined — <why>`. Anything the gate would send out (GitHub writes, a run
 starting, a notice) is listed as `would …` and never done. Your real state is untouched.
 
-`trace` replays `issues` deliveries too (issue triage and issue fixes): the gate runs as the triage
-route would, and its outcome is the last line. When a triage still looks wrong, see
-[an issue opened and nothing was labelled](troubleshooting.md).
+When a triage still looks wrong, see
+[an issue opened and nothing was labelled](troubleshooting.md#an-issue-opened-and-nothing-was-labelled).
 
 <!-- flags:trace -->
 | flag | value | default | what it does |
@@ -3019,19 +2790,13 @@ usage: hermes dk retry --loop LOOP [options]
 ```
 <!-- /usage -->
 
-Runs a failed turn again. A turn that failed **before writing anything** retries on its own:
-four attempts in all, waiting 2, 4 and 8 minutes between them, then it ends as `failed`. A shadow
-turn is the exception: it gets one attempt and ends as `failed` without an automatic retry. A
-turn its model provider refused (Hermes's safety-filter answer ending the turn's output, #3025;
-the same words quoted in a tool's output don't count) gets two attempts, its `error` naming the
-refusal (`the model provider refused the turn (…)`): the same diff usually draws the same refusal
-again.
-`retry` re-arms it once more, for example after you raised its turn budget or fixed its model.
-
-```bash
-hermes dk retry --loop "<loop-id>" --pr 12
-hermes dk retry --loop "<loop-id>" --pr 12 --seat fixer
-```
+A turn that failed before writing anything retries on its own, a shadow turn excepted (see
+[capacity, time and recovery](concepts.md#capacity-time-and-recovery)). A turn its model provider
+refused (Hermes's safety-filter answer ending the turn's output; the same words quoted in a
+tool's output don't count) gets two attempts (see
+[a turn failed](troubleshooting.md#a-turn-failed-is-waiting-or-was-retried)).
+`retry` re-arms such a turn once it has ended `failed`, for example after you raised its turn
+budget or fixed its model.
 
 It selects the newest offerable ledger head (a GitHub PR read breaks a supersession tie).
 `--run` re-arms that one run instead, at its own head, whatever else is newer: the form a
@@ -3044,17 +2809,16 @@ Retry offer the same turns.
 pushed, or ended `uncertain`) is never replayed: `retry` refuses it and prints how to inspect
 and reconcile it instead.
 
-`--clear-hold` with `--seat` reopens the account that seat draws on (see
-[pacing](operations.md#pacing-usage-windows-and-daily-caps)), and `--pr` isn't needed. Use it
-after you switch the seat's model, or once its provider is back. The account is the provider,
+Use `--clear-hold` once the seat's provider is back, or after you switch its model (see
+[pacing](operations.md#pacing-usage-windows-and-daily-caps)). The account is the provider,
 endpoint and profile, with no model in it, so a model switch alone doesn't end the hold. It
 clears every hold on the seat's profile, a provider's own 429 window too, with the outage and
 provider-failure counts behind it. Then it makes this loop's runs held on a closed account due
 now, on every seat of that profile, and starts a worker. A turn that meets the same outage or
-429 holds the account again. With `--pr` as well, that PR's run is then re-armed as usual.
-An account whose hold had already lapsed but whose outage strikes or failure count were still
-there is named too (`no live hold; its counts reset`, #2148): those counts would have doubled
-the next outage window or held the next failure at once. `nothing to clear` means there was none.
+429 holds the account again. An account whose hold had already lapsed but whose outage strikes
+or failure count were still there is named too (`no live hold; its counts reset`): those counts
+would have doubled the next outage window or held the next failure at once. `nothing to clear`
+means there was none.
 
 ```bash
 hermes dk retry --loop "<loop-id>" --seat fixer --clear-hold
@@ -3080,9 +2844,7 @@ usage: hermes dk unstick --pr PR [options]
 ```
 <!-- /usage -->
 
-Takes the one next step a stuck PR is owed, so you don't have to work it out from
-[`explain`](#explain) and pick among `retry`, `drain` and `review --reconsider`. It reads the PR
-live, then:
+It reads the PR live, then:
 
 - **Changes requested at the head** (its own, or one carried over a base merge): a fix turn at the
   head that ended is re-armed when `retry` would re-arm it; when it wouldn't, the line says why.
@@ -3100,7 +2862,7 @@ live, then:
   (`review --another-round`), and a loop with fixer pushes off.
 
 Nothing is posted on GitHub and no verdict is spent: each step only queues or re-arms a turn, and
-the loop's gates and claims still decide it. `--dry-run` says the step without taking it. Exit
+the loop's gates and claims still decide it. Exit
 `0` when a step was taken, `1` when nothing is the loop's to do, `2` when the PR could not be read
 or the step failed.
 
@@ -3130,12 +2892,6 @@ usage: hermes dk cancel --loop LOOP [options]
 A redelivered event or a watchdog sweep does not re-arm a cancelled run, and a new head queues a
 fresh run as usual.
 
-```bash
-hermes dk cancel --loop "<loop-id>" --pr 12
-hermes dk cancel --loop "<loop-id>" --pr 12 --seat reviewer
-hermes dk cancel --loop "<loop-id>" --run "<run-id>"
-```
-
 - **Not started yet** (pending, blocked, waiting, claimed): cancelled at once, unless it already
   holds any write-ahead record: a review receipt, a push intent or confirmation, a ruling, a
   dispute, a CI-fix or conflict-resolution decline, a fixer's answers comment (not one refused
@@ -3164,17 +2920,14 @@ hermes dk cancel --loop "<loop-id>" --run "<run-id>"
   intent, stays `uncertain` in quarantine, holding its PR, until `reconcile`.
 - **Already finished** (succeeded, failed, cancelled, uncertain): refused, with its state.
 
-`--pr` alone cancels every open run at the PR's current head, shadow included, and lists each.
-An open run at an older head is left alone, because the claim supersedes it. `--seat` cancels
-only that seat's run. `--seat triage` / `issue_fixer` take an issue number in `--pr`. `status`
-and `explain` show a cancelled run as an operator's cancel, with the `retry` that re-arms it.
+`--pr` alone includes the shadow run, and lists each run it cancels. An open run at an older head
+is left alone, because the claim supersedes it. `status` and `explain` show a cancelled run as an
+operator's cancel, with the `retry` that re-arms it.
 
-The Desktop host has the same cancel as the confirmed `cancel` action (`GET`/`POST /actions`).
-The preview names the runs it would stop. If any of them starts, ends or appears before you
-confirm, the confirmation is stale and nothing is cancelled. The page's **One-shot actions**
-section has the control: choose *Cancel runs*, a PR and every seat or one, preview, then
-confirm. A `partial` outcome means a running turn's stop was requested, not that it finished;
-only `retry` re-arms a cancelled run.
+The Desktop page's **One-shot actions** section has the same cancel (*Cancel runs*, the confirmed
+`cancel` action). Its preview names the runs it would stop; if any of them starts, ends or appears
+before you confirm, the confirmation is stale and nothing is cancelled. A `partial` outcome means a
+running turn's stop was requested, not that it finished.
 
 <!-- flags:cancel -->
 | flag | value | default | what it does |
@@ -3195,7 +2948,6 @@ usage: hermes dk continue --loop LOOP --run RUN [options]
 ```
 <!-- /usage -->
 
-It is for an issue fix that stopped between its branch push, its PR and its review request.
 It compares the run's `issue_fixes` record with GitHub (branch head, PRs for the branch,
 requested reviewers and reviews), then does only the missing stage: open the PR, request the
 review. It **never pushes**, so nothing is pushed twice. If the records and GitHub disagree (a
@@ -3203,20 +2955,19 @@ branch at another head, two PRs, a closed PR, an unreadable read) the run stays 
 the command prints what it found.
 
 Before any stage writes, `continue` re-authorizes the fix against live policy exactly as the
-seat's own `open_pr` is (`broker.issue_prs.authorize_issue_fix`, #1051): issue fixes must still be on (the
+seat's own `open_pr` is (`broker.issue_prs.authorize_issue_fix`): issue fixes must still be on (the
 operator's switch, which needs `unattended_fixer_push`), the reader, reviewer and fixer must be
 distinct verified accounts, and the issue must still be an open issue by an allowlisted author with
 the maintainer's fix label and no unmet prerequisite. Opening the PR also obeys the seat's
 plan-first rule: a `plan-first` issue, or one whose body is past 4,000 characters, with no
 plan a maintainer approved with `/loop approve`, is refused. A refusal keeps the run quarantined and is
 printed (also by `--dry-run`): "not authorized now" when policy refuses, "could not be checked
-now" when GitHub could not be read for the issue (an outage, #2335); with no stage left to
+now" when GitHub could not be read for the issue (an outage); with no stage left to
 write, nothing is checked and the run is only recorded and released.
 
-A PR stage also needs the plan-first rule the broker's `open_pr` applies: an issue with
-the `plan-first` label or a body over 4,000 characters needs a maintainer's approved plan. It is
-checked on the same issue read that authorizes the fix, so a label added in between cannot slip
-through, and a missing local approval record refuses too. To recover, `--post-plan` posts one
+The plan-first rule is checked on the same issue read that authorizes the fix, so a label added in
+between cannot slip through, and a missing local approval record refuses too.
+To recover, `--post-plan` posts one
 fixer comment on the issue presenting the pushed branch (a compare link) as the plan, ending
 with the `/loop approve` line, and opens a plan ask tied to the run (it counts toward the
 issue's three asks and is refused while another ask is open). The ask is reserved before the
@@ -3285,11 +3036,6 @@ usage: hermes dk drain --loop LOOP [options]
 Starts a queued turn now, if its seat has room, instead of waiting for the next watchdog sweep.
 Turns queue when a seat is already busy (see `concurrency`).
 
-```bash
-hermes dk drain --loop "<loop-id>" --seat reviewer
-```
-
-`--seat` defaults to reviewer; only reviewer/fixer queues are exposed by this command.
 It delegates to `scripts/watchdog.py --drain` and can mutate queues, reconcile routes and
 launch workers. It still respects live PR state, runtime availability, pacing, seat capacity
 and fixer-push policy; it does not force a blocked turn or wait for completion.
@@ -3319,9 +3065,6 @@ hermes dk observer --loop "<loop-id>" --list
 hermes dk observer --loop "<loop-id>" --settle KEY --delivered
 hermes dk observer --loop "<loop-id>" --settle KEY --not-delivered
 ```
-
-`--delivered` records a receipt and sends nothing. `--not-delivered` lets the next watchdog
-sweep retry it once with its original delivery id. Only `uncertain` entries can be settled.
 
 <!-- flags:observer -->
 | flag | value | default | what it does |
@@ -3357,10 +3100,9 @@ hermes dk cleanup --loop "<loop-id>"
 hermes dk cleanup --loop "<loop-id>" --pr 12
 ```
 
-Closing a PR also runs cleanup for it automatically. Use `--dry-run` first to see what would go.
+Closing a PR also runs cleanup for it automatically.
 
-**Destructive boundary.** There is no confirmation prompt. `--dry-run` previews deletions;
-`--pr` targets one closed/merged PR, omission sweeps. It removes detached PR worktrees and
+**Destructive boundary.** There is no confirmation prompt. It removes detached PR worktrees and
 PR-named directories only within configured roots, plus associated state; it does not delete
 GitHub PRs or remote branches. Broad roots are refused but dedicated roots still authorize
 recursive deletion. Review [Operations](operations.md) and [Security](security.md) first.
@@ -3397,14 +3139,13 @@ hermes dk uninstall --loop "<loop-id>" --admin-token "<hook-admin-login>"
 
 It undoes the parts that need the config first. If any of them cannot be undone (say, deleting a
 hook is refused), it stops, keeps the config so you can retry, and prints the commands that
-finish the job. It refuses to leave live hooks behind unless you pass `--keep-hooks`.
-`--keep-config` removes everything except the config file.
+finish the job. `--keep-config` removes everything except the config file.
 
 `uninstall` is also how a loop whose install did not finish is taken back (see [`init`](#init)):
 it is the one command allowed to load such a loop. Its marker goes with its config, so with
 `--keep-config` the loop stays marked and unrun.
 
-**Destructive options.** Switches default off. There is no uninstall dry-run or confirmation.
+**Destructive options.** There is no uninstall dry-run or confirmation.
 `--keep-hooks` explicitly leaves live hooks posting to removed routes; it is not a safe pause.
 `--purge` is allowed only for the default, plain nonsymlink loop state directory, refuses a busy
 working seat, and conflicts with `--keep-config`; custom state must be inspected/removed
