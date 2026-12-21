@@ -489,6 +489,11 @@ class _Writer:
     def _finish(self, error: str | None) -> None:
         self._error = error
         self._opened.set()
+        while True:     # frees a fetch blocked handing over a chunk: it sees the error at once
+            try:
+                self._chunks.get_nowait()
+            except queue.Empty:
+                break
         self._done.set()
 
 
