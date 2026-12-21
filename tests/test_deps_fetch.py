@@ -284,6 +284,24 @@ class Refuses(FetchCase):
         self.assertRegex(str(caught.exception), "timed out|in time")
         self.assertEqual(self.registry.seen, [])
 
+    def test_a_sync_slower_than_the_deadline_publishes_nothing(self):
+        release = threading.Event()
+        self.addCleanup(release.set)            # lets the abandoned sync thread finish
+        real_fsync = os.fsync
+
+        def slow(fd):
+            release.wait(3)
+            real_fsync(fd)
+
+        self.registry.serve("/pkg/-/pkg-1.0.0.tgz")
+        started = time.monotonic()
+        with mock.patch.object(fetch.os, "fsync", side_effect=slow):
+            self.refused("timed out", seconds=0.5)
+            self.assertLess(time.monotonic() - started, 2)
+            release.set()
+            time.sleep(0.2)                     # the late sync returns: still nothing published
+        self.assertEqual(os.listdir(self.dir), [])
+
     def test_a_cache_directory_that_cannot_be_opened(self):
         self.registry.serve("/pkg/-/pkg-1.0.0.tgz")
         missing = self.dir / "gone"
@@ -377,6 +395,7 @@ class Addresses(FetchCase):
         for address in ("127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254",
                         "100.64.0.1", "0.0.0.0", "224.0.0.1", "255.255.255.255", "192.0.2.1",
                         "240.0.0.1", "::1", "::", "fe80::1", "fd00::1", "ff02::1",
+                        "4000::1", "5f00::1", "8000::1",     # reserved, yet ``is_global``
                         "::ffff:127.0.0.1", "2002:7f00:1::", "64:ff9b::a00:1", "not an ip"):
             with self.subTest(address=address):
                 self.assertFalse(fetch.public_address(address))

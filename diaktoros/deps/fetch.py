@@ -14,9 +14,10 @@ here is chosen by a stranger. One file is fetched only when all of this holds:
 - **Every hop is checked.** Redirects are followed by hand, at most ``MAX_REDIRECTS``, and each
   new URL passes the same checks, including its addresses.
 - **Bounded.** ``max_bytes`` caps the file (a larger ``Content-Length`` is refused before
-  reading), and ``deadline`` bounds the whole fetch: the lookup waits no longer than it allows,
-  and at the deadline a watchdog shuts the connection, so no phase (connect, TLS handshake,
-  headers, body) can outlast it however slowly the peer answers.
+  reading), and ``deadline`` bounds the whole fetch: the lookup and the cache file's ``fsync``
+  wait no longer than it allows, and at the deadline a watchdog shuts the connection, so no
+  phase (connect, TLS handshake, headers, body, sync) can outlast it however slowly the peer
+  or the disk answers. A file is never renamed into place after the deadline.
 - **The hash must match.** ``integrity`` is a Subresource Integrity string (npm's lockfile
   form; Python digests are converted by ``sri_from_hex``). A mismatch writes nothing.
 - **Atomic.** The file is written beside its target under a temporary name, opened without
@@ -109,10 +110,12 @@ def sri_from_hex(algorithm: str, hexdigest: str) -> str:
 
 
 def public_address(address: str) -> bool:
-    """Whether an address is one the host may contact: globally routable and not multicast.
+    """Whether an address is one the host may contact: globally routable, not multicast and not
+    reserved.
 
-    Loopback, private, link-local, shared (100.64/10), reserved, documentation and unspecified
-    addresses all fail ``is_global``. An IPv6 address that carries an IPv4 one (mapped, 6to4,
+    Loopback, private, link-local, shared (100.64/10), documentation and unspecified addresses
+    all fail ``is_global``; reserved space is checked on its own, because ``is_global`` passes
+    the unassigned IPv6 ranges (``4000::/2`` and the like). An IPv6 address that carries an IPv4 one (mapped, 6to4,
     NAT64's well-known prefix) is judged as that IPv4 address.
     """
     try:
@@ -125,7 +128,7 @@ def public_address(address: str) -> bool:
             embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
         if embedded is not None:
             ip = embedded
-    return ip.is_global and not ip.is_multicast
+    return ip.is_global and not ip.is_multicast and not ip.is_reserved
 
 
 def _checked_url(url: str, allowed: frozenset) -> tuple[str, str]:
@@ -290,6 +293,32 @@ class _Pinned(http.client.HTTPSConnection):
             held.close()
 
 
+def _sync_by(fd: int, deadline: float) -> None:
+    """``fsync`` the file, waiting no longer than the deadline allows.
+
+    ``fsync`` cannot be interrupted, so a copy of ``fd`` is synced on a daemon thread that is
+    abandoned when the time is up; the caller then refuses and removes the part file, which
+    is never renamed into place, so nothing is published after the deadline."""
+    box: dict = {}
+    own = os.dup(fd)        # the worker's to close, whenever its sync returns
+
+    def sync() -> None:
+        try:
+            os.fsync(own)
+        except OSError as exc:                  # handed back to the caller's thread
+            box["error"] = exc
+        finally:
+            os.close(own)
+
+    worker = threading.Thread(target=sync, name="dk-fetch-fsync", daemon=True)
+    worker.start()
+    worker.join(_left(deadline))
+    if worker.is_alive():
+        raise FetchRefused("the fetch timed out")
+    if "error" in box:
+        raise box["error"]
+
+
 def _store(sock: socket.socket, response, integrity: Integrity, directory: Path, name: str,
            max_bytes: int, deadline: float) -> Path:
     """Write the response body to ``directory/name`` if, and only if, its hash matches.
@@ -328,7 +357,7 @@ def _store(sock: socket.socket, response, integrity: Integrity, directory: Path,
             if not hmac.compare_digest(digest.digest(), integrity.digest):
                 raise FetchRefused(f"the file's {integrity.algorithm} does not match its integrity")
             out.flush()
-            os.fsync(out.fileno())
+            _sync_by(out.fileno(), deadline)
         os.replace(part, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
         done = True
         return Path(directory) / name
