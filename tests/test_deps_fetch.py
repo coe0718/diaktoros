@@ -274,10 +274,12 @@ class Refuses(FetchCase):
 
     def test_headers_slower_than_the_deadline_are_cut_off(self):
         # A header line every 0.1 s for 4 s: each receive is quick, so only a bound on the whole
-        # response, not on one receive, stops it near the 0.3 s deadline.
+        # response, not on one receive, stops it near the 0.3 s deadline. ``http.client`` takes
+        # the shut socket's end for the end of the headers, so the fetch can get as far as
+        # starting a writer before it is refused: its part file goes a moment later.
         self.registry.serve("/pkg/-/pkg-1.0.0.tgz", pace=-0.1)
         started = time.monotonic()
-        self.refused("timed out", seconds=0.3)
+        self.refused("timed out", timed_out=True, seconds=0.3)
         self.assertLess(time.monotonic() - started, 2)
 
     def test_a_lookup_slower_than_the_deadline_is_given_up(self):
