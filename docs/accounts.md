@@ -83,7 +83,7 @@ Fine-grained PATs have contribution restrictions for repository/outside collabor
 
 GitHub UI labels are **Contents**, **Pull requests**, **Webhooks**, **Issues**, **Checks** and **Commit statuses**. The reader reads a head's checks and statuses so the reviewer sees CI, and the broker refuses an APPROVE while a check has failed or CI cannot be read: a fine-grained reader without Checks and Commit statuses read access blocks every approval; Metadata read is normally implicit for fine-grained PATs. A reader also used as hook admin needs Webhooks **Read and write**, not just Read-only. Classic `admin:repo_hook` allows hook deletion for rollback/removal; the narrower `write:repo_hook` is not sufficient for that lifecycle. No `workflow`, `admin:org` or `delete_repo` scope is required by the loop; protected-path changes remain a human task.
 
-[Operations](operations.md) contains the detailed role/scopes rationale. Organization approval, SSO and branch protections can still reject an operation after token creation; validate them with the actual repository.
+Organization approval, SSO and branch protections can still reject an operation after token creation; validate them with the actual repository.
 
 ### Create each token as its own account
 

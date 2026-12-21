@@ -764,22 +764,32 @@ What it reads, and what it says:
   branch's head): each pull request once, whether it was merged or squashed, and each commit
   pushed with no pull request, under its own heading. The top says whether the tag is a
   published release, a prerelease, a draft or only a tag, and that the target is not a release.
+- **`--format release`** is the same draft in the shape a release page wants: a title, one
+  line of counts, who to thank, the highlights, then each kind folded shut with the same lines
+  inside, and the gaps when there are any. Nothing is written for you there either.
 - **Highlights** are the pull requests a maintainer labelled `release-highlight`, and no
   others: they are listed first, in number order, and again under their kind, where they are
   counted. Nothing is chosen or written for you. One reverted within the range is not one.
-- **Kinds** come from explicit marks only: a `breaking` label or `!:` in the title; then the
-  `enhancement`, `bug` and `documentation` labels. A description is never read for a
-  breaking change. With no kind label, a short fixed list of title prefixes decides, and the
-  line says so: `docs:` is documentation, `fix:` a fix, `feat:` a feature, and `tests:`,
-  `ci:`, `lint:`, `ruff:`, `refactor:`, `chore:` or a title beginning `Split ` are internal
-  changes, which are listed in full inside a block to open. A label always wins. An area
-  drops a leading `hermes dk `, and a longer area joins the one its first word names.
+- **Kinds** come from explicit marks first: a `breaking` or `breaking-change` label or `!:`
+  in the title; then the `enhancement` or `feature`, `bug`, and `documentation` or `docs`
+  labels. A description is never read for a breaking change. With no kind label, a short
+  fixed list of title prefixes decides, and the line says so: `docs:`, `doc:` or
+  `documentation:` is documentation, `fix:` a fix, `feat:` or `feature:` a feature, and
+  `test:`, `tests:`, `ci:`, `lint:`, `ruff:`, `refactor:`, `chore:` or a title beginning
+  `Split ` are internal changes, which are listed in full inside a block to open. A kind
+  label always wins over a title prefix, and `!:` in a title makes the change breaking
+  whatever its labels say. An area drops a leading `hermes dk `, and a longer area joins the
+  one its first word names.
 - **What a description is read for** is its first line of text alone (blank lines and a
   template's HTML comments above it are passed over), and only when that line is the whole
   reference: `Reverts #N` or `Reverts owner/name#N`, as GitHub's Revert button writes
   it, or `Backport of #N` on a pull request marked a backport. Everything else in a
   description is prose, whatever it quotes. A revert with no such line is still paired by
-  its title, `Revert "the other title"`.
+  its title, `Revert "the other title"`. A later line that is exactly `Reverts #N`, naming a
+  pull request in the range, is never read as a revert: when nothing else paired the two, the
+  gaps say that one may revert the other, for you to check. A line in a block quote gives no
+  such hint, and neither does any line after one that may open a fence, a code span, an HTML
+  comment or other raw HTML: a hint can be lost, never added by an example.
   Within a kind, pull requests are grouped by the title's prefix before its first colon.
   Those that share no prefix with another are listed last under `(no shared area)`, or first
   with no heading when they are the larger part.
@@ -811,7 +821,7 @@ it shows only what a pull request marks.
 | `--loop` | `LOOP` |  | loop id (default: the only configured loop) |
 | `--since` | `TAG` | **required** | the last release's tag, such as v0.7.0 |
 | `--to` | `REF` |  | where the notes end: a branch, tag or commit (default: the default branch's head) |
-| `--format` | `markdown` \| `json` | `markdown` | markdown to edit and paste, json for tools (default markdown) |
+| `--format` | `markdown` \| `release` \| `json` | `markdown` | markdown: the whole changelog to edit; release: the same for a release page, each kind folded; json: for tools (default markdown) |
 | `--announce` |  |  | print a few lines for an announcement instead, from the same counts |
 <!-- /flags -->
 

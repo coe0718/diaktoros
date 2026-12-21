@@ -8,8 +8,10 @@ on it is one entry: a pull request's merge commit (a merge or a squash), or a co
 directly. A PR is matched by ``merge_commit_sha``, so it is listed once however many of its own
 commits are in the range.
 
-Every statement is from something read: a kind is a label or an explicit mark, an agent is a
-loop login or a ledger row, and what could not be read is in ``gaps`` rather than guessed. From
+Every statement is from something read: a kind is a label, an explicit mark or a listed title
+prefix; an agent is a loop login, a ledger row or the ``agent-authored`` label, and a
+maintainer's account may be the maintainer or an agent working as them; and what could not
+be read is in ``gaps`` rather than guessed. From
 the ledger only counts leave (turns per seat on a PR, whether the issue fixer opened it): no
 review, finding or prompt text.
 """
