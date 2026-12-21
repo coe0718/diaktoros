@@ -9,7 +9,10 @@ every member; and a member's own hand-off waits while the batch's run is unfinis
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import contextlib
 import io
+import re
+import sqlite3
 import sys
 import threading
 import time
@@ -25,6 +28,7 @@ from diaktoros import broker, continue_run, fix_batch, fix_hold, fix_reply_state
 from diaktoros.broker import issue_prs  # noqa: E402
 from diaktoros import fix_declined, fix_reply, fix_restart, fix_settle  # noqa: E402
 from diaktoros import issue_facts, run_supervisor, safe_push, state as state_mod  # noqa: E402
+from diaktoros import cli, config, desktop_api, issue_deps  # noqa: E402
 from diaktoros.broker import ipc as broker_ipc  # noqa: E402
 from diaktoros.cli import fix_command  # noqa: E402
 from diaktoros.run_supervisor import issue_inputs, turn_prompts  # noqa: E402
@@ -656,6 +660,136 @@ class After(Ledger):
         self.assertIn(("batch:", f"#13 is fixed in #12's batch with #14: one turn and one PR "
                                  f"(run {run_id[:8]}, running)"), rows[B])
         self.assertFalse([r for r in rows[15] if r[0] == "batch:"])
+
+
+class DependencyRead(Ledger):
+    """#3324: a dependency listing reads the ledger's issue-fix PRs on one short read-only
+    connection per prerequisite: no schema, no migration, no marker, no ``BEGIN IMMEDIATE``, and
+    the same answers ``Supervisor.issue_fix_prs`` gives (batch members, newest first, repo)."""
+
+    MERGED = {"merged_at": "2026-10-14T00:00:00Z", "base": {"ref": "main"}}
+    opened = After.opened
+
+    def setUp(self):
+        super().setUp()
+        self.pulls = {}
+        self.st = state_mod.state_for(self.loop)
+        load = mock.patch.object(config, "load_id", return_value=self.loop)
+        load.start()
+        self.addCleanup(load.stop)
+
+    def api(self, loop, path, method="GET", body=None, login=None):
+        if "/pulls/" in path:
+            number = int(path.rsplit("/", 1)[1])
+            return {"number": number, **self.pulls[number]} if number in self.pulls else None
+        return super().api(loop, path, method, body, login)
+
+    def other_repo_fix(self, pr=50):
+        """A PR recorded for issue #15 of another repository: never this repository's."""
+        with ledger.connect(self.db) as con:
+            con.execute("INSERT INTO issue_fixes(run_id,repo,number,base,kind,branch,state,"
+                        "pr_number,created,updated) VALUES(?,?,?,?,'pr',?,'requested',?,?,?)",
+                        ("elsewhere", "other/repo", 15, tif.BASE, "x", pr, time.time(),
+                         time.time()))
+
+    @contextlib.contextmanager
+    def traced(self):
+        """Every SQL statement and connection opened inside, by any path."""
+        seen = SimpleNamespace(statements=[], connections=0)
+        real = sqlite3.connect
+
+        def connect(*args, **kwargs):
+            con = real(*args, **kwargs)
+            seen.connections += 1
+            con.set_trace_callback(seen.statements.append)
+            return con
+        with mock.patch.object(sqlite3, "connect", connect):
+            yield seen
+
+    def assert_read_only(self, seen, prerequisites):
+        writes = [s for s in seen.statements
+                  if re.match(r"\s*(BEGIN|CREATE|ALTER|INSERT|UPDATE|DELETE|PRAGMA)", s, re.I)]
+        self.assertEqual(writes, [])
+        self.assertEqual(seen.connections, prerequisites)
+        self.assertEqual(len([s for s in seen.statements if "issue_fixes" in s]), prerequisites)
+        self.assertFalse(run_supervisor.ledger_marker(self.db).exists())
+
+    def declare(self):
+        for issue, on in ((20, A), (21, B), (21, C), (22, 15)):
+            self.st.issue_dep_add(issue, on, {"by": "operator", "at": "x"})
+
+    def test_the_cli_and_desktop_listings_read_without_setup(self):
+        self.opened()                                      # batch:13,14 -> #40
+        self.opened(41, "batch:13,14:ask1")                # the batch, resumed -> #41
+        self.opened(42, "issue-fix")                       # #12 alone, newest
+        self.other_repo_fix()
+        run_supervisor.ledger_marker(self.db).unlink(missing_ok=True)
+        sup = run_supervisor.Supervisor(self.db, existing_only=True)
+        expected = {n: sup.issue_fix_prs(tif.REPO, n) for n in (A, B, C, 15)}
+        self.assertEqual(expected, {A: [42, 41, 40], B: [41, 40], C: [41, 40], 15: []})
+        for n in (A, B, C, 15):
+            self.assertEqual(issue_deps._fix_prs(self.loop, n), expected[n])
+        self.pulls = {41: self.MERGED, 42: {"merged_at": None, "base": {"ref": "main"}}}
+        self.declare()
+        with self.github(), self.traced() as seen:
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = cli.cmd_depends(SimpleNamespace(loop="widgets", issue=None, on=None,
+                                                     waive=None))
+        self.assertEqual(rc, 0)
+        self.assertIn("#20 depends on #12: met — #12's fix PR #41 merged into main", out.getvalue())
+        self.assertIn("#21 depends on #14: met — #14's fix PR #41 merged into main", out.getvalue())
+        self.assertIn("#22 depends on #15: waiting — #15 is still open", out.getvalue())
+        self.assert_read_only(seen, 4)
+        with self.github(), self.traced() as seen, \
+                mock.patch.object(desktop_api, "_loop", return_value=self.loop):
+            view = desktop_api.deps_view("widgets")
+        self.assertEqual([(r["issue"], r["on"], r["state"]) for r in view["deps"]],
+                         [(20, A, "met"), (21, B, "met"), (21, C, "met"), (22, 15, "waiting")])
+        self.assert_read_only(seen, 4)
+
+    def test_a_missing_ledger_has_none_and_an_unreadable_one_never_releases(self):
+        self.declare()
+        self.db.unlink()
+        with self.github(), self.traced() as seen:
+            self.assertEqual(issue_deps._fix_prs(self.loop, A), [])
+            self.assertEqual(issue_deps.row(self.loop, 22, 15, {}, guarded=True)["state"],
+                             "waiting")
+        self.assertEqual(seen.connections, 0)
+        self.assertFalse(self.db.exists())                 # never created by a read
+        for name, content in (("old", None), ("corrupt", b"not a database" * 100)):
+            with self.subTest(name):
+                self.db.unlink(missing_ok=True)
+                if content is None:                        # a ledger before issue_fixes
+                    with ledger.connect(self.db) as con:
+                        con.execute("CREATE TABLE runs(id TEXT)")
+                else:
+                    self.db.write_bytes(content)
+                with self.github():
+                    self.assertEqual(issue_deps.row(self.loop, 20, A, {}, guarded=True)["state"],
+                                     "unknown")
+                    self.assertEqual(issue_deps.blocking(self.loop, self.st, 20)[0][0], A)
+                if content is None:
+                    with ledger.connect(self.db) as con:
+                        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master")}
+                    self.assertEqual(tables, {"runs"})     # not migrated by the read
+
+    def test_a_busy_ledger_is_unknown_not_met(self):
+        self.opened(41, "issue-fix")
+        self.pulls = {41: self.MERGED}
+        self.declare()
+        holder = sqlite3.connect(self.db, isolation_level=None)
+        self.addCleanup(holder.close)
+        holder.execute("PRAGMA locking_mode=EXCLUSIVE")
+        holder.execute("BEGIN EXCLUSIVE")
+        with self.github(), mock.patch.object(ledger, "LOCK_WAIT_S", 0.05):
+            self.assertEqual(issue_deps.row(self.loop, 20, A, {}, guarded=True)["state"],
+                             "unknown")
+            self.assertEqual(issue_deps.blocking(self.loop, self.st, 20)[0][0], A)
+        holder.execute("COMMIT")
+        holder.close()
+        with self.github():
+            self.assertEqual(issue_deps.row(self.loop, 20, A, {}, guarded=True)["state"], "met")
 
 
 class Resume(Ledger):

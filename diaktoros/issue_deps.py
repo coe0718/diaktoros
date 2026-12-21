@@ -79,12 +79,22 @@ def _in_base(loop: dict, sha: str) -> bool | None:
 
 
 def _fix_prs(loop: dict, number: int) -> list[int]:
-    """The issue-fix PRs the ledger recorded for ``number``, newest first."""
-    from .run_supervisor import Supervisor, production_ledger
-    db = production_ledger()
-    if not db.exists():
+    """The issue-fix PRs the ledger recorded for ``number``, newest first (batch members too).
+
+    One short read-only connection per lookup (#3324), closed before any GitHub read: no
+    schema, no migration, no marker and no ``BEGIN IMMEDIATE`` -- initialising and migrating
+    the ledger is the host's lifecycle, not a listing's. A missing ledger has recorded none
+    (``[]``). One that cannot be read -- busy past the lock wait, corrupt, or older than the
+    ``issue_fixes`` schema and not yet migrated by the host -- raises ``sqlite3.Error``: ``met``'s
+    callers hold on that (unknown), so unread evidence never releases a blocker."""
+    import contextlib
+    from .run_supervisor import production_ledger, views
+    from .run_supervisor.records import issue_fix_prs_on
+    con = views.read_only_connect(production_ledger())
+    if con is None:
         return []
-    return Supervisor(db).issue_fix_prs(loop["repo"], number)
+    with contextlib.closing(con):
+        return issue_fix_prs_on(con, loop["repo"], number)
 
 
 def met(loop: dict, prerequisite: int) -> tuple[bool | None, str]:
