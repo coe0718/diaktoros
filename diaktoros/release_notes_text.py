@@ -107,6 +107,50 @@ def _summary(changes: list) -> list:
 NO_AREA = "(no shared area)"
 
 
+def kind_lines(rows: list, after_blank: bool) -> list:
+    """One kind's pull requests as lines, under their areas. ``after_blank``: the line before
+    these is blank, so the first sub-heading needs no blank line of its own."""
+    # An area is a sub-heading only when AREA_MIN pull requests of the kind share it: a
+    # title's prefix is often one of a kind, and a heading per pull request divides nothing.
+    # A longer area whose first word is itself an area here joins it ("desktop retry").
+    exact = {e["area"] for e in rows}
+
+    def home(area: str) -> str:
+        first = area.split(" ")[0]
+        return first if first != area and first in exact else area
+    shared = Counter(home(e["area"]) for e in rows if e["area"])
+
+    def under(entry: dict) -> str:
+        return home(entry["area"]) if shared[home(entry["area"])] >= AREA_MIN else ""
+    # The pull requests that share no area come last under their own heading, unless they
+    # are the larger part: then they are the section's list, first and unheaded (#3195).
+    loose = sum(not under(e) for e in rows)
+    lead = loose > len(rows) - loose
+    out, last, headed = [], "" if lead else None, any(under(e) for e in rows)
+    for entry in sorted(rows, key=lambda e: ((under(e) == "") != lead, under(e), e["number"])):
+        if headed and under(entry) != last:
+            last = under(entry)
+            out += [""] * (not (after_blank if not out else out[-1] == "")) + [
+                f"### {last or NO_AREA}"]
+        out.append(_line(entry))
+    return out
+
+
+def undone_lines(undone: list) -> list:
+    return [_line(e) + (f" · reverted by #{e['reverted_by']}" if e["reverted_by"] else "")
+            for e in sorted(undone, key=lambda e: e["number"])]
+
+
+def direct_lines(data: dict) -> list:
+    """The commits pushed with no pull request, as they landed, newest first: each with the
+    pull request it is part of or names, and whether it could be checked for one."""
+    return [f"- `{c['sha'][:7]}` {c['subject']} · "
+            + (f"@{c['login']}" if c["login"] else "author not read")
+            + (f" · part of or names #{c['names']}, not its merge commit" if c["names"] else "")
+            + ("" if c["checked"] else " · not checked for a pull request")
+            for c in data["direct"]]
+
+
 def markdown(data: dict) -> str:
     changes, undone = split(data)
     out = [f"# Draft release notes: {data['repo']} since {data['since']['tag']}", "",
@@ -124,46 +168,18 @@ def markdown(data: dict) -> str:
         rows = [e for e in changes if e["kind"] == kind]
         if not rows:
             continue
-        # An area is a sub-heading only when AREA_MIN pull requests of the kind share it: a
-        # title's prefix is often one of a kind, and a heading per pull request divides nothing.
-        # A longer area whose first word is itself an area here joins it ("desktop retry").
-        exact = {e["area"] for e in rows}
-
-        def home(area: str, exact=exact) -> str:
-            first = area.split(" ")[0]
-            return first if first != area and first in exact else area
-        shared = Counter(home(e["area"]) for e in rows if e["area"])
-
-        def under(entry: dict, shared=shared, home=home) -> str:
-            return home(entry["area"]) if shared[home(entry["area"])] >= AREA_MIN else ""
-        # The pull requests that share no area come last under their own heading, unless they
-        # are the larger part: then they are the section's list, first and unheaded (#3195).
-        loose = sum(not under(e) for e in rows)
-        lead = loose > len(rows) - loose
-        rows.sort(key=lambda e: ((under(e) == "") != lead, under(e), e["number"]))
         out += ["", f"## {HEADINGS[kind]} ({len(rows)})"]
         if kind == FOLDED:
             out += ["<details><summary>Tests, CI, lint and refactors: open to list them"
                     "</summary>", ""]
-        last, headed = "" if lead else None, any(under(e) for e in rows)
-        for entry in rows:
-            if headed and under(entry) != last:
-                last = under(entry)
-                out += [""] * (out[-1] != "") + [f"### {last or NO_AREA}"]
-            out.append(_line(entry))
+        out += kind_lines(rows, after_blank=kind == FOLDED)
         if kind == FOLDED:
             out += ["", "</details>"]
     if undone:
         out += ["", f"## Reverted within the range ({len(undone)})"]
-        out += [_line(e) + (f" · reverted by #{e['reverted_by']}" if e["reverted_by"] else "")
-                for e in sorted(undone, key=lambda e: e["number"])]
+        out += undone_lines(undone)
     if data["direct"]:
-        out += ["", f"## Direct commits ({len(data['direct'])})"]
-        out += [f"- `{c['sha'][:7]}` {c['subject']} · "
-                + (f"@{c['login']}" if c["login"] else "author not read")
-                + (f" · part of or names #{c['names']}, not its merge commit" if c["names"] else "")
-                + ("" if c["checked"] else " · not checked for a pull request")
-                for c in data["direct"]]                    # as they landed, newest first
+        out += ["", f"## Direct commits ({len(data['direct'])})", *direct_lines(data)]
     out += ["", "## Who made the changes"]
     for who, (heading, _said) in WHO.items():
         rows = [e for e in changes if e["who"] == who]

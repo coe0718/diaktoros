@@ -12,7 +12,8 @@ from .operations import _one_loop
 
 def cmd_release(args) -> int:
     """Print the draft. Exit 2 when the loop can't be decided or ``--since`` names no tag."""
-    from .. import gh, release_notes, release_notes_text, run_supervisor, selftest
+    from .. import (gh, release_notes, release_notes_public, release_notes_text, run_supervisor,
+                    selftest)
     loop = _one_loop(args)
     if loop is None:
         return 2
@@ -32,6 +33,8 @@ def cmd_release(args) -> int:
         print(json.dumps(data, indent=2, sort_keys=True))
     elif args.announce:
         print(release_notes_text.announce(data), end="")
+    elif args.format == "release":
+        print(release_notes_public.release(data), end="")
     else:
         print(release_notes_text.markdown(data), end="")
     return 0
@@ -49,8 +52,9 @@ def add_release(sub) -> None:  # noqa: ANN001
     release.add_argument("--to", metavar="REF",
                          help="where the notes end: a branch, tag or commit (default: the "
                               "default branch's head)")
-    release.add_argument("--format", choices=("markdown", "json"), default="markdown",
-                         help="markdown to edit and paste, json for tools (default markdown)")
+    release.add_argument("--format", choices=("markdown", "release", "json"), default="markdown",
+                         help="markdown: the whole changelog to edit; release: the same for a "
+                              "release page, each kind folded; json: for tools (default markdown)")
     release.add_argument("--announce", action="store_true",
                          help="print a few lines for an announcement instead, from the same counts")
     release.set_defaults(func=cmd_release)

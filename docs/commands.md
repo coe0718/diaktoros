@@ -764,6 +764,9 @@ What it reads, and what it says:
   branch's head): each pull request once, whether it was merged or squashed, and each commit
   pushed with no pull request, under its own heading. The top says whether the tag is a
   published release, a prerelease, a draft or only a tag, and that the target is not a release.
+- **`--format release`** is the same draft in the shape a release page wants: a title, one
+  line of counts, who to thank, the highlights, then each kind folded shut with the same lines
+  inside, and the gaps when there are any. Nothing is written for you there either.
 - **Highlights** are the pull requests a maintainer labelled `release-highlight`, and no
   others: they are listed first, in number order, and again under their kind, where they are
   counted. Nothing is chosen or written for you. One reverted within the range is not one.
@@ -818,7 +821,7 @@ it shows only what a pull request marks.
 | `--loop` | `LOOP` |  | loop id (default: the only configured loop) |
 | `--since` | `TAG` | **required** | the last release's tag, such as v0.7.0 |
 | `--to` | `REF` |  | where the notes end: a branch, tag or commit (default: the default branch's head) |
-| `--format` | `markdown` \| `json` | `markdown` | markdown to edit and paste, json for tools (default markdown) |
+| `--format` | `markdown` \| `release` \| `json` | `markdown` | markdown: the whole changelog to edit; release: the same for a release page, each kind folded; json: for tools (default markdown) |
 | `--announce` |  |  | print a few lines for an announcement instead, from the same counts |
 <!-- /flags -->
 
