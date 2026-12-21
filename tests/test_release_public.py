@@ -15,8 +15,8 @@ from diaktoros import release_notes, release_notes_public, release_notes_text  #
 LOOP = {"repo": REPO, "id": "w", "maintainers": ["acme"]}
 
 
-def both(h: History) -> tuple:
-    data = release_notes.collect(LOOP, None, TAG, None, h.get)
+def both(h: History, to=None) -> tuple:
+    data = release_notes.collect(LOOP, None, TAG, to, h.get)
     data["gaps"] = [gap for gap in data["gaps"] if not gap.startswith("no run ledger")]
     return data, release_notes_public.release(data), release_notes_text.markdown(data)
 
@@ -34,7 +34,7 @@ class Public(unittest.TestCase):
         _data, text, markdown = both(h)
         self.assertIn("\n## Features (2)\n\n### wizard\n- wizard: a first run", markdown,
                       "in the changelog a kind's first area keeps its blank line")
-        self.assertEqual(text, f"""# {REPO}: what changed since {TAG}
+        self.assertEqual(text, f"""# Draft: {REPO}, what changed since {TAG}
 
 4 pull requests · 1 outside contributor
 
@@ -83,18 +83,42 @@ Thank you to @carol.
         h.pull(9, "Revert it", body="Reverts #8", author="acme")
         h.pull(10, "no mark at all", author="acme")
         h.fail = {"/releases/tags/": "HTTP 502"}
+        h.commit("a change (#1)")                 # names #1 and is not its merge commit
+        h.commit("pushed, and its pull requests cannot be asked for")
+        h.fail[f"/commits/{h.commits[-1]['sha']}/pulls"] = "HTTP 502"
         data, text, markdown = both(h)
-        entries = [line for line in markdown.splitlines() if line.startswith("- ") and "](" in line]
-        self.assertEqual(len(entries), 10)
+        # Every line of the changelog that is a pull request or a commit, whole: what a direct
+        # commit belongs to and whether it was checked are part of its line (review F1).
+        entries = [line for line in markdown.split("\n## Who made")[0].splitlines()
+                   if line.startswith("- ") and ("](" in line or line.startswith("- `"))]
+        self.assertEqual(len(entries), 12)
+        self.assertIn(" · part of or names #1, not its merge commit", "".join(entries))
+        self.assertIn(" · not checked for a pull request", "".join(entries))
         for line in entries:
             self.assertIn(line + "\n", text)
         self.assertIn("8 pull requests\n", text, "no turns and nobody outside: neither is said")
         self.assertNotIn("Thank you", text)
         self.assertNotIn("## Highlights", text)
         self.assertIn("<details><summary>Reverted within the range (2)</summary>", text)
-        self.assertEqual(len(data["gaps"]), 1)
-        self.assertTrue(text.endswith(f"\n## Gaps in what was read\n- {data['gaps'][0]}\n"))
+        self.assertGreaterEqual(len(data["gaps"]), 2)
+        self.assertTrue(text.endswith("\n## Gaps in what was read\n" + "".join(
+            f"- {gap}\n" for gap in data["gaps"])))
         self.assertEqual(text.count("<details>"), text.count("</details>"))
+
+    def test_it_is_a_draft_whatever_the_target_is(self):
+        # Review F2: notes drafted for a tag that is already a published release, or one whose
+        # release could not be read, are still a draft and say so.
+        h = History()
+        h.pull(1, "a change", author="acme")
+        h.releases["v1.1.0"] = {"published_at": "2026-12-10T00:00:00Z"}
+        for fail, said in (({}, "to `v1.1.0` at `"), ({"/releases/tags/v1.1.0": "HTTP 502"},
+                                                      "whether it is a published release could")):
+            h.fail = fail
+            _data, text, markdown = both(h, to="v1.1.0")
+            self.assertEqual(text.splitlines()[0], f"# Draft: {REPO}, what changed since {TAG}")
+            self.assertIn(said, text)
+            self.assertNotIn("this is a draft", text, "the target's line does not say it here")
+            self.assertTrue(markdown.startswith("# Draft release notes: "))
 
 
 if __name__ == "__main__":

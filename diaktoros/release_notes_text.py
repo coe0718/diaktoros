@@ -136,6 +136,21 @@ def kind_lines(rows: list, after_blank: bool) -> list:
     return out
 
 
+def undone_lines(undone: list) -> list:
+    return [_line(e) + (f" · reverted by #{e['reverted_by']}" if e["reverted_by"] else "")
+            for e in sorted(undone, key=lambda e: e["number"])]
+
+
+def direct_lines(data: dict) -> list:
+    """The commits pushed with no pull request, as they landed, newest first: each with the
+    pull request it is part of or names, and whether it could be checked for one."""
+    return [f"- `{c['sha'][:7]}` {c['subject']} · "
+            + (f"@{c['login']}" if c["login"] else "author not read")
+            + (f" · part of or names #{c['names']}, not its merge commit" if c["names"] else "")
+            + ("" if c["checked"] else " · not checked for a pull request")
+            for c in data["direct"]]
+
+
 def markdown(data: dict) -> str:
     changes, undone = split(data)
     out = [f"# Draft release notes: {data['repo']} since {data['since']['tag']}", "",
@@ -162,15 +177,9 @@ def markdown(data: dict) -> str:
             out += ["", "</details>"]
     if undone:
         out += ["", f"## Reverted within the range ({len(undone)})"]
-        out += [_line(e) + (f" · reverted by #{e['reverted_by']}" if e["reverted_by"] else "")
-                for e in sorted(undone, key=lambda e: e["number"])]
+        out += undone_lines(undone)
     if data["direct"]:
-        out += ["", f"## Direct commits ({len(data['direct'])})"]
-        out += [f"- `{c['sha'][:7]}` {c['subject']} · "
-                + (f"@{c['login']}" if c["login"] else "author not read")
-                + (f" · part of or names #{c['names']}, not its merge commit" if c["names"] else "")
-                + ("" if c["checked"] else " · not checked for a pull request")
-                for c in data["direct"]]                    # as they landed, newest first
+        out += ["", f"## Direct commits ({len(data['direct'])})", *direct_lines(data)]
     out += ["", "## Who made the changes"]
     for who, (heading, _said) in WHO.items():
         rows = [e for e in changes if e["who"] == who]
