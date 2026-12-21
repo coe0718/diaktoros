@@ -231,7 +231,9 @@ def _set_identity_flags(change) -> None:  # noqa: ANN001
                              "new login with --token LOGIN=/path")
     change.add_argument("--token", action="append", default=[],
                         help="LOGIN=/path/to/pat for the --read-token or --adjudicator-login "
-                             "login only (a path, never the token)")
+                             "login, or an extra login such as a hook admin (--admin-token); "
+                             "never a seat, nor the current reader unless --read-token names "
+                             "it (a path, never the token)")
     change.add_argument("--app", action="append", default=[], metavar="LOGIN=APP_ID:KEY",
                         help="<app-slug>[bot]=APP_ID:/abs/path/to/key.pem: a GitHub App identity "
                              "instead of a PAT for the --read-token or --adjudicator-login login, "

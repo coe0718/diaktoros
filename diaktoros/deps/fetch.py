@@ -40,6 +40,9 @@ host path, so it can go into the seat's note and the ledger; that includes a cac
 that cannot be opened or written. The cache's byte cap and holds stay the caller's
 (``common.cache_cap``, ``common.hold``): pass the room left as ``max_bytes``.
 
+``fetch_document`` reads a small document (a package version's metadata) into memory under
+the same rules but the hash, which a document has none of.
+
 Under the test guard, resolving a real host and connecting anywhere but loopback both raise
 ``RealNetworkError``: tests point ``_resolve`` at a loopback fake.
 """
@@ -486,6 +489,11 @@ class _Writer:
     def _finish(self, error: str | None) -> None:
         self._error = error
         self._opened.set()
+        while True:     # frees a fetch blocked handing over a chunk: it sees the error at once
+            try:
+                self._chunks.get_nowait()
+            except queue.Empty:
+                break
         self._done.set()
 
 
@@ -546,9 +554,32 @@ def fetch(url: str, integrity: str, directory: Path, name: str, *, allowed: froz
     wanted = parse_integrity(integrity)
     if not _NAME.match(name) or ".." in name:
         raise FetchRefused("not a plain file name")
+    return _watched(url, allowed, deadline, lambda sock, response: _store(
+        sock, response, wanted, Path(directory), name, max_bytes, deadline))
+
+
+def fetch_document(url: str, *, allowed: frozenset, max_bytes: int, deadline: float) -> bytes:
+    """A small registry document (a package version's metadata), read into memory.
+
+    Every rule in this module's docstring holds but the hash, which a document has none of:
+    the same fixed hosts, public addresses, redirect checks, size and time bounds. Nothing is
+    written to disk. Trust in what it says comes from the host being fixed and TLS-verified.
+    """
+    allowed = frozenset(allowed)
+    if not allowed or not allowed <= HOSTS:
+        raise ValueError("allowed must be a non-empty subset of fetch.HOSTS")
+    return _watched(url, allowed, deadline, lambda sock, response: _read_document(
+        sock, response, max_bytes, deadline))
+
+
+def _watched(url: str, allowed: frozenset, deadline: float, deliver):
+    """``_hops`` under the deadline's watchdog; a refusal after it fires reads as time."""
     watch = _Watch(deadline)
     try:
-        return _hops(url, wanted, Path(directory), name, allowed, max_bytes, deadline, watch)
+        delivered = _hops(url, allowed, deadline, watch, deliver)
+        if watch.fired:     # the shut socket read as the end: what came may be cut short
+            raise FetchRefused("the fetch timed out")
+        return delivered
     except FetchRefused as refused:
         if watch.fired:     # whatever the cut-off connection looked like, the cause was time
             raise FetchRefused("the fetch timed out", writer=refused._writer) from None
@@ -557,9 +588,33 @@ def fetch(url: str, integrity: str, directory: Path, name: str, *, allowed: froz
         watch.stop()
 
 
-def _hops(url: str, wanted: Integrity, directory: Path, name: str, allowed: frozenset,
-          max_bytes: int, deadline: float, watch: _Watch) -> Path:
-    """``fetch``'s request loop: one checked connection per hop, redirects followed by hand."""
+def _read_document(sock: socket.socket, response, max_bytes: int, deadline: float) -> bytes:
+    """The response body, in memory, refused past ``max_bytes`` (declared or streamed)."""
+    try:
+        declared = int(response.headers.get("Content-Length") or 0)
+    except ValueError:
+        declared = 0
+    if declared > max_bytes:
+        raise FetchRefused(f"the document is larger than the {max_bytes}-byte limit")
+    body = bytearray()
+    while True:
+        sock.settimeout(_left(deadline))
+        try:
+            chunk = response.read1(CHUNK)
+        except (OSError, http.client.HTTPException):
+            raise FetchRefused("the download was cut off or timed out") from None
+        if not chunk:
+            if declared and len(body) != declared:
+                raise FetchRefused("the download was cut off or timed out")
+            return bytes(body)
+        body += chunk
+        if len(body) > max_bytes:
+            raise FetchRefused(f"the document is larger than the {max_bytes}-byte limit")
+
+
+def _hops(url: str, allowed: frozenset, deadline: float, watch: _Watch, deliver):
+    """The request loop: one checked connection per hop, redirects followed by hand; the final
+    answer's socket and response go to ``deliver``."""
     for _hop in range(MAX_REDIRECTS + 1):
         host, path = _checked_url(url, allowed)
         conn, response = _Pinned(host, _addresses(host, deadline), deadline, watch), None
@@ -575,7 +630,7 @@ def _hops(url: str, wanted: Integrity, directory: Path, name: str, allowed: froz
                 continue
             if response.status != 200:
                 raise FetchRefused(f"{host} answered HTTP {response.status}")
-            return _store(conn.held, response, wanted, directory, name, max_bytes, deadline)
+            return deliver(conn.held, response)
         finally:
             if response is not None:
                 response.close()        # it holds the socket open until closed
