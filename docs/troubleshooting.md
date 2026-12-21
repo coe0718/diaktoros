@@ -248,10 +248,14 @@ A review whose POST got an error or no answer is not one of these either: the ho
 PR's reviews back over about three minutes, and a read-back by the review's ID that GitHub answers
 404 just after the POST is tried again for about a minute, then the PR's review list is read for
 that ID. If none of that finds it, the run ends `uncertain`, holding only its PR and head, and the
-watchdog reads the PR's reviews again on each sweep, as
-[security](security.md#ledger-and-ambiguous-outcomes) describes: a review that shows up is
-confirmed and its findings recorded (once, even if the sweep is interrupted and repeats it), and
-one still missing after 30 minutes of reads lets the run end `failed`. A read that fails starts
+watchdog reads the PR's reviews again on each sweep
+([security](security.md#ledger-and-ambiguous-outcomes)). When the review shows up, it reads the
+PR again, as the turn would have: if the PR can't be read whole the run stays held; if it was
+closed, made a draft, retargeted or moved since the review was claimed, the review is not counted
+and the run ends `failed` for good; otherwise the review's findings are recorded (once, even if
+the sweep is interrupted and repeats it), the run is confirmed (`succeeded`) and the PR's merge
+check refreshed. Once every read has answered without it for 30 minutes, the claim is released,
+the run ends `failed`, and the next event or request at that head starts a fresh review. A read that fails starts
 the 30 minutes again; a review with the attempt's mark in another state (dismissed, say) is left
 for you.
 Any other uncertain run keeps its seat's slot in its repo until it is reconciled, so with every
