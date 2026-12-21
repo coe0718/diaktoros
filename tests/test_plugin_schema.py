@@ -52,6 +52,26 @@ class CheckedInBlock(unittest.TestCase):
             self.assertIs(type(loaded[key]["default"]), type(spec["default"]), key)
 
 
+@unittest.skipUnless(importlib.util.find_spec("hermes_cli"), "Hermes not importable")
+class HermesRenderedForm(unittest.TestCase):
+    """#3328 F2: the form Hermes itself renders from plugin.yaml (``hermes plugins config`` and
+    the Desktop Plugins hub both read ``plugin_settings_fields``) matches SETTINGS_SCHEMA."""
+
+    def test_hermes_form_names_every_ingress_mode_and_matches_the_schema(self):
+        from hermes_cli.plugins_settings.fields import plugin_settings_fields
+        fields = plugin_settings_fields("diaktoros", plugin_schema.MANIFEST.parent)
+        by_key = {field["key"]: field for field in fields}
+        self.assertEqual(list(by_key), list(SCHEMA))
+        for mode in config.INGRESS_MODES:
+            self.assertIn(mode, by_key["ingress"]["description"])
+        for key, spec in SCHEMA.items():
+            with self.subTest(key=key):
+                field = by_key[key]
+                self.assertEqual((field["label"], field["description"], field["default"]),
+                                 (spec["label"], spec["description"], spec["default"]))
+                self.assertIs(type(field["default"]), type(spec["default"]))
+
+
 class ManifestOnlyEdits(unittest.TestCase):
     """A change to one field's property in the manifest alone fails verification."""
 
