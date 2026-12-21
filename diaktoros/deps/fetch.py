@@ -14,14 +14,15 @@ here is chosen by a stranger. One file is fetched only when all of this holds:
 - **Every hop is checked.** Redirects are followed by hand, at most ``MAX_REDIRECTS``, and each
   new URL passes the same checks, including its addresses.
 - **Bounded.** ``max_bytes`` caps the file (a larger ``Content-Length`` is refused before
-  reading), and ``deadline`` bounds the whole fetch: the lookup and the cache file's ``fsync``
-  wait no longer than it allows, and at the deadline a watchdog shuts the connection, so no
-  phase (connect, TLS handshake, headers, body, sync) can outlast it however slowly the peer
-  or the disk answers. A file is never renamed into place after the deadline.
+  reading), and ``deadline`` bounds the whole fetch. The lookup runs on a thread waited for
+  only that long; at the deadline a watchdog shuts the connection, so no network phase
+  (connect, TLS handshake, headers, body) can outlast it however slowly the peer answers; and
+  every disk step (open, write, sync, rename) runs on a writer thread, likewise waited for
+  only that long and abandoned after. No rename starts after the deadline (``_Writer``).
 - **The hash must match.** ``integrity`` is a Subresource Integrity string (npm's lockfile
   form; Python digests are converted by ``sri_from_hex``). A mismatch writes nothing.
 - **Atomic.** The file is written beside its target under a temporary name, opened without
-  following links, and renamed into place only once its hash matched.
+  following links, and renamed into place only once its hash matched and it is synced.
 
 Every refusal is a ``FetchRefused`` whose reason this module wrote, never server text or a
 host path, so it can go into the seat's note and the ledger; that includes a cache directory
@@ -41,6 +42,7 @@ import http.client
 import ipaddress
 import os
 from pathlib import Path
+import queue
 import re
 import socket
 import ssl
@@ -202,11 +204,13 @@ def _tls_context() -> ssl.SSLContext:
     return context
 
 
-def _left(deadline: float) -> float:
+def _left(deadline: float, *, capped: bool = True) -> float:
+    """The time left before ``deadline``, at most ``IO_TIMEOUT`` if ``capped``; refused once
+    none is left."""
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise FetchRefused("the fetch timed out")
-    return min(remaining, IO_TIMEOUT)
+    return min(remaining, IO_TIMEOUT) if capped else remaining
 
 
 class _Watch:
@@ -293,83 +297,174 @@ class _Pinned(http.client.HTTPSConnection):
             held.close()
 
 
-def _sync_by(fd: int, deadline: float) -> None:
-    """``fsync`` the file, waiting no longer than the deadline allows.
+class _Writer:
+    """The cache side of one fetch, on its own daemon thread: a slow or hung filesystem can
+    hold that thread, never the fetch.
 
-    ``fsync`` cannot be interrupted, so a copy of ``fd`` is synced on a daemon thread that is
-    abandoned when the time is up; the caller then refuses and removes the part file, which
-    is never renamed into place, so nothing is published after the deadline."""
-    box: dict = {}
-    own = os.dup(fd)        # the worker's to close, whenever its sync returns
+    The thread opens the cache directory (no links followed) and a private part file beside
+    the target, writes the chunks it is handed, and on ``commit`` syncs the file and renames
+    it into place. The fetch waits for each step only as long as its deadline allows; past
+    it, the fetch is refused and the writer abandoned. An abandoned writer stops at its next
+    step, removes its part file when (if ever) the filesystem lets it, and never starts the
+    rename. The rename is the commit point: once started it cannot be called back, so one
+    already under way when the deadline passes may still land later, and what lands is the
+    whole, verified file, never a part of it.
+    """
 
-    def sync() -> None:
+    _COMMIT, _POLL = object(), 0.5
+
+    def __init__(self, directory: Path, name: str):
+        self._directory, self._name = directory, name
+        self._chunks: queue.Queue = queue.Queue(maxsize=16)
+        self._lock = threading.Lock()
+        self._abandoned = self._renaming = False
+        self._opened, self._done = threading.Event(), threading.Event()
+        self._error: str | None = None
+        threading.Thread(target=self._run, name="dk-fetch-write", daemon=True).start()
+
+    # The fetch's side: each call waits no longer than the deadline allows.
+
+    def opened(self, deadline: float) -> None:
+        self._wait(self._opened, deadline)
+
+    def write(self, chunk: bytes, deadline: float) -> None:
         try:
-            os.fsync(own)
-        except OSError as exc:                  # handed back to the caller's thread
-            box["error"] = exc
-        finally:
-            os.close(own)
+            self._chunks.put(chunk, timeout=_left(deadline, capped=False))
+        except queue.Full:
+            self._give_up()
+        self._raise_error()
 
-    worker = threading.Thread(target=sync, name="dk-fetch-fsync", daemon=True)
-    worker.start()
-    worker.join(_left(deadline))
-    if worker.is_alive():
+    def commit(self, deadline: float) -> None:
+        self.write(self._COMMIT, deadline)
+        self._wait(self._done, deadline)
+
+    def abandon(self) -> None:
+        with self._lock:
+            self._abandoned = True
+
+    def discard(self, deadline: float) -> None:
+        """Abandon the file, and wait (while time is left) for its part file to be removed."""
+        self.abandon()
+        try:
+            self._chunks.put_nowait(None)       # wakes a writer waiting for its next chunk
+        except queue.Full:
+            pass                                # it is busy: it sees the flag at its next step
+        self._done.wait(max(0.0, deadline - time.monotonic()))
+
+    def _wait(self, event: threading.Event, deadline: float) -> None:
+        if not event.wait(_left(deadline, capped=False)):
+            self._give_up()
+        self._raise_error()
+
+    def _give_up(self):
+        self.abandon()
         raise FetchRefused("the fetch timed out")
-    if "error" in box:
-        raise box["error"]
+
+    def _raise_error(self) -> None:
+        if self._error is not None:
+            raise FetchRefused(self._error)
+
+    # The writer thread's side.
+
+    def _run(self) -> None:
+        try:
+            dir_fd = os.open(self._directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError:     # the error's text names host paths: the reason must not
+            self._finish("the cache directory could not be opened")
+            return
+        part, published = f".{self._name}.{uuid.uuid4().hex}.part", False
+        error = "the file could not be written to the cache"
+        try:
+            fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
+                         dir_fd=dir_fd)
+            try:
+                self._opened.set()
+                committed = self._write_all(fd)
+            finally:
+                os.close(fd)
+            if committed and self._may_rename():
+                os.replace(part, self._name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+                published = True
+            error = None
+        except OSError:
+            pass
+        finally:
+            if not published:
+                try:
+                    os.unlink(part, dir_fd=dir_fd)
+                except OSError:
+                    pass
+            os.close(dir_fd)
+            self._finish(error)     # last: "done" means the part file is gone
+
+    def _write_all(self, fd: int) -> bool:
+        """Write each chunk handed over; True at ``commit`` once synced, False if abandoned."""
+        while True:
+            try:
+                chunk = self._chunks.get(timeout=self._POLL)
+            except queue.Empty:
+                chunk = None
+            if self._is_abandoned():
+                return False
+            if chunk is self._COMMIT:
+                os.fsync(fd)
+                return True
+            view = memoryview(chunk or b"")
+            while view:
+                view = view[os.write(fd, view):]
+
+    def _is_abandoned(self) -> bool:
+        with self._lock:
+            return self._abandoned
+
+    def _may_rename(self) -> bool:
+        with self._lock:
+            self._renaming = not self._abandoned
+            return self._renaming
+
+    def _finish(self, error: str | None) -> None:
+        self._error = error
+        self._opened.set()
+        self._done.set()
 
 
 def _store(sock: socket.socket, response, integrity: Integrity, directory: Path, name: str,
            max_bytes: int, deadline: float) -> Path:
     """Write the response body to ``directory/name`` if, and only if, its hash matches.
 
-    ``sock`` is the connection's socket: each read waits no longer than the deadline allows."""
+    ``sock`` is the connection's socket: each read waits no longer than the deadline allows.
+    The disk work is the ``_Writer``'s, so it cannot hold the fetch past the deadline either."""
     try:
         declared = int(response.headers.get("Content-Length") or 0)
     except ValueError:
         declared = 0
     if declared > max_bytes:
         raise FetchRefused(f"the file is larger than the {max_bytes}-byte limit")
+    writer, committed = _Writer(directory, name), False
     try:
-        dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except OSError:
-        raise FetchRefused("the cache directory could not be opened") from None
-    part = f".{name}.{uuid.uuid4().hex}.part"
-    done = False
-    try:
-        fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
-                     dir_fd=dir_fd)
-        with os.fdopen(fd, "wb") as out:
-            digest, size = _ALGORITHMS[integrity.algorithm](), 0
-            while True:
-                sock.settimeout(_left(deadline))
-                try:
-                    chunk = response.read1(CHUNK)    # one receive: a dribble cannot outwait the deadline
-                except (OSError, http.client.HTTPException):
-                    raise FetchRefused("the download was cut off or timed out") from None
-                if not chunk:
-                    break
-                size += len(chunk)
-                if size > max_bytes:
-                    raise FetchRefused(f"the file is larger than the {max_bytes}-byte limit")
-                digest.update(chunk)
-                out.write(chunk)
-            if not hmac.compare_digest(digest.digest(), integrity.digest):
-                raise FetchRefused(f"the file's {integrity.algorithm} does not match its integrity")
-            out.flush()
-            _sync_by(out.fileno(), deadline)
-        os.replace(part, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-        done = True
-        return Path(directory) / name
-    except OSError:     # the error's text names host paths: the reason must not
-        raise FetchRefused("the file could not be written to the cache") from None
-    finally:
-        if not done:
+        writer.opened(deadline)
+        digest, size = _ALGORITHMS[integrity.algorithm](), 0
+        while True:
+            sock.settimeout(_left(deadline))
             try:
-                os.unlink(part, dir_fd=dir_fd)
-            except OSError:
-                pass
-        os.close(dir_fd)
+                chunk = response.read1(CHUNK)    # one receive: a dribble cannot outwait the deadline
+            except (OSError, http.client.HTTPException):
+                raise FetchRefused("the download was cut off or timed out") from None
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > max_bytes:
+                raise FetchRefused(f"the file is larger than the {max_bytes}-byte limit")
+            digest.update(chunk)
+            writer.write(chunk, deadline)
+        if not hmac.compare_digest(digest.digest(), integrity.digest):
+            raise FetchRefused(f"the file's {integrity.algorithm} does not match its integrity")
+        writer.commit(deadline)
+        committed = True
+        return Path(directory) / name
+    finally:
+        if not committed:
+            writer.discard(deadline)
 
 
 def fetch(url: str, integrity: str, directory: Path, name: str, *, allowed: frozenset,

@@ -144,11 +144,24 @@ class FetchCase(unittest.TestCase):
                            allowed=allowed, max_bytes=max_bytes,
                            deadline=time.monotonic() + seconds)
 
-    def refused(self, why: str, **kwargs) -> None:
+    def refused(self, why: str, *, timed_out: bool = False, **kwargs) -> None:
+        """Refused for ``why``, leaving nothing behind: at once, or, after a timeout
+        (``timed_out``), once the abandoned writer has removed its part file."""
         with self.assertRaises(fetch.FetchRefused) as caught:
             self.get(**kwargs)
         self.assertIn(why, str(caught.exception))
-        self.assertEqual(os.listdir(self.dir), [], "a refused fetch leaves nothing behind")
+        left = self.settled() if timed_out else os.listdir(self.dir)
+        self.assertEqual(left, [], "a refused fetch leaves nothing behind")
+
+    def settled(self, seconds: float = 3.0) -> list:
+        """The cache directory's names once every writer thread has ended. A refusal waits for
+        the writer's cleanup only while time is left: after a timeout, the abandoned writer
+        removes its part file on its own, a moment later."""
+        give_up = time.monotonic() + seconds
+        for thread in threading.enumerate():
+            if thread.name == "dk-fetch-write":
+                thread.join(max(0.0, give_up - time.monotonic()))
+        return sorted(os.listdir(self.dir))
 
 
 class Fetches(FetchCase):
@@ -248,7 +261,7 @@ class Refuses(FetchCase):
         self.registry.serve("/pkg/-/pkg-1.0.0.tgz", body, pace=0.2)
         integrity = "sha512-" + base64.b64encode(hashlib.sha512(body).digest()).decode()
         started = time.monotonic()
-        self.refused("timed out", seconds=0.3, integrity=integrity)
+        self.refused("timed out", timed_out=True, seconds=0.3, integrity=integrity)
         self.assertLess(time.monotonic() - started, 2)
 
     def test_a_download_that_stalls_is_cut_off_long_before_a_far_deadline(self):
@@ -284,23 +297,74 @@ class Refuses(FetchCase):
         self.assertRegex(str(caught.exception), "timed out|in time")
         self.assertEqual(self.registry.seen, [])
 
-    def test_a_sync_slower_than_the_deadline_publishes_nothing(self):
-        release = threading.Event()
-        self.addCleanup(release.set)            # lets the abandoned sync thread finish
-        real_fsync = os.fsync
+    def held(self, step: str, only=None):
+        """``os.<step>`` made to hang (only for calls ``only`` picks) until ``release`` is set:
+        a filesystem that stalls, or, until the test lets it go, never answers."""
+        release, real = threading.Event(), getattr(os, step)
+        self.addCleanup(release.set)            # lets the abandoned writer thread finish
 
-        def slow(fd):
-            release.wait(3)
-            real_fsync(fd)
+        def stalled(*args, **kwargs):
+            if only is None or only(*args, **kwargs):
+                release.wait(5)
+            return real(*args, **kwargs)
 
-        self.registry.serve("/pkg/-/pkg-1.0.0.tgz")
+        return release, mock.patch.object(fetch.os, step, side_effect=stalled)
+
+    def test_a_disk_step_that_stalls_cannot_hold_the_fetch_or_publish_late(self):
+        # Large enough that, with writes stalled, the chunks waiting for the writer fill its
+        # queue: handing over one more must wait no longer than the deadline either.
+        body = BODY * 350
+        self.registry.serve("/pkg/-/pkg-1.0.0.tgz", body)
+        integrity = "sha512-" + base64.b64encode(hashlib.sha512(body).digest()).decode()
+        for step, only in (("open", lambda *a, **k: "dir_fd" in k),     # the part file's open
+                           ("write", None), ("fsync", None)):
+            with self.subTest(step=step):
+                release, patch = self.held(step, only)
+                started = time.monotonic()
+                with patch:
+                    with self.assertRaises(fetch.FetchRefused) as caught:
+                        self.get(seconds=0.5, integrity=integrity)
+                    self.assertLess(time.monotonic() - started, 2)
+                    self.assertEqual(str(caught.exception), "the fetch timed out")
+                    release.set()               # the stalled step returns, after the deadline
+                    self.assertEqual(self.settled(), [], "no rename starts after the deadline")
+
+    def test_a_refusal_with_time_left_waits_for_the_part_file_to_go(self):
+        # The cleanup is slow but the deadline far: the refusal returns only once it is done.
+        self.registry.serve("/pkg/-/pkg-1.0.0.tgz", BODY + b"!")
+        release, patch = self.held("unlink")
+        threading.Timer(0.3, release.set).start()
         started = time.monotonic()
-        with mock.patch.object(fetch.os, "fsync", side_effect=slow):
-            self.refused("timed out", seconds=0.5)
-            self.assertLess(time.monotonic() - started, 2)
-            release.set()
-            time.sleep(0.2)                     # the late sync returns: still nothing published
+        with patch:
+            with self.assertRaises(fetch.FetchRefused):
+                self.get(seconds=10)
+        self.assertGreaterEqual(time.monotonic() - started, 0.3)
         self.assertEqual(os.listdir(self.dir), [])
+
+    def test_short_writes_are_finished(self):
+        real_write = os.write
+        self.registry.serve("/pkg/-/pkg-1.0.0.tgz")
+        with mock.patch.object(fetch.os, "write",
+                               side_effect=lambda fd, data: real_write(fd, bytes(data[:100]))):
+            self.assertEqual(self.get().read_bytes(), BODY)
+
+    def test_a_rename_under_way_at_the_deadline_is_refused_and_lands_whole(self):
+        # The rename is the commit point: once started it cannot be called back. The fetch
+        # still ends at its deadline, and what lands later is the whole, verified file.
+        self.registry.serve("/pkg/-/pkg-1.0.0.tgz")
+        release, patch = self.held("replace")
+        started = time.monotonic()
+        with patch:
+            with self.assertRaises(fetch.FetchRefused) as caught:
+                self.get(seconds=0.5)
+            self.assertLess(time.monotonic() - started, 2)
+            self.assertEqual(str(caught.exception), "the fetch timed out")
+            release.set()
+            give_up = time.monotonic() + 3
+            while not (self.dir / "pkg.tgz").exists() and time.monotonic() < give_up:
+                time.sleep(0.05)
+        self.assertEqual(self.settled(), ["pkg.tgz"])
+        self.assertEqual((self.dir / "pkg.tgz").read_bytes(), BODY)
 
     def test_a_cache_directory_that_cannot_be_opened(self):
         self.registry.serve("/pkg/-/pkg-1.0.0.tgz")

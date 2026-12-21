@@ -57,7 +57,7 @@ DIFFERENT = {
         "rotates a worker log", {"os.replace": 1}),
     "diaktoros/deps/rust.py::prefetch_rust": ("retires and restores a dependency-cache directory",
                                          {"cache.rename": 1, "retired.rename": 1}),
-    "diaktoros/deps/fetch.py::_store": (
+    "diaktoros/deps/fetch.py::_Writer._run": (
         "a download streamed to disk and published only once its hash matched, relative to the "
         "cache directory's fd (the helper takes bytes in memory, by path)", {"os.replace": 1}),
 }
