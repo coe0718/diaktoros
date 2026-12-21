@@ -654,8 +654,9 @@ it (`unknown` without a reviewer run at that head). Findings recorded before the
 are `undated` and counted outside every window.
 
 The same report can go to the observer feed once a week: see
-[`observer.weekly_report`](observer.md#weekly-report). Approved, then broke: the bugs linked with
-[`regression`](#regression) in the window. Shadow reviews (when the loop has a
+[`observer.weekly_report`](observer.md#weekly-report). Approved, then broke: the approved PRs
+that the bugs linked with [`regression`](#regression) in the window came from, each PR once
+however many bug reports name it, with the links listed. Shadow reviews (when the loop has a
 [shadow profile](configuration.md#shadow-reviews)): each one set beside the real review at the same
 head, with verdict agreement per shadow model, the PRs where they disagreed (the shadow blocked
 what the reviewer approved, or the reverse), and findings matched by cited file and line (within 10
@@ -1922,7 +1923,7 @@ hermes dk restore "<archive-file>"
 ### selftest
 
 <!-- usage:selftest -->
-Verify the live isolated path step by step (runtime, bwrap, model, identities, broker, ledger); reads only from GitHub unless --ping is set.
+Verify the live isolated path step by step (runtime, bwrap, model, identities, broker, ledger); writes nothing to GitHub unless --ping is set (an App identity still POSTs to mint its token).
 
 ```
 usage: hermes dk selftest --loop LOOP [options]
@@ -2017,11 +2018,7 @@ stale stage is the cause. A stage whose inputs cannot be read now is stale, neve
   reads the hooks as the reader only. When the reader can't list the hooks at all, a confirmed
   `armed` stage reads `confirmed, unverified`: `onboard` says who confirmed it and when, and names
   no command (`setup` doesn't arm it again) instead of sending you back to `arm`. Hooks the
-  reader sees missing, mixed or paused still read `stale` and name `arm`. One hook change of a loop
-  runs at a time (`arm`, `arm --pause`, Desktop's pause or resume, `init --hooks` or a route repair,
-  `uninstall`): a second one waits up to 60s, then stops with "another hook change for loop … is in
-  progress" and changes nothing. If the lock can't be taken at all (a state directory on a
-  filesystem without `flock`), the change stops the same way, naming the lock.
+  reader sees missing, mixed or paused still read `stale` and name `arm`.
   A stage recorded for the first time leaves the later stages as they are; re-recording it against
   other inputs (for `identities`: the repo, a token or App mapping, or the login the reader, a seat
   or the adjudicator points at) makes them stale.
@@ -2133,6 +2130,12 @@ warning when miswired; after pausing it withholds Resume until wiring is repaire
 not change CLI exit codes or its explicit admin-token selection.
 Hook activity is read back, but a missing ping receipt within its bounded wait is a warning,
 not necessarily failure; exit 0 is not proof every gateway delivery was observed.
+
+One hook change of a loop runs at a time (`arm`, `arm --pause`, Desktop's pause or resume,
+`init --hooks` or a route repair, `uninstall`): a second one waits up to 60s, then stops with
+"another hook change for loop … is in progress" and changes nothing. If the lock can't be taken
+at all (a state directory on a filesystem without `flock`), the change stops the same way,
+naming the lock.
 
 <!-- flags:arm -->
 | flag | value | default | what it does |
@@ -3139,7 +3142,7 @@ hermes dk uninstall --loop "<loop-id>" --admin-token "<hook-admin-login>"
 
 It undoes the parts that need the config first. If any of them cannot be undone (say, deleting a
 hook is refused), it stops, keeps the config so you can retry, and prints the commands that
-finish the job. `--keep-config` removes everything except the config file.
+finish the job. `--keep-config` removes everything except the config file and the pause flag.
 
 `uninstall` is also how a loop whose install did not finish is taken back (see [`init`](#init)):
 it is the one command allowed to load such a loop. Its marker goes with its config, so with
