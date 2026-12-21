@@ -765,8 +765,9 @@ What it reads, and what it says:
   pushed with no pull request, under its own heading. The top says whether the tag is a
   published release, a prerelease, a draft or only a tag, and that the target is not a release.
 - **`--format release`** is the same draft in the shape a release page wants: a title, one
-  line of counts, who to thank, the highlights, then each kind folded shut with the same lines
-  inside, and the gaps when there are any. Nothing is written for you there either.
+  line of counts (each count only when it is not zero, so an empty range has no such line),
+  who to thank, the highlights, then each kind folded shut with the same lines inside, and
+  the gaps when there are any. Nothing is written for you there either.
 - **Highlights** are the pull requests a maintainer labelled `release-highlight`, and no
   others: they are listed first, in number order, and again under their kind, where they are
   counted. Nothing is chosen or written for you. One reverted within the range is not one.

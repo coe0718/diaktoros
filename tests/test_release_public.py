@@ -105,6 +105,15 @@ Thank you to @carol.
             f"- {gap}\n" for gap in data["gaps"])))
         self.assertEqual(text.count("<details>"), text.count("</details>"))
 
+    def test_an_empty_range_says_no_count(self):
+        # #3277: the pull request count is left out at zero like the others, and with no
+        # count at all there is no counts line, only the range under the title.
+        _data, text, _markdown = both(History())
+        self.assertNotIn("pull request", text)
+        self.assertEqual(text.splitlines()[:3],
+                         [f"# Draft: {REPO}, what changed since {TAG}", "", text.splitlines()[2]])
+        self.assertTrue(text.splitlines()[2].startswith("From "), text)
+
     def test_it_is_a_draft_whatever_the_target_is(self):
         # Review F2: notes drafted for a tag that is already a published release, or one whose
         # release could not be read, are still a draft and say so.
