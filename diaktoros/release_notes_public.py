@@ -20,14 +20,16 @@ def release(data: dict) -> str:
     changes, undone = split(data)
     turns = sum(sum(e["turns"].values()) for e in changes)
     outside = sorted({e["author"] for e in changes if e["who"] == "outside"})
-    counts = [_n(len(changes), "pull request")] + [
-        text for count, text in ((turns, _n(turns, "loop turn")),
-                                 (len(outside), _n(len(outside), "outside contributor")))
-        if count]
+    # Each count is said only when it is not zero, the pull requests' too: an empty range
+    # has no counts line at all (#3277).
+    counts = [text for count, text in ((len(changes), _n(len(changes), "pull request")),
+                                       (turns, _n(turns, "loop turn")),
+                                       (len(outside), _n(len(outside), "outside contributor")))
+              if count]
     # "Draft" is said of this text, whatever the target is: notes drafted for a tag that is
     # already published are still not that release's own notes (#3272 review F2).
     out = [f"# Draft: {data['repo']}, what changed since {data['since']['tag']}", "",
-           " · ".join(counts), "",
+           *([" · ".join(counts), ""] if counts else []),
            f"From {_since(data)} to {_to(data)}."]
     if outside:
         out += ["", "Thank you to " + ", ".join(f"@{name}" for name in outside) + "."]

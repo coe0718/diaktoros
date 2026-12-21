@@ -150,8 +150,8 @@ class TitleKindsAndAreas(unittest.TestCase):
         text = self.notes()[1]
         block = text.split("## Internal changes (2)\n")[1].split("\n## ")[0]
         # One blank line after the summary, which Markdown inside the block needs, and no more.
-        self.assertTrue(block.startswith("<details><summary>Tests, CI, lint and refactors: open "
-                                         "to list them</summary>\n\n### tests\n- "), block[:120])
+        self.assertTrue(block.startswith("<details><summary>Open to list them</summary>\n\n"
+                                         "### tests\n- "), block[:120])
         self.assertTrue(block.rstrip().endswith("</details>"))
         self.assertEqual(block.count("\n- "), 2)
         self.assertEqual(text.count("<details>"), 1)              # and only that section
