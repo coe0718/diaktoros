@@ -406,7 +406,7 @@ or while CI cannot be read. A **cancelled** check (GitHub cancelled the run, for
 hosted runner could be acquired) is not the change's fault: the reviewer is told not to list it
 as a finding, and the review itself waits for the re-run, whether or not `review_after_ci` is
 on, sending one notice that the checks need re-running. The loop does not re-run a cancelled
-check: its own re-runs are for a check that failed before any test ran
+check: on a PR, its own re-runs are for a check that failed before any test ran
 ([infrastructure failures](#infrastructure-failures-on-a-pr)).
 
 With `required_checks` set, the gating rules apply to those checks only. Optional checks
