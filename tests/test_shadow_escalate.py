@@ -10,6 +10,7 @@ Escalation to the adjudicator (part 2) and upheld findings to the fixer (part 3)
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import os
 import pathlib
 import sqlite3
 import sys
@@ -215,6 +216,30 @@ class ReadyAndExplain(unittest.TestCase):
             text = self.run_ready()
         self.assertIn("1. #1", text)
         self.assertNotIn("shadow review:", text)
+
+    @unittest.skipIf(os.geteuid() == 0, "root searches a directory whatever its mode")
+    def test_a_ledger_under_an_unsearchable_parent_holds_ready(self):
+        # #3329 review F6: on Python 3.14 ``Path.is_file``/``os.path.lexists`` answer False for
+        # a ledger whose parent cannot be searched, so ``shadow_state`` said "no run ledger yet"
+        # and ``ready`` listed the PR. Only "no such file" is absent. Through the real ready.
+        self.loop["shadow"] = {"profile": "critic", "every": 1, "escalate": True}
+        self.add(1)
+        parent = pathlib.Path(self.loop["state_dir"]).parent / "locked"
+        parent.mkdir()
+        hidden = parent / "runs.sqlite"
+        Supervisor(hidden)                              # a real, initialised ledger
+        parent.chmod(0)
+        self.addCleanup(parent.chmod, 0o700)
+        held = gate.shadows.shadow_state(self.loop, 1, HEAD, db=hidden)
+        self.assertEqual(held[0], "pending")
+        self.assertIn("unreadable (PermissionError)", held[1])
+        # Through ``ready``. ``acting`` reads the same path with the non-strict reader, which
+        # raises on 3.11 before the shadow check: outside #3329 F6, so held out of this test.
+        with mock.patch("diaktoros.run_supervisor.production_ledger", return_value=hidden), \
+                mock.patch("diaktoros.ready.acting", return_value=[]):
+            text = self.run_ready()
+        self.assertNotIn("1. #1", text)
+        self.assertIn("shadow review: the run ledger is unreadable (PermissionError)", text)
 
     def test_explain_names_the_hold_as_a_blocker_and_the_note_in_the_report(self):
         facts = {"pr": None, "pr_error": "", "reviews": [], "armed": True, "read_at": 0}

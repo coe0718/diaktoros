@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import dataclasses
+import os
 import sys
 import time
 import unittest
@@ -161,6 +162,32 @@ class Retention(unittest.TestCase):
             gate.shadows.enqueue_shadow(loop, mock.Mock(), 8, ts.HEAD)
         self.assertIsNone(st.shadow_findings_get(1000, ts.HEAD))      # the cap evicts the oldest
         self.assertEqual(st.shadow_findings_get(8, ts.HEAD), {})
+
+    @unittest.skipIf(os.geteuid() == 0, "root searches a directory whatever its mode")
+    def test_a_ledger_under_an_unsearchable_parent_evicts_nothing(self):
+        # #3329 review F6: on Python 3.14 ``Path.is_file``/``os.path.lexists`` answer False for
+        # a ledger whose parent cannot be searched, so ``shadow_open_heads`` answered "no open
+        # runs" and the cap evicted the oldest snapshot. Through the enforcing ``enqueue_shadow``.
+        import tempfile
+        from diaktoros.run_supervisor import Supervisor
+        loop = {**self.fx.loop, "shadow": {"profile": "shadow", "every": 1}}
+        st = state_mod.state_for(loop)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        parent = Path(temp.name) / "locked"
+        parent.mkdir()
+        hidden = parent / "runs.sqlite"
+        Supervisor(hidden)                              # a real, initialised ledger
+        parent.chmod(0)
+        self.addCleanup(parent.chmod, 0o700)
+        self.fill(st, st.SHADOW_FINDINGS_KEPT)
+        with mock.patch("diaktoros.run_supervisor.production_ledger", return_value=hidden):
+            with self.assertRaises(PermissionError):
+                gate.shadows.shadow_open_heads("acme/widgets")
+            gate.shadows.enqueue_shadow(loop, mock.Mock(), 7, ts.HEAD)
+        # The oldest is never evicted. (Whether #7's snapshot is taken differs by version and
+        # is not this test's point: on 3.11 ``shadow_row_exists`` raises first and holds.)
+        self.assertEqual(st.shadow_findings_get(1000, ts.HEAD), {})
 
     def test_queueing_through_the_gate_keeps_the_snapshot_of_a_delayed_shadow(self):
         loop = {**self.fx.loop, "shadow": {"profile": "shadow", "every": 1}}

@@ -11,6 +11,7 @@ from __future__ import annotations
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import contextlib
 import io
+import os
 import re
 import sqlite3
 import sys
@@ -831,6 +832,36 @@ class DependencyRead(Ledger):
         self.assertEqual(state_mod.state_for(self.loop).dep_waits(), [22])
         self.db.rmdir()                                            # truly absent: met, released
         queued, _lines = self.sweep_waits_closed()
+        self.assertEqual(queued.call_args.args[2], 22)
+
+    @unittest.skipIf(os.geteuid() == 0, "root searches a directory whatever its mode")
+    def test_a_ledger_under_an_unsearchable_parent_holds_and_never_releases(self):
+        # #3329 review F6: on Python 3.14 ``Path.is_file`` and ``os.path.lexists`` answer False
+        # for a ledger whose parent cannot be searched, so the strict read said "no ledger" and
+        # #15's close commit alone released #22. Only "no such file" is an absent ledger.
+        self.close_15()
+        self.issues[22] = batch_issue(22)                          # a release would queue it
+        self.st.issue_dep_add(22, 15, {"by": "operator", "at": "x"})
+        self.st.dep_wait_set(22)
+        parent = self.db.with_name("locked")
+        parent.mkdir()
+        hidden = parent / "runs.sqlite"
+        run_supervisor.Supervisor(hidden)
+        parent.chmod(0)
+        self.addCleanup(parent.chmod, 0o700)
+        with mock.patch.object(run_supervisor, "production_ledger", return_value=hidden):
+            with self.assertRaises(PermissionError):
+                issue_deps._fix_prs(self.loop, 15)
+            with self.closed_github():
+                self.assertEqual(issue_deps.row(self.loop, 22, 15, {}, guarded=True)["state"],
+                                 "unknown")
+                self.assertEqual([a for a, _ in issue_deps.blocking(self.loop, self.st, 22)],
+                                 [15])
+            queued, _lines = self.sweep_waits_closed()
+            self.assertEqual(queued.call_count, 0)                 # the sweep holds it
+            self.assertEqual(state_mod.state_for(self.loop).dep_waits(), [22])
+            parent.chmod(0o700)                                    # readable again: met
+            queued, _lines = self.sweep_waits_closed()
         self.assertEqual(queued.call_args.args[2], 22)
 
     def sweep_waits_closed(self):
