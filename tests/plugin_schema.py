@@ -27,8 +27,6 @@ MANIFEST = ROOT / "plugin.yaml"
 HEAD = "config_schema:\n"
 PROPERTIES = ("label", "type", "default", "description")
 TYPES = {"str": str, "int": int, "bool": bool}
-# The block runs from its head to the next top-level key (or the end of the file).
-BLOCK = re.compile(r"(?m)^config_schema:\n(?:(?:[ #].*|)\n)*")
 
 
 class SchemaError(ValueError):
@@ -71,18 +69,33 @@ def render_block(schema: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def block_span(text: str) -> tuple[int, int]:
+    """Where the one top-level ``config_schema:`` block sits in ``text``, as (start, end).
+
+    The block is its head line and every following line that is indented, blank or a comment,
+    up to the next top-level key or the end of the file. A last line without a final newline is
+    still a line of the block (#3328 F1: it used to survive after the generated block, where a
+    YAML reader took it over the generated value). Top-level blank and comment lines at the
+    block's end, at the end of the file too, belong to what follows and stay outside it.
+    """
+    lines = text.splitlines(keepends=True)
+    heads = [i for i, line in enumerate(lines) if line in (HEAD, HEAD.rstrip("\n"))]
+    if len(heads) != 1:
+        raise SchemaError(f"plugin.yaml needs exactly one top-level config_schema: block "
+                          f"(found {len(heads)})")
+    first = end = heads[0] + 1
+    while end < len(lines) and (lines[end].strip() == "" or lines[end][0] in " #"):
+        end += 1
+    while end > first and (lines[end - 1].strip() == "" or lines[end - 1].startswith("#")):
+        end -= 1
+    start = sum(len(line) for line in lines[:heads[0]])
+    return start, start + sum(len(line) for line in lines[heads[0]:end])
+
+
 def render(text: str, schema: dict) -> str:
     """``text`` (the manifest) with its config_schema block replaced by the generated one."""
-    found = list(BLOCK.finditer(text))
-    if len(found) != 1:
-        raise SchemaError(f"plugin.yaml needs exactly one top-level config_schema: block "
-                          f"(found {len(found)})")
-    match = found[0]
-    block = match.group(0)
-    # Blank or comment lines at the block's end belong to what follows it, not to the block.
-    tail = re.search(r"(?m)(?:^(?:#.*)?\n)*\Z", block.split(HEAD, 1)[1])
-    keep = tail.group(0) if tail and match.end() < len(text) else ""
-    return text[:match.start()] + render_block(schema) + keep + text[match.end():]
+    start, end = block_span(text)
+    return text[:start] + render_block(schema) + text[end:]
 
 
 def schema() -> dict:

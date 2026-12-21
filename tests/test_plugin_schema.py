@@ -106,6 +106,29 @@ class Regeneration(unittest.TestCase):
                               "\n# next\nhooks: []\n")
         self.assertEqual(plugin_schema.render(out, schema), out)
 
+    SMALL = {"cap": {"label": "L", "type": "str", "default": "", "description": "D"}}
+    SMALL_BLOCK = ("config_schema:\n  cap:\n    label: \"L\"\n    type: str\n    default: \"\"\n"
+                   "    description: \"D\"\n")
+
+    def test_a_last_property_without_a_final_newline_is_replaced_not_kept(self):
+        # #3328 F1: `label: old` with no final newline used to survive after the generated
+        # block, and a YAML reader took it over the generated value.
+        text = "name: x\nconfig_schema:\n  cap:\n    type: str\n    label: old"
+        out = plugin_schema.render(text, self.SMALL)
+        self.assertEqual(out, "name: x\n" + self.SMALL_BLOCK)
+        self.assertNotIn("old", out)
+        self.assertEqual(plugin_schema.render(out, self.SMALL), out)
+
+    def test_top_level_comments_at_the_end_of_the_file_are_kept(self):
+        # #3328 F1: a trailing top-level comment at EOF used to be consumed with the block.
+        for end in ("# unrelated end comment\n", "\n# unrelated end comment\n",
+                    "# unrelated end comment", "\n\n"):
+            with self.subTest(end=end):
+                text = "name: x\nconfig_schema:\n  cap:\n    label: old\n" + end
+                out = plugin_schema.render(text, self.SMALL)
+                self.assertEqual(out, "name: x\n" + self.SMALL_BLOCK + end)
+                self.assertEqual(plugin_schema.render(out, self.SMALL), out)
+
     def test_unhandled_properties_and_types_are_refused_not_dropped(self):
         base = {"label": "L", "type": "str", "default": "", "description": "D"}
         for bad in ({**base, "choices": ["a"]}, {**base, "type": "float", "default": 1.5},
