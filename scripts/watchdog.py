@@ -437,7 +437,6 @@ def _recover(c: _Sweep) -> None:
     # explain and retry can tell a failed run on a closed PR from one on an open PR (#723).
     c.watch["open_prs"] = {"at": c.now, "numbers": sorted(
         p["number"] for p in prs if isinstance(p, dict) and isinstance(p.get("number"), int))}
-    open_issues.record(loop, c.watch, c.now)           # and closed issues' runs (#2709)
     retire_stale_runs(loop, prs, lines)
     try:
         lines.extend(fix_hold.sweep(loop, st))
@@ -456,6 +455,9 @@ def _recover(c: _Sweep) -> None:
                      f"{type(exc).__name__}: {exc}")
     watch_stacked.reconcile_stacked(loop, st, c.watch, prs, lines)
     watch_stacked.retry_fresh_reviews(loop, st, prs, lines, since=c.now)
+    # After the recovery, on its own budget out of what the sweep can spare (#2709, #3307 F2):
+    # closed issues' runs leave the views.
+    open_issues.record(loop, c.watch, c.now)
 
 
 def _observe_heads(c: _Sweep) -> None:
