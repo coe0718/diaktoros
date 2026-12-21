@@ -66,6 +66,18 @@ class Reads(unittest.TestCase):
         read = npm.read_lockfile(lock({"node_modules/@s/n": escaped}))
         self.assertEqual((read.refused, [p.name for p in read.packages]), ((), ["@s/n"]))
 
+    def test_a_mirrors_copy_with_its_own_integrity_is_fetched_from_the_public_registry(self):
+        # Maintainer decision on #3199: the lockfile's integrity must still match the public
+        # registry's bytes, so the mirror's URL is never used.
+        read = npm.read_lockfile(lock({
+            "node_modules/x": entry("x", resolved="https://registry.yarnpkg.com/x/-/x-1.0.0.tgz"),
+            "node_modules/@s/n": entry("@s/n", resolved="https://pkgs.example.internal/api/npm/"
+                                                         "remote/@s/n/-/n-1.0.0.tgz")}))
+        self.assertEqual(read.refused, ())
+        self.assertEqual([(p.name, p.url, p.integrity) for p in read.packages],
+                         [("x", f"{REG}/x/-/x-1.0.0.tgz", SHA),
+                          ("@s/n", f"{REG}/@s/n/-/n-1.0.0.tgz", SHA)])
+
     def test_the_projects_own_entries_and_bundled_ones_are_not_fetched_or_refused(self):
         read = npm.read_lockfile(lock({
             "packages/web": {"name": "web", "version": "1.0.0"},          # a workspace folder
@@ -102,9 +114,13 @@ class RefusesEntries(unittest.TestCase):
         "a local file or directory source": [{"resolved": "file:../vendor/x-1.0.0.tgz"},
                                              {"resolved": "file:vendor/x"}],
         "a source that is not HTTPS": [{"resolved": "http://registry.npmjs.org/x/-/x-1.0.0.tgz"}],
-        "a tarball from another registry": [
-            {"resolved": "https://registry.yarnpkg.com/x/-/x-1.0.0.tgz"},
-            {"resolved": "https://npm.example.internal/x/-/x-1.0.0.tgz"},
+        "a tarball from another registry that is not this package's": [
+            {"resolved": "https://registry.yarnpkg.com/evil/-/evil-1.0.0.tgz"},
+            {"resolved": "https://npm.example.internal/x/-/x-9.0.0.tgz"},
+            {"resolved": "https://npm.example.internal/download/x.tgz"}],
+        "a tarball from another registry without its own integrity": [
+            {"resolved": "https://registry.yarnpkg.com/x/-/x-1.0.0.tgz", "integrity": None}],
+        "a registry URL with another port or user info": [
             {"resolved": "https://registry.npmjs.org:8443/x/-/x-1.0.0.tgz"},
             {"resolved": "https://user:pw@registry.npmjs.org/x/-/x-1.0.0.tgz"}],
         "a registry URL that names another package or version": [

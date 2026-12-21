@@ -12,10 +12,16 @@ The lockfile is pull-request text, so everything here is a check on it
 - **Fetched by name and version, from the public registry only.** The tarball URL is built
   here (``tarball_url``), never taken from the lockfile; an entry's ``resolved`` may only say
   the same thing. An entry with no ``resolved`` is fetched by its name and version.
+- **Mirrors** (maintainer decision on #3199). An HTTPS ``resolved`` on another host whose path
+  ends in this package's tarball path is a mirror's copy: fetched from the public registry by
+  name and version like any other, but only with the lockfile's own integrity. Filled from
+  the public registry, a private registry's package of the same name would be swapped for the
+  public one (dependency confusion).
 - **Refused, each named with its reason** (``Refused``): git, file and other non-registry
-  sources, plain HTTP, tarballs on any other host, a registry URL that names another package,
-  links that leave the repository, names and versions that are not plain, an integrity that
-  is not usable, and one name and version locked with two different integrities.
+  sources, plain HTTP, another host's URL for some other tarball, a mirror entry without its
+  own integrity, a registry URL with another port, user info or package, links that leave the
+  repository, names and versions that are not plain, an integrity that is not usable, and
+  one name and version locked with two different integrities.
 - **Integrity.** The lockfile's; an entry without one gets the registry's published integrity
   for that exact version (``fill_integrity`` with ``registry_integrity``, which reads it
   through ``fetch.fetch_document``). A registry hash is as trustworthy as a lockfile's: the
@@ -183,11 +189,15 @@ def _package(key: str, entry) -> NpmPackage | Refused | None:
     if not isinstance(version, str) or len(version) > 256 or not _VERSION.match(version):
         return Refused(named, "not a registry version")
     why = _source(entry.get("resolved"), name, version)
-    if why is not None:
+    if why not in (None, _MIRROR):
         return Refused(named, why)
     integrity = entry.get("integrity")
     if integrity is not None and not _usable(integrity):
         return Refused(named, "an integrity that is not usable")
+    if why == _MIRROR and integrity is None:
+        # Not filled from the public registry: a private registry's package of the same name
+        # would be swapped for the public one (dependency confusion).
+        return Refused(named, "a tarball from another registry without its own integrity")
     return NpmPackage(name, version, integrity, entry.get("hasInstallScript") is True,
                       entry.get("optional") is True, _strings(entry.get("os")),
                       _strings(entry.get("cpu")))
@@ -203,8 +213,12 @@ def _link(named: str, resolved) -> Refused | None:
     return None
 
 
+_MIRROR = "mirror"                          # ``_source``: another registry's copy of the tarball
+
+
 def _source(resolved, name: str, version: str) -> str | None:
-    """Why ``resolved`` is not the public registry's tarball for ``name``@``version``, or None."""
+    """Why ``resolved`` is not the public registry's tarball for ``name``@``version``; None if
+    it is, or ``_MIRROR`` for the same tarball path on another HTTPS host (a mirror's copy)."""
     if resolved is None:
         return None                         # fetched by name and version
     if not isinstance(resolved, str):
@@ -223,8 +237,14 @@ def _source(resolved, name: str, version: str) -> str | None:
         host, port = (parts.hostname or "").lower(), parts.port
     except ValueError:
         return "a source that is not the public registry"
-    if host != REGISTRY or port not in (None, 443) or parts.username or parts.password:
-        return "a tarball from another registry"
+    if host != REGISTRY:
+        # Fetched from the public registry by name and version, never from this URL: its own
+        # integrity must match the public bytes (#3199, maintainer decision).
+        if any(parts.path.endswith(path) for path in _tarball_paths(name, version)):
+            return _MIRROR
+        return "a tarball from another registry that is not this package's"
+    if port not in (None, 443) or parts.username or parts.password:
+        return "a registry URL with another port or user info"
     if parts.query or parts.fragment or parts.path not in _tarball_paths(name, version):
         return "a registry URL that names another package or version"
     return None
