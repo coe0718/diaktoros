@@ -86,6 +86,17 @@ class SeatInheritance(unittest.TestCase):
                     config.normalize(settings_form.apply_settings(_loop(cap=3, concurrency=1),
                                                                   settings))
 
+    def test_a_whole_number_float_counts_as_that_number(self):
+        changes, kept = _apply(_loop(cap=3, concurrency=1),
+                               {"reviewer_concurrency": 1.0, "fixer_concurrency": 2})
+        self.assertEqual(changes, [("fixer concurrency", 1, 2)])
+        self.assertNotIn("concurrency", kept["seats"]["reviewer"])
+        self.assertEqual(_later(kept, 3), (3, 2))
+        changes, kept = _apply(_loop(cap=3, concurrency=1),
+                               {"reviewer_concurrency": 2.0, "fixer_concurrency": 2})
+        self.assertEqual(kept["concurrency"], 2)
+        self.assertEqual(_later(kept, 3), (3, 3))
+
     def test_a_review_only_loop(self):
         loop = {**_loop(cap=3, concurrency=1), "fixers": [], "review_only": ["someone"]}
         loop["seats"] = {"reviewer": dict(loop["seats"]["reviewer"])}
