@@ -111,9 +111,23 @@ def _link_problem(target: str, anchor: str | None) -> str | None:
     return None
 
 
+def _without_output(text: str) -> str:
+    """``text`` with each line of a ```` ```text ```` fence blanked: that fence is sample output
+    a command printed, such as the README's ``try`` run, not commands to run (#3255). Line
+    numbers are kept, and a fence with no language or another one is read as before."""
+    lines, in_output, in_fence = text.splitlines(), False, False
+    for index, line in enumerate(lines):
+        if line.strip().startswith("```"):
+            in_output = not in_fence and line.strip()[3:].strip() == "text"
+            in_fence = not in_fence
+        elif in_output:
+            lines[index] = ""
+    return "\n".join(lines)
+
+
 def _invocations(path: pathlib.Path):
     """``(line number, command)`` for each fenced-block invocation, continuations joined."""
-    lines = path.read_text().splitlines()
+    lines = _without_output(path.read_text()).splitlines()
     in_fence = False
     for index, line in enumerate(lines):
         if line.strip().startswith("```"):
@@ -195,6 +209,14 @@ def group_docs() -> None:
     sample.write_text("```\n  next: run `hermes dk arm --loop widgets --pause` — then wait\n"
                       "  next: run `hermes dk pause --loop widgets` — then wait\n```\n")
     inline = [_argv(command) for _, command in _invocations(sample)]
+    output = TMP / "output-sample.md"
+    output.write_text("```text\nhermes dk try: one reviewer turn on owner/name#7.\n```\n"
+                      "```\nhermes dk try: --repo owner/name --pr 7\n```\n")
+    found = list(_invocations(output))
+    check("a ```text fence is sample output: its lines are not read as commands",
+          [number for number, _ in found], [5])
+    check("  but the same typo in any other fence is still rejected",
+          _rejects(parser, _argv(found[0][1])) is not None, True)
     check("an inline-quoted command stops at its closing backtick",
           inline[0], ["arm", "--loop", "widgets", "--pause"])
     check("  and a bad one quoted that way is still rejected",
