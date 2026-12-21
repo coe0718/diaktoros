@@ -38,6 +38,12 @@ class SettingsDoc(unittest.TestCase):
         self.assertEqual(settings_doc.section("shadow.issues_daily", sections), "e")
         self.assertEqual(settings_doc.section("nowhere", sections), "")
 
+    def test_without_sections_it_reads_the_configuration_page(self):
+        sections = settings_doc._sections()
+        self.assertEqual(settings_doc.section("not.a.key"), "")
+        for key in ("cap", "observer.events", "seats.fixer.max_steps"):
+            self.assertEqual(settings_doc.section(key), settings_doc.section(key, sections), key)
+
     def test_a_missing_table_is_named(self):
         self.assertIn("no <!-- form-fields --> table", settings_doc.problems("", settings_doc.fields()))
 
