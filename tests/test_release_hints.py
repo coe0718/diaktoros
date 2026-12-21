@@ -86,6 +86,19 @@ class Hints(unittest.TestCase):
         self.assertIsNone(named(f"subject (#{long})"))
         self.assertEqual(named("subject (#123456789)"), 123456789)
 
+    def test_leading_zeroes_are_not_length_and_the_reference_is_read_as_before(self):
+        # #3270 review F2: a bound on the spelling dropped `Reverts #0000000001`, which is #1.
+        zeros = "0" * 5000
+        data, hints = self.draft((1, "gate: a", ""), (2, "docs: b", "Reverts #0000000001"),
+                                 (3, "gate: c", ""), (4, "docs: d", f"prose\nReverts #{zeros}3"),
+                                 (5, "gate: a backport", f"Backport of #{zeros}1"))
+        self.assertEqual({e["number"]: (e["reverts"], e["backport_of"]) for e in data["pulls"]},
+                         {1: (None, None), 2: (1, None), 3: (None, None), 4: (None, None),
+                          5: (None, "#1")})
+        self.assertEqual(hints, [hint(4, 3)])
+        self.assertEqual(named("Merge pull request #0000000001 from x/y"), 1)
+        self.assertEqual(named(f"subject (#{zeros}1)"), 1)
+        self.assertIsNone(named("subject (#1000000000)"))
 
 if __name__ == "__main__":
     unittest.main()

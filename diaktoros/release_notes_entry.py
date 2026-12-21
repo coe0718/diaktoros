@@ -24,9 +24,7 @@ _TITLE_KIND = {"docs": "docs", "doc": "docs", "documentation": "docs", "fix": "f
                "chore": "internal"}
 _LABEL_KIND = {"breaking": "breaking", "breaking-change": "breaking", "enhancement": "feature",
                "feature": "feature", "bug": "fix", "documentation": "docs", "docs": "docs"}
-# A number is at most nine digits: a longer one names no pull request, and ``int()`` refuses a
-# string of over 4,300 digits, which aborted a whole draft (#3270 review F1).
-_NAMED = (re.compile(r"Merge pull request #(\d{1,9}) "), re.compile(r"\(#(\d{1,9})\)\s*\Z"))
+_NAMED = (re.compile(r"Merge pull request #(\d+) "), re.compile(r"\(#(\d+)\)\s*\Z"))
 # A description is Markdown. Reading a mark out of one means telling prose from code spans,
 # fenced blocks and comments, and three review rounds each found another construct that fooled
 # a hand-written reader (#3186): the PR that added this command was itself listed as breaking
@@ -35,8 +33,8 @@ _NAMED = (re.compile(r"Merge pull request #(\d{1,9}) "), re.compile(r"\(#(\d{1,9
 # reference, as GitHub's own Revert button writes it ("Reverts owner/name#123"). Anything
 # else in a description is prose: a later line of that same shape is only a hint in the gaps,
 # never a pairing (#3190). A breaking change is marked by a label or by `!:` in the title, never by the body.
-_FIRST_REVERTS = re.compile(r"Reverts (?:([\w.-]+/[\w.-]+))?#(\d{1,9})\.?\s*\Z")
-_FIRST_BACKPORT = re.compile(r"[Bb]ackport(?:s| of) (?:([\w.-]+/[\w.-]+))?#(\d{1,9})\.?\s*\Z")
+_FIRST_REVERTS = re.compile(r"Reverts (?:([\w.-]+/[\w.-]+))?#(\d+)\.?\s*\Z")
+_FIRST_BACKPORT = re.compile(r"[Bb]ackport(?:s| of) (?:([\w.-]+/[\w.-]+))?#(\d+)\.?\s*\Z")
 _AREA = re.compile(r"([A-Za-z][\w ./-]{0,30}?)(!?):\s")
 
 
@@ -75,20 +73,29 @@ def _first_line(body: str) -> str:
     return ""
 
 
+def _number(digits: str) -> int | None:
+    """A reference's number, or None when its value has over nine digits: that names no pull
+    request, and ``int()`` refuses over 4,300 digits, which aborted a whole draft (#3270 review
+    F1). Leading zeroes are not digits of the value: ``#0001`` is #1, as it always was (F2)."""
+    value = digits.lstrip("0") or "0"
+    return int(value) if len(value) <= 9 else None
+
+
 def named(subject: str) -> int | None:
     for pattern in _NAMED:
         match = pattern.search(subject)
         if match:
-            return int(match.group(1))
+            return _number(match.group(1))
     return None
 
 
 def _ref(repo: str, match) -> tuple[str | None, int | None]:
     """A ``#N`` or ``owner/name#N`` reference as text, and its number when it is this
     repository's: another repository's #N is not this one's #N (#3179 review F2)."""
-    if match is None:
+    number = None if match is None else _number(match.group(2))
+    if number is None:                                  # no reference, or one too long: prose
         return None, None
-    other, number = match.group(1), int(match.group(2))
+    other = match.group(1)
     if other and other.lower() != repo.lower():
         return f"{other}#{number}", None
     return f"#{number}", number
