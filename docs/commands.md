@@ -770,17 +770,18 @@ What it reads, and what it says:
 - **Highlights** are the pull requests a maintainer labelled `release-highlight`, and no
   others: they are listed first, in number order, and again under their kind, where they are
   counted. Nothing is chosen or written for you. One reverted within the range is not one.
-- **Kinds** come from explicit marks first: a `breaking` or `breaking-change` label or `!:`
-  in the title; then an `internal` label, which says the change is not for the notes' readers
-  and so beats the labels below it (an `enhancement` to the tests is not a feature); then the
-  `enhancement` or `feature`, `bug`, and `documentation` or `docs` labels. A description is
-  never read for a breaking change. With no kind label, a short fixed list of title prefixes
-  decides, and the line says so: `docs:`, `doc:` or `documentation:` is documentation, `fix:`
-  a fix, `feat:` or `feature:` a feature, and `test:`, `tests:`, `ci:`, `lint:`, `ruff:`,
-  `refactor:`, `chore:` or a title beginning `Split ` are internal changes, which are listed
-  in full inside a block to open. A kind label always wins over a title prefix, and `!:` in a
-  title makes the change breaking whatever its labels say. An area drops a leading
-  `hermes dk `, and a longer area joins the one its first word names.
+- **Kinds** come from explicit marks first: a `breaking` or `breaking-change` label, or `!:`
+  closing the title's prefix (`feat!: …`, with a space after it); then an `internal` label,
+  which says the change is not for the notes' readers and so beats the labels below it (an
+  `enhancement` to the tests is not a feature); then the `enhancement` or `feature`, `bug`,
+  and `documentation` or `docs` labels. A description is never read for a breaking change.
+  With no kind label, a short fixed list of title prefixes decides, and the line says so:
+  `docs:`, `doc:` or `documentation:` is documentation, `fix:` a fix, `feat:` or `feature:` a
+  feature, and `test:`, `tests:`, `ci:`, `lint:`, `ruff:`, `refactor:`, `chore:` or a title
+  beginning `Split ` are internal changes, which are listed in full inside a block to open. A
+  kind label always wins over a title prefix, and a `!:` prefix makes the change breaking
+  whatever its labels say; `!:` anywhere else in a title is not a mark. An area drops a
+  leading `hermes dk `, and a longer area joins the one its first word names.
 - **What a description is read for** is its first line of text alone (blank lines and a
   template's HTML comments above it are passed over), and only when that line is the whole
   reference: `Reverts #N` or `Reverts owner/name#N`, as GitHub's Revert button writes
