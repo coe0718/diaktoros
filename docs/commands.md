@@ -781,8 +781,10 @@ What it reads, and what it says:
   feature, and `test:`, `tests:`, `ci:`, `lint:`, `ruff:`, `refactor:`, `chore:` or a title
   beginning `Split ` are internal changes, which are listed in full inside a block to open. A
   kind label always wins over a title prefix, and a `!:` prefix makes the change breaking
-  whatever its labels say; `!:` anywhere else in a title is not a mark. An area drops a
-  leading `hermes dk `, and a longer area joins the one its first word names.
+  whatever its labels say; `!:` anywhere else in a title is not a mark. A prefix is an ASCII
+  letter and then at most 30 letters, digits, spaces, `_`, `.`, `/` or `-`, so a scoped
+  `feat(api)!:` is not one and its `!:` is not read: label such a change `breaking`. An area
+  drops a leading `hermes dk `, and a longer area joins the one its first word names.
 - **What a description is read for** is its first line of text alone (blank lines and a
   template's HTML comments above it are passed over), and only when that line is the whole
   reference: `Reverts #N` or `Reverts owner/name#N`, as GitHub's Revert button writes
