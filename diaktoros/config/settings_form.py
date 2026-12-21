@@ -13,10 +13,11 @@ from ..config import lists
 from ..config import prices
 
 
-# Plugin-level settings. The desktop's Capabilities → Plugins form renders `config_schema` from
-# plugin.yaml; this table mirrors it so the CLI can use the same defaults without a YAML parser
-# (the package is stdlib-only on purpose). `tests/run_tests.py` asserts the two agree, because a
-# form that writes keys nothing reads is worse than no form at all.
+# Plugin-level settings: the one definition of the form. The desktop's Capabilities → Plugins form
+# renders `config_schema` from plugin.yaml, and that block is generated from this table during
+# development (`python3 tests/plugin_schema.py --write`, #3311), never at plugin startup; the CLI
+# reads this table directly, without a YAML parser (the package is stdlib-only on purpose).
+# `tests/test_plugin_schema.py` fails when the checked-in block differs from this table.
 SETTINGS_SCHEMA: dict = {
     "cap": {"label": "Review cap (verdicts)", "type": "int", "default": 3,
             "description": "Verdicts before the loop stops and hands the PR to an adjudicator "

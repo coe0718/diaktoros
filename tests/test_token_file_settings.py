@@ -10,7 +10,6 @@ import io
 import json
 import os
 from pathlib import Path
-import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -347,23 +346,15 @@ class TokenFileSettingsTests(unittest.TestCase):
     # -- the form and the code agree --------------------------------------------------------
 
     def test_settings_schema_and_plugin_yaml_agree(self):
-        text = (ROOT / "plugin.yaml").read_text().split("\nconfig_schema:", 1)[1]
-        manifest, current = {}, None
-        for line in text.splitlines():
-            if re.match(r"^  \S", line):
-                current = line.strip().rstrip(":")
-                manifest[current] = {}
-            elif re.match(r"^    \S", line) and current:
-                key, _, value = line.strip().partition(":")
-                manifest[current][key.strip()] = value.strip().strip('"')
-        self.assertEqual(sorted(manifest), sorted(settings_form.SETTINGS_SCHEMA))
+        # plugin.yaml's block is generated from SETTINGS_SCHEMA (#3311); it must be current.
+        import plugin_schema
+        text = (ROOT / "plugin.yaml").read_text()
+        self.assertEqual(plugin_schema.render(text, settings_form.SETTINGS_SCHEMA), text)
         for key in ("reviewer_token_file", "fixer_token_file", "adjudicator_login",
                     "adjudicator_token_file", *(f"{role}_{suffix}" for role in
                     ("reviewer", "fixer", "adjudicator") for suffix in ("app_id", "app_key_file"))):
             spec = settings_form.SETTINGS_SCHEMA[key]
             self.assertEqual((spec["type"], spec["default"]), ("str", ""))
-            self.assertEqual(manifest[key], {"label": spec["label"], "type": "str", "default": "",
-                                             "description": spec["description"]})
             if key.endswith("_token_file"):
                 self.assertIn("path only", spec["label"])
                 self.assertIn("never the token itself", spec["description"])
