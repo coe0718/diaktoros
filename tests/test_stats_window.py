@@ -134,6 +134,12 @@ class GithubWindow(unittest.TestCase):
             got = stats.github(LOOP, now - 1000, now)
         self.assertEqual((got["opened"], got["capped"], got["partial"]), (1, False, False))
 
+    def test_the_note_says_which_outcomes_are_read_now(self):
+        notes, _tables = stats._github_parts({
+            "opened": 1, "merged": 0, "open": 1, "partial": False, "capped": False,
+            "authors": {}, "changes_requested_rounds": {}, "open_to_merge": {}, "reviewers": {}})
+        self.assertIn("merges, open PRs and reviews as of now", notes[0], "#3335")
+
 
 if __name__ == "__main__":
     unittest.main()
