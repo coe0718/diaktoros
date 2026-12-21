@@ -64,9 +64,11 @@ def measure(source: str) -> dict:
         return out | {"code": len(lines), "unparsed": 1}
     kind: dict = {}
     codeful = {token.start[0] for token in tokens if token.type not in _NOT_CODE}
+    quoted: set = set()                                     # the lines a string covers
     for token in tokens:                                    # strings first: docstrings win below
         if token.type == tokenize.STRING or token.type == getattr(tokenize, "FSTRING_MIDDLE", -1):
             kind.update((n, "code") for n in range(token.start[0], token.end[0] + 1))
+            quoted.update(range(token.start[0], token.end[0] + 1))
         elif token.type == tokenize.COMMENT and not token.line[:token.start[1]].strip():
             kind[token.start[0]] = "comment"
     for node in ast.walk(tree):
@@ -74,8 +76,10 @@ def measure(source: str) -> dict:
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) \
                 and body and isinstance(body[0], ast.Expr) \
                 and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
+            # Only the lines its strings cover: a docstring written as several strings in
+            # brackets has comment and blank lines between them, which stay what they are.
             kind.update((n, "docstring") for n in range(body[0].lineno, body[0].end_lineno + 1)
-                        if n not in codeful)
+                        if n in quoted and n not in codeful)
     for number, line in enumerate(lines, 1):
         what = kind.get(number) or ("code" if line.strip() else "blank")
         out[what] += 1
@@ -147,19 +151,13 @@ def compare(old: dict, new: dict) -> dict:
 
 
 def _row(name: str, figures: dict, signed: bool = False) -> str:
+    """One part's figures, every one of them for every part: a Python file under docs/ has
+    code, and Markdown under the package has words."""
     def n(key: str) -> str:
         return f"{figures[key]:+,}" if signed else f"{figures[key]:,}"
-    shown = [f"files {n('files')}", f"lines {n('lines')}"]
-    if name == "docs":
-        shown.append(f"words {n('words')}")
-    else:
-        shown += [f"code {n('code')}", f"docstring {n('docstring')}", f"comment {n('comment')}",
-                  f"blank {n('blank')}", f"not Python {n('other')}",
-                  f"citing history {n('history')}"]
-    shown += [f"{label} {n(key)}" for key, label in (("binary", "binary files"),
-                                                     ("unparsed", "unparsed files"))
-              if figures[key]]
-    return f"{name:<11} " + "  ".join(shown)
+    labels = {"other": "not Python", "history": "citing history", "binary": "binary files",
+              "unparsed": "unparsed files"}
+    return f"{name:<11} " + "  ".join(f"{labels.get(key, key)} {n(key)}" for key in FIGURES)
 
 
 def text_of(result: dict) -> str:

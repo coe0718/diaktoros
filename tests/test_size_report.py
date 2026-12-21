@@ -59,6 +59,13 @@ class Measure(unittest.TestCase):
         self.assertEqual(size_report.measure('def f():\n    """doc"""  # why\n    return 1\n')
                          ["docstring"], 1, "a comment after a docstring leaves it one")
 
+    def test_a_docstring_of_several_strings_keeps_the_lines_between_them(self):
+        # Review F5: in brackets, the comment and blank lines between a docstring's strings
+        # are in its expression's span and are not docstring.
+        source = 'def f():\n    (\n        """doc"""\n        # review F2\n\n        "more"\n    )\n'
+        self.assertEqual(size_report.measure(source), {"code": 3, "docstring": 2, "comment": 1,
+                                                       "blank": 1, "history": 1, "unparsed": 0})
+
     def test_a_file_that_does_not_parse_is_code_and_is_said(self):
         self.assertEqual(size_report.measure("def (:\n# c\n\n"),
                          {"code": 3, "docstring": 0, "comment": 0, "blank": 0, "history": 0,
@@ -136,14 +143,35 @@ class Trees(unittest.TestCase):
         self.assertEqual(out.splitlines()[:2], ["Size: v1 -> HEAD",
                                                 "Production code: 8 -> 1 (-7): went down."])
         self.assertIn("production  files +0  lines -19  code -7  docstring -4  comment -3  "
-                      "blank -5  not Python +0  citing history -3", out)
-        self.assertIn("docs        files +0  lines +0  words +2", out)
+                      "blank -5  not Python +0  citing history -3  words +0  binary files +0  "
+                      "unparsed files +0\n", out)
+        self.assertIn("docs        files +0  lines +0  code +0  docstring +0  comment +0  "
+                      "blank +0  not Python +0  citing history +0  words +2  binary files +0  "
+                      "unparsed files +0\n", out)
         code, out, _err = self.run_main("--compare", "HEAD", "v1", "--json")
         result = json.loads(out)
         self.assertEqual((code, result["production_code_down"],
                           result["delta"]["production"]["code"]), (0, False, 7))
         self.assertIn("did not go down.", self.run_main("--compare", "HEAD")[1],
                       "with no NEW, the working tree; the same size is not down")
+
+    def test_the_text_shows_every_figure_the_json_has(self):
+        # Review F4: a Python file under docs/ has code, Markdown under the package has words.
+        self.write({"docs/example.py": "# see #1234\nx = 1\ny = 2\nz = 3\n",
+                    "diaktoros/NOTES.md": "four words in here\n", "diaktoros/bad.py": "def (:\n"})
+        git(self.root, "add", "-A")
+        code, out, _err = self.run_main("--compare", "v1", "--json")
+        delta = json.loads(out)["delta"]
+        text = self.run_main("--compare", "v1")[1]
+        self.assertEqual((delta["docs"]["code"], delta["docs"]["history"],
+                          delta["production"]["words"], delta["production"]["unparsed"]),
+                         (3, 1, 4, 1))
+        labels = {"other": "not Python", "history": "citing history", "binary": "binary files",
+                  "unparsed": "unparsed files"}
+        for part, figures in delta.items():
+            row = next(line for line in text.splitlines() if line.startswith(part))
+            self.assertEqual(row.split(None, 1)[1], "  ".join(
+                f"{labels.get(key, key)} {figures[key]:+,}" for key in size_report.FIGURES))
 
     def test_fewer_lines_with_more_code_is_not_down(self):
         self.write({"diaktoros/a.py": "x = 1\n" * 9})          # 20 lines to 9, code 8 to 9
@@ -155,8 +183,11 @@ class Trees(unittest.TestCase):
         code, out, _err = self.run_main("--at", "v1")
         self.assertEqual((code, out.splitlines()[0]), (0, "Size of v1"))
         self.assertIn("production  files 2  lines 23  code 8  docstring 4  comment 3  blank 5  "
-                      "not Python 3  citing history 3\n", out)
-        self.assertIn("docs        files 4  lines 4  words 5  binary files 1\n", out)
+                      "not Python 3  citing history 3  words 0  binary files 0  "
+                      "unparsed files 0\n", out)
+        self.assertIn("docs        files 4  lines 4  code 0  docstring 0  comment 0  blank 0  "
+                      "not Python 4  citing history 0  words 5  binary files 1  "
+                      "unparsed files 0\n", out)
         code, out, err = self.run_main("--at", "no-such-ref")
         self.assertEqual((code, out), (2, ""))
         self.assertIn("git could not read that", err)
