@@ -49,6 +49,7 @@ from diaktoros import fix_rescue  # noqa: E402
 from diaktoros import fix_retry  # noqa: E402
 from diaktoros import merge_check  # noqa: E402
 from diaktoros import merge_only  # noqa: E402
+from diaktoros import open_issues  # noqa: E402
 from diaktoros import watch_quiet  # noqa: E402
 from diaktoros import watch_sweep_ingress  # noqa: E402
 from diaktoros import push_settle  # noqa: E402
@@ -268,6 +269,7 @@ def _sweep_loop_locked(loop: dict, st: state_mod.LoopState, lines: list[str]) ->
     if watch_quiet.quiet(c):              # #2991: nothing a sweep acts on has changed
         c.watch["last_run"] = now_iso()
         c.watch["open_prs"] = {"at": c.now, "numbers": sorted(p["number"] for p in c.prs)}
+        open_issues.record(loop, c.watch, c.now)       # #2709: closed issues' runs leave the views
         c.finish_reads()
         st.watch_save(c.watch)
         log(f"{loop['id']}: quiet pass ({len(c.prs)} open PRs unchanged)")
@@ -435,6 +437,7 @@ def _recover(c: _Sweep) -> None:
     # explain and retry can tell a failed run on a closed PR from one on an open PR (#723).
     c.watch["open_prs"] = {"at": c.now, "numbers": sorted(
         p["number"] for p in prs if isinstance(p, dict) and isinstance(p.get("number"), int))}
+    open_issues.record(loop, c.watch, c.now)           # and closed issues' runs (#2709)
     retire_stale_runs(loop, prs, lines)
     try:
         lines.extend(fix_hold.sweep(loop, st))
