@@ -428,7 +428,7 @@ def github(loop: dict, since: float, until: float | None = None) -> dict:
             break
         opened = [(_iso(pr.get("created_at")) or 0) if isinstance(pr, dict) else 0
                   for pr in batch]
-        prs.extend(pr for pr, at in zip(batch, opened) if since <= at < _end(until))
+        prs.extend(pr for pr, at in zip(batch, opened, strict=True) if since <= at < _end(until))
         # Only a PR from before the window ends the paging: newer ones are skipped (#3310).
         if len(batch) < 100 or any(at < since for at in opened):
             break
