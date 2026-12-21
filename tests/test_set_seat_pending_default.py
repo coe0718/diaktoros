@@ -1,8 +1,9 @@
 """``set``: a seat's concurrency is weighed against the loop default the same ``set`` writes.
 
-A seat value equal to what the seat would run at once after this ``set`` stays inherited; any
-other value is pinned. Weighing it against the default the loop had before drops a value that
-equals the old default while the default moves, and the seat silently follows the new one.
+A seat value is left out only when the seat runs at it both before and after this ``set``; any
+other value is pinned, so a limit named beside a moving default is kept when the default moves
+again. Weighing it against the old default alone drops a value equal to that default while the
+default moves, and the seat silently follows the new one.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import argparse
