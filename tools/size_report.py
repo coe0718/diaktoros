@@ -25,16 +25,22 @@ import pathlib
 import re
 import subprocess
 import sys
-import tarfile
 import tokenize
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-# A part, and whether a path is in it. The first that matches takes the file.
-PARTS = (("production", lambda p: p.startswith("diaktoros/") and p.endswith(".py")),
-         ("tests", lambda p: p.startswith("tests/") and p.endswith(".py")),
-         ("tools", lambda p: p.startswith("tools/") and p.endswith(".py")),
-         ("docs", lambda p: p.endswith(".md") and (p.startswith("docs/") or "/" not in p)))
+# A part, and whether a path is in it: every tracked file under it, whatever its type. The
+# first that matches takes the file.
+PARTS = (("production", lambda p: p.startswith("diaktoros/")),
+         ("tests", lambda p: p.startswith("tests/")),
+         ("tools", lambda p: p.startswith("tools/")),
+         ("docs", lambda p: p.startswith("docs/") or ("/" not in p and p.endswith(".md"))))
 KINDS = ("code", "docstring", "comment", "blank")
+# A part's figures. ``lines`` is every text file's lines: the four kinds, which are Python's,
+# and ``other``, the lines of text files that are not Python (C, shell, JSON, Markdown).
+# ``binary`` files (a NUL byte in them) are counted as files and have no lines.
+FIGURES = ("files", "lines", *KINDS, "other", "history", "words", "binary", "unparsed")
+_NOT_CODE = {tokenize.STRING, tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT,
+             tokenize.DEDENT, tokenize.ENDMARKER}
 # A comment or docstring line that says how the code came to be, not what it must keep true:
 # an issue or pull request number, a review finding, a review round (#3254).
 HISTORY = re.compile(r"#\d{2,5}\b|\breview F\d|\bround \d", re.I)
@@ -45,8 +51,10 @@ def measure(source: str) -> dict:
 
     A docstring is the string that opens a module, class or function, blank lines inside it
     included. A comment is a line holding only a comment; a comment after code is code. A blank
-    line inside any other string is code, as the string is. A file that does not parse is all
-    code, and says so in ``unparsed``."""
+    line inside any other string is code, as the string is. Code wins a line it shares: in
+    ``def f(): 'doc'; return 1`` the line is code, so adding a docstring to a line of code
+    never reads as code removed. A file that does not parse is all code, and says so in
+    ``unparsed``."""
     lines = source.splitlines()
     out = dict.fromkeys(KINDS, 0) | {"history": 0, "unparsed": 0}
     try:
@@ -55,6 +63,7 @@ def measure(source: str) -> dict:
     except (SyntaxError, ValueError, tokenize.TokenError):
         return out | {"code": len(lines), "unparsed": 1}
     kind: dict = {}
+    codeful = {token.start[0] for token in tokens if token.type not in _NOT_CODE}
     for token in tokens:                                    # strings first: docstrings win below
         if token.type == tokenize.STRING or token.type == getattr(tokenize, "FSTRING_MIDDLE", -1):
             kind.update((n, "code") for n in range(token.start[0], token.end[0] + 1))
@@ -65,7 +74,8 @@ def measure(source: str) -> dict:
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) \
                 and body and isinstance(body[0], ast.Expr) \
                 and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
-            kind.update((n, "docstring") for n in range(body[0].lineno, body[0].end_lineno + 1))
+            kind.update((n, "docstring") for n in range(body[0].lineno, body[0].end_lineno + 1)
+                        if n not in codeful)
     for number, line in enumerate(lines, 1):
         what = kind.get(number) or ("code" if line.strip() else "blank")
         out[what] += 1
@@ -75,42 +85,56 @@ def measure(source: str) -> dict:
 
 
 def tree(ref: str | None, root: pathlib.Path = ROOT):
-    """Each tracked file's path and text: at ``ref``, read from git's own store, or with no
-    ref the working tree's tracked files as they are on disk."""
+    """Each tracked file's path and bytes: at ``ref``, the blobs of its tree as git stores
+    them, or with no ref the working tree's tracked files as they are on disk.
+
+    Never ``git archive``: that is an export, which leaves out what ``export-ignore`` names and
+    rewrites ``export-subst`` files, so the same content measured smaller at a ref than on disk
+    (#3267 review F1). Symbolic links and submodules are not files to count."""
+    def git(*args, **kwargs) -> bytes:
+        return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True,
+                              **kwargs).stdout
     if ref is None:
-        names = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], check=True,
-                               capture_output=True).stdout.decode().split("\0")
-        for name in filter(None, names):
+        for name in filter(None, git("ls-files", "-z").decode().split("\0")):
             path = root / name
-            if path.is_file():
-                yield name, path.read_text(encoding="utf-8", errors="replace")
+            if path.is_file() and not path.is_symlink():
+                yield name, path.read_bytes()
         return
-    packed = subprocess.run(["git", "-C", str(root), "archive", "--format=tar", ref],
-                            check=True, capture_output=True).stdout
-    with tarfile.open(fileobj=io.BytesIO(packed)) as archive:
-        for member in archive:
-            if member.isfile():
-                yield member.name, archive.extractfile(member).read().decode("utf-8", "replace")
+    blobs = []
+    for entry in filter(None, git("ls-tree", "-r", "-z", ref).decode().split("\0")):
+        (mode, kind, sha), name = entry.split("\t", 1)[0].split(" "), entry.split("\t", 1)[1]
+        if kind == "blob" and mode != "120000":
+            blobs.append((sha, name))
+    packed = io.BytesIO(git("cat-file", "--batch", input="".join(
+        f"{sha}\n" for sha, _name in blobs).encode()))
+    for _sha, name in blobs:
+        size = int(packed.readline().split()[2])
+        yield name, packed.read(size)
+        packed.read(1)                                      # the newline after each blob
 
 
 def report(ref: str | None, root: pathlib.Path = ROOT) -> dict:
-    """The figures for one tree: per part, files and lines; for Python the lines by kind and
-    the history count; for docs, words."""
-    parts = {name: {"files": 0, "lines": 0} | (
-        {"words": 0} if name == "docs" else dict.fromkeys((*KINDS, "history", "unparsed"), 0))
-        for name, _in in PARTS}
-    for path, text in tree(ref, root):
+    """The figures for one tree, per part (``FIGURES``): for Python the lines by kind and the
+    history count, for Markdown the words, for any other text its lines."""
+    parts = {name: dict.fromkeys(FIGURES, 0) for name, _in in PARTS}
+    for path, data in tree(ref, root):
         part = next((name for name, inside in PARTS if inside(path)), None)
         if part is None:
             continue
         figures = parts[part]
         figures["files"] += 1
+        if b"\0" in data:
+            figures["binary"] += 1
+            continue
+        text = data.decode("utf-8", errors="replace")
         figures["lines"] += len(text.splitlines())
-        if part == "docs":
-            figures["words"] += len(text.split())
-        else:
+        if path.endswith(".py"):
             for key, count in measure(text).items():
                 figures[key] += count
+        else:
+            figures["other"] += len(text.splitlines())
+            if path.endswith(".md"):
+                figures["words"] += len(text.split())
     return {"ref": ref or "working tree", "parts": parts}
 
 
@@ -125,12 +149,17 @@ def compare(old: dict, new: dict) -> dict:
 def _row(name: str, figures: dict, signed: bool = False) -> str:
     def n(key: str) -> str:
         return f"{figures[key]:+,}" if signed else f"{figures[key]:,}"
-    if "words" in figures:
-        return f"{name:<11} files {n('files')}  lines {n('lines')}  words {n('words')}"
-    return (f"{name:<11} files {n('files')}  lines {n('lines')}  code {n('code')}  "
-            f"docstring {n('docstring')}  comment {n('comment')}  blank {n('blank')}  "
-            f"citing history {n('history')}"
-            + (f"  unparsed files {n('unparsed')}" if figures["unparsed"] else ""))
+    shown = [f"files {n('files')}", f"lines {n('lines')}"]
+    if name == "docs":
+        shown.append(f"words {n('words')}")
+    else:
+        shown += [f"code {n('code')}", f"docstring {n('docstring')}", f"comment {n('comment')}",
+                  f"blank {n('blank')}", f"not Python {n('other')}",
+                  f"citing history {n('history')}"]
+    shown += [f"{label} {n(key)}" for key, label in (("binary", "binary files"),
+                                                     ("unparsed", "unparsed files"))
+              if figures[key]]
+    return f"{name:<11} " + "  ".join(shown)
 
 
 def text_of(result: dict) -> str:

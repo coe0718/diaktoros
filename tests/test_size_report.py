@@ -50,6 +50,15 @@ class Measure(unittest.TestCase):
                                "history": 3, "unparsed": 0})
         self.assertEqual(sum(got[k] for k in size_report.KINDS), len(SOURCE.splitlines()))
 
+    def test_code_wins_a_line_it_shares_with_a_docstring(self):
+        # Review F2: adding a docstring to a line of code must not read as code removed.
+        bare, documented = "def f(): return 1\n", 'def f(): """doc"""; return 1\n'
+        for source in (bare, documented, 'class C: "doc"; x = 1\n'):
+            self.assertEqual((size_report.measure(source)["code"],
+                              size_report.measure(source)["docstring"]), (1, 0), source)
+        self.assertEqual(size_report.measure('def f():\n    """doc"""  # why\n    return 1\n')
+                         ["docstring"], 1, "a comment after a docstring leaves it one")
+
     def test_a_file_that_does_not_parse_is_code_and_is_said(self):
         self.assertEqual(size_report.measure("def (:\n# c\n\n"),
                          {"code": 3, "docstring": 0, "comment": 0, "blank": 0, "history": 0,
@@ -64,7 +73,11 @@ class Trees(unittest.TestCase):
         git(self.root, "init", "-q")
         self.write({"diaktoros/a.py": SOURCE, "tests/test_a.py": "x = 1\n", "tools/t.py": "# c\n",
                     "README.md": "one two three\n", "docs/guide.md": "four five\n",
-                    "docs/data.tsv": "not counted\n", "scripts/run.sh": "echo no\n"})
+                    "docs/data.tsv": "a\tb\nc\td\n", "scripts/run.sh": "echo not in a part\n",
+                    "LICENSE": "nor is a file at the top that is not Markdown\n",
+                    "diaktoros/native.c": "int main(void) {\n  return 0;\n}\n",
+                    "tools/run.sh": "#!/bin/sh\necho hi\n", "tests/data/a.json": "{}\n"})
+        (self.root / "docs" / "banner.jpg").write_bytes(b"\xff\xd8\x00\x10JFIF\x00")
         git(self.root, "add", "-A")
         git(self.root, "commit", "-q", "-m", "first")
         git(self.root, "tag", "v1")
@@ -83,15 +96,37 @@ class Trees(unittest.TestCase):
     def test_a_ref_is_read_from_git_and_the_working_tree_from_disk(self):
         self.write({"diaktoros/a.py": "x = 1\ny = 2\n", "diaktoros/untracked.py": "z = 3\n"})
         at_tag = size_report.report("v1", self.root)["parts"]
-        self.assertEqual(at_tag["production"], {"files": 1, "lines": 20, "code": 8, "docstring": 4,
-                                                "comment": 3, "blank": 5, "history": 3,
-                                                "unparsed": 0})
-        self.assertEqual((at_tag["tests"]["code"], at_tag["tools"]["comment"]), (1, 1))
-        self.assertEqual(at_tag["docs"], {"files": 2, "lines": 2, "words": 5})
+        zero = dict.fromkeys(size_report.FIGURES, 0)
+        # Every tracked file of a part is a file and its lines are lines; the split by kind is
+        # Python's, and the rest of the text is "other" (review F3).
+        self.assertEqual(at_tag["production"], zero | {
+            "files": 2, "lines": 23, "code": 8, "docstring": 4, "comment": 3, "blank": 5,
+            "other": 3, "history": 3})
+        self.assertEqual(at_tag["tests"], zero | {"files": 2, "lines": 2, "code": 1, "other": 1})
+        self.assertEqual(at_tag["tools"], zero | {"files": 2, "lines": 3, "comment": 1, "other": 2})
+        self.assertEqual(at_tag["docs"], zero | {"files": 4, "lines": 4, "other": 4, "words": 5,
+                                                 "binary": 1})
+        for figures in at_tag.values():
+            self.assertEqual(figures["lines"], sum(figures[k] for k in (*size_report.KINDS, "other")))
         now = size_report.report(None, self.root)
         self.assertEqual((now["ref"], now["parts"]["production"]["files"],
-                          now["parts"]["production"]["code"]), ("working tree", 1, 2),
+                          now["parts"]["production"]["code"]), ("working tree", 2, 2),
                          "the edit on disk is read, a file git does not track is not")
+
+    def test_a_ref_and_the_same_tree_on_disk_measure_the_same_whatever_git_exports(self):
+        # Review F1: `git archive` leaves out export-ignore files and rewrites export-subst
+        # ones, so unchanged content measured smaller at a ref than on disk.
+        self.write({".gitattributes": "diaktoros/a.py export-ignore\ntools/t.py export-subst\n",
+                    "tools/t.py": "# $Format:%H$\nx = 1\n"})
+        (self.root / "diaktoros" / "link.py").symlink_to("a.py")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "attributes")
+        at_head, on_disk = (size_report.report(ref, self.root)["parts"] for ref in ("HEAD", None))
+        self.assertEqual(at_head, on_disk)
+        self.assertEqual((at_head["production"]["code"], at_head["production"]["files"]), (8, 2),
+                         "the export-ignored file is counted, the symbolic link is not")
+        self.assertIn("Production code: 8 -> 8 (+0): did not go down.",
+                      self.run_main("--compare", "HEAD")[1])
 
     def test_compare_says_whether_production_code_went_down(self):
         self.write({"diaktoros/a.py": "x = 1\n", "docs/guide.md": "four five six seven\n"})
@@ -101,7 +136,7 @@ class Trees(unittest.TestCase):
         self.assertEqual(out.splitlines()[:2], ["Size: v1 -> HEAD",
                                                 "Production code: 8 -> 1 (-7): went down."])
         self.assertIn("production  files +0  lines -19  code -7  docstring -4  comment -3  "
-                      "blank -5  citing history -3", out)
+                      "blank -5  not Python +0  citing history -3", out)
         self.assertIn("docs        files +0  lines +0  words +2", out)
         code, out, _err = self.run_main("--compare", "HEAD", "v1", "--json")
         result = json.loads(out)
@@ -119,8 +154,9 @@ class Trees(unittest.TestCase):
     def test_one_tree_as_text_and_a_ref_git_does_not_know(self):
         code, out, _err = self.run_main("--at", "v1")
         self.assertEqual((code, out.splitlines()[0]), (0, "Size of v1"))
-        self.assertIn("production  files 1  lines 20  code 8  docstring 4  comment 3  blank 5  "
-                      "citing history 3", out)
+        self.assertIn("production  files 2  lines 23  code 8  docstring 4  comment 3  blank 5  "
+                      "not Python 3  citing history 3\n", out)
+        self.assertIn("docs        files 4  lines 4  words 5  binary files 1\n", out)
         code, out, err = self.run_main("--at", "no-such-ref")
         self.assertEqual((code, out), (2, ""))
         self.assertIn("git could not read that", err)
