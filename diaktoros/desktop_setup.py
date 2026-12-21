@@ -11,6 +11,7 @@ is refused before anything is read from it, and is in no answer and no log line.
 from __future__ import annotations
 
 import pathlib
+import re
 import shlex
 import tempfile
 
@@ -20,14 +21,26 @@ from .desktop_api import BadRequest, NotFound, _bounded
 ANSWER_MAX = 200            # characters of one answer: longer is no repository, number or name
 _LADDER = ("try", "review", "fix")      # the steps one `hermes dk start` walks, in order
 SECRET = "a token is never given to this page: the terminal asks for it, and shows it to no one"
+# What a token or a key pasted into the wrong box looks like, also cut short: a known prefix,
+# or one long unbroken run. An answer like that is refused and never sent back: a command
+# holding it would be copied into a shell's history and a process's arguments (#3282 F1).
+_CREDENTIAL = re.compile(r"(?<![A-Za-z0-9])(?:gh[pousr]_|github_pat_|sk-[A-Za-z0-9_-]{16,})"
+                         r"|bearer\s|[A-Za-z0-9_+=-]{40,}", re.I)
+CREDENTIAL = ("this looks like a token or a key, which this page never takes. It was not kept; "
+              "if it was one, treat it as shown to this page and replace it")
+# What to run for a loop that only reviews, by where it stands (#3285). `hermes dk start`
+# offers the fixer only to the one loop of a repository, on the sweep; `setup --add-fixer`
+# takes any loop on the sweep by its id; a loop not on the sweep has to move there first.
+_FIXER_WAY = {"start": "hermes dk start --repo={repo}",
+              "setup": "hermes dk setup --add-fixer --id={id}",
+              "sweep": "hermes dk set --loop={id} --ingress=sweep"}
 
 
 def _asks(step_key: str) -> tuple:
     """The asks of ``step_key`` and of the steps before it on the ladder: one command walks
     them all, so an answer to an earlier step is a flag of the same command."""
     if step_key not in _LADDER:
-        raise NotFound(f"no step {_bounded(step_key, 40)!r} takes answers: "
-                       f"{', '.join(_LADDER)} do")
+        raise NotFound(f"that step takes no answers: {', '.join(_LADDER)} do")
     return tuple(ask for key in _LADDER[:_LADDER.index(step_key) + 1]
                  for ask in wizard_steps.step(key).asks)
 
@@ -35,21 +48,30 @@ def _asks(step_key: str) -> tuple:
 def setup_view() -> dict:
     """The steps as the terminal has them, the loops here, what the terminal kept from a run
     that stopped, and which step is next. A loop's fixer is read from its own file."""
-    from .cli import start_resume
+    from .cli import start_fix_later, start_resume
     found, _unreadable = config.readable_loops()
-    loops = [{"id": loop["id"], "repo": loop["repo"], "fixer": config.has_fixer(loop)}
-             for loop in found]
+    loops = []
+    for loop in found:
+        # Whether the terminal would offer this loop its fixer is the terminal's own answer.
+        way = "" if config.has_fixer(loop) else (
+            "start" if start_fix_later.reviewing(loop["repo"]) else
+            "setup" if config.sweep_ingress(loop) else "sweep")
+        loops.append({"id": loop["id"], "repo": loop["repo"], "fixer": not way, "fixer_way": way,
+                      "fixer_command": _FIXER_WAY[way].format(
+                          id=shlex.quote(loop["id"]), repo=shlex.quote(loop["repo"])) if way else ""})
     kept = start_resume.load() or {}
-    done = {"review": bool(loops), "fix": any(loop["fixer"] for loop in loops)}
-    following = "" if done["fix"] else "fix" if done["review"] else "try"
-    fixed = {"preflight": "check", "loop": "other"}     # neither is a rung to be on or past
-    return {"steps": [dict(step, state=fixed.get(step["key"]) or (
-                          "done" if done.get(step["key"]) else
-                          "next" if step["key"] == following else "later"))
-                      for step in wizard_steps.describe()],
-            "next": following, "loops": loops,
+    ways = {loop["fixer_way"] for loop in loops}
+    # The fixer rung is next only where `hermes dk start` reaches it. A loop it cannot reach
+    # is "blocked", with its own command; one loop with a fixer does not finish another's.
+    state = {"preflight": "check", "loop": "other",
+             "try": "done" if loops else "next", "review": "done" if loops else "later",
+             "fix": "next" if "start" in ways else "blocked" if ways - {""} else
+                    "done" if loops else "later"}
+    return {"steps": [dict(step, state=state[step["key"]]) for step in wizard_steps.describe()],
+            "next": next((key for key in _LADDER if state[key] == "next"), ""), "loops": loops,
             "kept": {key: _bounded(kept[key], ANSWER_MAX)
-                     for key in ("repo", "pr", "reviewer_profile") if kept.get(key)}}
+                     for key in ("repo", "pr", "reviewer_profile")
+                     if kept.get(key) and not _CREDENTIAL.search(str(kept[key]))}}
 
 
 def preflight_view() -> dict:
@@ -79,8 +101,8 @@ def command_view(step_key: object, given: object) -> dict:
         raise BadRequest("answers must be an object of the step's own keys")
     by_key = {ask.key: ask for ask in asks}
     for key in given:
-        if key not in by_key:
-            raise BadRequest(f"{_bounded(key, 40)!r} is not an answer this step takes")
+        if key not in by_key:           # said without the key: it is the caller's text
+            raise BadRequest("one of those is not an answer this step takes")
         if by_key[key].secret:
             raise BadRequest(SECRET)
     answers, problems = {}, {}
@@ -91,13 +113,16 @@ def command_view(step_key: object, given: object) -> dict:
         if not isinstance(text, str) or len(text) > ANSWER_MAX or not text.isprintable():
             problems[ask.key] = f"one line of at most {ANSWER_MAX} characters"
             continue
+        if _CREDENTIAL.search(text):
+            problems[ask.key] = CREDENTIAL
+            continue
         found, wrong = wizard_steps.read(asks, ask, text.strip())
         if wrong:
             problems[ask.key] = wrong
         else:
             answers.update(found)
-    flags = [part for ask in asks if ask.key in answers
-             for part in (ask.flag, shlex.quote(answers[ask.key]))]
+    # --flag=value: an answer that begins with a dash is still that flag's value (#3283).
+    flags = [f"{ask.flag}={shlex.quote(answers[ask.key])}" for ask in asks if ask.key in answers]
     return {"step": str(step_key), "problems": problems,
             "command": "" if problems else " ".join(["hermes dk start", *flags]),
             "terminal": [{"question": ask.question, "why": ask.why} for ask in asks if ask.secret]}

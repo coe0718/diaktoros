@@ -5,16 +5,19 @@ from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import argparse
+import importlib.util
 import json
 import pathlib
 import shlex
 import sys
+import types
 import unittest
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from diaktoros import config, desktop_api, desktop_setup, wizard_steps  # noqa: E402
-from diaktoros.cli import start_command, start_resume, try_command, try_runtimes  # noqa: E402
+from diaktoros.cli import (start_command, start_fix_later, start_resume, try_command,  # noqa: E402
+                           try_runtimes)
 
 SECRETS = [ask.key for step in wizard_steps.STEPS for ask in step.asks if ask.secret]
 
@@ -36,6 +39,10 @@ class Command(unittest.TestCase):
         self.assertEqual(got["problems"], {})
         self.assertEqual(parsed(got["command"]), {"repo": "acme/widgets", "pr": "7",
                                                   "reviewer_profile": "it's $(odd) name"})
+        dashed = desktop_setup.command_view("try", {"reviewer_profile": "-myprofile"})
+        self.assertEqual(dashed["command"], "hermes dk start --reviewer-profile=-myprofile")
+        self.assertEqual(parsed(dashed["command"]), {"reviewer_profile": "-myprofile"},
+                         "#3283: a value that begins with a dash is still its flag's value")
         fix = desktop_setup.command_view("fix", {"repo": "acme/widgets", "review_only": "alice",
                                                  "fixer_profile": "fixer-1"})
         self.assertEqual(parsed(fix["command"]), {"repo": "acme/widgets", "review_only": "alice",
@@ -70,10 +77,29 @@ class Command(unittest.TestCase):
                 with self.assertRaises(desktop_api.BadRequest) as refused:
                     desktop_setup.command_view("fix", {"repo": "acme/widgets", key: value})
                 self.assertEqual(str(refused.exception), desktop_setup.SECRET)
-        # A token typed where the repository goes is refused as no repository, and not echoed.
-        got = desktop_setup.command_view("try", {"repo": "ghp_THESECRETVALUE"})
-        self.assertEqual(got["command"], "")
-        self.assertNotIn("THESECRET", json.dumps(got))
+        # A token typed into any box is refused and echoed nowhere, the box that takes any
+        # text included (review F1): prefixes also cut short, a key, a long unbroken run.
+        free = [ask.key for ask in desktop_setup._asks("fix") if not ask.secret]
+        self.assertEqual(sorted(free), ["fixer_profile", "pr", "repo", "review_only",
+                                        "reviewer_profile"])
+        for pasted in ("ghp_THESECRETVALUE0123456789", "ghp_SHORT", "github_pat_11AAAA_THESECRET",
+                       "sk-THESECRET0123456789abcd", "Bearer THESECRET", "x" + "THESECRET" * 5,
+                       "see ghs_THESECRET here"):
+            for key in free:
+                got = desktop_setup.command_view("fix", {key: pasted, "repo": "acme/widgets"}
+                                                 if key != "repo" else {key: pasted})
+                self.assertEqual((got["command"], got["problems"][key]),
+                                 ("", desktop_setup.CREDENTIAL), (key, pasted))
+                self.assertNotIn("THESECRET", json.dumps(got))
+                self.assertNotIn("SHORT", json.dumps(got))
+        for fine in ("desk-tools/task-runner", "ask-me/sk-lib", "acme/laughs_out"):      # not a key: no refusal
+            self.assertEqual(desktop_setup.command_view("try", {"repo": fine})["problems"], {})
+        # Nor is what the caller sent echoed in a refusal: a key, or the step's name.
+        for call in (lambda: desktop_setup.command_view("try", {"ghp_THESECRET": "x"}),
+                     lambda: desktop_setup.command_view("ghp_THESECRET", {})):
+            with self.assertRaises((desktop_api.BadRequest, desktop_api.NotFound)) as refused:
+                call()
+            self.assertNotIn("THESECRET", str(refused.exception))
 
     def test_what_is_not_a_step_with_answers_or_not_one_of_its_answers(self):
         for step in ("preflight", "loop", "nope", "", None):
@@ -85,37 +111,78 @@ class Command(unittest.TestCase):
 
 
 class Where(unittest.TestCase):
-    def view(self, loops=(), kept=None) -> dict:
+    REVIEWS = {"id": "w", "repo": "acme/widgets", "fixers": [], "seats": {"reviewer": {}},
+               "ingress": "sweep"}
+    FIXES = {"id": "g", "repo": "acme/gadgets", "fixers": ["fixer-bot"],
+             "seats": {"reviewer": {}, "fixer": {}}, "ingress": "sweep"}
+
+    def view(self, loops=(), kept=None, offered=("acme/widgets",)) -> dict:
+        """``offered``: the repositories whose loop the terminal would offer its fixer."""
         with mock.patch.object(config, "readable_loops", return_value=(list(loops), [])), \
-                mock.patch.object(start_resume, "load", return_value=kept):
+                mock.patch.object(start_resume, "load", return_value=kept), \
+                mock.patch.object(config, "sweep_ingress",
+                                  side_effect=lambda loop: loop["ingress"] == "sweep"), \
+                mock.patch.object(start_fix_later, "reviewing",
+                                  side_effect=lambda repo: ({}, b"") if repo in offered else None):
             return desktop_setup.setup_view()
 
     def states(self, view: dict) -> dict:
         return {step["key"]: step["state"] for step in view["steps"]}
 
     def test_the_steps_are_the_terminals_and_the_next_follows_the_loops_here(self):
-        reviews = {"id": "w", "repo": "acme/widgets", "fixers": [], "seats": {"reviewer": {}}}
-        fixes = {"id": "g", "repo": "acme/gadgets", "fixers": ["fixer-bot"],
-                 "seats": {"reviewer": {}, "fixer": {}}}
         none = self.view()
         self.assertEqual([{k: v for k, v in step.items() if k != "state"}
                           for step in none["steps"]], wizard_steps.describe())
         self.assertEqual((none["next"], none["loops"], none["kept"], self.states(none)),
                          ("try", [], {}, {"preflight": "check", "try": "next", "review": "later",
                                           "fix": "later", "loop": "other"}))
-        one = self.view([reviews])
-        self.assertEqual((one["next"], self.states(one)["review"], self.states(one)["fix"],
-                          one["loops"]),
-                         ("fix", "done", "next", [{"id": "w", "repo": "acme/widgets",
-                                                   "fixer": False}]))
-        both = self.view([reviews, fixes])
-        self.assertEqual((both["next"], self.states(both)["fix"], both["loops"][1]["fixer"]),
-                         ("", "done", True))
+        one = self.view([self.REVIEWS])
+        self.assertEqual((one["next"], self.states(one)), ("fix", {
+            "preflight": "check", "try": "done", "review": "done", "fix": "next",
+            "loop": "other"}), "#3284: a rung behind the next one is done, not later")
+        self.assertEqual(one["loops"], [{"id": "w", "repo": "acme/widgets", "fixer": False,
+                                         "fixer_way": "start",
+                                         "fixer_command": "hermes dk start --repo=acme/widgets"}])
+        both = self.view([self.FIXES])
+        self.assertEqual((both["next"], self.states(both)["try"], self.states(both)["fix"],
+                          both["loops"][0]["fixer"], both["loops"][0]["fixer_command"]),
+                         ("", "done", "done", True, ""))
+        mixed = self.view([self.FIXES, self.REVIEWS])
+        self.assertEqual((mixed["next"], self.states(mixed)["fix"]), ("fix", "next"),
+                         "one loop's fixer does not finish another loop's rung")
+
+    def test_the_fixer_rung_is_next_only_where_the_terminal_offers_it(self):
+        # #3285: `hermes dk start` offers a fixer to the one loop of a repository, on the
+        # sweep. Any other loop that only reviews gets the command that does reach it.
+        second = dict(self.REVIEWS, id="w2")
+        two = self.view([self.REVIEWS, second], offered=())
+        self.assertEqual((two["next"], self.states(two)["fix"]), ("", "blocked"))
+        self.assertEqual([(loop["fixer_way"], loop["fixer_command"]) for loop in two["loops"]],
+                         [("setup", "hermes dk setup --add-fixer --id=w"),
+                          ("setup", "hermes dk setup --add-fixer --id=w2")])
+        hooked = self.view([dict(self.REVIEWS, ingress="repo-hooks")], offered=())
+        self.assertEqual((hooked["next"], self.states(hooked)["fix"],
+                          hooked["loops"][0]["fixer_way"], hooked["loops"][0]["fixer_command"]),
+                         ("", "blocked", "sweep", "hermes dk set --loop=w --ingress=sweep"))
+        for loop in two["loops"] + hooked["loops"]:          # each is a command the CLI has
+            self.assertEqual(shlex.split(loop["fixer_command"])[:2], ["hermes", "dk"])
+
+    def test_the_terminal_is_asked_with_its_own_rule(self):
+        with mock.patch.object(config, "readable_loops", return_value=([self.REVIEWS], [])), \
+                mock.patch.object(start_resume, "load", return_value=None), \
+                mock.patch.object(config, "sweep_ingress", return_value=True), \
+                mock.patch.object(start_fix_later, "reviewing", return_value=None) as asked:
+            view = desktop_setup.setup_view()
+        asked.assert_called_once_with("acme/widgets")
+        self.assertEqual(view["loops"][0]["fixer_way"], "setup")
 
     def test_what_the_terminal_kept_is_shown_and_nothing_else_of_it(self):
         kept = {"version": 1, "step": "try", "repo": "acme/widgets", "pr": "7", "at": 1.0,
                 "reviewer_profile": "", "token": "ghp_NEVERKEPT"}
         self.assertEqual(self.view(kept=kept)["kept"], {"repo": "acme/widgets", "pr": "7"})
+        pasted = dict(kept, reviewer_profile="ghp_PASTEDINTOTHEWRONGBOX")
+        self.assertEqual(self.view(kept=pasted)["kept"], {"repo": "acme/widgets", "pr": "7"},
+                         "a kept answer that looks like a token is not shown either")
 
 
 class Preflight(unittest.TestCase):
@@ -147,6 +214,81 @@ class Preflight(unittest.TestCase):
                          ["  ✗ a: b", "      fix: c"])
         with mock.patch.object(try_command, "host_check", return_value=({"k": 1}, [])):
             self.assertEqual(try_command.host_ready(pathlib.Path("/nowhere"), str), {"k": 1})
+
+
+class _HTTPException(Exception):
+    def __init__(self, status_code: int, detail: str = ""):
+        super().__init__(detail)
+        self.status_code, self.detail = status_code, detail
+
+
+class _Router:
+    """What ``dashboard/plugin_api.py`` uses of FastAPI's router: decorators that register."""
+
+    def __init__(self):
+        self.routes = {}
+
+    def _register(self, verb: str):
+        def at(path: str = "", **_kwargs):
+            def keep(fn):
+                self.routes[verb, path] = fn
+                return fn
+            return keep
+        return at
+
+    def __getattr__(self, verb: str):
+        return self._register(verb)
+
+
+class Routes(unittest.TestCase):
+    """The route functions themselves, run without FastAPI (review F2): the file is loaded
+    with a stand-in for the four names it imports, so these run wherever the suite does."""
+
+    @classmethod
+    def setUpClass(cls):
+        fake = types.ModuleType("fastapi")
+        fake.APIRouter, fake.HTTPException = _Router, _HTTPException
+        fake.Body = lambda default=None, **_kwargs: default
+        fake.Request = fake.WebSocket = object
+        path = pathlib.Path(__file__).resolve().parents[1] / "dashboard" / "plugin_api.py"
+        spec = importlib.util.spec_from_file_location("dk_plugin_api_setup_routes", path)
+        cls.api = importlib.util.module_from_spec(spec)
+        with mock.patch.dict(sys.modules, {"fastapi": fake}):
+            spec.loader.exec_module(cls.api)
+        cls.routes = cls.api.router.routes
+
+    def refused(self, fn, *args) -> tuple:
+        with self.assertRaises(_HTTPException) as raised:
+            fn(*args)
+        return raised.exception.status_code, raised.exception.detail
+
+    def test_the_command_route_takes_only_its_body_and_maps_each_refusal(self):
+        command = self.routes["post", "/setup/command"]
+        for body in (None, [], "x", {"step": "try", "answers": {}, "token": "ghp_THESECRETVALUE"},
+                     {"step": "try", "loop": "w"}):
+            self.assertEqual(self.refused(command, body), (400, "body must be {step, answers}"))
+        self.assertEqual(self.refused(command), (400, "body must be {step, answers}"),
+                         "no body at all is the same refusal")
+        self.assertEqual(self.refused(command, {"step": "try", "answers": {"token": "ghp_X"}}),
+                         (400, desktop_setup.SECRET))
+        self.assertEqual(self.refused(command, {"step": "try", "answers": {"nope": "1"}})[0], 400)
+        self.assertEqual(self.refused(command, {"step": "try", "answers": []})[0], 400)
+        self.assertEqual(self.refused(command, {"step": "loop", "answers": {}})[0], 404)
+        self.assertEqual(self.refused(command, {"answers": {}})[0], 404)
+        given = {"step": "review", "answers": {"repo": "acme/widgets#7"}}
+        self.assertEqual(command(given), desktop_setup.command_view("review", given["answers"]))
+        self.assertEqual(command({"step": "try"})["command"], "hermes dk start")
+
+    def test_the_two_reads_forward_and_a_failed_read_is_unavailable(self):
+        for path, view in (("/setup", "setup_view"), ("/setup/preflight", "preflight_view")):
+            with mock.patch.object(desktop_setup, view, return_value={"from": view}):
+                self.assertEqual(self.routes["get", path](), {"from": view})
+            with mock.patch.object(desktop_setup, view, side_effect=OSError("/home/x/secret")):
+                self.assertEqual(self.refused(self.routes["get", path]),
+                                 (503, "Desktop read unavailable; retry the read."))
+        self.assertEqual({key for key in self.routes if "setup" in key[1]},
+                         {("get", "/setup"), ("get", "/setup/preflight"),
+                          ("post", "/setup/command")})
 
 
 if __name__ == "__main__":
