@@ -11,7 +11,7 @@ quoted, and every line from there on is left out:
 - any other HTML tag, which may begin a block of raw HTML.
 
 A line in a block quote's paragraph, which a quote can take in without its ``>``, is left out
-too. So the hint is lost on any description that might quote it, and never added by one.
+too, a quote inside a list item included. So the hint is lost on any description that might quote it, and never added by one.
 Nothing here pairs, removes or lists a pull request (#3186).
 """
 from __future__ import annotations
@@ -20,7 +20,9 @@ import re
 
 _LINE_END = re.compile(r"\r\n|\r|\n")            # as ``release_notes_entry``: not splitlines()
 _FENCE_LIKE = re.compile(r"`{3,}|~{3,}")
-_QUOTE = re.compile(r" {0,3}>")
+# A quote's ``>`` may stand after list markers, at any indent: ``- > a`` is a quote in a list
+# item, and a line under it can be taken in without its markers (#3278).
+_QUOTE = re.compile(r"[ \t]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)*>")
 # Outside a span and a comment a backslash escapes the next character, so an escaped backtick
 # opens nothing; inside either, a backslash is only itself.
 _OPEN = re.compile(r"\\[\s\S]|`+|<!--|<[A-Za-z/!?]")
