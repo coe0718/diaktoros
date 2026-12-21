@@ -1,9 +1,9 @@
 """One pull request as an entry in a draft of release notes (#3154): its kind and area, what
 it reverts or backports, from marks the author or a maintainer wrote.
 
-A kind is a label or, for a breaking change, ``!:`` in the title. With no kind label, a
-title prefix from a short fixed list (``_TITLE_KIND``), or a title beginning ``Split ``,
-decides, and ``kind_by_title`` says so. An area is the title's prefix before its first
+A kind is a label or, for a breaking change, ``!:`` closing the title's prefix
+(``feat!: x``). With no kind label, a title prefix from a short fixed list (``_TITLE_KIND``),
+or a title beginning ``Split ``, decides, and ``kind_by_title`` says so. An area is the title's prefix before its first
 colon. A backport is a ``backport`` label or the word in the title. A revert or a backport
 names what it is of by ``#N`` or ``owner/name#N``, and only this repository's number is this
 repository's pull request. Nothing is inferred from wording beyond those marks and that list.
