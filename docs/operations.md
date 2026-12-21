@@ -118,30 +118,8 @@ What it reviews is what a webhook loop would, and no more:
 
 - a pull request the reviewer is a requested reviewer on, whenever that request is seen;
 - a pull request opened after the loop was armed, once, at the first sweep that sees it.
-  "Armed" is the moment you armed it: `init`, `arm`, or the `set` that moved it onto the sweep.
-  `setup` is the exception: it arms only after `doctor` and `selftest` pass, so the `init` it
-  runs installs the loop held (`init --held`: paused, nothing delivered) and its last step
-  starts it, when you say so or with `--arm`. A `setup` that stopped at a failed check leaves
-  the loop paused; `hermes dk arm --loop <id>` starts it once the check is fixed. If the
-  loop's pause flag cannot be read or is malformed, that last step says so instead of calling
-  the loop held, and unless you start it there, `setup` exits 1: nothing is delivered, but the
-  state is damaged. `arm` rewrites the flag and starts the loop; `arm --pause` rewrites it held.
-  The pause is part of that install: it is written before the install finishes, while
-  nothing runs the loop yet, and an `init --held` that cannot write it takes the whole install
-  back and exits 2, so `setup` stops there with nothing installed. `setup --new` installs the
-  loop or stops: a loop that is already there is refused instead of kept (`hermes dk start`
-  passes it). `--held-as <id>`, on `init` and `setup`, holds the loop under an id, and
-  `arm --held-as <id>` starts it only if it is still that install: uninstalled and installed
-  again by someone else, or started already, it is refused with nothing changed. That is how
-  `hermes dk start` starts the loop it installed and no other. Ctrl-C after the install has
-  finished leaves the loop installed and held. A held install carries no arming time,
-  whatever an earlier install of the same id left in its state directory: `arm` sets it. The
-  id lasts only while the loop is untouched: any `arm` or `arm --pause` ends it, so a start by
-  id never undoes an operator's pause. When that start is refused, `hermes dk start` says what
-  the loop under that id is now (paused, live, or unreadable) and does not call it its own.
-  A plain `init` on the sweep is armed at install whatever an earlier install of the same id
-  left behind: `uninstall` removes the pause flag, and `init` writes its own over one that is
-  still there. Only `init` does: `set` moving a loop onto the sweep keeps that loop's pause.
+  "Armed" is the moment you armed it: `init`, `arm`, or the `set` that moved it onto the sweep;
+  `setup` is the exception, below.
   The loop's state keeps that moment, so a pull request opened before the watchdog's first run,
   or before its first run that could list the repository, is still new. GitHub records an
   opening to the second, so "after" means in the second of the arming or later: a pull request
@@ -156,7 +134,30 @@ request that was already open, `hermes dk review --loop <id> --pr N` asks for th
 After a delivery everything is the gate's, unchanged: which authors it reviews, the cap, holds,
 and the ledger that keeps a head from being reviewed twice.
 
-Three things differ from a webhook loop:
+**How `setup` arms a sweep loop.** `setup` arms only after `doctor` and `selftest` pass, so the
+`init` it runs installs the loop held (`init --held`: paused, nothing delivered) and its last
+step starts it, when you say so or with `--arm`. A `setup` that stopped at a failed check leaves
+the loop paused; `hermes dk arm --loop <id>` starts it once the check is fixed. If the loop's
+pause flag cannot be read or is malformed, that last step says so instead of calling the loop
+held, and unless you start it there, `setup` exits 1: nothing is delivered, but the state is
+damaged. `arm` rewrites the flag and starts the loop; `arm --pause` rewrites it held. The pause
+is part of that install: it is written before the install finishes, while nothing runs the loop
+yet, and an `init --held` that cannot write it takes the whole install back and exits 2, so
+`setup` stops there with nothing installed. `--held-as <id>`, on `init` and `setup`, holds the
+loop under an id, and `arm --held-as <id>` starts it only if it is still that install:
+uninstalled and installed again by someone else, or started already, it is refused with nothing
+changed. That is how `hermes dk start` starts the loop it installed and no other. Ctrl-C after
+the install has finished leaves the loop installed and held. A held install carries no arming
+time, whatever an earlier install of the same id left in its state directory: `arm` sets it. The
+id lasts only while the loop is untouched: any `arm` or `arm --pause` ends it, so a start by id
+never undoes an operator's pause. When that start is refused, `hermes dk start` says what the
+loop under that id is now (paused, live, or unreadable) and does not call it its own.
+
+A plain `init` on the sweep is armed at install whatever an earlier install of the same id left
+behind: `uninstall` removes the pause flag, and `init` writes its own over one that is still
+there. Only `init` does: `set` moving a loop onto the sweep keeps that loop's pause.
+
+These things differ from a webhook loop:
 
 - **It is as fast as the watchdog job.** A pull request is reviewed at the job's next run, with
   no further wait, so the job's interval is the longest it waits. `setup` offers such a loop
@@ -204,7 +205,7 @@ Three things differ from a webhook loop:
   writes the cleared flag and the new arming time as one file, so the loop is never armed with
   the time of before its pause; if that write fails it says so and the loop stays paused. A
   pause that lands while a sweep is running stops that sweep's remaining deliveries.
-- **A change request reaches the fixer's gate from the sweep too** (#2966). When the loop has
+- **A change request reaches the fixer's gate from the sweep too**. When the loop has
   a fixer, the sweep hands its gate the change request at a pull request's head, as the event
   GitHub would have sent, at the first sweep that sees the verdict. The gate decides
   everything it decides for a webhook: a fix turn, a ruling in its place (an operator's
@@ -298,7 +299,7 @@ App). `--ingress sweep` suits it: nothing GitHub has to reach, and no hooks at a
   refuses a fixer flag passed beside it, whether or not its value is also the form's.
 - **`status`, `list`, `show`, `doctor` and `explain` say it has no fixer seat** and run no
   fixer check.
-- **`setup --add-fixer` gives it a fixer seat in place** (#2966), when the loop is on the
+- **`setup --add-fixer` gives it a fixer seat in place**, when the loop is on the
   sweep:
 
   ```bash
@@ -393,9 +394,8 @@ not automatically PR defects; the seat must state what it did and did not verify
 nothing verified it still cannot approve. A partial change view cannot authorize approval.
 
 **A conflict during the turn.** A review starts only on a PR that merges cleanly, but the
-base can move while the reviewer works. On its last read before posting, right before the
-write, the broker refuses an APPROVE if GitHub reports the PR conflicting (#1243). Nothing
-is posted and the turn ends as done, not retried: the conflict is resolved on a new head,
+base can move while the reviewer works. On its last read before posting, the broker refuses an
+APPROVE if GitHub reports the PR conflicting. Nothing is posted and the turn ends as done, not retried: the conflict is resolved on a new head,
 which gets a fresh review. A REQUEST_CHANGES still goes through, and a merge state GitHub
 has not computed yet is not treated as a conflict.
 
@@ -407,47 +407,51 @@ or while CI cannot be read. A **cancelled** check (GitHub cancelled the run, for
 hosted runner could be acquired) is not the change's fault: the reviewer is told not to list it
 as a finding, and the review itself waits for the re-run, whether or not `review_after_ci` is
 on, sending one notice that the checks need re-running. The loop cannot re-run CI itself.
+
 With `required_checks` set, the gating rules apply to those checks only. Optional checks
 (a bot, a coverage upload) are shown to the reviewer but never block, hold or wake anyone.
 A required check that has not reported at this head is **missing**, not passing: it blocks
 approval and holds the review (up to an hour) whatever `review_after_ci` is, unless another
 required check has already failed, in which case the review runs and names the failure.
-Verify the configured check name and workflow: a missing check is not itself a defect in the PR. The refusal spends nothing, so a
-REQUEST_CHANGES verdict in the same turn can still be submitted. Checks still running do
-not block an approval. With `review_after_ci` on, a review waits up to an hour for checks to
-finish before starting.
+Verify the configured check name and workflow: a missing check is not itself a defect in the
+PR. The refusal spends nothing, so a REQUEST_CHANGES verdict in the same turn can still be
+submitted. Checks still running do not block an approval. With `review_after_ci` on, a review
+waits up to an hour for checks to finish before starting.
+
 A **failed** required check holds the review, with nothing spent and no time limit, whether or
 not `review_after_ci` is on, on a **review-only** PR and on a fixer's PR once its CI fixes are
-done (#1110). A verdict that only said "CI failed" would spend a round of the cap and close
+done. Only a fixer's PR with `fix_ci` off is still reviewed red, because that verdict is how the
+fixer hears of it. A verdict that only said "CI failed" would spend a round of the cap and close
 that head to re-review. The review starts once the check passes at the same head (re-run it on
-GitHub) or a new head is pushed. The `ci_failed` notice says so, and so do `explain` (its
-next step names the failed checks: re-run them or push) and `ready` (#1123). On a fixer's
-merge-only head whose failed checks are all red on the base commit it merged (#2743), the step
-`explain` and `ready` give names that base commit instead (#2797). A green base does not turn
-the head green: the base's fix reaches the PR once it is merged in (a new head), or once the
-head's own checks are re-run and pass (#2796). `explain` re-reads the head's CI while that hold
-stands: it names the required checks failing now (at most 20 names, each cut at 100 characters,
-then "and N more"; `ready` and the `ci_failed` notice share that bound, so see the rest, with
-full names, on the PR's Checks tab on GitHub, #2766). Within the CI wait, a PR that now
-conflicts with its base is held for that first, as the worker holds it: its step is to merge the
-base into the branch (#2775). Past the wait the conflict no longer holds the turn, so if the
-merge does not land in time the review starts once no required check fails (#2831). If none
-fails but one was cancelled or never reported, or one is still running with `review_after_ci` on, it says the review is still held for that and gives
-that hold's own step (re-run the cancelled check, check the missing name, or wait for the
-running one), as the worker holds it within its one-hour CI wait. Only once nothing holds it
-does it say the held turn's next CI poll starts the review, with nothing for you to do; past
-that wait, it names any cancelled or missing check that no longer holds the review but still
-stands, as `ready` reports it (#2776). When CI cannot be read it shows the hold as last
-recorded, which lists at most five checks. Only a fixer's PR with `fix_ci` off is still reviewed
-red, because that verdict is how the fixer hears of it.
+GitHub) or a new head is pushed. The `ci_failed` notice says so, and so do `explain` (its next
+step names the failed checks: re-run them or push) and `ready`. On a fixer's merge-only head
+whose failed checks are all red on the base commit it merged, the step `explain` and `ready`
+give names that base commit instead. A green base does not turn the head green: the base's fix
+reaches the PR once it is merged in (a new head), or once the head's own checks are re-run and
+pass.
+
+`explain` re-reads the head's CI while that hold stands: it names the required checks failing
+now (at most 20 names, each cut at 100 characters, then "and N more"; `ready` and the
+`ci_failed` notice share that bound, so see the rest, with full names, on the PR's Checks tab
+on GitHub). Within the CI wait, a PR that now conflicts with its base is held for that first,
+as the worker holds it: its step is to merge the base into the branch. Past the wait the
+conflict no longer holds the turn, so if the merge does not land in time the review starts once
+no required check fails. If none fails but one was cancelled or never reported, or one is still
+running with `review_after_ci` on, it says the review is still held for that and gives that
+hold's own step (re-run the cancelled check, check the missing name, or wait for the running
+one), as the worker holds it within its one-hour CI wait. Only once nothing holds it does it say
+the held turn's next CI poll starts the review, with nothing for you to do; past that wait, it
+names any cancelled or missing check that no longer holds the review but still stands, as
+`ready` reports it. When CI cannot be read it shows the hold as last recorded, which lists at
+most five checks.
 
 ### What every review body needs
 
-The broker checks the body before spending the review write (#427, #687):
+The broker checks the body before spending the review write:
 
 - **`Not verified:` line.** Every review ends with one listing what the reviewer did not check,
   or `Not verified: nothing`. A review without it is refused.
-- **`Interactions:` line on a broker, gate or check change (#538).** When the PR's diff, as
+- **`Interactions:` line on a broker, gate or check change.** When the PR's diff, as
   GitHub lists it, touches `diaktoros/broker/**`, `diaktoros/gate/**`, `diaktoros/safe_push.py`,
   `diaktoros/findings.py`, `diaktoros/issue_facts.py`, `diaktoros/ci.py`,
   `diaktoros/merge_check.py`, `scripts/gate_*.py` or `scripts/watchdog.py` (a renamed file
@@ -476,9 +480,9 @@ The broker checks the body before spending the review write (#427, #687):
 ### Automatic repair for failed required checks
 
 The watchdog can ask the fixer to repair a red required check without waiting for a
-`CHANGES_REQUESTED` review. This is a separate, opt-in feature: set `fix_ci: true` in the
-loop configuration **and** enable unattended fixer pushes with
-[`fixer-push`](#choose-whether-to-permit-unattended-fixer-pushes). The default is off.
+`CHANGES_REQUESTED` review. It is off by default: set `fix_ci: true` in the loop configuration
+**and** enable unattended fixer pushes with
+[`fixer-push`](#choose-whether-to-permit-unattended-fixer-pushes).
 
 A sweep considers open, non-draft PRs on the configured base by an allowlisted fixer who
 is not in `review_only`. It reads required-check results and queues at most one CI-fix
@@ -493,12 +497,12 @@ verdict and no review started gets that delivery once, after one sweep interval.
 The fixer may propose a scoped patch through the normal broker; the fixer does not rerun
 GitHub Actions (only the host does, once, for an infrastructure failure: below), modify
 `.github/` workflow files or merge the PR. A green result on a later
-head ends the repair path naturally.
+head ends the repair path.
 
 Some failures are not the fixer's to push a fix for: a flaky job, an outage or a workflow
 problem (`not-this-pr`), or a file over a size limit the repository enforces, or a function
 over one that it can't split without changing what it does, which is a maintainer's split
-(`size-limit`, #1737). The CI-fix turn then **declines** (#1526):
+(`size-limit`). The CI-fix turn then **declines**:
 `request_review --answers-file F --decline KIND`, accepted only on a CI-fix turn that pushed
 nothing. The host records it in the ledger's `declines` table, posts the reason once on the PR as
 the fixer's answers, and sends one urgent `ci_declined` notice naming your move (split the file or
@@ -507,13 +511,13 @@ names the decline at that head. A redelivery or `retry` does not re-run it: a ne
 fix again. A turn that ends without any broker call is still unpublished and retried once.
 
 A conflict-resolution turn that cannot resolve a file honestly declines the same way with
-`--decline needs-a-person` (#2034), accepted only on a conflict turn that pushed nothing; the
+`--decline needs-a-person`, accepted only on a conflict turn that pushed nothing; the
 notice's move is to merge the base by hand, and the watchdog queues no new conflict turn for that
 head for a day. A decline only counts once its comment was posted or its POST's outcome is
 unknown: when the comment is definitely not posted (authorization denied, or its answers record
 could not be written), no notice is sent, and neither `explain` nor `retry` counts the decline,
-even if its row could not be withdrawn (#2670), and the run fails. When the POST's outcome is
-unknown, `explain` names the decline and says so (#2036): the reason may not be on the PR.
+even if its row could not be withdrawn, and the run fails. When the POST's outcome is
+unknown, `explain` names the decline and says so: the reason may not be on the PR.
 
 By default the watchdog sweep notices a red check and a maintainer's reply to the issue fixer, so
 a CI-fix turn or a `main_red` notice can wait up to a sweep interval. With `ci_webhook` or
@@ -537,7 +541,7 @@ safety still apply. See [observer](observer.md#events-and-meaning) for the `ci_f
 #### Infrastructure failures on a PR
 
 A job that never got a runner, or that died in `Install bubblewrap` because an apt mirror was
-down, says nothing about the PR, and no commit fixes it (#670). Before a red head goes to the
+down, says nothing about the PR, and no commit fixes it. Before a red head goes to the
 fixer, the host reads each failed required check's job from GitHub's jobs API and classifies it
 by its **steps**, never its log text: it is infrastructure when it failed with no steps and no
 runner (or a `startup_failure`), or when the step it stopped in is a setup step and every step
@@ -552,7 +556,7 @@ bubblewrap and allow unprivileged user namespaces` and `Install locked Desktop c
 dependency (no lifecycle scripts)`; `tests/test_ci_infra_setting.py` fails if ci.yml renames one
 or adds an apt install step that is not listed. Only a job proven to have run at that head
 in this repository counts; a status, a fork's run, or anything unreadable goes to the fixer as
-before. A head is infrastructure-red only when **every** failed required check is: one failed
+an ordinary red head. A head is infrastructure-red only when **every** failed required check is: one failed
 test step is the fixer's.
 
 Such a head gets no CI-fix turn (none is spent; one queued before the head read as
@@ -696,7 +700,7 @@ To reopen an account by hand, for example after switching the seat's model, run
 `hermes dk retry --loop <id> --seat <seat> --clear-hold` (see [retry](commands.md#retry)).
 A held run's next step in `status` and `explain` gives its recorded recheck by the clock as well
 as in seconds, and names that command for a closed account, or the cap setting to raise for a
-daily cap (#619). The observer's `held` notice names the same remedy.
+daily cap. The observer's `held` notice names the same remedy.
 Daily caps reset at local midnight; zero removes the cap. An armed scheduling path must
 still resume work. Status shows reviewer/fixer daily counts and every closed usage window held for the reviewer, fixer, adjudicator or triage profile (a triage seat's window is listed too, though triage has no daily counts there); `triage --loop` shows triage settings.
 Issue fixes have their own limits ([issues](issues.md#caps-and-costs)). Raising
@@ -728,8 +732,8 @@ and start after release (the next watchdog sweep re-arms the worker). A turn alr
 running is not interrupted. `explain` and `status` show who held it and when, and the
 watchdog reports no stall for it. A hold that cannot be read is treated as held.
 
-Since #1222 the operator is always a maintainer: the reader's login and any other login the
-loop maps a token for, such as a human hook admin (#2941), unless it is a seat's account or a
+The operator is always a maintainer: the reader's login and any other login the loop maps a
+token for, such as a human hook admin, unless it is a seat's account or a
 GitHub App. Only a loop with no such login and neither `maintainers` nor `operator_agents` has
 nobody allowed to hold. A loop with only `operator_agents` can hold. The hold is read at claim time and by the watchdog sweep,
 so it needs the read token to see issue events and comments.
@@ -756,7 +760,7 @@ loop files name the repository, ownership has no safe answer: every gate for tha
 declines, and nothing runs. A backup saved into `~/.hermes/diaktoros.d/` is enough, because any
 `*.json` there is read as a loop file.
 
-The refusal is said, not just logged (#3085):
+The refusal is said, not just logged:
 
 - Each gate that declines this way records the cause and its event (kind, action, PR or issue
   number, time) in `state/diaktoros-config-refused.json`. Its answer is unchanged.
@@ -770,7 +774,7 @@ The refusal is said, not just logged (#3085):
   gateway's route registry alone: that registry is mutable gateway state, not authority for where
   a PR link may go, so a host whose only loop has never loaded with an observer, and with no host
   notice destination, gets the stdout line only.
-- **No watchdog sweeping (#3132).** The watchdog sends; a gate only records, unless no watchdog
+- **No watchdog sweeping.** The watchdog sends; a gate only records, unless no watchdog
   sweep is recorded or the last is over 15 minutes old. Then the gate that records a refusal not
   yet announced starts one sweep itself, in its own detached process (its answer never waits),
   at most one a minute per cause, so a webhook burst is still one notice and another cause in the
@@ -788,11 +792,11 @@ The refusal is said, not just logged (#3085):
   since when and how many events were dropped, and the fix. The fix, with its loop id, is never cut:
   when long or many file names, a long reason or a long loop id would not fit, the names are
   shortened, then the list ends with how many more there are (at worst only the count), then the
-  since-when is left out, then the reason is shortened (#3129). Its button in the loop list reads
+  since-when is left out, then the reason is shortened. Its button in the loop list reads
   `· refused`, and the status bar says `config refused` beside its run counts. A file that won't
   load is still named under **Config unreadable**.
 
-**The host notice destination (#3132).** For a host where no loop can carry the notice, set one
+**The host notice destination.** For a host where no loop can carry the notice, set one
 observer destination for the whole host. It lives in `~/.hermes/diaktoros-host.json`, outside
 `diaktoros.d/`, and is written only by your own commands, so it is trusted as a loop file is:
 
@@ -824,7 +828,7 @@ was refused, with the command that re-asks for its review:
 hermes dk review --loop "<loop-id>" --pr "<pr-number>"
 ```
 
-The notice names every such PR, however many. The dropped events are not re-driven on their
+The dropped events are not re-driven on their
 own. `explain` keeps naming that command for such a PR for 30 days, across later refusals too. A record that can't be read is never replaced: the watchdog says so on every run
 and sends no refusal notice until you move it aside.
 
@@ -839,7 +843,7 @@ id), its retry count, until when (`retry_at`) and why, for example
 `2026-11-09T17:40:00Z wait repo=o/r pr=12 head=abc1234 seat=reviewer run=55 retries=0
 retry_at=2026-11-09T17:41:30Z reason=ci: …`. A CI hold re-polled with the same reason adds no
 line, so the log keeps why a run waited after its row has moved on. Like a worker's stderr, which
-is cut at the same size, a wait line is not written once the log is past 256 KiB (#2302); the
+is cut at the same size, a wait line is not written once the log is past 256 KiB; the
 host's next spawn rotates it.
 [`history --pr N`](commands.md#history) shows these lines as the PR's waits.
 
@@ -885,7 +889,7 @@ reviewer-filed issue whose outcome is unknown) prohibits retry, as does current
 uncertainty or an operator-reconciliation/post-write quarantine history. It is not webhook replay.
 Even a broker record marked denied or nothing is a record, not permission to re-arm, except a
 fixer's answers comment or a reviewer-filed issue marked denied: authorization failed before any
-POST, so nothing was written (#2320); a re-armed fixer's answers replace its denied record.
+POST, so nothing was written; a re-armed fixer's answers replace its denied record.
 
 ### Reconcile an uncertain run only after inspection
 
@@ -902,7 +906,7 @@ python -m diaktoros.run_supervisor reconcile "<ledger-path>" "<run-id>" --reason
 
 Use an environment where the module is installed, or run from the plugin checkout.
 `status`, `rulings` and `reconcile` open an existing ledger only: a missing path exits 2 and
-creates nothing (#798). `status` prints JSON for at most 100 problem rows, oldest first: failed, waiting,
+creates nothing. `status` prints JSON for at most 100 problem rows, oldest first: failed, waiting,
 uncertain, supported push-policy cancellations and operator-cancelled runs, not every run. `<ledger-path>` is the SQLite file, not a directory;
 the next positional argument is the exact run ID. `--reason` stores your investigation (nonempty, at most 512 characters);
 `--acknowledge-no-live-worker` is mandatory and cannot replace checking the child.
@@ -924,7 +928,7 @@ stale-lock thresholds so a healthy long turn is not prematurely declared dead.
 Queued turns are claimed by class, not arrival: a CI-fix or conflict turn first, then a fix
 round, then a review, then a new issue fix. A waiting row climbs one class every 15 minutes
 (900 s), so the lowest class starts within 45 minutes even while higher classes keep arriving.
-`status` prints the queue in claim order and says when a row was aged up (#481).
+`status` prints the queue in claim order and says when a row was aged up.
 
 The shared watchdog requires no model conversation. It drains eligible queues, resumes
 due pre-write retries, restores recorded routes/shims, reports stalls/read failures,
@@ -946,7 +950,7 @@ failure while exiting zero: monitor output and state, not exit code alone. Never
 ## Conflicts with the base
 
 When a loop PR stops merging into its base (`main` moved and both changed the same lines), the
-watchdog sends one `conflict` notice per head (#303). With unattended fixer pushes on, it also
+watchdog sends one `conflict` notice per head. With unattended fixer pushes on, it also
 queues one **resolving fixer turn** per head and base:
 
 1. The host merges the base (pinned at the commit it saw) into the PR head itself, with no
@@ -958,21 +962,20 @@ queues one **resolving fixer turn** per head and base:
 3. The fixer asks for the review, and the merged head is reviewed fresh.
 
 The turn is a merge only, and its summary is posted as **Fixer's merge of `main` at …** with the
-note that it answers no review finding. It never appears under the fixer-answers heading (#1907).
+note that it answers no review finding. It never appears under the fixer-answers heading.
 The reviewer's record shows it as a merge, and it never counts as the fixer's answer to a
 finding, even when it names one.
 
-**It waits for a fix that is owed (#1907).** While the newest reviewer verdict at the head is a
+**It waits for a fix that is owed.** While the newest reviewer verdict at the head is a
 change request and the PR isn't held for a ruling, no conflict turn is queued. The fixer answers
 first, and the next sweep merges the base into the fixed head. Merging first would move the head
 under that verdict: the fix turn would then answer a stale head, and the merged head's review
-would spend a round with the findings still open. On #1875 a fix turn timed out, the merge went
-first, and that review was the PR's last round. The check is made again wherever a verdict could
+would spend a round with the findings still open. The check is made again wherever a verdict could
 have landed since: a conflict turn already queued waits at its claim, its launch is held, and
 `safe_push` refuses the merge right before pushing it. A waiting turn is superseded once the fixer
 pushes, and the next sweep merges into the fixed head. The `conflict` notice says so. If the fix turn
 failed, `hermes dk retry` re-arms it. Reviews that cannot be read wait for a later sweep. An
-approved or unreviewed head is merged at once, as before. So is a PR at its verdict cap or
+approved or unreviewed head is merged at once. So is a PR at its verdict cap or
 escalated to adjudication, since no fix is coming there.
 
 **When it is noticed.** A merge into the base is what usually causes a conflict, so the
@@ -997,12 +1000,12 @@ The loop does not resolve, and hands to you instead (the run ends `failed` with
 
 Merge the base into the branch yourself, then `hermes dk review --pr N`. The loop remembers the
 refusal for that head: later merges to the base queue no new conflict turn and send no new
-failure notice for it (#1154: each merge used to start the same refused turn again). A push to
+failure notice for it. A push to
 the PR, yours included, is a new head and clears it. A workflow-files refusal is remembered until
-then; a whole-file one only for a day (#1271), because a later base can fix it (the base deletes
+then; a whole-file one only for a day, because a later base can fix it (the base deletes
 the same file, or re-adds it as a content conflict). After that day the next new base tip gets one
 more conflict turn, which resolves it or hands it back again: at most about one notice a day.
-A whole-file refusal recorded before this lapse existed (it has no `until`) is recognized by its
+A whole-file refusal recorded by an older version (it has no `until`) is recognized by its
 reason and lapses a day after it was recorded, the same way.
 
 ## Publishing stats
@@ -1039,7 +1042,7 @@ instead; the ledger's columns are not on GitHub.
 
 ### The project site's "What the second opinion caught"
 
-The launch page's section on what the shadow review and the arbiter caught (#2253) comes from
+The launch page's section on what the shadow review and the arbiter caught comes from
 `--public`, refreshed by hand like the run viewer. On the host:
 
 ```bash
@@ -1182,9 +1185,9 @@ The page shows:
   spent its cap. The live round count comes from
   GitHub's reviews — a person's verdict counts too — so the drawer says what the ledger holds
   instead of guessing at it; `explain --pr N` has the GitHub half. Two more sections answer what
-  the ledger cannot: **Findings** lists the reviewer's numbered findings across rounds (#475) with
+  the ledger cannot: **Findings** lists the reviewer's numbered findings across rounds with
   their state — open first, resolved dimmed — and **Why the loop did or did not react** is the
-  gate's own decision log (#209): the gate, the event and action, who sent it, and its reason
+  gate's own decision log: the gate, the event and action, who sent it, and its reason
   (`declined: issues labeled maintainer: not the fix label`), which is the answer to "why did
   nothing happen when I labelled that?". **Retry** sits on a row the host says `retry` would
   re-arm — a failed, waiting, push-policy-cancelled or operator-cancelled run that never wrote. It always asks first,
@@ -1228,14 +1231,14 @@ The page shows:
   offers no records Retry. No other surface's Retry behavior changes.
 - **Seat turns** for the last 24 hours, 7 days or 30 days: the run ledger's half of
   [`stats`](commands.md#stats). The section reads `/stats?view=turns`, which returns the window
-  and its seat turns only; plain `/stats` is still the whole local report (#3035).
+  and its seat turns only; plain `/stats` is the whole local report.
 - **Health:** [`doctor`](commands.md#doctor)'s checks for this loop, including the GitHub half,
   read automatically when the page opens: the selected loop requests the probed set with its own
   tokens, from this machine only (a forwarded or non-local caller is refused). What is broken
   comes first, then what could not be read — an unread check is not a passing one — and only then
   is there nothing to list. The probed read is cached for ten minutes and is not polled, retried
   or socket-invalidated; **Refresh GitHub** re-reads it on demand and *Show all N* lists them.
-  Seconds each way (7.8s probed vs 5.1s offline on the live install). See
+  Either way it takes seconds (7.8s probed, 5.1s offline, on the live install). See
   [read diagnostics](desktop-read-diagnostics.md).
 
 The status chip raises a toast when the number of runs waiting on you **rises**. A reload is not
@@ -1278,7 +1281,7 @@ loop config, the exact live PR/head, effective verdicts, escalation marker and l
 escalation and optional for cancel; `pr` is null for drain. A stale/unavailable offer returns 409 rather than acting on
 whatever is newest. All routes use gateway authentication. Tokens stay on the host.
 
-**Declare dependency** and **Waive dependency** (#1301) take two issue numbers: the issue that
+**Declare dependency** and **Waive dependency** take two issue numbers: the issue that
 waits (`pr`) and the one it waits on (`on`). `GET /actions?loop=<id>&action=depends&pr=<b>&on=<a>`
 runs the checks `hermes dk depends` runs (itself, a cycle, a pull request, an issue GitHub
 can't read) and refuses in the preview without writing anything. Its confirmation is bound to the
@@ -1294,7 +1297,7 @@ total), so the page reads it on selection and on Refresh and never polls it or r
 socket hints. The PR drawer shows the rows for its issue from that same cached read and never
 starts one; `GET /pr` names the issue in `issue` (the number itself when issue-fix turns ran for
 it, the issue whose fix run recorded this PR, or null), and leaves it out when the ledger cannot
-say. It also carries `grant` (#2607): a maintainer's recorded review grant of the PR, as `by`,
+say. It also carries `grant`: a maintainer's recorded review grant of the PR, as `by`,
 `author`, `head` and `at` (a name, head or time of another shape withheld as `""`), while the
 grant is what serves the PR. It is null when there is none, when the loop's state can't be read,
 or when the author has since been made a fixer or a review-only author (the PR is then served as
