@@ -14,14 +14,17 @@ here is chosen by a stranger. One file is fetched only when all of this holds:
 - **Every hop is checked.** Redirects are followed by hand, at most ``MAX_REDIRECTS``, and each
   new URL passes the same checks, including its addresses.
 - **Bounded.** ``max_bytes`` caps the file (a larger ``Content-Length`` is refused before
-  reading), and ``deadline`` bounds the whole fetch, every read included.
+  reading), and ``deadline`` bounds the whole fetch: the lookup waits no longer than it allows,
+  and at the deadline a watchdog shuts the connection, so no phase (connect, TLS handshake,
+  headers, body) can outlast it however slowly the peer answers.
 - **The hash must match.** ``integrity`` is a Subresource Integrity string (npm's lockfile
   form; Python digests are converted by ``sri_from_hex``). A mismatch writes nothing.
 - **Atomic.** The file is written beside its target under a temporary name, opened without
   following links, and renamed into place only once its hash matched.
 
-Every refusal is a ``FetchRefused`` whose reason this module wrote, never server text, so it can
-go into the seat's note and the ledger. The cache's byte cap and holds stay the caller's
+Every refusal is a ``FetchRefused`` whose reason this module wrote, never server text or a
+host path, so it can go into the seat's note and the ledger; that includes a cache directory
+that cannot be opened or written. The cache's byte cap and holds stay the caller's
 (``common.cache_cap``, ``common.hold``): pass the room left as ``max_bytes``.
 
 Under the test guard, resolving a real host and connecting anywhere but loopback both raise
@@ -40,6 +43,7 @@ from pathlib import Path
 import re
 import socket
 import ssl
+import threading
 import time
 from urllib.parse import urljoin, urlsplit
 import uuid
@@ -153,10 +157,33 @@ def _resolve(host: str) -> list[tuple]:
             in socket.getaddrinfo(host, PORT, type=socket.SOCK_STREAM)]
 
 
-def _addresses(host: str) -> list[tuple]:
+def _resolve_by(host: str, deadline: float) -> list[tuple]:
+    """``_resolve(host)``, waiting no longer than the deadline allows.
+
+    ``getaddrinfo`` cannot be interrupted, so it runs on a daemon thread that is abandoned, not
+    waited for, when the time is up."""
+    box: dict = {}
+
+    def lookup() -> None:
+        try:
+            box["found"] = _resolve(host)
+        except BaseException as exc:            # handed back to the caller's thread
+            box["error"] = exc
+
+    worker = threading.Thread(target=lookup, name="dk-fetch-resolve", daemon=True)
+    worker.start()
+    worker.join(_left(deadline))
+    if worker.is_alive():
+        raise FetchRefused(f"{host} did not resolve in time")
+    if "error" in box:
+        raise box["error"]
+    return box["found"]
+
+
+def _addresses(host: str, deadline: float) -> list[tuple]:
     """The addresses to connect to: all of ``host``'s, each one public, or a refusal."""
     try:
-        found = _resolve(host)
+        found = _resolve_by(host, deadline)
     except OSError:
         raise FetchRefused(f"{host} did not resolve") from None
     if not found:
@@ -179,24 +206,71 @@ def _left(deadline: float) -> float:
     return min(remaining, IO_TIMEOUT)
 
 
+class _Watch:
+    """Shuts the fetch's socket when the deadline passes.
+
+    A socket timeout bounds one receive, and a peer that sends a byte at a time resets it on
+    every receive: header parsing and the TLS handshake make many. Shutting the socket from this
+    timer ends whatever receive is waiting, so the fetch can never outlast its deadline."""
+
+    def __init__(self, deadline: float):
+        self.fired = False
+        self._sock: socket.socket | None = None
+        self._lock = threading.Lock()
+        self._timer = threading.Timer(max(0.0, deadline - time.monotonic()), self._fire)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def _fire(self) -> None:
+        with self._lock:
+            self.fired, sock = True, self._sock
+        _shut_down(sock)
+
+    def hold(self, sock: socket.socket) -> None:
+        """Watch ``sock`` from now on; shut at once if the deadline has already passed."""
+        with self._lock:
+            self._sock, fired = sock, self.fired
+        if fired:
+            _shut_down(sock)
+
+    def stop(self) -> None:
+        self._timer.cancel()
+        self._timer.join()
+
+
+def _shut_down(sock: socket.socket | None) -> None:
+    """End every receive waiting on ``sock``; the file descriptor stays its owner's to close."""
+    if sock is None:
+        return
+    try:
+        socket.socket.shutdown(sock, socket.SHUT_RDWR)   # the OS socket, under any TLS layer
+    except OSError:
+        pass                                             # never connected, or already closed
+
+
 class _Pinned(http.client.HTTPSConnection):
     """An HTTPS connection to one of the checked addresses, TLS verified against ``host``."""
 
-    def __init__(self, host: str, addresses: list[tuple], deadline: float):
+    def __init__(self, host: str, addresses: list[tuple], deadline: float, watch: _Watch):
         super().__init__(host, PORT, timeout=_left(deadline), context=_tls_context())
-        self._addresses, self._deadline = addresses, deadline
+        self._addresses, self._deadline, self._watch = addresses, deadline, watch
         self.held: ssl.SSLSocket | None = None
 
     def connect(self) -> None:
         from ..config.host_guards import guard_network
         for family, sockaddr in self._addresses:
             guard_network(f"tcp://{sockaddr[0]}:{sockaddr[1]}")   # loopback only, under tests
-            sock = socket.socket(family, socket.SOCK_STREAM)
+            # Wrapped before connecting, so the one socket the watch holds is the one that
+            # connects, shakes hands and reads.
+            sock = self._context.wrap_socket(socket.socket(family, socket.SOCK_STREAM),
+                                             server_hostname=self.host,
+                                             do_handshake_on_connect=False)
+            self._watch.hold(sock)
             try:
                 sock.settimeout(_left(self._deadline))
                 sock.connect(sockaddr)
-                self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
-                self.held = self.sock
+                sock.do_handshake()
+                self.sock = self.held = sock
                 return
             except ssl.SSLError:
                 sock.close()
@@ -227,7 +301,10 @@ def _store(sock: socket.socket, response, integrity: Integrity, directory: Path,
         declared = 0
     if declared > max_bytes:
         raise FetchRefused(f"the file is larger than the {max_bytes}-byte limit")
-    dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        raise FetchRefused("the cache directory could not be opened") from None
     part = f".{name}.{uuid.uuid4().hex}.part"
     done = False
     try:
@@ -255,11 +332,13 @@ def _store(sock: socket.socket, response, integrity: Integrity, directory: Path,
         os.replace(part, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
         done = True
         return Path(directory) / name
+    except OSError:     # the error's text names host paths: the reason must not
+        raise FetchRefused("the file could not be written to the cache") from None
     finally:
         if not done:
             try:
                 os.unlink(part, dir_fd=dir_fd)
-            except FileNotFoundError:
+            except OSError:
                 pass
         os.close(dir_fd)
 
@@ -277,9 +356,23 @@ def fetch(url: str, integrity: str, directory: Path, name: str, *, allowed: froz
     wanted = parse_integrity(integrity)
     if not _NAME.match(name) or ".." in name:
         raise FetchRefused("not a plain file name")
+    watch = _Watch(deadline)
+    try:
+        return _hops(url, wanted, Path(directory), name, allowed, max_bytes, deadline, watch)
+    except FetchRefused:
+        if watch.fired:     # whatever the cut-off connection looked like, the cause was time
+            raise FetchRefused("the fetch timed out") from None
+        raise
+    finally:
+        watch.stop()
+
+
+def _hops(url: str, wanted: Integrity, directory: Path, name: str, allowed: frozenset,
+          max_bytes: int, deadline: float, watch: _Watch) -> Path:
+    """``fetch``'s request loop: one checked connection per hop, redirects followed by hand."""
     for _hop in range(MAX_REDIRECTS + 1):
         host, path = _checked_url(url, allowed)
-        conn, response = _Pinned(host, _addresses(host), deadline), None
+        conn, response = _Pinned(host, _addresses(host, deadline), deadline, watch), None
         try:
             try:
                 conn.request("GET", path, headers={"User-Agent": USER_AGENT, "Accept": "*/*",
@@ -292,7 +385,7 @@ def fetch(url: str, integrity: str, directory: Path, name: str, *, allowed: froz
                 continue
             if response.status != 200:
                 raise FetchRefused(f"{host} answered HTTP {response.status}")
-            return _store(conn.held, response, wanted, Path(directory), name, max_bytes, deadline)
+            return _store(conn.held, response, wanted, directory, name, max_bytes, deadline)
         finally:
             if response is not None:
                 response.close()        # it holds the socket open until closed

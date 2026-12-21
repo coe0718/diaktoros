@@ -46,7 +46,10 @@ def _cert(directory: Path, name: str) -> tuple[Path, Path] | None:
 
 
 class Registry:
-    """A loopback HTTPS server: ``routes`` maps a path to ``(status, headers, body, pace)``."""
+    """A loopback HTTPS server: ``routes`` maps a path to ``(status, headers, body, pace)``.
+
+    A negative ``pace`` dribbles the headers instead: one filler header line every ``-pace``
+    seconds, 40 of them, before the real ones."""
 
     def __init__(self, cert: Path, key: Path):
         self.routes, self.seen = {}, []
@@ -61,6 +64,9 @@ class Registry:
                 status, headers, body, pace = outer.routes.get(
                     self.path, (404, {"Content-Length": "0"}, b"", 0))
                 self.send_response(status)
+                if pace < 0:
+                    self.dribble_headers(-pace)     # the client gives up before this ends
+                    return
                 for header, value in headers.items():
                     self.send_header(header, value)
                 self.end_headers()
@@ -70,6 +76,16 @@ class Registry:
                         self.wfile.flush()
                         if pace:
                             time.sleep(pace)
+                except OSError:
+                    pass
+
+            def dribble_headers(self, every):
+                try:
+                    self.flush_headers()                # the status line goes out now
+                    for line in range(40):
+                        self.wfile.write(f"X-Filler-{line}: x\r\n".encode())
+                        self.wfile.flush()
+                        time.sleep(every)
                 except OSError:
                     pass
 
@@ -193,16 +209,20 @@ class Refuses(FetchCase):
         self.assertEqual(self.registry.seen, [])
 
     def test_a_redirect_off_the_list_is_refused_before_it_is_followed(self):
-        for location in ("https://evil.example/pkg.tgz", "http://registry.npmjs.org/pkg.tgz",
-                         "https://registry.npmjs.org:8443/pkg.tgz"):
+        # pypi.org is a registry host the fixture's certificate covers and that resolves to the
+        # fake, so only the allowed-host check stands between the redirect and a good download.
+        self.registry.serve("/pkg.tgz")
+        for location, why in (("https://pypi.org/pkg.tgz", "not an allowed registry host"),
+                              ("http://registry.npmjs.org/pkg.tgz", "not an https URL"),
+                              ("https://registry.npmjs.org:8443/pkg.tgz", "another port")):
             with self.subTest(location=location):
                 self.registry.seen.clear()
                 self.registry.serve("/old", b"", 302, {"Location": location,
                                                        "Content-Length": "0"})
-                with self.assertRaises(fetch.FetchRefused):
-                    self.get("/old")
+                self.refused(why, path="/old")
                 self.assertEqual([path for path, _ in self.registry.seen], ["/old"])
-                self.assertEqual(os.listdir(self.dir), [])
+        self.assertEqual(self.get(url="https://pypi.org/pkg.tgz", allowed=frozenset({"pypi.org"}))
+                         .read_bytes(), BODY, "allowed, that target would have been fetched")
 
     def test_too_many_redirects(self):
         self.registry.serve("/loop", b"", 302, {"Location": "/loop", "Content-Length": "0"})
@@ -230,6 +250,61 @@ class Refuses(FetchCase):
         started = time.monotonic()
         self.refused("timed out", seconds=0.3, integrity=integrity)
         self.assertLess(time.monotonic() - started, 2)
+
+    def test_a_download_that_stalls_is_cut_off_long_before_a_far_deadline(self):
+        # 1 KiB, then nothing for 3 s: with ten seconds left, only the per-receive cap stops it.
+        self.registry.serve("/pkg/-/pkg-1.0.0.tgz", BODY * 2, pace=3)
+        started = time.monotonic()
+        with mock.patch.object(fetch, "IO_TIMEOUT", 0.3):
+            self.refused("cut off or timed out", seconds=10)
+        self.assertLess(time.monotonic() - started, 2)
+
+    def test_headers_slower_than_the_deadline_are_cut_off(self):
+        # A header line every 0.1 s for 4 s: each receive is quick, so only a bound on the whole
+        # response, not on one receive, stops it near the 0.3 s deadline.
+        self.registry.serve("/pkg/-/pkg-1.0.0.tgz", pace=-0.1)
+        started = time.monotonic()
+        self.refused("timed out", seconds=0.3)
+        self.assertLess(time.monotonic() - started, 2)
+
+    def test_a_lookup_slower_than_the_deadline_is_given_up(self):
+        release = threading.Event()
+        self.addCleanup(release.set)            # lets the abandoned lookup thread finish
+
+        def stuck(host):
+            release.wait(5)
+            return self.resolved
+
+        self.registry.serve("/pkg/-/pkg-1.0.0.tgz")
+        started = time.monotonic()
+        with mock.patch.object(fetch, "_resolve", side_effect=stuck):
+            with self.assertRaises(fetch.FetchRefused) as caught:
+                self.get(seconds=0.3)
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertRegex(str(caught.exception), "timed out|in time")
+        self.assertEqual(self.registry.seen, [])
+
+    def test_a_cache_directory_that_cannot_be_opened(self):
+        self.registry.serve("/pkg/-/pkg-1.0.0.tgz")
+        missing = self.dir / "gone"
+        with self.assertRaises(fetch.FetchRefused) as caught:
+            fetch.fetch(f"https://{NPM}/pkg/-/pkg-1.0.0.tgz", SHA512, missing, "pkg.tgz",
+                        allowed=frozenset({NPM}), max_bytes=1 << 20,
+                        deadline=time.monotonic() + 10)
+        self.assertEqual(str(caught.exception), "the cache directory could not be opened")
+
+    def test_a_write_that_fails_is_a_refusal_that_keeps_the_earlier_copy(self):
+        self.registry.serve("/pkg/-/pkg-1.0.0.tgz")
+        for step in ("fsync", "replace"):
+            with self.subTest(step=step):
+                (self.dir / "pkg.tgz").write_bytes(b"the copy already cached")
+                full = OSError(28, "No space left on device", str(self.dir))
+                with mock.patch.object(fetch.os, step, side_effect=full):
+                    with self.assertRaises(fetch.FetchRefused) as caught:
+                        self.get()
+                self.assertEqual(str(caught.exception), "the file could not be written to the cache")
+                self.assertEqual(os.listdir(self.dir), ["pkg.tgz"], "the part file is removed")
+                self.assertEqual((self.dir / "pkg.tgz").read_bytes(), b"the copy already cached")
 
     def test_a_refused_fetch_leaves_an_earlier_copy_untouched(self):
         (self.dir / "pkg.tgz").write_bytes(b"the copy already cached")
