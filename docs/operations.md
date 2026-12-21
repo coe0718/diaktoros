@@ -407,7 +407,9 @@ hosted runner could be acquired) is not the change's fault: the reviewer is told
 as a finding, and the review itself waits for the re-run, whether or not `review_after_ci` is
 on, sending one notice that the checks need re-running. The loop does not re-run a cancelled
 check: on a PR, its own re-runs are for a check that failed before any test ran
-([infrastructure failures](#infrastructure-failures-on-a-pr)).
+([infrastructure failures](#infrastructure-failures-on-a-pr)). On main, with
+[`main_flake_rerun`](configuration.md#write-policy-and-attribution) on, it re-runs a red head's
+failed jobs once when every failure looks like a flake or a timeout, failed tests included.
 
 With `required_checks` set, the gating rules apply to those checks only. Optional checks
 (a bot, a coverage upload) are shown to the reviewer but never block, hold or wake anyone.
