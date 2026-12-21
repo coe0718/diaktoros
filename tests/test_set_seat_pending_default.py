@@ -9,9 +9,12 @@ import argparse
 import contextlib
 import io
 import json
+import os
 import pathlib
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from diaktoros import cli, config  # noqa: E402
@@ -30,8 +33,17 @@ def _loop(concurrency: int = 1, clone: str = "/some/where", **extra) -> dict:
 
 class SetSeatAgainstPendingDefault(unittest.TestCase):
     def setUp(self):
-        self.dir = config.config_dir()
-        self.dir.mkdir(parents=True, exist_ok=True)
+        # A home of its own: a loop file left in the shared test home is a loop to later tests.
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        home = pathlib.Path(temp.name)
+        self.dir = home / "review-loops.d"
+        self.dir.mkdir()
+        env = mock.patch.dict(os.environ, {"HERMES_HOME": str(home),
+                                           "DIAKTOROS_CONFIG_DIR": str(self.dir)})
+        env.start()
+        self.addCleanup(env.stop)
+        self.assertEqual(config.config_dir(), self.dir)
 
     def run_set(self, raw: dict, *flags: str) -> tuple[int, str, dict]:
         (self.dir / "widgets.json").write_text(json.dumps(raw))
