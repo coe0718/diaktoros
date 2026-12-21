@@ -31,7 +31,7 @@ from diaktoros import issue_facts, run_supervisor, safe_push, state as state_mod
 from diaktoros import cli, config, desktop_api, issue_deps  # noqa: E402
 from diaktoros.broker import ipc as broker_ipc  # noqa: E402
 from diaktoros.cli import fix_command  # noqa: E402
-from diaktoros.run_supervisor import issue_inputs, turn_prompts  # noqa: E402
+from diaktoros.run_supervisor import issue_inputs, ledger_schema, turn_prompts  # noqa: E402
 from diaktoros.state import ledger  # noqa: E402
 
 A, B, C = 12, 13, 14
@@ -773,6 +773,106 @@ class DependencyRead(Ledger):
                     with ledger.connect(self.db) as con:
                         tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master")}
                     self.assertEqual(tables, {"runs"})     # not migrated by the read
+
+    def close_15(self):
+        """#15 closed by a commit the base contains: met by GitHub's evidence alone, so only
+        the ledger's fix PRs (were they read) could matter."""
+        self.issues[15] = {**self.issues[15], "state": "closed"}
+        self.events = {15: [{"event": "closed", "commit_id": "d" * 40}]}
+
+    def closed_github(self):
+        """``github`` with #15's events and the compare GitHub answers for ``close_15``."""
+        def fetch(loop, path, method="GET", body=None, login=None):
+            if "/events" in path:
+                return self.events.get(int(path.split("/issues/")[1].split("/")[0]), []), ""
+            if "/compare/" in path:
+                return {"status": "ahead"}, ""
+            data = self.api(loop, path, method, body, login)
+            return data, "" if data is not None else "unreadable"
+        stack = contextlib.ExitStack()
+        stack.enter_context(self.github())
+        stack.enter_context(mock.patch.object(gh, "fetch", fetch))
+        stack.enter_context(mock.patch.object(gh, "api", side_effect=lambda loop, path, *a, **k:
+                                              fetch(loop, path, *a, **k)[0]))
+        return stack
+
+    def old_ledger(self):
+        """A real ledger from before ``issue_fixes`` (#214): the current schema without that
+        table, and ``runs`` without any of the columns ``migrate`` adds."""
+        schema = ledger_schema.SCHEMA
+        start = schema.index("CREATE TABLE IF NOT EXISTS issue_fixes")
+        old = schema[:start] + schema[schema.index(");", start) + 2:]
+        self.db.unlink()
+        with contextlib.closing(sqlite3.connect(self.db)) as con:
+            con.executescript(old)
+        self.assertTrue(run_supervisor.ledger_marker(self.db).exists())   # a host made it
+
+    def tables(self):
+        with contextlib.closing(sqlite3.connect(self.db)) as con:
+            return {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+
+    def test_a_directory_in_place_of_the_ledger_holds_and_never_releases(self):
+        # #3329 review F1: a path that exists but is not a regular file is unreadable evidence,
+        # not an absent ledger: #15 is met by its close commit, so reading [] would release.
+        self.close_15()
+        self.issues[22] = batch_issue(22)                          # a release would queue it
+        self.st.issue_dep_add(22, 15, {"by": "operator", "at": "x"})
+        self.st.dep_wait_set(22)
+        self.db.unlink()
+        self.db.mkdir()
+        with self.assertRaises(OSError):
+            issue_deps._fix_prs(self.loop, 15)
+        with self.closed_github():
+            self.assertEqual(issue_deps.row(self.loop, 22, 15, {}, guarded=True)["state"],
+                             "unknown")
+            self.assertEqual([a for a, _ in issue_deps.blocking(self.loop, self.st, 22)], [15])
+        queued, _lines = self.sweep_waits_closed()
+        self.assertEqual(queued.call_count, 0)                     # the sweep holds it
+        self.assertEqual(state_mod.state_for(self.loop).dep_waits(), [22])
+        self.db.rmdir()                                            # truly absent: met, released
+        queued, _lines = self.sweep_waits_closed()
+        self.assertEqual(queued.call_args.args[2], 22)
+
+    def sweep_waits_closed(self):
+        """The watchdog's issue sweep (``fix_hold.sweep``) with ``closed_github``."""
+        with self.closed_github(), mock.patch.object(gate, "enqueue_isolated",
+                                                     return_value="enqueued") as queued, \
+                mock.patch.object(fix_hold, "_notice"), \
+                mock.patch.object(fix_declined, "reconcile"), \
+                mock.patch.object(fix_settle, "stop_closed"), \
+                mock.patch.object(fix_hold, "sweep_asks"), mock.patch.object(fix_reply, "sweep"):
+            lines = fix_hold.sweep(self.loop, state_mod.state_for(self.loop))
+        return queued, lines
+
+    def test_an_old_ledger_is_listed_unknown_unmigrated_until_the_host_migrates_it(self):
+        # #3329 review F2/F3: a real pre-issue_fixes ledger. The CLI lists the dependency as
+        # unknown (no traceback), the read migrates nothing, and the issue is held until the
+        # host's own Supervisor start migrates it; then the same listing answers.
+        self.close_15()
+        self.st.issue_dep_add(22, 15, {"by": "operator", "at": "x"})
+        self.old_ledger()
+        before = self.tables()
+        self.assertNotIn("issue_fixes", before)
+        with self.closed_github():
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = cli.cmd_depends(SimpleNamespace(loop="widgets", issue=None, on=None,
+                                                     waive=None))
+            self.assertEqual(rc, 0)
+            self.assertIn("#22 depends on #15: unknown — #15 could not be read", out.getvalue())
+            self.assertEqual([a for a, _ in issue_deps.blocking(self.loop, self.st, 22)], [15])
+            with mock.patch.object(desktop_api, "_loop", return_value=self.loop):
+                view = desktop_api.deps_view("widgets")
+            self.assertEqual([r["state"] for r in view["deps"]], ["unknown"])
+        self.assertEqual(self.tables(), before)                    # not migrated by any read
+        run_supervisor.Supervisor(self.db)                         # the host's start migrates
+        self.assertIn("issue_fixes", self.tables())
+        with self.closed_github():
+            out = io.StringIO()
+            with redirect_stdout(out):
+                cli.cmd_depends(SimpleNamespace(loop="widgets", issue=None, on=None, waive=None))
+            self.assertIn("#22 depends on #15: met", out.getvalue())
+            self.assertEqual(issue_deps.blocking(self.loop, self.st, 22), [])
 
     def test_a_busy_ledger_is_unknown_not_met(self):
         self.opened(41, "issue-fix")

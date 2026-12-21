@@ -83,14 +83,16 @@ def _fix_prs(loop: dict, number: int) -> list[int]:
 
     One short read-only connection per lookup (#3324), closed before any GitHub read: no
     schema, no migration, no marker and no ``BEGIN IMMEDIATE`` -- initialising and migrating
-    the ledger is the host's lifecycle, not a listing's. A missing ledger has recorded none
-    (``[]``). One that cannot be read -- busy past the lock wait, corrupt, or older than the
-    ``issue_fixes`` schema and not yet migrated by the host -- raises ``sqlite3.Error``: ``met``'s
-    callers hold on that (unknown), so unread evidence never releases a blocker."""
+    the ledger is the host's lifecycle, not a listing's. A missing ledger (nothing at its path)
+    has recorded none (``[]``). One that cannot be read -- a path that exists but is not a
+    regular file (a directory), busy past the lock wait, corrupt, or older than the
+    ``issue_fixes`` schema and not yet migrated by the host -- raises ``OSError`` or
+    ``sqlite3.Error``: ``met``'s callers hold on that (unknown), so unread evidence never
+    releases a blocker."""
     import contextlib
     from .run_supervisor import production_ledger, views
     from .run_supervisor.records import issue_fix_prs_on
-    con = views.read_only_connect(production_ledger())
+    con = views.read_only_connect(production_ledger(), strict=True)
     if con is None:
         return []
     with contextlib.closing(con):

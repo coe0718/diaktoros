@@ -10,6 +10,7 @@ use ``views.<name>``.
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 import sqlite3
@@ -261,15 +262,22 @@ def split_history(rows: list[dict], loop: dict) -> tuple[list[dict], list[dict],
     return [row for row in rows if row not in history], history, listing is None
 
 
-def read_only_connect(db: str | Path):
+def read_only_connect(db: str | Path, *, strict: bool = False):
     """A connection that writes nothing — no migration, no WAL creation — or None when the ledger
     is absent. With no live WAL, ``immutable`` keeps even a read-only connection from creating
     -wal/-shm files; with one, those files already exist.
 
     The report readers go through here, ``runs_view``'s callers included; every read-only open
-    is ``ledger.read_only``, so the policy has one home."""
+    is ``ledger.read_only``, so the policy has one home.
+
+    By default anything that is not a regular file (a directory, a dangling symlink) answers
+    None, as absent. A reader whose "no ledger" answer releases or evicts something passes
+    ``strict``: then only a path where nothing exists is absent, and one that exists but is not
+    a regular file raises ``OSError`` (#3329 review F1)."""
     path = Path(db)
     if not path.is_file():
+        if strict and os.path.lexists(path):
+            raise OSError(f"the run ledger {path} exists but is not a readable file")
         return None
     try:
         con = ledger.read_only(path, immutable=not Path(f'{path}-wal').exists())

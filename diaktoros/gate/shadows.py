@@ -156,14 +156,11 @@ def shadow_open_heads(repo: str, db=None) -> set[tuple[int, str]]:
     ``shadow_state`` holds on the same ledger."""
     from .. import run_supervisor
     path = pathlib.Path(db or run_supervisor.production_ledger())
-    if not path.exists():
-        return set()
-    con = run_supervisor.views.read_only_connect(path)
+    # ``strict``: a path that exists but is not a regular file raises; it is not an absent
+    # ledger, so not "no open runs" (an empty set would let the eviction run).
+    con = run_supervisor.views.read_only_connect(path, strict=True)
     if con is None:
-        # ``read_only_connect`` answers None for anything that is not a file, and this path
-        # exists: that is not an absent ledger, so not "no open runs" (an empty set would let
-        # the eviction run).
-        raise OSError(f"the run ledger {path} exists but is not a readable file")
+        return set()
     try:
         rows = con.execute(f"SELECT pr, head FROM runs WHERE repo=? AND seat='shadow' AND "
                            f"state IN ({','.join('?' * len(SHADOW_OPEN))})",
