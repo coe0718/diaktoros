@@ -378,7 +378,7 @@ def now(db: Path, repo: str, at: float | None = None, page: bool = True) -> dict
     con = read_only(db)
     try:
         con.row_factory = sqlite3.Row
-        rows = con.execute(f"SELECT pr, seat, head, state, error, updated FROM runs WHERE {where} "
+        rows = con.execute(f"SELECT id, pr, seat, head, state, error, updated FROM runs WHERE {where} "
                            "ORDER BY updated DESC LIMIT ?", (repo, *args, NOW_PAGE)
                            ).fetchall() if page else []
         # ``held`` is the test ``_why`` makes: a waiting run whose error starts "held:".
@@ -393,7 +393,8 @@ def now(db: Path, repo: str, at: float | None = None, page: bool = True) -> dict
                else "running" if row["state"] in ("claimed", "launching", "running")
                else row["state"]] += row["n"]
     total = sum(counts.values())
-    return {"repo": repo, "at": at, "runs": [_now_run(row) for row in rows],
+    # ``id`` is the ledger row behind each run, for the Desktop's join; it never leaves the host.
+    return {"repo": repo, "at": at, "runs": [{**_now_run(row), "id": row["id"]} for row in rows],
             "counts": dict(counts), "total": total, "truncated": page and total > len(rows)}
 
 

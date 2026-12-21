@@ -217,24 +217,23 @@ def _page_rows(con, repo: str, numbers) -> list[dict]:
 
 
 def page_targets(con, repo: str, loop: dict | None = None, numbers=None) -> dict:
-    """``{(pr, seat, head7, state): entry}`` for the page's Retry buttons, from one ledger read.
+    """``{(pr, seat, head7, state, run id): entry}`` for the page's Retry buttons, from one
+    ledger read. A row is judged by its full head; ``head7`` is only how the page shows it.
 
-    Each entry says whether a retry of that row would succeed, the head it would re-arm, and —
-    when it would not — the host's own bounded reason (the write evidence that blocks it, or a
-    newer head that gets its own turn). It is the same plan ``perform`` runs, so a button the
-    page draws is a button the host would honour; ``eligible`` is true only for a row the retry
-    actually re-arms, never for one it would refuse. Shadow runs are left out: the page has no
-    control for them.
+    Each entry says whether a retry of that row would succeed, the head it would re-arm, and,
+    when it would not, the host's own bounded reason. It is the plan ``perform`` runs, so a
+    button the page draws is one the host would honour. Shadow runs are left out.
 
-    ``numbers`` (#3033): only these PRs' and issues' runs are read, every head and seat of each,
-    so a verdict is the one the whole history gives; the page passes the numbers it shows. None
-    reads them all. The watchdog's listing is read once, and a missing one is not read again.
+    ``numbers``: only these PRs' and issues' runs are read, every head and seat of each, so a
+    verdict is the one the whole history gives; None reads them all. The watchdog's listing is
+    read once, and a missing one is not read again.
     """
     rows = _page_rows(con, repo, numbers)
     groups: dict = {}
     for row in rows:
         groups.setdefault((row["pr"], row["seat"]), []).append(row)
     out: dict = {}
+    best: dict = {}
     policy_off = fixer_policy(loop) if loop is not None else ""
     issue_off = issue_fix_policy(loop) if loop is not None else ""
     listing = views.open_listing(loop) if loop is not None else None
@@ -261,8 +260,10 @@ def page_targets(con, repo: str, loop: dict | None = None, numbers=None) -> dict
                 continue
             entry = {"eligible": False, "head": shown, "reason": "", "target": target}
             if row["head"] != head:
+                # The target by enough of its head to tell it from this row's own.
+                named = shown[:7] if shown[:7] != row["head"][:7] else shown
                 entry["reason"] = ("not the newest run for this PR: retry targets "
-                                   + (shown[:7] if shown else "a run whose recorded head is withheld"))
+                                   + (named if shown else "a run whose recorded head is withheld"))
             elif not offered(row):
                 entry["reason"] = f"{row['state']}: retry does not re-arm this run"
             elif closed:
@@ -277,10 +278,12 @@ def page_targets(con, repo: str, loop: dict | None = None, numbers=None) -> dict
                     entry["eligible"] = True
                 else:
                     entry["reason"] = bounded(wrote)
-            key = (row["pr"], row["seat"], stats.run_head(seat, row["head"]), row["state"])
-            if key not in out or (entry["eligible"] and not out[key]["eligible"]):
-                out[key] = entry
-    return out
+            # Rows at one full head and state share the eligible verdict among them.
+            same = (row["pr"], row["seat"], row["head"], row["state"])
+            if same not in best or (entry["eligible"] and not best[same]["eligible"]):
+                best[same] = entry
+            out[(*same[:2], stats.run_head(seat, row["head"]), row["state"], row["id"])] = same
+    return {key: best[same] for key, same in out.items()}
 
 
 def pr_open(loop: dict, pr: int, listing: dict | None = None, read_pr=None):
