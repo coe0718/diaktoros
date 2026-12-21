@@ -227,6 +227,14 @@ class RefusesBundled(unittest.TestCase):
                 read = npm.read_lockfile(lock(packages))
                 self.assertEqual(read.refused, (npm.Refused("node_modules/a/node_modules/x",
                                                             reason),))
+        for linked in ({"link": True}, {"link": True, "resolved": "../out"}):
+            with self.subTest(linked=linked):                   # the link is checked first
+                read = npm.read_lockfile(lock({"node_modules/a": entry("a"),
+                                               "node_modules/a/node_modules/x": {
+                                                   "version": "1.0.0", "inBundle": True,
+                                                   **linked}}))
+                self.assertEqual(len(read.refused), 1)
+                self.assertIn("link", read.refused[0].reason)
         read = npm.read_lockfile(lock({"node_modules/w": {"link": True, "resolved": "w"},
                                        "node_modules/w/node_modules/x": bundled}))
         self.assertIn(npm.Refused("node_modules/w/node_modules/x",
@@ -257,7 +265,10 @@ class Links(unittest.TestCase):
         (outside / "web").mkdir()
         (self.dir / "escape").symlink_to(outside)
         (self.dir / "packages" / "away").symlink_to(outside / "web")
-        for target in ("escape", "escape/web", "packages/away", "missing", "file"):
+        (self.dir / "web").mkdir()                                   # also outside/web
+        for target in ("escape", "escape/web", "packages/away", "missing", "file",
+                       "escape/../web", "packages/away/../web", "missing/../packages/web",
+                       "file/../packages/web"):
             with self.subTest(target=target):
                 self.assertEqual(self.read(target), (npm.Refused("node_modules/x", self.OUT),))
 

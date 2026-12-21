@@ -180,10 +180,10 @@ def _under_node_modules(key: str) -> bool:
 
 def _entry(key: str, entry, entries: dict, checkout: Path | None) -> NpmPackage | Refused | None:
     """One ``node_modules`` entry: the package to fetch, a refusal, or None (comes with another)."""
+    if isinstance(entry, dict) and entry.get("link") is True:     # first: no flag hides it
+        return _link(_named(key), entry.get("resolved"), checkout)
     if isinstance(entry, dict) and entry.get("inBundle") is True:
         return _bundled(key, entry, entries)
-    if isinstance(entry, dict) and entry.get("link") is True:
-        return _link(_named(key), entry.get("resolved"), checkout)
     return _package(key, entry)
 
 
@@ -238,33 +238,39 @@ def _link(named: str, resolved, checkout: Path | None) -> Refused | None:
     or whose target is not a folder reached without a symlink, is refused."""
     if not isinstance(resolved, str) or not resolved:
         return Refused(named, "a link with no target")
-    target = posixpath.normpath(resolved.replace("\\", "/"))
+    written = resolved.replace("\\", "/")
+    target = posixpath.normpath(written)
     if target.startswith("/") or target == ".." or target.startswith("../") or ":" in target:
         return Refused(named, "a link that leaves the repository")
-    if checkout is None or not _folder_inside(Path(checkout), target):
+    if checkout is None or not _folder_inside(Path(checkout), written):
         return Refused(named, "a link whose target is not a folder inside the repository")
     return None
 
 
 def _folder_inside(checkout: Path, target: str) -> bool:
-    """Whether ``target`` names a folder under ``checkout`` reached one component at a time,
-    never through a symlink (which could lead anywhere)."""
+    """Whether ``target``, as written, names a folder under ``checkout``: each component is
+    opened in turn, never through a symlink (which could lead anywhere), and ``..`` steps back
+    to the folder already opened, so a symlink it would cancel is still walked (and refused)."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
-        fd = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
+        opened = [os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)]
     except OSError:
         return False
     try:
         for part in (p for p in target.split("/") if p not in ("", ".")):
+            if part == "..":
+                if len(opened) == 1:
+                    return False
+                os.close(opened.pop())
+                continue
             try:
-                inner = os.open(part, flags, dir_fd=fd)
+                opened.append(os.open(part, flags, dir_fd=opened[-1]))
             except OSError:
                 return False
-            os.close(fd)
-            fd = inner
         return True
     finally:
-        os.close(fd)
+        for fd in opened:
+            os.close(fd)
 
 
 _MIRROR = "mirror"                          # ``_source``: another registry's copy of the tarball
