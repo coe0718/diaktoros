@@ -2578,7 +2578,8 @@ opens no PR and asks instead, naming the issue. The launch and the push check ea
 as they check the primary, and the plan-first rule too: a member that was closed, lost its fix
 label or became plan-first holds the whole batch, saying which.
 
-The PR has one `Fixes #N` line per issue, written by the host; a description that closes any other
+The PR's title ends in every issue's number, as `(#12, #13)`, and it has one `Fixes #N` line per
+issue, both written by the host; a description that closes any other
 issue is refused. Its labels are the issues' labels together, with only the most urgent priority
 (`P1` over `P2`). Once it is open, every member counts it as its fix (dependencies on a member read
 it), and `explain --pr N` on any of them names the batch. A question or plan the fixer posts goes
