@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -73,18 +74,59 @@ class QuietRecord(tcs.ClosedIssueSweep):
         self.assertFalse(self.run_once(prs))
         self.assertEqual(self.read, [], "whole now: kept")
 
+    def full_then_quiet(self, between):
+        """A full sweep, then ``between()``, then a quiet pass: the issues the quiet pass read."""
+        prs = [twq.pr(7)]
+        self.assertTrue(self.run_once(prs), "a full sweep")
+        between()
+        self.read.clear()
+        self.assertFalse(self.run_once(prs), "a quiet pass")
+        return sorted(self.read)
+
+    def test_an_issue_with_no_node_is_read_again_by_a_quiet_pass(self):
+        # Review of #3356, F1: an issue the query answered no node for is unknown, so the record
+        # is not whole; once it reads closed, the next quiet pass sees it.
+        self.issues[20] = None
+        self.assertEqual(self.full_then_quiet(lambda: self.issues.update({20: "closed"})),
+                         [20, 21])
+        self.assertEqual(self.listed(), ([21], [20]))
+
+    def test_an_unreadable_ledger_is_not_a_whole_record(self):
+        # F2: a ledger the full sweep could not read is no issue runs checked, not none to check.
+        from diaktoros.run_supervisor import views
+        failing = mock.patch.object(views, "attention_view", side_effect=OSError("locked"))
+        failing.start()
+        self.addCleanup(mock.patch.stopall)
+        self.assertEqual(self.full_then_quiet(failing.stop), [20, 21])
+        self.assertEqual(self.listed(), ([21], [20]))
+
+    def test_a_run_the_record_did_not_check_is_read_by_a_quiet_pass(self):
+        # F3: a new run on an issue already closed, with no issue activity to show it.
+        self.issues[22] = "closed"
+        self.assertEqual(self.full_then_quiet(lambda: self.run_row(22, "issue_fixer", "failed")),
+                         [20, 21, 22])
+        self.assertEqual(self.listed(), ([21], [20, 22]))
+
     def test_only_a_whole_record_from_the_last_full_sweep_on_with_triage_stands(self):
-        whole = {"at": 100.0, "closed": [20], "next": 0, "until": 0, "whole": True}
-        quiet = {"at": 100.0, "print": "x"}
+        now = time.time()
+        whole = {"at": now, "closed": [20], "next": 0, "until": 0, "whole": True,
+                 "checked": [20, 21]}
+        quiet = {"at": now, "print": "x"}
         self.assertTrue(open_issues.unchanged(self.loop, {"open_issues": whole, "quiet": quiet}))
         for what, watch in (
                 ("no full sweep", {"open_issues": whole}),
-                ("older than it", {"open_issues": {**whole, "at": 99.0}, "quiet": quiet}),
+                ("older than it", {"open_issues": {**whole, "at": now - 1}, "quiet": quiet}),
                 ("a record from before #3346", {"open_issues": {k: v for k, v in whole.items()
                                                                 if k != "whole"}, "quiet": quiet}),
                 ("not whole", {"open_issues": {**whole, "whole": False}, "quiet": quiet}),
                 ("a pass is on", {"open_issues": {**whole, "next": 5, "until": 9}, "quiet": quiet}),
-                ("malformed", {"open_issues": {**whole, "closed": ["20"]}, "quiet": quiet})):
+                ("malformed", {"open_issues": {**whole, "closed": ["20"]}, "quiet": quiet}),
+                ("a run it did not check", {"open_issues": {**whole, "checked": [20]},
+                                            "quiet": quiet}),
+                ("no checked list", {"open_issues": {k: v for k, v in whole.items()
+                                                     if k != "checked"}, "quiet": quiet}),
+                ("a run newer than it", {"open_issues": {**whole, "at": now - 200},
+                                         "quiet": {**quiet, "at": now - 200}})):
             with self.subTest(what):
                 self.assertFalse(open_issues.unchanged(self.loop, watch))
         with mock.patch.object(config, "triage_enabled", return_value=False):

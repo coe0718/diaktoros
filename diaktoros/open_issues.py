@@ -6,7 +6,7 @@ the views would list (failed, waiting or cancelled; not an uncertain one, which 
 ``BATCH`` issues to a GraphQL query, and records in the loop's watch state::
 
     open_issues: {'at': <the sweep>, 'closed': [issue, ...], 'next': <cursor>, 'until': <end>,
-                  'whole': <every listed issue read>}
+                  'whole': <every listed issue's state read>, 'checked': [issue, ...]}
 
 ``closed``: the issues THIS sweep read closed, nothing else. ``run_supervisor.views`` leaves out
 a run whose issue is in it and that is no newer than ``at``. Nothing is carried from one sweep to
@@ -35,8 +35,10 @@ The reads are GraphQL POSTs, which ``gh_cache`` never makes conditional, so each
 (#3346). A quiet pass skips them when it can say nothing new (``unchanged``): with triage on, the
 quiet pass's fingerprint holds the repository's newest issue activity, and closing or reopening
 an issue moves it, so a quiet run means no issue changed since the last full sweep; its record
-stands if that sweep read every listed issue. Otherwise, triage off or a record that is not
-whole, the quiet pass reads as before.
+stands if that sweep read every listed issue's state (the ledger was readable, every query
+answered and every issue had a node), and the ledger lists no issue run it did not check and
+none newer than it (review of #3356, F1-F3). Otherwise, triage off, a record that is not whole
+or a ledger that changed, the quiet pass reads as before.
 """
 from __future__ import annotations
 
@@ -59,7 +61,8 @@ def record(loop: dict, watch: dict, at: float) -> None:
     ``watch`` (saved by the sweep) as of ``at``, the time before the reads: an issue reopened
     after it, or a run created after it, is newer than the record, never closed by it. Never
     raises."""
-    listed = sorted(_issues_to_check(loop))
+    rows = _issue_rows(loop)
+    listed = sorted({pr for pr, _created in rows or ()})
     cursor, until = _place(watch.get("open_issues"))
     rest = [n for n in listed if cursor < n <= until]                # this pass's
     turn = (rest + [n for n in listed if not cursor < n <= until])[:BATCH * MAX_BATCHES]
@@ -72,19 +75,26 @@ def record(loop: dict, watch: dict, at: float) -> None:
         cursor = turn[reached - 1]
         until = until if reached <= len(rest) else listed[-1]        # else the next pass began
     watch["open_issues"] = {"at": at, "closed": sorted(closed), "next": cursor, "until": until,
-                            "whole": reached == len(listed) and not failed}
+                            "whole": rows is not None and reached == len(listed) and not failed,
+                            "checked": listed}
 
 
 def unchanged(loop: dict, watch: dict) -> bool:
     """Whether a quiet pass may keep the last record instead of reading again (#3346): triage
-    is on, so the quiet fingerprint covers issue activity, and the record is valid, whole, and
-    no older than the last full sweep that fingerprint was taken at (``watch_quiet.KEY``)."""
+    is on, so the quiet fingerprint covers issue activity; the record is valid, whole, and no
+    older than the last full sweep that fingerprint was taken at (``watch_quiet.KEY``); and
+    every issue run the ledger lists now was checked by it and is no newer than it."""
     raw, last = watch.get("open_issues"), watch.get(watch_quiet.KEY)
     rec = views._issue_record(raw)
     full = last.get("at") if isinstance(last, dict) else None
-    return (config.triage_enabled(loop) and rec is not None and raw.get("whole") is True
+    if not (config.triage_enabled(loop) and rec is not None and raw.get("whole") is True
             and raw["next"] == 0 and raw["until"] == 0
-            and type(full) in (int, float) and rec["at"] >= full)
+            and type(full) in (int, float) and rec["at"] >= full):
+        return False
+    checked = raw.get("checked")
+    rows = _issue_rows(loop)
+    return (isinstance(checked, list) and rows is not None
+            and all(pr in checked and created <= rec["at"] for pr, created in rows))
 
 
 def _place(old) -> tuple[int, int]:
@@ -96,8 +106,8 @@ def _place(old) -> tuple[int, int]:
 def _read(loop: dict, turn: list[int], closed: set[int], failed: list[int]) -> int:
     """Read ``turn`` a batch at a time inside the check's own budget, adding each issue read
     closed to ``closed``; how many of ``turn`` the reads reached. A failed query leaves its
-    issues unknown, adds them to ``failed``, and the reads go on; running out, or anything
-    raised, ends them."""
+    issues unknown and the reads go on; a batch not read whole adds its issues to ``failed``.
+    Running out, or anything raised, ends them."""
     if not turn:
         return 0
     left = gh.remaining()                     # the sweep's budget, None outside one
@@ -110,10 +120,10 @@ def _read(loop: dict, turn: list[int], closed: set[int], failed: list[int]) -> i
         with gh.gate_scope(time.monotonic() + room, per_call=min(PER_READ_S, room)):
             for start in range(0, len(turn), BATCH):
                 batch = turn[start:start + BATCH]
-                answer = _closed_of(loop, batch)
-                if answer is None:
+                answer, whole = _closed_of(loop, batch)
+                if not whole:
                     failed.extend(batch)
-                closed.update(answer or ())
+                closed.update(answer)
                 reached = start + len(batch)
     except (Exception, gh.GateBudgetExceeded) as exc:  # noqa: BLE001 - optional: say, never raise
         log(f"{loop['id']}: issue runs' check stopped: {type(exc).__name__}: {gh.one_line(str(exc))}")
@@ -127,10 +137,10 @@ def query(numbers: list[int]) -> str:
             f"{{ repository(owner: $owner, name: $name) {{ {fields} }} }}")
 
 
-def _closed_of(loop: dict, batch: list[int]) -> list[int] | None:
-    """The issues of ``batch`` GitHub answers CLOSED. An issue it does not answer for (a failed
-    query, an error for that issue, a missing or odd node) is unknown: not closed. None when
-    the query itself failed."""
+def _closed_of(loop: dict, batch: list[int]) -> tuple[list[int], bool]:
+    """``(closed, whole)``: the issues of ``batch`` GitHub answers CLOSED, and whether it
+    answered every one OPEN or CLOSED. An issue it does not answer for (a failed query, an
+    error for that issue, a missing or odd node) is unknown: not closed, and not whole."""
     owner, _, name = str(loop["repo"]).partition("/")
     data, error = gh.fetch(loop, "/graphql", "POST",
                            {"query": query(batch), "variables": {"owner": owner, "name": name}},
@@ -138,13 +148,16 @@ def _closed_of(loop: dict, batch: list[int]) -> list[int] | None:
     answer = data.get("data") if isinstance(data, dict) and not error else None
     repo = answer.get("repository") if isinstance(answer, dict) else None
     if not isinstance(repo, dict):
-        return None
-    return [n for n in batch
-            if isinstance(repo.get(f"i{n}"), dict) and repo[f"i{n}"].get("state") == "CLOSED"]
+        return [], False
+    states = {n: repo[f"i{n}"].get("state") if isinstance(repo.get(f"i{n}"), dict) else None
+              for n in batch}
+    return ([n for n in batch if states[n] == "CLOSED"],
+            all(state in ("OPEN", "CLOSED") for state in states.values()))
 
 
-def _issues_to_check(loop: dict) -> list[int]:
-    """The issue numbers of the loop's listed issue runs; none when the ledger cannot be read."""
+def _issue_rows(loop: dict) -> list[tuple[int, float]] | None:
+    """``(issue, created)`` of each of the loop's listed issue runs; None when the ledger cannot
+    be read (never "no runs": a record taken then is not whole)."""
     try:
         con = views.read_only_connect(config.host_path("ledger"))
         if con is None:
@@ -156,7 +169,7 @@ def _issues_to_check(loop: dict) -> list[int]:
     except Exception as exc:
         log(f"{loop['id']}: issue runs not checked: the run ledger is unreadable "
             f"({type(exc).__name__})")
-        return []
-    return list({row["pr"] for row in rows
-                 if row.get("seat") in ISSUE_SEATS and row.get("state") != "uncertain"
-                 and type(row.get("pr")) is int and row["pr"] > 0})
+        return None
+    return [(row["pr"], float(row.get("created") or 0)) for row in rows
+            if row.get("seat") in ISSUE_SEATS and row.get("state") != "uncertain"
+            and type(row.get("pr")) is int and row["pr"] > 0]
