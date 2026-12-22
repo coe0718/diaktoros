@@ -9,6 +9,7 @@ from __future__ import annotations
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import pathlib
 import sys
+import tempfile
 import time
 import unittest
 import urllib.parse
@@ -16,7 +17,7 @@ from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from diaktoros import broker, gh, gh_calls, related_open, shadow_issues  # noqa: E402
+from diaktoros import broker, gh, gh_cache, gh_calls, related_open, shadow_issues  # noqa: E402
 from diaktoros.broker import filing as broker_filing  # noqa: E402
 from diaktoros.state import ledger  # noqa: E402
 import test_shadow_issues as shadows  # noqa: E402
@@ -260,6 +261,13 @@ class SearchLimit(unittest.TestCase):
         for kept in (gh_calls._counts, gh_calls._limits, gh_calls._seen, gh_calls._limited):
             kept.clear()
             self.addCleanup(kept.clear)
+        # Its own count files too: one test's calls may be the ones that get written out, and
+        # ``limited_until`` reads every file of the last hour.
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        patch = mock.patch.object(gh_calls, "directory", return_value=pathlib.Path(temp.name))
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def spent(self, resource):
         start, reset = time.time() - 1, str(int(time.time()) + 60)
@@ -275,6 +283,20 @@ class SearchLimit(unittest.TestCase):
 
     def test_a_spent_core_limit_still_does(self):
         self.assertIsNotNone(self.spent("core"))
+
+    def test_neither_test_reads_what_the_other_wrote_to_disk(self):
+        # A process writes its counts out every FLUSH_EVERY calls, so which test's call does it
+        # depends on what ran before. Here it is the core limit's.
+        both = unittest.TestSuite([SearchLimit("test_a_spent_core_limit_still_does"),
+                                   SearchLimit("test_a_spent_search_limit_holds_nothing")])
+        result = unittest.TestResult()
+        with mock.patch.object(gh_cache, "_WRITES", True), \
+                mock.patch.object(gh_calls, "_pending", gh_calls.FLUSH_EVERY - 1), \
+                mock.patch.object(gh_calls, "_name", ""), \
+                mock.patch.object(gh_calls, "flush", wraps=gh_calls.flush) as flush:
+            both.run(result)
+        flush.assert_called_once()
+        self.assertEqual((result.testsRun, result.failures, result.errors), (2, [], []))
 
 
 if __name__ == "__main__":
