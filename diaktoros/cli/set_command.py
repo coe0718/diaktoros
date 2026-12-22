@@ -333,9 +333,11 @@ def _refuse_busy_identity(args, loop: dict) -> None:
         raise _Refused
 
 
-def _seat_capacity(args, loop: dict, seats: dict, seat_changes: dict, adj_before: str,
-                   adj_after: str) -> None:
-    """The adjudicator seat's login and each seat's own concurrency."""
+def _seat_capacity(args, loop: dict, changes: dict, seats: dict, seat_changes: dict,
+                   adj_before: str, adj_after: str) -> None:
+    """The adjudicator seat's login and each seat's own concurrency. A seat's value is pinned
+    unless the seat already runs at it and still would once this ``set`` lands, the new loop
+    default included: a limit named beside a moving default is kept when the default moves."""
     if adj_after != adj_before:
         adj_seat = dict(seats.get("adjudicator") or {})
         if adj_after:
@@ -351,8 +353,10 @@ def _seat_capacity(args, loop: dict, seats: dict, seat_changes: dict, adj_before
             seats["adjudicator"] = adj_seat
         else:
             seats.pop("adjudicator", None)
+    pending = {**loop, **changes}
     for seat, value in (("reviewer", args.reviewer_concurrency), ("fixer", args.fixer_concurrency)):
-        if value is not None and value != config.seat_concurrency(loop, seat):
+        if value is not None and {value} != {config.seat_concurrency(loop, seat),
+                                             config.seat_concurrency(pending, seat)}:
             seats[seat]["concurrency"] = value
             seat_changes[seat] = value
     # The shadow and triage seats' own capacity: no loop default reaches them (seat_concurrency),
@@ -717,7 +721,7 @@ def _set(args) -> int:
 
     (tokens, apps, adj_before, adj_after, read_before, read_after, adj_changed,
      read_changed) = _credentials(args, loop)
-    _seat_capacity(args, loop, seats, seat_changes, adj_before, adj_after)
+    _seat_capacity(args, loop, changes, seats, seat_changes, adj_before, adj_after)
     budget_changes = _seat_budgets(args, loop, seats, changes)
     observer_cfg = _observer_block(args, loop)
 

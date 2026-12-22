@@ -1162,7 +1162,7 @@ def _ledger_attention(report: Report, step: str, loop: dict, db: Path, rows: lis
                       listed: int) -> None:
     """``ledger:attention``: the loop's runs that need a person, by kind (#1364). ``rows`` is the
     uncapped ``attention`` list, so an uncertain run past ``status``'s cap is still counted;
-    failed runs on PRs the watchdog's last listing shows closed are history (``split_history``,
+    failed runs on PRs or issues the watchdog's last listings show closed are history (``split_history``,
     as ``status``/``explain`` print them), and ``listed`` is how many rows ``status`` shows."""
     from .run_supervisor import views
     rows, history, unknown = views.split_history(rows, loop)
@@ -1172,7 +1172,7 @@ def _ledger_attention(report: Report, step: str, loop: dict, db: Path, rows: lis
     text = ", ".join(f"{count} {kind}" for kind, count in counts.items())
     text = f"{len(rows)} run(s) need a person in the ledger: {text}"
     if history:
-        text += f" ({len(history)} on closed PRs not counted)"
+        text += f" ({len(history)} on closed PRs or issues not counted)"
     elif unknown:
         text += " (no fresh open-PR listing: runs on closed PRs may be counted)"
     if listed < len(rows):
