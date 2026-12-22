@@ -145,7 +145,7 @@ jobs:
       - name: The artifact serves the poster under /diaktoros/
         run: python3 tools/site_artifact.py site
 
-  # The unit suite in three shards per Python (#850), about 3 minutes each instead of 9 in one
+  # The unit suite in three shards per Python (#850), about 13 minutes each instead of 40 in one
   # job. tests/shard.py deals every tests/test_*.py into exactly one shard, balanced by
   # tests/shard_weights.json; test_shard.py fails if a module is in no shard or in two. The shard
   # count is in the matrix and the run line below: change both together.
