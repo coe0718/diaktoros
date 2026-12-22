@@ -32,6 +32,23 @@ def _give_way_to_reviewer(con, repo: str, number: int, key: str, run_id: str) ->
                 (f"{key}#gave-way:{run_id}", time.time(), repo, number, key))
 
 
+def issue_fix_prs_on(con, repo: str, number: int) -> list[int]:
+    """The PRs issue-fix runs opened for issue ``number`` in ``repo``, newest first, read on
+    ``con`` (#671): its own, and a batch's whose turn key names it as a member (#2565).
+
+    The one query of both ``Supervisor.issue_fix_prs`` and the dependency check's read-only
+    lookup (``issue_deps._fix_prs``, #3324). It writes nothing, so any connection that can read
+    the ledger will do."""
+    from .. import fix_batch
+    rows = con.execute("SELECT f.pr_number, f.number, r.turn_key FROM issue_fixes f "
+                       "LEFT JOIN runs r ON r.id=f.run_id WHERE f.repo=? AND "
+                       "(f.number=? OR r.turn_key LIKE 'batch:%') AND f.kind='pr' AND "
+                       "f.pr_number IS NOT NULL ORDER BY f.created DESC",
+                       (repo, number)).fetchall()
+    return [pr for pr, primary, key in rows
+            if primary == number or number in fix_batch.members(key)]
+
+
 class LedgerRecords(ShadowIssueRecords):
     """The record-table methods of :class:`~diaktoros.run_supervisor.Supervisor`; those of the
     shadow's and the adjudicator's issue requests are inherited (``shadow_records``)."""
@@ -518,16 +535,9 @@ class LedgerRecords(ShadowIssueRecords):
 
     def issue_fix_prs(self, repo: str, number: int) -> list[int]:
         """The PRs issue-fix runs opened for issue ``number``, newest first (#671): its own, and
-        a batch's whose turn key names it as a member (#2565)."""
-        from .. import fix_batch
+        a batch's whose turn key names it as a member (#2565). ``issue_fix_prs_on`` reads them."""
         with self._connect() as con:
-            rows = con.execute("SELECT f.pr_number, f.number, r.turn_key FROM issue_fixes f "
-                               "LEFT JOIN runs r ON r.id=f.run_id WHERE f.repo=? AND "
-                               "(f.number=? OR r.turn_key LIKE 'batch:%') AND f.kind='pr' AND "
-                               "f.pr_number IS NOT NULL ORDER BY f.created DESC",
-                               (repo, number)).fetchall()
-        return [pr for pr, primary, key in rows
-                if primary == number or number in fix_batch.members(key)]
+            return issue_fix_prs_on(con, repo, number)
 
     def issue_fix_comment_waits(self, repo: str, since: float) -> list[dict]:
         """The issues whose latest issue-fix write is a comment posted since ``since`` (#663):

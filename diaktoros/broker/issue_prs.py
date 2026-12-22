@@ -6,6 +6,8 @@ from ``broker`` at call time, so a patch there reaches them too.
 """
 from __future__ import annotations
 
+import re
+
 from .. import broker
 
 
@@ -54,20 +56,39 @@ def authorize_issue_fix(loop: dict, *, repo: str, number: int, plan_first: bool 
     return fixer
 
 
-ISSUE_PR_TITLE_MAX = 120
+ISSUE_PR_TITLE_MAX = 120               # the model's part; the host adds the issue numbers
+_REF_GROUP = re.compile(r"\s*\(\s*(#\d+(?:\s*,\s*#\d+)*)\s*\)")
+
+
+def issue_pr_title(title: str, numbers) -> str:
+    """``title`` ending in the issues it fixes, ``(#12)`` or a batch's ``(#12, #13)``: the host's
+    numbers, never the model's. Those numbers leave any ``(#...)`` group the model wrote, so
+    none is doubled; another issue's number in one stays, as does a mention in the sentence.
+    A group that goes leaves a space where text follows it at once, so no two words join."""
+    own = {str(n) for n in numbers}
+
+    def others(group) -> str:
+        kept = [n for n in re.findall(r"#(\d+)", group.group(1)) if n not in own]
+        if kept:
+            return f" ({', '.join(f'#{n}' for n in kept)})"
+        after = group.string[group.end():group.end() + 1]
+        return " " if after.isalnum() or after in ("`", '"', "'") else ""
+    title = _REF_GROUP.sub(others, title).strip()
+    return f"{title} ({', '.join(f'#{n}' for n in numbers)})".strip()
 
 
 def open_issue_pr(loop: dict, *, repo: str, number: int, branch: str, title: str, body: str,
                   login: str, restarts: int | None = None, batch=()) -> int:
     """Open the issue fix's PR as the fixer, against the loop's base; its number, or raise.
     ``restarts``: the closed PR a restarted fix builds on (#2794), named host-side. ``batch``:
-    the other issues it fixes (#2565), each with its own ``Fixes`` line."""
+    the other issues it fixes (#2565), each with its own ``Fixes`` line. The title ends in every
+    issue's number (``issue_pr_title``)."""
     again = (f"\n\nRestarts #{restarts}, closed after its ruled round: this fix starts from its "
              "last head.") if restarts else ""
     fixes = "\n".join(f"Fixes #{n}" for n in (number, *batch))
     text = f"{body.strip()}{again}\n\n{fixes}"
     result, why = broker._write(loop, f"/repos/{repo}/pulls", method="POST", login=login,
-                    body={"title": title, "head": branch, "base": loop["base"],
+                    body={"title": issue_pr_title(title, (number, *batch)), "head": branch, "base": loop["base"],
                           "body": broker._signed(loop, text, "fixer", ""), "draft": False})
     if (not isinstance(result, dict) or type(result.get("number")) is not int
             or (result.get("head") or {}).get("ref") != branch):
