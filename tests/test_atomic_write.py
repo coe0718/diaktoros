@@ -55,6 +55,9 @@ DIFFERENT = {
         "(#1053 review, F1); a lock, not data", {"os.rename": 1}),
     "diaktoros/run_supervisor/workers.py::WorkerLifecycle._worker_log": (
         "rotates a worker log", {"os.replace": 1}),
+    "diaktoros/deps/npm_prefetch.py::_write_head": (
+        "a directory of two files, published whole; its name is their hash",
+        {"made.rename": 1}),
     "diaktoros/deps/rust.py::prefetch_rust": ("retires and restores a dependency-cache directory",
                                          {"cache.rename": 1, "retired.rename": 1}),
     "diaktoros/deps/fetch.py::_Writer._run": (
