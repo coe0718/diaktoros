@@ -18,8 +18,8 @@ The file is pull-request text, so everything here is a check on it
 - **Refused, each named with its reason** (``Refused``): git and other VCS sources, URLs, local
   paths and editable installs, other indexes, requirements not pinned, included files (which are
   not read), local versions (``+cu121``: PyPI has none), and one name locked at two versions for
-  the target. In a requirements file that names another index, a pin with no hash is refused
-  too: it may be that index's package, and PyPI's of the same name would be swapped in for it
+  the target. A requirements file that names another index has that line refused, and each
+  pin with no hash of its own too: it may be that index's package, and PyPI's of the same name would be swapped in for it
   (dependency confusion). With its hash, only the same bytes can be.
 - **The project itself is not a package to fetch.** A ``uv.lock`` lists the project and its
   workspace members; they are in the checkout.
@@ -66,6 +66,7 @@ URL = "a URL source"
 LOCAL = "a local path"
 EDITABLE = "an editable install"
 OTHER_INDEX = "from an index that is not PyPI"
+NAMES_INDEX = "an index that is not PyPI, which is not asked"
 MARKER = "a marker that cannot be read"
 CONFLICT = "left out, as the project says it cannot be installed together with another"
 ONLY_SOURCE = "only a source distribution, and installing it would run its build"
@@ -162,6 +163,7 @@ class _Found:
 
     def __init__(self, file: str, target: Target):
         self.file, self.target = file, target
+        self.never: frozenset[str] = frozenset()      # extras no marker here is asked for with
         self.pins: dict[str, dict[str, Pin]] = {}
         self.refused: dict[Refused, None] = {}
 
@@ -173,14 +175,14 @@ class _Found:
         if marker is None:
             return True
         try:
-            return may_hold(marker, self.target) is not False
+            return may_hold(marker, self.target, self.never) is not False
         except MarkerRefused:
             self.refuse(entry, MARKER)
             return False
 
     def pin(self, name, version, hashes: frozenset[str] | None) -> None:
         entry = _label(name, version)
-        if entry == _UNUSUAL:
+        if entry == _UNUSUAL or version is None:
             return self.refuse(entry, "not a plain package name and version")
         if _VERSION.match(version)["local"]:
             return self.refuse(entry, "a local version, which PyPI does not have")
@@ -300,13 +302,17 @@ class _Graph:
         members = _list(manifest.get("members") if isinstance(manifest, dict) else None)
         members = {name for name in members if isinstance(name, str)}
         self.own = {index for index, entry in enumerate(packages)
-                    if _own(entry.get("source"), entry.get("name") in members)}
+                    if _own(entry.get("source"), str(entry.get("name")) in members)}
         self.conflicts = {
             (item.get("package"), table, item.get(key))
             for group in _list(doc.get("conflicts")) for item in _list(group)
             if isinstance(item, dict) and isinstance(item.get("package"), str)
             for key, table in (("extra", "optional-dependencies"), ("group", "dev-dependencies"))
             if isinstance(item.get(key), str)}
+        # As uv spells them in this lock's markers.
+        found.never = frozenset(
+            f"{'extra' if table == 'optional-dependencies' else 'group'}-{len(package)}-{package}-"
+            f"{name}" for package, table, name in self.conflicts)
 
     def reached(self) -> list[int]:
         """The packages needed here, in the file's order. With no project in the file (a script's
@@ -326,7 +332,7 @@ class _Graph:
     def parts(self, index: int) -> list[tuple[str, str]]:
         """Each table of dependencies one of the project's own packages has, but those that
         conflict with another."""
-        found, package = [("dependencies", "")], self.packages[index].get("name")
+        found, package = [("dependencies", "")], str(self.packages[index].get("name"))
         for table, kind in (("optional-dependencies", "extra"), ("dev-dependencies", "group")):
             groups = self.packages[index].get(table)
             for name in groups if isinstance(groups, dict) else ():
@@ -395,7 +401,8 @@ def _poetry(packages: list[dict], found: _Found) -> None:
             continue
         source = entry.get("source")
         if source is not None:
-            kind = source.get("type") if isinstance(source, dict) else None
+            source = source if isinstance(source, dict) else {}
+            kind = source.get("type")
             why = {"git": VCS, "url": URL, "file": LOCAL, "directory": LOCAL}.get(
                 kind if isinstance(kind, str) else "", OTHER_INDEX)
             if why is not OTHER_INDEX or not _is_pypi(source.get("url")):
@@ -494,8 +501,8 @@ def _logical(text: str):
 
 
 def _option(at: str, line: str, found: _Found) -> bool:
-    """One option line: refused when it asks for something to install. True when it names an
-    index that is not PyPI."""
+    """One option line: refused when it asks for something to install, or names an index that is
+    not PyPI (then True)."""
     if line.startswith("--"):
         name, value = (re.split(r"[\s=]+", line, maxsplit=1) + [""])[:2]
     else:
@@ -504,10 +511,10 @@ def _option(at: str, line: str, found: _Found) -> bool:
         found.refuse(at, EDITABLE)
     elif name in ("-r", "--requirement"):
         found.refuse(at, "another requirements file, which is not read")
-    elif name in ("-f", "--find-links"):
+    elif name in ("-f", "--find-links") or \
+            name in ("-i", "--index-url", "--extra-index-url") and not _is_pypi(value.strip()):
+        found.refuse(at, NAMES_INDEX)
         return True
-    elif name in ("-i", "--index-url", "--extra-index-url"):
-        return not _is_pypi(value.strip())
     return False
 
 

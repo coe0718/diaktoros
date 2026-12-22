@@ -6,8 +6,10 @@ and version ranges (``>=3.10``). ``Target`` is the one interpreter and system as
 
 ``may_hold`` answers True, False or None. **None is "cannot be told from here"**: a condition on
 the kernel's release, or on an extra. A caller keeps what may be needed, so only a definite False
-leaves a package out. uv also writes a lock's conflicting groups and extras this way
-(``extra == 'group-7-project-old'``); those are definite, because the reader never picks one.
+leaves a package out. The one exception is the ``never`` a caller gives: extras it knows are not
+asked for. uv writes a lock's conflicting groups and extras that way
+(``extra == 'group-7-project-old'``), and only the lock that declares them can say so: anywhere
+else that is an extra like any other.
 
 The text is a pull request's. It is bounded, matched by a fixed grammar and never evaluated as
 code; one that does not fit is a ``MarkerRefused``.
@@ -33,7 +35,6 @@ _FLIPPED = {"<": ">", "<=": ">=", ">": "<", ">=": "<="}
 _VERSIONS = frozenset({"python_version", "python_full_version", "implementation_version"})
 
 
-_CONFLICTING = re.compile(r"(?:extra|group|project)-\d+-")
 
 
 class MarkerRefused(ValueError):
@@ -66,11 +67,12 @@ class Target:
         }.get(name)
 
 
-def may_hold(marker: str, target: Target) -> bool | None:
-    """Whether ``marker`` holds on ``target``; None when that cannot be told."""
+def may_hold(marker: str, target: Target, never: frozenset[str] = frozenset()) -> bool | None:
+    """Whether ``marker`` holds on ``target``, with none of the extras in ``never``; None when
+    that cannot be told."""
     if not isinstance(marker, str) or len(marker) > MAX_MARKER:
         raise MarkerRefused("not a marker, or too long")
-    reader = _Reader(marker, target)
+    reader = _Reader(marker, target, never)
     held = reader.either(0)
     if reader.at < len(reader.tokens):
         raise MarkerRefused("text after the marker")
@@ -80,8 +82,8 @@ def may_hold(marker: str, target: Target) -> bool | None:
 class _Reader:
     """A marker's tokens, read left to right: ``or`` of ``and`` of comparisons and groups."""
 
-    def __init__(self, marker: str, target: Target):
-        self.target, self.at = target, 0
+    def __init__(self, marker: str, target: Target, never: frozenset[str]):
+        self.target, self.never, self.at = target, never, 0
         self.tokens: list[tuple[str, str]] = []
         marker, position = marker.rstrip(), 0
         while position < len(marker):
@@ -142,7 +144,7 @@ class _Reader:
         raise MarkerRefused("not a comparison")
 
     def compare(self, name: str, comparison: str, text: str, text_first: bool) -> bool | None:
-        if name == "extra" and _CONFLICTING.match(text) and comparison in ("==", "!="):
+        if name == "extra" and text in self.never and comparison in ("==", "!="):
             return comparison == "!="
         value = self.target.value(name)
         if value is None:

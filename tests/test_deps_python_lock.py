@@ -4,7 +4,9 @@ import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_ho
 import os
 from pathlib import Path
 import tempfile
+import tomllib
 import unittest
+from unittest import mock
 
 from diaktoros.deps import markers, python_lock
 from diaktoros.deps.markers import MarkerRefused, Target, may_hold, python_allowed
@@ -46,11 +48,16 @@ class Markers(unittest.TestCase):
                 ("extra == 'test' and os_name == 'nt'", False),
                 ("extra == 'test' or os_name == 'posix'", True),
                 ("extra == 'test' or os_name == 'nt'", None),
-                # uv's way to write a conflict: neither side is ever picked
-                ("extra == 'group-7-project-old'", False),
-                ("extra != 'extra-7-project-old'", True)):
+                ("extra == 'group-7-project-old'", None)):
             with self.subTest(marker):
                 self.assertIs(may_hold(marker, PY312), held)
+
+    def test_an_extra_known_not_to_be_asked_for_is_definite(self):
+        never = frozenset({"group-7-project-old"})
+        for marker, held in (("extra == 'group-7-project-old'", False),
+                             ("extra != 'group-7-project-old'", True),
+                             ("extra == 'group-7-project-new'", None)):
+            self.assertIs(may_hold(marker, PY312, never), held)
 
     def test_what_is_not_a_marker_is_refused_not_guessed(self):
         for marker in ("", "os_name", "os_name ==", "os_name == 'posix' or", "'a' == 'b'",
@@ -138,8 +145,18 @@ backports.zstd==1.8.1 ; python_version < "3.13"
             with self.subTest(option):          # wherever it stands in the file
                 lock = self.read(f"ours==1.0\nhashed==2.0 --hash=sha256:{A}\n{option}\n")
                 self.assertEqual(pins(lock), {"hashed==2.0"})
-                self.assertEqual(refused(lock), {("ours==1.0", "no hash of its own, in a file "
-                                                  "that names an index that is not PyPI")})
+                self.assertEqual(refused(lock), {
+                    ("requirements.txt line 3", python_lock.NAMES_INDEX),
+                    ("ours==1.0", "no hash of its own, in a file that names an index that is not "
+                                  "PyPI")})
+                # The index is named even when every pin has its hash.
+                lock = self.read(f"{option}\nhashed==2.0 --hash=sha256:{A}\n")
+                self.assertEqual((pins(lock), refused(lock)), (
+                    {"hashed==2.0"}, {("requirements.txt line 1", python_lock.NAMES_INDEX)}))
+
+    def test_an_extra_spelled_like_a_uv_conflict_is_kept(self):
+        lock = self.read("pkg==1.0 ; extra == 'group-7-project-old'\n")
+        self.assertEqual((pins(lock), lock.refused), ({"pkg==1.0"}, ()))
 
     def test_one_name_at_two_versions_serves_neither(self):
         lock = self.read(f"b==1.0\nB==2.0\nc==1 --hash=sha256:{A}\nc==1 --hash=sha256:{B}\n")
@@ -216,6 +233,15 @@ class UvLock(unittest.TestCase):
         self.assertEqual(pins(lock), {"lib==2.0", "pytest==1.0"})
         self.assertEqual(refused(lock), {("project's group old", python_lock.CONFLICT),
                                          ("project's group new", python_lock.CONFLICT)})
+
+    def test_only_a_declared_conflict_is_left_out(self):
+        edge = ("dependencies = [{ name = \"lib\", "
+                "marker = \"extra == 'extra-7-project-old'\" }]\n")
+        conflicts = 'conflicts = [[{{ package = "project", extra = "{0}" }}]]\n'
+        for head, kept in (("", {"lib==1.0"}), (conflicts.format("other"), {"lib==1.0"}),
+                           (conflicts.format("old"), set())):
+            with self.subTest(head):
+                self.assertEqual(pins(self.read(uv(ROOT + edge, package("lib"), head=head))), kept)
 
     def test_each_source_that_is_not_pypi_is_refused(self):
         for source, reason in (
@@ -318,6 +344,73 @@ class OtherLocks(unittest.TestCase):
             ("near==1.0", python_lock.LOCAL), ("edit==1.0", python_lock.EDITABLE)})
         with self.assertRaisesRegex(LockfileRefused, "lock version 4"):
             python_lock.read_lock("pdm.lock", b"", PY312)
+
+
+class Malformed(unittest.TestCase):
+    """Any value of a lock may be of any type, or missing: that is a refusal, never a crash."""
+    LOCKS = {
+        "uv.lock": uv(
+            ROOT + "dependencies = [{ name = \"a\", version = \"1.0\", extra = [\"x\"], "
+            "marker = \"os_name == 'posix'\", source = { registry = \"https://pypi.org/simple\" } }, "
+            "{ name = \"good\" }]\n[package.optional-dependencies]\nweb = [{ name = \"good\" }]\n"
+            "[package.dev-dependencies]\nold = [{ name = \"good\" }]\n",
+            package("a", more="resolution-markers = [\"os_name == 'posix'\"]\n"
+                              "[package.optional-dependencies]\nx = [{ name = \"good\" }]\n"),
+            package("a", "2.0"), package("good"),
+            head='conflicts = [[{ package = "project", group = "old" }]]\n'
+                 '[manifest]\nmembers = ["project"]\n'),
+        "poetry.lock": ('[[package]]\nname = "a"\nversion = "1.0"\nmarkers = "os_name == \\"posix\\""\n'
+                        + OtherLocks.FILES + '[package.source]\ntype = "legacy"\n'
+                        'url = "https://pypi.org/simple"\n[[package]]\nname = "good"\nversion = "1.0"\n'
+                        + OtherLocks.FILES + '[metadata]\nlock-version = "2.1"\n').encode(),
+        "pdm.lock": ('[metadata]\nlock_version = "4.5.1"\n[[package]]\nname = "a"\nversion = "1.0"\n'
+                     'marker = "os_name == \\"posix\\""\n' + OtherLocks.FILES
+                     + '[[package]]\nname = "good"\nversion = "1.0"\n' + OtherLocks.FILES).encode()}
+
+    def spoiled(self, node, path=()):
+        """(path, document) with one value replaced or removed, for every value there is."""
+        for key in (list(node) if isinstance(node, dict) else range(len(node))):
+            for value in (42, "x", "", True, [], [42], ["x"], {}, {"x": 42}, None):
+                kept = node[key]
+                if value is None:                          # TOML has no null: the key is gone
+                    copy = dict(node) if isinstance(node, dict) else list(node)
+                    del node[key]
+                    yield (*path, key, "gone")
+                    node.clear()
+                    (node.update if isinstance(node, dict) else node.extend)(copy)
+                    continue
+                node[key] = value
+                yield (*path, key, value)
+                node[key] = kept
+            if isinstance(node[key], (dict, list)):
+                yield from self.spoiled(node[key], (*path, key))
+
+    def test_no_value_of_a_lock_can_crash_the_reader(self):
+        for file, data in self.LOCKS.items():
+            doc = tomllib.loads(data.decode())
+            self.assertIn("good==1.0", pins(python_lock.read_lock(file, data, PY312)))
+            tried = 0
+            for path in self.spoiled(doc):
+                tried += 1
+                with self.subTest(file=file, path=path), \
+                        mock.patch.object(python_lock.tomllib, "loads", return_value=doc):
+                    try:
+                        lock = python_lock.read_lock(file, b"", PY312)
+                    except LockfileRefused:
+                        continue
+                    self.assertIsInstance(lock, python_lock.PythonLock)
+            self.assertGreater(tried, 200)
+
+    def test_a_package_with_no_version_or_a_strange_source_is_named_and_the_rest_read(self):
+        lock = python_lock.read_lock("uv.lock", uv(
+            f'name = "a"\n{SOURCE}', package("good")), PY312)
+        self.assertEqual((pins(lock), refused(lock)), (
+            {"good==1.0"}, {("a", "not a plain package name and version")}))
+        lock = python_lock.read_lock("poetry.lock", (
+            '[metadata]\nlock-version = "2.1"\n[[package]]\nname = "a"\nversion = "1.0"\nsource = 42\n'
+            '[[package]]\nname = "good"\nversion = "1.0"\n' + OtherLocks.FILES).encode(), PY312)
+        self.assertEqual((pins(lock), refused(lock)), (
+            {"good==1.0"}, {("a==1.0", python_lock.OTHER_INDEX)}))
 
 
 class ReadAt(unittest.TestCase):
