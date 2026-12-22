@@ -311,7 +311,7 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
         self._listener: socket.socket | None = None
         self._used = False
         self.completed = False
-        self._kind = ""              # the kind the review names (#3194)
+        self._kind = self._kind_note = ""   # the kind the review names, and what the host says of it (#3194)
         # Set when the turn's write was refused before it began on a read that may answer later
         # (#1655): the turn then fails as retryable, whatever the agent did after.
         self.retry_reason = ""
@@ -549,8 +549,8 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
         if self._no_write:
             return self._record_only(verdict, body)
         if operation == "review" and self._kind:
-            _, note = kind_label.compare(self._loop, self.scope.number, self._kind)
-            body = f"{body}\n\n{note}" if note else body
+            self._kind_note = kind_label.note(self._loop, self.scope.number, self._kind)
+            body = f"{body}\n\n{self._kind_note}" if self._kind_note else body
         if operation == 'review' and self.scope.run_id is not None:
             return self._submit_review(verdict, body)
         if operation == 'review' and self.require_receipt:
@@ -770,7 +770,8 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
             if self._kind:
                 kind_label.add(self._loop, number=self.scope.number, head=self.scope.head,
                                branch=self.scope.branch, kind=self._kind,
-                               login=config.seat_login(self._loop, "reviewer"))
+                               login=config.seat_login(self._loop, "reviewer"),
+                               said=bool(self._kind_note))
         self.completed = True
         return result
 

@@ -7,7 +7,8 @@ own. The host takes that line out before anything else reads the review, so no o
 
 **The host never removes a label** (maintainer decision on #3194). With no kind label on the pull
 request it adds the reviewer's, once the review is confirmed. With one that says something else it
-leaves it, and the posted review says so, for a person to decide.
+leaves it, and the posted review says so, for a person to decide. One a person adds while the review
+is being posted is told in a comment instead.
 
 **The model names a kind, never a label.** Which label that is comes from ``LABELS``, and only one
 the repository already has is used: the host creates none. A label that can't be read or written
@@ -17,7 +18,7 @@ from __future__ import annotations
 
 import re
 
-from . import gh
+from . import gh, release_notes_entry
 from .util import log
 
 KEY = "kind_labels"
@@ -65,52 +66,85 @@ def _saying(labels: list[str]) -> dict[str, str]:
     return {by_label[name.casefold()]: name for name in labels if name.casefold() in by_label}
 
 
-def compare(loop: dict, number: int, kind: str) -> tuple[bool, str]:
-    """``(add, note)`` for a review that names ``kind``: whether the pull request has no kind
-    label, so the host adds one, and what the review says when it has another. Labels that can't
-    be read are left alone."""
+def disagreement(labels, kind: str) -> str:
+    """What to say when ``labels`` make the pull request another kind than ``kind``, or "". Of
+    several kind labels, the one ``hermes dk release`` sorts by counts (``internal`` beats
+    ``bug``), so a matching label beside it is still a disagreement."""
+    said = _saying(_names(labels))
+    if not said or (read := min(said, key=release_notes_entry._PICK.index)) == kind:
+        return ""
+    return (f"**Kind:** the reviewer calls this pull request `{kind}`, and its label says "
+            f"`{said[read]}`. The host never changes a kind label: a person decides.")
+
+
+def _labels(loop: dict, number: int) -> list:
     found = gh.api(loop, f"/repos/{loop['repo']}/issues/{number}/labels?per_page=100",
                    login=loop.get("read_token"))
     if not isinstance(found, list):
-        log(f"PR #{number}: its labels could not be read, so its kind ({kind}) is not labelled")
-        return False, ""
-    said = _saying(_names(found))
-    if not said:
-        return True, ""
-    if kind in said:
-        return False, ""
-    labels = " and ".join(f"`{name}`" for name in said.values())
-    return False, (f"**Kind:** the reviewer calls this pull request `{kind}`, and its label says "
-                   f"{labels}. The host never changes a kind label: a person decides.")
+        raise RuntimeError("the pull request's labels could not be read")
+    return found
 
 
-def add(loop: dict, *, number: int, head: str, branch: str, kind: str, login: str) -> None:
-    """Label the pull request with ``kind``, as the reviewer whose review is confirmed. Never
-    raises: the review stands."""
-    from . import broker
-    operation = "labels_failed"
+def note(loop: dict, number: int, kind: str) -> str:
+    """What the review about to be posted says of the pull request's kind label: ``disagreement``.
+    Never raises: the review's one write is already claimed, and it must go out."""
     try:
-        # Read again, after the review: a person may have labelled it meanwhile.
-        if not compare(loop, number, kind)[0]:
-            return
-        have, why = gh.labels_read(loop)
-        if have is None:
-            raise RuntimeError(f"the repository's labels could not be read ({why})")
-        names = {name.casefold(): name for name in _names(have)}
-        label = next((names[name] for name in LABELS[kind] if name in names), None)
-        if label is None:
-            log(f"PR #{number} not labelled {kind}: the repository has no "
-                f"{' or '.join(LABELS[kind])} label")
-            return
+        return disagreement(_labels(loop, number), kind)
+    except (Exception, gh.GateBudgetExceeded) as exc:  # noqa: BLE001 - the review goes out
+        log(f"PR #{number}: its kind label was not checked before the review: "
+            f"{type(exc).__name__}: {exc}")
+        return ""
+
+
+def add(loop: dict, *, number: int, head: str, branch: str, kind: str, login: str,
+        said: bool) -> None:
+    """Label the pull request with ``kind``, as the reviewer whose review is confirmed, unless it
+    has a kind label. ``said``: the review already told of a disagreement. One that came up since
+    (a person labelled it while the review was posted) is told in a comment. Never raises: the
+    review stands."""
+    from . import broker
+
+    def audit(operation: str) -> None:
+        try:
+            broker._audit(loop, loop["repo"], number, head, branch, "reviewer", operation, login)
+        except Exception as exc:  # noqa: BLE001 - what was written stands
+            log(f"PR #{number}: the audit line for its kind label was not written: {exc}")
+    try:
+        labels = _labels(loop, number)
+        if not _saying(_names(labels)):
+            labels = _write(loop, number, kind, login, audit)
+        if not said and (text := disagreement(labels, kind)):
+            result, why = broker._write(
+                loop, f"/repos/{loop['repo']}/issues/{number}/comments", method="POST",
+                body={"body": broker._signed(loop, text, "reviewer", head)}, login=login)
+            if not isinstance(result, dict) or type(result.get("id")) is not int:
+                raise RuntimeError(f"the comment on its kind was not posted ({why or 'no answer'})")
+            audit("comment")
+    except (Exception, gh.GateBudgetExceeded) as exc:  # noqa: BLE001 - the review stands
+        log(f"PR #{number}, which its reviewer calls {kind}: {type(exc).__name__}: {exc}")
+
+
+def _write(loop: dict, number: int, kind: str, login: str, audit) -> list:
+    """Add the label; the pull request's labels as GitHub's answer has them, or none when the
+    repository has no label for ``kind``."""
+    from . import broker
+    have, why = gh.labels_read(loop)
+    if have is None:
+        raise RuntimeError(f"the repository's labels could not be read ({why})")
+    names = {name.casefold(): name for name in _names(have)}
+    label = next((names[name] for name in LABELS[kind] if name in names), None)
+    if label is None:
+        log(f"PR #{number} not labelled {kind}: the repository has no "
+            f"{' or '.join(LABELS[kind])} label")
+        return []
+    done = False
+    try:
         result, why = broker._write(loop, f"/repos/{loop['repo']}/issues/{number}/labels",
                                     method="POST", body={"labels": [label]}, login=login)
-        if not isinstance(result, list) or label.casefold() not in {
-                name.casefold() for name in _names(result)}:
-            raise RuntimeError(why or "GitHub's answer does not have it")
-        operation = "labels"
-    except (Exception, gh.GateBudgetExceeded) as exc:  # noqa: BLE001 - the review stands
-        log(f"PR #{number} not labelled {kind}: {type(exc).__name__}: {exc}")
-    try:
-        broker._audit(loop, loop["repo"], number, head, branch, "reviewer", operation, login)
-    except Exception as exc:  # noqa: BLE001 - the label's outcome stands
-        log(f"PR #{number}: the audit line for its kind label was not written: {exc}")
+        done = isinstance(result, list) and label.casefold() in {
+            name.casefold() for name in _names(result)}
+    finally:
+        audit("labels" if done else "labels_failed")
+    if not done:
+        raise RuntimeError(f"not labelled: {why or 'GitHub did not keep the label'}")
+    return result
