@@ -278,6 +278,20 @@ class SearchLimit(unittest.TestCase):
             "/search/issues?q=x", 403, headers=headers), headers)
         return gh_calls.limited_until("reader", start)
 
+    def test_this_process_never_reads_its_own_flushed_limit_back(self):
+        # Review of #3355, F1: the flake's cause outside the fixture. A spent core limit flushed
+        # to this process's own count file, then dropped from memory (as each test's setUp
+        # drops it), came back from that file as a sibling's and held a search-limited read.
+        pending = gh_calls._pending
+        self.addCleanup(setattr, gh_calls, "_pending", pending)
+        with mock.patch.object(gh_calls, "_writable", return_value=True):
+            gh_calls._pending = gh_calls.FLUSH_EVERY - 1
+            self.assertIsNotNone(self.spent("core"))
+        self.assertIn(gh_calls._name, [f.name for f in gh_calls.directory().glob("*.json")])
+        for kept in (gh_calls._limits, gh_calls._seen, gh_calls._limited):
+            kept.clear()
+        self.assertIsNone(self.spent("search"))
+
     def test_a_spent_search_limit_holds_nothing(self):
         self.assertIsNone(self.spent("search"))
 
