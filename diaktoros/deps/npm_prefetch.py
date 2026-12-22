@@ -253,7 +253,9 @@ class _Served:
 
 def _serve(head: _Head, doc: dict, lock: npm.NpmLock) -> "_Served":
     """Fetch ``lock``'s packages for this sandbox; ``_TooBig`` when not even the head's own files
-    fit. Those come first, so an optional package never takes the room they need."""
+    fit. Those come first, so an optional package never takes the room they need, and so do the
+    required packages, all of them before any optional one (#3362): an optional download that
+    fills the cache leaves the required ones served, whatever the lockfile's order."""
     wanted = [p for p in lock.packages if not p.optional or _for_this_sandbox(p)]
     with ThreadPoolExecutor(WORKERS, thread_name_prefix="npm-prefetch") as pool:
         bare = [p for p in wanted if p.integrity is None]
@@ -272,7 +274,9 @@ def _serve(head: _Head, doc: dict, lock: npm.NpmLock) -> "_Served":
         head.room.set_aside(_head_size(head.cache, copy))
         keep = {(p.name, p.version) for p in wanted}
         ready = [p for p in filled.packages if (p.name, p.version) in keep]
-        why = dict(zip(ready, pool.map(head.tarball, ready), strict=True))
+        why = {}
+        for part in ([p for p in ready if not p.optional], [p for p in ready if p.optional]):
+            why.update(zip(part, pool.map(head.tarball, part), strict=True))
     missing = {f"{p.name}@{p.version}": reason for p, reason in why.items()
                if reason is not None and not p.optional}
     missing.update((r.entry, r.reason) for r in filled.refused if not r.optional)
