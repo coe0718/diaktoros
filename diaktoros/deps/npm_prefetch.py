@@ -59,16 +59,28 @@ _CPU = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}
 # so a fixer never publishes the host's copy. Flags, not the project's .npmrc, decide where npm
 # looks and that no script runs. `--allow-remote`: a scope's own registry in .npmrc makes npm call
 # the public URL "remote" and refuse it; with no network, only what is in the cache is there
-# either way. A read-only checkout (the adjudicator's) is copied first.
+# either way. A read-only checkout (the adjudicator's) is copied first. It counts as installed
+# only while a mark outside the copy, written once `npm ci` succeeded there, and the copy's
+# node_modules are both there: the checkout can never bring the mark along, a failed copy or
+# install leaves none (it is removed before anything else), and removing the copy or its
+# node_modules means installing again (#3351). The copy is ours: it is made writable, so a
+# read-only directory in the checkout can be installed into and removed (#3366).
 INSTALL = r"""#!/bin/sh
 # Written by the Diaktoros host: installs this head's npm packages offline.
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 work=${1:-/work}
+mark=
 if [ ! -w "$work" ]; then
-    [ ! -e /target/npm-work ] || { echo "already installed in /target/npm-work"; exit 0; }
+    mark=/target/npm-installed
+    if [ -e "$mark" ] && [ -d /target/npm-work/node_modules ]; then
+        echo "already installed in /target/npm-work"; exit 0
+    fi
+    rm -f "$mark"
+    if [ -e /target/npm-work ]; then chmod -R u+w /target/npm-work; rm -rf /target/npm-work; fi
     mkdir /target/npm-work
     cp -R "$work"/. /target/npm-work
+    chmod -R u+w /target/npm-work
     work=/target/npm-work
 fi
 cd "$work"
@@ -82,6 +94,7 @@ cp "$here/package-lock.json" package-lock.json
 npm ci --offline --ignore-scripts --cache "$here/../.." --logs-dir "$kept/logs" \
     --userconfig /dev/null --replace-registry-host never --allow-remote all \
     --include dev --include optional --no-audit --no-fund --no-update-notifier
+[ -z "$mark" ] || { mkdir -p node_modules; : > "$mark"; }
 echo "installed in $work"
 """
 
@@ -238,7 +251,9 @@ class _Served:
 
 def _serve(head: _Head, doc: dict, lock: npm.NpmLock) -> "_Served":
     """Fetch ``lock``'s packages for this sandbox; ``_TooBig`` when not even the head's own files
-    fit. Those come first, so an optional package never takes the room they need."""
+    fit. Those come first, so an optional package never takes the room they need, and so do the
+    required packages, all of them before any optional one (#3362): an optional download that
+    fills the cache leaves the required ones served, whatever the lockfile's order."""
     wanted = [p for p in lock.packages if not p.optional or _for_this_sandbox(p)]
     with ThreadPoolExecutor(WORKERS, thread_name_prefix="npm-prefetch") as pool:
         bare = [p for p in wanted if p.integrity is None]
@@ -257,7 +272,9 @@ def _serve(head: _Head, doc: dict, lock: npm.NpmLock) -> "_Served":
         head.room.set_aside(_head_size(head.cache, copy))
         keep = {(p.name, p.version) for p in wanted}
         ready = [p for p in filled.packages if (p.name, p.version) in keep]
-        why = dict(zip(ready, pool.map(head.tarball, ready), strict=True))
+        why = {}
+        for part in ([p for p in ready if not p.optional], [p for p in ready if p.optional]):
+            why.update(zip(part, pool.map(head.tarball, part), strict=True))
     missing = {f"{p.name}@{p.version}": reason for p, reason in why.items()
                if reason is not None and not p.optional}
     missing.update((r.entry, r.reason) for r in filled.refused if not r.optional)
