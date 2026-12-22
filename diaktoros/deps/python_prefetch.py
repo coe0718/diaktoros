@@ -18,13 +18,15 @@ that needs a build does not cost a seat all the others.
 
 **Bounded.** The time is shared with the other prefetches. The bytes are the cache's cap
 (``common.cache_cap``, its own for each ecosystem). PyPI says how large each file is, so what fits
-is decided before anything is downloaded, and no download may be larger than it was said to be.
+is decided before anything is written, the head's own files first, and no download may be larger
+than it was said to be.
 When earlier heads left too little room, a new generation is started (``generations``). A head
 larger than the whole cap gets its smaller packages, and the others are named.
 """
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 import hashlib
 import os
 from pathlib import Path
@@ -54,8 +56,9 @@ BOUNDARY = frozenset({python_lock.VCS, python_lock.URL, python_lock.LOCAL, pytho
 
 # Run by the seat, in the sandbox. `-I`: neither the checkout nor the seat's own code (PYTHONPATH)
 # can stand in for a module of venv or pip. `--isolated`: no pip setting from the
-# environment or a file. A directory that is not a virtual environment is never replaced. The mark
-# that says it is installed is in /tmp, where the checkout cannot bring one along. pip runs
+# environment or a file. Only a directory this script made is ever replaced: it writes each
+# one down in /tmp before making it, where the checkout cannot bring a record along, and adds the
+# head once the install succeeded. pip runs
 # from the wheel Python carries, as ensurepip runs it, but without its TLS store: a distribution's
 # pip reads the system's certificates from /etc as it starts, and the sandbox has none (nor a
 # network to use them on).
@@ -65,15 +68,22 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 venv=${1:-@PLACE@}
 case $venv in /*) ;; *) venv=$(pwd)/$venv ;; esac
+venv=${venv%/}
 how="run Python as: PYTHONPATH=/work:/work/src $venv/bin/python (for example -m pytest)"
-mark=/tmp/python-deps.installed
-if [ "$(cat "$mark" 2>/dev/null)" = "$here $venv" ] && [ -x "$venv/bin/python" ]; then
+record=/tmp/python-deps.$(printf %s "$venv" | cksum | tr -dc 0-9)
+if [ "$(cat "$record" 2>/dev/null)" = "$venv
+$here" ] && [ -x "$venv/bin/python" ]; then
     echo "already installed in $venv"; echo "$how"; exit 0
 fi
-if [ -e "$venv" ] && [ ! -f "$venv/pyvenv.cfg" ]; then
-    echo "$venv exists and is not a virtual environment: give another directory" >&2; exit 2
+if [ -e "$venv" ] || [ -L "$venv" ]; then
+    if [ "$(head -n 1 "$record" 2>/dev/null)" != "$venv" ]; then
+        echo "$venv exists and this did not make it, so it is left alone. Give another" \
+            "directory: sh $0 DIRECTORY" >&2
+        exit 2
+    fi
+    rm -rf "$venv"
 fi
-rm -rf "$mark" "$venv"
+echo "$venv" > "$record"
 python3 -I -m venv --without-pip "$venv"
 "$venv/bin/python" -I - --isolated --disable-pip-version-check --no-input --no-cache-dir \
     install --no-index --find-links "$here/../../wheels" --require-hashes --no-deps \
@@ -84,7 +94,7 @@ sys.path.insert(0, pip)
 sys.modules["pip._vendor.truststore"] = None
 runpy.run_module("pip", run_name="__main__", alter_sys=True)
 PIP
-echo "$here $venv" > "$mark"
+echo "$here" >> "$record"
 echo "installed @COUNT@ packages in $venv"
 echo "$how"
 """
@@ -204,40 +214,66 @@ def _fit(cache: Path | None, wanted: tuple[wheels.Wheel, ...], room: int):
     return there, fetched, over
 
 
+@dataclass(frozen=True)
+class _Plan:
+    """What one cache generation can serve of a head: wheels there already, wheels to download,
+    those that do not fit; and whether the head's own files do."""
+    there: list
+    fetched: list
+    over: list
+    fits: bool
+
+
+def _plan(cache: Path | None, coverage: wheels.Coverage, cap: int) -> _Plan:
+    """The head's own files come first, at their largest: every package in both lists, with a
+    long reason. They take no room when this very head was written before, so a head that nearly
+    fills the cache does not start a new generation each turn. ``cache`` is None for an empty
+    one."""
+    whole = _head_files(coverage.wheels, [*coverage.refused, *(
+        python_lock.Refused(wheel.pin.label, "x" * 200) for wheel in coverage.wheels)])
+    own = sum(_blocks(len(data)) for data in whole.values()) + 8 * BLOCK
+    room = cap - own - (0 if cache is None else common._usage(cache))
+    there, fetched, over = _fit(cache, coverage.wheels, room)
+    written = cache is not None and _head_at(
+        cache, _head_files(there, [*coverage.refused, *_past(over, cap)])).is_dir()
+    return _Plan(there, fetched, over, room >= 0 or written)
+
+
+def _past(over: list, cap: int) -> list[python_lock.Refused]:
+    limit = f"past the host cache's {common.human_bytes(cap)} limit"
+    return [python_lock.Refused(wheel.pin.label, limit) for wheel in over]
+
+
 def _locked(parent: Path, file: str, target: Target, coverage: wheels.Coverage, deadline: float,
             cap: int) -> common.Prefetch:
     """``prefetch_python`` under the repository's fetch lock."""
     in_use = CACHES.drop_older(parent)
     cache = CACHES.newest(parent)
-    # The head's own files and the directories, at their largest: every package in both lists.
-    whole = _head_files(coverage.wheels, [*coverage.refused, *(
-        python_lock.Refused(wheel.pin.label, "x" * 200) for wheel in coverage.wheels)])
-    own = sum(_blocks(len(data)) for data in whole.values()) + 8 * BLOCK
-    there, fetched, over = _fit(cache, coverage.wheels, cap - common._usage(cache) - own)
-    limit = f"past the host cache's {common.human_bytes(cap)} limit"
-    if over and in_use:
-        limit += "; an older cache is still in use by a running turn, so it cannot be replaced yet"
-    elif over:
-        fresh = _fit(None, coverage.wheels, cap - own)
-        if len(fresh[2]) < len(over):            # earlier heads' packages took the room
-            cache = CACHES.new(parent)
-            there, fetched, over = fresh
+    plan = _plan(cache, coverage, cap)
+    if (plan.over or not plan.fits) and not in_use:
+        fresh = _plan(None, coverage, cap)       # earlier heads may have taken the room
+        if fresh.fits and (not plan.fits or len(fresh.over) < len(plan.over)):
+            cache, plan = CACHES.new(parent), fresh
+    held = ("; an older cache is still in use by a running turn, so it cannot be replaced yet"
+            if in_use and (plan.over or not plan.fits) else "")
+    if not plan.fits:
+        return _unavailable(f"{file}: its packages would exceed the host cache's "
+                            f"{common.human_bytes(cap)} limit{held}")
     (cache / SERVED / "wheels").mkdir(mode=0o700, parents=True, exist_ok=True)
-    failed = _download(cache, fetched, deadline)
-    served = [wheel for wheel in (*there, *fetched) if wheel.pin not in failed]
+    failed = _download(cache, plan.fetched, deadline)
+    served = [wheel for wheel in (*plan.there, *plan.fetched) if wheel.pin not in failed]
     refused = [*coverage.refused, *(python_lock.Refused(pin.label, why)
-                                    for pin, why in failed.items()),
-               *(python_lock.Refused(wheel.pin.label, limit) for wheel in over)]
+                                    for pin, why in failed.items()), *_past(plan.over, cap)]
     if not served:
         return _unavailable(f"{file}: none of its packages could be served: "
-                            + _said(refused, NAMED))
+                            + _said(refused, NAMED) + held)
     install = _write_head(cache, _head_files(served, refused))
     hold = common._Hold(common.hold(cache))
     CACHES.drop_older(parent)
     reason = (f"{file}: {len(served)} package{'' if len(served) == 1 else 's'} served for CPython "
               f"3.{target.minor}")
     if refused:
-        reason += f", {len(refused)} not: {_said(refused, NAMED)}"
+        reason += f", {len(refused)} not: {_said(refused, NAMED)}{held}"
     return common.Prefetch("python", common.READY, reason, cache=cache, install=install,
                            not_served=_said(refused, SEAT_NAMED), hold=hold)
 
@@ -279,16 +315,20 @@ def _head_files(served, refused) -> dict[str, bytes]:
                 "@PLACE@", place).replace("@COUNT@", str(len(served))).encode()}
 
 
-def _write_head(cache: Path, files: dict[str, bytes]) -> str:
-    """Write a head's files, whole or not at all; the install script's path under the mount."""
+def _head_at(cache: Path, files: dict[str, bytes]) -> Path:
+    """Where a head with these files is: its name is their hash."""
     digest = hashlib.sha256()
     for name, data in sorted(files.items()):
         digest.update(f"{name}:{len(data)}:".encode() + data)
-    heads = cache / SERVED / "heads"
-    heads.mkdir(mode=0o700, exist_ok=True)
-    made = heads / digest.hexdigest()[:32]
+    return cache / SERVED / "heads" / digest.hexdigest()[:32]
+
+
+def _write_head(cache: Path, files: dict[str, bytes]) -> str:
+    """Write a head's files, whole or not at all; the install script's path under the mount."""
+    made = _head_at(cache, files)
+    made.parent.mkdir(mode=0o700, exist_ok=True)
     if not made.is_dir():                        # one fetch at a time a repository: no race
-        new = Path(tempfile.mkdtemp(prefix=".new-", dir=heads))
+        new = Path(tempfile.mkdtemp(prefix=".new-", dir=made.parent))
         for name, data in files.items():
             (new / name).write_bytes(data)
         new.rename(made)

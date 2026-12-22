@@ -256,6 +256,60 @@ class Cap(PythonCase):
         self.assertTrue(self.prefetch(cap=170_000).ready)
         self.assertFalse(first.cache.exists())
 
+    def heads_with_the_same_wheel(self, count, cap, held=False):
+        """``count`` heads that pin one wheel, each with another package that is refused."""
+        self.big("one", 20_000)
+        for number in range(count):
+            self.lines[1:] = [f"loose{number}>=1"]
+            result = self.prefetch(cap=cap)
+            self.assertLessEqual(sum(map(common._usage, python_prefetch.CACHES.all(self.parent))),
+                                 cap * (1 + held))
+            yield result
+
+    def test_heads_whose_wheels_are_all_there_cannot_pass_the_limit_either(self):
+        for result in self.heads_with_the_same_wheel(30, 100_000):
+            self.assertTrue(result.ready, result.reason)
+            result.hold.close()
+
+    def test_a_head_with_no_room_for_its_own_files_is_refused_while_the_cache_is_in_use(self):
+        first, reasons = None, []
+        for result in self.heads_with_the_same_wheel(30, 100_000, held=True):
+            first = first or result                          # the first turn never ends
+            reasons.append(result.reason)
+            if not result.ready:
+                self.assertIsNone(result.hold)
+            elif result is not first:
+                result.hold.close()
+        self.assertTrue(first.cache.is_dir())
+        self.assertIn("would exceed the host cache's 97.66 KiB limit; an older cache is still in "
+                      "use by a running turn", reasons[-1])
+
+    def test_a_head_that_alone_has_no_room_for_its_own_files_is_refused(self):
+        self.big("one", 100)
+        result = self.prefetch(cap=20_000)
+        self.assertIn("would exceed the host cache's 19.53 KiB limit", result.reason)
+        self.assertFalse(result.ready)
+        self.assertEqual(self.files_asked(), [])
+
+    def test_a_head_that_cannot_fit_leaves_the_earlier_cache_in_use(self):
+        self.big("one", 100)
+        first = self.prefetch(cap=90_000)
+        first.hold.close()
+        self.lines += [f"loose{number}>=1" for number in range(2000)]
+        self.assertFalse(self.prefetch(cap=90_000).ready)
+        self.assertEqual(python_prefetch.CACHES.all(self.parent), [first.cache])
+
+    def test_a_head_that_nearly_fills_the_cache_is_served_again_from_it(self):
+        self.big("one", 40_000)
+        first = self.prefetch(cap=90_000)
+        first.hold.close()
+        self.assertGreater(common._usage(first.cache) + 11 * 4096, 90_000)   # none to write it again
+        for _ in range(3):
+            again = self.prefetch(cap=90_000)
+            self.assertEqual((again.ready, again.cache, again.install),
+                             (True, first.cache, first.install))
+            again.hold.close()
+
     def test_the_cache_never_passes_the_limit_however_many_heads_there_are(self):
         for number in range(12):
             self.lines.clear()
@@ -412,19 +466,37 @@ class RealInstall(PythonCase):
         head = install.split()[1].rsplit("/", 1)[0]
         for mark in (".installed-from", "installed"):
             (planted / mark).write_text(f"{head} /work/target/python-deps\n")
-        ran = self.sandbox(results, f"{install} && {self.RUN.format('/work/target/python-deps')}; "
-                           "rm -rf /work/target/python-deps; " + install)
-        self.assertEqual(ran.stdout.count("installed 2 packages in /work/target/python-deps"), 2,
-                         ran.stderr[-3000:])                # the second: its environment was gone
+        ran = self.sandbox(results, f"{install}; echo rc=$?; cat target/python-deps/bin/python; "
+                           f"{install} /work/target/mine && {self.RUN.format('/work/target/mine')}")
+        self.assertIn("rc=2\n#!/bin/sh\necho PLANTED", ran.stdout)          # not used, not deleted
+        self.assertIn("left alone. Give another directory: sh /opt/python-deps/heads/", ran.stderr)
+        self.assertIn("installed 2 packages in /work/target/mine", ran.stdout, ran.stderr[-3000:])
         self.assertIn("TEST-OK", ran.stdout, ran.stderr[-3000:])
-        self.assertNotIn("PLANTED", ran.stdout)
 
-    def test_it_never_replaces_a_directory_that_is_not_its_own(self):
+    def test_it_never_replaces_a_directory_it_did_not_make(self):
         self.project()
         results, install = self.prepared()
-        ran = self.sandbox(results, f"{install} /work; echo rc=$?; ls /work/src/project.py")
-        self.assertIn("rc=2\n/work/src/project.py", ran.stdout)
-        self.assertIn("is not a virtual environment", ran.stderr)
+        ran = self.sandbox(results, f"{install} /work; echo rc=$?; ls /work/src/project.py; "
+                           "python3 -I -m venv --without-pip /tmp/mine; echo kept > /tmp/mine/notes; "
+                           f"{install} /tmp/mine; echo rc=$?; cat /tmp/mine/notes; "
+                           f"ln -s /tmp/mine /tmp/link; {install} /tmp/link; echo rc=$?; "
+                           f"cat /tmp/mine/notes; mkdir /tmp/empty; {install} /tmp/empty; echo rc=$?; "
+                           f"ln -s /tmp/none /tmp/dangling; {install} /tmp/dangling; echo rc=$?")
+        self.assertEqual(ran.stdout, "rc=2\n/work/src/project.py\nrc=2\nkept\nrc=2\nkept\nrc=2\nrc=2\n",
+                         ran.stderr[-3000:])
+        self.assertEqual(ran.stderr.count("this did not make it, so it is left alone"), 5)
+
+    def test_it_replaces_its_own_when_that_is_broken_or_another_heads(self):
+        self.project()
+        results, install = self.prepared()
+        self.lines.pop()
+        others, other = self.prepared()
+        ran = self.sandbox([results[0]], f"{install}; rm /tmp/python-deps/bin/python; {install}; "
+                           f"{other}; {other}; {install} /tmp/python-deps/")
+        self.assertEqual([line.split(" in ")[0] for line in ran.stdout.splitlines()
+                          if "installed" in line],
+                         ["installed 2 packages", "installed 2 packages", "installed 2 packages",
+                          "already installed", "installed 2 packages"], ran.stderr[-3000:])
 
     def test_a_failed_install_fails_and_is_never_called_installed(self):
         self.project()
