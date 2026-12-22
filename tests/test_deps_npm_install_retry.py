@@ -109,6 +109,25 @@ class Retry(unittest.TestCase):
         self.work.chmod(0o555)
         self.test_a_failure_every_time_is_never_called_installed()
 
+    def test_a_copy_that_failed_part_way_is_never_called_installed(self):
+        # Review of #3364, round 4: ``cp`` stops on an unreadable file, after copying a
+        # node_modules that holds a mark of its own; the copy is not installed, then or later.
+        self.work.chmod(0o755)
+        (self.work / "node_modules").mkdir()
+        (self.work / "node_modules" / ".diaktoros-installed").touch()
+        unreadable = self.work / "unreadable"
+        unreadable.write_text("x")
+        unreadable.chmod(0)
+        self.addCleanup(unreadable.chmod, 0o644)
+        self.work.chmod(0o555)
+        for _ in range(2):
+            ran = self.install()
+            self.assertNotEqual(ran.returncode, 0)
+            self.assertIn("Permission denied", ran.stderr)
+            self.assertNotIn("installed in", ran.stdout)
+        unreadable.chmod(0o644)
+        self.assertIn(f"installed in {self.target}/npm-work", self.install().stdout)
+
     def test_a_failure_every_time_is_never_called_installed(self):
         self.fails.touch()
         for _ in range(2):
