@@ -92,7 +92,7 @@ class LedgerClosedRows(unittest.TestCase):
         self.assertEqual([(r["pr"], r["state"]) for r in rows], [(7, "failed")])
         self.assertIn("fixer #7 @ aaaaaaa failed", text)
         # Counted from their own uncapped read: every closed row, past the cap too.
-        self.assertIn(f"{views.RUNS_CAP + 5} waiting turn(s) on closed PRs, history (#100, ",
+        self.assertIn(f"{views.RUNS_CAP + 5} waiting turn(s) on closed PRs or issues, history (#100, ",
                       text)
         self.assertNotIn("more:", text)
 
@@ -134,7 +134,7 @@ class LedgerClosedRows(unittest.TestCase):
                              ["failed"])
         rows, text = self.printed()
         self.assertEqual([r["pr"] for r in rows], [7, 8])
-        self.assertIn(f"{views.RUNS_CAP + 5} waiting turn(s) on closed PRs, history", text)
+        self.assertIn(f"{views.RUNS_CAP + 5} waiting turn(s) on closed PRs or issues, history", text)
 
     def test_closed_sql_and_closed_history_agree_over_a_table_of_rows(self):
         at = self.clock + 1000

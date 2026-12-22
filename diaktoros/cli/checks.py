@@ -376,7 +376,8 @@ def add_selftest(sub) -> None:  # noqa: ANN001
     """The ``selftest`` subcommand's parser, registered by ``cli.register_cli`` (#676)."""
     check = sub.add_parser("selftest", help="Verify the live isolated path step by step "
                                             "(runtime, bwrap, model, identities, broker, ledger); "
-                                            "reads only from GitHub unless --ping is set")
+                                            "writes nothing to GitHub unless --ping is set (an App "
+                                            "identity still POSTs to mint its token)")
     check.add_argument("--loop", required=True,
                        help="loop id (its config file name; `list` shows them)")
     check.add_argument("--pr", type=int, help="dry-run the reviewer write authorization on this PR")

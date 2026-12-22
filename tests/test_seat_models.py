@@ -949,6 +949,71 @@ class ReaderChain(Base):
         self.assertIn("diaktoros-runtime.json", checks["model:reviewer"].fix)
         self.assertNotIn("set a supported provider", checks["model:reviewer"].fix)
 
+    def no_reader(self, **legacy) -> dict:
+        """Neither YAML reader, a YAML reviewer profile, and the runtime ``legacy`` adds."""
+        for reader in ("yaml", "ruamel"):
+            block_reader(self.root / "hermes-agent", reader)
+        write_yaml_profile(self.home, "rev",
+                           {"default": "vendor/rev-model", "provider": "openrouter"})
+        return {**self.settings, **legacy}
+
+    def legacy(self, key_file: str = "") -> dict:
+        return {"model": "legacy-model", "upstream": "https://legacy.test/v1/chat/completions",
+                "key_file": key_file or self.key_file("legacy.key", "LEGACY-KEY-5555")}
+
+    def test_with_a_legacy_fallback_doctor_predicts_what_the_resolver_picks(self):
+        settings = self.no_reader(**self.legacy())
+        status, detail, fix, wire = seat_model.describe_seat_wire(self.loop, "reviewer", settings)
+        self.assertEqual(seat_model.resolve_seat(self.loop, "reviewer", settings).origin,
+                         "legacy")
+        self.assertEqual((status, wire["provider"]), ("warn", "legacy"))
+        self.assertIn("no YAML library", detail)
+        self.assertIn("LEGACY runtime model legacy-model", detail)
+        self.assertNotIn("will be held", detail)
+        self.assertIn("diaktoros-runtime.json", fix)
+        self.assertNotIn("set a supported provider", fix)
+
+    def test_without_a_fallback_the_turn_is_still_held(self):
+        status, detail, fix, wire = seat_model.describe_seat_wire(self.loop, "reviewer",
+                                                                  self.no_reader())
+        self.assertEqual((status, wire), ("fail", None))
+        self.assertIn("will be held", detail)
+        self.assertIn("diaktoros-runtime.json", fix)
+
+    def test_a_seat_override_and_a_readable_profile_still_come_first(self):
+        settings = self.no_reader(**self.legacy(), seats={"reviewer": {
+            "model": "o-model", "upstream": "https://o.test/v1/chat/completions",
+            "key_file": self.key_file("o.key", "OVERRIDE-KEY-4444")}})
+        self.assertEqual(seat_model.describe_seat_wire(self.loop, "reviewer", settings)[0], "ok")
+        self.assertEqual(seat_model.resolve_seat(self.loop, "reviewer", settings).origin,
+                         "override")
+        write_profile(self.home, "rev", {"default": "vendor/rev-model", "provider": "openrouter"},
+                      {"OPENROUTER_API_KEY": KEYS["rev"]})
+        settings = {**self.settings, **self.legacy()}
+        self.assertEqual(seat_model.describe_seat_wire(self.loop, "reviewer", settings)[0], "ok")
+        self.assertEqual(seat_model.resolve_seat(self.loop, "reviewer", settings).origin,
+                         "profile")
+
+    def test_the_prediction_never_reads_the_fallback_key(self):
+        settings = self.no_reader(**self.legacy(str(self.root / "absent.key")))
+        with mock.patch.object(seat_model, "_read_key_file",
+                               side_effect=AssertionError("read the key")):
+            status, detail, _fix, _wire = seat_model.describe_seat_wire(self.loop, "reviewer",
+                                                                        settings)
+        self.assertEqual(status, "warn")
+        self.assertIn("falls back", detail)
+        with self.assertRaises(seat_model.SeatModelError):
+            seat_model.resolve_seat(self.loop, "reviewer", settings)
+
+    def test_doctor_warns_on_the_fallback_and_keeps_the_venv_fix(self):
+        runtime = self.home / "diaktoros-runtime.json"
+        runtime.write_text(json.dumps(self.no_reader(**self.legacy())))
+        runtime.chmod(0o600)
+        check = {c.name: c for c in seat_checks.check_seat_models(self.loop)}["model:reviewer"]
+        self.assertEqual(check.status, doctor.UNKNOWN)
+        self.assertIn("LEGACY", check.detail)
+        self.assertIn("diaktoros-runtime.json", check.fix)
+
 
 class ProviderExtras(Base):
     """#118: a seat whose provider needs an optional Hermes extra (``anthropic`` for a Claude

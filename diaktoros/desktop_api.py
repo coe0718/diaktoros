@@ -697,8 +697,12 @@ def _with_retry(db, repo: str, runs: list[dict], loop: dict) -> list[dict]:
 
     The verdict is ``retry_action``'s — never a state the page matches on its own. A row with no
     ledger row behind it (or an unreadable ledger) carries ``eligible`` false with the reason,
-    so the page shows no button rather than a button that would fail.
+    so the page shows no button rather than a button that would fail. Each row is joined by its
+    ledger row ``id``, which the response does not carry: a short head is display only.
     """
+    ids = [run.get("id") for run in runs]
+    runs = [{key: value for key, value in run.items() if key != "id"} for run in runs]
+
     def without(reason: str) -> list[dict]:
         return [dict(run, retry={"eligible": False, "head": "", "reason": reason, "target": "head"})
                 for run in runs]
@@ -717,14 +721,14 @@ def _with_retry(db, repo: str, runs: list[dict], loop: dict) -> list[dict]:
         # A read that failed is not the same answer as a ledger that is not there, and neither
         # offers an action: the reason says which, so no row grows a button on a guess.
         return without("the retry state could not be read")
-    for run in out:
+    for run, run_id in zip(out, ids, strict=True):
         if not run["head"]:
             # A withheld head (``stats.recorded_head``) is not an identity to join on: every
             # malformed row would share '', and a retry could not be confirmed against it.
             run["retry"] = {"eligible": False, "head": "", "target": "head",
                             "reason": "the recorded head is not a valid commit id; no retry offered"}
             continue
-        entry = found.get((run["pr"], run["seat"], run["head"], run["state"]))
+        entry = found.get((run["pr"], run["seat"], run["head"], run["state"], run_id))
         if entry is not None:
             run["retry"] = {"eligible": bool(entry["eligible"]),
                             "head": str(entry["head"] or ""),

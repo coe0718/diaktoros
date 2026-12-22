@@ -98,9 +98,13 @@ class NpmLock:
 
     @property
     def scripts(self) -> tuple[NpmPackage, ...]:
-        """The packages, fetched or bundled, whose install scripts will not run."""
-        return tuple(package for package in self.packages + self.bundled
-                     if package.install_script)
+        """The packages, fetched or bundled, whose install scripts will not run: one per name
+        and version, though it is both fetched and bundled inside another (#3298)."""
+        listed: dict[tuple[str, str], NpmPackage] = {}
+        for package in self.packages + self.bundled:
+            if package.install_script:
+                listed.setdefault((package.name, package.version), package)
+        return tuple(listed.values())
 
 
 def tarball_url(name: str, version: str) -> str:

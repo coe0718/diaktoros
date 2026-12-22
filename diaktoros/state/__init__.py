@@ -223,6 +223,7 @@ WATCH_KEYS = {"last_run": str, "armed_since": float, "gate_failure_seen": float,
               # so a later sweep can tell that turn succeeding from it failing (#1959).
               **dict.fromkeys(("alerts", "gate_failure_covered", "github_alerts", "github_read",
                                "head_history", "heads", "open_prs", "quiet",
+                               "open_issues",           # open_issues.record (#2709)
                                "review_kicks", "stacked_wait", "stale_approvals",
                                "verdicts_delivered",    # watch_sweep_ingress.VERDICTS (#2966)
                                "retries_handed"),       # fix_retry.HANDED (#3101)
@@ -976,8 +977,13 @@ class LoopState(Breaches, FixAsks):
         return self.fix_holds().get(number)
 
     def fix_hold_set(self, number: int, pr: int) -> None:
+        """Record ``number``'s hold on ``pr``. Decided under the lock on a fresh read: when the
+        same mapping is already on disk nothing is written (#3325); the caller still goes on to
+        claim and post any outstanding notice."""
         with self.locked():
             data = {str(k): v for k, v in self.fix_holds().items()}
+            if data.get(str(number)) == pr:
+                return
             data[str(number)] = pr
             self._save_strict(self.dir / "held-fixes.json", data)
 
@@ -1159,8 +1165,14 @@ class LoopState(Breaches, FixAsks):
         return sorted({n for n in raw if type(n) is int}) if isinstance(raw, list) else []
 
     def dep_wait_set(self, issue: int) -> None:
+        """Record that ``issue`` waits for a prerequisite. Decided under the lock on a fresh
+        read: an issue already waiting writes nothing (#3325); the caller still goes on to
+        claim and post any outstanding notice."""
         with self.locked():
-            waits = set(self.dep_waits()) | {issue}
+            waits = set(self.dep_waits())
+            if issue in waits:
+                return
+            waits.add(issue)
             self._save_strict(self.dir / "dep-waits.json", sorted(waits))
 
     def dep_wait_drop(self, issue: int) -> None:

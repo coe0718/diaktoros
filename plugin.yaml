@@ -31,8 +31,8 @@ python_dependencies: []
 # Settings the operator can edit in the desktop (Capabilities → Plugins → Diaktoros). They are
 # the defaults a NEW loop starts from, and what `hermes dk apply --loop <id>` pushes onto
 # an existing one — a form that silently renumbered a running loop would be a nasty thing to debug.
-# Mirrored by diaktoros/config/settings_form.py SETTINGS_SCHEMA; the test suite asserts the two agree, because a
-# form that writes keys nothing reads is worse than no form at all.
+# GENERATED from diaktoros/config/settings_form.py SETTINGS_SCHEMA (#3311): edit the schema there, then
+# run `python3 tests/plugin_schema.py --write`. The test suite fails when this block was edited by hand.
 config_schema:
   cap:
     label: "Review cap (verdicts)"
@@ -146,32 +146,32 @@ config_schema:
     description: "Absolute path (~ allowed) to the file holding the adjudicator login's GitHub PAT — the path only, never the token itself. Must be your own mode-600 regular file, not shared with any other login. Blank = not set here"
   reviewer_app_id:
     label: "Reviewer's GitHub App id"
-    type: "str"
+    type: str
     default: ""
     description: "Positive ASCII decimal App id (at most 20 digits), paired with this seat's App key file and bot login. Blank pair = not set here. A complete pair selects App, never PAT."
   reviewer_app_key_file:
     label: "Reviewer's App key file (path only)"
-    type: "str"
+    type: str
     default: ""
     description: "Absolute path (~ allowed) to your mode-600 regular private-key file; the path only, never the key itself. Set with the App id. Blank pair = not set here."
   fixer_app_id:
     label: "Fixer's GitHub App id"
-    type: "str"
+    type: str
     default: ""
     description: "Positive ASCII decimal App id (at most 20 digits), paired with this seat's App key file and bot login. Blank pair = not set here. A complete pair selects App, never PAT."
   fixer_app_key_file:
     label: "Fixer's App key file (path only)"
-    type: "str"
+    type: str
     default: ""
     description: "Absolute path (~ allowed) to your mode-600 regular private-key file; the path only, never the key itself. Set with the App id. Blank pair = not set here."
   adjudicator_app_id:
     label: "Adjudicator's GitHub App id"
-    type: "str"
+    type: str
     default: ""
     description: "Positive ASCII decimal App id (at most 20 digits), paired with this seat's App key file and bot login. Blank pair = not set here. A complete pair selects App, never PAT."
   adjudicator_app_key_file:
     label: "Adjudicator's App key file (path only)"
-    type: "str"
+    type: str
     default: ""
     description: "Absolute path (~ allowed) to your mode-600 regular private-key file; the path only, never the key itself. Set with the App id. Blank pair = not set here."
   reviewer_max_steps:
@@ -199,11 +199,6 @@ config_schema:
     type: str
     default: ""
     description: "Tokens (in + out) the fixer, and issue fixes, may spend per local day, a whole number. Once spent, the next turn waits for midnight; a turn in flight is not killed. Blank = not set here: the loop keeps its own value (default: no budget)"
-  fix_daily_turns:
-    label: "Issue-fix daily cap (turns)"
-    type: str
-    default: ""
-    description: "Issue-fix turns per local day, 1-1000. Needs issue triage on for the loop; without triage.fix_label it is kept but inert. Blank = not set here: the loop keeps its own value or the default"
   auto_fix_labels:
     label: "Auto-fix labels (comma-separated)"
     type: str
@@ -214,6 +209,11 @@ config_schema:
     type: str
     default: ""
     description: "Automatic issue fixes per loop per local day, 1-1000 (default 25). Needs the loop's triage.auto_fix_labels. Blank = not set here: the loop keeps its own value or the default"
+  fix_daily_turns:
+    label: "Issue-fix daily cap (turns)"
+    type: str
+    default: ""
+    description: "Issue-fix turns per local day, 1-1000. Needs issue triage on for the loop; without triage.fix_label it is kept but inert. Blank = not set here: the loop keeps its own value or the default"
   review_only:
     label: "Review-only authors (comma-separated)"
     type: str
@@ -343,7 +343,7 @@ config_schema:
     label: "Where events arrive"
     type: str
     default: ""
-    description: "repo-hooks or app-webhook. Where the loop's GitHub events arrive: repo-hooks (the default) installs a repo hook per seat; app-webhook takes them from a GitHub App's own webhook (Ingress App below), so the loop needs no repo hooks and no PAT for them. Blank = not set here"
+    description: "repo-hooks, app-webhook or sweep. Where the loop's GitHub events arrive: repo-hooks (the default) installs a repo hook per seat; app-webhook takes them from a GitHub App's own webhook (Ingress App below), so the loop needs no repo hooks and no PAT for them; sweep has the watchdog's sweep deliver pull requests itself, so nothing has to reach this host from GitHub. Blank = not set here"
   ingress_app:
     label: "Ingress App"
     type: str
@@ -359,6 +359,11 @@ config_schema:
     type: bool
     default: false
     description: "On: a review waits while the head's checks are still running (up to an hour), then starts with their results. Off: it starts at once, and the reviewer sees whatever CI has finished so far."
+  fix_ci:
+    label: "Fix a failed CI check"
+    type: bool
+    default: false
+    description: "On: a failed required check on a fixer's PR becomes one fixer turn per head (needs unattended fixer pushes on). Off: a red check is only reported."
   ci_webhook:
     label: "Act on CI when it finishes"
     type: bool
@@ -374,11 +379,6 @@ config_schema:
     type: bool
     default: false
     description: "On: when the repository's branch protection or rulesets change, the base's protection is checked at once, and a notice names any required check the base no longer requires. Needs the reviewer's route and repo hook to carry branch_protection_rule and repository_ruleset (`hermes dk apply --hooks` after turning it on). Off: `hermes dk doctor` checks it."
-  fix_ci:
-    label: "Fix a failed CI check"
-    type: bool
-    default: false
-    description: "On: a failed required check on a fixer's PR becomes one fixer turn per head (needs unattended fixer pushes on). Off: a red check is only reported."
   fixer_scope_lock:
     label: "Hold fixes outside the findings' files"
     type: bool
