@@ -23,7 +23,7 @@ def dispose_retained(test, workspace, events, child, group, *, seconds=90, pause
 
     macOS can keep an image busy past one cleanup's retries, and the product then rightly retains
     it for a later sweep (#3345). So this sweeps again while that is the reason, for ``seconds``;
-    any other reason, or an image still busy then, fails the test. Only for a test's own tidying
+    any other reason, an image still busy then, or one removed only later fails the test. Only for a test's own tidying
     up: a test of what one cleanup does calls ``recover`` itself."""
     root = workspace.root
     (workspace.work / 'stop').touch()
@@ -38,21 +38,24 @@ def dispose_retained(test, workspace, events, child, group, *, seconds=90, pause
     deadline = time.monotonic() + seconds
     result = native_recovery.recover(root)
     while (result['status'] == 'retained' and 'Resource busy' in result['reason']
-           and time.monotonic() < deadline):
+           and time.monotonic() + pause < deadline):
         time.sleep(pause)
         result = native_recovery.recover(root)
+    late = time.monotonic() - deadline
     test.assertEqual(result, {'root': str(root), 'status': 'removed'})
+    test.assertLessEqual(late, 0, f'removed, but past the {seconds} seconds allowed')
 
 
 class DisposeRetained(unittest.TestCase):
     """``dispose_retained`` with a real receipt and image file, the disk commands simulated."""
-    def dispose(self, ejects):
+    def dispose(self, ejects, each=0):
         """Dispose of a retained turn whose detach attempts answer ``ejects`` in turn, the last
-        one from then on: None, or the error raised. ``took``: (detach calls, seconds waited)."""
+        one from then on: None, or the error raised. Each takes ``each`` seconds. ``took``: (detach calls, seconds waited)."""
         clock, calls = [0.0], []
 
         def detach(_workspace):
             calls.append(clock[0])
+            clock[0] += each
             error = ejects[min(len(calls), len(ejects)) - 1]
             if error is not None:
                 raise native_storage.StorageError(error)
@@ -84,7 +87,19 @@ class DisposeRetained(unittest.TestCase):
     def test_an_image_that_never_frees_fails_the_test_at_the_bound(self):
         with self.assertRaisesRegex(AssertionError, 'Resource busy'):
             self.dispose([self.BUSY])
-        self.assertEqual((self.left, self.took), (True, (19, 90.0)))
+        self.assertEqual((self.left, self.took), (True, (18, 85.0)))
+
+    def test_the_bound_counts_the_time_the_sweeps_take(self):
+        # One that would start past the bound does not, though it would find the image free.
+        with self.assertRaisesRegex(AssertionError, 'Resource busy'):
+            self.dispose([self.BUSY, None], each=89)
+        self.assertEqual((self.left, self.took), (True, (1, 89.0)))
+        # One that starts in time and ends past it is no pass either.
+        with self.assertRaisesRegex(AssertionError, 'removed, but past the 90 seconds allowed'):
+            self.dispose([self.BUSY, None], each=50)
+        self.assertEqual((self.left, self.took), (False, (2, 105.0)))
+        self.dispose([self.BUSY, None], each=40)
+        self.assertEqual((self.left, self.took), (False, (2, 85.0)))
 
     def test_any_other_reason_fails_at_once(self):
         with self.assertRaisesRegex(AssertionError, 'permission denied'):
