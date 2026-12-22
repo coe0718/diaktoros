@@ -256,7 +256,7 @@ DEFAULTS: dict = {
     "attribution": True,      # sign what the loop posts (#197); false turns footer and trailer off
     "review_after_ci": False,  # hold a review while the head's checks are still running (#241)
     "merge_check": "auto",     # post the diaktoros/review merge check: auto|on|off (#1163 M2b)
-    "ingress": "repo-hooks",   # where events arrive: repo-hooks|app-webhook (#1239)
+    "ingress": "repo-hooks",   # where events arrive: repo-hooks|app-webhook|sweep (#1239)
     "ingress_app": "",         # with app-webhook: the App whose webhook delivers (its bot login)
     "fix_ci": False,          # hand a red required check on a fixer's PR to the fixer (#306)
     "ci_webhook": False,      # act on a finished CI run when it lands, not at the sweep (#681)
