@@ -54,7 +54,8 @@ BOUNDARY = frozenset({python_lock.VCS, python_lock.URL, python_lock.LOCAL, pytho
 
 # Run by the seat, in the sandbox. `-I`: neither the checkout nor the seat's own code (PYTHONPATH)
 # can stand in for a module of venv or pip. `--isolated`: no pip setting from the
-# environment or a file. A directory that is not a virtual environment is never replaced. pip runs
+# environment or a file. A directory that is not a virtual environment is never replaced. The mark
+# that says it is installed is in /tmp, where the checkout cannot bring one along. pip runs
 # from the wheel Python carries, as ensurepip runs it, but without its TLS store: a distribution's
 # pip reads the system's certificates from /etc as it starts, and the sandbox has none (nor a
 # network to use them on).
@@ -65,13 +66,14 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 venv=${1:-@PLACE@}
 case $venv in /*) ;; *) venv=$(pwd)/$venv ;; esac
 how="run Python as: PYTHONPATH=/work:/work/src $venv/bin/python (for example -m pytest)"
-if [ "$(cat "$venv/.installed-from" 2>/dev/null)" = "$here" ]; then
+mark=/tmp/python-deps.installed
+if [ "$(cat "$mark" 2>/dev/null)" = "$here $venv" ] && [ -x "$venv/bin/python" ]; then
     echo "already installed in $venv"; echo "$how"; exit 0
 fi
 if [ -e "$venv" ] && [ ! -f "$venv/pyvenv.cfg" ]; then
     echo "$venv exists and is not a virtual environment: give another directory" >&2; exit 2
 fi
-rm -rf "$venv"
+rm -rf "$mark" "$venv"
 python3 -I -m venv --without-pip "$venv"
 "$venv/bin/python" -I - --isolated --disable-pip-version-check --no-input --no-cache-dir \
     install --no-index --find-links "$here/../../wheels" --require-hashes --no-deps \
@@ -82,7 +84,7 @@ sys.path.insert(0, pip)
 sys.modules["pip._vendor.truststore"] = None
 runpy.run_module("pip", run_name="__main__", alter_sys=True)
 PIP
-echo "$here" > "$venv/.installed-from"
+echo "$here $venv" > "$mark"
 echo "installed @COUNT@ packages in $venv"
 echo "$how"
 """

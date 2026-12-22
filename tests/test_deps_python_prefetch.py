@@ -400,6 +400,25 @@ class RealInstall(PythonCase):
         self.assertIn("TEST-OK", ran.stdout, ran.stderr[-3000:])
         self.assertIn("/tmp/mine/pyvenv.cfg", ran.stdout)
 
+    def test_a_checkout_cannot_bring_an_environment_that_counts_as_installed(self):
+        self.project()
+        planted = self.checkout / "target/python-deps"
+        (planted / "bin").mkdir(parents=True)
+        (planted / "pyvenv.cfg").write_text("")
+        (planted / "bin/python").write_text("#!/bin/sh\necho PLANTED\n")
+        (planted / "bin/python").chmod(0o755)
+        with mock.patch.object(contained, "SCRATCH_SIZE", 1000):     # a "large" head
+            results, install = self.prepared()
+        head = install.split()[1].rsplit("/", 1)[0]
+        for mark in (".installed-from", "installed"):
+            (planted / mark).write_text(f"{head} /work/target/python-deps\n")
+        ran = self.sandbox(results, f"{install} && {self.RUN.format('/work/target/python-deps')}; "
+                           "rm -rf /work/target/python-deps; " + install)
+        self.assertEqual(ran.stdout.count("installed 2 packages in /work/target/python-deps"), 2,
+                         ran.stderr[-3000:])                # the second: its environment was gone
+        self.assertIn("TEST-OK", ran.stdout, ran.stderr[-3000:])
+        self.assertNotIn("PLANTED", ran.stdout)
+
     def test_it_never_replaces_a_directory_that_is_not_its_own(self):
         self.project()
         results, install = self.prepared()
