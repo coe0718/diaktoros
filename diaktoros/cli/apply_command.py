@@ -442,6 +442,11 @@ def _identity_refusal(args, loop: dict, updated: dict) -> bool:
     return False
 
 
+def _own_concurrency(loop: dict, seat: str) -> bool:
+    """Whether ``seat`` carries its own concurrency rather than the loop default's."""
+    return ((loop.get("seats") or {}).get(seat) or {}).get("concurrency") not in (None, "")
+
+
 def _form_changes(loop: dict, updated: dict) -> list:
     """``(name, was, now)`` for each setting the form moves, identities aside."""
     changes = []
@@ -464,6 +469,15 @@ def _form_changes(loop: dict, updated: dict) -> list:
     for seat in ("reviewer", "fixer", "shadow", "triage"):
         was, now = config.seat_concurrency(loop, seat), config.seat_concurrency(updated, seat)
         if was != now:
+            changes.append((f"{seat} concurrency", was, now))
+    # A working seat that only moves between its own value and the loop default is a change too:
+    # it decides what a later default does, so the plan shows it and the write keeps it.
+    for seat in ("reviewer", "fixer"):
+        own = [_own_concurrency(cfg, seat) for cfg in (loop, updated)]
+        if own[0] != own[1] and not any(name == f"{seat} concurrency" for name, *_ in changes):
+            was, now = (f"{config.seat_concurrency(cfg, seat)} "
+                        f"({'its own' if pin else 'loop default'})"
+                        for cfg, pin in zip((loop, updated), own, strict=True))
             changes.append((f"{seat} concurrency", was, now))
 
     for seat in ("reviewer", "fixer"):

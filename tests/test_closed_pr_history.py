@@ -83,7 +83,7 @@ class ClosedPrHistory(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             cli.operations._print_ledger_runs(self.loop, None, "", limit=10)
         text = out.getvalue()
-        self.assertIn("1 failed turn(s) on closed PRs, history (#7)", text)
+        self.assertIn("1 failed turn(s) on closed PRs or issues, history (#7)", text)
         self.assertIn("reviewer #8", text)
         self.assertNotIn("reviewer #7", text)
         self.assertEqual(self.states(), {7: "failed", 8: "failed"})      # rows untouched
@@ -143,9 +143,10 @@ class ClosedPrHistory(unittest.TestCase):
 
     def test_report_counts_do_not_change(self):
         from diaktoros import stats
-        before = stats.collect(self.loop, self.db, 0, False, now=1.0)
+        until = time.time() + 3600      # after the turns: the window is honored (#3310)
+        before = stats.collect(self.loop, self.db, 0, False, now=until)
         self.listing([8])
-        after = stats.collect(self.loop, self.db, 0, False, now=1.0)
+        after = stats.collect(self.loop, self.db, 0, False, now=until)
         self.assertEqual(before, after)
         self.assertEqual(sum(d["states"].get("failed", 0)
                              for d in before["turns"].values()), 2)

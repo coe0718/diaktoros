@@ -165,7 +165,7 @@ class LedgerAttention(unittest.TestCase):
         watch["open_prs"] = {"at": time.time(), "numbers": [8]}
         st.watch_save(watch)
         self.assertEqual(self.check_ledger(), "1 run(s) need a person in the ledger: 1 failed "
-                                              "(1 on closed PRs not counted)")
+                                              "(1 on closed PRs or issues not counted)")
 
     def listing(self, numbers, age=0):
         st = state_mod.state_for(self.loop)
@@ -200,7 +200,7 @@ class LedgerAttention(unittest.TestCase):
         self.run_row(9, "reviewer", "uncertain", "worker lost")
         self.listing([])
         self.assertEqual(self.check_ledger(), "1 run(s) need a person in the ledger: 1 uncertain "
-                                              "(2 on closed PRs not counted)")
+                                              "(2 on closed PRs or issues not counted)")
         from diaktoros import desktop_api
         with mock.patch.object(run_supervisor, "production_ledger", return_value=self.db):
             self.assertEqual(desktop_api.pr_view("widgets", 7)["stuck"], [])
@@ -228,7 +228,7 @@ class LedgerAttention(unittest.TestCase):
         self.assertEqual([(r["pr"], r["state"]) for r in self.sup.status(REPO, listing=listing)],
                          [(7, "failed")])
         self.assertEqual(self.check_ledger(), f"1 run(s) need a person in the ledger: 1 failed "
-                                              f"({views.RUNS_CAP} on closed PRs not counted)")
+                                              f"({views.RUNS_CAP} on closed PRs or issues not counted)")
         self.clock = time.time() + 50
         self.run_row(8, "fixer", "failed", "conflict needs a person")   # after the listing
         self.assertIn("2 run(s) need a person in the ledger: 2 failed", self.check_ledger())

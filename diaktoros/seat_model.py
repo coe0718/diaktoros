@@ -920,7 +920,7 @@ def describe_seat_wire(loop: dict, seat: str,
                  "base_url": override["upstream"]})
     legacy = legacy_override(settings or {})
     problem = profile_problem(profile, seat)
-    reason = problem
+    reason, fix = problem, ""
     if not problem:
         try:
             answer = run_resolver(profile, "describe", settings)
@@ -948,10 +948,11 @@ def describe_seat_wire(loop: dict, seat: str,
         if answer.get("error"):
             reason = f"profile {profile}: {_redact(answer['error'])}"
             if str(answer.get("kind") or "") == "interpreter":
-                return ("fail", f"{reason}; the {seat} turn will be held",
-                        "name a venv with Hermes's own dependencies in "
-                        f"{config.host_path('runtime')} — the interpreter the host "
-                        "picked cannot read YAML at all (docs/configuration.md)", None)
+                fix = ("name a venv with Hermes's own dependencies in "
+                       f"{config.host_path('runtime')} — the interpreter the host "
+                       "picked cannot read YAML at all (docs/configuration.md)")
+                if legacy is None:
+                    return ("fail", f"{reason}; the {seat} turn will be held", fix, None)
         elif requested in ("", "auto"):
             reason = f"profile {profile} names no model.provider"
         elif unavailable == "missing":
@@ -998,8 +999,7 @@ def describe_seat_wire(loop: dict, seat: str,
             detail = (f"profile {profile}: {requested} / {model}"
                       + (f" via {urlsplit(shown).hostname}" if shown else "")
                       + f" [{mode}, {label}]")
-            # What the turn will think at (#874): the profile's agent.reasoning_effort, which the
-            # sandbox's Hermes config carries.
+            # The turn thinks at the profile's agent.reasoning_effort (the sandbox's config).
             effort = str(answer.get("effort") or "")
             if effort and effort not in REASONING_EFFORTS:
                 return ("fail", f"{detail}: agent.reasoning_effort {effort!r} is not one Hermes "
@@ -1014,8 +1014,8 @@ def describe_seat_wire(loop: dict, seat: str,
             return ("ok", detail + " (the configured model, not necessarily the one a turn "
                                    "resolves; credential and resolved model checked by selftest)",
                     "", wire)
-    fix = (f"set a supported provider in profile {profile or '<name>'} (see `docs/configuration.md`), "
-           f"or add seats.{seat} to the runtime file")
+    fix = fix or (f"set a supported provider in profile {profile or '<name>'} (see "
+                  f"`docs/configuration.md`), or add seats.{seat} to the runtime file")
     if legacy is not None:
         return ("warn", f"{reason}; falls back to the LEGACY runtime model {legacy['model']} "
                         "(every such seat shares it)", fix,

@@ -364,6 +364,12 @@ def _head_runs(loop: dict, pr: int, head: str | None) -> list[dict]:
     return views.split_history(rows, loop)[0]
 
 
+def _kind(row: dict) -> str:
+    """What a run's number names: an issue for the issue seats (#2709), else a PR."""
+    from ..run_supervisor import ISSUE_SEATS
+    return "issue" if row.get("seat") in ISSUE_SEATS else "PR"
+
+
 def _print_held(loop: dict, pr: int, report: dict) -> None:
     """``explain``'s blocked: and next: lines, from the report's guards and the current head's
     ledgered turns (``_head_runs``)."""
@@ -429,14 +435,14 @@ def _print_ledger_runs(loop: dict, pr: int | None, prefix: str, limit: int) -> l
     if history:
         if pr is None:
             kinds = ", ".join(f"{count} {kind}" for kind, count in views.attention_counts(history).items())
-            print(f"{prefix}{kinds} turn(s) on closed PRs, history "
+            print(f"{prefix}{kinds} turn(s) on closed PRs or issues, history "
                   f"(#{', #'.join(str(n) for n in sorted({r['pr'] for r in history}))}): nothing "
                   "to re-arm")
         else:
             for row in history:
                 print(f"{prefix}{row['seat']} #{row['pr']} @ {str(row['head'])[:7]} {row['state']} — "
-                      f"{row['error'] or 'no reason recorded'}; PR #{pr} is not open (merged or "
-                      "closed): history, nothing to re-arm")
+                      f"{row['error'] or 'no reason recorded'}; {_kind(row)} #{pr} is not open "
+                      "(merged or closed): history, nothing to re-arm")
     if listing is None and any(r["state"] != "uncertain" for r in rows):
         print(f"{prefix}note: no fresh open-PR listing from the watchdog — whether these PRs are "
               "still open is unknown")

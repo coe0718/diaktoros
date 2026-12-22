@@ -49,6 +49,7 @@ from diaktoros import fix_rescue  # noqa: E402
 from diaktoros import fix_retry  # noqa: E402
 from diaktoros import merge_check  # noqa: E402
 from diaktoros import merge_only  # noqa: E402
+from diaktoros import open_issues  # noqa: E402
 from diaktoros import watch_quiet  # noqa: E402
 from diaktoros import watch_sweep_ingress  # noqa: E402
 from diaktoros import push_settle  # noqa: E402
@@ -268,6 +269,7 @@ def _sweep_loop_locked(loop: dict, st: state_mod.LoopState, lines: list[str]) ->
     if watch_quiet.quiet(c):              # #2991: nothing a sweep acts on has changed
         c.watch["last_run"] = now_iso()
         c.watch["open_prs"] = {"at": c.now, "numbers": sorted(p["number"] for p in c.prs)}
+        open_issues.record(loop, c.watch, c.now)       # #2709: closed issues' runs leave the views
         c.finish_reads()
         st.watch_save(c.watch)
         log(f"{loop['id']}: quiet pass ({len(c.prs)} open PRs unchanged)")
@@ -453,6 +455,9 @@ def _recover(c: _Sweep) -> None:
                      f"{type(exc).__name__}: {exc}")
     watch_stacked.reconcile_stacked(loop, st, c.watch, prs, lines)
     watch_stacked.retry_fresh_reviews(loop, st, prs, lines, since=c.now)
+    # After the recovery, on its own budget out of what the sweep can spare (#2709, #3307 F2):
+    # closed issues' runs leave the views.
+    open_issues.record(loop, c.watch, c.now)
 
 
 def _observe_heads(c: _Sweep) -> None:
