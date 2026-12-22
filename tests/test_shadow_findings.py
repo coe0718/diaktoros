@@ -135,8 +135,9 @@ class Retention(unittest.TestCase):
             gate.shadows.enqueue_shadow(loop, supervisor, 7, ts.HEAD)
         self.assertTrue(held)                                          # the hold agrees
         self.assertEqual(st.shadow_findings_get(1000, ts.HEAD), {})   # the oldest: not evicted
-        self.assertEqual(st.shadow_findings_get(7, ts.HEAD), {})
-        supervisor.submit.assert_called_once()                        # the shadow is still queued
+        # Whether #7's row is there is unknown too, so no snapshot is taken on a guess (#3341).
+        self.assertIsNone(st.shadow_findings_get(7, ts.HEAD))
+        supervisor.submit.assert_not_called()
 
     def test_a_dangling_ledger_symlink_evicts_nothing_and_an_absent_ledger_evicts(self):
         # #3329 review F5: a dangling symlink at the ledger path exists but cannot be read;
@@ -155,7 +156,7 @@ class Retention(unittest.TestCase):
                 gate.shadows.shadow_open_heads("acme/widgets")
             gate.shadows.enqueue_shadow(loop, mock.Mock(), 7, ts.HEAD)
         self.assertEqual(st.shadow_findings_get(1000, ts.HEAD), {})   # the oldest: not evicted
-        self.assertEqual(st.shadow_findings_get(7, ts.HEAD), {})
+        self.assertIsNone(st.shadow_findings_get(7, ts.HEAD))         # its row unknown (#3341)
         link.unlink()                                  # nothing at the path: no open runs
         with mock.patch("diaktoros.run_supervisor.production_ledger", return_value=link):
             self.assertEqual(gate.shadows.shadow_open_heads("acme/widgets"), set())
