@@ -14,12 +14,14 @@ import threading
 import unittest
 from unittest import mock
 
-from diaktoros import broker, gh, native_backend, review_receipt, runtime_detect, trusted_fetch
+from diaktoros import broker, gh, native_backend, native_recovery, native_storage, review_receipt
+from diaktoros import runtime_detect, trusted_fetch
 from diaktoros import trusted_turn
 from diaktoros.state import ledger
 from diaktoros.broker.ipc import RunScope
 from diaktoros.inference_proxy import PATH
 from diaktoros.run_supervisor import Supervisor
+import test_native_recovery
 
 SOURCE = _home_guard.HERMES_AGENT_SOURCE
 HEAD = 'a' * 40
@@ -34,6 +36,87 @@ def github(stack: ExitStack, api) -> None:
     and the PR's file list the broker's Interactions check (#538) reads on a review."""
     stack.enter_context(mock.patch.object(gh, 'api', side_effect=_ci_green.green(api)))
     stack.enter_context(mock.patch.object(gh, 'pr_files_read', return_value=(PR_FILES, '')))
+
+
+def no_storage_left(test, volumes: Path) -> None:
+    """Nothing of the turn's is left under ``volumes``. The one thing that may be there at first is
+    an image the turn's own cleanup kept, its processes proven gone, because macOS had it busy
+    (#3359): that one must free within ``sweep_while_busy``'s bound."""
+    for root in sorted(volumes.iterdir()):
+        with native_recovery.Record(root) as receipt:
+            kept = receipt.read()
+        test.assertIs(kept.get('cleanup_pending'), True, f'{root} left with no cleanup pending')
+        test.assertIn('Resource busy', kept['last_cleanup_error'])
+        test_native_recovery.sweep_while_busy(test, root)
+    test.assertEqual(list(volumes.iterdir()), [])
+
+
+class StorageLeft(unittest.TestCase):
+    """``no_storage_left`` with real receipts and image files, on any platform: the disk commands
+    and the clock are simulated."""
+    BUSY = 'hdiutil failed: hdiutil: couldn\'t eject "disk4" - Resource busy'
+
+    def left(self, ejects, *, kept=BUSY, state='drained'):
+        """Check a turn that left one volume, ``kept`` by its own cleanup for that reason (None:
+        not kept by it at all), whose later detach attempts answer ``ejects`` in turn, the last
+        from then on. How many there were."""
+        clock, calls = [0.0], []
+
+        def detach(_workspace):
+            calls.append(clock[0])
+            error = ejects[min(len(calls), len(ejects)) - 1]
+            if error is not None:
+                raise native_storage.StorageError(error)
+        fake_time = SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda s:
+                                    clock.__setitem__(0, clock[0] + s))
+        with tempfile.TemporaryDirectory() as directory:
+            self.volumes = Path(directory).resolve()
+            root = self.volumes / 'dk-volume-owned'
+            root.mkdir(mode=0o700)
+            test_native_recovery.RecoveryValidation.fixture(self, root)
+            with native_recovery.Record(root) as receipt:
+                receipt.update(state)
+                if kept is not None:
+                    receipt.defer_cleanup(native_storage.StorageError(kept))
+            with mock.patch.object(native_storage.Workspace, '_detach_owned', detach), \
+                    mock.patch.object(native_storage.Workspace, '_verify_detached'), \
+                    mock.patch.object(test_native_recovery, 'time', fake_time):
+                try:
+                    no_storage_left(self, self.volumes)
+                finally:
+                    self.calls, self.remains = len(calls), root.exists()
+
+    def test_nothing_left_or_an_image_that_frees_in_time_passes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            no_storage_left(self, Path(directory))
+        for ejects, calls in (([None], 1), ([self.BUSY, self.BUSY, None], 3)):
+            with self.subTest(calls=calls):
+                self.left(ejects)
+                self.assertEqual((self.calls, self.remains), (calls, False))
+
+    def test_an_image_that_never_frees_fails(self):
+        with self.assertRaisesRegex(AssertionError, 'Resource busy'):
+            self.left([self.BUSY])
+        self.assertEqual((self.calls, self.remains), (18, True))
+
+    def test_anything_else_left_behind_fails_and_is_not_swept(self):
+        for name, given, why in (
+                ('kept for another reason', {'kept': 'permission denied'}, 'permission denied'),
+                ('not kept by the cleanup', {'kept': None}, 'no cleanup pending'),
+                ('a turn not proven ended', {'kept': None, 'state': 'running'}, 'no cleanup pending')):
+            with self.subTest(name):
+                with self.assertRaisesRegex(AssertionError, why):
+                    self.left([None], **given)
+                self.assertEqual((self.calls, self.remains), (0, True))
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / 'dk-volume-foreign').mkdir(mode=0o700)
+            with self.assertRaises((OSError, native_recovery.RecoveryError)):
+                no_storage_left(self, Path(directory))
+
+    def test_another_reason_after_a_busy_one_fails_at_once(self):
+        with self.assertRaisesRegex(AssertionError, 'permission denied'):
+            self.left([self.BUSY, 'permission denied', None])
+        self.assertEqual((self.calls, self.remains), (2, True))
 
 
 class NativeProduction(unittest.TestCase):
@@ -168,7 +251,7 @@ class NativeProduction(unittest.TestCase):
             self.assertEqual(t.writes[0][1]['commit_id'], HEAD)
             self.assertEqual(t.writes[0][2], 'reviewer')
             self.assertIn('PRODUCTION_NATIVE_DONE', observed['stdout'])
-            self.assertFalse(any((t.root / 'native-cleanup/volumes').iterdir()))
+            no_storage_left(self, t.root / 'native-cleanup/volumes')
 
 
 if __name__ == '__main__':

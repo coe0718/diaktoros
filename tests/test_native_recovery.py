@@ -18,13 +18,28 @@ from unittest import mock
 from diaktoros import contained, native_lifecycle, native_recovery, native_storage, run_supervisor, seatbelt
 
 
-def dispose_retained(test, workspace, events, child, group, *, seconds=90, pause=5):
-    """End a test's own retained turn, prove it ended, and remove its storage.
+def sweep_while_busy(test, root, *, seconds=90, pause=5):
+    """Remove one turn's storage, sweeping again for ``seconds`` while macOS keeps its image busy.
 
     macOS can keep an image busy past one cleanup's retries, and the product then rightly retains
-    it for a later sweep (#3345). So this sweeps again while that is the reason, for ``seconds``;
-    any other reason, an image still busy then, or one removed only later fails the test. Only for a test's own tidying
-    up: a test of what one cleanup does calls ``recover`` itself."""
+    it for a later sweep (#3345). Any other reason, an image still busy then, or one removed only
+    later fails the test."""
+    deadline = time.monotonic() + seconds
+    result = native_recovery.recover(root)
+    while (result['status'] == 'retained' and 'Resource busy' in result['reason']
+           and time.monotonic() + pause < deadline):
+        time.sleep(pause)
+        result = native_recovery.recover(root)
+    late = time.monotonic() - deadline
+    test.assertEqual(result, {'root': str(root), 'status': 'removed'})
+    test.assertLessEqual(late, 0, f'removed, but past the {seconds} seconds allowed')
+
+
+def dispose_retained(test, workspace, events, child, group):
+    """End a test's own retained turn, prove it ended, and remove its storage.
+
+    A busy image is swept again for a bounded time (``sweep_while_busy``). Only for a test's own
+    tidying up: a test of what one cleanup does calls ``recover`` itself."""
     root = workspace.root
     (workspace.work / 'stop').touch()
     test.assertTrue(any(event.ident == child for event in events.control(None, 1, 20)))
@@ -35,15 +50,7 @@ def dispose_retained(test, workspace, events, child, group, *, seconds=90, pause
                      f'fixture still owns retained storage at {root}')
     with native_recovery.Record(root) as receipt:
         receipt.update('drained', cause='test_fixture_exit_proof')
-    deadline = time.monotonic() + seconds
-    result = native_recovery.recover(root)
-    while (result['status'] == 'retained' and 'Resource busy' in result['reason']
-           and time.monotonic() + pause < deadline):
-        time.sleep(pause)
-        result = native_recovery.recover(root)
-    late = time.monotonic() - deadline
-    test.assertEqual(result, {'root': str(root), 'status': 'removed'})
-    test.assertLessEqual(late, 0, f'removed, but past the {seconds} seconds allowed')
+    sweep_while_busy(test, root)
 
 
 class DisposeRetained(unittest.TestCase):
