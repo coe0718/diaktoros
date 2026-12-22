@@ -16,7 +16,7 @@ from .. import doctor, gh, pr_refs
 from .operations import _one_loop
 
 PR_LIST_MAX = 20
-_INNER_REF = re.compile(r"\s*\(#\d+\)")
+_INNER_REF = re.compile(r"\s*\(#\d+(?:, #\d+)*\)")      # a batch's names several
 
 
 def merged_prs(commits) -> list[tuple[int, str]]:

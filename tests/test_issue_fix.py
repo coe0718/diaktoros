@@ -928,6 +928,7 @@ class BrokerWrite(Base):
         self.assertEqual(pr[0], f"/repos/{REPO}/pulls")
         self.assertEqual((pr[1]["head"], pr[1]["base"]), ("diaktoros/issue-12", "main"))
         self.assertIn("Fixes #12", pr[1]["body"])
+        self.assertEqual(pr[1]["title"], "Fix the README typo (#12)")
         self.assertEqual(request, (f"/repos/{REPO}/pulls/40/requested_reviewers",
                                    {"reviewers": ["review"]}))
         result = self.sup.issue_fix_result(self.run_id)

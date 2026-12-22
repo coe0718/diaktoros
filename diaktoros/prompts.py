@@ -554,8 +554,8 @@ What to do:
    once the fix and its tests are done; a turn that runs out of time publishes nothing.
 
 """ + code_rules("issue", "the PR description") + """2. When it is fixed, open the PR through the broker's `open_pr` command (below): name the files
-   you changed, a short commit message, a PR title, and a PR description file saying what you
-   changed and how you verified it. The host pushes your commit to a new branch `{branch}` from
+   you changed, a short commit message, a PR title (the host adds the issue number to it), and a
+   PR description file saying what you changed and how you verified it. The host pushes your commit to a new branch `{branch}` from
    `{head}`, opens the PR against `{base}` saying it fixes #{number}, and requests the review
    loop's reviewer. Name every file you changed, added or deleted; a large file goes as a diff.
    Name your reproduction test(s) with `--repro <module.Class.test_name>...` (unittest ids, e.g.
