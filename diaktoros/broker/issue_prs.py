@@ -58,13 +58,16 @@ def authorize_issue_fix(loop: dict, *, repo: str, number: int, plan_first: bool 
 
 ISSUE_PR_TITLE_MAX = 120               # the model's part; the host adds the issue numbers
 _REF_GROUP = re.compile(r"\s*\(\s*(#\d+(?:\s*,\s*#\d+)*)\s*\)")
+_CLOSING = ",.;:!?)]}"                  # needs no space before it
 
 
 def issue_pr_title(title: str, numbers) -> str:
     """``title`` ending in the issues it fixes, ``(#12)`` or a batch's ``(#12, #13)``: the host's
     numbers, never the model's. Those numbers leave any ``(#...)`` group the model wrote, so
     none is doubled; another issue's number in one stays, as does a mention in the sentence.
-    A group that goes leaves a space where text follows it at once, so no two words join."""
+    A group that goes leaves a space where text follows it at once, so no two words join: any
+    text but a space, closing punctuation or another such group (which spaces itself), so
+    markdown emphasis, a link or a bracket keeps its separator too (#3350)."""
     own = {str(n) for n in numbers}
 
     def others(group) -> str:
@@ -72,7 +75,10 @@ def issue_pr_title(title: str, numbers) -> str:
         if kept:
             return f" ({', '.join(f'#{n}' for n in kept)})"
         after = group.string[group.end():group.end() + 1]
-        return " " if after.isalnum() or after in ("`", '"', "'") else ""
+        if not after or after.isspace() or after in _CLOSING or _REF_GROUP.match(
+                group.string, group.end()):
+            return ""
+        return " "
     title = _REF_GROUP.sub(others, title).strip()
     return f"{title} ({', '.join(f'#{n}' for n in numbers)})".strip()
 

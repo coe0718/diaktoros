@@ -35,6 +35,16 @@ class Title(unittest.TestCase):
                 ("(#12)foo", [12], "foo (#12)"),
                 ("Fix (#12), then foo", [12], "Fix, then foo (#12)"),
                 ("Fix (#12, #9)foo", [12], "Fix (#9)foo (#12)"),
+                # #3350: markdown emphasis, a link or a bracket keeps its separator too.
+                ("Fix (#12)*one*", [12], "Fix *one* (#12)"),
+                ("Fix (#12)_one_", [12], "Fix _one_ (#12)"),
+                ("Fix (#12)[docs](u)", [12], "Fix [docs](u) (#12)"),
+                ("Fix (#12)(see)", [12], "Fix (see) (#12)"),
+                ("Fix (#12)-ish", [12], "Fix -ish (#12)"),
+                ("Fix (#12).", [12], "Fix. (#12)"),
+                ("Fix (#12)!", [12], "Fix! (#12)"),
+                ("(Fix (#12))", [12], "(Fix) (#12)"),
+                ("Fix (#12)(#9)foo", [12], "Fix (#9)foo (#12)"),
                 ("Fix #12: the typo", [12], "Fix #12: the typo (#12)"),
                 ("Fix the typo (#120)", [12], "Fix the typo (#120) (#12)"),
                 ("(#12)", [12], "(#12)")):
