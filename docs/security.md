@@ -55,6 +55,18 @@ Default tmpfs data caps are 2 GiB scratch and 8 GiB checkout/build target. `DIAK
 
 Repository export is an integrity check, not sanitization of source content. Any secret already committed to an accepted repository file is readable by the sandbox and may reach inference or a published body.
 
+### npm packages
+
+A head with a `package-lock.json` at its root gets its packages before the turn, so a seat can install them with no network:
+
+- **What the host does.** It reads the lockfile (version 2 or 3) as data. It fetches each package from `registry.npmjs.org` by name and version, never from a URL the lockfile gives, with no credentials, and keeps it only if its hash matches. It never runs npm, and never unpacks a package.
+- **What the seat does.** It runs the one install command its instructions name. That runs `npm ci --offline --ignore-scripts` against the host's copy of the lockfile, then puts the original back. The project's `.npmrc` cannot change where npm looks or turn install scripts on.
+- **Not served, with the reason given to the seat:** git, file and plain-HTTP sources; another registry's package with no hash of its own; a hash that does not match; a workspace link that leaves the repository; and anything past the prefetch's time limit or the cache's size limit. npm installs every required package or none, so one of these means no install. An optional package may be missing, and one meant for another operating system or processor is not fetched.
+- **Install scripts never run.** The seat is told which packages have one. A package that builds or downloads something in its script may not work.
+- **Not supported:** `npm-shrinkwrap.json`, yarn and pnpm lockfiles, a lockfile that is not at the root, and the experimental macOS sandbox.
+
+A seat that could not install is told so, and told that it is not by itself a finding.
+
 ## Scoped write policy
 
 The Unix socket identifies one host-created `RunScope`: repository, number, head, branch, role and host run metadata. The sandbox cannot supply a replacement URL, token, principal, reviewer or destination. Unknown request fields, wrong roles/operations, oversized frames and invalid payloads are refused. General REST frames are limited to 16 KiB and text bodies to 12 KiB; fixer/issue-fixer manifest frames have a separate 768-KiB ceiling (a diff of up to 512 KiB, base64-encoded).
@@ -245,7 +257,7 @@ Notice delivery uses durable claim-before-send. Explicit delivery failure may be
 - **Resource limits are partial:** Linux tmpfs `size=` bounds file data, not inode metadata, and its host-bound turn home is not quota-capped. The experimental native backend uses bounded APFS workspaces, including its turn home. Neither path fully bounds CPU/memory/process consumption. The code does not install a systemd cgroup policy, `MemoryMax` or `IOWeight`. Add outer resource controls if needed; do not claim they already exist.
 - **Secrets in readable inputs:** source filters are incomplete by design; reviewed files, venv packages and system mounts remain readable. Never stage live secrets there. Inference can transmit repository content to the chosen provider; broker bodies can publish content to GitHub.
 - **Semantic risk:** scoped destinations, hash checks and receipts cannot prove a model finding, fix, label or comment is correct. Prompt injection can affect content within permitted authority.
-- **Support limits:** exports leave out symlinks, submodules and `.gitmodules` (named as not exported) rather than failing the turn; dependency prefetch is Rust/crates.io-specific. Missing builds must be reported, not portrayed as verified. Root-base review receipts do not establish a verified stacked-parent chain.
+- **Support limits:** exports leave out symlinks, submodules and `.gitmodules` (named as not exported) rather than failing the turn; dependency prefetch covers crates.io (`Cargo.lock`) and the public npm registry (`package-lock.json`) only. Missing builds must be reported, not portrayed as verified. Root-base review receipts do not establish a verified stacked-parent chain.
 - **No automatic merge guarantee:** a review or adjudicator ruling is not a merge transaction. GitHub branch protection, token permissions and repository CI remain separate policies.
 - **Tests are evidence, not certification:** local-fake success does not establish live credential permissions, provider behavior, webhook reachability or an independent security audit. Scanner output is version/input-dependent; no fixed finding count is asserted here.
 

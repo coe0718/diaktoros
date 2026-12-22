@@ -36,7 +36,7 @@ is made of plain package-name characters; otherwise it is "an entry with an unus
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import json
 import os
 from pathlib import Path
@@ -86,6 +86,7 @@ class Refused:
     """An entry that will not be fetched: ``entry`` names it, ``reason`` says why."""
     entry: str
     reason: str
+    optional: bool = field(default=False, compare=False)      # npm installs without it
 
 
 @dataclass(frozen=True)
@@ -122,6 +123,46 @@ def read_lockfile_at(checkout: Path, *, max_bytes: int = MAX_LOCKFILE_BYTES) -> 
 
     The file is pull-request text: it is opened without following a link, must be a regular
     file, and is read only up to ``max_bytes``."""
+    data = _read_at(checkout, max_bytes)
+    return None if data is None else read_lockfile(data, checkout=checkout, max_bytes=max_bytes)
+
+
+def read_document_at(checkout: Path) -> tuple[dict, NpmLock]:
+    """``read_lockfile_at`` with the document it read, for ``install_copy``: one read of the
+    file, so both are of the same bytes. No lockfile is a ``LockfileRefused``."""
+    data = _read_at(checkout, MAX_LOCKFILE_BYTES)
+    if data is None:
+        raise LockfileRefused("the head has no package-lock.json")
+    lock = read_lockfile(data, checkout=checkout)
+    return json.loads(data), lock
+
+
+def install_copy(doc: dict, lock: NpmLock) -> bytes:
+    """The lockfile the sandbox installs from: ``doc`` with each of ``lock``'s packages at its
+    registry URL and with its one integrity, the shape ``npm ci --offline`` accepts for an
+    entry. Everything else about an entry stays. The v2 format's second listing
+    (``dependencies``) is left out: npm reads ``packages``, and it would still say the original."""
+    locked = {(p.name, p.version): p for p in lock.packages}
+    entries = {}
+    for key, entry in doc["packages"].items():
+        if (_under_node_modules(key) and isinstance(entry, dict)
+                and entry.get("link") is not True and entry.get("inBundle") is not True):
+            name = entry.get("name", key.rsplit("node_modules/", 1)[-1])
+            package = _locked(locked, name, entry.get("version"))
+            if package is not None:
+                entry = {**entry, "resolved": package.url}
+                if package.integrity is not None:
+                    entry["integrity"] = package.integrity
+        entries[key] = entry
+    copy = {key: value for key, value in doc.items() if key != "dependencies"}
+    return json.dumps({**copy, "lockfileVersion": 3, "packages": entries}, indent=2).encode()
+
+
+def _locked(locked: dict, name, version) -> NpmPackage | None:
+    return locked.get((name, version)) if isinstance(name, str) and isinstance(version, str) else None
+
+
+def _read_at(checkout: Path, max_bytes: int) -> bytes | None:
     try:
         fd = os.open(Path(checkout) / LOCKFILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
@@ -131,8 +172,7 @@ def read_lockfile_at(checkout: Path, *, max_bytes: int = MAX_LOCKFILE_BYTES) -> 
     with os.fdopen(fd, "rb") as handle:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise LockfileRefused("the lockfile is not a regular file")
-        data = handle.read(max_bytes + 1)
-    return read_lockfile(data, checkout=checkout, max_bytes=max_bytes)
+        return handle.read(max_bytes + 1)
 
 
 def read_lockfile(data: bytes, *, checkout: Path | None = None,
@@ -171,7 +211,8 @@ def _collect(entries: dict, checkout: Path | None) -> NpmLock:
             continue                        # the root and workspace folders: the project's own
         outcome = _entry(key, entry, entries, checkout)
         if isinstance(outcome, Refused):
-            refused.append(outcome)
+            refused.append(replace(outcome, optional=isinstance(entry, dict)
+                                   and entry.get("optional") is True))
         elif isinstance(outcome, _Bundled):
             bundled.setdefault((outcome.package.name, outcome.package.version), outcome.package)
         elif outcome is not None:
@@ -393,7 +434,7 @@ def fill_integrity(lock: NpmLock, lookup) -> NpmLock:
         except fetch.FetchRefused as why:
             refused.append(Refused(f"{package.name}@{package.version}",
                                    f"no integrity in the lockfile, and none from the registry: "
-                                   f"{why}"))
+                                   f"{why}", optional=package.optional))
             continue
         packages.append(replace(package, integrity=integrity))
     return NpmLock(tuple(packages), tuple(refused), lock.bundled)

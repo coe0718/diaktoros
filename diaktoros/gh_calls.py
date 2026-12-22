@@ -185,14 +185,11 @@ def _reset(value) -> float | None:
 
 
 def _newest_seen(login: str, now: float) -> dict | None:
-    """The newest headers recorded for ``login``: this process's, or any other process's count
-    file that was written within the hour. Unreadable files are skipped. This process's own file
-    is not read: what it holds came from ``_seen``, which is never older, so a limit this process
-    has dropped there never returns from its own flush."""
+    """The newest headers recorded for ``login``: this process's, or any count file's that was
+    written within the hour. Unreadable files are skipped."""
     found = [dict(_seen[login])] if login in _seen else []
     try:
-        files = [f for f in directory().glob("*.json")
-                 if f.name != _name and f.stat().st_mtime >= now - 3600]
+        files = [f for f in directory().glob("*.json") if f.stat().st_mtime >= now - 3600]
     except OSError:
         files = []
     for file in files:
