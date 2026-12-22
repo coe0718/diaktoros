@@ -43,9 +43,29 @@ class Shards(unittest.TestCase):
         # runs on #3357), measured apart from the weights. With weights that no longer say what
         # modules cost, the longest shard ran into its job's time limit (#3248). After refreshing
         # the weights, refresh this file from a run that used them.
-        costs = json.loads((shard.TESTS / "fixtures" / "shard_costs.json").read_text())
-        loads = [sum(costs.get(name, 0) for name in part) for part in shard.shards(3)]
+        loads = self.measured()
         self.assertLess(max(loads), 1.1 * sum(loads) / len(loads), loads)
+
+    @staticmethod
+    def measured() -> list[float]:
+        """Each shard's measured seconds."""
+        costs = json.loads((shard.TESTS / "fixtures" / "shard_costs.json").read_text())
+        return [sum(costs.get(name, 0) for name in part) for part in shard.shards(3)]
+
+    def test_the_unit_jobs_limits_have_room_for_every_pass(self):
+        # The weekly run does each shard twice in one job. Under a 20-minute job limit, five of
+        # its six jobs were cancelled on 12-21 and all six on 12-15 (#3357 review). Half as much
+        # again as the mean is what a slow runner has taken.
+        text = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+        job = text.split("\n  unit:\n", 1)[1].split("\n  plugin-guard:\n", 1)[0]
+        whole = int(re.search(r"\n    timeout-minutes: (\d+)\n", job)[1])
+        passes = [re.search(r"\n        timeout-minutes: (\d+)\n", step)
+                  for step in job.split("\n      - ") if "run: python tests/shard.py" in step]
+        self.assertEqual(len(passes), 2)
+        self.assertTrue(all(passes), "a pass with no limit of its own")
+        for limit in passes:
+            self.assertGreater(int(limit[1]) * 60, 1.5 * max(self.measured()))
+        self.assertGreater(whole, sum(int(limit[1]) for limit in passes))     # and the setup
 
     def test_the_cli_refuses_a_shard_out_of_range(self):
         self.assertEqual(shard.main(["3", "4"]), 2)

@@ -114,6 +114,7 @@
  "test_deps_fetch": 11.6,
  "test_deps_fetch_writer": 0.1,
  "test_deps_npm": 0.8,
+ "test_deps_npm_prefetch": 13.6,
  "test_desktop": 11.6,
  "test_desktop_actions": 0.4,
  "test_desktop_config_refused": 0.9,

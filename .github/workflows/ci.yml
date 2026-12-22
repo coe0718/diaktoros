@@ -154,7 +154,8 @@ jobs:
     runs-on: ubuntu-24.04
     # A hung test must not hold a runner for GitHub's 6-hour default (seen on #1407's
     # unit shard, 2026-10-27). Each limit is several times the job's normal run.
-    timeout-minutes: 20
+    # Each pass has its own 20 minutes, below: a scheduled run does two in this job.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -177,10 +178,12 @@ jobs:
       # lines as per-test evidence (diaktoros/ci_tests.py).
       - name: Boundary tests (broker, push, fetch, proxy, supervisor, sandbox)
         # shard.py selects, checks (a failed selection or an empty shard fails here) and runs.
+        timeout-minutes: 20
         run: python tests/shard.py 3 ${{ matrix.shard }} --run -v
       # Scheduled runs repeat the shard: a second pass doubles the chance to catch a timing flake.
       - name: Boundary tests, second pass (scheduled only)
         if: github.event_name == 'schedule'
+        timeout-minutes: 20
         run: python tests/shard.py 3 ${{ matrix.shard }} --run
 
   # Hermes blocks an install whose scan verdict is "dangerous", and --force cannot override it
