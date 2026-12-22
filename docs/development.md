@@ -418,3 +418,10 @@ Test names in this table refer to files beneath [`tests/`](../tests/). Use disco
 ## Reporting results
 
 For a change, report the exact commands, interpreter/Hermes version or pin, pass/fail/skip results and prerequisite limitations from real output. Separate compilation, standalone tests, installed-mode checks, contained local-fake verticals, scanner verdict and authorized live probes. Include untested provider paths and partial/no-write outcomes. Do not invent successful CI runs, external writes, infrastructure controls or coverage counts.
+
+Give every pull request a label for its kind when you open it: `breaking`, `enhancement`, `bug`,
+`documentation`, or `internal` for what no user sees (tests, CI, a refactor). `hermes dk release`
+sorts by them, and one with no kind label is listed under "Other changes". With
+[`kind_labels`](configuration.md#write-policy-and-attribution) on, the reviewer names the kind of one
+that has none, and the host labels it ([`kind_label.py`](../diaktoros/kind_label.py),
+`test_kind_label.py`).

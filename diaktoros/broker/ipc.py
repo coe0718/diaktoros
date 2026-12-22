@@ -35,7 +35,7 @@ import stat
 import threading
 from dataclasses import dataclass
 
-from .. import broker, ci_decline, config, contained, finding_status, fixer_answers
+from .. import broker, ci_decline, config, contained, finding_status, fixer_answers, kind_label
 from . import issues as broker_issues   # RunBroker's issue writes: broker_issues.IssueWrites, inherited
 from . import fixer_writes   # the fixer's push and note (#2789): fixer_writes.FixerWrites, inherited
 from . import ruling_comment   # the adjudicator's PR comment (#2755)
@@ -311,6 +311,7 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
         self._listener: socket.socket | None = None
         self._used = False
         self.completed = False
+        self._kind = ""              # the kind the review names (#3194)
         # Set when the turn's write was refused before it began on a read that may answer later
         # (#1655): the turn then fails as retryable, whatever the agent did after.
         self.retry_reason = ""
@@ -535,6 +536,8 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
         operation, verdict, body, dispute, decline, answers_only, answers = (
             self._checked_request(request, raw))
         if operation == "review":
+            if kind_label.on(self._loop):                 # out before any other check reads it
+                self._kind, body = kind_label.take(body)
             held = self._review_checks(verdict, body)
             if held is not None:
                 return held
@@ -545,6 +548,9 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
         self._pushed_head = None
         if self._no_write:
             return self._record_only(verdict, body)
+        if operation == "review" and self._kind:
+            _, note = kind_label.compare(self._loop, self.scope.number, self._kind)
+            body = f"{body}\n\n{note}" if note else body
         if operation == 'review' and self.scope.run_id is not None:
             return self._submit_review(verdict, body)
         if operation == 'review' and self.require_receipt:
@@ -761,6 +767,10 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
             self._record_findings(body, result)
             from .. import merge_check
             merge_check.refresh_quietly(self._loop, self.scope.number)   # #1163: a new verdict
+            if self._kind:
+                kind_label.add(self._loop, number=self.scope.number, head=self.scope.head,
+                               branch=self.scope.branch, kind=self._kind,
+                               login=config.seat_login(self._loop, "reviewer"))
         self.completed = True
         return result
 
@@ -777,13 +787,16 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
     def _check_required_lines(self, body: str) -> None:
         """Refuse a review body missing a line the host requires, before the capability is spent.
 
-        ``Not verified:`` on every review (#512); ``Interactions:`` on a review of a PR whose
+        ``Not verified:`` on every review (#512); ``Kind:`` with ``kind_labels`` on (#3194);
+        ``Interactions:`` on a review of a PR whose
         diff touches the broker, gate or check paths (#538, ``broker.INTERACTION_PATHS``), unless
         the host could not show the seat the whole change: like a block's citations (#476), a
         partial view is not held to a map of code it was not shown. Both come after the
         refusals no body can cure (#520) and before the findings checks."""
         if not broker.has_not_verified(body):
             raise ProtocolError(broker.NOT_VERIFIED_REFUSAL)
+        if kind_label.on(self._loop) and not self._kind:
+            raise ProtocolError(kind_label.REFUSAL)
         if self._partial_view():
             return
         reason = broker.interactions_refusal(self._loop, self.scope.number, body)

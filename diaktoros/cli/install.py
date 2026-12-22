@@ -1227,6 +1227,7 @@ def _init_switch_flags(init, d) -> None:  # noqa: ANN001
             ("--pr-infra-rerun", "rerun a PR's jobs red before any test ran, once a head"),
             ("--update-behind", "merge the base into a loop PR that fell behind, keeping its approval when the merge touches nothing the PR changed"),
             ("--review-only-rerequest-grants", "a maintainer's GitHub re-request of the reviewer at a review-only PR's cap grants one more verdict, as `review --another-round` does"),
+            ("--kind-labels", "each review names the kind of change, and the host adds its label when the pull request has none (never removes one)"),
             ("--attribution", "sign what the loop posts with 'Automated by Diaktoros'")):
         on = d[flag[2:].replace("-", "_")]
         init.add_argument(flag, choices=("on", "off"), default=None,

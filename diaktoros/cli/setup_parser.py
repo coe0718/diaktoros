@@ -142,6 +142,37 @@ def _setup_review_flags(first) -> None:  # noqa: ANN001
                        help=prices.HELP + " (default: the plugin setting)")
 
 
+# (flag, what on does, what the plugin setting is when nobody set it)
+_SWITCHES = (
+    ("--review-after-ci", "start each review after the head's checks finish (up to an "
+                          "hour)", "off"),
+    ("--fix-ci", "hand a failed required check on a fixer's PR to the fixer", "off"),
+    ("--ci-webhook", "act on a finished CI run when GitHub reports it: the fixer's hook "
+                     "also carries check_suite", "off"),
+    ("--comment-webhook", "wake the issue fixer on a maintainer's issue reply when GitHub "
+                          "reports it: the triage hook also carries issue_comment", "off"),
+    ("--protection-webhook", "re-check the base's protection when its rules change: the "
+                             "reviewer's hook also carries branch_protection_rule and "
+                             "repository_ruleset", "off"),
+    ("--fixer-scope-lock", "hold a fix round that changes files its findings do not name "
+                           "for a maintainer", "off"),
+    ("--bounce-before-review", "send a fixer head back to the fixer before its review when "
+                               "the PR changes code but no test or a finding is marked "
+                               "not fixed", "on"),
+    ("--adjudicator-approves", "on an ACCEPT ruling with green checks, approve as the "
+                               "adjudicator login and dismiss the change request it "
+                               "overruled", "off"),
+    ("--adjudicator-file-issues", "file the findings a ruling lets through as issues, by the reader, labelled adjudicator-found", "off"),
+    ("--adjudicator-ruled-round", "grant one more fixer round on an unfinished-work REJECT, from the ruling's must-do list, once per PR", "on"),
+    ("--change-proof", "run each reviewed head's changed tests on its merge base and at the head, and show the reviewer", "off"),
+    ("--main-flake-rerun", "rerun main's failed CI jobs once when they look like a flake, before a red-main notice", "off"),
+    ("--pr-infra-rerun", "rerun a PR's required jobs once per head when they failed before any test ran (a setup step, or no runner), instead of a CI fix", "on"),
+    ("--update-behind", "merge the base into a loop PR that fell behind, keeping its approval when the merge touches nothing the PR changed", "off"),
+    ("--review-only-rerequest-grants", "a maintainer's GitHub re-request at a review-only PR's cap grants one more verdict", "off"),
+    ("--kind-labels", "each review names the kind of change, and the host adds its label when the pull request has none", "off"),
+    ("--attribution", "sign what the loop posts with 'Automated by Diaktoros'", "on"))
+
+
 def _setup_switch_flags(first) -> None:  # noqa: ANN001
     """``setup``: where events arrive, the merge check, the always-run check, and the on/off switches."""
     first.add_argument("--ingress", choices=("repo-hooks", "app-webhook", "sweep"), default=None,
@@ -158,33 +189,7 @@ def _setup_switch_flags(first) -> None:  # noqa: ANN001
     first.add_argument("--acknowledge-branch-push", action="store_true",
                        help="accept that the host pushes to a branch the loop does not own; "
                             "required to turn --review-only-update on")
-    for flag, text, default in (
-            ("--review-after-ci", "start each review after the head's checks finish (up to an "
-                                  "hour)", "off"),
-            ("--fix-ci", "hand a failed required check on a fixer's PR to the fixer", "off"),
-            ("--ci-webhook", "act on a finished CI run when GitHub reports it: the fixer's hook "
-                             "also carries check_suite", "off"),
-            ("--comment-webhook", "wake the issue fixer on a maintainer's issue reply when GitHub "
-                                  "reports it: the triage hook also carries issue_comment", "off"),
-            ("--protection-webhook", "re-check the base's protection when its rules change: the "
-                                     "reviewer's hook also carries branch_protection_rule and "
-                                     "repository_ruleset", "off"),
-            ("--fixer-scope-lock", "hold a fix round that changes files its findings do not name "
-                                   "for a maintainer", "off"),
-            ("--bounce-before-review", "send a fixer head back to the fixer before its review when "
-                                       "the PR changes code but no test or a finding is marked "
-                                       "not fixed", "on"),
-            ("--adjudicator-approves", "on an ACCEPT ruling with green checks, approve as the "
-                                       "adjudicator login and dismiss the change request it "
-                                       "overruled", "off"),
-            ("--adjudicator-file-issues", "file the findings a ruling lets through as issues, by the reader, labelled adjudicator-found", "off"),
-            ("--adjudicator-ruled-round", "grant one more fixer round on an unfinished-work REJECT, from the ruling's must-do list, once per PR", "on"),
-            ("--change-proof", "run each reviewed head's changed tests on its merge base and at the head, and show the reviewer", "off"),
-            ("--main-flake-rerun", "rerun main's failed CI jobs once when they look like a flake, before a red-main notice", "off"),
-            ("--pr-infra-rerun", "rerun a PR's required jobs once per head when they failed before any test ran (a setup step, or no runner), instead of a CI fix", "on"),
-            ("--update-behind", "merge the base into a loop PR that fell behind, keeping its approval when the merge touches nothing the PR changed", "off"),
-            ("--review-only-rerequest-grants", "a maintainer's GitHub re-request at a review-only PR's cap grants one more verdict", "off"),
-            ("--attribution", "sign what the loop posts with 'Automated by Diaktoros'", "on")):
+    for flag, text, default in _SWITCHES:
         first.add_argument(flag, choices=("on", "off"), default=None,
                            help=f"{text} (default: the plugin setting, {default})")
 

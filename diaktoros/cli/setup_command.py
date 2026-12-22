@@ -306,7 +306,7 @@ def _setup_setting_argv(args, d: dict, interactive: bool) -> list[str]:
                           "adjudicator_approves",
                           "adjudicator_file_issues", "adjudicator_ruled_round", "change_proof",
                           "main_flake_rerun", "pr_infra_rerun",
-                          "update_behind", "review_only_rerequest_grants"))
+                          "update_behind", "review_only_rerequest_grants", "kind_labels"))
     if getattr(args, "acknowledge_branch_push", False):
         argv.append("--acknowledge-branch-push")
     argv += _given(args, seat_flags.forwarded())
