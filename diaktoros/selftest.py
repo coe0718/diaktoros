@@ -1210,7 +1210,7 @@ def _ledger_attention(report: Report, step: str, loop: dict, db: Path, rows: lis
     if history:
         text += f" ({len(history)} on closed PRs or issues not counted)"
     elif unknown:
-        text += " (no fresh open-PR listing: runs on closed PRs may be counted)"
+        text += " (no fresh open-PR listing: runs on closed PRs or issues may be counted)"
     if listed < len(rows):
         text += (f"; `status` lists {listed} of {len(rows)}, the newest "
                  "(every uncertain one included)")

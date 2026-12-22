@@ -440,9 +440,10 @@ def _print_ledger_runs(loop: dict, pr: int | None, prefix: str, limit: int) -> l
                   "to re-arm")
         else:
             for row in history:
+                gone = "is closed" if _kind(row) == "issue" else "is not open (merged or closed)"
                 print(f"{prefix}{row['seat']} #{row['pr']} @ {str(row['head'])[:7]} {row['state']} — "
-                      f"{row['error'] or 'no reason recorded'}; {_kind(row)} #{pr} is not open "
-                      "(merged or closed): history, nothing to re-arm")
+                      f"{row['error'] or 'no reason recorded'}; {_kind(row)} #{pr} {gone}: "
+                      "history, nothing to re-arm")
     if listing is None and any(r["state"] != "uncertain" for r in rows):
         print(f"{prefix}note: no fresh open-PR listing from the watchdog — whether these PRs are "
               "still open is unknown")

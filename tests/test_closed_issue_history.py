@@ -72,7 +72,7 @@ class ClosedIssueRuns(unittest.TestCase):
         _rows, text = self.printed()
         self.assertIn("turn(s) on closed PRs or issues, history (#20, #21)", text)
         _rows, text = self.printed(20)
-        self.assertIn("issue #20 is not open (merged or closed): history", text)
+        self.assertIn("issue #20 is closed: history, nothing to re-arm", text)
 
     def test_a_stale_missing_or_malformed_record_hides_nothing(self):
         self.run_row(20, "issue_fixer", "failed", "turn exited with status 3")
