@@ -13,20 +13,21 @@ the turn's holds, and ``ledger_text`` and ``seat_note`` say what happened. The p
 ecosystem shares (the outcome, the cache, its byte cap and holds, the bounded run) are in
 ``common``; each ecosystem has its own module (``rust``). ``contained.DEPENDENCY_MOUNTS`` fixes
 where (and only where) an ecosystem's cache is mounted and which environment makes it offline.
-Only Rust is implemented (#669 adds npm and Python).
+Rust (``rust``) and npm (``npm_prefetch``) are implemented; #669 adds Python.
 """
 from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
 import time
-from . import common
+from . import common, npm_prefetch
 from . import rust as _rust    # ``rust`` is prepare's toolchain argument
+from ..contained import NPM_MOUNT
 from ..seat_rust import seat_tools
 
 LEDGER_MAX = 600               # the run ledger's dependencies line
 
-ECOSYSTEMS = {"rust": _rust.prefetch_rust}
+ECOSYSTEMS = {"rust": _rust.prefetch_rust, "npm": npm_prefetch.prefetch_npm}
 
 
 def release(results: list[common.Prefetch]) -> None:
@@ -42,7 +43,8 @@ def prepare(checkout: Path, cache_parent: Path | None, rust: Path | None,
 
     ``cache_parent`` is ``None`` when the host cache is unusable: nothing is fetched, and a
     project that needed it is reported UNAVAILABLE rather than failing the turn. Each outcome
-    records how long it took; READY ones hold their cache until ``release``.
+    records how long it took; READY ones hold their cache until ``release``. ``timeout`` bounds
+    them all together: each gets what the ones before it left.
 
     ``rust`` is the recorded toolchain, or none. For a Rust head, ``seat`` (the turn's
     ``(venv, runtime, node, go)``) is asked which cargo and rustc its sandbox runs
@@ -59,11 +61,13 @@ def prepare(checkout: Path, cache_parent: Path | None, rust: Path | None,
             rust = _rust._RECORDED_NONE if asked is None else asked
         else:           # nothing recorded and no confirmed pair, however the question ended:
             rust = None     # NO_TOOLCHAIN, which claims no more than that (#2855 review, F6)
-    results = []
+    results, end = [], time.monotonic() + timeout
+    tools = {"rust": rust, "npm": seat[2] if seat else None}      # what each builds with
     for name, prefetcher in ECOSYSTEMS.items():
         started = time.monotonic()
         try:
-            outcome = prefetcher(checkout, cache_parent, rust, timeout)
+            outcome = prefetcher(checkout, cache_parent, tools.get(name),
+                                 timeout if not results else max(end - started, 0.0))
         except Exception as exc:  # the turn still runs; the seat is told
             outcome = common.Prefetch(name, common.UNAVAILABLE,
                                       f"host prefetch error ({type(exc).__name__})")
@@ -95,7 +99,24 @@ def ledger_text(results: list[common.Prefetch]) -> str:
     return text if len(text) <= LEDGER_MAX else text[:LEDGER_MAX - 1] + "…"
 
 
-_LABEL = {"rust": ("Rust", "crates", "`cargo build`, `cargo test` and `cargo metadata`")}
+_LABEL = {"rust": ("Rust", "crates", "`cargo build`, `cargo test` and `cargo metadata`"),
+          "npm": ("npm", "packages", "An install, and anything that needs one,")}
+
+
+def _npm_ready(result: common.Prefetch) -> list[str]:
+    """What the seat is told about a head whose npm packages are served."""
+    lines = [f"- npm: {result.reason}. Nothing is installed yet. To install them, offline and "
+             f"with no install scripts, run `sh {NPM_MOUNT}/{result.install}` once. It installs "
+             "into /work (a read-only /work is copied to /target/npm-work first, and it says so) "
+             "and leaves package-lock.json as it was. A plain `npm ci` or `npm install` will "
+             "not work: there is no network. If the install fails, read npm's error before "
+             "saying why: package.json and package-lock.json out of step is the change's own; a "
+             "package that is not there is this sandbox. `node_modules` is never part of a fix."]
+    if result.scripts:
+        lines.append(f"  These have an install script that did not run: {result.scripts}. One "
+                     "that builds or downloads something may not work here; that is the sandbox, "
+                     "not the PR.")
+    return lines
 
 
 def seat_note(results: list[common.Prefetch], role: str) -> str:
@@ -104,6 +125,9 @@ def seat_note(results: list[common.Prefetch], role: str) -> str:
         return ""
     lines = ["Build environment (host-checked before this turn):"]
     for result in results:
+        if result.ecosystem == "npm" and result.ready:
+            lines += _npm_ready(result)
+            continue
         label, unit, commands = _LABEL.get(result.ecosystem, (result.ecosystem, "dependencies",
                                                              "builds"))
         if result.ready:

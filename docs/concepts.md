@@ -406,7 +406,7 @@ hermes dk arm --loop ID --pause
 
 ## Trust boundary and limits
 
-The agent sees the staged checkout/diff, disposable environment and capability sockets, not PAT files, profile auth stores or a model key. Direct network access is unavailable. Trusted dependency prefetch can provide pinned Rust dependencies; this is not general Internet access for arbitrary package installation. Sandbox visibility is bounded, not simply a promise that the agent will behave.
+The agent sees the staged checkout/diff, disposable environment and capability sockets, not PAT files, profile auth stores or a model key. Direct network access is unavailable. Trusted dependency prefetch can provide pinned Rust and npm dependencies; this is not general Internet access for arbitrary package installation. Sandbox visibility is bounded, not simply a promise that the agent will behave.
 
 The host broker constrains operations, principals, paths and live-head authorization. Sensitive changes such as `.github/`, `.gitmodules`, `.gitattributes` and `CODEOWNERS` are blocked by push policy. A ref lease rejects concurrent branch movement, **but cannot atomically enforce PR state**. A PR can close, become draft or retarget after the last API read and before Git updates the ref. Readback may detect a problem without undoing the published commit.
 

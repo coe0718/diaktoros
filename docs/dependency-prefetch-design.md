@@ -1,8 +1,9 @@
 # Dependency prefetch for Node and Python: threat model and decision
 
-Design for #2861, ahead of any code (#669 is the implementation issue). Nothing here is built yet:
-today only Rust's dependencies are prefetched ([`deps/rust.py`](../diaktoros/deps/rust.py)), and a Node or
-Python seat runs with its runtime but without its dependencies.
+Design for #2861, ahead of #669's code. Rust ([`deps/rust.py`](../diaktoros/deps/rust.py)) and npm
+([`deps/npm_prefetch.py`](../diaktoros/deps/npm_prefetch.py), #3200) are built; how npm works today is in
+[Security](security.md#npm-packages). Python is not built yet: a Python seat runs with its runtime
+but without its dependencies.
 
 ## The problem
 
@@ -65,8 +66,8 @@ fail in the sandbox, and the seat is told which packages had scripts it did not 
 1. **Fetch only, never install.** Download exactly the artifacts the lockfile pins, verified by
    hash, into a read-only cache. The install runs inside the seat's sandbox, from that cache, with
    no network. The host keeps the artifacts as plain files.
-   - **npm.** The sandbox first loads the tarballs into its own npm cache
-     (`npm cache add <tarball>`, which runs no package code). It then runs
+   - **npm.** The host stores each tarball where npm's cache looks for it by its hash, so no
+     `npm cache add` is needed (#3200; the design first had the sandbox run it). The sandbox runs
      `npm ci --offline --ignore-scripts` against a copy of the lockfile in which every entry
      names its registry URL (`https://registry.npmjs.org/<name>/-/<file>.tgz`) and an
      `integrity`. The host writes that copy, and the original is put back after the install.
