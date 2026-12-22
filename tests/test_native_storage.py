@@ -378,6 +378,31 @@ class StorageValidation(unittest.TestCase):
                     self.assertEqual((key in event, 'diagnostic_error' in event),
                                      (patient, not patient), event)
 
+    def test_the_real_image_test_passes_on_a_slow_lsof(self):
+        # Review of #3342, F1: the real-image test itself, body and all, with the Mac simulated
+        # and a 7 s lsof. It fails here, on any platform, if that test loses its longer cap.
+        workspace = native_storage.Workspace(64)
+        workspace.root = Path('/private/tmp/dk-eject-fixture')
+        workspace.mount = workspace.root / 'mount'
+        workspace.image = workspace.root / 'turn.dmg'
+        attached = [{'system-entities': [{'dev-entry': '/dev/disk99'},
+                                         {'dev-entry': '/dev/disk99s1'}]}]
+
+        def lsof(argv, **kwargs):
+            if kwargs['timeout'] < 7:
+                raise subprocess.TimeoutExpired(argv, kwargs['timeout'])
+            return SimpleNamespace(stdout=b'diskimages-helper', stderr=b'', returncode=0)
+        real = NativeStorageBoundary(
+            'test_partial_unmount_diagnostics_query_real_backing_image_and_disk_nodes')
+        with mock.patch.object(native_storage, 'Workspace',
+                               return_value=nullcontext(workspace)), \
+                mock.patch.object(workspace, '_attachments', return_value=attached), \
+                mock.patch.object(Path, 'stat', return_value=SimpleNamespace(st_dev=1)), \
+                mock.patch.object(native_storage, '_run', return_value=b''), \
+                mock.patch.object(subprocess, 'run', side_effect=lsof) as run:
+            getattr(real, real._testMethodName)()              # not its setUp, which needs a Mac
+        self.assertEqual([call.args[0][0] for call in run.call_args_list], ['/usr/sbin/lsof'])
+
     def test_unmounted_holder_timeout_preserves_original_eject_failure(self):
         workspace = native_storage.Workspace()
         workspace.root = Path('/private/tmp/dk-eject-fixture')
