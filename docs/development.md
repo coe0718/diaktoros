@@ -421,7 +421,8 @@ For a change, report the exact commands, interpreter/Hermes version or pin, pass
 
 Give every pull request a label for its kind when you open it: `breaking`, `enhancement`, `bug`,
 `documentation`, or `internal` for what no user sees (tests, CI, a refactor). `hermes dk release`
-sorts by them, and one with no kind label is listed under "Other changes". With
+sorts by them; one with no kind label and no known title prefix (`fix:`, `docs:`) is listed under
+"Other changes". With
 [`kind_labels`](configuration.md#write-policy-and-attribution) on, the reviewer names the kind of one
 that has none, and the host labels it ([`kind_label.py`](../diaktoros/kind_label.py),
 `test_kind_label.py`).
