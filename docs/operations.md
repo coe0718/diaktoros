@@ -632,7 +632,7 @@ when doctor and selftest disagree.
 ## Sandbox size caps: the two writable mounts
 
 Checkout and scratch are independently bounded, and dependency prefetch has a host
-cache limit, for the Rust crates and the npm packages each. The variables, their defaults and where to set them (the gateway's launch
+cache limit, for the Rust crates, the npm packages and the Python packages each. The variables, their defaults and where to set them (the gateway's launch
 environment, then a restart) are in [configuration](configuration.md#environment-overrides).
 Raising a cap increases disk exposure, not network permission; verify a fresh turn and the
 actual filesystem failure before increasing it.

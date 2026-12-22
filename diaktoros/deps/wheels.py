@@ -38,6 +38,7 @@ class File:
     url: str
     sha256: str
     requires_python: str | None = None
+    size: int = 0
 
 
 @dataclass(frozen=True)
@@ -66,7 +67,8 @@ def release_url(name: str, version: str) -> str:
 def release_files(pin: Pin, *, deadline: float,
                   max_bytes: int = MAX_METADATA_BYTES) -> tuple[File, ...]:
     """The files PyPI has for ``pin``, read through ``fetch.fetch_document`` under ``deadline``;
-    any failure is a ``fetch.FetchRefused``. A file elsewhere, or without a sha256, is left out."""
+    any failure is a ``fetch.FetchRefused``. A file elsewhere, or without a sha256 or a size, is
+    left out."""
     body = fetch.fetch_document(release_url(pin.name, pin.version), allowed=frozenset({INDEX}),
                                 max_bytes=max_bytes, deadline=deadline)
     try:
@@ -80,11 +82,12 @@ def _file(entry: dict) -> File | None:
     url, digests = entry.get("url"), entry.get("digests")
     at = _URL.match(url) if isinstance(url, str) else None
     digest = digests.get("sha256") if isinstance(digests, dict) else None
+    size = entry.get("size")
     if at is None or at["file"] != entry.get("filename") or not isinstance(digest, str) \
-            or not _SHA256.match(digest):
+            or not _SHA256.match(digest) or type(size) is not int or size <= 0:
         return None
     requires = entry.get("requires_python")
-    return File(at["file"], url, digest, requires if isinstance(requires, str) else None)
+    return File(at["file"], url, digest, requires if isinstance(requires, str) else None, size)
 
 
 def choose(pin: Pin, files: tuple[File, ...], target: Target) -> Wheel | Refused:

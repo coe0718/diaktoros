@@ -58,8 +58,9 @@ DIFFERENT = {
     "diaktoros/deps/npm_prefetch.py::_write_head": (
         "a directory of two files, published whole; its name is their hash",
         {"made.rename": 1}),
-    "diaktoros/deps/rust.py::prefetch_rust": ("retires and restores a dependency-cache directory",
-                                         {"cache.rename": 1, "retired.rename": 1}),
+    "diaktoros/deps/python_prefetch.py::_write_head": (
+        "a directory of three files, published whole; its name is their hash",
+        {"new.rename": 1}),
     "diaktoros/deps/fetch.py::_Writer._run": (
         "a download streamed to disk and published only once its hash matched, relative to the "
         "cache directory's fd (the helper takes bytes in memory, by path)", {"os.replace": 1}),
