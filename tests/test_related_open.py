@@ -260,6 +260,14 @@ class SearchLimit(unittest.TestCase):
         for kept in (gh_calls._counts, gh_calls._limits, gh_calls._seen, gh_calls._limited):
             kept.clear()
             self.addCleanup(kept.clear)
+        # Each test its own count files: a flush in one (every ``FLUSH_EVERY`` calls, counted
+        # across the whole run) would leave its spent limit for the next to read as a sibling's.
+        import tempfile
+        files = tempfile.TemporaryDirectory()
+        self.addCleanup(files.cleanup)
+        patch = mock.patch.object(gh_calls, "directory", lambda home=None: pathlib.Path(files.name))
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def spent(self, resource):
         start, reset = time.time() - 1, str(int(time.time()) + 60)
