@@ -58,8 +58,6 @@ DIFFERENT = {
     "diaktoros/deps/npm_prefetch.py::_write_head": (
         "a directory of two files, published whole; its name is their hash",
         {"made.rename": 1}),
-    "diaktoros/deps/npm_prefetch.py::_locked": (
-        "retires the npm cache directory, or puts it back", {"cache.rename": 1, "retired.rename": 1}),
     "diaktoros/deps/rust.py::prefetch_rust": ("retires and restores a dependency-cache directory",
                                          {"cache.rename": 1, "retired.rename": 1}),
     "diaktoros/deps/fetch.py::_Writer._run": (
