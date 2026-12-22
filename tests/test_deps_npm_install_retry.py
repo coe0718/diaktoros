@@ -73,6 +73,17 @@ class Retry(unittest.TestCase):
         self.assertEqual((third.returncode, third.stdout.strip()),
                          (0, f"already installed in {self.target}/npm-work"))
 
+    def test_a_read_only_directory_in_the_checkout_does_not_stop_a_retry(self):
+        # #3366: ``cp -R`` keeps a directory's mode, so the copy of a 0555 directory with a file
+        # in it could not be removed for the retry, and the install could never run again.
+        self.work.chmod(0o755)
+        (self.work / "readonly").mkdir()
+        (self.work / "readonly" / "file").write_text("x")
+        (self.work / "readonly").chmod(0o555)
+        self.addCleanup((self.work / "readonly").chmod, 0o755)
+        self.work.chmod(0o555)
+        self.test_a_failed_install_is_tried_again_not_called_installed()
+
     def test_a_failure_every_time_is_never_called_installed(self):
         self.fails.touch()
         for _ in range(2):

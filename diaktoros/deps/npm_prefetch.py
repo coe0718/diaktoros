@@ -63,7 +63,8 @@ _CPU = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}
 # the public URL "remote" and refuse it; with no network, only what is in the cache is there
 # either way. A read-only checkout (the adjudicator's) is copied first; only a mark written once
 # `npm ci` succeeded there says it is installed, and a copy a failed attempt left is made again
-# (#3351).
+# (#3351). The copy is ours: it is made writable, so a read-only directory in the checkout can be
+# installed into and removed (#3366).
 INSTALL = r"""#!/bin/sh
 # Written by the Diaktoros host: installs this head's npm packages offline.
 set -eu
@@ -72,9 +73,10 @@ work=${1:-/work}
 installed=
 if [ ! -w "$work" ]; then
     [ ! -e /target/npm-installed ] || { echo "already installed in /target/npm-work"; exit 0; }
-    rm -rf /target/npm-work
+    if [ -e /target/npm-work ]; then chmod -R u+w /target/npm-work; rm -rf /target/npm-work; fi
     mkdir /target/npm-work
     cp -R "$work"/. /target/npm-work
+    chmod -R u+w /target/npm-work
     work=/target/npm-work
     installed=/target/npm-installed
 fi
