@@ -269,7 +269,8 @@ def _sweep_loop_locked(loop: dict, st: state_mod.LoopState, lines: list[str]) ->
     if watch_quiet.quiet(c):              # #2991: nothing a sweep acts on has changed
         c.watch["last_run"] = now_iso()
         c.watch["open_prs"] = {"at": c.now, "numbers": sorted(p["number"] for p in c.prs)}
-        open_issues.record(loop, c.watch, c.now)       # #2709: closed issues' runs leave the views
+        if not open_issues.unchanged(loop, c.watch):   # #3346: no issue changed, record whole
+            open_issues.record(loop, c.watch, c.now)   # #2709: closed issues' runs leave the views
         c.finish_reads()
         st.watch_save(c.watch)
         log(f"{loop['id']}: quiet pass ({len(c.prs)} open PRs unchanged)")

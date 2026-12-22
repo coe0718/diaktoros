@@ -185,13 +185,15 @@ class ClosedIssueRuns(unittest.TestCase):
         self.run_row(23, "reviewer", "failed", "conflict")               # a PR: not read
         self.run_row(30, "issue_fixer", "failed", "x")                   # no node for it
         record, queries = self.check({20: "closed", 21: "open", 30: None})
-        self.assertEqual(record, {"at": 50.0, "closed": [20], "next": 0, "until": 0})
+        # No node for #30: unknown, so not whole (review of #3356, F1).
+        self.assertEqual(record, {"at": 50.0, "closed": [20], "next": 0, "until": 0,
+                                  "whole": False, "checked": [20, 21, 30]})
         self.assertEqual(queries, [[20, 21, 30]], "one query")
 
     def test_no_issue_run_reads_nothing(self):
         record, queries = self.check({})
         self.assertEqual((record, queries), ({"at": 50.0, "closed": [], "next": 0,
-                                              "until": 0}, []))
+                                              "until": 0, "whole": True, "checked": []}, []))
 
     def test_every_listed_issue_is_read_every_sweep_up_to_the_bound(self):
         # Round 2, F1: a closed issue's run leaves the views on the NEXT sweep, past one batch.
@@ -203,7 +205,7 @@ class ClosedIssueRuns(unittest.TestCase):
             record, queries = self.check(dict.fromkeys(everyone, "closed"), watch, at)
             self.assertEqual([len(q) for q in queries], [open_issues.BATCH, 51])
             self.assertEqual(record, {"at": at, "closed": list(everyone), "next": 0,
-                                      "until": 0})
+                                      "until": 0, "whole": True, "checked": list(everyone)})
         self.assertGreaterEqual(open_issues.BATCH * open_issues.MAX_BATCHES, 1000)
 
     def test_past_the_bound_every_issue_is_read_in_turn_however_many_arrive(self):
@@ -288,7 +290,8 @@ class ClosedIssueRuns(unittest.TestCase):
             with self.subTest(old=old):
                 record, queries = self.check({20: "closed"}, {"open_issues": old}, at=60.0)
                 self.assertEqual((record, queries),
-                                 ({"at": 60.0, "closed": [], "next": 0, "until": 0}, [[20]]))
+                                 ({"at": 60.0, "closed": [], "next": 0, "until": 0,
+                                   "whole": False, "checked": [20]}, [[20]]))
 
     def test_an_unreadable_ledger_checks_nothing(self):
         self.run_row(20, "issue_fixer", "failed", "x")
@@ -332,7 +335,8 @@ class ClosedIssueRuns(unittest.TestCase):
         self.addCleanup(gh.end_gate)
         watch = {"open_issues": {"at": 1.0, "closed": [20], "next": 7, "until": 30}}
         record, queries = self.check({20: "closed"}, watch)
-        self.assertEqual((queries, record), ([], {"at": 50.0, "closed": [], "next": 7, "until": 30}))
+        self.assertEqual((queries, record), ([], {"at": 50.0, "closed": [], "next": 7, "until": 30,
+                                                     "whole": False, "checked": [20]}))
 
     def test_anything_a_read_raises_ends_the_reads_never_the_sweep(self):
         self.run_row(20, "issue_fixer", "failed", "x")
@@ -353,7 +357,8 @@ class ClosedIssueRuns(unittest.TestCase):
                         mock.patch.object(open_issues, "BATCH", 1):
                     open_issues.record(self.loop, watch, 50.0)
                 self.assertEqual(watch["open_issues"], {"at": 50.0, "closed": [20], "next": 20,
-                                                        "until": 21})
+                                                        "until": 21, "whole": False,
+                                                        "checked": [20, 21]})
 
     def test_the_query_names_each_issue_once_by_number(self):
         self.assertEqual(open_issues.query([3, 17]),
