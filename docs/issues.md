@@ -188,7 +188,8 @@ If a fix is possible, the broker:
    the turn, a clean merge of the base's tip (one that brings no workflow change) goes on top,
    on every loop, `update_behind` or not, so the PR opens up to date (#2591, #2606). A merge
    that isn't clean, or can't be computed, is left out and the fix is pushed alone, behind.
-3. Opens a PR against the configured base, with `Fixes #N` in its description.
+3. Opens a PR against the configured base, with `(#N)` at the end of its title and `Fixes #N`
+   in its description. The host adds both, whatever title the model wrote.
    Right after, it labels the PR, as the fixer, with the issue's labels as the host re-reads
    them at write time (never labels the model chose): type, priority, `maintainer`, area and
    provenance labels (`shadow-found`, `adjudicator-found`) are copied as they are; the fix label,

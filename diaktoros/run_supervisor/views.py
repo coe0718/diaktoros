@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 from pathlib import Path
 import sqlite3
@@ -307,20 +308,56 @@ def split_history(rows: list[dict], loop: dict) -> tuple[list[dict], list[dict],
     return [row for row in rows if row not in history], history, listing is None
 
 
-def read_only_connect(db: str | Path):
+def strict_ledger_present(path: Path) -> bool:
+    """Whether a regular file is at ``path`` (True), or nothing is (False); anything else raises
+    ``OSError`` (#3329 review F6).
+
+    Only ``FileNotFoundError`` from ``os.lstat`` means absent. ``Path.is_file``, ``exists`` and
+    ``os.path.lexists`` swallow every ``OSError`` (on Python 3.14 a ``PermissionError`` from an
+    unsearchable parent too) and answer False, which would read an unreadable ledger as none.
+    Here a permission or other lookup failure propagates, and a path that exists but is not a
+    regular file -- a directory, a dangling symlink, a symlink to a non-file -- raises."""
+    import stat
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    try:
+        mode = os.stat(path).st_mode               # follows a symlink to its target
+    except FileNotFoundError:
+        raise OSError(f"the run ledger {path} is a dangling symlink") from None
+    if not stat.S_ISREG(mode):
+        raise OSError(f"the run ledger {path} exists but is not a readable file")
+    return True
+
+
+def read_only_connect(db: str | Path, *, strict: bool = False):
     """A connection that writes nothing — no migration, no WAL creation — or None when the ledger
     is absent. With no live WAL, ``immutable`` keeps even a read-only connection from creating
     -wal/-shm files; with one, those files already exist.
 
     The report readers go through here, ``runs_view``'s callers included; every read-only open
-    is ``ledger.read_only``, so the policy has one home."""
+    is ``ledger.read_only``, so the policy has one home.
+
+    By default anything that is not a regular file (a directory, a dangling symlink) answers
+    None, as absent. A reader whose "no ledger" answer releases or evicts something passes
+    ``strict``: then only a path where nothing exists is absent, and one that exists but is not
+    a regular file raises ``OSError`` (#3329 review F1), and so does any lookup failure that is
+    not "no such file" -- a parent directory that cannot be searched included (F6):
+    ``strict_ledger_present``."""
     path = Path(db)
-    if not path.is_file():
+    if strict:
+        if not strict_ledger_present(path):
+            return None
+    elif not path.is_file():
         return None
     try:
         con = ledger.read_only(path, immutable=not Path(f'{path}-wal').exists())
     except sqlite3.OperationalError:
-        if path.exists():
+        if strict:
+            if strict_ledger_present(path):
+                raise
+        elif path.exists():
             raise
         return None                       # removed since the check: absent, as above
     con.row_factory = sqlite3.Row

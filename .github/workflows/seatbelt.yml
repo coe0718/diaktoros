@@ -80,7 +80,8 @@ jobs:
           python-version: '3.11'
       - name: Validate the tester commands on a clean Mac
         run: |
-          brew list bash >/dev/null 2>&1 || brew install bash
+          # Intel uses the system Bash; Homebrew would compile one from source there (~10 min).
+          if [ "$(uname -m)" = arm64 ]; then brew list bash >/dev/null 2>&1 || brew install bash; fi
           mkdir -m 700 "$RUNNER_TEMP/tester-evidence"
           python tests/native_tester.py preflight --output "$RUNNER_TEMP/tester-evidence/preflight"
           python tests/native_tester.py boundary --output "$RUNNER_TEMP/tester-evidence/boundary"
@@ -98,7 +99,7 @@ jobs:
       matrix:
         runner: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
+    timeout-minutes: 20
     env:
       DIAKTOROS_REQUIRE_SEATBELT: '1'
       DIAKTOROS_REQUIRE_NATIVE_STORAGE: '1'
@@ -113,7 +114,8 @@ jobs:
           python-version: '3.11'
       - name: Record native runtime
         run: |
-          brew list bash >/dev/null 2>&1 || brew install bash
+          # Intel uses the system Bash; Homebrew would compile one from source there (~10 min).
+          if [ "$(uname -m)" = arm64 ]; then brew list bash >/dev/null 2>&1 || brew install bash; fi
           sw_vers
           uname -m
           test -x /usr/bin/sandbox-exec
@@ -176,7 +178,8 @@ jobs:
           enable-cache: false
       - name: Prepare pinned Hermes using the tester command
         run: |
-          brew list bash >/dev/null 2>&1 || brew install bash
+          # Intel uses the system Bash; Homebrew would compile one from source there (~10 min).
+          if [ "$(uname -m)" = arm64 ]; then brew list bash >/dev/null 2>&1 || brew install bash; fi
           python tests/native_tester.py prepare-hermes --output "$RUNNER_TEMP/tester-hermes-preparation"
       - name: Real Hermes tool turn using the tester command
         run: python tests/native_tester.py hermes --prepared "$RUNNER_TEMP/tester-hermes-preparation/result.json" --output "$RUNNER_TEMP/tester-hermes-evidence"
