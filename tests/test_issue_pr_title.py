@@ -21,7 +21,13 @@ class Title(unittest.TestCase):
                 ("Fix two things (#12)", [12, 13], "Fix two things (#12, #13)"),
                 ("Fix two things (#13,#12)", [12, 13], "Fix two things (#12, #13)"),
                 ("Follow-up (#9)", [12], "Follow-up (#9) (#12)"),        # another's number stays
-                ("Undo it (#12, #9)", [12], "Undo it (#12, #9) (#12)"),
+                # Review of #3343, F1: the issue's own number leaves any group it is in.
+                ("Undo it (#12, #9)", [12], "Undo it (#9) (#12)"),
+                ("Undo it (#9, #12, #13)", [12, 13], "Undo it (#9) (#12, #13)"),
+                ("Fix (#12) (#12)", [12], "Fix (#12)"),
+                ("Fix (#12) (#9)", [12], "Fix (#9) (#12)"),
+                ("Fix (#12) the typo", [12], "Fix the typo (#12)"),
+                ("Fix ( #12 , #9 )", [12], "Fix (#9) (#12)"),
                 ("Fix #12: the typo", [12], "Fix #12: the typo (#12)"),
                 ("Fix the typo (#120)", [12], "Fix the typo (#120) (#12)"),
                 ("(#12)", [12], "(#12)")):

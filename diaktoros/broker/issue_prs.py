@@ -57,17 +57,19 @@ def authorize_issue_fix(loop: dict, *, repo: str, number: int, plan_first: bool 
 
 
 ISSUE_PR_TITLE_MAX = 120               # the model's part; the host adds the issue numbers
-_OWN_REFS = re.compile(r"\s*\((#\d+(?:,\s*#\d+)*)\)\s*$")
+_REF_GROUP = re.compile(r"\s*\(\s*(#\d+(?:\s*,\s*#\d+)*)\s*\)")
 
 
 def issue_pr_title(title: str, numbers) -> str:
     """``title`` ending in the issues it fixes, ``(#12)`` or a batch's ``(#12, #13)``: the host's
-    numbers, never the model's. A closing ``(#...)`` the model wrote that names only those
-    issues is replaced, not doubled; one naming any other number is the title's own text."""
-    title = title.strip()
-    written = _OWN_REFS.search(title)
-    if written and set(re.findall(r"#(\d+)", written.group(1))) <= {str(n) for n in numbers}:
-        title = title[:written.start()]
+    numbers, never the model's. Those numbers leave any ``(#...)`` group the model wrote, so
+    none is doubled; another issue's number in one stays, as does a mention in the sentence."""
+    own = {str(n) for n in numbers}
+
+    def others(group) -> str:
+        kept = [n for n in re.findall(r"#(\d+)", group.group(1)) if n not in own]
+        return f" ({', '.join(f'#{n}' for n in kept)})" if kept else ""
+    title = _REF_GROUP.sub(others, title).strip()
     return f"{title} ({', '.join(f'#{n}' for n in numbers)})".strip()
 
 
