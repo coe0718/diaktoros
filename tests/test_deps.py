@@ -287,7 +287,7 @@ class FakeCargo(Base):
         (self.rust / "bin/mode").write_text(value)
 
     def record(self):
-        return json.loads((self.cache_parent / "cargo/record.json").read_text())
+        return json.loads((deps.rust.CACHES.newest(self.cache_parent) / "record.json").read_text())
 
 
 class PrefetchTests(FakeCargo):
@@ -527,7 +527,7 @@ class PrefetchTests(FakeCargo):
         with mock.patch.dict(os.environ, parent_env):
             result = deps.rust.prefetch_rust(self.checkout, self.cache_parent, self.rust)
         self.assertTrue(result.ready, result)
-        self.assertEqual(result.cache, self.cache_parent / "cargo")
+        self.assertEqual([result.cache], deps.rust.CACHES.all(self.cache_parent))
         record = self.record()
         self.assertEqual(record["argv"], ["fetch"])
         self.assertEqual(record["manifest"], deps.rust.synthetic_manifest([("itoa", "1.0.18")]))
@@ -539,7 +539,7 @@ class PrefetchTests(FakeCargo):
         for name in parent_env:
             if name != "CARGO_HOME":
                 self.assertNotIn(name, env)
-        self.assertEqual(env["CARGO_HOME"], str(self.cache_parent / "cargo"))
+        self.assertEqual(env["CARGO_HOME"], str(result.cache))
         self.assertEqual(env["RUSTC"], str(self.rust / "bin/rustc"))
         self.assertNotEqual(env["HOME"], os.environ.get("HOME"))
         self.assertFalse(Path(env["HOME"]).exists())       # a throwaway, removed afterwards
@@ -603,11 +603,12 @@ def _inventory(root: Path) -> set[str]:
 class ByteCapTests(FakeCargo):
     """The lockfile is PR-controlled: bounded by package count *and* by bytes, during the fetch."""
 
-    def seed(self, megabytes: int) -> set[str]:
-        """An existing cache from earlier PRs: crates this lockfile does not pin."""
-        cache = self.cache_parent / "cargo"
+    def seed(self, megabytes: int, cache: Path | None = None) -> set[str]:
+        """An existing cache from earlier PRs: crates this lockfile does not pin. By default it
+        has the one name every cache had before #3358."""
+        cache = cache or self.cache_parent / "cargo"
         old = cache / "registry/src/index.crates.io-1949cf8c6b5b557f/old-1.0.0"
-        old.mkdir(parents=True)
+        old.mkdir(parents=True, exist_ok=True)
         for index in range(megabytes):
             (old / f"f{index}").write_bytes(b"o" * MiB)
         return _inventory(cache)
@@ -625,8 +626,7 @@ class ByteCapTests(FakeCargo):
         cache = self.cache_parent / "cargo"
         self.assertFalse((cache / "finished").exists())            # stopped, not checked after
         self.assertEqual(_inventory(cache), before)                # nothing this fetch landed
-        self.assertEqual(sorted(p.name for p in self.cache_parent.iterdir()
-                                if p.name.startswith("cargo.")), [])
+        self.assertEqual(deps.rust.CACHES.all(self.cache_parent), [cache])   # and it stays in use
         note = deps.seat_note([result], "reviewer")
         self.assertIn("would exceed 4 MiB", note)
         self.assertIn("not the PR", note)
@@ -636,7 +636,8 @@ class ByteCapTests(FakeCargo):
         self.mode("flood")
         result = deps.rust.prefetch_rust(self.checkout, self.cache_parent, self.rust, cap=3 * MiB)
         self.assertEqual(result.status, deps.common.UNAVAILABLE)
-        self.assertEqual([p for p in (self.cache_parent / "cargo").rglob("*")
+        [cache] = deps.rust.CACHES.all(self.cache_parent)
+        self.assertEqual([p for p in cache.rglob("*")
                           if p.is_file() and p.stat().st_size], [])
 
     def test_within_the_cap_is_ready(self):
@@ -654,23 +655,23 @@ class ByteCapTests(FakeCargo):
         result = deps.rust.prefetch_rust(self.checkout, self.cache_parent, self.rust, cap=4 * MiB)
         self.assertTrue(result.ready, result)
         self.assertFalse(any("old-1.0.0" in p for p in _inventory(result.cache)))
-        self.assertEqual([p.name for p in self.cache_parent.iterdir()
-                          if p.name.startswith("cargo.retired")], [])   # nobody held it: gone
+        self.assertEqual(deps.rust.CACHES.all(self.cache_parent), [result.cache])  # not held: gone
         deps.release([result])
 
-    def test_a_retired_cache_a_running_turn_holds_is_kept_until_released(self):
+    def test_an_older_cache_a_running_turn_holds_is_kept_until_released(self):
         self.write()
         self.mode("some")
         self.seed(3)
         running = deps.common.hold(self.cache_parent / "cargo")    # a turn is building from it
         result = deps.rust.prefetch_rust(self.checkout, self.cache_parent, self.rust, cap=4 * MiB)
         self.assertTrue(result.ready, result)
-        [retired] = [p for p in self.cache_parent.iterdir() if p.name.startswith("cargo.retired")]
-        self.assertTrue((retired / "registry/src/index.crates.io-1949cf8c6b5b557f/old-1.0.0/f0")
+        older = self.cache_parent / "cargo"
+        self.assertEqual(deps.rust.CACHES.all(self.cache_parent), [older, result.cache])
+        self.assertTrue((older / "registry/src/index.crates.io-1949cf8c6b5b557f/old-1.0.0/f0")
                         .exists())                          # still readable by that turn
         deps.release([result])
-        # A second retirement while the first is still held: refused, never a third copy.
-        self.seed(3)
+        # Full again while the older one is still held: refused, never a third copy.
+        self.seed(3, result.cache)
         blocked = deps.rust.prefetch_rust(self.checkout, self.cache_parent, self.rust, cap=4 * MiB)
         self.assertEqual(blocked.status, deps.common.UNAVAILABLE)
         self.assertIn("would exceed 4 MiB", blocked.reason)
@@ -678,8 +679,57 @@ class ByteCapTests(FakeCargo):
         os.close(running)
         swept = deps.rust.prefetch_rust(self.checkout, self.cache_parent, self.rust, cap=4 * MiB)
         self.assertTrue(swept.ready, swept)
-        self.assertFalse(retired.exists())
+        self.assertFalse(older.exists())
         deps.release([swept])
+
+    def test_a_new_generation_before_the_mount_leaves_a_prepared_turn_its_own(self):
+        # A turn mounts its cache some time after its prefetch; another turn's prefetch may
+        # start a new generation in between (#3358).
+        self.write()
+        for start in ("numbered", "named as before #3358"):
+            with self.subTest(start):
+                shutil.rmtree(self.cache_parent)
+                self.cache_parent.mkdir(mode=0o700)
+                if start != "numbered":
+                    self.seed(0)
+                self.mode("ok")
+                [first] = deps.prepare(self.checkout, self.cache_parent, self.rust)
+                self.seed(3, first.cache)                         # its head's own crates
+                self.mode("some")
+                second = deps.rust.prefetch_rust(self.checkout, self.cache_parent, self.rust,
+                                                 cap=4 * MiB)
+                self.assertTrue(second.ready, second)
+                self.assertNotEqual(first.cache, second.cache)
+                mounted = deps.caches([first])["rust"] / "registry"
+                self.assertTrue(any("old-1.0.0/f0" in p for p in _inventory(mounted)))
+                self.assertFalse(any("big-" in p for p in _inventory(mounted)))
+                deps.release([first, second])
+
+    def test_a_retired_cache_left_alone_is_not_fetched_into(self):
+        self.write()
+        self.mode("ok")
+        retired = self.cache_parent / "cargo.retired-123"
+        self.seed(1, retired)
+        running = deps.common.hold(retired)
+        first = deps.rust.prefetch_rust(self.checkout, self.cache_parent, self.rust)
+        self.assertTrue(first.ready, first)
+        self.assertNotEqual(first.cache, retired)
+        self.assertTrue(retired.is_dir())                  # a turn still reads it
+        os.close(running)
+        second = deps.rust.prefetch_rust(self.checkout, self.cache_parent, self.rust)
+        self.assertEqual((second.cache, retired.exists()), (first.cache, False))
+        deps.release([first, second])
+
+    def test_a_retry_that_fails_keeps_the_earlier_cache_in_use(self):
+        self.write()
+        self.mode("flood")
+        before = self.seed(3)
+        held = deps.common.hold(self.cache_parent / "cargo")
+        self.addCleanup(os.close, held)
+        self.assertFalse(deps.rust.prefetch_rust(self.checkout, self.cache_parent, self.rust,
+                                                 cap=4 * MiB).ready)
+        self.assertEqual(deps.rust.CACHES.newest(self.cache_parent), self.cache_parent / "cargo")
+        self.assertEqual(_inventory(self.cache_parent / "cargo"), before | {deps.common.IN_USE})
 
     def test_a_ready_cache_is_held_for_the_turn(self):
         self.write()

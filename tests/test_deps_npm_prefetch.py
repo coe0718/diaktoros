@@ -105,7 +105,7 @@ class NpmCase(tdf.FetchCase):
 
     def cache(self) -> Path:
         """The cache generation in use."""
-        return npm_prefetch._generations(self.parent)[-1]
+        return npm_prefetch.CACHES.all(self.parent)[-1]
 
     def contents(self):
         root = self.cache() / "served" / npm_prefetch.CONTENT
@@ -303,17 +303,10 @@ class Cap(NpmCase):
         self.assertEqual(len(list(first.cache.glob("served/_cacache/content-v2/*/*/*/*"))), 1)
         self.big("three", 100_000)                           # and it is held: no third generation
         self.assertIn("still in use by a running turn", self.prefetch(cap=150_000).reason)
-        self.assertEqual(npm_prefetch._generations(self.parent), [first.cache, second.cache])
+        self.assertEqual(npm_prefetch.CACHES.all(self.parent), [first.cache, second.cache])
         first.hold.close()
-        npm_prefetch._drop_older(self.parent)
-        self.assertEqual(npm_prefetch._generations(self.parent), [second.cache])
-
-    def test_a_new_generation_is_the_newest_even_if_the_clock_went_back(self):
-        first = npm_prefetch._new_generation(self.parent)
-        (self.parent / "npm-notes").mkdir()                  # not a generation
-        with mock.patch.object(npm_prefetch.time, "time_ns", return_value=9):
-            second = npm_prefetch._new_generation(self.parent)
-        self.assertEqual(npm_prefetch._generations(self.parent), [first, second])
+        npm_prefetch.CACHES.drop_older(self.parent)
+        self.assertEqual(npm_prefetch.CACHES.all(self.parent), [second.cache])
 
     def test_a_head_that_does_not_fit_alone_puts_the_earlier_cache_back(self):
         self.big("one")
@@ -324,7 +317,7 @@ class Cap(NpmCase):
         self.big("two", 200_000)
         self.assertIn("limit", self.prefetch(cap=150_000).reason)
         self.assertEqual(self.contents(), before)
-        self.assertEqual(npm_prefetch._generations(self.parent), [self.cache()])
+        self.assertEqual(npm_prefetch.CACHES.all(self.parent), [self.cache()])
 
     def lockfiles_only(self, number, cap):
         self.root["version"] = f"1.0.{number}"
@@ -345,7 +338,7 @@ class Cap(NpmCase):
             first = first or result.install
             result.hold.close()
         self.assertFalse((self.cache() / "served" / first).exists())      # in an older generation
-        self.assertEqual(npm_prefetch._generations(self.parent), [result.cache])  # now deleted
+        self.assertEqual(npm_prefetch.CACHES.all(self.parent), [result.cache])  # now deleted
         # The same head again takes no more room, even in a cache with none left.
         written = (result.cache / "served" / result.install).stat().st_ino
         again = self.lockfiles_only(11, common._usage(self.cache()))
@@ -577,7 +570,7 @@ class RealInstall(NpmCase):
         size = common._usage(results[0].cache)
         self.lock("big", data=self.publish("big", body=os.urandom(size)))
         self.assertTrue(self.prefetch(cap=2 * size).ready)
-        self.assertEqual(len(npm_prefetch._generations(self.parent)), 2)
+        self.assertEqual(len(npm_prefetch.CACHES.all(self.parent)), 2)
         self.checkout = first
         ran = self.sandbox(results, install + " && npm test && echo TEST-OK")
         self.assertIn("TEST-OK", ran.stdout, ran.stderr[-3000:])

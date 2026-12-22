@@ -4,7 +4,7 @@ The cache is per repository, private (0700) under the loop's state directory. Bo
 well as packages (a PR chooses the lockfile, so it chooses how much the host downloads): the whole
 cache is capped at ``cache_cap()`` (2 GiB unless ``DIAKTOROS_CRATE_CACHE_GIB`` says otherwise),
 and the cap is enforced *while* a fetch runs (``bounded_run``'s ``stop``). A cache that outgrew
-the cap is retired (renamed, and deleted once no running turn still holds it: ``_sweep``).
+the cap is replaced by a new generation, and deleted once no turn still holds it (``generations``).
 Fetches for one repository are serialized by a lock file (``FETCH_LOCK``), and a turn holds a
 shared lock (``hold``) on the cache generation it mounts until its sandbox has exited.
 """
@@ -36,7 +36,6 @@ DEFAULT_CAP_GIB = 2
 POLL = 0.2                     # how often the cache is measured while cargo runs
 IN_USE = ".in-use"             # a turn's shared lock on the cache generation it mounts
 FETCH_LOCK = "fetch.lock"      # serializes one repository's prefetches (in the deps directory)
-RETIRED = "cargo.retired-"
 STOPPED = "stopped"            # ``bounded_run``: the ``stop`` predicate ended the run
 
 
@@ -197,13 +196,6 @@ def _discard_new(root: Path, before: set[str]) -> None:
                 path.unlink()
             except FileNotFoundError:
                 pass
-
-
-def _sweep(parent: Path) -> None:
-    """Delete retired cache generations no running turn holds any more."""
-    for generation in parent.glob(RETIRED + "*"):
-        if generation.is_dir() and not generation.is_symlink() and not _held(generation):
-            _rmtree(generation)
 
 
 def _lock(path: Path, deadline: float) -> int | None:
