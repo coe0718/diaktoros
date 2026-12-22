@@ -3,6 +3,8 @@ leaves out for one interpreter, and every kind of source that is refused."""
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -12,6 +14,10 @@ from diaktoros.deps import markers, python_lock
 from diaktoros.deps.markers import MarkerRefused, Target, may_hold, python_allowed
 from diaktoros.deps.python_lock import LockfileRefused, Pin, Refused
 
+HUGE = 16 ** 6000                      # TOML allows it, in hex; str() of it raises
+LONG = "9" * 5000                      # more digits than int() reads
+# What only looks like a version: each once stopped the whole reader.
+NOT_VERSIONS = (LONG + ".*", "3." + LONG + ".*", "3.12.*.*", ".*", LONG, "3.12.po\u017ft1")
 PY312, PY313 = Target("3.12.7"), Target("3.13.2")
 A, B, C = "a" * 64, "b" * 64, "c" * 64
 SOURCE = 'source = { registry = "https://pypi.org/simple" }\n'
@@ -67,6 +73,14 @@ class Markers(unittest.TestCase):
                        "os_name == '" + "x" * markers.MAX_MARKER + "'"):
             with self.subTest(str(marker)[:40]), self.assertRaises(MarkerRefused):
                 may_hold(marker, PY312)
+
+    def test_a_version_that_cannot_be_read_is_not_told_and_never_a_crash(self):
+        for text in NOT_VERSIONS:
+            for comparison in ("==", "!=", ">=", "<", "~="):
+                with self.subTest(comparison + text[:12]):
+                    self.assertIsNone(may_hold(f"python_version {comparison} '{text}'", PY312))
+                    self.assertTrue(python_allowed(comparison + text, PY312))
+                    self.assertFalse(python_allowed(f"{comparison}{text},<3", PY312))
 
     def test_requires_python(self):
         for wanted, allowed in ((">=3.10", True), (">=3.13", False), (">=3.8,<3.12", False),
@@ -158,6 +172,26 @@ backports.zstd==1.8.1 ; python_version < "3.13"
         lock = self.read("pkg==1.0 ; extra == 'group-7-project-old'\n")
         self.assertEqual((pins(lock), lock.refused), ({"pkg==1.0"}, ()))
 
+    def test_a_marker_with_a_strange_version_does_not_stop_the_rest(self):
+        for text in NOT_VERSIONS:
+            with self.subTest(text[:12]):
+                self.assertEqual(pins(self.read(
+                    f'a==1 ; python_version == "{text}"\nb==2\n')), {"a==1", "b==2"})
+
+    def test_a_version_is_written_in_ascii_digits(self):
+        lock = self.read("a==\u0661.\u0662\nb==2\n")
+        self.assertEqual((pins(lock), refused(lock)),
+                         ({"b==2"}, {("a", python_lock.NOT_PINNED)}))
+
+    def test_a_long_run_of_spaces_is_read_once(self):
+        code = ("import sys\nfrom diaktoros.deps import markers, python_lock\n"
+                "text = b'a==1' + b' ' * 1_000_000 + b'x\\nb==2\\n'\n"
+                "lock = python_lock.read_requirements('r', text, markers.Target('3.12.7'))\n"
+                "print([pin.label for pin in lock.pins])\n")
+        done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                              timeout=60, cwd=Path(python_lock.__file__).parents[2])
+        self.assertEqual(done.stdout.strip(), "['b==2']", done.stderr)
+
     def test_one_name_at_two_versions_serves_neither(self):
         lock = self.read(f"b==1.0\nB==2.0\nc==1 --hash=sha256:{A}\nc==1 --hash=sha256:{B}\n")
         self.assertEqual(lock.pins, (Pin("c", "1", frozenset({A, B})),))
@@ -218,6 +252,14 @@ class UvLock(unittest.TestCase):
                    package("numpy", "2.0", more="resolution-markers = "
                                                 "[\"python_full_version >= '3.13'\"]\n"))
         self.assertEqual(pins(self.read(forks)), {"numpy==1.0"})
+
+    def test_a_forks_markers_are_read_once_however_many_ask(self):
+        same = [package("a", f"{n}", more="resolution-markers = [\"os_name == 'nt'\"]\n")
+                for n in range(5)]
+        edges = "dependencies = [" + '{ name = "a" }, ' * 50 + "]\n"
+        with mock.patch.object(python_lock, "may_hold", wraps=may_hold) as read:
+            self.assertEqual(pins(self.read(uv(ROOT + edges, *same))), set())
+        self.assertEqual(read.call_count, 5)
 
     def test_conflicting_groups_are_left_out_and_named(self):
         data = uv(
@@ -370,7 +412,7 @@ class Malformed(unittest.TestCase):
     def spoiled(self, node, path=()):
         """(path, document) with one value replaced or removed, for every value there is."""
         for key in (list(node) if isinstance(node, dict) else range(len(node))):
-            for value in (42, "x", "", True, [], [42], ["x"], {}, {"x": 42}, None):
+            for value in (42, HUGE, "x", "", True, [], [42], ["x"], {}, {"x": 42}, None):
                 kept = node[key]
                 if value is None:                          # TOML has no null: the key is gone
                     copy = dict(node) if isinstance(node, dict) else list(node)
@@ -386,6 +428,8 @@ class Malformed(unittest.TestCase):
                 yield from self.spoiled(node[key], (*path, key))
 
     def test_no_value_of_a_lock_can_crash_the_reader(self):
+        with self.assertRaises(ValueError):
+            str(HUGE)
         for file, data in self.LOCKS.items():
             doc = tomllib.loads(data.decode())
             self.assertIn("good==1.0", pins(python_lock.read_lock(file, data, PY312)))

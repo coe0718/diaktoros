@@ -96,6 +96,14 @@ class Choose(unittest.TestCase):
                          "no wheel that accepts Python 3.12.7")
         self.assertIsInstance(self.choose(file("py3-none-any.whl", name="other-1.0")), Refused)
 
+    def test_a_strange_requires_python_does_not_stop_the_rest(self):
+        lock = PythonLock("uv.lock", (Pin("pkg", "1.0"), Pin("src", "2.0")))
+        for wanted in ("==" + "9" * 5000 + ".*", ">=3.12.po\u017ft1"):
+            got = wheels.cover(lock, PY312, lambda pin, wanted=wanted: (
+                (file("py3-none-any.whl", requires=wanted),) if pin.name == "pkg" else (sdist(),)))
+            self.assertEqual([wheel.pin.label for wheel in got.wheels], ["pkg==1.0"])
+            self.assertEqual(got.refused, (Refused("src==2.0", python_lock.ONLY_SOURCE),))
+
     def test_coverage_is_told_package_by_package(self):
         lock = PythonLock("uv.lock", (Pin("pkg", "1.0"), Pin("src", "2.0"), Pin("gone", "3.0")),
                           (Refused("vcs==1.0", python_lock.VCS),))

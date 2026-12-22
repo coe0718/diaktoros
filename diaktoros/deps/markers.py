@@ -26,15 +26,14 @@ _TOKEN = re.compile(r"\s*(?:(?P<paren>[()])|(?P<text>\"[^\"]*\"|'[^']*')"
                     r"|(?P<op>===|<=|>=|==|!=|~=|<|>)|(?P<word>[A-Za-z_][A-Za-z0-9_.]*))")
 _VERSION = re.compile(r"v?(?:(\d{1,9})!)?(\d{1,9}(?:\.\d{1,9}){0,9})"
                       r"(?:[-_.]?(a|b|c|rc|alpha|beta|pre|preview|post|dev)[-_.]?(\d{0,9}))?"
-                      r"(?:[-_.]?dev\d{0,9})?\Z", re.IGNORECASE)
+                      r"(?:[-_.]?dev\d{0,9})?\Z", re.IGNORECASE | re.ASCII)
+_RELEASE = re.compile(r"\d{1,9}(?:\.\d{1,9}){0,9}\Z", re.ASCII)   # bounded as ``_VERSION`` is
 _STAGES = {"dev": -4, "a": -3, "alpha": -3, "b": -2, "beta": -2, "c": -1, "rc": -1, "pre": -1,
            "preview": -1, "post": 1}
 _COMPARE = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge,
             "==": operator.eq, "!=": operator.ne}
 _FLIPPED = {"<": ">", "<=": ">=", ">": "<", ">=": "<="}
 _VERSIONS = frozenset({"python_version", "python_full_version", "implementation_version"})
-
-
 
 
 class MarkerRefused(ValueError):
@@ -179,9 +178,9 @@ def _satisfies(version: str, comparison: str, wanted: str) -> bool | None:
     if comparison == "===":
         return version == wanted
     if wanted.endswith(".*") and comparison in ("==", "!="):
-        parts = wanted[:-2].split(".")
-        if not all(part.isascii() and part.isdigit() for part in parts):
+        if not _RELEASE.match(wanted[:-2]):
             return None
+        parts = wanted[:-2].split(".")
         have = (version.split(".") + ["0"] * len(parts))[:len(parts)]
         return ([int(part) for part in have] == [int(part) for part in parts]) \
             == (comparison == "==")

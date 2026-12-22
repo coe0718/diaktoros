@@ -54,7 +54,7 @@ MAX_ENTRIES = 20_000
 MAX_SAME_NAME = 100                    # entries of one name; the most in the sample is 5
 _NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?\Z")
 _VERSION = re.compile(r"(?:\d{1,9}!)?\d{1,18}(?:\.\d{1,18}){0,19}(?:[-_.]?[A-Za-z]{1,8}[-_.]?\d{0,18})"
-                      r"{0,3}(?P<local>\+[A-Za-z0-9._-]{1,64})?\Z")
+                      r"{0,3}(?P<local>\+[A-Za-z0-9._-]{1,64})?\Z", re.ASCII)
 _SHA256 = re.compile(r"sha256:([0-9a-fA-F]{64})\Z")
 _REQUIREMENT = re.compile(r"(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*(?P<rest>.*)\Z")
 _VCS = re.compile(r"(?:git|hg|svn|bzr)\+", re.IGNORECASE)
@@ -239,11 +239,11 @@ def read_lock(file: str, data: bytes, target: Target) -> PythonLock:
             raise LockfileRefused("uv.lock is not lock version 1")
         _uv(doc, packages, found)
     elif file == "poetry.lock":
-        if not str(metadata.get("lock-version")).startswith("2."):
+        if not _text(metadata.get("lock-version")).startswith("2."):
             raise LockfileRefused("poetry.lock is not lock version 2")
         _poetry(packages, found)
     else:
-        if not str(metadata.get("lock_version")).startswith("4."):
+        if not _text(metadata.get("lock_version")).startswith("4."):
             raise LockfileRefused("pdm.lock is not lock version 4")
         _pdm(packages, found)
     return found.done()
@@ -292,6 +292,7 @@ class _Graph:
 
     def __init__(self, doc: dict, packages: list[dict], found: _Found):
         self.packages, self.found = packages, found
+        self.forks: dict[int, bool] = {}               # each entry's ``here``, told once
         self.named: dict[str, list[int]] = {}
         for index, entry in enumerate(packages):
             if isinstance(entry.get("name"), str):
@@ -300,9 +301,9 @@ class _Graph:
             raise LockfileRefused(f"uv.lock has more than {MAX_SAME_NAME} entries of one name")
         manifest = doc.get("manifest")
         members = _list(manifest.get("members") if isinstance(manifest, dict) else None)
-        members = {name for name in members if isinstance(name, str)}
+        members = {name for name in members if _text(name)}
         self.own = {index for index, entry in enumerate(packages)
-                    if _own(entry.get("source"), str(entry.get("name")) in members)}
+                    if _own(entry.get("source"), _text(entry.get("name")) in members)}
         self.conflicts = {
             (item.get("package"), table, item.get(key))
             for group in _list(doc.get("conflicts")) for item in _list(group)
@@ -332,7 +333,7 @@ class _Graph:
     def parts(self, index: int) -> list[tuple[str, str]]:
         """Each table of dependencies one of the project's own packages has, but those that
         conflict with another."""
-        found, package = [("dependencies", "")], str(self.packages[index].get("name"))
+        found, package = [("dependencies", "")], _text(self.packages[index].get("name"))
         for table, kind in (("optional-dependencies", "extra"), ("dev-dependencies", "group")):
             groups = self.packages[index].get(table)
             for name in groups if isinstance(groups, dict) else ():
@@ -368,6 +369,11 @@ class _Graph:
         return to if len(to) < 2 else [index for index in to if self.here(index)]
 
     def here(self, index: int) -> bool:
+        if index not in self.forks:
+            self.forks[index] = self.fork_applies(index)
+        return self.forks[index]
+
+    def fork_applies(self, index: int) -> bool:
         forks = self.packages[index].get("resolution-markers")
         if not isinstance(forks, list) or not forks:
             return True
@@ -377,6 +383,12 @@ class _Graph:
 
 def _list(value) -> list:
     return value if isinstance(value, list) else []
+
+
+def _text(value) -> str:
+    """A string, or "" for a value of any other type. Never ``str()``: that raises for a very
+    large integer, which TOML allows in hex."""
+    return value if isinstance(value, str) else ""
 
 
 def _own(source, member: bool) -> bool:
@@ -431,8 +443,8 @@ def _hashes(files, named: str | None) -> frozenset[str] | None:
     it lists files but no wheel. ``named`` is the key with a file's name, or None for a list of
     wheels only."""
     files = [file for file in files if isinstance(file, dict)] if isinstance(files, list) else []
-    wheels = [file for file in files if named is None or str(file.get(named)).endswith(".whl")]
-    found = [_SHA256.match(str(file.get("hash"))) for file in wheels]
+    wheels = [file for file in files if named is None or _text(file.get(named)).endswith(".whl")]
+    found = [_SHA256.match(_text(file.get("hash"))) for file in wheels]
     if wheels and not any(found):
         return None
     if not wheels and not files and named is not None:
@@ -520,7 +532,7 @@ def _option(at: str, line: str, found: _Found) -> bool:
 
 def _requirement(at: str, line: str, found: _Found):
     """(name, version, hashes, marker) of a pinned requirement; None when it was refused."""
-    wanted, *options = re.split(r"\s+--(?=\w)", line)
+    wanted, *options = re.split(r"(?<!\s)\s+--(?=\w)", line)    # one start for each run of spaces
     if _VCS.match(wanted):
         return found.refuse(at, VCS)
     parts = _REQUIREMENT.match(wanted)
