@@ -61,17 +61,22 @@ _CPU = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}
 # so a fixer never publishes the host's copy. Flags, not the project's .npmrc, decide where npm
 # looks and that no script runs. `--allow-remote`: a scope's own registry in .npmrc makes npm call
 # the public URL "remote" and refuse it; with no network, only what is in the cache is there
-# either way. A read-only checkout (the adjudicator's) is copied first.
+# either way. A read-only checkout (the adjudicator's) is copied first; only a mark written once
+# `npm ci` succeeded there says it is installed, and a copy a failed attempt left is made again
+# (#3351).
 INSTALL = r"""#!/bin/sh
 # Written by the Diaktoros host: installs this head's npm packages offline.
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 work=${1:-/work}
+installed=
 if [ ! -w "$work" ]; then
-    [ ! -e /target/npm-work ] || { echo "already installed in /target/npm-work"; exit 0; }
+    [ ! -e /target/npm-installed ] || { echo "already installed in /target/npm-work"; exit 0; }
+    rm -rf /target/npm-work
     mkdir /target/npm-work
     cp -R "$work"/. /target/npm-work
     work=/target/npm-work
+    installed=/target/npm-installed
 fi
 cd "$work"
 kept=$(mktemp -d)
@@ -84,6 +89,7 @@ cp "$here/package-lock.json" package-lock.json
 npm ci --offline --ignore-scripts --cache "$here/../.." --logs-dir "$kept/logs" \
     --userconfig /dev/null --replace-registry-host never --allow-remote all \
     --include dev --include optional --no-audit --no-fund --no-update-notifier
+[ -z "$installed" ] || : > "$installed"
 echo "installed in $work"
 """
 
