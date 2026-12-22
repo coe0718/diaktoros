@@ -23,11 +23,12 @@ import test_deps_npm_prefetch as tnp  # noqa: E402
 
 from diaktoros.deps import npm_prefetch  # noqa: E402
 
-# A stand-in npm: like ``npm ci``, it empties node_modules first; it fails while $NPM_FAILS
-# exists, else installs node_modules where it runs.
+# A stand-in npm: it fails while $NPM_FAILS exists, early, as real npm does on a package the
+# cache lacks, leaving node_modules as it was; else, like ``npm ci``, it empties node_modules
+# and installs it where it runs.
 FAKE_NPM = """#!/bin/sh
-rm -rf node_modules
 [ ! -e "$NPM_FAILS" ] || { echo "npm ERR! ENOTCACHED" >&2; exit 1; }
+rm -rf node_modules
 mkdir -p node_modules && touch node_modules/.ok
 """
 
@@ -98,6 +99,15 @@ class Retry(unittest.TestCase):
                 self.assertNotIn("already installed", again.stdout)
                 self.assertTrue((self.target / "npm-work" / "node_modules" / ".ok").exists())
                 self.assertIn("already installed", self.install().stdout)
+
+    def test_a_mark_the_checkout_holds_is_not_trusted(self):
+        # Review of #3364, round 3: a checkout that holds the mark (its own node_modules came
+        # along in the copy) is not installed until npm ci succeeds in the copy.
+        self.work.chmod(0o755)
+        (self.work / "node_modules").mkdir()
+        (self.work / "node_modules" / ".diaktoros-installed").touch()
+        self.work.chmod(0o555)
+        self.test_a_failure_every_time_is_never_called_installed()
 
     def test_a_failure_every_time_is_never_called_installed(self):
         self.fails.touch()

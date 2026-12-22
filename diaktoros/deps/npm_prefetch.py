@@ -64,7 +64,8 @@ _CPU = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}
 # either way. A read-only checkout (the adjudicator's) is copied first; only a mark written in
 # the copy's node_modules once `npm ci` succeeded there says it is installed, so removing the copy
 # or its node_modules (or a failed `npm ci`, which empties node_modules first) means installing
-# again, and a copy a failed attempt left is made again (#3351). The copy is ours: it is made
+# again, and a copy a failed attempt left is made again (#3351); a mark copied from the checkout
+# is removed before the install. The copy is ours: it is made
 # writable, so a read-only directory in the checkout can be installed into and removed (#3366).
 INSTALL = r"""#!/bin/sh
 # Written by the Diaktoros host: installs this head's npm packages offline.
@@ -79,6 +80,7 @@ if [ ! -w "$work" ]; then
     mkdir /target/npm-work
     cp -R "$work"/. /target/npm-work
     chmod -R u+w /target/npm-work
+    rm -f "$mark"                    # one the checkout itself held vouches for nothing here
     work=/target/npm-work
 fi
 cd "$work"
