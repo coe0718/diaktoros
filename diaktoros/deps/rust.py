@@ -14,9 +14,9 @@ output capture.
 
 The byte cap (``common.cache_cap``) is enforced while cargo runs: the cache's disk usage is
 measured every ``common.POLL`` seconds and the fetch is killed the moment it passes the cap, then
-everything that fetch added is removed. A cache that outgrew the cap across many PRs is retired
-and the fetch retried once into a fresh one, so one PR is never blamed for what earlier PRs left
-behind.
+everything that fetch added is removed. When a cache outgrew the cap across many PRs, the fetch is
+retried once into a new generation beside it (``generations``), so one PR is never blamed for what
+earlier PRs left behind, and a turn that was given the old one still mounts it.
 
 Deliberate boundary: a git dependency, or a package from any registry other than crates.io, is never
 fetched — the host fetches nothing it cannot name, and such a source is a URL the PR chose. The seat
@@ -32,6 +32,7 @@ import re
 import tempfile
 import time
 from . import common
+from .generations import Generations
 from .. import seat_rust
 from ..seat_rust import NO_ANSWER, UNCONFIRMED, Tools
 
@@ -46,6 +47,8 @@ _VERSION = re.compile(r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{
                       r"(-[0-9A-Za-z.-]{1,64})?(\+[0-9A-Za-z.-]{1,64})?\Z")
 MAX_LOCKFILE = 4 * 1024 * 1024
 MAX_PACKAGES = 4000
+# Before #3358 the one in use was ``cargo``, renamed ``cargo.retired-<time>`` when it was full.
+CACHES = Generations("cargo", before=(r"cargo\.retired-[0-9]+", "cargo"))
 
 
 def _has_crates(cache: Path) -> bool:
@@ -276,7 +279,8 @@ def _over(cap: int, why: str = "") -> common.Prefetch:
 def prefetch_rust(checkout: Path, cache_parent: Path | None, rust: "Path | Tools | None",
                   timeout: float = common.FETCH_TIMEOUT,
                   cap: int | None = None) -> common.Prefetch | None:
-    """Fetch a staged Rust head's crates.io dependencies into ``cache_parent/cargo``.
+    """Fetch a staged Rust head's crates.io dependencies into the newest generation under
+    ``cache_parent``.
 
     ``None`` when the head is not a Rust project. Never raises for a PR-controlled reason: an
     unusable lockfile, a refused source, a failed fetch or one past the byte cap (``cap``, default
@@ -315,39 +319,38 @@ def prefetch_rust(checkout: Path, cache_parent: Path | None, rust: "Path | Tools
         return _rust_unavailable("another prefetch for this repository did not finish "
                                  f"within {int(timeout)}s")
     try:
-        common._sweep(parent)
-        cache = parent / "cargo"
-        cache.mkdir(mode=0o700, exist_ok=True)
-        if cache.is_symlink() or not cache.is_dir():
-            return _rust_unavailable("the host crate cache is not a private directory")
-        (cache / "registry").mkdir(mode=0o700, exist_ok=True)
-        if not crates:
-            return _rust_ready("Cargo.lock pins no crates.io dependencies", cache,
-                               hold=common._Hold(common.hold(cache)))
-        outcome = _fetch(cache, crates, locked, cargo, rustc, deadline, cap, timeout)
-        if outcome is common.STOPPED and _has_crates(cache):
-            # Over the cap with crates earlier PRs left: retire that generation (a running turn
-            # keeps reading it; it is deleted once none holds it) and retry once from empty.
-            if any(parent.glob(common.RETIRED + "*")):
-                return _over(cap, "; the previous cache is still in use by a running turn, so it "
-                                  "cannot be replaced yet")
-            retired = parent / f"{common.RETIRED}{time.time_ns()}"
-            cache.rename(retired)
-            cache.mkdir(mode=0o700)
-            (cache / "registry").mkdir(mode=0o700)
-            outcome = _fetch(cache, crates, locked, cargo, rustc, deadline, cap, timeout)
-            if outcome is common.STOPPED or not outcome.ready:
-                # This lockfile alone does not fit (or the retry failed): put the old one back.
-                common._rmtree(cache)
-                retired.rename(cache)
-        if outcome is common.STOPPED:
-            return _over(cap)
-        if outcome.ready:
-            outcome = replace(outcome, hold=common._Hold(common.hold(cache)))
-        common._sweep(parent)
-        return outcome
+        return _locked(parent, crates, locked, cargo, rustc, deadline, cap, timeout)
     finally:
         os.close(lock)
+
+
+def _locked(parent: Path, crates: list[tuple[str, str]], locked: bytes, cargo: Path, rustc: Path,
+            deadline: float, cap: int, timeout: float) -> common.Prefetch:
+    """``prefetch_rust`` under the repository's fetch lock."""
+    def attempt(cache: Path) -> common.Prefetch | str:
+        (cache / "registry").mkdir(mode=0o700, exist_ok=True)
+        if not crates:
+            return _rust_ready("Cargo.lock pins no crates.io dependencies", cache)
+        return _fetch(cache, crates, locked, cargo, rustc, deadline, cap, timeout)
+
+    in_use = CACHES.drop_older(parent)
+    cache = CACHES.newest(parent)
+    outcome = attempt(cache)
+    if outcome is common.STOPPED and _has_crates(cache):
+        # Over the cap with crates earlier PRs left: once more, in a new and empty generation.
+        if in_use:
+            return _over(cap, "; the previous cache is still in use by a running turn, so it "
+                              "cannot be replaced yet")
+        cache = CACHES.new(parent)
+        outcome = attempt(cache)
+        if outcome is common.STOPPED or not outcome.ready:
+            common._rmtree(cache)      # this lockfile alone does not fit, or the retry failed:
+    if outcome is common.STOPPED:      # the old one stays in use
+        return _over(cap)
+    if outcome.ready:
+        outcome = replace(outcome, hold=common._Hold(common.hold(cache)))
+    CACHES.drop_older(parent)
+    return outcome
 
 
 def _tools(rust) -> Tools:
