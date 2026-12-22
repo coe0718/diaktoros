@@ -30,6 +30,25 @@ class Order(unittest.TestCase):
         numbered.rmdir()
         self.assertEqual(rust.CACHES.newest(self.parent), cargo)
 
+    def test_a_retired_one_is_never_used_again_even_alone(self):
+        # The process ended after renaming ``cargo`` and before making the new one (#3367 review).
+        [retired] = self.made("cargo.retired-123")
+        hold = common._Hold(common.hold(retired))
+        self.addCleanup(hold.close)
+        self.assertTrue(rust.CACHES.drop_older(self.parent))
+        self.assertEqual(rust.CACHES.all(self.parent), [retired])       # held: kept, not used
+        newest = rust.CACHES.newest(self.parent)
+        self.assertNotEqual(newest, retired)
+        self.assertEqual(rust.CACHES.all(self.parent), [retired, newest])
+        hold.close()
+        self.assertFalse(rust.CACHES.drop_older(self.parent))
+        self.assertEqual(rust.CACHES.all(self.parent), [newest])
+
+    def test_a_retired_one_alone_and_not_held_is_deleted(self):
+        self.made("cargo.retired-123")
+        self.assertFalse(rust.CACHES.drop_older(self.parent))
+        self.assertEqual(rust.CACHES.all(self.parent), [])
+
     def test_nothing_else_is_a_generation(self):
         self.made("cargo-notes", "cargo-", "cargo-1x", "cargo.retired-", "cargo2", "npm-1", "real",
                   "cargo-" + "9" * 200)

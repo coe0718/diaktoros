@@ -705,6 +705,21 @@ class ByteCapTests(FakeCargo):
                 self.assertFalse(any("big-" in p for p in _inventory(mounted)))
                 deps.release([first, second])
 
+    def test_a_retired_cache_left_alone_is_not_fetched_into(self):
+        self.write()
+        self.mode("ok")
+        retired = self.cache_parent / "cargo.retired-123"
+        self.seed(1, retired)
+        running = deps.common.hold(retired)
+        first = deps.rust.prefetch_rust(self.checkout, self.cache_parent, self.rust)
+        self.assertTrue(first.ready, first)
+        self.assertNotEqual(first.cache, retired)
+        self.assertTrue(retired.is_dir())                  # a turn still reads it
+        os.close(running)
+        second = deps.rust.prefetch_rust(self.checkout, self.cache_parent, self.rust)
+        self.assertEqual((second.cache, retired.exists()), (first.cache, False))
+        deps.release([first, second])
+
     def test_a_retry_that_fails_keeps_the_earlier_cache_in_use(self):
         self.write()
         self.mode("flood")

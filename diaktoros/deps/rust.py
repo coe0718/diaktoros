@@ -48,7 +48,7 @@ _VERSION = re.compile(r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{
 MAX_LOCKFILE = 4 * 1024 * 1024
 MAX_PACKAGES = 4000
 # Before #3358 the one in use was ``cargo``, renamed ``cargo.retired-<time>`` when it was full.
-CACHES = Generations("cargo", before=(r"cargo\.retired-[0-9]+", "cargo"))
+CACHES = Generations("cargo", before="cargo", retired=r"cargo\.retired-[0-9]+")
 
 
 def _has_crates(cache: Path) -> bool:
