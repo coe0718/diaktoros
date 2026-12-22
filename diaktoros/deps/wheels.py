@@ -121,36 +121,46 @@ def cover(lock: PythonLock, target: Target, lookup) -> Coverage:
 
 
 def _rank(filename: str, name: str, target: Target) -> tuple | None:
-    """How well a wheel fits, higher first as pip orders tags; None when it does not. A name may
-    list several tags for each part (``py2.py3-none-any``): the best combination counts."""
+    """How well a wheel fits, higher first, in the order pip prefers its tags (#3361); None when
+    it does not fit. A name may list several tags for each part (``py2.py3-none-any``): the best
+    combination counts, then the higher build number."""
     parts = _WHEEL.match(filename)
     if parts is None or normalized(parts["name"]) != name:
         return None
-    platforms = [fit for tag in parts["platform"].split(".")
-                 if (fit := _platform(tag, target)) is not None]
-    pythons = [fit for python in parts["python"].split(".") for abi in parts["abi"].split(".")
-               if (fit := _python(python, abi, target)) is not None]
-    if not platforms or not pythons:
-        return None
-    return max(pythons), max(platforms), int(parts["build"] or 0)
+    fits = [fit for python in parts["python"].split(".") for abi in parts["abi"].split(".")
+            for tag in parts["platform"].split(".")
+            if (fit := _tag(python, abi, tag, target)) is not None]
+    return (max(fits), int(parts["build"] or 0)) if fits else None
 
 
-def _python(python: str, abi: str, target: Target) -> tuple[int, int] | None:
-    """How well an interpreter and ABI tag fit CPython 3.``target.minor``: built for it, then for
-    its stable ABI (the newest first), then plain Python."""
+def _tag(python: str, abi: str, platform: str, target: Target) -> tuple | None:
+    """Where one ``python-abi-platform`` tag stands in pip's order for CPython 3.``target.minor``
+    (``packaging.tags.sys_tags``), as a key that sorts higher for a tag pip tries sooner. First
+    ``cpython_tags``: this version's own ABI, then its abi3, then no ABI, each on every platform,
+    then older versions' abi3; then ``compatible_tags``: ``py3<minor>``, ``py3``, then older
+    ``py3x`` with no ABI on each platform, ``cp3<minor>-none-any``, then the same ``py`` tags on
+    ``any``. Within a step a platform ranks by the newest glibc it needs."""
     found = re.match(r"(cp|py)(\d)(\d{0,2})\Z", python)
-    if found is None or found[2] != "3":
+    if found is None or found[2] != "3" or (found[1] == "cp" and not found[3]):
         return None
     minor = int(found[3] or 0)
     if minor > target.minor:
         return None
-    if found[1] == "cp":
-        if minor == target.minor and abi == f"cp3{minor}":
-            return 4, minor
-        if abi == "abi3" and found[3]:
-            return 3, minor
-        return (2, minor) if abi == "none" and minor == target.minor else None
-    return (1, minor) if abi == "none" else None
+    own = bool(found[3]) and minor == target.minor
+    py_order = 100 if own else 99 if not found[3] else minor        # py312, py3, py311, ...
+    if platform == "any":
+        if abi != "none":
+            return None
+        return (2, 0) if found[1] == "cp" and own else (1, py_order) if found[1] == "py" else None
+    fit = _platform(platform, target)
+    if fit is None:
+        return None
+    if found[1] == "py":
+        return (3, py_order, fit) if abi == "none" else None
+    if own:
+        step = {f"cp3{minor}": 7, "abi3": 6, "none": 5}.get(abi)
+        return (step, 0, fit) if step is not None else None
+    return (4, minor, fit) if abi == "abi3" and minor >= 2 else None
 
 
 def _platform(tag: str, target: Target) -> tuple[int, int] | None:
