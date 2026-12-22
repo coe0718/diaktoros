@@ -313,6 +313,92 @@ class Deps(GateFixture):
         fix_hold.hold(self.loop, self.st, 12, 7)
         self.assertEqual(len([p for p, _b, _l in self.posted if p.endswith("/issues/12/comments")]), 1)
 
+    # -- unchanged sweeps write no wait file (#3325) -------------------------------------------
+
+    def wait_writes(self):
+        """Count the strict writes to the two wait files while the block runs."""
+        real, writes = state_mod.LoopState._save_strict, []
+
+        def save(st, path, data):
+            if path.name in ("held-fixes.json", "dep-waits.json"):
+                writes.append(path.name)
+            return real(st, path, data)
+        return writes, mock.patch.object(state_mod.LoopState, "_save_strict", save)
+
+    def seed_waits(self):
+        """Issue 12 held on open PR #7, issue 6 waiting for open #5; both notices said."""
+        patcher = mock.patch.object(fix_hold, "_notice")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.pulls[7] = {"number": 7, "state": "open"}
+        self.depends(6, on=5)
+        fix_hold.hold(self.loop, self.st, 12, 7)
+        issue_deps.wait(self.loop, self.st, 6, [(5, "#5 is still open")])
+        self.assertTrue(self.st.fix_hold_said(12) and self.st.dep_wait_said(6))
+
+    def test_an_unchanged_sweep_writes_no_wait_file(self):
+        self.seed_waits()
+        files = [self.st.dir / "held-fixes.json", self.st.dir / "dep-waits.json"]
+        before, posted = [f.read_bytes() for f in files], len(self.posted)
+        writes, patcher = self.wait_writes()
+        with patcher:
+            fix_hold.sweep(self.loop, self.st)
+            fix_hold.sweep(self.loop, self.st)
+        self.assertEqual(writes, [])
+        self.assertEqual([f.read_bytes() for f in files], before)
+        self.assertEqual(len(self.posted), posted)                   # no notice repeated
+        self.assertEqual((self.st.fix_holds(), self.st.dep_waits()), ({12: 7}, [6]))
+
+    def test_a_new_hold_or_another_origin_still_persists(self):
+        self.seed_waits()
+        writes, patcher = self.wait_writes()
+        with patcher:
+            self.st.fix_hold_set(12, 8)                              # a different origin
+            self.st.fix_hold_set(13, 7)                              # a new hold
+            self.st.dep_wait_set(14)                                 # a new wait
+        self.assertEqual(writes, ["held-fixes.json"] * 2 + ["dep-waits.json"])
+        self.assertEqual(self.st.fix_holds(), {12: 8, 13: 7})
+        self.assertEqual(self.st.dep_waits(), [6, 14])
+
+    def test_a_failed_notice_retries_when_the_wait_already_exists(self):
+        self.seed_waits()
+        self.st.fix_hold_unsay(12), self.st.dep_wait_unsay(6)       # as if both POSTs had failed
+        writes, patcher = self.wait_writes()
+        with patcher:
+            fix_hold.sweep(self.loop, self.st)
+            fix_hold.sweep(self.loop, self.st)
+        self.assertEqual(writes, [])
+        said = [p for p, _b, _l in self.posted if p.endswith(("/issues/12/comments",
+                                                              "/issues/6/comments"))]
+        self.assertEqual(len(said), 4)                               # seeded twice, retried once each
+        self.assertTrue(self.st.fix_hold_said(12) and self.st.dep_wait_said(6))
+
+    def test_a_hold_that_becomes_a_prerequisite_wait_writes_once_then_nothing(self):
+        self.seed_waits()
+        self.depends(12, on=5)
+        self.pulls[7] = {"number": 7, "state": "closed", "merged": True}
+        writes, patcher = self.wait_writes()
+        with patcher:
+            fix_hold.sweep(self.loop, self.st)                       # hold -> prerequisite wait
+            self.assertEqual(writes, ["held-fixes.json", "dep-waits.json"])
+            restarted = state_mod.state_for(self.loop)               # a new process's view
+            fix_hold.sweep(self.loop, restarted)
+            fix_hold.sweep(self.loop, restarted)
+        self.assertEqual(writes, ["held-fixes.json", "dep-waits.json"])
+        self.assertEqual((self.st.fix_holds(), self.st.dep_waits()), ({}, [6, 12]))
+        self.assertEqual(self.enqueued, [])
+
+    def test_an_unreadable_wait_file_is_rewritten(self):
+        self.seed_waits()
+        for name in ("held-fixes.json", "dep-waits.json"):
+            (self.st.dir / name).write_text("{not json")
+        writes, patcher = self.wait_writes()
+        with patcher:
+            self.st.fix_hold_set(12, 7)
+            self.st.dep_wait_set(6)
+        self.assertEqual(writes, ["held-fixes.json", "dep-waits.json"])
+        self.assertEqual((self.st.fix_holds(), self.st.dep_waits()), ({12: 7}, [6]))
+
     def test_status_names_the_wait(self):
         self.depends(12, on=5)
         self.run_gate(self.labeled())
