@@ -51,6 +51,8 @@ class Prefetch:
     boundary: bool = False            # refused by policy (a source the host will not fetch)
     seconds: float = field(default=0.0, compare=False)            # how long the prefetch took
     hold: "_Hold | None" = field(default=None, compare=False, repr=False)  # see ``release``
+    install: str = ""                 # npm: the install script, under its mount
+    scripts: str = ""                 # npm: the packages whose install scripts do not run
 
     @property
     def ready(self) -> bool:
@@ -197,9 +199,9 @@ def _discard_new(root: Path, before: set[str]) -> None:
                 pass
 
 
-def _sweep(parent: Path) -> None:
+def _sweep(parent: Path, retired: str = RETIRED) -> None:
     """Delete retired cache generations no running turn holds any more."""
-    for generation in parent.glob(RETIRED + "*"):
+    for generation in parent.glob(retired + "*"):
         if generation.is_dir() and not generation.is_symlink() and not _held(generation):
             _rmtree(generation)
 
