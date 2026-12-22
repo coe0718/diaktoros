@@ -174,12 +174,12 @@ def shadow_row_exists(repo: str, number: int, head: str, turn_key: str = "", db=
     """Whether the run ledger already holds the shadow row of this PR, head and reviewer turn
     key (the identity ``Supervisor.submit`` deduplicates on). False when the ledger does not
     exist yet; raises when it exists but cannot be read, so the caller never decides on a
-    guess."""
+    guess. ``strict``: only "no such file" is absent; a parent that cannot be searched raises
+    (Python 3.14's ``Path.exists`` answers False there), so ``snapshot_shadow`` never replaces
+    an existing shadow's snapshot on a lookup failure (#3341)."""
     from .. import run_supervisor
     path = pathlib.Path(db or run_supervisor.production_ledger())
-    if not path.exists():
-        return False
-    con = run_supervisor.views.read_only_connect(path)
+    con = run_supervisor.views.read_only_connect(path, strict=True)
     if con is None:
         return False
     try:
