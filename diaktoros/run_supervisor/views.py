@@ -231,7 +231,7 @@ def _issue_record(raw) -> dict | None:
     if (not isinstance(raw, dict) or not valid_time(raw.get('at'))
             or not isinstance(raw.get('closed'), list)
             or not all(type(n) is int and n > 0 for n in raw['closed'])
-            or not (type(raw.get('next')) is int and raw['next'] >= 0)):
+            or not all(type(raw.get(k)) is int and raw[k] >= 0 for k in ('next', 'until'))):
         return None
     return {'at': float(raw['at']), 'closed': set(raw['closed'])}
 

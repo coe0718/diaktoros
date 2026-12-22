@@ -99,7 +99,7 @@ class ClosedIssueSweep(twq.Quiet):
         self.assertEqual((self.read, triage.call_count), ([20], 1))
         saved = self.st.watch()
         self.assertEqual(saved["open_issues"], {"at": saved["open_prs"]["at"], "closed": [],
-                                                "next": 0}, "saved")
+                                                "next": 0, "until": 0}, "saved")
         self.assertEqual(self.listed(), ([20], []))
 
 

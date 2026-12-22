@@ -5,23 +5,25 @@ listing cannot say their issue has closed. Each sweep reads the state of the iss
 the views would list (failed, waiting or cancelled; not an uncertain one, which always stays),
 ``BATCH`` issues to a GraphQL query, and records in the loop's watch state::
 
-    open_issues: {'at': <the sweep>, 'closed': [issue, ...], 'next': <cursor>}
+    open_issues: {'at': <the sweep>, 'closed': [issue, ...], 'next': <cursor>, 'until': <end>}
 
 ``closed``: the issues THIS sweep read closed, nothing else. ``run_supervisor.views`` leaves out
 a run whose issue is in it and that is no newer than ``at``. Nothing is carried from one sweep to
 the next (review of #3307, round 2, F3 and F5): an issue whose read failed, or that was not
 read, is simply not in ``closed``, so unknown is never "closed" and a damaged record can never
-be laundered into a fresh one. Only ``next`` is kept, and it only decides where to start.
+be laundered into a fresh one. Only ``next`` and ``until`` are kept, and they only decide where
+to start.
 
-Bounded, and fair under any arrivals (round 1 F1, round 2 F1): at most ``MAX_BATCHES`` queries
-a sweep (``MAX_BATCHES * BATCH`` issues), in issue-number order from just past ``next``, the
-last issue the previous sweep reached, wrapping round. Up to that many listed issues, every
-one is read every sweep, so a closed issue's runs leave the views on the next sweep; past it,
-each is read within ``ceil(listed / (MAX_BATCHES * BATCH))`` sweeps, however many new ones
-arrive, since a new issue takes its place in number order rather than the front. A closed
-issue's row may then stay, or come back, until its next turn, as it may when a sweep is short of
-time: that is the scope the maintainer set for "leaves the views on the next sweep" (#2709), as
-a closed row shown is the safer mistake than an open one hidden. The reads have
+Bounded, and fair under any arrivals (reviews of #3307, F1): at most ``MAX_BATCHES`` queries a
+sweep (``MAX_BATCHES * BATCH`` issues). Up to that many listed issues, every one is read every
+sweep, so a closed issue's runs leave the views on the next sweep. Past it, issues are read in
+passes, in number order from just past ``next``, the last issue reached, to ``until``, the
+highest one listed when the pass began; the sweep that ends a pass starts the next with the room
+it has left. A pass's end is fixed, so issues that arrive during it wait for the next one and
+never keep an issue already read from its next turn. A closed issue's row may then stay, or
+come back, until its next turn, as it may when a sweep is short of time: that is the scope the
+maintainer set for "leaves the views on the next sweep" (#2709), as a closed row shown is the
+safer mistake than an open one hidden. The reads have
 their own budget, ``CHECK_S``, only out of what the sweep can spare past ``RESERVE_S``; running
 out ends the reads, never the sweep (round 1, F2).
 
@@ -50,16 +52,23 @@ def record(loop: dict, watch: dict, at: float) -> None:
     after it, or a run created after it, is newer than the record, never closed by it. Never
     raises."""
     listed = sorted(_issues_to_check(loop))
-    old = watch.get("open_issues")
-    cursor = old.get("next") if isinstance(old, dict) else None
-    cursor = cursor if type(cursor) is int and cursor >= 0 else 0      # malformed: from the start
-    turn = ([n for n in listed if n > cursor] + [n for n in listed if n <= cursor])
-    turn = turn[:BATCH * MAX_BATCHES]
+    cursor, until = _place(watch.get("open_issues"))
+    rest = [n for n in listed if cursor < n <= until]                # this pass's
+    turn = (rest + [n for n in listed if not cursor < n <= until])[:BATCH * MAX_BATCHES]
     closed: set[int] = set()
     reached = _read(loop, turn, closed)
-    done = reached == len(turn) and len(turn) == len(listed)
-    watch["open_issues"] = {"at": at, "closed": sorted(closed),
-                            "next": 0 if done else turn[reached - 1] if reached else cursor}
+    if reached == len(listed):                                       # all of them: no pass is on
+        cursor, until = 0, 0
+    elif reached:
+        cursor = turn[reached - 1]
+        until = until if reached <= len(rest) else listed[-1]        # else the next pass began
+    watch["open_issues"] = {"at": at, "closed": sorted(closed), "next": cursor, "until": until}
+
+
+def _place(old) -> tuple[int, int]:
+    """The last record's ``(next, until)``; ``(0, 0)``, a new pass, when either is malformed."""
+    place = (old.get("next"), old.get("until")) if isinstance(old, dict) else (0, 0)
+    return place if all(type(n) is int and n >= 0 for n in place) else (0, 0)
 
 
 def _read(loop: dict, turn: list[int], closed: set[int]) -> int:

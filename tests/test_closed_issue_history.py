@@ -41,7 +41,8 @@ class ClosedIssueRuns(unittest.TestCase):
         now = time.time()
         watch["open_prs"] = {"at": now, "numbers": list(prs)}
         watch["open_issues"] = raw if raw is not None else {
-            "at": now - age, "closed": sorted(closed), "next": 0}
+            "at": now - age, "closed": sorted(closed), "next": 0,
+            "until": 0}
         st.watch_save(watch)
         return views.fresh_listing(views.open_listing(self.loop))
 
@@ -78,12 +79,13 @@ class ClosedIssueRuns(unittest.TestCase):
         now = time.time()
 
         def damaged(closed=(20,), **more):    # issue 20 recorded closed, beside the damage
-            return {"raw": {"at": now, "closed": list(closed), "next": 0, **more}}
+            return {"raw": {"at": now, "closed": list(closed), "next": 0, "until": 0,
+                            **more}}
         for name, kw in (("stale", {"closed": [20], "age": views.WATCH_INTERVAL_S + 60}),
                          ("missing", {"raw": {}}),
-                         ("no closed list", {"raw": {"at": now, "next": 0}}),
+                         ("no closed list", {"raw": {"at": now, "next": 0, "until": 0}}),
                          ("closed not a list", {"raw": {"at": now, "closed": {"20": now},
-                                                        "next": 0}}),
+                                                        "next": 0, "until": 0}}),
                          ("a bool time", damaged(at=True)),
                          ("an infinite time", damaged(at=float("inf"))),
                          ("a string number", damaged([20, "1"])),        # #3307 review, F3
@@ -91,10 +93,12 @@ class ClosedIssueRuns(unittest.TestCase):
                          ("a float number", damaged([20, 1.0])),
                          ("a zero number", damaged([20, 0])),
                          ("a pair, as round 2 wrote", damaged([[20, now]])),
-                         ("no cursor", {"raw": {"at": now, "closed": [20]}}),
+                         ("no cursor", {"raw": {"at": now, "closed": [20], "until": 0}}),
                          ("a string cursor", damaged(next="20")),        # round 2, F3
                          ("a bool cursor", damaged(next=True)),
-                         ("a negative cursor", damaged(next=-1))):
+                         ("a negative cursor", damaged(next=-1)),
+                         ("no pass end", {"raw": {"at": now, "closed": [20], "next": 0}}),
+                         ("a string pass end", damaged(until="20"))):
             with self.subTest(name):
                 self.record(**kw)
                 live, history, _unknown = self.rows()
@@ -181,12 +185,13 @@ class ClosedIssueRuns(unittest.TestCase):
         self.run_row(23, "reviewer", "failed", "conflict")               # a PR: not read
         self.run_row(30, "issue_fixer", "failed", "x")                   # no node for it
         record, queries = self.check({20: "closed", 21: "open", 30: None})
-        self.assertEqual(record, {"at": 50.0, "closed": [20], "next": 0})
+        self.assertEqual(record, {"at": 50.0, "closed": [20], "next": 0, "until": 0})
         self.assertEqual(queries, [[20, 21, 30]], "one query")
 
     def test_no_issue_run_reads_nothing(self):
         record, queries = self.check({})
-        self.assertEqual((record, queries), ({"at": 50.0, "closed": [], "next": 0}, []))
+        self.assertEqual((record, queries), ({"at": 50.0, "closed": [], "next": 0,
+                                              "until": 0}, []))
 
     def test_every_listed_issue_is_read_every_sweep_up_to_the_bound(self):
         # Round 2, F1: a closed issue's run leaves the views on the NEXT sweep, past one batch.
@@ -197,7 +202,8 @@ class ClosedIssueRuns(unittest.TestCase):
         for at in (50.0, 60.0):
             record, queries = self.check(dict.fromkeys(everyone, "closed"), watch, at)
             self.assertEqual([len(q) for q in queries], [open_issues.BATCH, 51])
-            self.assertEqual(record, {"at": at, "closed": list(everyone), "next": 0})
+            self.assertEqual(record, {"at": at, "closed": list(everyone), "next": 0,
+                                      "until": 0})
         self.assertGreaterEqual(open_issues.BATCH * open_issues.MAX_BATCHES, 1000)
 
     def test_past_the_bound_every_issue_is_read_in_turn_however_many_arrive(self):
@@ -218,6 +224,36 @@ class ClosedIssueRuns(unittest.TestCase):
         self.assertEqual([n for n in range(1, 61) if read_when.get(n, 99) > 2], [],
                          "the first 60 all read within three sweeps")
         self.assertEqual(read_when[1], 0)
+
+    def test_an_issue_already_read_gets_another_turn_however_many_arrive(self):
+        # Round 4, F1: as many arrive every sweep as one reads, all numbered higher. A cursor
+        # that only moves on never comes back to issue 1; a pass ends where it began listing.
+        watch, last, reads = {}, 0, {}
+        with mock.patch.object(open_issues, "BATCH", 5), \
+                mock.patch.object(open_issues, "MAX_BATCHES", 2):
+            for sweep in range(16):
+                arriving = 11 if sweep == 0 else 10
+                for number in range(last + 1, last + arriving + 1):
+                    self.run_row(number, "issue_fixer", "failed", "x")
+                last += arriving
+                record, queries = self.check({1: "closed"}, watch, at=50.0 + sweep)
+                turn = sum(queries, [])
+                self.assertEqual((len(turn), len(set(turn))), (10, 10), "the bound, no issue twice")
+                self.assertEqual(1 in record["closed"], 1 in turn)
+                for number in turn:
+                    reads.setdefault(number, []).append(sweep)
+        self.assertEqual(reads[1], [0, 1, 3, 7, 15], "a turn in every pass")
+        self.assertEqual([n for n in range(1, 12) if len(reads.get(n, [])) < 3], [])
+
+    def test_a_pass_reads_every_issue_once_before_any_a_second_time(self):
+        for number in range(1, 26):
+            self.run_row(number, "issue_fixer", "failed", "x")
+        watch, order = {}, []
+        with mock.patch.object(open_issues, "BATCH", 5), \
+                mock.patch.object(open_issues, "MAX_BATCHES", 2):
+            for sweep in range(5):                                   # 50 reads: two passes
+                order += sum(self.check({}, watch, at=50.0 + sweep)[1], [])
+        self.assertEqual(order, [*range(1, 26)] * 2)
 
     def test_a_failed_read_is_unknown_not_what_was_last_read(self):
         # Round 2, F5: a reopened issue whose next read fails is no longer called closed.
@@ -247,11 +283,12 @@ class ClosedIssueRuns(unittest.TestCase):
         self.failing = {20}
         for old in ({"at": 1.0, "closed": [20, "1"], "next": 0},
                     {"at": 1.0, "closed": [[20, 1.0]], "tried": [[20, 1.0]]},
-                    {"at": 1.0, "closed": [20], "next": "junk"}, "junk"):
+                    {"at": 1.0, "closed": [20], "next": "junk", "until": 0},
+                    {"at": 1.0, "closed": [20], "next": 20, "until": None}, "junk"):
             with self.subTest(old=old):
                 record, queries = self.check({20: "closed"}, {"open_issues": old}, at=60.0)
                 self.assertEqual((record, queries),
-                                 ({"at": 60.0, "closed": [], "next": 0}, [[20]]))
+                                 ({"at": 60.0, "closed": [], "next": 0, "until": 0}, [[20]]))
 
     def test_an_unreadable_ledger_checks_nothing(self):
         self.run_row(20, "issue_fixer", "failed", "x")
@@ -293,9 +330,9 @@ class ClosedIssueRuns(unittest.TestCase):
         self.run_row(20, "issue_fixer", "failed", "x")
         gh.begin_gate(time.monotonic() + open_issues.RESERVE_S + 1)
         self.addCleanup(gh.end_gate)
-        watch = {"open_issues": {"at": 1.0, "closed": [20], "next": 7}}
+        watch = {"open_issues": {"at": 1.0, "closed": [20], "next": 7, "until": 30}}
         record, queries = self.check({20: "closed"}, watch)
-        self.assertEqual((queries, record), ([], {"at": 50.0, "closed": [], "next": 7}))
+        self.assertEqual((queries, record), ([], {"at": 50.0, "closed": [], "next": 7, "until": 30}))
 
     def test_anything_a_read_raises_ends_the_reads_never_the_sweep(self):
         self.run_row(20, "issue_fixer", "failed", "x")
@@ -315,7 +352,8 @@ class ClosedIssueRuns(unittest.TestCase):
                         mock.patch.object(config, "host_path", return_value=self.db), \
                         mock.patch.object(open_issues, "BATCH", 1):
                     open_issues.record(self.loop, watch, 50.0)
-                self.assertEqual(watch["open_issues"], {"at": 50.0, "closed": [20], "next": 20})
+                self.assertEqual(watch["open_issues"], {"at": 50.0, "closed": [20], "next": 20,
+                                                        "until": 21})
 
     def test_the_query_names_each_issue_once_by_number(self):
         self.assertEqual(open_issues.query([3, 17]),
