@@ -71,7 +71,7 @@ def ledger(db: Path, repo: str, since: float, until: float | None = None) -> dic
         retries = "retries" if "retries" in columns else "0 AS retries"
         rows = con.execute(f"SELECT seat, state, created, launch_intent, {finished}, updated, "
                            f"{retries}, error FROM runs WHERE repo=? AND created>=? AND created<?",
-                           (repo, since, float("inf") if until is None else until)).fetchall()
+                           (repo, since, _end(until))).fetchall()
     finally:
         con.close()
     seats: dict[str, dict] = {}
@@ -102,7 +102,12 @@ def ledger(db: Path, repo: str, since: float, until: float | None = None) -> dic
     return seats
 
 
-def usage(db: Path, repo: str, since: float) -> list[dict] | None:
+def _end(until: float | None) -> float:
+    """A window's upper bound for ``created<?``: none given is open-ended (#3310)."""
+    return float("inf") if until is None else until
+
+
+def usage(db: Path, repo: str, since: float, until: float | None = None) -> list[dict] | None:
     """Tokens in and out (and provider-reported cost) summed per seat and model (#480). Turns
     with no recorded tokens (rows from before, or never reached the proxy) are left out of the
     sums; ``costed`` counts the turns whose provider reported a cost, so a cost of 0 with
@@ -124,9 +129,9 @@ def usage(db: Path, repo: str, since: float) -> list[dict] | None:
             f"SELECT seat, COALESCE({model}, 'unknown'), COUNT(*), SUM(tokens_in), "
             f"SUM(tokens_out), SUM(cost), COUNT(cost), SUM({cache}), "
             f"SUM(CASE WHEN {cache} IS NOT NULL THEN tokens_in END) FROM runs "
-            "WHERE repo=? AND created>=? "
+            "WHERE repo=? AND created>=? AND created<? "
             "AND tokens_in IS NOT NULL GROUP BY seat, 2 ORDER BY seat, 2",
-            (repo, since)).fetchall()
+            (repo, since, _end(until))).fetchall()
     finally:
         con.close()
     return [{"seat": seat, "model": model_name, "turns": turns, "tokens_in": t_in or 0,
@@ -135,7 +140,8 @@ def usage(db: Path, repo: str, since: float) -> list[dict] | None:
             for seat, model_name, turns, t_in, t_out, cost, costed, cached, of in rows]
 
 
-def cache_by_turn(db: Path, repo: str, since: float, limit: int = 60) -> list[dict] | None:
+def cache_by_turn(db: Path, repo: str, since: float, limit: int = 60,
+                  until: float | None = None) -> list[dict] | None:
     """The prompt cache's share of the input of each turn, oldest first (#1649), so the rounds of
     one PR can be compared: ``cache_read`` is None where the provider did not report it (unknown,
     never 0). Only turns with recorded tokens; the ``limit`` newest. None: no ledger or column."""
@@ -149,8 +155,8 @@ def cache_by_turn(db: Path, repo: str, since: float, limit: int = 60) -> list[di
             return None
         rows = con.execute(
             "SELECT pr, seat, head, tokens_in, cache_read FROM runs WHERE repo=? AND created>=? "
-            "AND tokens_in IS NOT NULL ORDER BY created DESC, id DESC LIMIT ?",
-            (repo, since, limit)).fetchall()
+            "AND created<? AND tokens_in IS NOT NULL ORDER BY created DESC, id DESC LIMIT ?",
+            (repo, since, _end(until), limit)).fetchall()
     finally:
         con.close()
     return [{"pr": pr, "seat": seat, "head": run_head(seat, head), "tokens_in": t_in,
@@ -158,7 +164,8 @@ def cache_by_turn(db: Path, repo: str, since: float, limit: int = 60) -> list[di
             for pr, seat, head, t_in, cached in reversed(rows)]
 
 
-def request_cache(db: Path, repo: str, since: float) -> list[str] | None:
+def request_cache(db: Path, repo: str, since: float,
+                  until: float | None = None) -> list[str] | None:
     """Per seat, what its model requests kept of the one before and, at most, what the cache
     served of what they resent (#1790, ``request_trace``). None: no ledger, no column or nothing traced."""
     db = Path(db)
@@ -169,7 +176,8 @@ def request_cache(db: Path, repo: str, since: float) -> list[str] | None:
         if "requests" not in {row[1] for row in con.execute("PRAGMA table_info(runs)")}:
             return None
         rows = con.execute("SELECT seat, requests FROM runs WHERE repo=? AND created>=? AND "
-                           "requests IS NOT NULL ORDER BY seat, created", (repo, since)).fetchall()
+                           "created<? AND requests IS NOT NULL ORDER BY seat, created",
+                           (repo, since, _end(until))).fetchall()
     finally:
         con.close()
     from . import request_trace
@@ -243,7 +251,7 @@ def usage_totals(report: dict) -> list[str]:
     return out
 
 
-def revisions(db: Path, repo: str, since: float) -> dict | None:
+def revisions(db: Path, repo: str, since: float, until: float | None = None) -> dict | None:
     """Turns, verdicts and rounds grouped by prompt revision and by resolved model (#472). Rows
     from before the columns (or never launched) group as "unknown". A verdict is the review a
     turn posted (its receipt); rounds are the most turns one PR and seat took within the group."""
@@ -261,12 +269,13 @@ def revisions(db: Path, repo: str, since: float) -> dict | None:
             rows = con.execute(
                 f"SELECT {rev} AS prompt_rev, {model} AS model, {think} AS thinking, r.seat, r.pr, x.verdict "
                 "FROM runs r LEFT JOIN review_receipts x ON x.run_id=r.id AND x.state='posted' "
-                "WHERE r.repo=? AND r.created>=? AND r.seat!='shadow'", (repo, since)).fetchall()
+                "WHERE r.repo=? AND r.created>=? AND r.created<? AND r.seat!='shadow'",
+                (repo, since, _end(until))).fetchall()
         except sqlite3.OperationalError:
             rows = con.execute(
                 f"SELECT {rev} AS prompt_rev, {model} AS model, {think} AS thinking, r.seat, r.pr, NULL AS verdict "
-                "FROM runs r WHERE r.repo=? AND r.created>=? AND r.seat!='shadow'",
-                (repo, since)).fetchall()
+                "FROM runs r WHERE r.repo=? AND r.created>=? AND r.created<? AND r.seat!='shadow'",
+                (repo, since, _end(until))).fetchall()
     finally:
         con.close()
     out = {}
@@ -402,8 +411,9 @@ def _iso(text) -> float | None:
     return iso_epoch(text if isinstance(text, str) else None)
 
 
-def github(loop: dict, since: float) -> dict:
-    """The PRs opened in the window and their reviews, read as the reader. ``partial`` says a
+def github(loop: dict, since: float, until: float | None = None) -> dict:
+    """The PRs opened in ``[since, until)`` and their reviews, read as the reader: whether each
+    is merged or open, and its reviews, are as GitHub has them now (#3310). ``partial`` says a
     read failed; ``capped`` says the window held more PRs than the GITHUB_PAGES_MAX pages
     read, with no read failing. Either way the counts are a lower bound."""
     from . import gh
@@ -416,10 +426,11 @@ def github(loop: dict, since: float) -> dict:
         if not isinstance(batch, list):
             partial = True
             break
-        fresh = [pr for pr in batch if isinstance(pr, dict)
-                 and (_iso(pr.get("created_at")) or 0) >= since]
-        prs.extend(fresh)
-        if len(batch) < 100 or len(fresh) < len(batch):
+        opened = [(_iso(pr.get("created_at")) or 0) if isinstance(pr, dict) else 0
+                  for pr in batch]
+        prs.extend(pr for pr, at in zip(batch, opened, strict=True) if since <= at < _end(until))
+        # Only a PR from before the window ends the paging: newer ones are skipped (#3310).
+        if len(batch) < 100 or any(at < since for at in opened):
             break
     else:
         capped = True
@@ -474,15 +485,15 @@ def turns_report(loop: dict, db: Path, since: float, now: float | None = None) -
     ``collect`` starts from this, so both give the same rows; None turns means no ledger."""
     now = time.time() if now is None else now
     return {"repo": loop["repo"], "loop": loop.get("id", ""), "since": since, "until": now,
-            "turns": ledger(db, loop["repo"], since)}
+            "turns": ledger(db, loop["repo"], since, now)}
 
 
 def collect(loop: dict, db: Path, since: float, with_github: bool,
             now: float | None = None) -> dict:
     report = turns_report(loop, db, since, now)
     now = report["until"]
-    report.update({"revisions": revisions(db, loop["repo"], since),
-                   "usage": usage(db, loop["repo"], since)})
+    report.update({"revisions": revisions(db, loop["repo"], since, now),
+                   "usage": usage(db, loop["repo"], since, now)})
     table = prices.prices(loop)
     for row in report["usage"] or []:    # #1790: no provider reports a cost; the operator's prices
         row["estimate"] = prices.estimate(row, table)
@@ -493,10 +504,10 @@ def collect(loop: dict, db: Path, since: float, with_github: bool,
             [row["api_equivalent"] for row in report["usage"] or [] if row["api_equivalent"]]))):
         if figure:          # only when there is one: a missing ledger keeps the pinned payload
             report[key] = figure
-    cache_turns = cache_by_turn(db, loop["repo"], since)
+    cache_turns = cache_by_turn(db, loop["repo"], since, until=now)
     if cache_turns is not None:       # a missing ledger keeps the pinned desktop payload as it was
         report["cache_turns"] = cache_turns
-    if (requests := request_cache(db, loop["repo"], since)) is not None:
+    if (requests := request_cache(db, loop["repo"], since, now)) is not None:
         report["request_cache"] = requests
     try:
         from . import findings
@@ -504,7 +515,7 @@ def collect(loop: dict, db: Path, since: float, with_github: bool,
     except Exception:
         report["findings_missed"] = None
     if with_github:
-        report["github"] = github(loop, since)
+        report["github"] = github(loop, since, now)
     return report
 
 
@@ -1297,7 +1308,8 @@ def _table(head: list[str], rows: list[list[str]]) -> list[str]:
 def _github_parts(gh_report: dict) -> tuple[list[str], list[tuple[str, list[str], list]]]:
     """The GitHub section as notes and (title, head, rows) tables, for text and HTML alike."""
     notes = [f"PRs opened {gh_report['opened']} · merged {gh_report['merged']} · "
-             f"open {gh_report['open']}"
+             f"open {gh_report['open']} (merges, open PRs and reviews as of now, after the "
+             "window too)"
              + ("  (a GitHub read failed: these are lower bounds)" if gh_report["partial"] else "")
              + (f"  (the window may hold more than the {GITHUB_PAGES_MAX * 100} newest PRs "
                 "read: these are lower bounds)" if gh_report.get("capped") else "")]

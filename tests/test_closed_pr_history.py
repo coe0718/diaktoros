@@ -143,9 +143,10 @@ class ClosedPrHistory(unittest.TestCase):
 
     def test_report_counts_do_not_change(self):
         from diaktoros import stats
-        before = stats.collect(self.loop, self.db, 0, False, now=1.0)
+        until = time.time() + 3600      # after the turns: the window is honored (#3310)
+        before = stats.collect(self.loop, self.db, 0, False, now=until)
         self.listing([8])
-        after = stats.collect(self.loop, self.db, 0, False, now=1.0)
+        after = stats.collect(self.loop, self.db, 0, False, now=until)
         self.assertEqual(before, after)
         self.assertEqual(sum(d["states"].get("failed", 0)
                              for d in before["turns"].values()), 2)
