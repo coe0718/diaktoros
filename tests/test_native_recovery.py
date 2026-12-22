@@ -18,6 +18,80 @@ from unittest import mock
 from diaktoros import contained, native_lifecycle, native_recovery, native_storage, run_supervisor, seatbelt
 
 
+def dispose_retained(test, workspace, events, child, group, *, seconds=90, pause=5):
+    """End a test's own retained turn, prove it ended, and remove its storage.
+
+    macOS can keep an image busy past one cleanup's retries, and the product then rightly retains
+    it for a later sweep (#3345). So this sweeps again while that is the reason, for ``seconds``;
+    any other reason, or an image still busy then, fails the test. Only for a test's own tidying
+    up: a test of what one cleanup does calls ``recover`` itself."""
+    root = workspace.root
+    (workspace.work / 'stop').touch()
+    test.assertTrue(any(event.ident == child for event in events.control(None, 1, 20)))
+    deadline = time.monotonic() + 5
+    while native_lifecycle._group_members(group) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    test.assertFalse(native_lifecycle._group_members(group),
+                     f'fixture still owns retained storage at {root}')
+    with native_recovery.Record(root) as receipt:
+        receipt.update('drained', cause='test_fixture_exit_proof')
+    deadline = time.monotonic() + seconds
+    result = native_recovery.recover(root)
+    while (result['status'] == 'retained' and 'Resource busy' in result['reason']
+           and time.monotonic() < deadline):
+        time.sleep(pause)
+        result = native_recovery.recover(root)
+    test.assertEqual(result, {'root': str(root), 'status': 'removed'})
+
+
+class DisposeRetained(unittest.TestCase):
+    """``dispose_retained`` with a real receipt and image file, the disk commands simulated."""
+    def dispose(self, ejects):
+        """Dispose of a retained turn whose detach attempts answer ``ejects`` in turn, the last
+        one from then on: None, or the error raised. ``took``: (detach calls, seconds waited)."""
+        clock, calls = [0.0], []
+
+        def detach(_workspace):
+            calls.append(clock[0])
+            error = ejects[min(len(calls), len(ejects)) - 1]
+            if error is not None:
+                raise native_storage.StorageError(error)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve() / 'dk-volume-owned'
+            root.mkdir(mode=0o700)
+            workspace = RecoveryValidation.fixture(self, root)
+            workspace.work = Path(directory)
+            events = SimpleNamespace(control=lambda *_a: [SimpleNamespace(ident=41)])
+            fake_time = SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda s:
+                                        clock.__setitem__(0, clock[0] + s))
+            with mock.patch.object(native_storage.Workspace, '_detach_owned', detach), \
+                    mock.patch.object(native_storage.Workspace, '_verify_detached'), \
+                    mock.patch.object(native_lifecycle, '_group_members', return_value=[]), \
+                    mock.patch.dict(globals(), time=fake_time):
+                try:
+                    dispose_retained(self, workspace, events, 41, 40)
+                finally:
+                    self.left, self.took = root.exists(), (len(calls), clock[0])
+
+    BUSY = 'hdiutil failed: hdiutil: couldn\'t eject "disk2" - Resource busy'
+
+    def test_an_image_busy_past_one_cleanup_is_swept_again_until_it_frees(self):
+        for ejects, took in (([None], (1, 0.0)), ([self.BUSY, self.BUSY, None], (3, 10.0))):
+            with self.subTest(took=took):
+                self.dispose(ejects)
+                self.assertEqual((self.left, self.took), (False, took))
+
+    def test_an_image_that_never_frees_fails_the_test_at_the_bound(self):
+        with self.assertRaisesRegex(AssertionError, 'Resource busy'):
+            self.dispose([self.BUSY])
+        self.assertEqual((self.left, self.took), (True, (19, 90.0)))
+
+    def test_any_other_reason_fails_at_once(self):
+        with self.assertRaisesRegex(AssertionError, 'permission denied'):
+            self.dispose(['permission denied', None])
+        self.assertEqual((self.left, self.took), (True, (1, 0.0)))
+
+
 class RecoveryValidation(unittest.TestCase):
     def test_registered_preparation_survives_process_death_at_each_boundary(self):
         source = str(Path(native_recovery.__file__).resolve().parent.parent)
@@ -800,17 +874,7 @@ with Path('held-open').open('wb') as held:
                 print('NATIVE_RECOVERY guardian_sigkill=cleaned anchor_group_survivors=0', flush=True)
             finally:
                 if root.exists() and child is not None:
-                    (workspace.work / 'stop').touch()
-                    self.assertTrue(any(event.ident == child
-                                        for event in events.control(None, 1, 20)))
-                    deadline = time.monotonic() + 5
-                    while native_lifecycle._group_members(group) and time.monotonic() < deadline:
-                        time.sleep(0.02)
-                    self.assertFalse(native_lifecycle._group_members(group),
-                                     f'fixture still owns retained storage at {root}')
-                    with native_recovery.Record(root) as receipt:
-                        receipt.update('drained', cause='test_fixture_exit_proof')
-                    self.assertEqual(native_recovery.recover(root)['status'], 'removed')
+                    dispose_retained(self, workspace, events, child, group)
 
     def test_guardian_and_anchor_death_retains_live_turn_without_saved_pid_signals(self):
         with tempfile.TemporaryDirectory(prefix='dk-double-loss-', dir='/tmp') as directory, \
@@ -870,12 +934,4 @@ with Path('held-open').open('wb') as held:
                 print('NATIVE_RECOVERY guardian_and_anchor_sigkill=retained unknown_turn=true', flush=True)
             finally:
                 if root.exists() and child is not None:
-                    (workspace.work / 'stop').touch()
-                    self.assertTrue(any(e.ident == child for e in events.control(None, 1, 20)))
-                    deadline = time.monotonic() + 5
-                    while native_lifecycle._group_members(group) and time.monotonic() < deadline:
-                        time.sleep(0.02)
-                    self.assertFalse(native_lifecycle._group_members(group))
-                    with native_recovery.Record(root) as receipt:
-                        receipt.update('drained', cause='test_fixture_exit_proof')
-                    self.assertEqual(native_recovery.recover(root)['status'], 'removed')
+                    dispose_retained(self, workspace, events, child, group)
