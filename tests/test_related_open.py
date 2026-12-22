@@ -292,6 +292,24 @@ class SearchLimit(unittest.TestCase):
             kept.clear()
         self.assertIsNone(self.spent("search"))
 
+    def test_a_sibling_file_one_test_leaves_never_reaches_the_next(self):
+        # Review of #3355, round 2: the fixture itself. Another process's count file with a
+        # spent core limit counts within the test that has it, and the next test, in a
+        # directory of its own, never sees it.
+        import json
+        sibling = gh_calls.directory() / "sibling.json"
+        sibling.write_text(json.dumps({"limits": {"reader": {
+            "limit": "30", "remaining": "0", "used": "30", "reset": str(int(time.time()) + 60),
+            "resource": "core", "at": time.time()}}}))
+        self.assertIsNotNone(gh_calls.limited_until("reader", time.time() - 1))
+        after = SearchLimit("test_a_spent_search_limit_holds_nothing")
+        after.setUp()
+        try:
+            self.assertNotEqual(gh_calls.directory(), sibling.parent)
+            after.test_a_spent_search_limit_holds_nothing()
+        finally:
+            after.doCleanups()
+
     def test_a_spent_search_limit_holds_nothing(self):
         self.assertIsNone(self.spent("search"))
 
