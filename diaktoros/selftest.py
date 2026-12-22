@@ -1032,6 +1032,43 @@ def _cache_cap_text() -> str:
     return f"{cap} — {refused}" if refused else cap
 
 
+def _scratch(root: Path) -> dict[str, Path]:
+    """The empty ``code`` and ``home`` a sandbox of ``check_build``'s mounts."""
+    scratch = {name: root / name for name in ("code", "home")}
+    for directory in scratch.values():
+        directory.mkdir(mode=0o700)
+    return scratch
+
+
+def _check_npm(report: Report, step: str, results: list, scratch: dict, checkout: Path,
+               settings: dict) -> None:
+    """``build:npm``: the install a seat is told to run, in a turn's sandbox. A failure is a
+    warning: a package.json out of step with its lockfile fails here too, and that is the PR's."""
+    from . import contained, deps
+    npm = next((r for r in results if r.ecosystem == "npm" and r.ready), None)
+    if npm is None:
+        return
+    query = scratch["home"].parent / "npm-query.txt"
+    query.write_text("selftest\n")
+    try:
+        ran = contained.run(**scratch, checkout=checkout, query=query, **_mounts(settings),
+                            entry=["/bin/sh", f"{contained.NPM_MOUNT}/{npm.install}"],
+                            dependency_caches=deps.caches([npm]), timeout=180)
+        rc, errors = ran.returncode, ran.stderr
+    except Exception as exc:
+        rc, errors = None, f"{type(exc).__name__}: {exc}"
+    if rc == 0:
+        report.add(step, "build:npm", PASS, "the seat can install this head's npm packages: "
+                   "offline, with no install scripts, inside the sandbox")
+        return
+    said = [line for line in errors.splitlines() if line.strip()
+            and "complete log of this run" not in line] or ["no output"]
+    report.add(step, "build:npm", WARN,
+               f"the packages were served, but the offline install fails (rc={rc}): {said[0][:200]}",
+               "a package.json out of step with package-lock.json is the PR's own; for anything "
+               "else, check the Node path (`hermes dk setup --node PATH`)")
+
+
 def check_build(report: Report, loop: dict, settings: dict | None, pr: dict | None) -> None:
     """Step 5 (cont.): can the seat build this head? Host prefetch, then offline resolve in bwrap.
 
@@ -1067,7 +1104,7 @@ def check_build(report: Report, loop: dict, settings: dict | None, pr: dict | No
         results = _prefetch(checkout, cache, settings)
         if not results:
             report.add(step, "build:deps", SKIP,
-                       "no Cargo.lock/Cargo.toml at the head's root: nothing to prefetch")
+                       "no Cargo or npm lockfile at the head's root: nothing to prefetch")
             return
         cap = _cache_cap_text()
         for result in results:
@@ -1084,11 +1121,10 @@ def check_build(report: Report, loop: dict, settings: dict | None, pr: dict | No
                            "turns still run; the seat is told dependencies are unavailable and "
                            "judges by reading")
         rust = next((r for r in results if r.ecosystem == "rust"), None)
+        scratch = _scratch(root)
+        _check_npm(report, step, results, scratch, checkout, settings)
         if _no_cargo(rust):
-            return
-        scratch = {name: root / name for name in ("code", "home")}
-        for directory in scratch.values():
-            directory.mkdir(mode=0o700)
+            return deps.release(results)
         query = root / "query.txt"
         query.write_text("selftest\n")
         try:
