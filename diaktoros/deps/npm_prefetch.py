@@ -61,24 +61,25 @@ _CPU = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}
 # so a fixer never publishes the host's copy. Flags, not the project's .npmrc, decide where npm
 # looks and that no script runs. `--allow-remote`: a scope's own registry in .npmrc makes npm call
 # the public URL "remote" and refuse it; with no network, only what is in the cache is there
-# either way. A read-only checkout (the adjudicator's) is copied first; only a mark written once
-# `npm ci` succeeded there says it is installed, and a copy a failed attempt left is made again
-# (#3351). The copy is ours: it is made writable, so a read-only directory in the checkout can be
-# installed into and removed (#3366).
+# either way. A read-only checkout (the adjudicator's) is copied first; only a mark written in
+# the copy's node_modules once `npm ci` succeeded there says it is installed, so removing the copy
+# or its node_modules (or a failed `npm ci`, which empties node_modules first) means installing
+# again, and a copy a failed attempt left is made again (#3351). The copy is ours: it is made
+# writable, so a read-only directory in the checkout can be installed into and removed (#3366).
 INSTALL = r"""#!/bin/sh
 # Written by the Diaktoros host: installs this head's npm packages offline.
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 work=${1:-/work}
-installed=
+mark=
 if [ ! -w "$work" ]; then
-    [ ! -e /target/npm-installed ] || { echo "already installed in /target/npm-work"; exit 0; }
+    mark=/target/npm-work/node_modules/.diaktoros-installed
+    [ ! -e "$mark" ] || { echo "already installed in /target/npm-work"; exit 0; }
     if [ -e /target/npm-work ]; then chmod -R u+w /target/npm-work; rm -rf /target/npm-work; fi
     mkdir /target/npm-work
     cp -R "$work"/. /target/npm-work
     chmod -R u+w /target/npm-work
     work=/target/npm-work
-    installed=/target/npm-installed
 fi
 cd "$work"
 kept=$(mktemp -d)
@@ -91,7 +92,7 @@ cp "$here/package-lock.json" package-lock.json
 npm ci --offline --ignore-scripts --cache "$here/../.." --logs-dir "$kept/logs" \
     --userconfig /dev/null --replace-registry-host never --allow-remote all \
     --include dev --include optional --no-audit --no-fund --no-update-notifier
-[ -z "$installed" ] || : > "$installed"
+[ -z "$mark" ] || { mkdir -p node_modules; : > "$mark"; }
 echo "installed in $work"
 """
 

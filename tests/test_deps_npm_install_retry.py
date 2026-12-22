@@ -23,8 +23,10 @@ import test_deps_npm_prefetch as tnp  # noqa: E402
 
 from diaktoros.deps import npm_prefetch  # noqa: E402
 
-# A stand-in npm: fails while $NPM_FAILS exists, else installs node_modules where it runs.
+# A stand-in npm: like ``npm ci``, it empties node_modules first; it fails while $NPM_FAILS
+# exists, else installs node_modules where it runs.
 FAKE_NPM = """#!/bin/sh
+rm -rf node_modules
 [ ! -e "$NPM_FAILS" ] || { echo "npm ERR! ENOTCACHED" >&2; exit 1; }
 mkdir -p node_modules && touch node_modules/.ok
 """
@@ -83,6 +85,19 @@ class Retry(unittest.TestCase):
         self.addCleanup((self.work / "readonly").chmod, 0o755)
         self.work.chmod(0o555)
         self.test_a_failed_install_is_tried_again_not_called_installed()
+
+    def test_a_removed_copy_or_node_modules_is_installed_again(self):
+        # Review of #3364: the mark goes with what it vouches for, never outliving the copy.
+        import shutil
+        self.assertEqual(self.install().returncode, 0)
+        for gone in (self.target / "npm-work" / "node_modules", self.target / "npm-work"):
+            with self.subTest(removed=gone.name):
+                shutil.rmtree(gone)
+                again = self.install()
+                self.assertEqual(again.returncode, 0, again.stderr)
+                self.assertNotIn("already installed", again.stdout)
+                self.assertTrue((self.target / "npm-work" / "node_modules" / ".ok").exists())
+                self.assertIn("already installed", self.install().stdout)
 
     def test_a_failure_every_time_is_never_called_installed(self):
         self.fails.touch()
