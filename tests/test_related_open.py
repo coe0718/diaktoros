@@ -284,6 +284,23 @@ class SearchLimit(unittest.TestCase):
     def test_a_spent_core_limit_still_does(self):
         self.assertIsNotNone(self.spent("core"))
 
+    def test_a_limit_one_test_flushes_never_reaches_the_next(self):
+        # Review of #3354, F1: make the core limit's call the one that flushes, then run the
+        # search test as the suite would next. Sharing one count directory, it read the flushed
+        # core limit as a sibling's and called the search limit spent.
+        pending = gh_calls._pending
+        self.addCleanup(setattr, gh_calls, "_pending", pending)
+        with mock.patch.object(gh_calls, "_writable", return_value=True):
+            gh_calls._pending = gh_calls.FLUSH_EVERY - 1
+            self.assertIsNotNone(self.spent("core"))
+        self.assertTrue(list(gh_calls.directory().glob("*.json")), "the flush wrote its file")
+        after = SearchLimit("test_a_spent_search_limit_holds_nothing")
+        after.setUp()
+        try:
+            after.test_a_spent_search_limit_holds_nothing()
+        finally:
+            after.doCleanups()
+
 
 if __name__ == "__main__":
     unittest.main()
