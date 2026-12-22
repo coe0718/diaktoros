@@ -59,6 +59,33 @@ class UnreadableLedger(unittest.TestCase):
         db.parent.chmod(0o700)
         self.assertTrue(gate.shadows.shadow_row_exists("acme/widgets", 7, ts.HEAD, db=db))
 
+    def test_a_redelivery_keeps_the_snapshot_when_the_lookup_fails_as_on_3_14(self):
+        # Review of #3352, F1: the same redelivery on any interpreter and user. The ledger's
+        # lookup fails with ``PermissionError`` (its parent cannot be searched), and
+        # ``Path.exists`` swallows it, as Python 3.14's does.
+        loop = {**self.fx.loop, "shadow": {"profile": "shadow", "every": 1}}
+        st = state_mod.state_for(loop)
+        db = self.queued_shadow()
+        st.shadow_findings_put(7, ts.HEAD, {})
+        st.findings_put(7, LIVE)
+        real_stat, real_lstat = os.stat, os.lstat
+
+        def locked(real):
+            def stat(path, *a, **k):
+                if Path(path) == db:
+                    raise PermissionError(13, "Permission denied", str(path))
+                return real(path, *a, **k)
+            return stat
+        with mock.patch("os.stat", locked(real_stat)), mock.patch("os.lstat", locked(real_lstat)), \
+                mock.patch.object(Path, "exists", lambda self, **_k: os.path.exists(self)), \
+                mock.patch("diaktoros.run_supervisor.production_ledger", return_value=db):
+            self.assertFalse(db.exists(), "the lookup failure reads as absent, as on 3.14")
+            with self.assertRaises(PermissionError):
+                gate.shadows.shadow_row_exists("acme/widgets", 7, ts.HEAD, db=db)
+            self.assertFalse(gate.shadows.snapshot_shadow(loop, 7, ts.HEAD, db=db))
+        self.assertEqual(st.shadow_findings_get(7, ts.HEAD), {})   # never the live findings
+        self.assertTrue(gate.shadows.shadow_row_exists("acme/widgets", 7, ts.HEAD, db=db))
+
     def test_an_absent_ledger_is_no_row(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
