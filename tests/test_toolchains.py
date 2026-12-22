@@ -326,7 +326,7 @@ class GoInTheSandbox(unittest.TestCase):
         head = self.dirs["checkout"]
         (head / "go.mod").write_text("module example.com/x\n")
         self.assertEqual(deps.prepare(head, None, None), [])
-        self.assertEqual(list(deps.ECOSYSTEMS), ["rust"])
+        self.assertNotIn("go", deps.ECOSYSTEMS)
 
 
 if __name__ == "__main__":

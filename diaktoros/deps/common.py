@@ -51,6 +51,8 @@ class Prefetch:
     boundary: bool = False            # refused by policy (a source the host will not fetch)
     seconds: float = field(default=0.0, compare=False)            # how long the prefetch took
     hold: "_Hold | None" = field(default=None, compare=False, repr=False)  # see ``release``
+    install: str = ""                 # npm: the install script, under its mount
+    scripts: str = ""                 # npm: the packages whose install scripts do not run
 
     @property
     def ready(self) -> bool:
