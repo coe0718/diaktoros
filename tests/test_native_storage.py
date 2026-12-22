@@ -1,7 +1,7 @@
 """Actual disk-full boundary and failure-safe cleanup for native workspaces."""
 import _home_guard  # noqa: F401
 from pathlib import Path
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import replace
 import json
 import os
@@ -16,6 +16,12 @@ from unittest import mock
 from types import SimpleNamespace
 
 from diaktoros import contained, native_lifecycle, native_macos, native_storage, seatbelt, turn_layout
+
+
+def patient_holders():
+    """A longer cap for a holder listing, for a test that proves what the real lsof answers: it
+    has taken longer than the product's ``HOLDERS_S`` on a slow runner (#3339)."""
+    return mock.patch.object(native_storage, 'HOLDERS_S', 60)
 
 
 class StorageValidation(unittest.TestCase):
@@ -341,6 +347,37 @@ class StorageValidation(unittest.TestCase):
             self.assertEqual(users.call_args.args[0], ['/usr/sbin/lsof', '-nP', '--', *targets])
             self.assertEqual(users.call_args.kwargs['timeout'], 5)
 
+    def test_a_holder_listing_slower_than_the_products_cap_answers_a_patient_test(self):
+        # #3339: a 7 s lsof, simulated. The product gives up on it; under ``patient_holders``,
+        # as the real-image test below runs, it answers. For a mounted and an unmounted image.
+        def lsof(argv, **kwargs):
+            if kwargs['timeout'] < 7:
+                raise subprocess.TimeoutExpired(argv, kwargs['timeout'])
+            return SimpleNamespace(stdout=b'diskimages-helper', stderr=b'', returncode=0)
+        for mounted, key in ((True, 'volume_users'), (False, 'backing_users')):
+            for patient in (False, True):
+                with self.subTest(mounted=mounted, patient=patient):
+                    workspace = native_storage.Workspace()
+                    workspace.root = Path('/private/tmp/dk-eject-fixture')
+                    workspace.mount = workspace.root / 'mount'
+                    workspace.image = workspace.root / 'turn.dmg'
+                    entity = {'dev-entry': '/dev/disk99',
+                              **({'mount-point': str(workspace.mount)} if mounted else {})}
+                    with mock.patch.object(workspace, '_attachments',
+                                           return_value=[{'system-entities': [entity]}]), \
+                            mock.patch.object(Path, 'stat', autospec=True, side_effect=lambda path,
+                                              volume=workspace.mount if mounted else None:
+                                              SimpleNamespace(st_dev=2 if path == volume else 1)), \
+                            mock.patch.object(native_storage, '_run', side_effect=
+                                              native_storage.StorageError('Resource busy')), \
+                            mock.patch.object(subprocess, 'run', side_effect=lsof), \
+                            (patient_holders() if patient else nullcontext()):
+                        with self.assertRaisesRegex(native_storage.StorageError, 'Resource busy'):
+                            workspace._eject('/dev/disk99', force=False)
+                    event, = workspace.cleanup_events
+                    self.assertEqual((key in event, 'diagnostic_error' in event),
+                                     (patient, not patient), event)
+
     def test_unmounted_holder_timeout_preserves_original_eject_failure(self):
         workspace = native_storage.Workspace()
         workspace.root = Path('/private/tmp/dk-eject-fixture')
@@ -605,7 +642,7 @@ print('ENOSPC_ALL_ROOTS')
             # The real query is what is proven here, not a slow runner's speed: lsof has taken
             # longer than the product's cap on macos-15-intel. The cap has its own tests above.
             with mock.patch.object(native_storage, '_run', side_effect=fail_detach_only), \
-                    mock.patch.object(native_storage, 'HOLDERS_S', 60):
+                    patient_holders():
                 with self.assertRaisesRegex(native_storage.StorageError, 'diagnostic fixture'):
                     workspace._eject(workspace._devices()[0], force=False)
             event, = workspace.cleanup_events
