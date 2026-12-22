@@ -58,6 +58,9 @@ SINGLE_PAGE = {
     "diaktoros/cli/common.py::_hook_listing::/repos/{}/hooks?per_page=100":
         "a full page (100 hooks or more) raises HookAccessError as an incomplete listing; a "
         "short page is the whole list",
+    "diaktoros/kind_label.py::compare::/repos/{}/issues/{}/labels?per_page=100":
+        "GitHub allows at most 100 labels on one issue or pull request, so one page is all of "
+        "them (#3194)",
 }
 
 PAGED_BY_HAND = {
