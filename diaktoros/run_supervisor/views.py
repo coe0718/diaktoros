@@ -10,6 +10,7 @@ use ``views.<name>``.
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 import sqlite3
@@ -192,19 +193,47 @@ WATCH_INTERVAL_S = 900
 
 
 def open_listing(loop: dict) -> dict | None:
-    """The watchdog's last COMPLETE open-PR listing for the loop: ``{'at', 'numbers'}``, or
-    None when no sweep has recorded one. Read from the loop's watch state, never GitHub."""
+    """The watchdog's last COMPLETE open-PR listing for the loop: ``{'at', 'numbers', 'issues'}``,
+    or None when no sweep has recorded one. ``issues`` is its check of the listed issue runs'
+    issues (``{'at', 'closed': set}``, ``open_issues``, #2709), or None. Read from the
+    loop's watch state, never GitHub."""
     try:
         from .. import state as state_mod
-        raw = state_mod.state_for(loop).watch().get('open_prs')
+        watch = state_mod.state_for(loop).watch()
     except Exception:
         return None
+    listing = _numbers(watch.get('open_prs'))
+    if listing is not None:
+        listing['issues'] = _issue_record(watch.get('open_issues'))
+    return listing
+
+
+def valid_time(value) -> bool:
+    """Whether ``value`` is a recorded time: a finite number, not a bool."""
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value))
+
+
+def _numbers(raw) -> dict | None:
+    """A recorded listing, ``{'at': float, 'numbers': set}``, or None when it is malformed."""
     if (not isinstance(raw, dict) or isinstance(raw.get('at'), bool)
             or not isinstance(raw.get('at'), (int, float))
             or not isinstance(raw.get('numbers'), list)):
         return None
     return {'at': float(raw['at']),
             'numbers': {n for n in raw['numbers'] if isinstance(n, int) and not isinstance(n, bool)}}
+
+
+def _issue_record(raw) -> dict | None:
+    """The recorded issue check, ``{'at': float, 'closed': set}``, or None when any of it is
+    malformed, its cursor too: a damaged record is unknown, never proof that an issue closed
+    (review of #3307, F3)."""
+    if (not isinstance(raw, dict) or not valid_time(raw.get('at'))
+            or not isinstance(raw.get('closed'), list)
+            or not all(type(n) is int and n > 0 for n in raw['closed'])
+            or not all(type(raw.get(k)) is int and raw[k] >= 0 for k in ('next', 'until'))):
+        return None
+    return {'at': float(raw['at']), 'closed': set(raw['closed'])}
 
 
 def fresh_listing(listing: dict | None, now: float | None = None) -> dict | None:
@@ -215,6 +244,9 @@ def fresh_listing(listing: dict | None, now: float | None = None) -> dict | None
     now = time.time() if now is None else now
     if listing is None or now - listing['at'] > WATCH_INTERVAL_S:
         return None
+    issues = listing.get('issues')
+    if issues is not None and now - issues['at'] > WATCH_INTERVAL_S:
+        return {**listing, 'issues': None}       # stale issues: unknown, never closed (#2709)
     return listing
 
 
@@ -222,25 +254,39 @@ def closed_history(row: dict, listing: dict | None) -> bool:
     """Whether a listed run is history: its PR is absent from a fresh complete open listing
     (``fresh_listing``; the caller passes one). Failed, waiting and cancelled runs are judged
     (#1364): a closed or merged PR has nothing left for them to move. An uncertain run never
-    is: it holds its seat until reconciled. Issue seats are keyed by issue number and never
-    judged by a PR listing (closed issues: #2709). No listing: False."""
-    # A run created after the listing was read is unknown, not closed: the PR may have been
-    # opened or reopened since that sweep (#1364 review, F3).
-    return (listing is not None and row.get('state') != 'uncertain'
-            and row.get('seat') not in run_supervisor.ISSUE_SEATS and row.get('pr') not in listing['numbers']
-            and row.get('created') is not None and float(row['created']) <= listing['at'])
+    is: it holds its seat until reconciled. Issue seats are keyed by issue number, so they are
+    judged by the watchdog's check of their issues instead (#2709): only an issue its last
+    sweep read closed, for a run no newer than that sweep, is closed; any other is unknown. No
+    listing: False."""
+    if listing is None or row.get('state') == 'uncertain' or row.get('created') is None:
+        return False
+    if row.get('seat') in run_supervisor.ISSUE_SEATS:
+        issues = listing.get('issues')
+        return (issues is not None and row.get('pr') is not None    # as SQL's NULL
+                and row['pr'] in issues['closed'] and float(row['created']) <= issues['at'])
+    # A run created after the listing was read is unknown, not closed: the PR (or issue) may
+    # have been opened or reopened since that sweep (#1364 review, F3).
+    return (row.get('pr') is not None and row['pr'] not in listing['numbers']   # as SQL's NULL
+            and float(row['created']) <= listing['at'])
 
 
 # ``closed_history`` as SQL on ``runs r``, for ``runs_view`` to apply before its cap; its
 # arguments are ``closed_args(listing)``. The two must say the same thing.
-CLOSED_SQL = ("(r.state!='uncertain' AND r.seat NOT IN (SELECT value FROM json_each(?)) AND "
-              "r.pr NOT IN (SELECT value FROM json_each(?)) AND r.created<=?)")
+CLOSED_SQL = ("(r.state!='uncertain' AND ("
+              "(r.seat NOT IN (SELECT value FROM json_each(?)) AND "
+              "r.pr NOT IN (SELECT value FROM json_each(?)) AND r.created<=?) OR "
+              "(r.seat IN (SELECT value FROM json_each(?)) AND "
+              "r.pr IN (SELECT value FROM json_each(?)) AND r.created<=?)))")
 
 
 def closed_args(listing: dict) -> list:
-    """``CLOSED_SQL``'s arguments for a fresh ``listing``."""
-    return [json.dumps(list(run_supervisor.ISSUE_SEATS)), json.dumps(sorted(listing['numbers'])),
-            listing['at']]
+    """``CLOSED_SQL``'s arguments for a fresh ``listing``. With no issue check, an issue seat's
+    row is never closed: no issue was read closed."""
+    seats = json.dumps(list(run_supervisor.ISSUE_SEATS))
+    issues = listing.get('issues')
+    return [seats, json.dumps(sorted(listing['numbers'])), listing['at'], seats,
+            json.dumps(sorted(issues['closed']) if issues else []),
+            issues['at'] if issues else 0.0]
 
 
 def open_runs(con, loop: dict, pr: int | None = None) -> list[dict]:

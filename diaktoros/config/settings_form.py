@@ -13,10 +13,11 @@ from ..config import lists
 from ..config import prices
 
 
-# Plugin-level settings. The desktop's Capabilities → Plugins form renders `config_schema` from
-# plugin.yaml; this table mirrors it so the CLI can use the same defaults without a YAML parser
-# (the package is stdlib-only on purpose). `tests/run_tests.py` asserts the two agree, because a
-# form that writes keys nothing reads is worse than no form at all.
+# Plugin-level settings: the one definition of the form. The desktop's Capabilities → Plugins form
+# renders `config_schema` from plugin.yaml, and that block is generated from this table during
+# development (`python3 tests/plugin_schema.py --write`, #3311), never at plugin startup; the CLI
+# reads this table directly, without a YAML parser (the package is stdlib-only on purpose).
+# `tests/test_plugin_schema.py` fails when the checked-in block differs from this table.
 SETTINGS_SCHEMA: dict = {
     "cap": {"label": "Review cap (verdicts)", "type": "int", "default": 3,
             "description": "Verdicts before the loop stops and hands the PR to an adjudicator "
@@ -638,7 +639,7 @@ def apply_settings(loop_raw: dict, settings: dict | None) -> dict:
     """
     d = settings_defaults(settings)
     seats = {k: dict(v or {}) for k, v in (loop_raw.get("seats") or {}).items()}
-    loop_concurrency = _apply_capacity(seats, loop_raw, d, settings)
+    loop_concurrency = _apply_capacity(seats, loop_raw, settings)
     # A blank clone in the form means "not set here", never "forget the clone this loop uses":
     # silently dropping it would quietly downgrade the cleanup, which prunes worktrees through it.
     clone = d["clone"] or str(loop_raw.get("clone") or "")
@@ -664,7 +665,15 @@ def apply_settings(loop_raw: dict, settings: dict | None) -> dict:
     return apply_seats(overlaid, settings)
 
 
-def _apply_capacity(seats: dict, loop_raw: dict, d: dict, settings: dict | None):
+def _whole(value) -> int | None:
+    """A typed seat capacity as the loader reads it, or None when the loader would refuse it."""
+    try:
+        return config.check_concurrency(value, "concurrency", "settings")
+    except config.ConfigError:
+        return None
+
+
+def _apply_capacity(seats: dict, loop_raw: dict, settings: dict | None):
     """``apply_settings``: the two seats' capacity, written into ``seats``; returns the loop's
     default capacity to write (None: leave the loop's as it is)."""
     # The form's two seat numbers land as the loop default they agree on, and a seat carries its
@@ -672,13 +681,26 @@ def _apply_capacity(seats: dict, loop_raw: dict, d: dict, settings: dict | None)
     # `set --concurrency` would move nothing (#76). The effective per-seat values are the form's —
     # but only for a seat the operator actually named: a blank form moves no seat at all (#59).
     seat_set = {seat: _form_value(settings, f"{seat}_concurrency") for seat in ("reviewer", "fixer")}
+    # A named seat already at that value is not a change: its pin, or its inheritance of the loop
+    # default, stays as it is, so nothing the form leaves the same moves what a later default does.
+    malformed = {seat: v for seat, v in seat_set.items() if v is not None and _whole(v) is None}
+    if malformed:
+        # Written as typed, so normalize refuses it by name; nothing else of the form's moves.
+        for seat, value in malformed.items():
+            seats.setdefault(seat, {})["concurrency"] = value
+        return loop_raw.get("concurrency")
+    for seat, value in list(seat_set.items()):
+        if value is not None and _whole(value) == config.seat_concurrency(loop_raw, seat):
+            seat_set[seat] = None
     if all(v is not None for v in seat_set.values()):
         # Both seats named: the form owns both, and they land as the loop default they agree on
         # (or each pinned where they differ) — the original, untouched semantics.
-        loop_concurrency = settings_loop_concurrency(d)
+        number = {seat: _whole(value) for seat, value in seat_set.items()}
+        loop_concurrency = settings_loop_concurrency({f"{seat}_concurrency": n
+                                                      for seat, n in number.items()})
         for seat in ("reviewer", "fixer"):
-            if d[f"{seat}_concurrency"] != loop_concurrency:
-                seats.setdefault(seat, {})["concurrency"] = d[f"{seat}_concurrency"]
+            if number[seat] != loop_concurrency:
+                seats.setdefault(seat, {})["concurrency"] = number[seat]
             else:
                 seats.setdefault(seat, {}).pop("concurrency", None)
     elif any(v is not None for v in seat_set.values()):

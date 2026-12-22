@@ -347,12 +347,11 @@ Between turns:
    repoints them.
 2. Install Diaktoros from the catalog: `hermes plugins install diaktoros`.
 3. `hermes plugins enable diaktoros`.
-4. `hermes dk migrate --dry-run`, then `hermes dk migrate`. Before anything moves, it points every
-   route's gate shim and the watchdog at the new plugin, so nothing runs the old code mid-move. It
-   then:
-   - copies your settings form;
-   - gives the host files and the ledger's side files their new names;
+4. `hermes dk migrate --dry-run`, then `hermes dk migrate`. It takes a backup and copies your
+   settings form. Before anything moves, it points every route's gate shim and the watchdog at
+   the new plugin, so nothing runs the old code mid-move. It then:
    - moves the watchdog job;
+   - gives the host files and the ledger's side files their new names;
    - follows a renamed repository.
 
    Add `--rename-loop OLD=NEW --admin-token LOGIN` to give a loop the new name too (see
@@ -406,7 +405,11 @@ commit status at the head has failed (a re-run that passed replaces its failure)
 or while CI cannot be read. A **cancelled** check (GitHub cancelled the run, for example when no
 hosted runner could be acquired) is not the change's fault: the reviewer is told not to list it
 as a finding, and the review itself waits for the re-run, whether or not `review_after_ci` is
-on, sending one notice that the checks need re-running. The loop cannot re-run CI itself.
+on, sending one notice that the checks need re-running. The loop does not re-run a cancelled
+check: on a PR, its own re-runs are for a check that failed before any test ran
+([infrastructure failures](#infrastructure-failures-on-a-pr)). On main, with
+[`main_flake_rerun`](configuration.md#write-policy-and-attribution) on, it re-runs a red head's
+failed jobs once when every failure looks like a flake or a timeout, failed tests included.
 
 With `required_checks` set, the gating rules apply to those checks only. Optional checks
 (a bot, a coverage upload) are shown to the reviewer but never block, hold or wake anyone.
@@ -1076,15 +1079,17 @@ hermes dk migrate
 
 It runs these steps:
 
-1. It copies each settings-form value the old plugin holds and the new one does not. A value
+1. It writes a backup, as `hermes dk backup` does, and prints its path: `migrate` has no undo,
+   and the archive is it. A backup that fails stops it before anything moves.
+2. It copies each settings-form value the old plugin holds and the new one does not. A value
    already set on the new plugin is kept.
-2. **Before anything moves,** it points every gate shim and the watchdog shim at this plugin's
+3. **Before anything moves,** it points every gate shim and the watchdog shim at this plugin's
    scripts. From here on, a delivery runs code that honours the pause; the old plugin's code
    doesn't, and would write under the old file names.
-3. It moves the shared watchdog job to the new name. A `diaktoros watchdog` job running
+4. It moves the shared watchdog job to the new name. A `diaktoros watchdog` job running
    `diaktoros-watchdog.py` is created with the old job's schedule and delivery target, and read
    back. Only then is `review loop watchdog` removed, along with its shim.
-4. It gives the host files under `$HERMES_HOME` their new names. It's refused while any run is in
+5. It gives the host files under `$HERMES_HOME` their new names. It's refused while any run is in
    flight or uncertain. The files:
    - `review-loops.d/` → `diaktoros.d/`, and `review-loop-runtime.json` →
      `diaktoros-runtime.json`;
@@ -1096,12 +1101,12 @@ It runs these steps:
    A loop whose state directory moved has its loop file updated. Until a file is moved, it keeps
    working where it is; `doctor` names any that still have their old names, side files included.
    If both names exist, the step leaves that file for you to sort out.
-5. For each loop whose repository GitHub now reports under another name, it moves the loop's
+6. For each loop whose repository GitHub now reports under another name, it moves the loop's
    records to the new name: the run ledger, the loop's state files and the loop file.
    - It first checks that both names are the same repository.
    - It refuses while a run for that repository is in flight or uncertain.
-6. With `--rename-loop`, it renames the loop (see below).
-7. It checks the shims once more, then lists every `doctor` check that isn't verified.
+7. With `--rename-loop`, it renames the loop (see below).
+8. It checks the shims once more, then lists every `doctor` check that isn't verified.
 
 Exit 1 means a step was refused or isn't finished; the line says why. Running it again finishes
 whatever an interrupted run began. When everything checks out, remove the old plugin with

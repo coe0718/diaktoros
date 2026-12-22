@@ -208,50 +208,18 @@ def group_exclusive() -> None:
     check("no legacy slot acquired", load_state("locks.json"), {})
 
 
-def manifest_schema() -> dict:
-    """The ``config_schema`` block out of plugin.yaml, without a YAML dependency.
-
-    The package is stdlib-only on purpose (it ships to other people's machines), so the suite reads
-    the manifest by hand instead of adding PyYAML for one assertion. A shape this cannot follow
-    raises rather than returning an empty dict — a drift test that silently passes is worse than no
-    drift test.
-    """
-    text = (ROOT / "plugin.yaml").read_text()
-    parts = text.split("\nconfig_schema:", 1)
-    if len(parts) != 2:
-        raise AssertionError("plugin.yaml has no config_schema: block")
-    entries: dict = {}
-    current = None
-    for line in parts[1].splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        if re.match(r"^  \S", line):
-            current = line.strip().rstrip(":")
-            entries[current] = {}
-        elif re.match(r"^    \S", line) and current:
-            key, _, value = line.strip().partition(":")
-            entries[current][key.strip()] = value.strip().strip('"')
-    return entries
-
-
 def group_plugin_settings() -> None:
     section("plugin settings — the desktop form and the loop must agree")
     from diaktoros import cli, config
 
     reset(prs={"7": pr(7)})      # a known starting loop, whatever the earlier groups left behind
-    manifest = manifest_schema()
-    check("plugin.yaml declares a config_schema", bool(manifest), True)
-    check("  the same keys the code reads", sorted(manifest), sorted(settings_form.SETTINGS_SCHEMA))
-    for key, spec in settings_form.SETTINGS_SCHEMA.items():
-        declared = manifest.get(key) or {}
-        check(f"  {key}: type agrees", declared.get("type"), spec["type"])
-        # YAML spells a boolean lowercase (``default: true``); every other default is its str().
-        want = (str(spec["default"]).lower() if isinstance(spec["default"], bool)
-                else str(spec["default"]))
-        check(f"  {key}: default agrees", declared.get("default"), want)
-        check(f"  {key}: label agrees (the form shows the label, not the key)",
-              declared.get("label"), spec["label"])
-        check(f"  {key}: has a description", bool(declared.get("description")), True)
+    # plugin.yaml's config_schema block is generated from SETTINGS_SCHEMA (#3311): the checked-in
+    # block must be exactly what the schema renders, so no key, label, type, default or
+    # description can drift. tests/test_plugin_schema.py covers the generator itself.
+    import plugin_schema
+    manifest = (ROOT / "plugin.yaml").read_text()
+    check("plugin.yaml config_schema is the generated block (tests/plugin_schema.py --write)",
+          plugin_schema.render(manifest, settings_form.SETTINGS_SCHEMA) == manifest, True)
 
     app_form = {f"{role}_{suffix}": value for role in ("reviewer", "fixer", "adjudicator")
                 for suffix, value in (("app_id", "123"), ("app_key_file", "~/seat.pem"))}
