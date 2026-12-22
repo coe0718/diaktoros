@@ -310,6 +310,58 @@ class Cap(NpmCase):
         self.assertEqual(self.contents(), before)
         self.assertEqual(list(self.parent.glob("npm.retired-*")), [])
 
+    def lockfiles_only(self, number, cap):
+        self.root["version"] = f"1.0.{number}"
+        self.root["description"] = "x" * 10_000
+        return self.prefetch(cap=cap)
+
+    def test_a_lockfile_copy_past_the_limit_is_refused(self):
+        result = self.lockfiles_only(0, 1000)
+        self.assertIn("would exceed the host cache's 1000 bytes limit", result.reason)
+        self.assertEqual(list((self.parent / "npm").glob("served/heads/*")), [])
+
+    def test_heads_with_no_packages_cannot_grow_the_cache_past_the_limit(self):
+        cap, first = 100_000, None
+        for number in range(12):
+            result = self.lockfiles_only(number, cap)
+            self.assertTrue(result.ready, result.reason)
+            self.assertLessEqual(common._usage(self.parent / "npm"), cap)
+            first = first or result.install
+            result.hold.close()
+        self.assertFalse((self.parent / "npm" / "served" / first).exists())       # retired
+        self.assertEqual(list(self.parent.glob("npm.retired-*")), [])             # and deleted
+        # The same head again takes no more room, even in a cache with none left.
+        written = (result.cache / "served" / result.install).stat().st_ino
+        again = self.lockfiles_only(11, common._usage(self.parent / "npm"))
+        self.assertEqual(again.install, result.install)
+        self.assertEqual((again.cache / "served" / again.install).stat().st_ino, written)
+
+    def test_small_packages_count_for_the_disk_space_they_take(self):
+        for number in range(20):
+            self.big(f"small-{number}", 10)
+        cap = 100_000                                       # 200 bytes of tarballs, 20 blocks
+        self.assertIn("limit", self.prefetch(cap=cap).reason)
+        self.assertLessEqual(common._usage(self.parent / "npm"), cap)
+
+    def test_optional_packages_never_take_the_room_the_head_needs(self):
+        self.lock("extra", data=self.publish("extra", body=os.urandom(60_000)),
+                  kind="optionalDependencies", optional=True)
+        result = self.prefetch(cap=90_000)
+        self.assertTrue(result.ready, result.reason)
+        self.assertIn("1 optional ones not served (extra@1.0.0)", result.reason)
+        self.assertLessEqual(common._usage(self.parent / "npm"), 90_000)
+
+    def test_packages_left_by_a_head_that_failed_are_retired_too(self):
+        self.big("one")
+        self.lock("bad", data=b"never published")
+        self.assertIn("bad@1.0.0 was not served", self.prefetch(cap=150_000).reason)
+        self.assertEqual(len(self.contents()), 1)
+        self.entries.clear()
+        self.root["dependencies"] = {}
+        self.big("two", 80_000)
+        result = self.prefetch(cap=150_000)
+        self.assertTrue(result.ready, result.reason)
+
     def test_downloads_together_are_never_granted_more_than_is_left(self):
         room = npm_prefetch._Room(100, time.monotonic() + 20)
         granted, lock, peak = [], threading.Lock(), [0]

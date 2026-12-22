@@ -18,10 +18,11 @@ cannot be served makes the outcome UNAVAILABLE, naming it. An ``optional`` one m
 goes on without it. One meant for another system (``os``, ``cpu``) is not fetched at all.
 
 **Bounded.** The time is the prefetch's, shared with Rust's. The bytes are the cache's cap
-(``common.cache_cap``; npm's cache and the crate cache each get it), enforced while fetching:
-``_Room`` hands each download the most it may write, and what is handed out never exceeds what
-is left. A cache that is full of earlier heads' packages is retired and the fetch tried once
-more from empty, as Rust's is.
+(``common.cache_cap``; npm's cache and the crate cache each get it), and it covers everything
+published: tarballs, each head's lockfile copy and script, and the directories they need. It is
+enforced before anything is written: ``_Room`` sets the head's own files aside, then hands each
+download the most it may write, and what is handed out never exceeds what is left. A cache that is
+full of what earlier heads left is retired and the fetch tried once more from empty, as Rust's is.
 """
 from __future__ import annotations
 
@@ -41,6 +42,8 @@ from . import common, fetch, npm
 WORKERS = 16
 MAX_TARBALL = 256 * common.MiB
 SHARE = 32 * common.MiB                # what a download may write before it asks for more
+BLOCK = 4096                           # disk space goes in these: a small file takes a whole one
+AROUND = 3 * BLOCK                     # a tarball's last, part-filled block and its two directories
 NAMED = 5                              # packages a reason names, before "and N more"
 SCRIPTS_NAMED = 20                     # packages with a skipped install script the seat is told
 SERVED = "served"                      # the part of the cache the sandbox mounts
@@ -106,6 +109,13 @@ class _Room:
             self._left -= granted
             self._out += 1
             return granted
+
+    def set_aside(self, size: int) -> None:
+        """Keep ``size`` bytes for what is written later; ``_TooBig`` when they are not left."""
+        with self._changed:
+            if size > self._left:
+                raise _TooBig
+            self._left -= size
 
     def give_back(self, unused: int) -> None:
         with self._changed:
@@ -185,22 +195,25 @@ class _Head:
         """One download of at most ``want`` bytes; ``_TooBig`` when the room left is less, and
         the file is larger than that."""
         try:
-            granted = self.room.take(want)
+            granted = self.room.take(want + AROUND)
         except fetch.FetchRefused as why:
             return why
+        if granted <= AROUND:
+            self.room.give_back(granted)
+            raise _TooBig
         used = 0
         try:
             directory.mkdir(mode=0o700, parents=True, exist_ok=True)
             written = fetch.fetch(package.url, package.integrity, directory, name,
-                                  allowed=frozenset({npm.REGISTRY}), max_bytes=granted,
+                                  allowed=frozenset({npm.REGISTRY}), max_bytes=granted - AROUND,
                                   deadline=self.deadline)
-            used = written.stat().st_size
+            used = min(written.stat().st_size + AROUND, granted)
             return None
         except fetch.FetchRefused as why:
             if not why.settled.is_set():
                 self.pending.append(why.settled)
                 used = granted                       # it may still land: never handed out again
-            if isinstance(why, fetch.TooLarge) and granted < want:
+            if isinstance(why, fetch.TooLarge) and granted < want + AROUND:
                 raise _TooBig from None
             return why
         except OSError:
@@ -213,14 +226,16 @@ class _Head:
 class _Served:
     """What one head's fetch came to."""
     lock: npm.NpmLock                    # with every integrity it has
+    copy: bytes                          # the install's lockfile, its room set aside
     missing: dict[str, str]              # required and not served: why, by ``name@version``
     without: list[str]                   # optional, for this system, and not served
     served: int
     elsewhere: int                       # optional, for another system: not fetched
 
 
-def _serve(head: _Head, lock: npm.NpmLock) -> "_Served":
-    """Fetch ``lock``'s packages for this sandbox."""
+def _serve(head: _Head, doc: dict, lock: npm.NpmLock) -> "_Served":
+    """Fetch ``lock``'s packages for this sandbox; ``_TooBig`` when not even the head's own files
+    fit. Those come first, so an optional package never takes the room they need."""
     wanted = [p for p in lock.packages if not p.optional or _for_this_sandbox(p)]
     with ThreadPoolExecutor(WORKERS, thread_name_prefix="npm-prefetch") as pool:
         bare = [p for p in wanted if p.integrity is None]
@@ -235,6 +250,8 @@ def _serve(head: _Head, lock: npm.NpmLock) -> "_Served":
                 raise got
             return got
         filled = npm.fill_integrity(lock, lookup)
+        copy = npm.install_copy(doc, filled)
+        head.room.set_aside(_head_size(head.cache, copy))
         keep = {(p.name, p.version) for p in wanted}
         ready = [p for p in filled.packages if (p.name, p.version) in keep]
         why = dict(zip(ready, pool.map(head.tarball, ready), strict=True))
@@ -245,19 +262,30 @@ def _serve(head: _Head, lock: npm.NpmLock) -> "_Served":
     without = [f"{p.name}@{p.version}" for p, reason in why.items()
                if reason is not None and p.optional]
     without += [r.entry for r in filled.refused if r.optional and r.entry not in unneeded]
-    return _Served(filled, missing, without, list(why.values()).count(None), len(unneeded))
+    return _Served(filled, copy, missing, without, list(why.values()).count(None), len(unneeded))
+
+
+def _head_name(copy: bytes) -> str:
+    return hashlib.sha256(len(copy).to_bytes(8, "big") + copy + INSTALL.encode()).hexdigest()[:32]
+
+
+def _head_size(cache: Path, copy: bytes) -> int:
+    """The disk space ``_write_head`` will take: nothing for a head that is already there."""
+    if (cache / SERVED / "heads" / _head_name(copy)).is_dir():
+        return 0
+    files = sum(-(-len(data) // BLOCK) * BLOCK for data in (copy, INSTALL.encode()))
+    return files + 3 * BLOCK                     # its directory, heads/ and the hash's own
 
 
 def _write_head(cache: Path, copy: bytes) -> str:
     """Write the head's lockfile copy and install script; its path under the mount."""
-    script = INSTALL.encode()
-    name = hashlib.sha256(len(copy).to_bytes(8, "big") + copy + script).hexdigest()[:32]
+    name = _head_name(copy)
     heads = cache / SERVED / "heads"
     heads.mkdir(mode=0o700, exist_ok=True)
     if not (heads / name).is_dir():              # one fetch at a time a repository: no race
         made = Path(tempfile.mkdtemp(prefix=".new-", dir=heads))
         (made / "package-lock.json").write_bytes(copy)
-        (made / "install").write_bytes(script)
+        (made / "install").write_bytes(INSTALL.encode())
         made.rename(heads / name)                # whole or absent, whatever ends the host
     return f"heads/{name}/install"
 
@@ -267,7 +295,10 @@ def _attempt(cache: Path, doc: dict, lock: npm.NpmLock, deadline: float, cap: in
     (cache / SERVED / CONTENT).mkdir(mode=0o700, parents=True, exist_ok=True)
     before = common._paths(cache)
     head = _Head(cache, deadline, _Room(cap - common._usage(cache), deadline))
-    got = _serve(head, lock)
+    try:
+        got = _serve(head, doc, lock)
+    except _TooBig:                              # before any download: nothing was written
+        return common.STOPPED
     missing, without = got.missing, got.without
     if head.pending:
         _hold_until(cache, head.pending)
@@ -282,7 +313,7 @@ def _attempt(cache: Path, doc: dict, lock: npm.NpmLock, deadline: float, cap: in
             f"{first} was not served: {missing[first]}"
             + (f"; nor were {_list(list(missing)[1:])}" if rest else "")
             + ". npm installs every required package or none")
-    install = _write_head(cache, npm.install_copy(doc, got.lock))
+    install = _write_head(cache, got.copy)
     scripts = [f"{p.name}@{p.version}" for p in got.lock.scripts
                if not p.optional or _for_this_sandbox(p)]
     reason = f"package-lock.json's npm packages are served ({got.served})"
@@ -358,7 +389,7 @@ def _locked(parent: Path, doc: dict, lock: npm.NpmLock, deadline: float,
     cache.mkdir(mode=0o700, exist_ok=True)
     if cache.is_symlink() or not cache.is_dir():
         return _unavailable("the host npm cache is not a private directory")
-    earlier = any((cache / SERVED).glob("heads/*"))
+    earlier = any(path.is_file() for path in (cache / SERVED).rglob("*"))
     outcome = _attempt(cache, doc, lock, deadline, cap)
     if outcome is common.STOPPED and earlier:
         if any(parent.glob(RETIRED + "*")):
