@@ -8,6 +8,7 @@ import _pr_files  # noqa: E402  a PR file list outside the Interactions paths (#
 import _seat_runs_recorded  # noqa: E402  the faked sandbox runs the recorded toolchain (#2841)
 import argparse
 import ast
+import functools
 import io
 import json
 import os
@@ -24,6 +25,7 @@ from diaktoros import (broker, cli, contained, doctor, gh,  # noqa: E402
                          inference_proxy, review_receipt, selftest, selftest_inference,
                          trusted_fetch, trusted_turn)
 from diaktoros.broker import ipc as broker_ipc  # noqa: E402
+from diaktoros.deps import npm_prefetch  # noqa: E402
 from diaktoros.doctor import cron_checks, hook_checks  # noqa: E402
 
 HEAD = "c" * 40
@@ -574,6 +576,30 @@ class BuildCheckTests(SelftestBase):
         self.assertEqual(list(call["dependency_caches"]), ["rust"])
         self.assertIn("--offline", call["entry"][-1])
         self.assert_reads_only()
+
+    def test_an_npm_head_is_installed_as_the_seat_is_told_to(self):
+        # #3200: the seat's own command, with the npm cache alone; a failure is a warning.
+        self.head_files = {"package.json": "{}", "package-lock.json": json.dumps(
+            {"lockfileVersion": 3, "packages": {"": {}}})}
+        calls = []
+
+        def run(rc, **kwargs):
+            if not kwargs["entry"][-1].startswith(contained.NPM_MOUNT):
+                return self.fx.contained_run(**kwargs)
+            calls.append(kwargs)
+            return subprocess.CompletedProcess([], rc, "", "npm error code EUSAGE\nnpm error A "
+                                               "complete log of this run can be found in: /tmp/x")
+        for rc, said in ((0, r"✅ build:npm\b.*the seat can install"),
+                         (1, r"build:npm\b.*rc=1\): npm error code EUSAGE")):
+            with self.subTest(rc=rc), \
+                    mock.patch.object(npm_prefetch, "_has_npm", return_value=True), \
+                    mock.patch.object(contained, "run", side_effect=functools.partial(run, rc)):
+                status, text = self.run_selftest(pr=7)
+                self.assertEqual(status, 0, text)
+                self.assertRegex(text, r"✅ build:npm:fetch\b")
+                self.assertRegex(text, said)
+                self.assertEqual(list(calls[-1]["dependency_caches"]), ["npm"])
+                self.assertRegex(calls[-1]["entry"][-1], r"/heads/[0-9a-f]{32}/install$")
 
     def test_prefetched_but_unresolvable_offline_fails(self):
         self.head_files = {"Cargo.toml": "[package]\n", "Cargo.lock": PATH_ONLY_LOCK}

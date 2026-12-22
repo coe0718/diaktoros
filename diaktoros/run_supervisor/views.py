@@ -640,9 +640,10 @@ def ruling_saw(db: str | Path, run_id: str) -> frozenset[int] | None:
 def ruled_approvals(db: str | Path, repo: str, pr: int, head: str) -> tuple[list[dict], str]:
     """``(rows, error)``: how the adjudicator acted on each ACCEPT at this head (#905), one row
     per ruling, oldest first, read-only. No rows and no error: it has not acted. An error is never
-    "not acted"."""
+    "not acted": ``strict``, so a ledger under a parent that cannot be searched (which Python 3.14's
+    ``Path.is_file`` reads as absent) or a path that is not a regular file is an error (#3344)."""
     try:
-        con = read_only_connect(db)
+        con = read_only_connect(db, strict=True)
         if con is None:
             return [], ""
         try:
@@ -655,6 +656,8 @@ def ruled_approvals(db: str | Path, repo: str, pr: int, head: str) -> tuple[list
     except sqlite3.Error as exc:
         if "no such table" in str(exc):
             return [], ""                  # a ledger from before #905: nothing acted on
+        return [], f"{type(exc).__name__}: {exc}"
+    except OSError as exc:
         return [], f"{type(exc).__name__}: {exc}"
 
 # The ledger columns ``_recorded_runs`` may read, each with the condition that says a run

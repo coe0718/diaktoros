@@ -102,6 +102,11 @@ class FetchRefused(ValueError):
         return None if self._writer is None else self._writer.leftover   # set as it settles
 
 
+class TooLarge(FetchRefused):
+    """The file is larger than ``max_bytes``: a caller that gave it less than the most a file
+    may be can tell its own limit from a bad download."""
+
+
 _SETTLED = threading.Event()
 _SETTLED.set()
 
@@ -509,7 +514,7 @@ def _store(sock: socket.socket, response, integrity: Integrity, directory: Path,
     except ValueError:
         declared = 0
     if declared > max_bytes:
-        raise FetchRefused(f"the file is larger than the {max_bytes}-byte limit")
+        raise TooLarge(f"the file is larger than the {max_bytes}-byte limit")
     writer, committed = _Writer(directory, name), False
     try:
         writer.opened(deadline)
@@ -524,7 +529,7 @@ def _store(sock: socket.socket, response, integrity: Integrity, directory: Path,
                 break
             size += len(chunk)
             if size > max_bytes:
-                raise FetchRefused(f"the file is larger than the {max_bytes}-byte limit")
+                raise TooLarge(f"the file is larger than the {max_bytes}-byte limit")
             digest.update(chunk)
             writer.write(chunk, deadline)
         if not hmac.compare_digest(digest.digest(), integrity.digest):
