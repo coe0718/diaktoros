@@ -199,9 +199,9 @@ def _discard_new(root: Path, before: set[str]) -> None:
                 pass
 
 
-def _sweep(parent: Path, retired: str = RETIRED) -> None:
+def _sweep(parent: Path) -> None:
     """Delete retired cache generations no running turn holds any more."""
-    for generation in parent.glob(retired + "*"):
+    for generation in parent.glob(RETIRED + "*"):
         if generation.is_dir() and not generation.is_symlink() and not _held(generation):
             _rmtree(generation)
 

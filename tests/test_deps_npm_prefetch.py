@@ -103,8 +103,12 @@ class NpmCase(tdf.FetchCase):
     def tarballs_asked(self):
         return sorted(path for path, _ in self.registry.seen if path.endswith(".tgz"))
 
+    def cache(self) -> Path:
+        """The cache generation in use."""
+        return npm_prefetch._generations(self.parent)[-1]
+
     def contents(self):
-        root = self.parent / "npm" / "served" / npm_prefetch.CONTENT
+        root = self.cache() / "served" / npm_prefetch.CONTENT
         return sorted(p for p in root.rglob("*") if p.is_file())
 
 
@@ -117,7 +121,7 @@ class Served(NpmCase):
         self.assertTrue(result.ready, result.reason)
         self.assertEqual(result.reason, "package-lock.json's npm packages are served (2)")
         digest = hashlib.sha512(data).hexdigest()
-        stored = (self.parent / "npm/served/_cacache/content-v2/sha512" / digest[:2] / digest[2:4]
+        stored = (self.cache() / "served/_cacache/content-v2/sha512" / digest[:2] / digest[2:4]
                   / digest[4:])
         self.assertEqual(stored.read_bytes(), data)
         self.assertEqual(len(self.contents()), 2)
@@ -293,11 +297,23 @@ class Cap(NpmCase):
         second = self.prefetch(cap=150_000)
         self.assertTrue(second.ready, second.reason)
         self.assertEqual(len(self.contents()), 1)
-        [retired] = self.parent.glob("npm.retired-*")        # held by the first turn: kept
-        self.assertEqual(len(list(retired.glob("served/_cacache/content-v2/*/*/*/*"))), 1)
+        # The first turn mounts the path it was given, whenever that is: its own head's packages.
+        self.assertNotEqual(first.cache, second.cache)
+        self.assertTrue((first.cache / "served" / first.install).is_file())
+        self.assertEqual(len(list(first.cache.glob("served/_cacache/content-v2/*/*/*/*"))), 1)
+        self.big("three", 100_000)                           # and it is held: no third generation
+        self.assertIn("still in use by a running turn", self.prefetch(cap=150_000).reason)
+        self.assertEqual(npm_prefetch._generations(self.parent), [first.cache, second.cache])
         first.hold.close()
-        common._sweep(self.parent, npm_prefetch.RETIRED)
-        self.assertFalse(retired.exists())
+        npm_prefetch._drop_older(self.parent)
+        self.assertEqual(npm_prefetch._generations(self.parent), [second.cache])
+
+    def test_a_new_generation_is_the_newest_even_if_the_clock_went_back(self):
+        first = npm_prefetch._new_generation(self.parent)
+        (self.parent / "npm-notes").mkdir()                  # not a generation
+        with mock.patch.object(npm_prefetch.time, "time_ns", return_value=9):
+            second = npm_prefetch._new_generation(self.parent)
+        self.assertEqual(npm_prefetch._generations(self.parent), [first, second])
 
     def test_a_head_that_does_not_fit_alone_puts_the_earlier_cache_back(self):
         self.big("one")
@@ -308,7 +324,7 @@ class Cap(NpmCase):
         self.big("two", 200_000)
         self.assertIn("limit", self.prefetch(cap=150_000).reason)
         self.assertEqual(self.contents(), before)
-        self.assertEqual(list(self.parent.glob("npm.retired-*")), [])
+        self.assertEqual(npm_prefetch._generations(self.parent), [self.cache()])
 
     def lockfiles_only(self, number, cap):
         self.root["version"] = f"1.0.{number}"
@@ -318,21 +334,21 @@ class Cap(NpmCase):
     def test_a_lockfile_copy_past_the_limit_is_refused(self):
         result = self.lockfiles_only(0, 1000)
         self.assertIn("would exceed the host cache's 1000 bytes limit", result.reason)
-        self.assertEqual(list((self.parent / "npm").glob("served/heads/*")), [])
+        self.assertEqual(list(self.cache().glob("served/heads/*")), [])
 
     def test_heads_with_no_packages_cannot_grow_the_cache_past_the_limit(self):
         cap, first = 100_000, None
         for number in range(12):
             result = self.lockfiles_only(number, cap)
             self.assertTrue(result.ready, result.reason)
-            self.assertLessEqual(common._usage(self.parent / "npm"), cap)
+            self.assertLessEqual(common._usage(self.cache()), cap)
             first = first or result.install
             result.hold.close()
-        self.assertFalse((self.parent / "npm" / "served" / first).exists())       # retired
-        self.assertEqual(list(self.parent.glob("npm.retired-*")), [])             # and deleted
+        self.assertFalse((self.cache() / "served" / first).exists())      # in an older generation
+        self.assertEqual(npm_prefetch._generations(self.parent), [result.cache])  # now deleted
         # The same head again takes no more room, even in a cache with none left.
         written = (result.cache / "served" / result.install).stat().st_ino
-        again = self.lockfiles_only(11, common._usage(self.parent / "npm"))
+        again = self.lockfiles_only(11, common._usage(self.cache()))
         self.assertEqual(again.install, result.install)
         self.assertEqual((again.cache / "served" / again.install).stat().st_ino, written)
 
@@ -341,7 +357,7 @@ class Cap(NpmCase):
             self.big(f"small-{number}", 10)
         cap = 100_000                                       # 200 bytes of tarballs, 20 blocks
         self.assertIn("limit", self.prefetch(cap=cap).reason)
-        self.assertLessEqual(common._usage(self.parent / "npm"), cap)
+        self.assertLessEqual(common._usage(self.cache()), cap)
 
     def test_optional_packages_never_take_the_room_the_head_needs(self):
         self.lock("extra", data=self.publish("extra", body=os.urandom(60_000)),
@@ -349,7 +365,7 @@ class Cap(NpmCase):
         result = self.prefetch(cap=90_000)
         self.assertTrue(result.ready, result.reason)
         self.assertIn("1 optional ones not served (extra@1.0.0)", result.reason)
-        self.assertLessEqual(common._usage(self.parent / "npm"), 90_000)
+        self.assertLessEqual(common._usage(self.cache()), 90_000)
 
     def test_packages_left_by_a_head_that_failed_are_retired_too(self):
         self.big("one")
@@ -412,7 +428,7 @@ class Prepared(NpmCase):
         results = deps.prepare(self.checkout, self.parent, None, seat=(None, None, self.node, None))
         self.addCleanup(deps.release, results)
         self.assertEqual([r.ecosystem for r in results], ["npm"])
-        self.assertEqual(deps.caches(results), {"npm": self.parent / "npm"})
+        self.assertEqual(deps.caches(results), {"npm": self.cache()})
         self.assertIn("npm: ready — package-lock.json's npm packages are served (1)",
                       deps.ledger_text(results))
         self.assertIn("Nothing is installed yet", deps.seat_note(results, "fixer"))
@@ -549,6 +565,22 @@ class RealInstall(NpmCase):
         self.assertIn("installed in /target/npm-work", ran.stdout, ran.stderr[-3000:])
         self.assertIn("TEST-OK", ran.stdout)
         self.assertIn("already installed", ran.stdout)
+
+    def test_a_new_generation_before_the_mount_leaves_a_prepared_turn_its_own(self):
+        # A turn mounts its cache some time after its prefetch; another turn's prefetch may
+        # start a new generation in between (#3349 review).
+        self.project()
+        results, install = self.prepared()
+        first, self.checkout = self.checkout, self.dir / "other"
+        self.checkout.mkdir()
+        self.entries, self.root = {}, {"name": "other", "version": "1.0.0", "dependencies": {}}
+        size = common._usage(results[0].cache)
+        self.lock("big", data=self.publish("big", body=os.urandom(size)))
+        self.assertTrue(self.prefetch(cap=2 * size).ready)
+        self.assertEqual(len(npm_prefetch._generations(self.parent)), 2)
+        self.checkout = first
+        ran = self.sandbox(results, install + " && npm test && echo TEST-OK")
+        self.assertIn("TEST-OK", ran.stdout, ran.stderr[-3000:])
 
     def test_without_the_cache_the_same_install_cannot_work(self):
         self.project()

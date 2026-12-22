@@ -21,8 +21,13 @@ goes on without it. One meant for another system (``os``, ``cpu``) is not fetche
 (``common.cache_cap``; npm's cache and the crate cache each get it), and it covers everything
 published: tarballs, each head's lockfile copy and script, and the directories they need. It is
 enforced before anything is written: ``_Room`` sets the head's own files aside, then hands each
-download the most it may write, and what is handed out never exceeds what is left. A cache that is
-full of what earlier heads left is retired and the fetch tried once more from empty, as Rust's is.
+download the most it may write, and what is handed out never exceeds what is left. When earlier
+heads left too little, the fetch is tried once more in a new, empty cache generation.
+
+**A generation keeps its path for life** (``npm-<number>``, the newest is the one in use). A turn is
+handed that path at its prefetch and mounts it later, after another turn may have started a new
+generation: renaming the old one would mount the other head's packages (#3349 review). An older
+generation is deleted once no turn holds it.
 """
 from __future__ import annotations
 
@@ -47,7 +52,7 @@ AROUND = 3 * BLOCK                     # a tarball's last, part-filled block and
 NAMED = 5                              # packages a reason names, before "and N more"
 SCRIPTS_NAMED = 20                     # packages with a skipped install script the seat is told
 SERVED = "served"                      # the part of the cache the sandbox mounts
-RETIRED = "npm.retired-"
+GENERATION = "npm-"                     # ... and a number that only grows
 CONTENT = "_cacache/content-v2"
 SYSTEM_NPM = Path("/usr/bin/npm")       # the sandbox mounts /usr, and its PATH has /usr/bin
 _CPU = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}
@@ -341,7 +346,7 @@ def _hold_until(cache: Path, pending: list[threading.Event]) -> None:
 def prefetch_npm(checkout: Path, cache_parent: Path | None, node: Path | None,
                  timeout: float = common.FETCH_TIMEOUT,
                  cap: int | None = None) -> common.Prefetch | None:
-    """Fetch a staged head's npm packages into ``cache_parent/npm``.
+    """Fetch a staged head's npm packages into the newest generation under ``cache_parent``.
 
     ``None`` when the head has no ``package-lock.json`` at its root. Never raises for a reason
     the pull request controls: that is an UNAVAILABLE outcome. A READY one holds the cache."""
@@ -381,32 +386,50 @@ def prefetch_npm(checkout: Path, cache_parent: Path | None, node: Path | None,
         os.close(fetching)
 
 
+def _generations(parent: Path) -> list[Path]:
+    """The cache generations there are, the newest last."""
+    return sorted((path for path in parent.glob(GENERATION + "*")
+                   if path.is_dir() and not path.is_symlink()
+                   and path.name.removeprefix(GENERATION).isdecimal()),
+                  key=lambda path: int(path.name.removeprefix(GENERATION)))
+
+
+def _new_generation(parent: Path) -> Path:
+    """An empty generation, newer than every other whatever the clock says."""
+    last = [int(path.name.removeprefix(GENERATION)) for path in _generations(parent)[-1:]]
+    made = parent / f"{GENERATION}{max([time.time_ns(), *(number + 1 for number in last)])}"
+    made.mkdir(mode=0o700)
+    return made
+
+
+def _drop_older(parent: Path) -> bool:
+    """Delete every generation but the newest that no turn holds; whether one is still held."""
+    for generation in _generations(parent)[:-1]:
+        if not common._held(generation):
+            common._rmtree(generation)
+    return len(_generations(parent)) > 1
+
+
 def _locked(parent: Path, doc: dict, lock: npm.NpmLock, deadline: float,
             cap: int) -> common.Prefetch:
     """``prefetch_npm`` under the repository's fetch lock."""
-    common._sweep(parent, RETIRED)
-    cache = parent / "npm"
-    cache.mkdir(mode=0o700, exist_ok=True)
-    if cache.is_symlink() or not cache.is_dir():
-        return _unavailable("the host npm cache is not a private directory")
+    in_use = _drop_older(parent)
+    cache = (_generations(parent) or [None])[-1] or _new_generation(parent)
     earlier = any(path.is_file() for path in (cache / SERVED).rglob("*"))
     outcome = _attempt(cache, doc, lock, deadline, cap)
     if outcome is common.STOPPED and earlier:
-        if any(parent.glob(RETIRED + "*")):
+        if in_use:
             return _over(cap, "; the previous cache is still in use by a running turn, so it "
                               "cannot be replaced yet")
-        retired = parent / f"{RETIRED}{time.time_ns()}"
-        cache.rename(retired)
-        cache.mkdir(mode=0o700)
+        cache = _new_generation(parent)
         outcome = _attempt(cache, doc, lock, deadline, cap)
         if outcome is common.STOPPED or not outcome.ready:
-            common._rmtree(cache)           # this head alone does not fit: put the old one back
-            retired.rename(cache)
+            common._rmtree(cache)           # this head alone does not fit: the old one stays
     if outcome is common.STOPPED:
         return _over(cap)
     if outcome.ready:
         outcome = replace(outcome, hold=common._Hold(common.hold(cache)))
-    common._sweep(parent, RETIRED)
+    _drop_older(parent)
     return outcome
 
 
