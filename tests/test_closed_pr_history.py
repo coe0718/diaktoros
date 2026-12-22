@@ -83,7 +83,7 @@ class ClosedPrHistory(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             cli.operations._print_ledger_runs(self.loop, None, "", limit=10)
         text = out.getvalue()
-        self.assertIn("1 failed turn(s) on closed PRs, history (#7)", text)
+        self.assertIn("1 failed turn(s) on closed PRs or issues, history (#7)", text)
         self.assertIn("reviewer #8", text)
         self.assertNotIn("reviewer #7", text)
         self.assertEqual(self.states(), {7: "failed", 8: "failed"})      # rows untouched

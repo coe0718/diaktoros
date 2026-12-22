@@ -223,6 +223,7 @@ WATCH_KEYS = {"last_run": str, "armed_since": float, "gate_failure_seen": float,
               # so a later sweep can tell that turn succeeding from it failing (#1959).
               **dict.fromkeys(("alerts", "gate_failure_covered", "github_alerts", "github_read",
                                "head_history", "heads", "open_prs", "quiet",
+                               "open_issues",           # open_issues.record (#2709)
                                "review_kicks", "stacked_wait", "stale_approvals",
                                "verdicts_delivered",    # watch_sweep_ingress.VERDICTS (#2966)
                                "retries_handed"),       # fix_retry.HANDED (#3101)
