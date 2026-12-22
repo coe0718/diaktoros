@@ -87,8 +87,12 @@ class QuietRecord(tcs.ClosedIssueSweep):
         # Review of #3356, F1: an issue the query answered no node for is unknown, so the record
         # is not whole; once it reads closed, the next quiet pass sees it.
         self.issues[20] = None
-        self.assertEqual(self.full_then_quiet(lambda: self.issues.update({20: "closed"})),
-                         [20, 21])
+
+        def closes():
+            self.assertIs(self.st.watch()["open_issues"]["whole"], False, "#20 was unknown")
+            self.assertFalse(open_issues.unchanged(self.loop, self.st.watch()))
+            self.issues[20] = "closed"
+        self.assertEqual(self.full_then_quiet(closes), [20, 21])
         self.assertEqual(self.listed(), ([21], [20]))
 
     def test_an_unreadable_ledger_is_not_a_whole_record(self):
@@ -97,14 +101,26 @@ class QuietRecord(tcs.ClosedIssueSweep):
         failing = mock.patch.object(views, "attention_view", side_effect=OSError("locked"))
         failing.start()
         self.addCleanup(mock.patch.stopall)
-        self.assertEqual(self.full_then_quiet(failing.stop), [20, 21])
+
+        def recovers():
+            record = self.st.watch()["open_issues"]
+            self.assertEqual((record["whole"], record["checked"]), (False, []), "not whole")
+            failing.stop()
+            self.assertFalse(open_issues.unchanged(self.loop, self.st.watch()))
+        self.assertEqual(self.full_then_quiet(recovers), [20, 21])
         self.assertEqual(self.listed(), ([21], [20]))
 
     def test_a_run_the_record_did_not_check_is_read_by_a_quiet_pass(self):
         # F3: a new run on an issue already closed, with no issue activity to show it.
         self.issues[22] = "closed"
-        self.assertEqual(self.full_then_quiet(lambda: self.run_row(22, "issue_fixer", "failed")),
-                         [20, 21, 22])
+
+        def added():
+            record = self.st.watch()["open_issues"]
+            self.assertEqual((record["whole"], record["checked"]), (True, [20, 21]))
+            self.assertTrue(open_issues.unchanged(self.loop, self.st.watch()), "before the run")
+            self.run_row(22, "issue_fixer", "failed")
+            self.assertFalse(open_issues.unchanged(self.loop, self.st.watch()), "after it")
+        self.assertEqual(self.full_then_quiet(added), [20, 21, 22])
         self.assertEqual(self.listed(), ([21], [20, 22]))
 
     def test_only_a_whole_record_from_the_last_full_sweep_on_with_triage_stands(self):
