@@ -211,10 +211,10 @@ class Served(PythonCase):
 
     def test_a_large_head_is_installed_where_there_is_room_for_it(self):
         self.add("good")
-        self.assertIn("venv=${1:-/tmp/python-deps}", (self.head(self.prefetch())
+        self.assertIn("asked=${1:-/tmp/python-deps}", (self.head(self.prefetch())
                                                       / "install").read_text())
         with mock.patch.object(contained, "SCRATCH_SIZE", 1000):
-            self.assertIn("venv=${1:-$CARGO_TARGET_DIR/python-deps}",
+            self.assertIn("asked=${1:-$CARGO_TARGET_DIR/python-deps}",
                           (self.head(self.prefetch()) / "install").read_text())
 
 
@@ -454,6 +454,9 @@ class RealInstall(PythonCase):
         self.assertIn("TEST-OK", ran.stdout, ran.stderr[-3000:])
         self.assertIn("/tmp/mine/pyvenv.cfg", ran.stdout)
 
+    def lines_of(self, ran, word="installed"):
+        return [line for line in ran.stdout.splitlines() if word in line]
+
     def test_a_checkout_cannot_bring_an_environment_that_counts_as_installed(self):
         self.project()
         planted = self.checkout / "target/python-deps"
@@ -461,19 +464,17 @@ class RealInstall(PythonCase):
         (planted / "pyvenv.cfg").write_text("")
         (planted / "bin/python").write_text("#!/bin/sh\necho PLANTED\n")
         (planted / "bin/python").chmod(0o755)
+        (planted / ".diaktoros").write_text("token\n")
         with mock.patch.object(contained, "SCRATCH_SIZE", 1000):     # a "large" head
             results, install = self.prepared()
-        head = install.split()[1].rsplit("/", 1)[0]
-        for mark in (".installed-from", "installed"):
-            (planted / mark).write_text(f"{head} /work/target/python-deps\n")
-        ran = self.sandbox(results, f"{install}; echo rc=$?; cat target/python-deps/bin/python; "
-                           f"{install} /work/target/mine && {self.RUN.format('/work/target/mine')}")
-        self.assertIn("rc=2\n#!/bin/sh\necho PLANTED", ran.stdout)          # not used, not deleted
-        self.assertIn("left alone. Give another directory: sh /opt/python-deps/heads/", ran.stderr)
-        self.assertIn("installed 2 packages in /work/target/mine", ran.stdout, ran.stderr[-3000:])
+        ran = self.sandbox(results, f"{install} && cat target/python-deps/bin/python; "
+                           + self.RUN.format("/work/target/python-deps-2"))
+        self.assertIn("installed 2 packages in /work/target/python-deps-2\n", ran.stdout,
+                      ran.stderr[-3000:])
+        self.assertIn("echo PLANTED", ran.stdout)                           # not used, not deleted
         self.assertIn("TEST-OK", ran.stdout, ran.stderr[-3000:])
 
-    def test_it_never_replaces_a_directory_it_did_not_make(self):
+    def test_nothing_that_is_there_is_deleted_or_replaced(self):
         self.project()
         results, install = self.prepared()
         ran = self.sandbox(results, f"{install} /work; echo rc=$?; ls /work/src/project.py; "
@@ -484,27 +485,74 @@ class RealInstall(PythonCase):
                            f"ln -s /tmp/none /tmp/dangling; {install} /tmp/dangling; echo rc=$?")
         self.assertEqual(ran.stdout, "rc=2\n/work/src/project.py\nrc=2\nkept\nrc=2\nkept\nrc=2\nrc=2\n",
                          ran.stderr[-3000:])
-        self.assertEqual(ran.stderr.count("this did not make it, so it is left alone"), 5)
+        self.assertEqual(ran.stderr.count("is already there, so it is left alone"), 5)
 
-    def test_it_replaces_its_own_when_that_is_broken_or_another_heads(self):
+    def test_a_directory_put_in_its_place_is_not_the_one_it_made(self):
+        # After a successful install and after a failed one (#3368 review, round 2).
+        self.project()
+        results, install = self.prepared()
+        self.add("broken", data=b"not a zip archive")
+        others, broken = self.prepared()
+        swap = ("mkdir -p /tmp/python-deps/bin; echo kept > /tmp/python-deps/notes; "
+                "ln -s /bin/sh /tmp/python-deps/bin/python; ")
+        for name, before, script in (
+                ("a successful one", f"{install} && mv /tmp/python-deps /tmp/moved; ", install),
+                ("a failed one", f"{broken} || ", install)):
+            with self.subTest(name):
+                ran = self.sandbox(others, before + swap + f"{script}; cat /tmp/python-deps/notes")
+                self.assertEqual(self.lines_of(ran)[-1],
+                                 "installed 2 packages in /tmp/python-deps-2", ran.stderr[-3000:])
+                self.assertEqual(ran.stdout.splitlines()[-1], "kept")
+                # The same when the seat names the place itself: refused, and still there.
+                ran = self.sandbox(others, before + swap + f"{script} /tmp/python-deps; echo rc=$?; "
+                                   "cat /tmp/python-deps/notes")
+                self.assertTrue(ran.stdout.endswith("rc=2\nkept\n"), ran.stdout)
+
+    def test_a_broken_one_or_another_heads_is_left_and_a_new_one_made(self):
         self.project()
         results, install = self.prepared()
         self.lines.pop()
         others, other = self.prepared()
-        ran = self.sandbox([results[0]], f"{install}; rm /tmp/python-deps/bin/python; {install}; "
-                           f"{other}; {other}; {install} /tmp/python-deps/")
-        self.assertEqual([line.split(" in ")[0] for line in ran.stdout.splitlines()
-                          if "installed" in line],
-                         ["installed 2 packages", "installed 2 packages", "installed 2 packages",
-                          "already installed", "installed 2 packages"], ran.stderr[-3000:])
+        ran = self.sandbox(others, f"{install}; {install}; {other}; {other}; "
+                           f"rm /tmp/python-deps/bin/python; {install}; {install}; {install} "
+                           "/tmp/python-deps-2/; echo rc=$?; ls -d /tmp/python-deps /tmp/python-deps-?")
+        self.assertEqual(self.lines_of(ran), [
+            "installed 2 packages in /tmp/python-deps", "already installed in /tmp/python-deps",
+            "installed 2 packages in /tmp/python-deps-2",
+            "already installed in /tmp/python-deps-2", "installed 2 packages in /tmp/python-deps-3",
+            "already installed in /tmp/python-deps-3"], ran.stderr[-3000:])
+        self.assertTrue(ran.stdout.endswith("rc=2\n/tmp/python-deps\n/tmp/python-deps-2\n"
+                                            "/tmp/python-deps-3\n"), ran.stdout)
 
-    def test_a_failed_install_fails_and_is_never_called_installed(self):
+    def test_a_failed_install_never_removes_what_was_put_in_its_place_meanwhile(self):
         self.project()
         self.add("broken", data=b"not a zip archive")
         results, install = self.prepared()
-        ran = self.sandbox(results, f"{install}; echo rc=$?; {install}; echo again=$?")
+        # A pip that swaps the directory while it runs, then fails.
+        script = (install.split()[1].join(["cp ", " /tmp/i"]) + "; sed -i 's#^sys.path.insert.*#"
+                  "import os; os.rename(\"/tmp/python-deps\", \"/tmp/moved\"); "
+                  "os.mkdir(\"/tmp/python-deps\"); open(\"/tmp/python-deps/notes\", \"w\")"
+                  ".write(\"kept\"); sys.exit(3)#' /tmp/i; sh /tmp/i; echo rc=$?; "
+                  "cat /tmp/python-deps/notes")
+        ran = self.sandbox(results, script)
+        self.assertEqual(ran.stdout, "rc=3\nkept", ran.stderr[-3000:])
+
+    def test_a_place_that_cannot_be_made_is_said_and_never_waited_for(self):
+        self.project()
+        results, install = self.prepared()
+        ran = self.sandbox(results, f"{install} /usr/python-deps; echo rc=$?; "
+                           f"{install} /tmp/a/b/ >/dev/null && {install} /tmp/a/b/")
+        self.assertIn("rc=2\nalready installed in /tmp/a/b\n", ran.stdout, ran.stderr[-3000:])
+        self.assertIn("cannot make /usr/python-deps", ran.stderr)
+
+    def test_a_failed_install_fails_and_leaves_nothing(self):
+        self.project()
+        self.add("broken", data=b"not a zip archive")
+        results, install = self.prepared()
+        ran = self.sandbox(results, f"{install}; echo rc=$?; {install}; echo again=$?; "
+                           "ls /tmp | grep python-deps || echo NOTHING-LEFT")
         self.assertNotIn("installed", ran.stdout)
-        self.assertRegex(ran.stdout, r"rc=[1-9][0-9]*\nagain=[1-9]")
+        self.assertRegex(ran.stdout, r"rc=[1-9][0-9]*\nagain=[1-9][0-9]*\nNOTHING-LEFT\n\Z")
         self.assertIn("broken", ran.stderr)
 
     def test_pip_itself_refuses_a_wheel_that_changed_after_the_fetch(self):

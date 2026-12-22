@@ -55,35 +55,46 @@ BOUNDARY = frozenset({python_lock.VCS, python_lock.URL, python_lock.LOCAL, pytho
                       python_lock.OTHER_INDEX, python_lock.NAMES_INDEX})
 
 # Run by the seat, in the sandbox. `-I`: neither the checkout nor the seat's own code (PYTHONPATH)
-# can stand in for a module of venv or pip. `--isolated`: no pip setting from the
-# environment or a file. Only a directory this script made is ever replaced: it writes each
-# one down in /tmp before making it, where the checkout cannot bring a record along, and adds the
-# head once the install succeeded. pip runs
-# from the wheel Python carries, as ensurepip runs it, but without its TLS store: a distribution's
-# pip reads the system's certificates from /etc as it starts, and the sandbox has none (nor a
-# network to use them on).
+# can stand in for a module of venv or pip. `--isolated`: no pip setting from the environment or a
+# file. pip runs from the wheel Python carries, as ensurepip runs it, but without its TLS store: a
+# distribution's pip reads the system's certificates from /etc as it starts, and the sandbox has
+# none (nor a network to use them on).
+#
+# Nothing that was there is ever deleted or replaced. It installs only into a directory it has just
+# made: the next free name, when none was given. A token in that directory says it is that one, so
+# a failed install removes it and never another put in its place. A finished one is known by the
+# same token in /tmp, where the checkout cannot bring one along.
 INSTALL = r"""#!/bin/sh
 # Written by the Diaktoros host: installs this head's Python packages offline.
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-venv=${1:-@PLACE@}
-case $venv in /*) ;; *) venv=$(pwd)/$venv ;; esac
-venv=${venv%/}
-how="run Python as: PYTHONPATH=/work:/work/src $venv/bin/python (for example -m pytest)"
-record=/tmp/python-deps.$(printf %s "$venv" | cksum | tr -dc 0-9)
-if [ "$(cat "$record" 2>/dev/null)" = "$venv
-$here" ] && [ -x "$venv/bin/python" ]; then
-    echo "already installed in $venv"; echo "$how"; exit 0
-fi
-if [ -e "$venv" ] || [ -L "$venv" ]; then
-    if [ "$(head -n 1 "$record" 2>/dev/null)" != "$venv" ]; then
-        echo "$venv exists and this did not make it, so it is left alone. Give another" \
-            "directory: sh $0 DIRECTORY" >&2
-        exit 2
+asked=${1:-@PLACE@}
+case $asked in /*) ;; *) asked=$(pwd)/$asked ;; esac
+asked=${asked%/}
+how() { echo "run Python as: PYTHONPATH=/work:/work/src $1/bin/python (for example -m pytest)"; }
+record() { echo "/tmp/python-deps.$(printf %s "$1" | cksum | tr -dc 0-9)"; }
+installed() {
+    [ -x "$1/bin/python" ] && [ -f "$1/.diaktoros" ] &&
+        [ "$(cat "$(record "$1")" 2>/dev/null)" = "$here $(cat "$1/.diaktoros")" ]
+}
+mkdir -p "$(dirname "$asked")"
+venv=$asked
+number=1
+until mkdir "$venv" 2>/dev/null; do
+    if installed "$venv"; then echo "already installed in $venv"; how "$venv"; exit 0; fi
+    if [ ! -e "$venv" ] && [ ! -L "$venv" ]; then echo "cannot make $venv" >&2; exit 2; fi
+    if [ $# -gt 0 ]; then
+        echo "$venv is already there, so it is left alone: give a directory that is not" >&2; exit 2
     fi
-    rm -rf "$venv"
-fi
-echo "$venv" > "$record"
+    number=$((number + 1))
+    venv=$asked-$number
+done
+token=$(mktemp -u XXXXXXXXXXXXXXXX)
+echo "$token" > "$venv/.diaktoros"
+undo() { if [ "$(cat "$venv/.diaktoros" 2>/dev/null)" = "$token" ]; then rm -rf "$venv"; fi; }
+trap undo EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 python3 -I -m venv --without-pip "$venv"
 "$venv/bin/python" -I - --isolated --disable-pip-version-check --no-input --no-cache-dir \
     install --no-index --find-links "$here/../../wheels" --require-hashes --no-deps \
@@ -94,9 +105,10 @@ sys.path.insert(0, pip)
 sys.modules["pip._vendor.truststore"] = None
 runpy.run_module("pip", run_name="__main__", alter_sys=True)
 PIP
-echo "$here" >> "$record"
+echo "$here $token" > "$(record "$venv")"
+trap - EXIT
 echo "installed @COUNT@ packages in $venv"
-echo "$how"
+how "$venv"
 """
 
 
