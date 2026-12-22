@@ -54,7 +54,10 @@ class Choose(unittest.TestCase):
                 ("cp313-abi3-manylinux2014_x86_64.whl", False),
                 ("cp312-none-any.whl", True), ("cp311-none-any.whl", False),
                 ("pp310-pypy310_pp73-manylinux2014_x86_64.whl", False),
-                ("py3-none-manylinux2014_x86_64.whl", True), ("nonsense.whl", False)):
+                ("py3-none-manylinux2014_x86_64.whl", True), ("nonsense.whl", False),
+                # #3361: tags pip never tries.
+                ("cp312-abi3-any.whl", False), ("cp312-cp312-any.whl", False),
+                ("cp31-abi3-manylinux2014_x86_64.whl", False)):
             with self.subTest(tags):
                 got = self.choose(file(tags), sdist())
                 self.assertIs(isinstance(got, Wheel), fits)
@@ -66,11 +69,45 @@ class Choose(unittest.TestCase):
         ranked = [file(tags) for tags in (
             "cp312-cp312-manylinux_2_28_x86_64.whl", "cp312-cp312-manylinux2014_x86_64.whl",
             "cp312-abi3-manylinux2014_x86_64.whl", "cp39-abi3-manylinux_2_28_x86_64.whl",
-            "cp312-none-any.whl", "py3-none-manylinux2014_x86_64.whl", "2-py3-none-any.whl",
-            "1-py3-none-any.whl", "py3-none-any.whl")]
+            "py3-none-manylinux2014_x86_64.whl", "cp312-none-any.whl", "py312-none-any.whl",
+            "2-py3-none-any.whl", "1-py3-none-any.whl", "py3-none-any.whl",
+            "py311-none-any.whl")]
         while ranked:
             self.assertEqual(self.choose(*reversed(ranked)).file, ranked[0])
             self.assertEqual(self.choose(*ranked).file, ranked.pop(0))
+
+    def test_py3_ranks_above_an_older_py3x_as_pip_does(self):
+        # #3361: on 3.12, pip tries py312, then py3, then py311, ...; both orders of the files.
+        for target, files, best in (
+                (PY312, ("py3-none-any.whl", "py311-none-any.whl"), "py3-none-any.whl"),
+                (PY312, ("py3-none-any.whl", "py312-none-any.whl"), "py312-none-any.whl"),
+                (PY313, ("py3-none-any.whl", "py311-none-any.whl"), "py3-none-any.whl")):
+            for order in (files, files[::-1]):
+                with self.subTest(target=target.python, order=order):
+                    got = self.choose(*map(file, order), target=target)
+                    self.assertEqual(got.file.name, f"pkg-1.0-{best}")
+
+    def test_the_order_is_pips_own(self):
+        # #3361: every fitting tag ranks as packaging.tags.sys_tags orders it for CPython 3.12.
+        try:
+            from pip._vendor.packaging import tags
+        except ImportError:
+            self.skipTest("pip's packaging is not importable here")
+        platforms = ["manylinux_2_28_x86_64", "manylinux_2_17_x86_64", "manylinux2014_x86_64"]
+        pips = [str(tag) for tag in (*tags.cpython_tags((3, 12), platforms=platforms),
+                                     *tags.compatible_tags((3, 12), "cp312", platforms))]
+        keys = [wheels._rank(f"pkg-1.0-{tag}.whl", "pkg", PY312)[0] for tag in pips]
+        self.assertEqual(len(set(keys)), len(keys), "no two of pip's tags tie")
+        self.assertEqual(sorted(pips[::-1], key=lambda tag: keys[pips.index(tag)], reverse=True),
+                         pips)
+
+    def test_a_tag_pip_prefers_wins_over_a_higher_build(self):
+        # Review of #3363, F2: the build number only breaks a tie between equal tags.
+        modern = file("1-cp312-cp312-manylinux_2_17_x86_64.whl")
+        legacy = file("2-cp312-cp312-manylinux2014_x86_64.whl")
+        for order in ((modern, legacy), (legacy, modern)):
+            with self.subTest(first=order[0].name):
+                self.assertEqual(self.choose(*order).file, modern)
 
     def test_the_target_decides(self):
         files = [file(f"cp3{minor}-cp3{minor}-manylinux_2_17_{machine}.whl")
