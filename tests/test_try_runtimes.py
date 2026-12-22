@@ -243,6 +243,18 @@ for _base, _mine in ((test_try_command.Command, Try), (test_start_command.Start,
     for _name in dir(_base):               # each module runs its own tests
         if _name.startswith("test_") and _name not in vars(_mine):
             setattr(_mine, _name, None)
+del _base, _mine, _name                    # else the loader finds both again, under these names
+
+
+class OwnTests(unittest.TestCase):
+    def test_this_module_runs_its_own_tests_once_each(self):
+        def flat(suite):
+            for item in suite:
+                yield from flat(item) if isinstance(item, unittest.TestSuite) else (item,)
+        tests = list(flat(unittest.defaultTestLoader.loadTestsFromName(__name__)))
+        self.assertEqual(len(tests), len({test.id() for test in tests}))
+        self.assertEqual({type(test).__module__ for test in tests}, {__name__})
+
 
 if __name__ == "__main__":
     unittest.main()
