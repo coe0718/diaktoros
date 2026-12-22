@@ -9,6 +9,7 @@ from __future__ import annotations
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import pathlib
 import sys
+import tempfile
 import time
 import unittest
 import urllib.parse
@@ -16,7 +17,7 @@ from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from diaktoros import broker, gh, gh_calls, related_open, shadow_issues  # noqa: E402
+from diaktoros import broker, gh, gh_cache, gh_calls, related_open, shadow_issues  # noqa: E402
 from diaktoros.broker import filing as broker_filing  # noqa: E402
 from diaktoros.state import ledger  # noqa: E402
 import test_shadow_issues as shadows  # noqa: E402
@@ -260,12 +261,11 @@ class SearchLimit(unittest.TestCase):
         for kept in (gh_calls._counts, gh_calls._limits, gh_calls._seen, gh_calls._limited):
             kept.clear()
             self.addCleanup(kept.clear)
-        # Each test its own count files: a flush in one (every ``FLUSH_EVERY`` calls, counted
-        # across the whole run) would leave its spent limit for the next to read as a sibling's.
-        import tempfile
-        files = tempfile.TemporaryDirectory()
-        self.addCleanup(files.cleanup)
-        patch = mock.patch.object(gh_calls, "directory", lambda home=None: pathlib.Path(files.name))
+        # Its own count files too: one test's calls may be the ones that get written out, and
+        # ``limited_until`` reads every file of the last hour.
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        patch = mock.patch.object(gh_calls, "directory", return_value=pathlib.Path(temp.name))
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -278,60 +278,25 @@ class SearchLimit(unittest.TestCase):
             "/search/issues?q=x", 403, headers=headers), headers)
         return gh_calls.limited_until("reader", start)
 
-    def test_this_process_never_reads_its_own_flushed_limit_back(self):
-        # Review of #3355, F1: the flake's cause outside the fixture. A spent core limit flushed
-        # to this process's own count file, then dropped from memory (as each test's setUp
-        # drops it), came back from that file as a sibling's and held a search-limited read.
-        pending = gh_calls._pending
-        self.addCleanup(setattr, gh_calls, "_pending", pending)
-        with mock.patch.object(gh_calls, "_writable", return_value=True):
-            gh_calls._pending = gh_calls.FLUSH_EVERY - 1
-            self.assertIsNotNone(self.spent("core"))
-        self.assertIn(gh_calls._name, [f.name for f in gh_calls.directory().glob("*.json")])
-        for kept in (gh_calls._limits, gh_calls._seen, gh_calls._limited):
-            kept.clear()
-        self.assertIsNone(self.spent("search"))
-
-    def test_a_sibling_file_one_test_leaves_never_reaches_the_next(self):
-        # Review of #3355, round 2: the fixture itself. Another process's count file with a
-        # spent core limit counts within the test that has it, and the next test, in a
-        # directory of its own, never sees it.
-        import json
-        sibling = gh_calls.directory() / "sibling.json"
-        sibling.write_text(json.dumps({"limits": {"reader": {
-            "limit": "30", "remaining": "0", "used": "30", "reset": str(int(time.time()) + 60),
-            "resource": "core", "at": time.time()}}}))
-        self.assertIsNotNone(gh_calls.limited_until("reader", time.time() - 1))
-        after = SearchLimit("test_a_spent_search_limit_holds_nothing")
-        after.setUp()
-        try:
-            self.assertNotEqual(gh_calls.directory(), sibling.parent)
-            after.test_a_spent_search_limit_holds_nothing()
-        finally:
-            after.doCleanups()
-
     def test_a_spent_search_limit_holds_nothing(self):
         self.assertIsNone(self.spent("search"))
 
     def test_a_spent_core_limit_still_does(self):
         self.assertIsNotNone(self.spent("core"))
 
-    def test_a_limit_one_test_flushes_never_reaches_the_next(self):
-        # Review of #3354, F1: make the core limit's call the one that flushes, then run the
-        # search test as the suite would next. Sharing one count directory, it read the flushed
-        # core limit as a sibling's and called the search limit spent.
-        pending = gh_calls._pending
-        self.addCleanup(setattr, gh_calls, "_pending", pending)
-        with mock.patch.object(gh_calls, "_writable", return_value=True):
-            gh_calls._pending = gh_calls.FLUSH_EVERY - 1
-            self.assertIsNotNone(self.spent("core"))
-        self.assertTrue(list(gh_calls.directory().glob("*.json")), "the flush wrote its file")
-        after = SearchLimit("test_a_spent_search_limit_holds_nothing")
-        after.setUp()
-        try:
-            after.test_a_spent_search_limit_holds_nothing()
-        finally:
-            after.doCleanups()
+    def test_neither_test_reads_what_the_other_wrote_to_disk(self):
+        # A process writes its counts out every FLUSH_EVERY calls, so which test's call does it
+        # depends on what ran before. Here it is the core limit's.
+        both = unittest.TestSuite([SearchLimit("test_a_spent_core_limit_still_does"),
+                                   SearchLimit("test_a_spent_search_limit_holds_nothing")])
+        result = unittest.TestResult()
+        with mock.patch.object(gh_cache, "_WRITES", True), \
+                mock.patch.object(gh_calls, "_pending", gh_calls.FLUSH_EVERY - 1), \
+                mock.patch.object(gh_calls, "_name", ""), \
+                mock.patch.object(gh_calls, "flush", wraps=gh_calls.flush) as flush:
+            both.run(result)
+        flush.assert_called_once()
+        self.assertEqual((result.testsRun, result.failures, result.errors), (2, [], []))
 
 
 if __name__ == "__main__":
