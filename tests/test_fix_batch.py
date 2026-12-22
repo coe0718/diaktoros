@@ -9,7 +9,11 @@ every member; and a member's own hand-off waits while the batch's run is unfinis
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import contextlib
 import io
+import os
+import re
+import sqlite3
 import sys
 import threading
 import time
@@ -25,9 +29,10 @@ from diaktoros import broker, continue_run, fix_batch, fix_hold, fix_reply_state
 from diaktoros.broker import issue_prs  # noqa: E402
 from diaktoros import fix_declined, fix_reply, fix_restart, fix_settle  # noqa: E402
 from diaktoros import issue_facts, run_supervisor, safe_push, state as state_mod  # noqa: E402
+from diaktoros import cli, config, desktop_api, issue_deps  # noqa: E402
 from diaktoros.broker import ipc as broker_ipc  # noqa: E402
 from diaktoros.cli import fix_command  # noqa: E402
-from diaktoros.run_supervisor import issue_inputs, turn_prompts  # noqa: E402
+from diaktoros.run_supervisor import issue_inputs, ledger_schema, turn_prompts  # noqa: E402
 from diaktoros.state import ledger  # noqa: E402
 
 A, B, C = 12, 13, 14
@@ -656,6 +661,266 @@ class After(Ledger):
         self.assertIn(("batch:", f"#13 is fixed in #12's batch with #14: one turn and one PR "
                                  f"(run {run_id[:8]}, running)"), rows[B])
         self.assertFalse([r for r in rows[15] if r[0] == "batch:"])
+
+
+class DependencyRead(Ledger):
+    """#3324: a dependency listing reads the ledger's issue-fix PRs on one short read-only
+    connection per prerequisite: no schema, no migration, no marker, no ``BEGIN IMMEDIATE``, and
+    the same answers ``Supervisor.issue_fix_prs`` gives (batch members, newest first, repo)."""
+
+    MERGED = {"merged_at": "2026-10-14T00:00:00Z", "base": {"ref": "main"}}
+    opened = After.opened
+
+    def setUp(self):
+        super().setUp()
+        self.pulls = {}
+        self.st = state_mod.state_for(self.loop)
+        load = mock.patch.object(config, "load_id", return_value=self.loop)
+        load.start()
+        self.addCleanup(load.stop)
+
+    def api(self, loop, path, method="GET", body=None, login=None):
+        if "/pulls/" in path:
+            number = int(path.rsplit("/", 1)[1])
+            return {"number": number, **self.pulls[number]} if number in self.pulls else None
+        return super().api(loop, path, method, body, login)
+
+    def other_repo_fix(self, pr=50):
+        """A PR recorded for issue #15 of another repository: never this repository's."""
+        with ledger.connect(self.db) as con:
+            con.execute("INSERT INTO issue_fixes(run_id,repo,number,base,kind,branch,state,"
+                        "pr_number,created,updated) VALUES(?,?,?,?,'pr',?,'requested',?,?,?)",
+                        ("elsewhere", "other/repo", 15, tif.BASE, "x", pr, time.time(),
+                         time.time()))
+
+    @contextlib.contextmanager
+    def traced(self):
+        """Every SQL statement and connection opened inside, by any path."""
+        seen = SimpleNamespace(statements=[], connections=0)
+        real = sqlite3.connect
+
+        def connect(*args, **kwargs):
+            con = real(*args, **kwargs)
+            seen.connections += 1
+            con.set_trace_callback(seen.statements.append)
+            return con
+        with mock.patch.object(sqlite3, "connect", connect):
+            yield seen
+
+    def assert_read_only(self, seen, prerequisites):
+        writes = [s for s in seen.statements
+                  if re.match(r"\s*(BEGIN|CREATE|ALTER|INSERT|UPDATE|DELETE|PRAGMA)", s, re.I)]
+        self.assertEqual(writes, [])
+        self.assertEqual(seen.connections, prerequisites)
+        self.assertEqual(len([s for s in seen.statements if "issue_fixes" in s]), prerequisites)
+        self.assertFalse(run_supervisor.ledger_marker(self.db).exists())
+
+    def declare(self):
+        for issue, on in ((20, A), (21, B), (21, C), (22, 15)):
+            self.st.issue_dep_add(issue, on, {"by": "operator", "at": "x"})
+
+    def test_the_cli_and_desktop_listings_read_without_setup(self):
+        self.opened()                                      # batch:13,14 -> #40
+        self.opened(41, "batch:13,14:ask1")                # the batch, resumed -> #41
+        self.opened(42, "issue-fix")                       # #12 alone, newest
+        self.other_repo_fix()
+        run_supervisor.ledger_marker(self.db).unlink(missing_ok=True)
+        sup = run_supervisor.Supervisor(self.db, existing_only=True)
+        expected = {n: sup.issue_fix_prs(tif.REPO, n) for n in (A, B, C, 15)}
+        self.assertEqual(expected, {A: [42, 41, 40], B: [41, 40], C: [41, 40], 15: []})
+        for n in (A, B, C, 15):
+            self.assertEqual(issue_deps._fix_prs(self.loop, n), expected[n])
+        self.pulls = {41: self.MERGED, 42: {"merged_at": None, "base": {"ref": "main"}}}
+        self.declare()
+        with self.github(), self.traced() as seen:
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = cli.cmd_depends(SimpleNamespace(loop="widgets", issue=None, on=None,
+                                                     waive=None))
+        self.assertEqual(rc, 0)
+        self.assertIn("#20 depends on #12: met — #12's fix PR #41 merged into main", out.getvalue())
+        self.assertIn("#21 depends on #14: met — #14's fix PR #41 merged into main", out.getvalue())
+        self.assertIn("#22 depends on #15: waiting — #15 is still open", out.getvalue())
+        self.assert_read_only(seen, 4)
+        with self.github(), self.traced() as seen, \
+                mock.patch.object(desktop_api, "_loop", return_value=self.loop):
+            view = desktop_api.deps_view("widgets")
+        self.assertEqual([(r["issue"], r["on"], r["state"]) for r in view["deps"]],
+                         [(20, A, "met"), (21, B, "met"), (21, C, "met"), (22, 15, "waiting")])
+        self.assert_read_only(seen, 4)
+
+    def test_a_missing_ledger_has_none_and_an_unreadable_one_never_releases(self):
+        self.declare()
+        self.db.unlink()
+        with self.github(), self.traced() as seen:
+            self.assertEqual(issue_deps._fix_prs(self.loop, A), [])
+            self.assertEqual(issue_deps.row(self.loop, 22, 15, {}, guarded=True)["state"],
+                             "waiting")
+        self.assertEqual(seen.connections, 0)
+        self.assertFalse(self.db.exists())                 # never created by a read
+        for name, content in (("old", None), ("corrupt", b"not a database" * 100)):
+            with self.subTest(name):
+                self.db.unlink(missing_ok=True)
+                if content is None:                        # a ledger before issue_fixes
+                    with ledger.connect(self.db) as con:
+                        con.execute("CREATE TABLE runs(id TEXT)")
+                else:
+                    self.db.write_bytes(content)
+                with self.github():
+                    self.assertEqual(issue_deps.row(self.loop, 20, A, {}, guarded=True)["state"],
+                                     "unknown")
+                    self.assertEqual(issue_deps.blocking(self.loop, self.st, 20)[0][0], A)
+                if content is None:
+                    with ledger.connect(self.db) as con:
+                        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master")}
+                    self.assertEqual(tables, {"runs"})     # not migrated by the read
+
+    def close_15(self):
+        """#15 closed by a commit the base contains: met by GitHub's evidence alone, so only
+        the ledger's fix PRs (were they read) could matter."""
+        self.issues[15] = {**self.issues[15], "state": "closed"}
+        self.events = {15: [{"event": "closed", "commit_id": "d" * 40}]}
+
+    def closed_github(self):
+        """``github`` with #15's events and the compare GitHub answers for ``close_15``."""
+        def fetch(loop, path, method="GET", body=None, login=None):
+            if "/events" in path:
+                return self.events.get(int(path.split("/issues/")[1].split("/")[0]), []), ""
+            if "/compare/" in path:
+                return {"status": "ahead"}, ""
+            data = self.api(loop, path, method, body, login)
+            return data, "" if data is not None else "unreadable"
+        stack = contextlib.ExitStack()
+        stack.enter_context(self.github())
+        stack.enter_context(mock.patch.object(gh, "fetch", fetch))
+        stack.enter_context(mock.patch.object(gh, "api", side_effect=lambda loop, path, *a, **k:
+                                              fetch(loop, path, *a, **k)[0]))
+        return stack
+
+    def old_ledger(self):
+        """A real ledger from before ``issue_fixes`` (#214): the current schema without that
+        table, and ``runs`` without any of the columns ``migrate`` adds."""
+        schema = ledger_schema.SCHEMA
+        start = schema.index("CREATE TABLE IF NOT EXISTS issue_fixes")
+        old = schema[:start] + schema[schema.index(");", start) + 2:]
+        self.db.unlink()
+        with contextlib.closing(sqlite3.connect(self.db)) as con:
+            con.executescript(old)
+        self.assertTrue(run_supervisor.ledger_marker(self.db).exists())   # a host made it
+
+    def tables(self):
+        with contextlib.closing(sqlite3.connect(self.db)) as con:
+            return {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+
+    def test_a_directory_in_place_of_the_ledger_holds_and_never_releases(self):
+        # #3329 review F1: a path that exists but is not a regular file is unreadable evidence,
+        # not an absent ledger: #15 is met by its close commit, so reading [] would release.
+        self.close_15()
+        self.issues[22] = batch_issue(22)                          # a release would queue it
+        self.st.issue_dep_add(22, 15, {"by": "operator", "at": "x"})
+        self.st.dep_wait_set(22)
+        self.db.unlink()
+        self.db.mkdir()
+        with self.assertRaises(OSError):
+            issue_deps._fix_prs(self.loop, 15)
+        with self.closed_github():
+            self.assertEqual(issue_deps.row(self.loop, 22, 15, {}, guarded=True)["state"],
+                             "unknown")
+            self.assertEqual([a for a, _ in issue_deps.blocking(self.loop, self.st, 22)], [15])
+        queued, _lines = self.sweep_waits_closed()
+        self.assertEqual(queued.call_count, 0)                     # the sweep holds it
+        self.assertEqual(state_mod.state_for(self.loop).dep_waits(), [22])
+        self.db.rmdir()                                            # truly absent: met, released
+        queued, _lines = self.sweep_waits_closed()
+        self.assertEqual(queued.call_args.args[2], 22)
+
+    @unittest.skipIf(os.geteuid() == 0, "root searches a directory whatever its mode")
+    def test_a_ledger_under_an_unsearchable_parent_holds_and_never_releases(self):
+        # #3329 review F6: on Python 3.14 ``Path.is_file`` and ``os.path.lexists`` answer False
+        # for a ledger whose parent cannot be searched, so the strict read said "no ledger" and
+        # #15's close commit alone released #22. Only "no such file" is an absent ledger.
+        self.close_15()
+        self.issues[22] = batch_issue(22)                          # a release would queue it
+        self.st.issue_dep_add(22, 15, {"by": "operator", "at": "x"})
+        self.st.dep_wait_set(22)
+        parent = self.db.with_name("locked")
+        parent.mkdir()
+        hidden = parent / "runs.sqlite"
+        run_supervisor.Supervisor(hidden)
+        parent.chmod(0)
+        self.addCleanup(parent.chmod, 0o700)
+        with mock.patch.object(run_supervisor, "production_ledger", return_value=hidden):
+            with self.assertRaises(PermissionError):
+                issue_deps._fix_prs(self.loop, 15)
+            with self.closed_github():
+                self.assertEqual(issue_deps.row(self.loop, 22, 15, {}, guarded=True)["state"],
+                                 "unknown")
+                self.assertEqual([a for a, _ in issue_deps.blocking(self.loop, self.st, 22)],
+                                 [15])
+            queued, _lines = self.sweep_waits_closed()
+            self.assertEqual(queued.call_count, 0)                 # the sweep holds it
+            self.assertEqual(state_mod.state_for(self.loop).dep_waits(), [22])
+            parent.chmod(0o700)                                    # readable again: met
+            queued, _lines = self.sweep_waits_closed()
+        self.assertEqual(queued.call_args.args[2], 22)
+
+    def sweep_waits_closed(self):
+        """The watchdog's issue sweep (``fix_hold.sweep``) with ``closed_github``."""
+        with self.closed_github(), mock.patch.object(gate, "enqueue_isolated",
+                                                     return_value="enqueued") as queued, \
+                mock.patch.object(fix_hold, "_notice"), \
+                mock.patch.object(fix_declined, "reconcile"), \
+                mock.patch.object(fix_settle, "stop_closed"), \
+                mock.patch.object(fix_hold, "sweep_asks"), mock.patch.object(fix_reply, "sweep"):
+            lines = fix_hold.sweep(self.loop, state_mod.state_for(self.loop))
+        return queued, lines
+
+    def test_an_old_ledger_is_listed_unknown_unmigrated_until_the_host_migrates_it(self):
+        # #3329 review F2/F3: a real pre-issue_fixes ledger. The CLI lists the dependency as
+        # unknown (no traceback), the read migrates nothing, and the issue is held until the
+        # host's own Supervisor start migrates it; then the same listing answers.
+        self.close_15()
+        self.st.issue_dep_add(22, 15, {"by": "operator", "at": "x"})
+        self.old_ledger()
+        before = self.tables()
+        self.assertNotIn("issue_fixes", before)
+        with self.closed_github():
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = cli.cmd_depends(SimpleNamespace(loop="widgets", issue=None, on=None,
+                                                     waive=None))
+            self.assertEqual(rc, 0)
+            self.assertIn("#22 depends on #15: unknown — #15 could not be read", out.getvalue())
+            self.assertEqual([a for a, _ in issue_deps.blocking(self.loop, self.st, 22)], [15])
+            with mock.patch.object(desktop_api, "_loop", return_value=self.loop):
+                view = desktop_api.deps_view("widgets")
+            self.assertEqual([r["state"] for r in view["deps"]], ["unknown"])
+        self.assertEqual(self.tables(), before)                    # not migrated by any read
+        run_supervisor.Supervisor(self.db)                         # the host's start migrates
+        self.assertIn("issue_fixes", self.tables())
+        with self.closed_github():
+            out = io.StringIO()
+            with redirect_stdout(out):
+                cli.cmd_depends(SimpleNamespace(loop="widgets", issue=None, on=None, waive=None))
+            self.assertIn("#22 depends on #15: met", out.getvalue())
+            self.assertEqual(issue_deps.blocking(self.loop, self.st, 22), [])
+
+    def test_a_busy_ledger_is_unknown_not_met(self):
+        self.opened(41, "issue-fix")
+        self.pulls = {41: self.MERGED}
+        self.declare()
+        holder = sqlite3.connect(self.db, isolation_level=None)
+        self.addCleanup(holder.close)
+        holder.execute("PRAGMA locking_mode=EXCLUSIVE")
+        holder.execute("BEGIN EXCLUSIVE")
+        with self.github(), mock.patch.object(ledger, "LOCK_WAIT_S", 0.05):
+            self.assertEqual(issue_deps.row(self.loop, 20, A, {}, guarded=True)["state"],
+                             "unknown")
+            self.assertEqual(issue_deps.blocking(self.loop, self.st, 20)[0][0], A)
+        holder.execute("COMMIT")
+        holder.close()
+        with self.github():
+            self.assertEqual(issue_deps.row(self.loop, 20, A, {}, guarded=True)["state"], "met")
 
 
 class Resume(Ledger):

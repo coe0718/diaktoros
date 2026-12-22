@@ -720,7 +720,10 @@ def cmd_depends(args) -> int:
     unreadable = f"[{loop['id']}] the issue dependency record could not be read"
     if args.on is None and args.waive is None:
         try:
-            deps, waivers = issue_deps.sentences(loop, st, args.issue)
+            # ``guarded``, as ``explain`` and the Desktop list it (#3329 review F2): a
+            # prerequisite that cannot be read -- GitHub, or a ledger the host has not migrated
+            # yet -- is listed ``unknown``, never a traceback.
+            deps, waivers = issue_deps.sentences(loop, st, args.issue, guarded=True)
         except issue_deps.RecordUnreadable:
             print(f"[{loop['id']}] {issue_deps.NOT_LISTED}")
             return 2
