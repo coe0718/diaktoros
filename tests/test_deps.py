@@ -840,7 +840,7 @@ class ContainedMountTests(Base):
     def test_unknown_ecosystem_or_missing_cache_is_refused(self):
         with self.assertRaises(ValueError):
             contained.command(**self.layout(), entry=["true"],
-                              dependency_caches={"npm": self.cache_parent})
+                              dependency_caches={"pip": self.cache_parent})
         with self.assertRaises(FileNotFoundError):
             contained.command(**self.layout(), entry=["true"],
                               dependency_caches={"rust": self.cache_parent / "absent"})
