@@ -48,8 +48,8 @@ They do not control the registries' own integrity: a tarball is what its hash sa
 | A lifecycle script or build backend runs on the host | The host never installs. It only downloads, and nothing downloaded is executed, imported or unpacked by code that interprets it (the npm tarball and the wheel stay as files) |
 | A script runs in the sandbox during the offline install | Allowed: that is the sandbox's job. `npm ci --ignore-scripts` still runs none, so the result matches what the host fetched |
 | A lockfile names a git, file, http or private-registry source | Refused by name: only `https://registry.npmjs.org/` tarballs and `https://files.pythonhosted.org/` wheels, matched by strict patterns, never a URL taken as given |
-| A registry URL in `.npmrc`, `pip.conf` or the lockfile points the fetch at the host's network (SSRF) | The fetcher builds every URL from a name and version itself, against a fixed host. It never follows a lockfile URL. It refuses redirects off the fixed hosts and any private or loopback address |
-| A swapped tarball (a man in the middle, or a compromised mirror) | A hash checked before the file enters the cache: the lockfile's (npm `integrity`, sha512; `--hash`, `uv.lock`, `poetry.lock`), or, for an npm entry without one, the registry's published integrity for that name and version. Never a hash from anywhere the pull request chose |
+| A registry URL in `.npmrc`, `pip.conf` or the lockfile points the fetch at the host's network (SSRF) | The fetcher builds every URL from a name and version itself, against a fixed host. A wheel's URL can't be built that way (it contains a hash of the file), so PyPI's own index is asked for the version's files, and only an answer on `files.pythonhosted.org` is used. It never follows a lockfile URL. It refuses redirects off the fixed hosts and any private or loopback address |
+| A swapped tarball (a man in the middle, or a compromised mirror) | A hash checked before the file enters the cache: the lockfile's (npm `integrity`, sha512; `--hash`, `uv.lock`, `poetry.lock`), or, for an entry without one, the registry's published hash for that name and version. Never a hash from anywhere the pull request chose |
 | The lockfile names 50,000 packages or 20 GB | Bounds per fetch (packages, bytes, time) and a capped cache, enforced while the fetch runs, as for Rust |
 | A hostile file name in the cache (`../`) or a symlink | Cache names come from the fetcher (hash and name patterns), never from the archive. Nothing is unpacked on the host |
 | A malicious package that installs cleanly | Not this design's concern. It runs only in the sandbox, which holds no credentials, as any test the pull request adds does |
@@ -136,6 +136,27 @@ using a local package and no network:
 - Counting dev dependencies cuts both ways:
   - Several blockers are docs or release tooling that tests never import (sphinx-paramlinks, electron-winstaller, dprint), so installing only the test group would cover more.
   - In the other direction, a package that installs without its script can still fail at runtime (a native addon, puppeteer's browser).
+
+## Reading a Python project's pins
+
+[`deps/python_lock.py`](../diaktoros/deps/python_lock.py) reads them, for one Python version and one
+system, and [`deps/wheels.py`](../diaktoros/deps/wheels.py) picks each package's wheel (#3201). Nothing
+uses the result yet; #3202 serves it to the seat.
+
+- **Which file.** The first of `uv.lock`, `poetry.lock` and `pdm.lock` at the repository's root. With
+  none of them, the first requirements file that pins anything, tests' and developers' files before
+  `requirements.txt`. A file it includes with `-r` is not read, and is named as such.
+- **Which packages.** Every group and extra, since tests need them. A package whose marker excludes
+  the seat's Python or Linux is left out. Groups or extras that `uv.lock` says conflict are left
+  out too, and named: they cannot be installed together.
+- **Hashes.** The file's own sha256. When it has none, PyPI's published one.
+- **Which wheel.** The one pip would pick for the seat's Python, processor and glibc.
+- **Not served, each with its reason.** One such package doesn't stop the others:
+  - git, URL, local-path and editable requirements;
+  - anything from an index that isn't PyPI, and in a requirements file that names one, any pin
+    without its own hash: PyPI may have another package of the same name;
+  - a requirement not pinned with `==`;
+  - a package with only a source distribution, or with no wheel for the seat.
 
 ## Decision
 

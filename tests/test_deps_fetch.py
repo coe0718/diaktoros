@@ -215,12 +215,12 @@ class Refuses(FetchCase):
                      url="https://files.pythonhosted.org/x.whl")
         self.assertEqual(self.registry.seen, [])
 
-    def test_the_fixed_hosts_are_the_npm_registry_and_pypis_file_host_only(self):
-        self.assertEqual(fetch.HOSTS, frozenset({NPM, "files.pythonhosted.org"}))
-        with self.assertRaises(ValueError) as caught:       # PyPI's index is not a file host
-            self.get(url="https://pypi.org/x.whl", allowed=frozenset({"pypi.org"}))
+    def test_the_fixed_hosts_are_the_npm_registry_and_pypis_file_host_and_index_only(self):
+        self.assertEqual(fetch.HOSTS, frozenset({NPM, "files.pythonhosted.org", "pypi.org"}))
+        with self.assertRaises(ValueError) as caught:       # another index is not PyPI's
+            self.get(url="https://test.pypi.org/x.whl", allowed=frozenset({"test.pypi.org"}))
         self.assertNotIsInstance(caught.exception, fetch.FetchRefused)
-        self.refused("not an allowed registry host", url="https://pypi.org/x.whl",
+        self.refused("not an allowed registry host", url="https://test.pypi.org/x.whl",
                      allowed=fetch.HOSTS)
         self.assertEqual(self.registry.seen, [])
 
@@ -543,7 +543,7 @@ class Documents(FetchCase):
                 with self.assertRaises(fetch.FetchRefused):
                     self.doc(url=url)
         with self.assertRaisesRegex(ValueError, "subset of fetch.HOSTS"):
-            self.doc(allowed=frozenset({"pypi.org"}))
+            self.doc(allowed=frozenset({"test.pypi.org"}))
         self.assertEqual(self.registry.seen, [])
 
     def test_a_document_over_its_bound_declared_or_streamed(self):

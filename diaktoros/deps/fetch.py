@@ -66,8 +66,9 @@ import time
 from urllib.parse import urljoin, urlsplit
 import uuid
 
-# The public npm registry and PyPI's file host (#3198); nothing else, whatever a caller asks.
-HOSTS = frozenset({"registry.npmjs.org", "files.pythonhosted.org"})
+# The public npm registry, and PyPI's file host (#3198) and index (#3201: where a version's files
+# are); nothing else, whatever a caller asks.
+HOSTS = frozenset({"registry.npmjs.org", "files.pythonhosted.org", "pypi.org"})
 PORT = 443
 MAX_REDIRECTS = 3
 IO_TIMEOUT = 30.0              # the most any one connect or read may wait, within the deadline
