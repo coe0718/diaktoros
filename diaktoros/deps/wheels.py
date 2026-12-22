@@ -163,16 +163,15 @@ def _tag(python: str, abi: str, platform: str, target: Target) -> tuple | None:
     return (4, minor, fit) if abi == "abi3" and minor >= 2 else None
 
 
-def _platform(tag: str, target: Target) -> tuple[int, int] | None:
-    """How well a platform tag fits: the newest glibc the system has, down to ``any``."""
-    if tag == "any":
-        return 0, 0
+def _platform(tag: str, target: Target) -> tuple[int, int, int] | None:
+    """How well a platform tag fits: the newest glibc the system has first, and at the same glibc
+    the ``manylinux_2_X`` tag before its legacy alias (``manylinux2014``), as pip lists them."""
     found = _MANYLINUX.match(tag)
     if found is not None:
-        needs, machine = (int(found[1]), int(found[2])), found[3]
+        needs, machine, modern = (int(found[1]), int(found[2])), found[3], 1
     else:
         old, _, machine = tag.partition("_")
-        needs = _OLD_MANYLINUX.get(old)
+        needs, modern = _OLD_MANYLINUX.get(old), 0
     if needs is None or machine != target.machine or target.glibc is None:
         return None
-    return needs if needs[0] == target.glibc[0] and needs <= target.glibc else None
+    return (*needs, modern) if needs[0] == target.glibc[0] and needs <= target.glibc else None
