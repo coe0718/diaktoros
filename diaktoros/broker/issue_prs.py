@@ -63,12 +63,16 @@ _REF_GROUP = re.compile(r"\s*\(\s*(#\d+(?:\s*,\s*#\d+)*)\s*\)")
 def issue_pr_title(title: str, numbers) -> str:
     """``title`` ending in the issues it fixes, ``(#12)`` or a batch's ``(#12, #13)``: the host's
     numbers, never the model's. Those numbers leave any ``(#...)`` group the model wrote, so
-    none is doubled; another issue's number in one stays, as does a mention in the sentence."""
+    none is doubled; another issue's number in one stays, as does a mention in the sentence.
+    A group that goes leaves a space where text follows it at once, so no two words join."""
     own = {str(n) for n in numbers}
 
     def others(group) -> str:
         kept = [n for n in re.findall(r"#(\d+)", group.group(1)) if n not in own]
-        return f" ({', '.join(f'#{n}' for n in kept)})" if kept else ""
+        if kept:
+            return f" ({', '.join(f'#{n}' for n in kept)})"
+        after = group.string[group.end():group.end() + 1]
+        return " " if after.isalnum() or after in ("`", '"', "'") else ""
     title = _REF_GROUP.sub(others, title).strip()
     return f"{title} ({', '.join(f'#{n}' for n in numbers)})".strip()
 

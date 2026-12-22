@@ -28,6 +28,13 @@ class Title(unittest.TestCase):
                 ("Fix (#12) (#9)", [12], "Fix (#9) (#12)"),
                 ("Fix (#12) the typo", [12], "Fix the typo (#12)"),
                 ("Fix ( #12 , #9 )", [12], "Fix (#9) (#12)"),
+                # Round 2, F2: text right after a group that goes is never joined to what precedes.
+                ("Fix (#12)foo", [12], "Fix foo (#12)"),
+                ("Fix(#12)`foo`", [12], "Fix `foo` (#12)"),
+                ("Fix(#12)(#13)foo", [12, 13], "Fix foo (#12, #13)"),
+                ("(#12)foo", [12], "foo (#12)"),
+                ("Fix (#12), then foo", [12], "Fix, then foo (#12)"),
+                ("Fix (#12, #9)foo", [12], "Fix (#9)foo (#12)"),
                 ("Fix #12: the typo", [12], "Fix #12: the typo (#12)"),
                 ("Fix the typo (#120)", [12], "Fix the typo (#120) (#12)"),
                 ("(#12)", [12], "(#12)")):
