@@ -1024,6 +1024,8 @@ class LockInventory(unittest.TestCase):
     # ``*.lock`` strings in the package that are not a state-directory flock file of a writer.
     ELSEWHERE = {
         "Cargo.lock": "a dependency lockfile",
+        "uv.lock": "a dependency lockfile", "poetry.lock": "a dependency lockfile",
+        "pdm.lock": "a dependency lockfile",
         "auth.lock": "a Hermes profile's own file, copied by seat_model",
         "gateway.lock": "a Hermes gateway's own lock in a profile home, only probed by doctor",
         "fetch.lock": "lives in the deps cache, not a state directory",
