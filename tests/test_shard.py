@@ -38,6 +38,15 @@ class Shards(unittest.TestCase):
                                return_value={"test_a": 8, "test_b": 5, "test_c": 4, "test_d": 3}):
             self.assertEqual(shard.shards(2), [["test_a", "test_d"], ["test_b", "test_c"]])
 
+    def test_the_weights_split_the_measured_costs_evenly(self):
+        # What each module of 2 s or more took on CI's runners (the mean of the 12 unit jobs of two
+        # runs on #3357), measured apart from the weights. With weights that no longer say what
+        # modules cost, the longest shard ran into its job's time limit (#3248). After refreshing
+        # the weights, refresh this file from a run that used them.
+        costs = json.loads((shard.TESTS / "fixtures" / "shard_costs.json").read_text())
+        loads = [sum(costs.get(name, 0) for name in part) for part in shard.shards(3)]
+        self.assertLess(max(loads), 1.1 * sum(loads) / len(loads), loads)
+
     def test_the_cli_refuses_a_shard_out_of_range(self):
         self.assertEqual(shard.main(["3", "4"]), 2)
         self.assertEqual(shard.main(["3", "0"]), 2)
