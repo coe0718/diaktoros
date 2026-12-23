@@ -97,7 +97,7 @@ class StorageLeft(unittest.TestCase):
     def test_an_image_that_never_frees_fails(self):
         with self.assertRaisesRegex(AssertionError, 'Resource busy'):
             self.left([self.BUSY])
-        self.assertEqual((self.calls, self.remains), (18, True))
+        self.assertEqual((self.calls, self.remains), (19, True))
 
     def test_anything_else_left_behind_fails_and_is_not_swept(self):
         for name, given, why in (
