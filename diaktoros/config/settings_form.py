@@ -258,6 +258,15 @@ SETTINGS_SCHEMA: dict = {
                                   "required CI goes to the fixer first and spends no review "
                                   "verdict. With fix_ci off a fixer's PR is still reviewed red. "
                                   "Blank = not set here: the loop's own value, else 3"},
+    "kind_labels": {"label": "Label a pull request with its kind", "type": "bool",
+                    "default": False,
+                    "description": "Off (default): a pull request has only the labels people give "
+                                   "it. On: each review names the kind of change (breaking, "
+                                   "feature, fix, docs or internal), and the host adds the "
+                                   "matching label (breaking, enhancement, bug, documentation or "
+                                   "internal) when the pull request has no kind label. It never "
+                                   "removes one: when they disagree, the review says so. Uses "
+                                   "only labels the repository has"},
     "review_only_daily": {"label": "Review-only daily cap (turns)", "type": "str", "default": "",
                           "description": "Reviewer turns per local day on review-only PRs, a whole "
                                          "number 1-1000; once spent they wait until midnight. "

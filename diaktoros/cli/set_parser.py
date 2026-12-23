@@ -74,7 +74,8 @@ def _set_switch_flags(change) -> None:  # noqa: ANN001
             ("--main-flake-rerun", "rerun main's failed CI jobs once when they look like a flake, before a red-main notice; off stops it"),
             ("--pr-infra-rerun", "rerun a PR's jobs red before any test ran, once a head"),
             ("--update-behind", "merge the base into a loop PR that fell behind, keeping its approval when the merge touches nothing the PR changed; needs unattended fixer pushes; off stops it"),
-            ("--review-only-rerequest-grants", "a maintainer's GitHub re-request of the reviewer at a review-only PR's cap grants one more verdict, as `review --another-round` does; off leaves only `--another-round`")):
+            ("--review-only-rerequest-grants", "a maintainer's GitHub re-request of the reviewer at a review-only PR's cap grants one more verdict, as `review --another-round` does; off leaves only `--another-round`"),
+            ("--kind-labels", "each review names the kind of change, and the host adds its label when the pull request has none (never removes one); off leaves labels to people")):
         change.add_argument(flag, choices=("on", "off"), default=None, help=text)
 
 

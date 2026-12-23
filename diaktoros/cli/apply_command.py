@@ -454,7 +454,7 @@ def _form_changes(loop: dict, updated: dict) -> list:
                 "turn_budget_s", "reply_settle_seconds", "attribution", "fixer_check", "review_after_ci", "merge_check",
                 "ingress", "ingress_app",
                 "fix_ci", "ci_webhook", "comment_webhook", "protection_webhook", "fixer_scope_lock", "bounce_before_review", "adjudicator_approves", "adjudicator_file_issues", "adjudicator_ruled_round", "change_proof", "change_proof_max", "main_flake_rerun", "pr_infra_rerun", "ci_setup_steps", "update_behind", "provider_breaker_failures", "ci_fix_cap", "review_only_update", "required_checks", "human_paths",
-                "generated", "ci_coverage", "prices", "review_only", "operator_agents", "maintainers", "review_only_cap", "review_only_rerequest_grants",
+                "generated", "ci_coverage", "prices", "review_only", "operator_agents", "maintainers", "review_only_cap", "review_only_rerequest_grants", "kind_labels",
                 "review_only_daily", "shadow"):
         if updated.get(key) != loop.get(key):
             changes.append((key, loop.get(key), updated.get(key)))

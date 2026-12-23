@@ -210,6 +210,21 @@ class EveryKeyThroughInitAndSet(unittest.TestCase):
                 self.assertEqual(rc, 0, f"{key}: {out}")
                 self.assert_written(key, before, config.load_id("widgets"), out)
 
+    def test_kind_labels_goes_on_and_off_through_init_and_set(self):
+        # #3194: every key is set to one value above; this switch both ways, over a form that
+        # says the other.
+        for n, (value, form) in enumerate((("on", False), ("off", True))):
+            with self.subTest(value), patch.object(cli_common, "_busy_seats", return_value=[]):
+                run = self.run_cli
+                with patch.object(self, "run_cli", side_effect=lambda argv, run=run, form=form:
+                                  run(argv, settings={"kind_labels": form})):
+                    loop, _ = self.init(f"kind{n}", ["--kind-labels", value])
+                self.assertIs(loop["kind_labels"], value == "on")
+                other = "off" if value == "on" else "on"
+                rc, out = self.run_cli(["set", "--loop", loop["id"], "--kind-labels", other])
+                self.assertEqual(rc, 0, out)
+                self.assertIs(config.load_id(loop["id"])["kind_labels"], other == "on")
+
     def init(self, n, extra, fixer=tf.FIX):
         """``init`` of a fresh loop ``k<n>`` (its own repo and routes) with an adjudicator, a
         shadow, an observer, an App to deliver events and spare logins; its loaded config."""

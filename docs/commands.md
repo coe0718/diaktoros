@@ -1029,6 +1029,7 @@ requires a toolchain.
 | `--pr-infra-rerun` | `on` \| `off` |  | rerun a PR's required jobs once per head when they failed before any test ran (a setup step, or no runner), instead of a CI fix (default: the plugin setting, on) |
 | `--update-behind` | `on` \| `off` |  | merge the base into a loop PR that fell behind, keeping its approval when the merge touches nothing the PR changed (default: the plugin setting, off) |
 | `--review-only-rerequest-grants` | `on` \| `off` |  | a maintainer's GitHub re-request at a review-only PR's cap grants one more verdict (default: the plugin setting, off) |
+| `--kind-labels` | `on` \| `off` |  | each review names the kind of change, and the host adds its label when the pull request has none (default: the plugin setting, off) |
 | `--attribution` | `on` \| `off` |  | sign what the loop posts with 'Automated by Diaktoros' (default: the plugin setting, on) |
 | `--reviewer-profile` | `REVIEWER_PROFILE` |  | Hermes profile for the reviewer seat (default: the plugin setting) |
 | `--fixer-profile` | `FIXER_PROFILE` |  | Hermes profile for the fixer seat (default: the plugin setting) |
@@ -1208,6 +1209,7 @@ off.
 | `--pr-infra-rerun` | `on` \| `off` |  | rerun a PR's jobs red before any test ran, once a head (default on) |
 | `--update-behind` | `on` \| `off` |  | merge the base into a loop PR that fell behind, keeping its approval when the merge touches nothing the PR changed (default off) |
 | `--review-only-rerequest-grants` | `on` \| `off` |  | a maintainer's GitHub re-request of the reviewer at a review-only PR's cap grants one more verdict, as `review --another-round` does (default off) |
+| `--kind-labels` | `on` \| `off` |  | each review names the kind of change, and the host adds its label when the pull request has none (never removes one) (default off) |
 | `--attribution` | `on` \| `off` |  | sign what the loop posts with 'Automated by Diaktoros' (default on) |
 | `--review-only-cap` | `N` |  | verdicts the reviewer gives one review-only PR before it waits for `review --another-round`, 1-1000 (default: the plugin setting, else the review cap) |
 | `--ci-fix-cap` | `N` |  | CI-fix turns per PR before a red head waits for you, 1-10 (default: the plugin setting, else 3) |
@@ -1326,6 +1328,7 @@ accepts these combinations, and the handler applies flags in order (unmute wins 
 | `--pr-infra-rerun` | `on` \| `off` |  | rerun a PR's jobs red before any test ran, once a head |
 | `--update-behind` | `on` \| `off` |  | merge the base into a loop PR that fell behind, keeping its approval when the merge touches nothing the PR changed; needs unattended fixer pushes; off stops it |
 | `--review-only-rerequest-grants` | `on` \| `off` |  | a maintainer's GitHub re-request of the reviewer at a review-only PR's cap grants one more verdict, as `review --another-round` does; off leaves only `--another-round` |
+| `--kind-labels` | `on` \| `off` |  | each review names the kind of change, and the host adds its label when the pull request has none (never removes one); off leaves labels to people |
 | `--acknowledge-branch-push` |  |  | accept that the host pushes to a branch the loop does not own; required to turn --review-only-update on |
 | `--review-only-cap` | `N` |  | verdicts the reviewer gives one review-only PR before it waits for `review --another-round`, 1-1000; 0 = the review cap |
 | `--ci-fix-cap` | `N` |  | CI-fix turns per PR before a red head waits for you, 1-10; 0 = the default (3) |

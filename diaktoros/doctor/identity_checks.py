@@ -437,6 +437,31 @@ def check_main_flake_rerun(loop: dict, offline: bool = False) -> doctor.Check | 
                         "rerun is said in the main_red notice)")
 
 
+def check_kind_labels(loop: dict, offline: bool = False) -> doctor.Check | None:
+    """The labels the host puts a reviewer's kind on with (#3194, ``kind_labels``); ``None`` when
+    the setting is off."""
+    from .. import kind_label   # here, not module level: only a loop that has it on needs it
+    if not kind_label.on(loop):
+        return None
+    if offline:
+        return doctor.Check("kind-labels", doctor.UNKNOWN,
+                            "on — the repository's labels were not read (--offline)")
+    have, why = gh.labels_read(loop)
+    if have is None:
+        return doctor.Check("kind-labels", doctor.UNKNOWN,
+                            f"on — the repository's labels could not be read ({why})")
+    names = {str(label.get("name")).casefold() for label in have if isinstance(label, dict)}
+    missing = [labels[0] for labels in kind_label.LABELS.values() if not names & set(labels)]
+    if missing:
+        return doctor.Check("kind-labels", doctor.MISMATCH,
+                            f"on, but {loop['repo']} has no {', '.join(missing)} label, so a pull "
+                            "request of that kind is not labelled",
+                            f"create {'it' if len(missing) == 1 else 'them'} on GitHub "
+                            "(Issues, Labels)")
+    return doctor.Check("kind-labels", doctor.VERIFIED,
+                        "on — a pull request with no kind label gets the one its reviewer names")
+
+
 def check_update_behind(loop: dict, offline: bool = False) -> doctor.Check | None:
     """The host's base merges into behind loop PRs (#1785, ``update_behind``); ``None`` when off.
     On, the fixer must push and GitHub must report ``behind`` (an issue fix's catch-up needn't: #2602)."""

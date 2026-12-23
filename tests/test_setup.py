@@ -1201,6 +1201,16 @@ print(json.dumps({{"uninstall": removed, "init": installed[0], "said": said + in
     def test_setup_forwards_protection_webhook_off_over_a_form_that_turns_it_on(self):
         self.assertEqual(self.protection_webhook_install("off", form=True), (False, ["pull_request"]))
 
+    def test_setup_forwards_kind_labels_over_the_form(self):
+        # #3194: on over a form that has it off, and off over one that has it on.
+        for value, form in (("on", False), ("off", True)):
+            with self.subTest(value):
+                rc, out = self.setup_cli(*self.flags(f"--kind-labels={value}"),
+                                         settings={"kind_labels": form})
+                self.assertEqual(rc, 0, out)
+                self.assertIs(config.load_id(LOOP_ID)["kind_labels"], value == "on")
+                (config.config_dir() / f"{LOOP_ID}.json").unlink()
+
     def test_a_re_run_reports_and_changes_nothing(self):
         self.assertEqual(self.setup_cli(*self.flags())[0], 0)
         before = (LOOP_FILE.read_bytes(), self.runtime_file.read_bytes(), self.hermes.jobs)
