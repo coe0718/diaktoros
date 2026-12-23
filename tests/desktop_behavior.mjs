@@ -4181,3 +4181,68 @@ test('setup: a profile Hermes lacks is named with Hermes\'s commands, one it has
   await setupSettle()
   assert.match(h.text(h.tree()), /Bad Name cannot be a Hermes profile’s name: lowercase letters, digits, - and _/)
 })
+
+test('setup: Check again asks the host again about the boxes, so a profile made since then is seen', async () => {
+  // Review of #3373, F3 again: after a command was built for a missing profile, the older
+  // answer hid the fresh read, and a typed name was never re-asked at all.
+  const commands = ['hermes -p default profile create rev', 'hermes -p rev model']
+  const missing = { name: 'rev', valid: true, exists: false, commands }
+  const present = { name: 'rev', valid: true, exists: true, commands: [] }
+  const answer = profile => ({ step: 'try', problems: {}, terminal: [], profiles: { reviewer_profile: profile },
+    command: 'hermes dk start --repo=acme/widgets --reviewer-profile=rev' })
+  const h = await harness()
+  h.queries.setup = h.good(setupFixture({ kept: { repo: 'acme/widgets', reviewer_profile: 'rev' }, profiles: { reviewer_profile: missing } }))
+  h.render('page')
+  h.respond(answer(missing))
+  setupButton(h, 'Show the command').props.onClick()
+  await setupSettle()
+  assert.deepEqual(setupCode(h), [...commands, 'hermes dk start --repo=acme/widgets --reviewer-profile=rev'])
+  // The profile is made in a terminal; then Check again.
+  h.queries.setup = h.good(setupFixture({ kept: { repo: 'acme/widgets', reviewer_profile: 'rev' }, profiles: { reviewer_profile: present } }))
+  h.respond(answer(present))
+  setupButton(h, 'Check again').props.onClick()
+  assert.ok(h.calls.includes('refetch'))
+  await setupSettle()
+  assert.equal(h.setupCalls.length, 2, 'the boxes were asked about again')
+  let text = h.text(h.tree())
+  assert.match(text, /Hermes has a profile named rev\./)
+  assert.doesNotMatch(text, /no profile named rev/)
+  assert.deepEqual(setupCode(h), ['hermes dk start --repo=acme/widgets --reviewer-profile=rev'])
+  // A name only typed, with no command asked for yet: Check again asks about it too.
+  const typed = await harness()
+  typed.render('page')
+  setupInputs(typed)[2].props.onChange({ target: { value: 'rev' } })
+  assert.doesNotMatch(typed.text(typed.tree()), /profile named/)
+  typed.respond(answer(missing))
+  setupButton(typed, 'Check again').props.onClick()
+  await setupSettle()
+  assert.equal(JSON.stringify(typed.setupCalls[0].body), JSON.stringify({ step: 'try', answers: { reviewer_profile: 'rev' } }))
+  assert.match(typed.text(typed.tree()), /Hermes has no profile named rev yet\./)
+  typed.respond(answer(present))
+  setupButton(typed, 'Check again').props.onClick()
+  await setupSettle()
+  assert.match(typed.text(typed.tree()), /Hermes has a profile named rev\./)
+  assert.doesNotMatch(typed.text(typed.tree()), /no profile named rev/)
+  // With nothing showing and no profile named, Check again asks the host nothing about the boxes.
+  const plain = await harness()
+  plain.render('page')
+  setupButton(plain, 'Check again').props.onClick()
+  await setupSettle()
+  assert.equal(plain.setupCalls.length, 0)
+  // A command that is showing is asked for again, profile or not.
+  setupInputs(plain)[0].props.onChange({ target: { value: 'acme/widgets' } })
+  plain.respond({ step: 'try', problems: {}, terminal: [], profiles: {}, command: 'hermes dk start --repo=acme/widgets' })
+  setupButton(plain, 'Show the command').props.onClick()
+  await setupSettle()
+  setupButton(plain, 'Check again').props.onClick()
+  await setupSettle()
+  assert.equal(plain.setupCalls.length, 2)
+  assert.deepEqual(setupCode(plain), ['hermes dk start --repo=acme/widgets'])
+  // And a re-ask that fails says so, with the old answer gone.
+  h.readFails('/setup/command', new Error('503'))
+  setupButton(h, 'Check again').props.onClick()
+  await setupSettle()
+  text = h.text(h.tree())
+  assert.match(text, /Command not built\. Backend read failed\./)
+  assert.deepEqual(setupCode(h), [])
+})

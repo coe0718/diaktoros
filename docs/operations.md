@@ -1164,7 +1164,7 @@ runs the terminal's host check. For the first step it takes the answers that are
 repository or a pull request's address, a reviewer profile), checks them by the terminal's own
 rules and shows the command to run in a terminal, with a **Copy** button. A profile you name
 that Hermes does not have yet is said, with Hermes's own two commands that make it; **Check
-again** re-reads. It never takes a GitHub token and runs no step: the terminal asks for each
+again** asks the host again, about the boxes as they are too. It never takes a GitHub token and runs no step: the terminal asks for each
 token. A loop that only reviews is listed with the command that gives it a fixer.
 
 A passive **Diaktoros · Right now** pane initially docks below the conversation as a 200px strip

@@ -1405,6 +1405,13 @@ function Setup() {
       .then(result => validateCommand(result, step.key, asks.map(ask => ask.key)))
       .then(result => setBuilt({ asked, result }), error => setBuilt({ asked, error: safeError(error) }))
   }
+  // Check again re-reads everything this section shows. What the host said about the boxes
+  // (a command, a problem, whether Hermes has a profile) is asked again when it was showing or
+  // a profile is named, so a profile made in a terminal since then is seen.
+  const recheck = () => {
+    query.refetch()
+    if (step && (shown || asks.some(ask => ask.key.endsWith('_profile') && given[ask.key]))) build()
+  }
   const onCopy = text => {
     // Inside the promise, so a clipboard that is missing or throws is a copy that failed.
     Promise.resolve().then(() => globalThis.navigator.clipboard.writeText(text))
@@ -1429,7 +1436,7 @@ function Setup() {
         jsxs('div', { className: 'flex flex-wrap items-center gap-2', children: [
           jsx(Button, { size: 'xs', variant: 'ghost', disabled: !!hostCheck?.reading, onClick: checkHost,
             children: hostCheck?.reading ? 'Checking…' : 'Check this host' }),
-          jsx(Button, { size: 'xs', variant: 'ghost', disabled: query.isFetching, onClick: () => query.refetch(),
+          jsx(Button, { size: 'xs', variant: 'ghost', disabled: query.isFetching, onClick: recheck,
             children: query.isFetching ? 'Reading…' : 'Check again' })] }),
         hostCheck?.error ? jsx('div', { role: 'alert', className: 'text-xs', children: 'Host check not read. ' + hostCheck.error }) : null,
         hostCheck?.result?.ready ? jsxs('div', { role: 'status', className: 'flex flex-col gap-1 text-xs', children: [
