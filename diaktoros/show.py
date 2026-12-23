@@ -93,7 +93,8 @@ def _switches(loop: dict, schema, rows: list, enable: str) -> None:
             ("pr_infra_rerun", "a PR job red before any test ran waits for you", ""),
             ("update_behind", "a behind loop PR waits for a person or the fixer", pushes),
             ("review_only_rerequest_grants", "only `review --another-round` lifts a review-only "
-                                             "cap", asks)):
+                                             "cap", asks),
+            ("kind_labels", "a pull request has only the labels people give it", "")):
         schema(key, (key,), bool(loop[key]), on=bool(loop[key]), off=off)
         if loop[key] and needs:
             rows[-1].note = f"on, but inert: needs {needs}"

@@ -18,13 +18,39 @@ from unittest import mock
 from diaktoros import contained, native_lifecycle, native_recovery, native_storage, run_supervisor, seatbelt
 
 
-def dispose_retained(test, workspace, events, child, group, *, seconds=90, pause=5):
-    """End a test's own retained turn, prove it ended, and remove its storage.
+def sweep_while_busy(test, root, *, seconds=90, pause=5, finish=30):
+    """Remove one turn's storage, sweeping again for ``seconds`` while macOS keeps its image busy.
 
     macOS can keep an image busy past one cleanup's retries, and the product then rightly retains
-    it for a later sweep (#3345). So this sweeps again while that is the reason, for ``seconds``;
-    any other reason, an image still busy then, or one removed only later fails the test. Only for a test's own tidying
-    up: a test of what one cleanup does calls ``recover`` itself."""
+    it for a later sweep (#3345). The last sweep starts when the ``seconds`` are up, and has
+    ``finish`` more for its disk commands. Those of the sweeps before it are cut off when the
+    ``seconds`` are up, so none can take the last one's place or time. An image that frees at any
+    moment within them is therefore removed, and a stuck command can't outlast both (#3370 review,
+    F1 and F2). Any other reason, or an image still busy at the last sweep, fails the test."""
+    stop = time.monotonic() + seconds
+
+    def sweep(end):
+        with native_storage.disk_deadline(end - time.monotonic()):
+            result = native_recovery.recover(root)
+        why = result['reason'] if result['status'] == 'retained' else ''
+        return result, 'Resource busy' in why, 'timed out' in why or 'disk deadline reached' in why
+    result, busy, cut_off = sweep(stop)
+    while busy and stop - time.monotonic() > pause:
+        time.sleep(pause)
+        result, busy, cut_off = sweep(stop)
+    if busy or cut_off and time.monotonic() >= stop:
+        time.sleep(max(0, stop - time.monotonic()))
+        result = sweep(stop + finish)[0]
+    late = time.monotonic() - stop - finish
+    test.assertEqual(result, {'root': str(root), 'status': 'removed'})
+    test.assertLessEqual(late, 0, f'removed, but past the {seconds} + {finish} seconds allowed')
+
+
+def dispose_retained(test, workspace, events, child, group):
+    """End a test's own retained turn, prove it ended, and remove its storage.
+
+    A busy image is swept again for a bounded time (``sweep_while_busy``). Only for a test's own
+    tidying up: a test of what one cleanup does calls ``recover`` itself."""
     root = workspace.root
     (workspace.work / 'stop').touch()
     test.assertTrue(any(event.ident == child for event in events.control(None, 1, 20)))
@@ -35,30 +61,35 @@ def dispose_retained(test, workspace, events, child, group, *, seconds=90, pause
                      f'fixture still owns retained storage at {root}')
     with native_recovery.Record(root) as receipt:
         receipt.update('drained', cause='test_fixture_exit_proof')
-    deadline = time.monotonic() + seconds
-    result = native_recovery.recover(root)
-    while (result['status'] == 'retained' and 'Resource busy' in result['reason']
-           and time.monotonic() + pause < deadline):
-        time.sleep(pause)
-        result = native_recovery.recover(root)
-    late = time.monotonic() - deadline
-    test.assertEqual(result, {'root': str(root), 'status': 'removed'})
-    test.assertLessEqual(late, 0, f'removed, but past the {seconds} seconds allowed')
+    sweep_while_busy(test, root)
 
 
 class DisposeRetained(unittest.TestCase):
     """``dispose_retained`` with a real receipt and image file, the disk commands simulated."""
-    def dispose(self, ejects, each=0):
+    def dispose(self, ejects, each=0, *, frees_at=None, stuck=None):
         """Dispose of a retained turn whose detach attempts answer ``ejects`` in turn, the last
-        one from then on: None, or the error raised. Each takes ``each`` seconds. ``took``: (detach calls, seconds waited)."""
-        clock, calls = [0.0], []
+        one from then on: None, or the error raised. Each takes ``each`` seconds (or ``each`` in
+        turn, likewise). ``frees_at``: one that starts at that second or later succeeds instead.
+        ``stuck``: from that attempt on, the product's own detach runs and each disk command hangs
+        until its timeout. ``took``: (detach calls, seconds waited)."""
+        clock, calls, real = [0.0], [], native_storage.Workspace._detach_owned
+
+        def hang(argv, *, timeout, **_kwargs):
+            clock[0] += timeout
+            raise subprocess.TimeoutExpired(argv, timeout)
 
         def detach(_workspace):
             calls.append(clock[0])
-            clock[0] += each
+            if frees_at is not None and calls[-1] >= frees_at:
+                return None
+            if stuck and len(calls) >= stuck:
+                return real(_workspace)
+            clock[0] += each if isinstance(each, int) else each[min(len(calls), len(each)) - 1]
             error = ejects[min(len(calls), len(ejects)) - 1]
             if error is not None:
                 raise native_storage.StorageError(error)
+        commands = SimpleNamespace(run=hang, PIPE=subprocess.PIPE,
+                                   TimeoutExpired=subprocess.TimeoutExpired)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve() / 'dk-volume-owned'
             root.mkdir(mode=0o700)
@@ -67,7 +98,9 @@ class DisposeRetained(unittest.TestCase):
             events = SimpleNamespace(control=lambda *_a: [SimpleNamespace(ident=41)])
             fake_time = SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda s:
                                         clock.__setitem__(0, clock[0] + s))
-            with mock.patch.object(native_storage.Workspace, '_detach_owned', detach), \
+            with mock.patch.object(native_storage, 'subprocess', commands), \
+                    mock.patch.object(native_storage, 'time', fake_time), \
+                    mock.patch.object(native_storage.Workspace, '_detach_owned', detach), \
                     mock.patch.object(native_storage.Workspace, '_verify_detached'), \
                     mock.patch.object(native_lifecycle, '_group_members', return_value=[]), \
                     mock.patch.dict(globals(), time=fake_time):
@@ -87,19 +120,49 @@ class DisposeRetained(unittest.TestCase):
     def test_an_image_that_never_frees_fails_the_test_at_the_bound(self):
         with self.assertRaisesRegex(AssertionError, 'Resource busy'):
             self.dispose([self.BUSY])
-        self.assertEqual((self.left, self.took), (True, (18, 85.0)))
+        self.assertEqual((self.left, self.took), (True, (19, 90.0)))
+
+    def test_an_image_that_frees_at_any_moment_within_the_bound_is_removed(self):
+        for frees_at, took in ((84, (18, 85.0)), (86, (19, 90.0)), (90, (19, 90.0))):
+            with self.subTest(frees_at=frees_at):
+                self.dispose([self.BUSY], frees_at=frees_at)
+                self.assertEqual((self.left, self.took), (False, took))
+        with self.assertRaisesRegex(AssertionError, 'Resource busy'):
+            self.dispose([self.BUSY], frees_at=90.5)
+        self.assertEqual((self.left, self.took), (True, (19, 90.0)))
+
+    def test_a_sweep_that_crosses_the_bound_does_not_replace_the_last_one(self):
+        # It came back busy after the bound, though the image freed within it.
+        self.dispose([self.BUSY], each=(91, 0), frees_at=86)
+        self.assertEqual((self.left, self.took), (False, (2, 91.0)))
+        # The product's own commands are cut off at the bound: the last sweep has all its time.
+        for stuck in (1, 3):
+            with self.subTest(stuck=stuck):
+                self.dispose([self.BUSY], stuck=stuck, frees_at=86)
+                self.assertEqual((self.left, self.took), (False, (stuck + 1, 90.0)))
+        # Another reason is final, whenever it comes.
+        with self.assertRaisesRegex(AssertionError, 'permission denied'):
+            self.dispose(['permission denied', None], each=91)
+        self.assertEqual((self.left, self.took), (True, (1, 91.0)))
 
     def test_the_bound_counts_the_time_the_sweeps_take(self):
-        # One that would start past the bound does not, though it would find the image free.
+        # The last one starts as it ends, however the sweeps before it fell (84 to 86, then 90).
         with self.assertRaisesRegex(AssertionError, 'Resource busy'):
-            self.dispose([self.BUSY, None], each=89)
-        self.assertEqual((self.left, self.took), (True, (1, 89.0)))
-        # One that starts in time and ends past it is no pass either.
-        with self.assertRaisesRegex(AssertionError, 'removed, but past the 90 seconds allowed'):
-            self.dispose([self.BUSY, None], each=50)
-        self.assertEqual((self.left, self.took), (False, (2, 105.0)))
-        self.dispose([self.BUSY, None], each=40)
-        self.assertEqual((self.left, self.took), (False, (2, 85.0)))
+            self.dispose([self.BUSY], each=2)
+        self.assertEqual((self.left, self.took), (True, (14, 92.0)))
+        # One that starts in time has the time to finish, and no more.
+        self.dispose([self.BUSY, None], each=57)
+        self.assertEqual((self.left, self.took), (False, (2, 119.0)))
+        with self.assertRaisesRegex(AssertionError, r'removed, but past the 90 \+ 30 seconds allowed'):
+            self.dispose([self.BUSY, None], each=58)
+        self.assertEqual((self.left, self.took), (False, (2, 121.0)))
+
+    def test_a_stuck_disk_command_ends_by_the_bound(self):
+        for stuck in (1, 3):                    # at once, or in a later sweep
+            with self.subTest(stuck=stuck):
+                with self.assertRaisesRegex(AssertionError, 'timed out|disk deadline reached'):
+                    self.dispose([self.BUSY], stuck=stuck)
+                self.assertEqual((self.left, self.took), (True, (stuck + 1, 120.0)))
 
     def test_any_other_reason_fails_at_once(self):
         with self.assertRaisesRegex(AssertionError, 'permission denied'):

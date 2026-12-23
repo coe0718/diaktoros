@@ -112,12 +112,13 @@ def ruling_issues_section(loop: dict) -> str:
 
 def _standing_section(loop: dict, seat: str, steps: int | None = None) -> str:
     """The seat's section that is the same in every round: the fixer's always-run check, the
-    adjudicator's follow-up issues (#1864), a review's step budget (#2199)."""
-    from .. import config, prompts
+    adjudicator's follow-up issues (#1864), a review's kind (#3194) and step budget (#2199)."""
+    from .. import config, kind_label, prompts
     if seat == 'fixer':
         return prompts.fixer_check_section(loop)
     if seat == 'reviewer':
-        return prompts.step_budget(steps or config.max_steps(loop, 'reviewer'))
+        return ((kind_label.PROMPT if kind_label.on(loop) else '')
+                + prompts.step_budget(steps or config.max_steps(loop, 'reviewer')))
     return ruling_issues_section(loop) if seat == 'adjudicator' else ''
 
 

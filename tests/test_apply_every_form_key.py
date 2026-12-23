@@ -66,6 +66,7 @@ PUSHES = {
     "maintainers": "owner-a, owner-b",
     "review_only_cap": "5",
     "review_only_rerequest_grants": True,
+    "kind_labels": True,
     "observer_weekly_report": "tue 08:00",
     "observer_events": "approved, escalation, shadow",
     "ci_fix_cap": "2",

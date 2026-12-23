@@ -5,7 +5,8 @@ from __future__ import annotations
 # the form's checkbox): one list, so a new switch is added once for all three (#323).
 SWITCHES = ("review_after_ci", "fix_ci", "ci_webhook", "comment_webhook", "protection_webhook",
             "fixer_scope_lock", "bounce_before_review", "adjudicator_approves", "adjudicator_file_issues", "adjudicator_ruled_round", "change_proof",
-            "main_flake_rerun", "pr_infra_rerun", "update_behind", "review_only_update", "review_only_rerequest_grants")
+            "main_flake_rerun", "pr_infra_rerun", "update_behind", "review_only_update", "review_only_rerequest_grants",
+            "kind_labels")
 
 # key -> what the message says after "must be a JSON boolean"
 _BOOLEANS = {
@@ -15,6 +16,7 @@ _BOOLEANS = {
                           "review-only PR)",
     "review_only_rerequest_grants": " (true lets a maintainer's GitHub re-request at a review-only "
                                     "PR's cap grant one more verdict)",
+    "kind_labels": " (true has each review name the pull request's kind, which the host labels)",
     "fixer_scope_lock": " (true holds a fix round that changes files its findings do not name)",
     "bounce_before_review": " (false lets a fixer head with no test, or a finding the fixer marks "
                             "not fixed, go straight to its review)",
