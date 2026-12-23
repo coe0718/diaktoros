@@ -1295,12 +1295,24 @@ const SETUP_FIXER = {
   sweep: 'This loop only reviews, and a fixer can be added only to a loop on the sweep. To move it there first, run in a terminal:' }
 const SETUP_ANSWER_MAX = 200
 
+// Whether Hermes has each profile named, and Hermes's own commands that make one it lacks
+// (the host's, from the terminal's own list). A profile that exists has no command.
+function validProfiles(value, asked) {
+  return settingsObject(value) && Object.entries(value).every(([key, p]) => asked.includes(key) &&
+    settingsObject(p) && typeof p.name === 'string' && !!p.name && typeof p.valid === 'boolean' &&
+    typeof p.exists === 'boolean' && Array.isArray(p.commands) &&
+    p.commands.every(line => typeof line === 'string' && line.startsWith('hermes -p ')) &&
+    (p.valid && !p.exists ? p.commands.length > 0 : p.commands.length === 0) && (p.valid || !p.exists))
+}
+
 function validateSetup(data) {
   const object = settingsObject
   const text = value => typeof value === 'string'
   const filled = value => typeof value === 'string' && value.length > 0
   if (!object(data) || !Array.isArray(data.steps) || !Array.isArray(data.loops) || !object(data.kept) ||
       !text(data.next) || !Object.values(data.kept).every(filled) ||
+      !validProfiles(data.profiles, Object.keys(data.kept)) ||
+      !Object.entries(data.profiles).every(([key, p]) => p.name === data.kept[key]) ||
       !Object.keys(data.kept).every(key => ['repo', 'pr', 'reviewer_profile'].includes(key))) throw invalidResponse('setup')
   const keys = new Set()
   for (const step of data.steps) {
@@ -1335,16 +1347,33 @@ function validatePreflight(data) {
 // command. Anything else is not shown: a command beside a problem would be run by mistake.
 function validateCommand(data, step, asked) {
   if (!settingsObject(data) || data.step !== step || typeof data.command !== 'string' ||
-      !settingsObject(data.problems) || !Array.isArray(data.terminal) ||
+      !settingsObject(data.problems) || !Array.isArray(data.terminal) || !validProfiles(data.profiles, asked) ||
       !Object.entries(data.problems).every(([key, why]) => asked.includes(key) && typeof why === 'string' && !!why) ||
       !data.terminal.every(item => settingsObject(item) && typeof item.question === 'string' && !!item.question) ||
       (Object.keys(data.problems).length ? data.command !== '' : !data.command.startsWith('hermes dk start'))) throw invalidResponse('command')
   return data
 }
 
-function SetupCommand({ text }) {
-  return jsx('code', { className: 'block select-all break-all rounded-md border border-(--ui-stroke-secondary) p-2 font-mono text-xs',
-    children: settingsText(text) })
+// A command to run in a terminal, with a button that copies exactly what is shown. `copied` is
+// the last attempt, { text, ok }: the answer is said beside the command it was for, and a copy
+// that failed says to select the command, which a click on it does.
+function SetupCommand({ text, copied, onCopy }) {
+  const shown = settingsText(text)
+  return jsxs('div', { className: 'flex min-w-0 flex-wrap items-center gap-2', children: [
+    jsx('code', { className: 'block min-w-0 flex-1 select-all break-all rounded-md border border-(--ui-stroke-secondary) p-2 font-mono text-xs',
+      children: shown }),
+    jsx(Button, { size: 'xs', variant: 'ghost', 'aria-label': 'Copy the command', onClick: () => onCopy(shown), children: 'Copy' }),
+    copied?.text === shown ? jsx('span', { role: 'status', className: 'text-xs', children: copied.ok ? 'Copied.'
+      : 'Not copied: select the command and copy it.' }) : null] })
+}
+
+function SetupProfile({ profile, copied, onCopy }) {
+  const name = settingsText(profile.name)
+  if (profile.exists) return jsx(Muted, { text: 'Hermes has a profile named ' + name + '.' })
+  if (!profile.valid) return jsx('span', { role: 'alert', children: name + ' cannot be a Hermes profile’s name: lowercase letters, digits, - and _, starting with a letter or digit.' })
+  return jsxs('div', { role: 'alert', className: 'flex min-w-0 flex-col gap-2', children: [
+    'Hermes has no profile named ' + name + ' yet. The terminal offers to make it; or run these, then Check again:',
+    ...profile.commands.map(line => jsx(SetupCommand, { text: line, copied, onCopy }, line))] })
 }
 
 function Setup() {
@@ -1354,23 +1383,37 @@ function Setup() {
   const [answers, setAnswers] = useState({})
   const [built, setBuilt] = useState(null)
   const [hostCheck, setHostCheck] = useState(null)
+  const [copied, setCopied] = useState(null)
   const data = query.data
   const step = data ? data.steps.find(item => item.key === data.next && item.key === 'try') : null
   const asks = step ? step.asks.filter(ask => !ask.secret) : []
   // What the terminal kept from a run that stopped is the starting answer, until one is typed.
   const value = key => answers[key] ?? data?.kept?.[key] ?? ''
+  const given = Object.fromEntries(asks.map(ask => [ask.key, value(ask.key).trim()]).filter(([, text]) => text))
+  // An answer from the host is shown only for the answers it was asked about: a box that
+  // changes, by typing or by a fresh read of what the terminal kept, takes it off the page.
+  const asked = JSON.stringify([step?.key, given])
+  const shown = built?.asked === asked ? built : null
   const checkHost = () => {
     setHostCheck({ reading: true })
     call('/setup/preflight').then(validatePreflight).then(result => setHostCheck({ result }),
       error => setHostCheck({ error: safeError(error) }))
   }
   const build = () => {
-    const given = Object.fromEntries(asks.map(ask => [ask.key, value(ask.key).trim()]).filter(([, text]) => text))
-    setBuilt({ reading: true })
+    setBuilt({ asked, reading: true })
     call('/setup/command', { method: 'POST', body: { step: step.key, answers: given } })
       .then(result => validateCommand(result, step.key, asks.map(ask => ask.key)))
-      .then(result => setBuilt({ result }), error => setBuilt({ error: safeError(error) }))
+      .then(result => setBuilt({ asked, result }), error => setBuilt({ asked, error: safeError(error) }))
   }
+  const onCopy = text => {
+    // Inside the promise, so a clipboard that is missing or throws is a copy that failed.
+    Promise.resolve().then(() => globalThis.navigator.clipboard.writeText(text))
+      .then(() => setCopied({ text, ok: true }), () => setCopied({ text, ok: false }))
+  }
+  // The profile a box names: the host's answer about what is typed, or about what was kept
+  // while the box still holds it.
+  const profile = key => shown?.result?.profiles?.[key] ||
+    (data?.profiles?.[key]?.name === given[key] ? data.profiles[key] : null)
   return jsx(Section, { title: 'Set up', children: jsxs('div', { className: 'flex min-w-0 flex-col gap-4', children: [
     jsx(Muted, { text: 'The first-run wizard, as hermes dk start runs it in a terminal. This page takes no GitHub token and runs no step: it shows where this host is and the command to run. The terminal asks for each token and shows it to no one.' }),
     jsx(QueryStatus, { query, state, label: 'Set up' }),
@@ -1398,23 +1441,24 @@ function Setup() {
             item.fix ? jsx(Muted, { text: 'Fix: ' + settingsText(item.fix) }) : null] }, i))] }) : null] }),
       data.loops.filter(loop => !loop.fixer).map(loop => jsxs('div', { className: 'flex min-w-0 flex-col gap-2 text-xs', children: [
         settingsText(loop.id) + (loop.repo ? ' · ' + settingsText(loop.repo) : '') + ': ' + SETUP_FIXER[loop.fixer_way],
-        jsx(SetupCommand, { text: loop.fixer_command })] }, loop.id)),
+        jsx(SetupCommand, { text: loop.fixer_command, copied, onCopy })] }, loop.id)),
       !step ? null : jsxs('div', { className: 'flex min-w-0 flex-col gap-3', children: [
         jsx('h3', { className: 'text-sm font-medium', children: 'Next: ' + settingsText(step.title) }),
         ...asks.map(ask => jsx('label', { className: 'flex min-w-0 max-w-lg flex-col gap-1 text-xs', children: jsxs('span', { className: 'flex flex-col gap-1', children: [
           settingsText(ask.question) + (ask.optional ? ' · optional' : ''),
-          jsx(Input, { 'aria-label': ask.question, value: value(ask.key), maxLength: SETUP_ANSWER_MAX, disabled: !!built?.reading,
-            onChange: e => { setBuilt(null); setAnswers(old => ({ ...old, [ask.key]: e.target.value })) } }),
+          jsx(Input, { 'aria-label': ask.question, value: value(ask.key), maxLength: SETUP_ANSWER_MAX, disabled: !!shown?.reading,
+            onChange: e => setAnswers(old => ({ ...old, [ask.key]: e.target.value })) }),
           ask.why ? jsx(Muted, { text: settingsText(ask.why) }) : null,
-          built?.result?.problems?.[ask.key] ? jsx('span', { role: 'alert', children: settingsText(built.result.problems[ask.key]) }) : null] }) }, ask.key)),
+          shown?.result?.problems?.[ask.key] ? jsx('span', { role: 'alert', children: settingsText(shown.result.problems[ask.key]) }) : null,
+          profile(ask.key) ? jsx(SetupProfile, { profile: profile(ask.key), copied, onCopy }) : null] }) }, ask.key)),
         ...step.asks.filter(ask => ask.secret).map(ask => jsx(Muted, { text: settingsText(ask.question) + ': asked in the terminal, never here.' }, ask.key)),
-        jsx('div', { children: jsx(Button, { size: 'xs', variant: 'ghost', disabled: !!built?.reading, onClick: build,
-          children: built?.reading ? 'Checking…' : 'Show the command' }) }),
-        built?.error ? jsx('div', { role: 'alert', className: 'text-xs', children: 'Command not built. ' + built.error }) : null,
-        built?.result?.command ? jsxs('div', { role: 'status', className: 'flex min-w-0 flex-col gap-2 text-xs', children: [
+        jsx('div', { children: jsx(Button, { size: 'xs', variant: 'ghost', disabled: !!shown?.reading, onClick: build,
+          children: shown?.reading ? 'Checking…' : 'Show the command' }) }),
+        shown?.error ? jsx('div', { role: 'alert', className: 'text-xs', children: 'Command not built. ' + shown.error }) : null,
+        shown?.result?.command ? jsxs('div', { role: 'status', className: 'flex min-w-0 flex-col gap-2 text-xs', children: [
           'Run this in a terminal. It asks for anything left out, and for: ' +
-            (built.result.terminal.map(item => settingsText(item.question)).join('; ') || 'nothing more') + '.',
-          jsx(SetupCommand, { text: built.result.command })] }) : null] })
+            (shown.result.terminal.map(item => settingsText(item.question)).join('; ') || 'nothing more') + '.',
+          jsx(SetupCommand, { text: shown.result.command, copied, onCopy })] }) : null] })
     ] })
   ] }) })
 }

@@ -45,6 +45,28 @@ def _asks(step_key: str) -> tuple:
                  for ask in wizard_steps.step(key).asks)
 
 
+def _profile(name: str) -> dict:
+    """Whether the Hermes profile ``name`` is there, and Hermes's own commands that make it
+    when it is not: the ones the terminal shows and offers to run (``start_profile``). A name
+    that cannot be a profile's is asked about nowhere, so this probes no other path."""
+    from .cli import start_profile
+    valid = bool(start_profile.NAME.fullmatch(name))
+    exists = valid and config.profile_exists(name)
+    return {"name": _bounded(name, ANSWER_MAX), "valid": valid, "exists": exists,
+            "commands": ["hermes " + " ".join(step) for step in start_profile.commands(name)]
+            if valid and not exists else []}
+
+
+def _profiles(answers: dict) -> dict:
+    """Each profile named in ``answers``, or none when where profiles live cannot be told (a
+    named launch profile, #2944): then nothing is said of them, not that they are missing."""
+    try:
+        return {key: _profile(value) for key, value in answers.items()
+                if key.endswith("_profile")}
+    except config.ConfigError:
+        return {}
+
+
 def setup_view() -> dict:
     """The steps as the terminal has them, the loops here, what the terminal kept from a run
     that stopped, and which step is next. A loop's fixer is read from its own file."""
@@ -67,11 +89,11 @@ def setup_view() -> dict:
              "try": "done" if loops else "next", "review": "done" if loops else "later",
              "fix": "next" if "start" in ways else "blocked" if ways - {""} else
                     "done" if loops else "later"}
+    shown = {key: _bounded(kept[key], ANSWER_MAX) for key in ("repo", "pr", "reviewer_profile")
+             if kept.get(key) and not _CREDENTIAL.search(str(kept[key]))}
     return {"steps": [dict(step, state=state[step["key"]]) for step in wizard_steps.describe()],
             "next": next((key for key in _LADDER if state[key] == "next"), ""), "loops": loops,
-            "kept": {key: _bounded(kept[key], ANSWER_MAX)
-                     for key in ("repo", "pr", "reviewer_profile")
-                     if kept.get(key) and not _CREDENTIAL.search(str(kept[key]))}}
+            "kept": shown, "profiles": _profiles(shown)}
 
 
 def preflight_view() -> dict:
@@ -95,7 +117,8 @@ def command_view(step_key: object, given: object) -> dict:
     with them. ``problems`` says what is wrong with each; the command is "" while any is.
     An answer left out is no problem: the terminal asks for whatever its flags do not give.
     ``terminal`` is what the command will still ask for there: the tokens, which this page
-    never takes."""
+    never takes. ``profiles`` says of each profile named whether Hermes has it, and how it is
+    made when not."""
     asks = _asks(str(step_key or ""))
     if not isinstance(given, dict):
         raise BadRequest("answers must be an object of the step's own keys")
@@ -123,6 +146,6 @@ def command_view(step_key: object, given: object) -> dict:
             answers.update(found)
     # --flag=value: an answer that begins with a dash is still that flag's value (#3283).
     flags = [f"{ask.flag}={shlex.quote(answers[ask.key])}" for ask in asks if ask.key in answers]
-    return {"step": str(step_key), "problems": problems,
+    return {"step": str(step_key), "problems": problems, "profiles": _profiles(answers),
             "command": "" if problems else " ".join(["hermes dk start", *flags]),
             "terminal": [{"question": ask.question, "why": ask.why} for ask in asks if ask.secret]}
