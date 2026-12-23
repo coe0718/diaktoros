@@ -321,7 +321,7 @@ def _attempt(cache: Path, doc: dict, lock: npm.NpmLock, deadline: float, cap: in
         return common.STOPPED
     missing, without = got.missing, got.without
     if head.pending:
-        _hold_until(cache, head.pending)
+        common.hold_until(cache, head.pending)
     if head.full and missing:
         if not head.pending:
             common._discard_new(cache, before)
@@ -345,17 +345,6 @@ def _attempt(cache: Path, doc: dict, lock: npm.NpmLock, deadline: float, cap: in
         reason += f", {len(scripts)} with an install script that does not run"
     return common.Prefetch("npm", common.READY, reason, cache=cache, install=install,
                            scripts=_list(scripts, SCRIPTS_NAMED))
-
-
-def _hold_until(cache: Path, pending: list[threading.Event]) -> None:
-    """Keep the cache generation held until writers a deadline left running have ended."""
-    held = common._Hold(common.hold(cache))
-
-    def wait() -> None:
-        for event in pending:
-            event.wait()
-        held.close()
-    threading.Thread(target=wait, name="npm-prefetch-settle", daemon=True).start()
 
 
 def prefetch_npm(checkout: Path, cache_parent: Path | None, node: Path | None,

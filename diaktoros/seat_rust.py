@@ -113,6 +113,25 @@ def _native_file(line: str, roots: list[Path]) -> Path | None:
     return path if inside and path.is_file() else None
 
 
+def ask(entry: list[str], venv: Path, runtime: Path, node: Path | None, go: Path | None,
+        rust: Path | None):
+    """Run ``entry`` in a sandbox mounted as a turn's is, with an empty checkout. ``stdout`` is
+    text. Raises what ``contained.run`` does."""
+    from . import contained
+    with tempfile.TemporaryDirectory(prefix="dk-seat-") as tmp:
+        base = Path(tmp)
+        for name in ("code", "home", "work"):
+            (base / name).mkdir(mode=0o700)
+        (base / "query.txt").write_text("which tools run here\n")
+        done = contained.run(code=base / "code", home=base / "home", checkout=base / "work",
+                             query=base / "query.txt", venv=Path(venv), runtime=Path(runtime),
+                             rust=rust, node=node, go=go, checkout_writable=False,
+                             timeout=_PROBE_TIMEOUT, entry=entry)
+    if isinstance(done.stdout, bytes):
+        done.stdout = done.stdout.decode(errors="replace")
+    return done
+
+
 def seat_tools(venv: Path, runtime: Path, node: Path | None = None, go: Path | None = None,
                rust: Path | None = None) -> Tools | _Outcome | None:
     """The cargo and rustc a seat runs, as host paths, or why there is no such pair:
@@ -139,20 +158,11 @@ def seat_tools(venv: Path, runtime: Path, node: Path | None = None, go: Path | N
     from . import contained
     native = sys.platform == "darwin"
     try:
-        with tempfile.TemporaryDirectory(prefix="dk-rust-") as tmp:
-            base = Path(tmp)
-            for name in ("code", "home", "work"):
-                (base / name).mkdir(mode=0o700)
-            (base / "query.txt").write_text("which cargo and rustc\n")
-            done = contained.run(code=base / "code", home=base / "home", checkout=base / "work",
-                                 query=base / "query.txt", venv=Path(venv), runtime=Path(runtime),
-                                 rust=rust, node=node, go=go, checkout_writable=False,
-                                 timeout=_PROBE_TIMEOUT,
-                                 entry=["/bin/sh", "-c", _NATIVE_PROBE if native else _SEAT_PROBE])
+        done = ask(["/bin/sh", "-c", _NATIVE_PROBE if native else _SEAT_PROBE], venv, runtime,
+                   node, go, rust)
     except Exception:
         return NO_ANSWER
-    out = done.stdout.decode(errors="replace") if isinstance(done.stdout, bytes) else done.stdout
-    lines = (out or "").splitlines()
+    lines = (done.stdout or "").splitlines()
     if done.returncode == 0 and lines[-1:] == [NO_PAIR]:
         return None
     if done.returncode != 0 or len(lines) != 2:
