@@ -22,20 +22,25 @@ def sweep_while_busy(test, root, *, seconds=90, pause=5, finish=30):
     """Remove one turn's storage, sweeping again for ``seconds`` while macOS keeps its image busy.
 
     macOS can keep an image busy past one cleanup's retries, and the product then rightly retains
-    it for a later sweep (#3345). The last sweep starts when the ``seconds`` are up, so an image
-    that frees at any moment within them is removed (#3370 review, F1). Every disk command ends
-    within ``finish`` seconds after that, a stuck one too (F2). Any other reason, or an image still
-    busy at the last sweep, fails the test."""
+    it for a later sweep (#3345). The last sweep starts when the ``seconds`` are up, and has
+    ``finish`` more for its disk commands. Those of the sweeps before it are cut off when the
+    ``seconds`` are up, so none can take the last one's place or time. An image that frees at any
+    moment within them is therefore removed, and a stuck command can't outlast both (#3370 review,
+    F1 and F2). Any other reason, or an image still busy at the last sweep, fails the test."""
     stop = time.monotonic() + seconds
 
-    def sweep():
-        with native_storage.disk_deadline(stop + finish - time.monotonic()):
-            return native_recovery.recover(root)
-    result = sweep()
-    while (result['status'] == 'retained' and 'Resource busy' in result['reason']
-           and (left := stop - time.monotonic()) > 0):
-        time.sleep(min(pause, left))
-        result = sweep()
+    def sweep(end):
+        with native_storage.disk_deadline(end - time.monotonic()):
+            result = native_recovery.recover(root)
+        why = result['reason'] if result['status'] == 'retained' else ''
+        return result, 'Resource busy' in why, 'timed out' in why or 'disk deadline reached' in why
+    result, busy, cut_off = sweep(stop)
+    while busy and stop - time.monotonic() > pause:
+        time.sleep(pause)
+        result, busy, cut_off = sweep(stop)
+    if busy or cut_off and time.monotonic() >= stop:
+        time.sleep(max(0, stop - time.monotonic()))
+        result = sweep(stop + finish)[0]
     late = time.monotonic() - stop - finish
     test.assertEqual(result, {'root': str(root), 'status': 'removed'})
     test.assertLessEqual(late, 0, f'removed, but past the {seconds} + {finish} seconds allowed')
@@ -63,9 +68,10 @@ class DisposeRetained(unittest.TestCase):
     """``dispose_retained`` with a real receipt and image file, the disk commands simulated."""
     def dispose(self, ejects, each=0, *, frees_at=None, stuck=None):
         """Dispose of a retained turn whose detach attempts answer ``ejects`` in turn, the last
-        one from then on: None, or the error raised. Each takes ``each`` seconds. ``frees_at``:
-        they succeed from that second on instead. ``stuck``: from that attempt on, the product's
-        own detach runs and each disk command hangs until its timeout. ``took``: (detach calls, seconds waited)."""
+        one from then on: None, or the error raised. Each takes ``each`` seconds (or ``each`` in
+        turn, likewise). ``frees_at``: one that starts at that second or later succeeds instead.
+        ``stuck``: from that attempt on, the product's own detach runs and each disk command hangs
+        until its timeout. ``took``: (detach calls, seconds waited)."""
         clock, calls, real = [0.0], [], native_storage.Workspace._detach_owned
 
         def hang(argv, *, timeout, **_kwargs):
@@ -74,11 +80,13 @@ class DisposeRetained(unittest.TestCase):
 
         def detach(_workspace):
             calls.append(clock[0])
+            if frees_at is not None and calls[-1] >= frees_at:
+                return None
             if stuck and len(calls) >= stuck:
                 return real(_workspace)
-            clock[0] += each
+            clock[0] += each if isinstance(each, int) else each[min(len(calls), len(each)) - 1]
             error = ejects[min(len(calls), len(ejects)) - 1]
-            if error is not None and (frees_at is None or clock[0] < frees_at):
+            if error is not None:
                 raise native_storage.StorageError(error)
         commands = SimpleNamespace(run=hang, PIPE=subprocess.PIPE,
                                    TimeoutExpired=subprocess.TimeoutExpired)
@@ -123,11 +131,21 @@ class DisposeRetained(unittest.TestCase):
             self.dispose([self.BUSY], frees_at=90.5)
         self.assertEqual((self.left, self.took), (True, (19, 90.0)))
 
-    def test_the_bound_counts_the_time_the_sweeps_take(self):
-        # None starts past the bound, though it would find the image free.
-        with self.assertRaisesRegex(AssertionError, 'Resource busy'):
-            self.dispose([self.BUSY, None], each=91)
+    def test_a_sweep_that_crosses_the_bound_does_not_replace_the_last_one(self):
+        # It came back busy after the bound, though the image freed within it.
+        self.dispose([self.BUSY], each=(91, 0), frees_at=86)
+        self.assertEqual((self.left, self.took), (False, (2, 91.0)))
+        # The product's own commands are cut off at the bound: the last sweep has all its time.
+        for stuck in (1, 3):
+            with self.subTest(stuck=stuck):
+                self.dispose([self.BUSY], stuck=stuck, frees_at=86)
+                self.assertEqual((self.left, self.took), (False, (stuck + 1, 90.0)))
+        # Another reason is final, whenever it comes.
+        with self.assertRaisesRegex(AssertionError, 'permission denied'):
+            self.dispose(['permission denied', None], each=91)
         self.assertEqual((self.left, self.took), (True, (1, 91.0)))
+
+    def test_the_bound_counts_the_time_the_sweeps_take(self):
         # The last one starts as it ends, however the sweeps before it fell (84 to 86, then 90).
         with self.assertRaisesRegex(AssertionError, 'Resource busy'):
             self.dispose([self.BUSY], each=2)
@@ -144,7 +162,7 @@ class DisposeRetained(unittest.TestCase):
             with self.subTest(stuck=stuck):
                 with self.assertRaisesRegex(AssertionError, 'timed out|disk deadline reached'):
                     self.dispose([self.BUSY], stuck=stuck)
-                self.assertEqual((self.left, self.took), (True, (stuck, 120.0)))
+                self.assertEqual((self.left, self.took), (True, (stuck + 1, 120.0)))
 
     def test_any_other_reason_fails_at_once(self):
         with self.assertRaisesRegex(AssertionError, 'permission denied'):
