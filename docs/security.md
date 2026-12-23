@@ -67,6 +67,17 @@ A head with a `package-lock.json` at its root gets its packages before the turn,
 
 A seat that could not install is told so, and told that it is not by itself a finding.
 
+### Python packages
+
+A head that pins its Python packages gets their wheels before the turn, so a seat can install them with no network:
+
+- **Which file.** The first of `uv.lock`, `poetry.lock` (lock version 2) and `pdm.lock` (lock version 4) at the root. With none of them, the first requirements file that pins anything with `==`: `requirements-dev.txt`, `requirements-test.txt` and their usual spellings, `requirements/dev.txt`, `requirements/test.txt` and the like, then `requirements.txt`.
+- **Which Python.** The one the seat's sandbox runs, which is the Hermes environment's. The host asks a sandbox like the turn's. It must be a standard CPython 3 with its `venv` module. If the project's `requires-python` does not admit it, nothing is fetched and the seat is told so.
+- **What the host does.** It reads the file as data. It asks `pypi.org` for each version's files, picks the wheel that fits, and fetches it from `files.pythonhosted.org` with no credentials. It keeps a wheel only if its hash matches the file's, or PyPI's published one when the file has none. It never uses a URL from the file, never runs pip, and never opens a wheel.
+- **What the seat does.** It runs the one install command its instructions name. That makes a virtual environment in a directory it has just made (a large set of packages goes under the build target, others under `/tmp`), never in one that is already there, and installs into it with `--no-index`, `--require-hashes` and `--only-binary :all:`, then prints how to run Python with it. The project itself is not installed; its source is on the `PYTHONPATH` in that command.
+- **Package by package.** What cannot be served is named to the seat with its reason, and the rest is still served: git, URL, local and editable requirements; other indexes; a requirement not pinned with `==`; a package with only a source distribution, or no wheel for this Python; a hash that does not match; and what passes the prefetch's time limit or the cache's size limit. A package larger than the cache allows is left out, and smaller ones are kept.
+- **Not supported:** a file that is not at one of those places, a requirements file that another one includes, more than 4,000 packages, and the experimental macOS sandbox.
+
 ## Scoped write policy
 
 The Unix socket identifies one host-created `RunScope`: repository, number, head, branch, role and host run metadata. The sandbox cannot supply a replacement URL, token, principal, reviewer or destination. Unknown request fields, wrong roles/operations, oversized frames and invalid payloads are refused. General REST frames are limited to 16 KiB and text bodies to 12 KiB; fixer/issue-fixer manifest frames have a separate 768-KiB ceiling (a diff of up to 512 KiB, base64-encoded).
