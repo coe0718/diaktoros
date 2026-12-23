@@ -9,6 +9,7 @@ import _seat_runs_recorded  # noqa: E402  the faked sandbox runs the recorded to
 import argparse
 import ast
 import functools
+import hashlib
 import io
 import json
 import os
@@ -25,7 +26,9 @@ from diaktoros import (broker, cli, contained, doctor, gh,  # noqa: E402
                          inference_proxy, review_receipt, selftest, selftest_inference,
                          trusted_fetch, trusted_turn)
 from diaktoros.broker import ipc as broker_ipc  # noqa: E402
-from diaktoros.deps import npm_prefetch  # noqa: E402
+from diaktoros import deps  # noqa: E402
+from diaktoros.deps import fetch as deps_fetch, npm_prefetch, wheels  # noqa: E402
+from diaktoros.deps.markers import Target  # noqa: E402
 from diaktoros.doctor import cron_checks, hook_checks  # noqa: E402
 
 HEAD = "c" * 40
@@ -599,6 +602,36 @@ class BuildCheckTests(SelftestBase):
                 self.assertRegex(text, r"✅ build:npm:fetch\b")
                 self.assertRegex(text, said)
                 self.assertEqual(list(calls[-1]["dependency_caches"]), ["npm"])
+                self.assertRegex(calls[-1]["entry"][-1], r"/heads/[0-9a-f]{32}/install$")
+
+    def test_a_python_head_is_installed_as_the_seat_is_told_to(self):
+        # #3202: as for npm; the sandbox is asked which Python it runs, and PyPI for the files.
+        self.head_files = {"requirements.txt": "a==1.0\n"}
+        body = b"a wheel"
+        found = wheels.File("a-1.0-py3-none-any.whl", f"https://{wheels.FILES}/a",
+                            hashlib.sha256(body).hexdigest(), None, len(body))
+
+        def fetched(_url, _integrity, directory, name, **_kwargs):
+            (directory / name).write_bytes(body)
+        calls = []
+
+        def run(rc, **kwargs):
+            if not kwargs["entry"][-1].startswith(contained.PYTHON_MOUNT):
+                return self.fx.contained_run(**kwargs)
+            calls.append(kwargs)
+            return subprocess.CompletedProcess([], rc, "", "ERROR: a is not a valid wheel\n")
+        for rc, said in ((0, r"✅ build:python\b.*the seat can install"),
+                         (1, r"build:python\b.*rc=1\): ERROR: a is not a valid wheel")):
+            with self.subTest(rc=rc), \
+                    mock.patch.object(deps, "seat_python", return_value=Target("3.12.7")), \
+                    mock.patch.object(wheels, "release_files", return_value=(found,)), \
+                    mock.patch.object(deps_fetch, "fetch", side_effect=fetched), \
+                    mock.patch.object(contained, "run", side_effect=functools.partial(run, rc)):
+                status, text = self.run_selftest(pr=7)
+                self.assertEqual(status, 0, text)
+                self.assertRegex(text, r"✅ build:python:fetch\b")
+                self.assertRegex(text, said)
+                self.assertEqual(list(calls[-1]["dependency_caches"]), ["python"])
                 self.assertRegex(calls[-1]["entry"][-1], r"/heads/[0-9a-f]{32}/install$")
 
     def test_prefetched_but_unresolvable_offline_fails(self):

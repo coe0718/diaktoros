@@ -13,21 +13,23 @@ the turn's holds, and ``ledger_text`` and ``seat_note`` say what happened. The p
 ecosystem shares (the outcome, the cache, its byte cap and holds, the bounded run) are in
 ``common``; each ecosystem has its own module (``rust``). ``contained.DEPENDENCY_MOUNTS`` fixes
 where (and only where) an ecosystem's cache is mounted and which environment makes it offline.
-Rust (``rust``) and npm (``npm_prefetch``) are implemented; #669 adds Python.
+Rust (``rust``), npm (``npm_prefetch``) and Python (``python_prefetch``) are implemented.
 """
 from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
 import time
-from . import common, npm_prefetch
+from . import common, npm_prefetch, python_prefetch
+from .interpreter import seat_python
 from . import rust as _rust    # ``rust`` is prepare's toolchain argument
-from ..contained import NPM_MOUNT
+from ..contained import NPM_MOUNT, PYTHON_MOUNT
 from ..seat_rust import seat_tools
 
 LEDGER_MAX = 600               # the run ledger's dependencies line
 
-ECOSYSTEMS = {"rust": _rust.prefetch_rust, "npm": npm_prefetch.prefetch_npm}
+ECOSYSTEMS = {"rust": _rust.prefetch_rust, "npm": npm_prefetch.prefetch_npm,
+              "python": python_prefetch.prefetch_python}
 
 
 def release(results: list[common.Prefetch]) -> None:
@@ -51,8 +53,10 @@ def prepare(checkout: Path, cache_parent: Path | None, rust: Path | None,
     (``seat_tools``): one short sandbox run, and only then. The host fetches with that pair and
     with no other. With a toolchain recorded, any answer that is not a confirmed pair (another
     pair it cannot identify, none that runs, or no answer at all) fetches nothing and says
-    which: a probe that timed out is not permission to assume (#2855 review, F1).
+    which: a probe that timed out is not permission to assume (#2855 review, F1). For a head with
+    Python pins it is asked which Python runs there (``seat_python``), which the wheels must fit.
     """
+    python = seat_python(*seat, rust=rust) if seat and python_prefetch.is_python(checkout) else None
     if seat and _rust._is_rust(checkout):
         asked = seat_tools(*seat, rust=rust)
         if asked:
@@ -62,7 +66,7 @@ def prepare(checkout: Path, cache_parent: Path | None, rust: Path | None,
         else:           # nothing recorded and no confirmed pair, however the question ended:
             rust = None     # NO_TOOLCHAIN, which claims no more than that (#2855 review, F6)
     results, end = [], time.monotonic() + timeout
-    tools = {"rust": rust, "npm": seat[2] if seat else None}      # what each builds with
+    tools = {"rust": rust, "npm": seat[2] if seat else None, "python": python}   # it builds with
     for name, prefetcher in ECOSYSTEMS.items():
         started = time.monotonic()
         try:
@@ -100,7 +104,8 @@ def ledger_text(results: list[common.Prefetch]) -> str:
 
 
 _LABEL = {"rust": ("Rust", "crates", "`cargo build`, `cargo test` and `cargo metadata`"),
-          "npm": ("npm", "packages", "An install, and anything that needs one,")}
+          "npm": ("npm", "packages", "An install, and anything that needs one,"),
+          "python": ("Python", "packages", "An install, and anything that imports one of them,")}
 
 
 def _npm_ready(result: common.Prefetch) -> list[str]:
@@ -119,6 +124,22 @@ def _npm_ready(result: common.Prefetch) -> list[str]:
     return lines
 
 
+def _python_ready(result: common.Prefetch) -> list[str]:
+    """What the seat is told about a head whose Python packages are served, all or some."""
+    folder = f"{PYTHON_MOUNT}/{result.install.rpartition('/')[0]}"
+    lines = [f"- Python: {result.reason.partition(', ')[0]}. Nothing is installed yet. To install "
+             f"them offline, run `sh {PYTHON_MOUNT}/{result.install}` once. It makes a virtual "
+             "environment outside your changes and prints how to run Python with it. The project "
+             "itself is not installed: its source is on the PYTHONPATH that command shows. Any "
+             "other `pip install` will not work: there is no network. If the install fails, read "
+             "pip's error before saying why. The virtual environment is never part of a fix."]
+    if result.not_served:
+        lines.append(f"  Not served: {result.not_served}. The whole list is in "
+                     f"{folder}/not-served.txt. What needs one of these cannot run here: that is "
+                     "the sandbox, not the PR, and not by itself a finding.")
+    return lines
+
+
 def seat_note(results: list[common.Prefetch], role: str) -> str:
     """What the seat is told about building, appended to its query by the host."""
     if not results:
@@ -127,6 +148,9 @@ def seat_note(results: list[common.Prefetch], role: str) -> str:
     for result in results:
         if result.ecosystem == "npm" and result.ready:
             lines += _npm_ready(result)
+            continue
+        if result.ecosystem == "python" and result.ready:
+            lines += _python_ready(result)
             continue
         label, unit, commands = _LABEL.get(result.ecosystem, (result.ecosystem, "dependencies",
                                                              "builds"))

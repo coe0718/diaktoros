@@ -196,7 +196,7 @@ Budgets accept values convertible to integer seconds within range, but use JSON 
 
 A production turn can include:
 
-1. Host dependency prefetch (Rust and npm together), bounded at 300 seconds, before the agent budget starts.
+1. Host dependency prefetch (Rust, npm and Python together), bounded at 300 seconds, before the agent budget starts.
 2. The selected seat budget, passed to Hermes as `--run-budget`.
 3. A 30-second sandbox kill grace after the agent budget.
 4. Up to 600 seconds of broker drain for a write already in flight.
@@ -770,7 +770,7 @@ Set production limits in the environment of the process launching the supervisor
 | `RUSTUP_HOME` | Operator home's `.rustup` | Toolchain discovery input to runtime detection. |
 | `DIAKTOROS_CHECKOUT_SIZE_GIB` | `8`; integer 1–1024 | Writable `/work` tmpfs cap for working seats; also `/target` build tmpfs cap when checkout is read-only. |
 | `DIAKTOROS_SCRATCH_SIZE_GIB` | `2`; integer 1–1024 | `/tmp` tmpfs for scratch, `TMPDIR`, `CARGO_HOME`, and `RUSTUP_HOME`. |
-| `DIAKTOROS_CRATE_CACHE_GIB` | `2`; integer 1–1024 | Per-repository host dependency-cache byte cap, for the Rust crate cache and the npm cache each. Prefetch exceeding it is stopped and its additions removed. |
+| `DIAKTOROS_CRATE_CACHE_GIB` | `2`; integer 1–1024 | Per-repository host dependency-cache byte cap, for the Rust crate cache, the npm cache and the Python cache each. Prefetch exceeding it is stopped and its additions removed; for Python, the packages that fit are kept. |
 | `DIAKTOROS_GATE_BUDGET_S` | `20`; numeric seconds, `0 < value < 600` | Requested webhook gate clock; effective clock also fits the serving gateway script timeout. |
 | `DIAKTOROS_WATCHDOG_BUDGET_S` | `600`; numeric seconds, `0 < value <= 86400` | Watchdog sweep clock. A gate-initiated drain supplies a shorter budget from its remaining time. |
 
