@@ -1040,35 +1040,6 @@ def _scratch(root: Path) -> dict[str, Path]:
     return scratch
 
 
-def _check_npm(report: Report, step: str, results: list, scratch: dict, checkout: Path,
-               settings: dict) -> None:
-    """``build:npm``: the install a seat is told to run, in a turn's sandbox. A failure is a
-    warning: a package.json out of step with its lockfile fails here too, and that is the PR's."""
-    from . import contained, deps
-    npm = next((r for r in results if r.ecosystem == "npm" and r.ready), None)
-    if npm is None:
-        return
-    query = scratch["home"].parent / "npm-query.txt"
-    query.write_text("selftest\n")
-    try:
-        ran = contained.run(**scratch, checkout=checkout, query=query, **_mounts(settings),
-                            entry=["/bin/sh", f"{contained.NPM_MOUNT}/{npm.install}"],
-                            dependency_caches=deps.caches([npm]), timeout=180)
-        rc, errors = ran.returncode, ran.stderr
-    except Exception as exc:
-        rc, errors = None, f"{type(exc).__name__}: {exc}"
-    if rc == 0:
-        report.add(step, "build:npm", PASS, "the seat can install this head's npm packages: "
-                   "offline, with no install scripts, inside the sandbox")
-        return
-    said = [line for line in errors.splitlines() if line.strip()
-            and "complete log of this run" not in line] or ["no output"]
-    report.add(step, "build:npm", WARN,
-               f"the packages were served, but the offline install fails (rc={rc}): {said[0][:200]}",
-               "a package.json out of step with package-lock.json is the PR's own; for anything "
-               "else, check the Node path (`hermes dk setup --node PATH`)")
-
-
 def check_build(report: Report, loop: dict, settings: dict | None, pr: dict | None) -> None:
     """Step 5 (cont.): can the seat build this head? Host prefetch, then offline resolve in bwrap.
 
@@ -1076,7 +1047,7 @@ def check_build(report: Report, loop: dict, settings: dict | None, pr: dict | No
     is told to judge by reading. A prefetch that succeeded but still does not resolve offline in
     the sandbox is a failure — the seat would be told it can build when it cannot.
     """
-    from . import contained, deps, trusted_fetch
+    from . import contained, deps, selftest_installs, trusted_fetch
     from .deps import common
     step = "authorization"
     if settings is None or pr is None:
@@ -1104,7 +1075,7 @@ def check_build(report: Report, loop: dict, settings: dict | None, pr: dict | No
         results = _prefetch(checkout, cache, settings)
         if not results:
             report.add(step, "build:deps", SKIP,
-                       "no Cargo or npm lockfile at the head's root: nothing to prefetch")
+                       "no Cargo, npm or Python lock at the head's root: nothing to prefetch")
             return
         cap = _cache_cap_text()
         for result in results:
@@ -1122,14 +1093,13 @@ def check_build(report: Report, loop: dict, settings: dict | None, pr: dict | No
                            "judges by reading")
         rust = next((r for r in results if r.ecosystem == "rust"), None)
         scratch = _scratch(root)
-        _check_npm(report, step, results, scratch, checkout, settings)
+        selftest_installs.check(report, step, results, scratch, checkout, settings)
         if _no_cargo(rust):
             return deps.release(results)
         query = root / "query.txt"
         query.write_text("selftest\n")
         try:
-            result = contained.run(code=scratch["code"], home=scratch["home"],
-                                   checkout=checkout, query=query, **_mounts(settings),
+            result = contained.run(**scratch, checkout=checkout, query=query, **_mounts(settings),
                                    entry=["/bin/sh", "-c", "cargo metadata --format-version 1 "
                                           "--locked --offline >/dev/null"],
                                    dependency_caches={"rust": rust.cache} if rust.ready else {},

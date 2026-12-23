@@ -54,7 +54,9 @@ LAUNCH_PATH = "/usr/sbin:/usr/bin:/bin"
 # writable scratch ``/tmp/cargo`` (locks, the last-use tracker); only its ``registry`` (index,
 # downloaded ``.crate`` files, unpacked sources) comes from the host.
 NPM_MOUNT = "/opt/npm-deps"            # npm's cache and each head's install (deps.npm_prefetch)
-DEPENDENCY_MOUNTS = {"rust": ("registry", "/tmp/cargo/registry"), "npm": ("served", NPM_MOUNT)}
+PYTHON_MOUNT = "/opt/python-deps"      # wheels and each head's install (deps.python_prefetch)
+DEPENDENCY_MOUNTS = {"rust": ("registry", "/tmp/cargo/registry"), "npm": ("served", NPM_MOUNT),
+                     "python": ("served", PYTHON_MOUNT)}
 # Always set, cache or not: the sandbox has no network either way, and cargo's offline mode turns a
 # resolver's DNS failure into a plain "not available offline" error.
 OFFLINE_ENV = ("CARGO_NET_OFFLINE", "true")

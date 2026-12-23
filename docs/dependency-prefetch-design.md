@@ -1,9 +1,9 @@
 # Dependency prefetch for Node and Python: threat model and decision
 
-Design for #2861, ahead of #669's code. Rust ([`deps/rust.py`](../diaktoros/deps/rust.py)) and npm
-([`deps/npm_prefetch.py`](../diaktoros/deps/npm_prefetch.py), #3200) are built; how npm works today is in
-[Security](security.md#npm-packages). Python is not built yet: a Python seat runs with its runtime
-but without its dependencies.
+Design for #2861, ahead of #669's code. Rust ([`deps/rust.py`](../diaktoros/deps/rust.py)), npm
+([`deps/npm_prefetch.py`](../diaktoros/deps/npm_prefetch.py), #3200) and Python
+([`deps/python_prefetch.py`](../diaktoros/deps/python_prefetch.py), #3202) are built. How they work today is in
+Security, for [npm](security.md#npm-packages) and for [Python](security.md#python-packages).
 
 ## The problem
 
@@ -73,7 +73,8 @@ fail in the sandbox, and the seat is told which packages had scripts it did not 
      `integrity`. The host writes that copy, and the original is put back after the install.
    - **Python.** The host turns the lock into a requirements list with a `--hash` for every
      file. The sandbox runs `pip install --no-index --find-links <cache> --require-hashes
-     --only-binary :all: -r <list>`.
+     --only-binary :all: --no-deps -r <list>`: the list is already complete, and with `--no-deps`
+     a package that could not be served does not stop the others (#3202).
    - A package that needs a script or a source build is reported as not available.
 2. **Install in a second, network-allowed sandbox** with no credentials and no access to the
    host, and hand its output to the turn's sandbox read-only. It covers packages with scripts
@@ -141,8 +142,8 @@ using a local package and no network:
 ## Reading a Python project's pins
 
 [`deps/python_lock.py`](../diaktoros/deps/python_lock.py) reads them, for one Python version and one
-system, and [`deps/wheels.py`](../diaktoros/deps/wheels.py) picks each package's wheel (#3201). Nothing
-uses the result yet; #3202 serves it to the seat.
+system, and [`deps/wheels.py`](../diaktoros/deps/wheels.py) picks each package's wheel (#3201).
+[`deps/python_prefetch.py`](../diaktoros/deps/python_prefetch.py) fetches them and serves them to the seat (#3202).
 
 - **Which file.** The first of `uv.lock`, `poetry.lock` and `pdm.lock` at the repository's root. With
   none of them, the first requirements file that pins anything, tests' and developers' files before
