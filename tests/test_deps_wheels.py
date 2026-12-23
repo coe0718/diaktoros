@@ -173,7 +173,7 @@ class Index(tdf.FetchCase):
     """``release_files`` against the loopback registry."""
 
     def entry(self, name, sha=A, url=None, **more):
-        return {"filename": name, "digests": {"sha256": sha},
+        return {"filename": name, "digests": {"sha256": sha}, "size": 7,
                 "url": url or f"https://files.pythonhosted.org/packages/ab/cd/{'e' * 60}/{name}",
                 **more}
 
@@ -185,10 +185,10 @@ class Index(tdf.FetchCase):
     def test_the_versions_files_are_read_by_name_and_version(self):
         name = "pkg-1.0-py3-none-any.whl"
         [got] = self.ask({"urls": [self.entry(name, requires_python=">=3.8")]})
-        self.assertEqual((got.name, got.sha256, got.requires_python), (name, A, ">=3.8"))
+        self.assertEqual((got.name, got.sha256, got.requires_python, got.size), (name, A, ">=3.8", 7))
         self.assertEqual([path for path, _ in self.registry.seen], ["/pypi/pkg/1.0/json"])
 
-    def test_a_file_elsewhere_or_without_a_sha256_is_left_out(self):
+    def test_a_file_elsewhere_or_without_a_sha256_or_a_size_is_left_out(self):
         good = f"https://files.pythonhosted.org/packages/ab/cd/{'e' * 60}/"
         name = "p-1.whl"
         self.assertEqual(self.ask({"urls": [
@@ -196,7 +196,8 @@ class Index(tdf.FetchCase):
             self.entry(name, url="http" + good[5:] + name), self.entry(name, url=good + "q-1.whl"),
             self.entry(name, url=good + name + "?x"), self.entry("../p", url=good + "../p"),
             self.entry(name, sha="A" * 64), self.entry(name, sha=None),
-            {"filename": name}, {**self.entry(name), "digests": None}]}), ())
+            {"filename": name}, {**self.entry(name), "digests": None},
+            *({**self.entry(name), "size": size} for size in (None, 0, -1, "7", True, 7.0))]}), ())
 
     def test_an_answer_in_another_form_is_a_refusal(self):
         for body in (b"{", b"[]", b"{}", {"urls": None}, {"urls": ["x"]}, {"urls": [None]},

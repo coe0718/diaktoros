@@ -18,6 +18,7 @@ import selectors
 import shutil
 import signal
 import subprocess
+import threading
 import time
 from .. import envnames
 
@@ -50,8 +51,9 @@ class Prefetch:
     boundary: bool = False            # refused by policy (a source the host will not fetch)
     seconds: float = field(default=0.0, compare=False)            # how long the prefetch took
     hold: "_Hold | None" = field(default=None, compare=False, repr=False)  # see ``release``
-    install: str = ""                 # npm: the install script, under its mount
+    install: str = ""                 # npm, Python: the install script, under its mount
     scripts: str = ""                 # npm: the packages whose install scripts do not run
+    not_served: str = ""              # Python: the packages left out, each with its reason
 
     @property
     def ready(self) -> bool:
@@ -130,6 +132,17 @@ def _held(generation: Path) -> bool:
         return True
     finally:
         os.close(fd)
+
+
+def hold_until(cache: Path, pending: list[threading.Event]) -> None:
+    """Keep a cache generation held until writers a deadline left running have ended."""
+    held = _Hold(hold(cache))
+
+    def wait() -> None:
+        for event in pending:
+            event.wait()
+        held.close()
+    threading.Thread(target=wait, name="prefetch-settle", daemon=True).start()
 
 
 def _usage(root: Path) -> int:
