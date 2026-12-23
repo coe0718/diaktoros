@@ -7,6 +7,8 @@
 // Issue dependencies (#1301) are listed from their own GitHub-reading read (never polled), with
 // who waived each removed one, and are declared or waived through that same preview and
 // confirmation. The drawer shows its issue's rows from that cached read and never starts one.
+// Set up (#2967) is the first-run wizard's guide: it reads the steps and builds a command to run
+// in a terminal, takes no token and runs no step.
 // Re-review and drain are refused here: the core binds the confirmed head and queue, but the page's
 // controls for them are not wired yet.
 // Plain ESM, loaded uncompiled: jsx() calls, not JSX syntax, and only the three specifiers the
@@ -1279,6 +1281,144 @@ function Settings() {
   ] }) })
 }
 
+// The first-run wizard's guide (#2967). The page takes no GitHub token, and every step after
+// the host check needs one, so nothing here runs a step: it shows the steps as the terminal
+// has them, where this host is, the host check, and the `hermes dk start` command to run in a
+// terminal. The steps, their order, what is next and every check of an answer are the host's
+// (GET /setup, POST /setup/command); the page holds none of them and adds no field of its own.
+// A secret ask is never an input: it is named as what the terminal will ask for.
+const SETUP_STATES = { check: 'Check any time', done: 'Done', next: 'Next', later: 'Later',
+  blocked: 'Not from here', other: 'The other way in' }
+const SETUP_FIXER = {
+  start: 'This loop only reviews. To give it a fixer, run in a terminal:',
+  setup: 'This loop only reviews, and the wizard cannot tell it from another loop of its repository. To give it a fixer, run in a terminal:',
+  sweep: 'This loop only reviews, and a fixer can be added only to a loop on the sweep. To move it there first, run in a terminal:' }
+const SETUP_ANSWER_MAX = 200
+
+function validateSetup(data) {
+  const object = settingsObject
+  const text = value => typeof value === 'string'
+  const filled = value => typeof value === 'string' && value.length > 0
+  if (!object(data) || !Array.isArray(data.steps) || !Array.isArray(data.loops) || !object(data.kept) ||
+      !text(data.next) || !Object.values(data.kept).every(filled) ||
+      !Object.keys(data.kept).every(key => ['repo', 'pr', 'reviewer_profile'].includes(key))) throw invalidResponse('setup')
+  const keys = new Set()
+  for (const step of data.steps) {
+    if (!object(step) || !filled(step.key) || keys.has(step.key) || !filled(step.title) || !text(step.needs) ||
+        !Object.hasOwn(SETUP_STATES, step.state) || !Array.isArray(step.asks) ||
+        !step.asks.every(ask => object(ask) && filled(ask.key) && filled(ask.question) && text(ask.why) &&
+          typeof ask.secret === 'boolean' && typeof ask.optional === 'boolean')) throw invalidResponse('setup')
+    keys.add(step.key)
+  }
+  // "Next" is said of exactly the step the host names, and of no step when it names none.
+  if ((data.next && !keys.has(data.next)) ||
+      data.steps.some(step => (step.state === 'next') !== (step.key === data.next))) throw invalidResponse('setup')
+  for (const loop of data.loops) {
+    if (!object(loop) || !filled(loop.id) || !text(loop.repo) || typeof loop.fixer !== 'boolean' ||
+        !(loop.fixer ? loop.fixer_way === '' && loop.fixer_command === ''
+          : Object.hasOwn(SETUP_FIXER, loop.fixer_way) && filled(loop.fixer_command) &&
+            loop.fixer_command.startsWith('hermes dk '))) throw invalidResponse('setup')
+  }
+  return data
+}
+
+function validatePreflight(data) {
+  const lines = value => Array.isArray(value) && value.every(item => typeof item === 'string')
+  if (!settingsObject(data) || typeof data.ready !== 'boolean' || !lines(data.runtimes) ||
+      !Array.isArray(data.missing) || data.ready !== (data.missing.length === 0) ||
+      !data.missing.every(item => settingsObject(item) && typeof item.name === 'string' && !!item.name &&
+        typeof item.detail === 'string' && typeof item.fix === 'string')) throw invalidResponse('preflight')
+  return data
+}
+
+// The answer to POST /setup/command for `step`: a command and no problems, or problems and no
+// command. Anything else is not shown: a command beside a problem would be run by mistake.
+function validateCommand(data, step, asked) {
+  if (!settingsObject(data) || data.step !== step || typeof data.command !== 'string' ||
+      !settingsObject(data.problems) || !Array.isArray(data.terminal) ||
+      !Object.entries(data.problems).every(([key, why]) => asked.includes(key) && typeof why === 'string' && !!why) ||
+      !data.terminal.every(item => settingsObject(item) && typeof item.question === 'string' && !!item.question) ||
+      (Object.keys(data.problems).length ? data.command !== '' : !data.command.startsWith('hermes dk start'))) throw invalidResponse('command')
+  return data
+}
+
+function SetupCommand({ text }) {
+  return jsx('code', { className: 'block select-all break-all rounded-md border border-(--ui-stroke-secondary) p-2 font-mono text-xs',
+    children: settingsText(text) })
+}
+
+function Setup() {
+  const query = useQuery({ queryKey: [ID, 'setup'], queryFn: async () => validateSetup(await call('/setup')),
+    staleTime: 60000, refetchOnWindowFocus: false })
+  const state = useViewState(query, false)
+  const [answers, setAnswers] = useState({})
+  const [built, setBuilt] = useState(null)
+  const [hostCheck, setHostCheck] = useState(null)
+  const data = query.data
+  const step = data ? data.steps.find(item => item.key === data.next && item.key === 'try') : null
+  const asks = step ? step.asks.filter(ask => !ask.secret) : []
+  // What the terminal kept from a run that stopped is the starting answer, until one is typed.
+  const value = key => answers[key] ?? data?.kept?.[key] ?? ''
+  const checkHost = () => {
+    setHostCheck({ reading: true })
+    call('/setup/preflight').then(validatePreflight).then(result => setHostCheck({ result }),
+      error => setHostCheck({ error: safeError(error) }))
+  }
+  const build = () => {
+    const given = Object.fromEntries(asks.map(ask => [ask.key, value(ask.key).trim()]).filter(([, text]) => text))
+    setBuilt({ reading: true })
+    call('/setup/command', { method: 'POST', body: { step: step.key, answers: given } })
+      .then(result => validateCommand(result, step.key, asks.map(ask => ask.key)))
+      .then(result => setBuilt({ result }), error => setBuilt({ error: safeError(error) }))
+  }
+  return jsx(Section, { title: 'Set up', children: jsxs('div', { className: 'flex min-w-0 flex-col gap-4', children: [
+    jsx(Muted, { text: 'The first-run wizard, as hermes dk start runs it in a terminal. This page takes no GitHub token and runs no step: it shows where this host is and the command to run. The terminal asks for each token and shows it to no one.' }),
+    jsx(QueryStatus, { query, state, label: 'Set up' }),
+    !data ? null : jsxs('div', { className: 'flex min-w-0 flex-col gap-4', children: [
+      jsx('ol', { className: 'm-0 flex list-none flex-col gap-2 p-0', children: data.steps.map(item =>
+        jsxs('li', { className: 'min-w-0 rounded-md border border-(--ui-stroke-secondary) p-3', children: [
+          jsxs('div', { className: 'flex flex-wrap items-start gap-2', children: [
+            jsx('h3', { className: 'min-w-0 flex-1 break-words text-sm font-medium', children: settingsText(item.title) }),
+            jsx(Badge, { size: 'xs', variant: item.state === 'next' ? 'warn' : 'muted', children: SETUP_STATES[item.state] })] }),
+          item.needs ? jsx('p', { className: 'my-1 break-words text-xs text-(--ui-text-secondary)', children: 'Needs ' + settingsText(item.needs) }) : null
+        ] }, item.key)) }),
+      jsxs('div', { className: 'flex min-w-0 flex-col gap-2', children: [
+        jsxs('div', { className: 'flex flex-wrap items-center gap-2', children: [
+          jsx(Button, { size: 'xs', variant: 'ghost', disabled: !!hostCheck?.reading, onClick: checkHost,
+            children: hostCheck?.reading ? 'Checking…' : 'Check this host' }),
+          jsx(Button, { size: 'xs', variant: 'ghost', disabled: query.isFetching, onClick: () => query.refetch(),
+            children: query.isFetching ? 'Reading…' : 'Check again' })] }),
+        hostCheck?.error ? jsx('div', { role: 'alert', className: 'text-xs', children: 'Host check not read. ' + hostCheck.error }) : null,
+        hostCheck?.result?.ready ? jsxs('div', { role: 'status', className: 'flex flex-col gap-1 text-xs', children: [
+          'This host can run a sandboxed turn.', ...hostCheck.result.runtimes.map((line, i) => jsx(Muted, { text: settingsText(line) }, i))] }) : null,
+        hostCheck?.result && !hostCheck.result.ready ? jsxs('div', { role: 'alert', className: 'flex flex-col gap-2 text-xs', children: [
+          'This host cannot run a sandboxed turn yet. Missing:',
+          ...hostCheck.result.missing.map((item, i) => jsxs('div', { className: 'flex flex-col gap-1', children: [
+            settingsText(item.name) + ': ' + settingsText(item.detail),
+            item.fix ? jsx(Muted, { text: 'Fix: ' + settingsText(item.fix) }) : null] }, i))] }) : null] }),
+      data.loops.filter(loop => !loop.fixer).map(loop => jsxs('div', { className: 'flex min-w-0 flex-col gap-2 text-xs', children: [
+        settingsText(loop.id) + (loop.repo ? ' · ' + settingsText(loop.repo) : '') + ': ' + SETUP_FIXER[loop.fixer_way],
+        jsx(SetupCommand, { text: loop.fixer_command })] }, loop.id)),
+      !step ? null : jsxs('div', { className: 'flex min-w-0 flex-col gap-3', children: [
+        jsx('h3', { className: 'text-sm font-medium', children: 'Next: ' + settingsText(step.title) }),
+        ...asks.map(ask => jsx('label', { className: 'flex min-w-0 max-w-lg flex-col gap-1 text-xs', children: jsxs('span', { className: 'flex flex-col gap-1', children: [
+          settingsText(ask.question) + (ask.optional ? ' · optional' : ''),
+          jsx(Input, { 'aria-label': ask.question, value: value(ask.key), maxLength: SETUP_ANSWER_MAX, disabled: !!built?.reading,
+            onChange: e => { setBuilt(null); setAnswers(old => ({ ...old, [ask.key]: e.target.value })) } }),
+          ask.why ? jsx(Muted, { text: settingsText(ask.why) }) : null,
+          built?.result?.problems?.[ask.key] ? jsx('span', { role: 'alert', children: settingsText(built.result.problems[ask.key]) }) : null] }) }, ask.key)),
+        ...step.asks.filter(ask => ask.secret).map(ask => jsx(Muted, { text: settingsText(ask.question) + ': asked in the terminal, never here.' }, ask.key)),
+        jsx('div', { children: jsx(Button, { size: 'xs', variant: 'ghost', disabled: !!built?.reading, onClick: build,
+          children: built?.reading ? 'Checking…' : 'Show the command' }) }),
+        built?.error ? jsx('div', { role: 'alert', className: 'text-xs', children: 'Command not built. ' + built.error }) : null,
+        built?.result?.command ? jsxs('div', { role: 'status', className: 'flex min-w-0 flex-col gap-2 text-xs', children: [
+          'Run this in a terminal. It asks for anything left out, and for: ' +
+            (built.result.terminal.map(item => settingsText(item.question)).join('; ') || 'nothing more') + '.',
+          jsx(SetupCommand, { text: built.result.command })] }) : null] })
+    ] })
+  ] }) })
+}
+
 // Local records are intentionally not live policy/CI verdicts. Validate every nested row
 // before caching; unavailable placeholders can never masquerade as verified empty history.
 function validateRecords(data, loop) {
@@ -2122,7 +2262,7 @@ function Page() {
     className: 'flex flex-col gap-4',
     children: [jsx(QueryStatus, { query: loops, state: loopsState, label: 'Configured loops' }),
       unreadableBlock,
-      loopsState === 'verified-empty' ? jsx(Muted, { text: 'No loops configured. Run: hermes dk setup, in a terminal.' }) : null]
+      loopsState === 'verified-empty' ? jsx(Muted, { text: 'No loops configured. Set up, below, shows the first step; or run: hermes dk start, in a terminal.' }) : null]
   })
   else body = jsxs('div', {
     className: 'flex flex-col gap-5',
@@ -2178,6 +2318,7 @@ function Page() {
       jsx(Dependencies, { loop, known: list.some(item => item.id === loop) }),
       jsx(Records, { loop, known: list.some(item => item.id === loop) }),
       jsx(Settings, {}),
+      jsx(Setup, {}),
       retryDialog,
       openPr && openPr.loop === loop
         ? jsx(Drawer, { loop, pr: openPr.pr, onClose: () => setOpenPr(null) }, 'drawer-' + openPr.loop + '-' + openPr.pr)
