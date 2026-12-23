@@ -4246,3 +4246,68 @@ test('setup: Check again asks the host again about the boxes, so a profile made 
   assert.match(text, /Command not built\. Backend read failed\./)
   assert.deepEqual(setupCode(h), [])
 })
+
+test('setup: a profile\'s status is never said from an answer older than the question in flight, or after it failed', async () => {
+  // Review of #3373, F3, third round: while the re-check was out, and after it failed, the page
+  // fell back to the older read and went on saying the profile was missing, with its commands.
+  const commands = ['hermes -p default profile create rev', 'hermes -p rev model']
+  const missing = { name: 'rev', valid: true, exists: false, commands }
+  const kept = () => setupFixture({ kept: { repo: 'acme/widgets', reviewer_profile: 'rev' }, profiles: { reviewer_profile: missing } })
+  const stale = /no profile named rev|Hermes has a profile named rev/
+  const h = await harness()
+  h.queries.setup = h.good(kept())
+  assert.match(h.text(h.render('page')), /Hermes has no profile named rev yet\./)
+  // Check again, and the host's answer about the boxes has not come back yet.
+  let settle
+  h.respond(new Promise(resolve => { settle = resolve }))
+  setupButton(h, 'Check again').props.onClick()
+  let text = h.text(h.tree())
+  assert.match(text, /Checking whether Hermes has this profile…/)
+  assert.doesNotMatch(text, stale)
+  assert.deepEqual(setupCode(h), [], 'the create commands are not offered while the check is out')
+  // It fails: said, and still nothing from the older read.
+  h.readFails('/setup/command', new Error('503'))
+  settle(Promise.reject(new Error('503')))
+  await setupSettle()
+  text = h.text(h.tree())
+  assert.match(text, /Whether Hermes has this profile was not checked\. Check again\./)
+  assert.match(text, /Command not built\. Backend read failed\./)
+  assert.doesNotMatch(text, stale)
+  assert.deepEqual(setupCode(h), [])
+  // The read of what the terminal kept speaks only when it is neither in flight nor failed.
+  for (const [change, said] of [[{ isFetching: true }, /Checking whether Hermes has this profile…/],
+    [{ isError: true, error: new Error('offline') }, /Whether Hermes has this profile was not checked\./],
+    [{ isError: true, error: new Error('offline'), isFetching: true }, /Checking whether Hermes has this profile…/]]) {
+    const read = await harness()
+    read.queries.setup = { ...read.good(kept()), ...change }
+    text = read.text(read.render('page'))
+    assert.match(text, said)
+    assert.doesNotMatch(text, stale)
+    assert.deepEqual(setupCode(read), [])
+  }
+  // The status line's own retry, shown when the read failed, re-checks the boxes as Check again does.
+  const retried = await harness()
+  retried.queries.setup = { ...retried.good(kept()), isError: true, error: new Error('offline') }
+  retried.render('page')
+  retried.respond({ step: 'try', problems: {}, terminal: [], command: 'hermes dk start --repo=acme/widgets --reviewer-profile=rev',
+    profiles: { reviewer_profile: { ...missing, exists: true, commands: [] } } })
+  const retry = retried.buttons(retried.tree()).filter(b => b.props.children === 'Retry' || b.props.children === 'Refresh')
+  assert.equal(retry.length, 1)
+  retry[0].props.onClick()
+  await setupSettle()
+  assert.equal(retried.setupCalls.length, 1)
+  assert.match(retried.text(retried.tree()), /Hermes has a profile named rev\./)
+  // A box that names no profile, or another than the one kept, says nothing of either kind.
+  const other = await harness()
+  other.queries.setup = { ...other.good(kept()), isFetching: true }
+  other.render('page')
+  setupInputs(other)[2].props.onChange({ target: { value: 'someone-else' } })
+  assert.doesNotMatch(other.text(other.tree()), /Checking whether Hermes|was not checked|profile named/)
+  setupInputs(other)[2].props.onChange({ target: { value: '' } })
+  assert.doesNotMatch(other.text(other.tree()), /Checking whether Hermes|was not checked|profile named/)
+  // Nor does an empty profile box while a command for the other boxes is out, or after it failed.
+  other.respond(new Promise(() => {}))
+  setupButton(other, 'Show the command').props.onClick()
+  assert.ok(setupButton(other, 'Checking…'))
+  assert.doesNotMatch(other.text(other.tree()), /Checking whether Hermes|was not checked/)
+})

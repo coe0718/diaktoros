@@ -1417,13 +1417,25 @@ function Setup() {
     Promise.resolve().then(() => globalThis.navigator.clipboard.writeText(text))
       .then(() => setCopied({ text, ok: true }), () => setCopied({ text, ok: false }))
   }
-  // The profile a box names: the host's answer about what is typed, or about what was kept
-  // while the box still holds it.
-  const profile = key => shown?.result?.profiles?.[key] ||
-    (data?.profiles?.[key]?.name === given[key] ? data.profiles[key] : null)
+  // Whether Hermes has the profile a box names has one source at a time, and is never said from
+  // an answer older than the question in flight. Once the host has been asked about the boxes
+  // as they are, only that request speaks: its answer, "checking" while it is out, "not
+  // checked" when it failed. Before that, the read of what the terminal kept speaks for a box
+  // that still holds the kept name, and only while that read is neither in flight nor failed.
+  // { profile } is a status to show; { checking } and { failed } say there is none.
+  const profileOf = key => {
+    if (!key.endsWith('_profile') || !given[key]) return null
+    if (shown) {
+      return shown.reading ? { checking: true } : shown.error ? { failed: true }
+        : shown.result.profiles[key] ? { profile: shown.result.profiles[key] } : null
+    }
+    if (data?.profiles?.[key]?.name !== given[key]) return null
+    return query.isFetching ? { checking: true } : query.isError ? { failed: true } : { profile: data.profiles[key] }
+  }
   return jsx(Section, { title: 'Set up', children: jsxs('div', { className: 'flex min-w-0 flex-col gap-4', children: [
     jsx(Muted, { text: 'The first-run wizard, as hermes dk start runs it in a terminal. This page takes no GitHub token and runs no step: it shows where this host is and the command to run. The terminal asks for each token and shows it to no one.' }),
-    jsx(QueryStatus, { query, state, label: 'Set up' }),
+    // The status line's own retry re-checks the same way Check again does.
+    jsx(QueryStatus, { query: { ...query, refetch: recheck }, state, label: 'Set up' }),
     !data ? null : jsxs('div', { className: 'flex min-w-0 flex-col gap-4', children: [
       jsx('ol', { className: 'm-0 flex list-none flex-col gap-2 p-0', children: data.steps.map(item =>
         jsxs('li', { className: 'min-w-0 rounded-md border border-(--ui-stroke-secondary) p-3', children: [
@@ -1457,7 +1469,9 @@ function Setup() {
             onChange: e => setAnswers(old => ({ ...old, [ask.key]: e.target.value })) }),
           ask.why ? jsx(Muted, { text: settingsText(ask.why) }) : null,
           shown?.result?.problems?.[ask.key] ? jsx('span', { role: 'alert', children: settingsText(shown.result.problems[ask.key]) }) : null,
-          profile(ask.key) ? jsx(SetupProfile, { profile: profile(ask.key), copied, onCopy }) : null] }) }, ask.key)),
+          profileOf(ask.key)?.profile ? jsx(SetupProfile, { profile: profileOf(ask.key).profile, copied, onCopy }) : null,
+          profileOf(ask.key)?.checking ? jsx('span', { role: 'status', children: 'Checking whether Hermes has this profile…' }) : null,
+          profileOf(ask.key)?.failed ? jsx('span', { role: 'alert', children: 'Whether Hermes has this profile was not checked. Check again.' }) : null] }) }, ask.key)),
         ...step.asks.filter(ask => ask.secret).map(ask => jsx(Muted, { text: settingsText(ask.question) + ': asked in the terminal, never here.' }, ask.key)),
         jsx('div', { children: jsx(Button, { size: 'xs', variant: 'ghost', disabled: !!shown?.reading, onClick: build,
           children: shown?.reading ? 'Checking…' : 'Show the command' }) }),
