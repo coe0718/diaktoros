@@ -58,28 +58,36 @@ class Broker(Base):
         self.loop["kind_labels"] = True
         self.on_pr, self.in_repo = [], list(EVERY)
         self.label_writes, self.read_fails, self.write = [], False, "ok"
-        self.logged, self.comments, self.label_reads = [], [], 0
+        self.logged, self.comments, self.race = [], [], None
         for patch in (mock.patch.object(gh, "labels_read", side_effect=self.labels_read),
                       mock.patch.object(kind_label, "log", side_effect=self.logged.append)):
             patch.start()
             self.addCleanup(patch.stop)
 
+    def arrives(self, when):
+        """The moment ``when``: a person's label comes now, if ``race`` says so."""
+        if self.race and self.race[0] == when:
+            self.on_pr = [self.race[1]]
+
     def labels_read(self, loop):
+        self.arrives("repository read")
         if self.in_repo is None:
             return None, "HTTP 500"
         return [{"name": name} for name in self.in_repo], ""
 
     def api(self, loop, path, method="GET", body=None, login=None):
+        if method == "POST" and "/reviews" in path:
+            self.arrives("review")
         if path == COMMENTS:
             self.comments.append((login, body["body"]))
             return None if self.write == "refused" else {"id": 5}
         if path.partition("?")[0] != LABELS:
             return super().api(loop, path, method, body, login)
         if method == "GET":
-            self.label_reads += 1
             if isinstance(self.read_fails, BaseException):
                 raise self.read_fails
             return None if self.read_fails else [{"name": name} for name in self.on_pr]
+        self.arrives("write")
         self.label_writes.append((login, body, len(self.posts)))
         if self.write == "budget":
             raise gh.GateBudgetExceeded("POST")
@@ -143,7 +151,8 @@ class Broker(Base):
                 self.assertEqual(said is None, counted == kind)
                 if said:
                     self.assertIn(f"calls this pull request `{kind}`, and its label says {said}. "
-                                  "The host never changes a kind label", body)
+                                  "The host never removes a kind label", body)
+        gh.labels_read.assert_not_called()      # nothing to add: the repository's are not read
 
     def test_a_review_that_names_no_kind_is_refused_and_can_be_sent_again(self):
         server = self.start(broker_ipc.RunScope(REPO, 7, HEAD, "reviewer", "fix-7"))
@@ -188,28 +197,23 @@ class Broker(Base):
                 self.assertIn(said, " ".join(self.logged))
         self.assertEqual(self.audited()[-1], "labels_failed")
 
-    def test_a_label_that_comes_while_the_review_is_posted_stands_and_is_told(self):
-        # Before the label is written, and between the last read and the write (#3369 review, F3).
-        for when in ("before the host's read", "before the host's write"):
+    def racing(self, theirs, when):
+        """A review during which a person labels the pull request ``theirs``: while it is posted,
+        while the host reads the repository's labels, or as the host's own write arrives."""
+        self.on_pr, self.comments, self.label_writes = [], [], []
+        self.posts.clear()
+        self.race = (when, theirs)
+        _, got = self.review()
+        self.race = None
+        self.assertTrue(got["ok"], got)
+        self.assertNotIn("**Kind:**", self.posts[0]["body"])
+
+    def test_a_label_that_comes_before_the_hosts_last_read_stops_its_write_and_is_told(self):
+        for when in ("review", "repository read"):                  # #3369 review, F3 and F6
             for theirs, told in (("enhancement", True), ("bug", False)):
                 with self.subTest(when=when, theirs=theirs):
-                    self.on_pr, self.comments, self.label_writes, self.label_reads = [], [], [], 0
-                    self.posts.clear()
-                    real = self.labels_read if when.endswith("write") else super().api
-
-                    def then(*args, real=real, theirs=theirs, when=when):
-                        if when.endswith("write") or (args[2:3] == ("POST",) and "/reviews" in args[1]):
-                            self.on_pr = [theirs]
-                        return real(*args)
-                    name = "labels_read" if when.endswith("write") else None
-                    patch = (mock.patch.object(gh, name, side_effect=then) if name else
-                             mock.patch.object(Base, "api", lambda _self, *args: then(*args)))
-                    with patch:
-                        _, got = self.review()
-                    self.assertTrue(got["ok"], got)
-                    self.assertIn(theirs, self.on_pr)
-                    self.assertNotIn("**Kind:**", self.posts[0]["body"])
-                    self.assertEqual(len(self.label_writes), int(when.endswith("write")))
+                    self.racing(theirs, when)
+                    self.assertEqual((self.on_pr, self.label_writes), ([theirs], []))
                     self.assertEqual(len(self.comments), int(told))
                     if told:
                         login, text = self.comments[0]
@@ -217,6 +221,21 @@ class Broker(Base):
                         self.assertIn("calls this pull request `fix`, and its label says "
                                       "`enhancement`", text)
                         self.assertEqual(self.audited()[-1], "comment")
+
+    def test_a_label_that_comes_as_the_host_writes_stands_beside_its_own_and_is_told(self):
+        # GitHub has no "add only if none": the maintainer accepted this gap on #3194. Neither
+        # label is removed, and it is said whichever of the two the release notes would count.
+        for theirs in ("enhancement", "documentation"):
+            with self.subTest(theirs):
+                self.racing(theirs, "write")
+                self.assertEqual(self.on_pr, [theirs, "Bug"])
+                self.assertEqual((len(self.label_writes), len(self.comments)), (1, 1))
+                self.assertIn(f"calls this pull request `fix`, and the host labelled it `Bug`. "
+                              f"`{theirs}` was added at the same moment, so it has both.",
+                              self.comments[0][1])
+                self.assertEqual(self.audited()[-2:], ["labels", "comment"])
+        self.racing("P2", "write")                                  # not a kind: nothing to say
+        self.assertEqual((self.on_pr, self.comments), (["P2", "Bug"], []))
 
     def test_a_comment_that_is_refused_is_logged_and_the_review_stands(self):
         with mock.patch.object(kind_label, "note", return_value=""):

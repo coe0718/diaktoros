@@ -10,6 +10,11 @@ request it adds the reviewer's, once the review is confirmed. With one that says
 leaves it, and the posted review says so, for a person to decide. One a person adds while the review
 is being posted is told in a comment instead.
 
+**None means none at the host's last read, right before it writes.** GitHub can't add a label only if
+there is none, so one a person adds between that read and the write stands beside the host's. The
+gap is accepted (maintainer decision of 2026-12-23 on #3194): the host doesn't take its own back
+either, and says in a comment that there are two.
+
 **The model names a kind, never a label.** Which label that is comes from ``LABELS``, and only one
 the repository already has is used: the host creates none. A label that can't be read or written
 is logged and audited, and never stops or undoes the review.
@@ -74,7 +79,19 @@ def disagreement(labels, kind: str) -> str:
     if not said or (read := min(said, key=release_notes_entry._PICK.index)) == kind:
         return ""
     return (f"**Kind:** the reviewer calls this pull request `{kind}`, and its label says "
-            f"`{said[read]}`. The host never changes a kind label: a person decides.")
+            f"`{said[read]}`. The host never removes a kind label: a person decides.")
+
+
+def _both(labels, kind: str) -> str:
+    """What to say when the host has labelled the pull request ``kind`` and another kind's label
+    is there too, or "": a person added it between the host's last read and its write."""
+    said = _saying(_names(labels))
+    others = ", ".join(f"`{name}`" for theirs, name in said.items() if theirs != kind)
+    if not others:
+        return ""
+    return (f"**Kind:** the reviewer calls this pull request `{kind}`, and the host labelled it "
+            f"`{said[kind]}`. {others} was added at the same moment, so it has both. The host "
+            "never removes a kind label: a person decides.")
 
 
 def _labels(loop: dict, number: int) -> list:
@@ -100,8 +117,8 @@ def add(loop: dict, *, number: int, head: str, branch: str, kind: str, login: st
         said: bool) -> None:
     """Label the pull request with ``kind``, as the reviewer whose review is confirmed, unless it
     has a kind label. ``said``: the review already told of a disagreement. One that came up since
-    (a person labelled it while the review was posted) is told in a comment. Never raises: the
-    review stands."""
+    (a person labelled it while the review was posted) is told in a comment, and so is another
+    kind's label beside the host's own. Never raises: the review stands."""
     from . import broker
 
     def audit(operation: str) -> None:
@@ -110,10 +127,11 @@ def add(loop: dict, *, number: int, head: str, branch: str, kind: str, login: st
         except Exception as exc:  # noqa: BLE001 - what was written stands
             log(f"PR #{number}: the audit line for its kind label was not written: {exc}")
     try:
-        labels = _labels(loop, number)
+        labels, wrote = _labels(loop, number), False
         if not _saying(_names(labels)):
-            labels = _write(loop, number, kind, login, audit)
-        if not said and (text := disagreement(labels, kind)):
+            labels, wrote = _write(loop, number, kind, login, audit)
+        text = _both(labels, kind) if wrote else "" if said else disagreement(labels, kind)
+        if text:
             result, why = broker._write(
                 loop, f"/repos/{loop['repo']}/issues/{number}/comments", method="POST",
                 body={"body": broker._signed(loop, text, "reviewer", head)}, login=login)
@@ -124,9 +142,9 @@ def add(loop: dict, *, number: int, head: str, branch: str, kind: str, login: st
         log(f"PR #{number}, which its reviewer calls {kind}: {type(exc).__name__}: {exc}")
 
 
-def _write(loop: dict, number: int, kind: str, login: str, audit) -> list:
-    """Add the label; the pull request's labels as GitHub's answer has them, or none when the
-    repository has no label for ``kind``."""
+def _write(loop: dict, number: int, kind: str, login: str, audit) -> tuple[list, bool]:
+    """Add the label, unless the pull request has a kind label by now. ``(its labels, whether the
+    host added one)``: as GitHub's answer to the write has them, or as last read."""
     from . import broker
     have, why = gh.labels_read(loop)
     if have is None:
@@ -136,7 +154,10 @@ def _write(loop: dict, number: int, kind: str, login: str, audit) -> list:
     if label is None:
         log(f"PR #{number} not labelled {kind}: the repository has no "
             f"{' or '.join(LABELS[kind])} label")
-        return []
+        return [], False
+    # Again, with nothing between this read and the write (#3369 review, F6).
+    if _saying(_names(labels := _labels(loop, number))):
+        return labels, False
     done = False
     try:
         result, why = broker._write(loop, f"/repos/{loop['repo']}/issues/{number}/labels",
@@ -147,4 +168,4 @@ def _write(loop: dict, number: int, kind: str, login: str, audit) -> list:
         audit("labels" if done else "labels_failed")
     if not done:
         raise RuntimeError(f"not labelled: {why or 'GitHub did not keep the label'}")
-    return result
+    return result, True
