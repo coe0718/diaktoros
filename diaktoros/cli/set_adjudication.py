@@ -192,25 +192,30 @@ def _write_on(plan: dict, path, seen: bytes | None) -> int:
     as one change, put back if any of it fails. ``seen``: the config file the plan was built
     from, when the change is bound to it; the file must still be those bytes."""
     updated, old_route, route = plan["updated"], plan["old_route"], plan["route"]
-    previous_config = path.read_bytes()
-    if seen is not None and previous_config != seen:
-        print(f"refused: [{updated['id']}] was changed by something else while this was being "
-              "made, outside the lock; nothing written")
-        return 2
-    previous_routes = {name: routes.route(name) for name in {route, *([old_route] if old_route else [])}}
-    try:
-        cli_common._write_config_locked(updated)
-        cli_common._install_routes(updated, roles=("adjudicator",))
-        route_intent.record_live(updated, [route])
-    except Exception as exc:
-        try:
-            routes.restore_entries(previous_routes)
-            cli_common._restore_config_locked(path, previous_config)
-        except Exception as rollback_exc:
-            print(f"ROLLBACK FAILED: {rollback_exc} — inspect {path} and route {route}")
+    # Both callers hold the rebind lock already; taking it again here (it nests) keeps what a
+    # rollback restores, the registry write and its record under it whoever calls, which
+    # test_route_rebind and test_route_rebind_rollback hold every rebinder to.
+    with route_rebind.rebinding(updated):
+        previous_config = path.read_bytes()
+        if seen is not None and previous_config != seen:
+            print(f"refused: [{updated['id']}] was changed by something else while this was "
+                  "being made, outside the lock; nothing written")
             return 2
-        print(f"adjudication install FAILED: {exc}; config and route restored")
-        return 2
+        previous_routes = {name: routes.route(name)
+                           for name in {route, *([old_route] if old_route else [])}}
+        try:
+            cli_common._write_config_locked(updated)
+            cli_common._install_routes(updated, roles=("adjudicator",))
+            route_intent.record_live(updated, [route])
+        except Exception as exc:
+            try:
+                routes.restore_entries(previous_routes)
+                cli_common._restore_config_locked(path, previous_config)
+            except Exception as rollback_exc:
+                print(f"ROLLBACK FAILED: {rollback_exc} — inspect {path} and route {route}")
+                return 2
+            print(f"adjudication install FAILED: {exc}; config and route restored")
+            return 2
     return 0
 
 
