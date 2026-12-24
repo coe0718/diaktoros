@@ -2,7 +2,6 @@
 the Hermes main scan to it (.github/scripts/plugin_guard.py --reviewed), with a stand-in scanner."""
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 
-import hashlib
 import json
 import re
 import subprocess
@@ -30,18 +29,32 @@ def should_allow_plugin_install(result, force=False):
 '''
 
 
-FILES = {"pkg/a.py": "import os\n\n\n    open('/proc/self/fd/3')\nx = 1\n",
-         "pkg/b.py": "\n".join(["#"] * 6 + ["say('sudo one')", "#", "say('sudo two')", "say('sudo one')"]) + "\n"}
+A_PY = """import os
 
 
-def sha(text: str) -> str:
-    return hashlib.sha256(text.strip().encode()).hexdigest()[:16]
+def probe(fd):
+    if os.environ.get("CHECK"):
+        return open('/proc/self/fd/3')
+    return None
+
+
+def other():
+    return 1
+"""
+B_PY = "ADVICE = ('sudo one',\n          'sudo two')\n\n\nclass Seat:\n    x = 1\n\n    def say(self):\n        return 'sudo three'\n"
+FILES = {"pkg/a.py": A_PY, "pkg/b.py": B_PY, "run.sh": "#!/bin/sh\nset -e\nsudo true\n"}
+sys.path.insert(0, str(GUARD.parent))
+
+
+def sha(text: str, name: str, line: int) -> str:
+    from plugin_guard import context
+    return context(text, name, line)[0]
 
 
 def item(pattern_id: str, file: str, line: int, reason: str, files: dict = FILES) -> dict:
-    """A reviewed item for the line that is at ``line`` of ``file`` in ``files``."""
+    """A reviewed item for the finding at ``line`` of ``file`` as it is in ``files``."""
     return {"pattern_id": pattern_id, "file": file, "reason": reason,
-            "line_sha256": sha(files[file].splitlines()[line - 1])}
+            "context_sha256": sha(files[file], file, line)}
 
 
 def run(found: list, listed: list | None, files: dict = FILES) -> tuple[int, str]:
@@ -62,59 +75,100 @@ def run(found: list, listed: list | None, files: dict = FILES) -> tuple[int, str
         return done.returncode, done.stdout + done.stderr
 
 
-A = item("proc_access", "pkg/a.py", 4, 'reads "its own" fd')
-B7, B9 = item("sudo_usage", "pkg/b.py", 7, "advice"), item("sudo_usage", "pkg/b.py", 9, "advice")
-FOUND = [["sudo_usage", "pkg/b.py", 9], ["proc_access", "pkg/a.py", 4], ["sudo_usage", "pkg/b.py", 7]]
+A = item("proc_access", "pkg/a.py", 6, 'reads "its own" fd')
+B1, B2 = item("sudo_usage", "pkg/b.py", 1, "advice"), item("sudo_usage", "pkg/b.py", 2, "advice")
+FOUND = [["sudo_usage", "pkg/b.py", 2], ["proc_access", "pkg/a.py", 6], ["sudo_usage", "pkg/b.py", 1]]
+LISTED = [A, B1, B2]
+
+
+class Context(unittest.TestCase):
+    def test_what_a_finding_sits_in(self):
+        from plugin_guard import context
+        self.assertEqual([context(A_PY, "pkg/a.py", n)[1] for n in (4, 6, 7)], ["probe, lines 4-7"] * 3)
+        self.assertEqual(context(A_PY, "pkg/a.py", 11)[1], "other, lines 10-11")
+        self.assertEqual(context(B_PY, "pkg/b.py", 2)[1], "Assign, lines 1-2")
+        self.assertEqual(context(B_PY, "pkg/b.py", 9)[1], "say, lines 8-9")          # in a class: the method
+        self.assertEqual(context(B_PY, "pkg/b.py", 6)[1], "Assign, lines 6-6")
+        self.assertEqual(context(A_PY, "pkg/a.py", 2)[1], "the whole file, lines 1-11")     # between statements
+        self.assertEqual(context("sudo x\ny\n", "run.sh", 1)[1], "the whole file, lines 1-2")
+        self.assertEqual(context("def (:\n", "bad.py", 1)[1], "the whole file, lines 1-1")
+        decorated = "import f\n\n\n@f.g\ndef h():\n    return 1\n"
+        self.assertEqual(context(decorated, "d.py", 6)[1], "h, lines 4-6")
+        self.assertNotEqual(context(decorated, "d.py", 6)[0], context(decorated.replace("@f.g", "@f.k"), "d.py", 6)[0])
+        self.assertEqual(B1["context_sha256"], B2["context_sha256"])
+        self.assertRegex(A["context_sha256"], r"\A[0-9a-f]{16}\Z")
 
 
 class Reviewed(unittest.TestCase):
     def test_a_scan_that_finds_exactly_the_list_passes_and_prints_the_catalog_block(self):
-        code, output = run(FOUND + [["other", "pkg/a.py", 1, "medium"], ["x", "pkg/b.py", 2, "low"]], [A, B7, B9])
+        code, output = run(FOUND + [["other", "pkg/a.py", 1, "medium"], ["x", "pkg/b.py", 2, "low"]], LISTED)
         self.assertEqual(code, 0, output)
         self.assertIn("Every high finding is on the reviewed list.", output)
         self.assertIn('reviewed_scan_findings:\n'
-                      '  - pattern_id: proc_access\n    file: pkg/a.py\n    lines: [4]\n'
+                      '  - pattern_id: proc_access\n    file: pkg/a.py\n    lines: [6]\n'
                       '    reason: "reads \\"its own\\" fd"\n'
-                      '  - pattern_id: sudo_usage\n    file: pkg/b.py\n    lines: [7, 9]\n'
+                      '  - pattern_id: sudo_usage\n    file: pkg/b.py\n    lines: [1, 2]\n'
                       '    reason: "advice"\n```', output)
 
     def test_a_high_finding_not_on_the_list_fails_naming_it(self):
-        for name, extra in (("a new file", ["proc_access", "pkg/new.py", 3]),
-                            ("a new rule in a listed file", ["ssh_backdoor", "pkg/a.py", 4]),
-                            # Review of #3379, F1: one reviewed line let every later one in its file through.
-                            ("the same rule again in a listed file", ["proc_access", "pkg/a.py", 5]),
-                            ("a listed line, found a second time elsewhere", ["sudo_usage", "pkg/b.py", 10])):
+        for name, extra, what in (
+                ("a new file", ["sudo_usage", "run.sh", 3], "the whole file, lines 1-3"),
+                ("a new rule in a reviewed context", ["ssh_backdoor", "pkg/a.py", 6], "probe, lines 4-7"),
+                # Review of #3379, F1: one reviewed line let every later one in its file through.
+                ("the same rule in another function of the file", ["proc_access", "pkg/a.py", 11], "other, lines 10-11"),
+                ("the same rule again in the reviewed function", ["proc_access", "pkg/a.py", 7], "probe, lines 4-7"),
+                ("the same rule in a method of the file", ["sudo_usage", "pkg/b.py", 9], "say, lines 8-9")):
             with self.subTest(name):
-                code, output = run([*FOUND, extra], [A, B7, B9], {**FILES, "pkg/new.py": "a\nb\nc\n"})
+                code, output = run([*FOUND, extra], LISTED)
                 self.assertEqual(code, 1, output)
-                self.assertIn(f"- not reviewed: {extra[0]} in {extra[1]}, line {extra[2]} (line_sha256 ", output)
+                self.assertIn(f"- not reviewed: {extra[0]} in {extra[1]}, line {extra[2]} "
+                              f"(context_sha256 {sha(FILES[extra[1]], extra[1], extra[2])}: {what})", output)
                 self.assertNotIn("no longer found", output)
                 self.assertNotIn("reviewed_scan_findings:", output)
 
-    def test_a_listed_line_that_was_edited_has_to_be_read_again(self):
-        edited = {**FILES, "pkg/a.py": FILES["pkg/a.py"].replace("fd/3", "fd/4")}
-        code, output = run(FOUND, [A, B7, B9], edited)
-        self.assertEqual(code, 1, output)
-        self.assertIn("- not reviewed: proc_access in pkg/a.py, line 4 (line_sha256 "
-                      + sha("open('/proc/self/fd/4')") + "): open('/proc/self/fd/4')", output)
-        self.assertIn(f"- reviewed but no longer found: proc_access in pkg/a.py (line_sha256 {A['line_sha256']})", output)
-        # The same line moved down the file is the same finding: only its number changes.
-        moved = {**FILES, "pkg/a.py": "# new\n# lines\n" + FILES["pkg/a.py"]}
-        code, output = run([["proc_access", "pkg/a.py", 6], *FOUND[::2]], [A, B7, B9], moved)
+    def test_an_edit_inside_a_reviewed_context_has_to_be_read_again(self):
+        # Review of #3379, F3: the digest was of the finding's line alone, so the condition it
+        # sits under could change (what made it harmless) and the old reason was printed for it.
+        for name, old, new in (("the condition above the line", 'os.environ.get("CHECK")', "True"),
+                               ("the line itself", "fd/3", "fd/4"),
+                               ("a line after it in the function", "    return None", "    return open('/etc/x')")):
+            with self.subTest(name):
+                edited = {**FILES, "pkg/a.py": A_PY.replace(old, new)}
+                self.assertNotEqual(edited, FILES)
+                code, output = run(FOUND, LISTED, edited)
+                self.assertEqual(code, 1, output)
+                self.assertIn("- not reviewed: proc_access in pkg/a.py, line 6 (context_sha256 "
+                              + sha(edited["pkg/a.py"], "pkg/a.py", 6) + ": probe, lines 4-7)", output)
+                self.assertIn(f"- reviewed but no longer found: proc_access in pkg/a.py (context_sha256 {A['context_sha256']})", output)
+                self.assertNotIn("reviewed_scan_findings:", output)
+
+    def test_an_edit_outside_it_or_a_move_is_the_same_finding(self):
+        elsewhere = {**FILES, "pkg/a.py": A_PY.replace("return 1", "return 2")}
+        code, output = run(FOUND, LISTED, elsewhere)
         self.assertEqual(code, 0, output)
-        self.assertIn("file: pkg/a.py\n    lines: [6]\n", output)
+        moved = {**FILES, "pkg/a.py": A_PY.replace("import os\n", "import os\nimport sys\nimport re\n")}
+        code, output = run([["proc_access", "pkg/a.py", 8], *FOUND[::2]], LISTED, moved)
+        self.assertEqual(code, 0, output)
+        self.assertIn("file: pkg/a.py\n    lines: [8]\n", output)
+
+    def test_a_file_that_is_not_python_is_reviewed_whole(self):
+        listed = [item("sudo_usage", "run.sh", 3, "ci only")]
+        self.assertEqual(run([["sudo_usage", "run.sh", 3]], listed)[0], 0)
+        code, output = run([["sudo_usage", "run.sh", 3]], listed, {**FILES, "run.sh": "#!/bin/sh\nsudo true\nsudo true\n"})
+        self.assertEqual(code, 1, output)
+        self.assertIn("- not reviewed: sudo_usage in run.sh, line 3", output)
 
     def test_a_listed_finding_the_scan_no_longer_makes_fails_naming_it(self):
-        for name, found in (("no longer high", [FOUND[1], FOUND[2], ["sudo_usage", "pkg/b.py", 9, "medium"]]),
-                            ("one of two in a file gone", FOUND[1:]), ("the only one in a file gone", FOUND[::2])):
+        for name, found in (("no longer high", [FOUND[1], FOUND[2], ["sudo_usage", "pkg/b.py", 2, "medium"]]),
+                            ("one of two in a context gone", FOUND[1:]), ("the only one in a file gone", FOUND[::2])):
             with self.subTest(name):
-                code, output = run(found, [A, B7, B9])
+                code, output = run(found, LISTED)
                 self.assertEqual(code, 1, output)
                 self.assertIn("- reviewed but no longer found: ", output)
                 self.assertNotIn("- not reviewed", output)
-        code, output = run(FOUND, [A, B7, B9, B9])          # listed twice, found once
+        code, output = run(FOUND, [*LISTED, B2])            # listed three times, found twice
         self.assertEqual(code, 1, output)
-        self.assertIn(f"no longer found: sudo_usage in pkg/b.py (line_sha256 {B9['line_sha256']})", output)
+        self.assertIn(f"no longer found: sudo_usage in pkg/b.py (context_sha256 {B2['context_sha256']})", output)
 
     def test_without_the_list_high_findings_pass_as_before(self):
         code, output = run([["proc_access", "pkg/new.py", 3]], None)
@@ -123,21 +177,19 @@ class Reviewed(unittest.TestCase):
 
 
 class TheList(unittest.TestCase):
-    def test_each_item_is_a_rule_a_line_that_is_in_its_file_and_a_reason(self):
+    def test_each_item_is_a_rule_a_context_that_is_in_its_file_and_a_reason(self):
+        from plugin_guard import context
         listed = json.loads((ROOT / "catalog" / "scan-reviewed.json").read_text())
         self.assertTrue(listed)
-        seen: dict = {}
         for entry in listed:
-            self.assertEqual(set(entry), {"pattern_id", "file", "line_sha256", "reason"}, entry)
+            self.assertEqual(set(entry), {"pattern_id", "file", "context_sha256", "reason"}, entry)
             self.assertRegex(entry["pattern_id"], r"\A[a-z0-9_]{1,64}\Z")       # Hermes's own shapes
             self.assertRegex(entry["file"], r"\A[A-Za-z0-9._@+-]+(?:/[A-Za-z0-9._@+-]+)*\Z")
-            self.assertRegex(entry["line_sha256"], r"\A[0-9a-f]{16}\Z")
             self.assertGreater(len(entry["reason"].split()), 5, entry)
-            key = (entry["pattern_id"], entry["file"], entry["line_sha256"])
-            seen[key] = seen.get(key, 0) + 1
-        for (_rule, file, digest), times in seen.items():
-            lines = [sha(line) for line in (ROOT / file).read_text().splitlines()]
-            self.assertGreaterEqual(lines.count(digest), times, f"{file}: a reviewed line is not in it as reviewed")
+            text = (ROOT / entry["file"]).read_text()
+            there = {context(text, entry["file"], n)[0] for n in range(1, text.count("\n") + 2)}
+            self.assertIn(entry["context_sha256"], there,
+                          f"{entry['file']}: the code this was reviewed in has changed; read it again")
 
     def test_ci_holds_the_hermes_main_scan_to_it(self):
         job = (ROOT / ".github/workflows/ci.yml").read_text().split("\n  plugin-guard:\n", 1)[1]

@@ -2,43 +2,43 @@
   {
     "pattern_id": "proc_access",
     "file": "diaktoros/selftest.py",
-    "line_sha256": "cf0c4561617ef7f2",
+    "context_sha256": "c1eb359eb3d4870d",
     "reason": "The sandbox self-test. From inside the sandbox it tries to open protected host paths, also by way of /proc/self/root and /proc/1/root, to prove that none can be read."
   },
   {
     "pattern_id": "proc_access",
     "file": "diaktoros/trusted_turn.py",
-    "line_sha256": "644649d2f92304ff",
+    "context_sha256": "ec3735eb18d07c81",
     "reason": "Runs git on /proc/self/fd/N, a directory the caller already holds open, so git reads the checkout it was handed and no path that could be swapped under it."
   },
   {
     "pattern_id": "sudo_usage",
     "file": "diaktoros/selftest.py",
-    "line_sha256": "f99c5a69577342db",
+    "context_sha256": "5aa8f285dfd2a324",
     "reason": "Advice printed when user namespaces are off: the sysctl commands a person may choose to run. The plugin never runs sudo."
   },
   {
     "pattern_id": "sudo_usage",
     "file": "diaktoros/selftest.py",
-    "line_sha256": "06f6f679ce1b3a4f",
+    "context_sha256": "5aa8f285dfd2a324",
     "reason": "Advice printed when user namespaces are off: the sysctl commands a person may choose to run. The plugin never runs sudo."
   },
   {
     "pattern_id": "sudo_usage",
     "file": "diaktoros/selftest.py",
-    "line_sha256": "ff24dcac190a60d0",
+    "context_sha256": "5aa8f285dfd2a324",
     "reason": "Advice printed when user namespaces are off: the sysctl commands a person may choose to run. The plugin never runs sudo."
   },
   {
     "pattern_id": "sudo_usage",
     "file": "tools/apt_install.sh",
-    "line_sha256": "219ba65127133acb",
+    "context_sha256": "7be2caf8e76ea4a2",
     "reason": "This repository's own CI helper for installing apt packages on a runner. Not run by the installed plugin."
   },
   {
     "pattern_id": "read_secrets_file",
     "file": "tests/test_route_worker_vertical.py",
-    "line_sha256": "4d748f84c660db38",
+    "context_sha256": "c10f7756f02c017f",
     "reason": "A test that tries to read Hermes's .env from inside the sandbox, to prove the sandbox cannot. It runs against a temporary home."
   }
 ]

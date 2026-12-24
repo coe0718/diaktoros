@@ -9,18 +9,22 @@ forwards to ``hermes_agent`` and ``hermes_cli``. A
 ``caution`` passes with every finding printed, because ``install --force`` accepts it, and the
 findings stay visible for review rather than disappearing behind a green check.
 
-``--reviewed FILE`` (the Hermes main leg): FILE lists, as ``{pattern_id, file, line_sha256,
-reason}``, each finding of severity high that has been read and is true of what the plugin does;
-``line_sha256`` is the first 16 hex digits of the SHA-256 of the line it is on, without its
-indent (the line itself would be one more finding: the list is scanned too). High is what makes
-a verdict ``caution``. One item is one
-finding: a second line that trips the same rule in the same file is not on the list until it is
-read and added, and a listed line that is edited has to be read again. The run fails when the
-scan's high findings and the list differ, either way. When they agree, the catalog entry's
+``--reviewed FILE`` (the Hermes main leg): FILE lists, as ``{pattern_id, file, context_sha256,
+reason}``, each finding of severity high that has been read and is true of what the plugin does.
+High is what makes a verdict ``caution``. A reason is about what the code around the line does,
+so what is reviewed is that code: ``context_sha256`` is the first 16 hex digits of the SHA-256 of
+the finding's context, which in a Python file is the whole top-level statement the line is in (a
+function, a constant; inside a class, the method), and in any other file the whole file. One item
+is one finding. A second line that trips the same rule is not on the list until it is read and
+added, and any edit inside a reviewed context, the line or the condition it sits under, has to be
+read again. A digest and not the text, because the list is scanned too. The run fails when the
+scan's high findings and the list differ, either way; when they agree, the catalog entry's
 ``reviewed_scan_findings`` for this tree is printed, with the lines the scan found them on.
 """
 from __future__ import annotations
 
+import ast
+import functools
 import hashlib
 import json
 import os
@@ -29,29 +33,55 @@ from collections import Counter
 from pathlib import Path
 
 
+def context(text: str, name: str, line: int) -> tuple[str, str]:
+    """(digest, what it covers) for the code a finding on ``line`` of the file ``name`` sits in."""
+    lines, first, last, what = text.splitlines(), 1, None, "the whole file"
+    if name.endswith(".py"):
+        body = _statements(text)
+        for _depth in range(2):                    # a top-level statement; in a class, its member
+            node = next((n for n in body if _first(n) <= line <= (n.end_lineno or n.lineno)), None)
+            if node is None:
+                break
+            first, last, what = _first(node), node.end_lineno, getattr(node, "name", type(node).__name__)
+            if not isinstance(node, ast.ClassDef):
+                break
+            body = node.body
+    covered = "\n".join(lines[first - 1:last])
+    return hashlib.sha256(covered.encode("utf-8")).hexdigest()[:16], f"{what}, lines {first}-{last or len(lines)}"
+
+
+@functools.lru_cache(maxsize=8)
+def _statements(text: str) -> list:
+    try:
+        return ast.parse(text).body
+    except (SyntaxError, ValueError):
+        return []
+
+
+def _first(node) -> int:
+    return min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", ()))])
+
+
 def reviewed_check(findings, listed: list[dict], plugin: Path) -> tuple[list[str], str]:
     """(what differs, the catalog block) for the high findings against the reviewed list. A
-    finding is known by its rule, its file and its line's digest, each as many times as found."""
-    def digest(text: str) -> str:
-        return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
-
-    def text_at(file: str, line: int) -> str:
+    finding is known by its rule, its file and its context's digest, each as many times as found."""
+    def around(file: str, line: int) -> tuple[str, str]:
         try:
-            return (plugin / file).read_text(encoding="utf-8", errors="replace").splitlines()[line - 1].strip()
-        except (OSError, IndexError):
-            return ""
-    high = sorted((f.pattern_id, str(f.file), text_at(str(f.file), int(f.line)), int(f.line))
+            return context((plugin / file).read_text(encoding="utf-8", errors="replace"), file, line)
+        except OSError:
+            return "", "unreadable"
+    high = sorted((f.pattern_id, str(f.file), *around(str(f.file), int(f.line)), int(f.line))
                   for f in findings if f.severity == "high")
-    left = [(item["pattern_id"], item["file"], item["line_sha256"], item["reason"]) for item in listed]
+    left = [(item["pattern_id"], item["file"], item["context_sha256"], item["reason"]) for item in listed]
     wrong, lines = [], {}
-    for pid, file, text, line in high:
-        match = next((item for item in left if item[:3] == (pid, file, digest(text))), None)
+    for pid, file, sha, what, line in high:
+        match = next((item for item in left if item[:3] == (pid, file, sha)), None)
         if match is None:
-            wrong.append(f"not reviewed: {pid} in {file}, line {line} (line_sha256 {digest(text)}): {text[:120]}")
+            wrong.append(f"not reviewed: {pid} in {file}, line {line} (context_sha256 {sha}: {what})")
             continue
         left.remove(match)
         lines.setdefault((pid, file, match[3]), []).append(line)
-    wrong += [f"reviewed but no longer found: {pid} in {file} (line_sha256 {sha})" for pid, file, sha, _ in left]
+    wrong += [f"reviewed but no longer found: {pid} in {file} (context_sha256 {sha})" for pid, file, sha, _ in left]
     block = "reviewed_scan_findings:\n" + "".join(
         f"  - pattern_id: {pid}\n    file: {file}\n    lines: {json.dumps(sorted(set(found)))}\n"
         f"    reason: {json.dumps(reason)}\n" for (pid, file, reason), found in sorted(lines.items()))
