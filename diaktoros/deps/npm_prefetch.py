@@ -73,15 +73,16 @@ work=${1:-/work}
 mark=
 if [ ! -w "$work" ]; then
     mark=/target/npm-installed
-    if [ -e "$mark" ] && [ -d /target/npm-work/node_modules ]; then
-        echo "already installed in /target/npm-work"; exit 0
+    copy=/target/npm-work
+    if [ -e "$mark" ] && [ -d "$copy/node_modules" ]; then
+        echo "already installed in $copy"; exit 0
     fi
     rm -f "$mark"
-    if [ -e /target/npm-work ]; then chmod -R u+w /target/npm-work; rm -rf /target/npm-work; fi
-    mkdir /target/npm-work
-    cp -R "$work"/. /target/npm-work
-    chmod -R u+w /target/npm-work
-    work=/target/npm-work
+    if [ -e "$copy" ]; then chmod -R u+w "$copy"; rm -rf "$copy"; fi
+    mkdir "$copy"
+    cp -R "$work"/. "$copy"
+    chmod -R u+w "$copy"
+    work=$copy
 fi
 cd "$work"
 kept=$(mktemp -d)
