@@ -153,7 +153,7 @@ class Where(unittest.TestCase):
     def view(self, loops=(), kept=None, offered=("acme/widgets",)) -> dict:
         """``offered``: the repositories whose loop the terminal would offer its fixer."""
         with mock.patch.object(config, "readable_loops", return_value=(list(loops), [])), \
-                mock.patch.object(start_resume, "load", return_value=kept), \
+                mock.patch.object(start_resume, "peek", return_value=kept), \
                 mock.patch.object(config, "sweep_ingress",
                                   side_effect=lambda loop: loop["ingress"] == "sweep"), \
                 mock.patch.object(start_fix_later, "reviewing",
@@ -204,7 +204,7 @@ class Where(unittest.TestCase):
 
     def test_the_terminal_is_asked_with_its_own_rule(self):
         with mock.patch.object(config, "readable_loops", return_value=([self.REVIEWS], [])), \
-                mock.patch.object(start_resume, "load", return_value=None), \
+                mock.patch.object(start_resume, "peek", return_value=None), \
                 mock.patch.object(config, "sweep_ingress", return_value=True), \
                 mock.patch.object(start_fix_later, "reviewing", return_value=None) as asked:
             view = desktop_setup.setup_view()

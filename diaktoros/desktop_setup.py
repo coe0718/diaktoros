@@ -47,11 +47,14 @@ def _asks(step_key: str) -> tuple:
 
 def _profile(name: str) -> dict:
     """Whether the Hermes profile ``name`` is there, and Hermes's own commands that make it
-    when it is not: the ones the terminal shows and offers to run (``start_profile``). A name
-    that cannot be a profile's is asked about nowhere, so this probes no other path."""
-    from .cli import start_profile
-    valid = bool(start_profile.NAME.fullmatch(name))
-    exists = valid and config.profile_exists(name)
+    when it is not: the ones the terminal shows and offers to run (``start_profile``). One that
+    is there may have a name Hermes would not give a new one (``Vex.prod``), and the terminal
+    takes it (``start_resume.existing_name``), so that is asked first; ``valid`` is then whether
+    the name is there or could be made. A name that cannot be a profile's is asked about
+    nowhere, so this probes no other path."""
+    from .cli import start_profile, start_resume
+    exists = start_resume.existing_name(name) and config.profile_exists(name)
+    valid = exists or bool(start_profile.NAME.fullmatch(name))
     return {"name": _bounded(name, ANSWER_MAX), "valid": valid, "exists": exists,
             "commands": ["hermes " + " ".join(step) for step in start_profile.commands(name)]
             if valid and not exists else []}
@@ -81,7 +84,7 @@ def setup_view() -> dict:
         loops.append({"id": loop["id"], "repo": loop["repo"], "fixer": not way, "fixer_way": way,
                       "fixer_command": _FIXER_WAY[way].format(
                           id=shlex.quote(loop["id"]), repo=shlex.quote(loop["repo"])) if way else ""})
-    kept = start_resume.load() or {}
+    kept = start_resume.peek() or {}       # read only: the terminal's `load` removes a stale file
     ways = {loop["fixer_way"] for loop in loops}
     # The fixer rung is next only where `hermes dk start` reaches it. A loop it cannot reach
     # is "blocked", with its own command; one loop with a fixer does not finish another's.

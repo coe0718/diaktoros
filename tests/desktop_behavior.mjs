@@ -4179,7 +4179,7 @@ test('setup: a profile Hermes lacks is named with Hermes\'s commands, one it has
   assert.doesNotMatch(h.text(h.tree()), /profile named fresh/, 'the answer about another name is gone with it')
   setupButton(h, 'Show the command').props.onClick()
   await setupSettle()
-  assert.match(h.text(h.tree()), /Bad Name cannot be a Hermes profile’s name: lowercase letters, digits, - and _/)
+  assert.match(h.text(h.tree()), /Hermes has no profile named Bad Name and cannot make one with that name: a new profile’s name is lowercase letters, digits, - and _/)
 })
 
 test('setup: Check again asks the host again about the boxes, so a profile made since then is seen', async () => {

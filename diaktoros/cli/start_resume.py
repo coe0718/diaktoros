@@ -42,7 +42,7 @@ LONGEST = 200                     # characters of a kept repository or number
 NAME_MAX = 255                    # a profile is a directory: no name longer than this is one
 
 
-def _profile(name: object) -> bool:
+def existing_name(name: object) -> bool:
     """Whether ``name`` is one Diaktoros takes for a profile that is there (``Vex.prod`` is).
     That is wider than what Hermes takes for a new one: ``start_profile`` checks that itself,
     before it offers to have Hermes make anything. The only bound on length is the file
@@ -92,19 +92,23 @@ def _checked(found: dict, now: float) -> dict | None:
     if not all(isinstance(found[key], str) and found[key] == found[key].strip()[:LONGEST]
                and not wizard_steps.problem(asks[key], found[key]) for key in ("repo", "pr")):
         return None
-    if profile != "" and not _profile(profile):
+    if profile != "" and not existing_name(profile):
         return None
     answers = {"repo": found["repo"], "pr": found["pr"]}
     return {**answers, "reviewer_profile": profile} if profile else answers
 
 
+def peek(now: float | None = None) -> dict | None:
+    """The kept answers ``load`` would give, read only: a file that is old or not this module's
+    is ``None`` and stays where it is (the desktop page reads; only a terminal run removes)."""
+    found = _read() if os.path.lexists(path()) else None
+    return _checked(found, time.time() if now is None else now) if found else None
+
+
 def load(now: float | None = None) -> dict | None:
     """The kept answers, or ``None`` after removing a file that is old or not this module's."""
-    if not os.path.lexists(path()):
-        return None
-    found = _read()
-    answers = _checked(found, time.time() if now is None else now) if found else None
-    if answers is None:
+    answers = peek(now)
+    if answers is None and os.path.lexists(path()):
         forget()
     return answers
 
@@ -118,7 +122,7 @@ def keep(answers: dict, interactive: bool) -> None:
     if not interactive:
         return
     profile = str(answers.get("reviewer_profile") or "")
-    if profile and not _profile(profile):
+    if profile and not existing_name(profile):
         return forget()
     kept = {"version": 1, "step": STEP, "repo": answers["repo"], "pr": answers["pr"],
             "reviewer_profile": profile, "at": int(time.time())}

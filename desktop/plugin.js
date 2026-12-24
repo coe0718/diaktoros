@@ -1370,7 +1370,7 @@ function SetupCommand({ text, copied, onCopy }) {
 function SetupProfile({ profile, copied, onCopy }) {
   const name = settingsText(profile.name)
   if (profile.exists) return jsx(Muted, { text: 'Hermes has a profile named ' + name + '.' })
-  if (!profile.valid) return jsx('span', { role: 'alert', children: name + ' cannot be a Hermes profile’s name: lowercase letters, digits, - and _, starting with a letter or digit.' })
+  if (!profile.valid) return jsx('span', { role: 'alert', children: 'Hermes has no profile named ' + name + ' and cannot make one with that name: a new profile’s name is lowercase letters, digits, - and _, starting with a letter or digit.' })
   return jsxs('div', { role: 'alert', className: 'flex min-w-0 flex-col gap-2', children: [
     'Hermes has no profile named ' + name + ' yet. The terminal offers to make it; or run these, then Check again:',
     ...profile.commands.map(line => jsx(SetupCommand, { text: line, copied, onCopy }, line))] })
