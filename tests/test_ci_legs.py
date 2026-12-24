@@ -163,7 +163,12 @@ def steps(name: str) -> list[list[str]]:
 SCANNER = '''PLUGIN_SCANNER_VERSION = "fixture"
 class Result:
     verdict, findings = "safe", []
-def scan_plugin(path, source=None):
+class Finding:
+    severity, line = "high", 1
+    def __init__(self, item): self.pattern_id, self.file = item["pattern_id"], item["file"]
+def scan_plugin(path, source=None):          # finds what the plugin's own reviewed list names
+    import json
+    Result.findings = [Finding(i) for i in json.loads((path / "catalog/scan-reviewed.json").read_text())]
     return Result()
 def format_scan_report(result):
     return "fixture report"
@@ -216,7 +221,7 @@ class PluginGuard(unittest.TestCase):
                     (venv / "python").chmod(0o755)
                 elif "plugin_guard.py" in run:
                     argv = shlex.split(render(run, context))
-                    ran.append(f"scan with {argv[0]}")
+                    ran.append(f"scan with {' '.join([argv[0], *argv[4:]])}".rstrip())
                     argv[0] = sys.executable if argv[0] == "python" else str(work / argv[0])
                     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "GITHUB_STEP_SUMMARY")}
                     done = subprocess.run(argv, cwd=work, env=env, capture_output=True, text=True, timeout=60)
@@ -229,9 +234,11 @@ class PluginGuard(unittest.TestCase):
         for event in EVERY_PR + SCHEDULED:
             with self.subTest(event=event):
                 code, output, ran = self.run_leg("main", event, SHIM_HERMES)
-                self.assertEqual(ran, ["hermes@main", "uv sync", "scan with hermes/.venv/bin/python"])
+                self.assertEqual(ran, ["hermes@main", "uv sync", "scan with hermes/.venv/bin/python "
+                                       "--reviewed plugin/catalog/scan-reviewed.json"])
                 self.assertEqual(code, 0, output)
                 self.assertIn("fixture report", output)
+                self.assertIn("Every high finding is on the reviewed list", output)
 
     def test_the_pinned_leg_still_scans_the_pin_on_the_plain_interpreter(self):
         for event in EVERY_PR + SCHEDULED:
