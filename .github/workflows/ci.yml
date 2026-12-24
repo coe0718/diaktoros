@@ -187,9 +187,11 @@ jobs:
         run: python tests/shard.py 3 ${{ matrix.shard }} --run
 
   # Hermes blocks an install whose scan verdict is "dangerous", and --force cannot override it
-  # (#37: the plugin passed every test here and still could not be installed). Scan each change
-  # with the same scanner, pinned to the Hermes commit the loop is verified against; the scheduled
-  # run also scans with Hermes main, so a stricter upstream scanner shows up before an update does.
+  # (#37: the plugin passed every test here and still could not be installed). Each change is
+  # scanned twice with the same scanner: at the Hermes commit the loop is verified against, and at
+  # Hermes main, which is what a person installing today runs. The two disagree (#3374: a line the
+  # pinned scanner passes blocked every install), so only the pinned leg is a required check: a
+  # stricter rule landing upstream shows red here without holding merges.
   plugin-guard:
     runs-on: ubuntu-24.04
     # A hung test must not hold a runner for GitHub's 6-hour default (seen on #1407's
@@ -200,15 +202,10 @@ jobs:
       matrix:
         hermes: [pinned, main]
     steps:
-      - name: Skip Hermes main outside the scheduled run
-        if: matrix.hermes == 'main' && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
-        run: echo "Hermes main is scanned on the weekly schedule only."
       - uses: actions/checkout@v7
-        if: matrix.hermes == 'pinned' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         with:
           path: plugin
       - uses: actions/checkout@v7
-        if: matrix.hermes == 'pinned' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         with:
           repository: NousResearch/hermes-agent
           ref: ${{ matrix.hermes == 'pinned' && env.HERMES_PINNED || 'main' }}
@@ -218,7 +215,6 @@ jobs:
           # on that from 2026-11-23 to 2026-12-15).
           fetch-depth: 1
       - uses: actions/setup-python@v7
-        if: matrix.hermes == 'pinned' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         with:
           python-version: "3.14"
       # Hermes main's scanner imports Hermes's own modules (hermes_yaml needs ruamel.yaml, and
@@ -227,12 +223,11 @@ jobs:
       # the bare pyproject list does not resolve with pip), not Hermes itself. The pinned scanner
       # imports nothing outside tools/ and runs on the plain interpreter.
       - uses: astral-sh/setup-uv@v10.2.0
-        if: matrix.hermes == 'main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        if: matrix.hermes == 'main'
       - name: Hermes main's locked dependencies
-        if: matrix.hermes == 'main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        if: matrix.hermes == 'main'
         run: cd hermes && uv sync --frozen --no-dev --no-install-project
       - name: Scan the plugin as `hermes plugins install` would
-        if: matrix.hermes == 'pinned' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: ${{ matrix.hermes == 'main' && 'hermes/.venv/bin/python' || 'python' }} plugin/.github/scripts/plugin_guard.py hermes plugin
 
   # The catalog's admission check, run here so a submission is never its first run: the plugin
