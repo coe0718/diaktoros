@@ -251,6 +251,21 @@ class Events(unittest.TestCase):
         self.assertIn("re-deliver it from GitHub", explain.gate_failure_line(
             self.ledger.with_payload_state(key, self.ledger.entries()[key])))
 
+    def test_a_redrive_holds_the_event_while_it_runs_and_no_longer(self):
+        key = self.give_up()
+        during = []
+        real = failures.redrive
+
+        def overlapping(*args):
+            during.append(self.redrive(key))         # a second command, while the first runs
+            return real(*args)
+        with mock.patch.object(failures, "redrive", side_effect=overlapping):
+            self.assertEqual(self.redrive(key)[0], 1)
+        ((code, said),) = during
+        self.assertEqual(code, 2)
+        self.assertIn("running it now", said)
+        self.assertNotIn("claim", self.ledger.entries()[key])
+
 
 REPO, HEAD = "acme/widgets", "a" * 40
 
