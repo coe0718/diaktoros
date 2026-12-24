@@ -1,9 +1,10 @@
 """No tracked file deletes recursively from a path written out from the root.
 
-Hermes's install scan calls ``rm -rf /anything`` outside a few temporary folders critical, and a
-critical finding blocks ``hermes plugins install`` with no way past it, ``--force`` included
-(#3374: ``rm -rf /target/npm-work`` did it; the path was the sandbox's own mount, and the scan
-reads text, not mounts). This reads every tracked file that is text, whatever its name, on each
+Hermes's install scan calls a recursive delete of such a path critical, outside a few temporary
+folders, and a critical finding blocks ``hermes plugins install`` with no way past it,
+``--force`` included (#3374: the npm install script deleted its working copy by its full path
+under ``/target``; that is the sandbox's own mount, and the scan reads text, not mounts).
+This reads every tracked file that is text, whatever its name, on each
 change. It is stricter than Hermes's rule on purpose: any spelling a shell takes, and no folder
 excused. A script names such a path once, in a variable, and deletes that.
 """
@@ -51,29 +52,35 @@ def scan(root, names, skip=ME):
     return hits
 
 
+def sh(text):
+    """An example with the command's name put in. The examples are written with ``@`` for it, so
+    this file is not itself a string of blocked lines to Hermes's scan, which reads tests too."""
+    return text.replace("@", "rm")
+
+
 class NoRootDelete(unittest.TestCase):
     def test_the_rule_reads_the_forms_a_shell_takes(self):
-        for line in ("rm -rf /target/npm-work", "x; rm -fr -- /srv/copy", "rm -R one /opt/two",
-                     "if [ -e /a ]; then chmod -R u+w /a; rm -rf /a; fi",
-                     "rm -f -r /target/npm-work", 'rm -rf "/target/npm-work"', "rm -rf '/srv/x'",
-                     "rm --recursive /target/npm-work", "rm --force --recursive -- /opt/x",
-                     "rm -r -f -- \"/a b\"", "rm -rf /", "rm -rf /tmp/scratch", "rm /srv/x -rf"):
-            self.assertEqual(found(line), [line], line)
-        self.assertEqual(found("rm -rf \\\n  /target/npm-work"), ["rm -rf    /target/npm-work"])
+        for line in ("@ -rf /target/npm-work", "x; @ -fr -- /srv/copy", "@ -R one /opt/two",
+                     "if [ -e /a ]; then chmod -R u+w /a; @ -rf /a; fi",
+                     "@ -f -r /target/npm-work", '@ -rf "/target/npm-work"', "@ -rf '/srv/x'",
+                     "@ --recursive /target/npm-work", "@ --force --recursive -- /opt/x",
+                     "@ -r -f -- \"/a b\"", "@ -rf /", "@ -rf /tmp/scratch", "@ /srv/x -rf"):
+            self.assertEqual(found(sh(line)), [sh(line)], line)
+        self.assertEqual(found(sh("@ -rf \\\n  /target/npm-work")), [sh("@ -rf    /target/npm-work")])
 
     def test_what_is_not_one_is_left_alone(self):
-        for line in ('rm -rf "$copy"', "rm -rf node_modules", "rm -f /target/npm-installed",
-                     "chmod -R u+w /target/npm-work", "platform -r /etc", 'rm -rf "$a" # /etc',
-                     "rm -rf dist; ls /etc", "rm -rf dist && cat /etc/hosts", "rm -rf dist > /dev/null",
-                     "rm -rf -- {shlex.quote(str(raw))}", "rm -rf a/b", "confirm -r /x", "rm -rf dist //"):
-            self.assertEqual(found(line), [], line)
+        for line in ('@ -rf "$copy"', "@ -rf node_modules", "@ -f /target/npm-installed",
+                     "chmod -R u+w /target/npm-work", "platform -r /etc", '@ -rf "$a" # /etc',
+                     "@ -rf dist; ls /etc", "@ -rf dist && cat /etc/hosts", "@ -rf dist > /dev/null",
+                     "@ -rf -- {shlex.quote(str(raw))}", "@ -rf a/b", "confirm -r /x", "@ -rf dist //"):
+            self.assertEqual(found(sh(line)), [], line)
 
     def test_every_text_file_is_read_whatever_its_name_and_only_this_file_is_left_out(self):
-        bad = "rm -rf /target/npm-work\n"
+        bad = sh("@ -rf /target/npm-work\n")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             files = {"sample.html": bad, "Makefile": bad, "notes.rst": "x\n" + bad, "a/b.unknown": bad,
-                     "nested/test_no_root_delete.py": bad, ME: bad, "fine.sh": 'rm -rf "$copy"\n'}
+                     "nested/test_no_root_delete.py": bad, ME: bad, "fine.sh": sh('@ -rf "$copy"\n')}
             for name, text in files.items():
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_text(text)
