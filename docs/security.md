@@ -149,6 +149,16 @@ GitHub token or a model key: a body that names one is refused before it is read,
 any box that looks like a token or a key is refused and never sent back, and the command it
 returns leaves the token for the terminal to ask for. No refusal repeats what was sent.
 
+**A Hermes profile for a seat (#3372):** `POST /setup/profile/plan` accepts `{name, provider,
+model}` and changes nothing. It returns the providers Hermes says are signed in, with their
+models by name, and the exact Hermes commands that would run. `POST /setup/profile` runs them
+only with the confirmation issued for those commands, one profile at a time, and only for a
+profile that isn't there or has no model. The provider and model must be in Hermes's own list.
+The commands get no terminal and none of the server's environment. Neither route takes, reads or
+returns a model key; Hermes itself may copy the default profile's keys into a profile it creates,
+and the plan says so. Whether the profile is ready is Hermes's own resolution of it, which reads
+its credential on the host and may refresh a login, as before any turn.
+
 **Confirmed one-shot control (#644):** `GET /actions` reads a PR using the host's existing
 credential selection and returns only a per-target offer. `POST /actions` accepts exactly
 `{loop, action, pr, seat, confirmation}`, never a token, path, arbitrary reason, grant or command.
