@@ -57,8 +57,8 @@ disclosure. Empty turn/verdict/waiting claims are shown only for a successfully 
 | `head` | Full 40-lowercase-hex recorded head, or null; never a live-head claim. Desktop requires a nonnull full safe head whose prefix matches a valid parent row. A malformed parent with a null explanation head is unavailable for that row, not the entire PR response. |
 | `evidence_source` | `run_ledger`; not current GitHub, runtime health or a delivery receipt. |
 | `completeness` | `partial`: a ledger snapshot; current admission facts are not established. |
-| `waiting_for` | `host_recheck`, `operator_inspection`, `unknown`, or a structured hold's own condition: `ci_checks_or_new_head` or `failed_checks_pass_or_new_head` (event), `provider_window_reset` or `daily_cap_reset` (time). |
-| `automatic_resume` | `never` for external-write replay guards; `after_event` for an event-based hold with no time limit (a red head's CI hold, including a fixer's red head while the fixer goes first); `after_event_or_timeout` for an event-based wait that also ends at a time limit (every other CI wait, at `CI_WAIT_MAX_S`; the limit ends that wait, not necessarily the hold, see `ci_wait`); `after_recorded_time` for a time-based hold; otherwise `unknown`. Each reason code has exactly one pairing. |
+| `waiting_for` | `host_recheck`, `operator_inspection`, `unknown`, or a structured hold's own condition: `ci_checks_or_new_head` or `failed_checks_pass_or_new_head` (event), `provider_window_reset` or `daily_cap_reset` (time), `token_accepted` (event). |
+| `automatic_resume` | `never` for external-write replay guards; `after_event` for an event-based hold with no time limit (a red head's CI hold, including a fixer's red head while the fixer goes first, and a refused token's); `after_event_or_timeout` for an event-based wait that also ends at a time limit (every other CI wait, at `CI_WAIT_MAX_S`; the limit ends that wait, not necessarily the hold, see `ci_wait`); `after_recorded_time` for a time-based hold; otherwise `unknown`. Each reason code has exactly one pairing. |
 | `next_eligible_start` | Compatibility field name for recorded earliest recheck (`retry_at`) epoch seconds for a waiting, non-write-guarded row, or null; not a start promise. For a time-based hold it is the recorded reset (window end, local midnight); for the CI hold it is the next CI read. Finite, nonnegative and bounded to the public datetime epoch range. |
 | `operator_action` | `inspect` only. This is guidance, not an executable command or permission. |
 | `text` | Host-generated bounded rendering of recorded facts only; never next-action advice, error, path, account, credential or write-evidence prose. |
@@ -103,6 +103,9 @@ remain visible, but its explanation cannot claim head binding.
   provider). Time-based: `next_eligible_start` is the recorded window end.
 - `daily_cap`: a seat's daily turn cap, review-only cap or daily token budget. Time-based:
   `next_eligible_start` is the recorded local midnight.
+- `token_refused`: `token_refused.hold_line`, a run GitHub answered HTTP 401 for one login's
+  token (#3371). No retry is spent and there is no time limit (`after_event`): it is rechecked
+  every ten minutes at the earliest and runs once GitHub accepts the token.
 - `run_failed`: the ledger records failure without write evidence in this artifact.
 - `run_cancelled`: the ledger records cancellation without write evidence in this artifact.
 - `external_write_guard`: the host's write-evidence helper found a write-ahead/recorded write, or

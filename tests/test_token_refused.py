@@ -1,0 +1,440 @@
+#!/usr/bin/env python3
+"""#3371: a login whose token GitHub refuses (HTTP 401) holds its turns and gate events, spending
+no retry and no re-drive, and they run by themselves, once each, when the token works again.
+
+The gates run as subprocesses through the real ``failures.run`` and the real watchdog; the turns
+end through the real ``_run_production`` and ``_claim_commit`` on a real ledger. GitHub is a stub
+that refuses the logins named in a file, so one login's token can be dead while the read token
+works, and be replaced.
+"""
+from __future__ import annotations
+
+import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+
+import contextlib
+import io
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+from types import SimpleNamespace
+from unittest import mock
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import run_tests as t  # noqa: E402
+from diaktoros import (cli, config, explain, gh, observer, run_supervisor, token_refused, trusted_fetch, trusted_turn)
+from diaktoros.gate import failures  # noqa: E402
+from diaktoros.run_supervisor import MAX_RETRIES, Supervisor, claims, turns, views  # noqa: E402
+from diaktoros.state import ledger  # noqa: E402
+
+SCRIPTS = t.ROOT / "scripts"
+BODY = "Bad credentials"
+DEAD = t.TMP / "dead-logins"
+STUB = t.TMP / "refusing_stub.py"
+# The fixture's stub behind a check of the login a call is made as.
+STUB_SRC = f"""#!{sys.executable}
+import json, os, pathlib, sys
+dead = pathlib.Path({str(DEAD)!r})
+answer = json.loads(dead.read_text()).get(os.environ.get("GH_LOGIN", "")) if dead.exists() else None
+if answer:
+    print(json.dumps({{"__gh_stub_response__": {{"status": answer,
+                      "body": {{"message": {BODY!r}}}}}}}))
+else:
+    os.execv({str(t.STUB)!r}, [{str(t.STUB)!r}, *sys.argv[1:]])
+"""
+# A reviewer gate that writes as the seat after reading as the reader, and counts its runs.
+GATE_SRC = f"""import pathlib, sys
+sys.path.insert(0, {str(t.ROOT)!r})
+from diaktoros import config, gh
+from diaktoros.gate import failures
+
+def main():
+    with open(pathlib.Path(__file__).with_name("runs"), "a") as out:
+        out.write("x")
+    loop = config.load_id("widgets")
+    gh.api(loop, "/repos/{t.REPO}/pulls/7")
+    gh.api(loop, "/repos/{t.REPO}/statuses/{t.HEAD_A}", method="POST", body={{}}, login={t.SEAT!r})
+    print("[SILENT]")
+
+failures.run("gate_reviewer", main)
+"""
+
+
+def refuse(**answers: int) -> None:
+    """Which logins GitHub refuses from now on, with which status; every other one works."""
+    DEAD.write_text(json.dumps({name.replace("_", "-"): code for name, code in answers.items()}))
+
+
+SEAT = {t.SEAT.replace("-", "_"): 401}
+
+
+class Events(unittest.TestCase):
+    """A gate event refused on the writer's token while the read token works."""
+
+    @classmethod
+    def setUpClass(cls):
+        t.HOST = t.start_sink()
+        t.DATA["host"] = t.HOST
+        cls._env = dict(os.environ)
+
+    @classmethod
+    def tearDownClass(cls):
+        os.environ.clear()
+        os.environ.update(cls._env)
+
+    def setUp(self):
+        t.reset(prs={"7": t.pr(7, requested=t.SEAT)})
+        STUB.write_text(STUB_SRC)
+        STUB.chmod(0o755)
+        refuse()
+        os.environ.update({**t.env(), "DIAKTOROS_GH_STUB": str(STUB)})
+        path = t.LOOPS_DIR / "widgets.json"
+        cfg = json.loads(path.read_text())
+        (t.TMP / "seat.pat").write_text("token-seat\n")
+        (t.TMP / "seat.pat").chmod(0o600)
+        cfg["tokens"][t.SEAT] = str(t.TMP / "seat.pat")
+        path.write_text(json.dumps(cfg))
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(DEAD.unlink, missing_ok=True)
+        self.scripts = pathlib.Path(tmp.name)
+        (self.scripts / "gate_reviewer.py").write_text(GATE_SRC)
+        self.ledger = failures.Ledger(t.STATE_DIR)
+
+    def deliver(self, **payload) -> str:
+        """One event through the gate; its failure's id."""
+        subprocess.run([sys.executable, str(self.scripts / "gate_reviewer.py")],
+                       input=json.dumps({**t.pr_payload(7), **payload}), text=True,
+                       capture_output=True, env=dict(os.environ), timeout=60)
+        (key,) = [k for k, e in self.ledger.entries().items() if not e.get("resolved")]
+        return key
+
+    def runs(self) -> int:
+        return len((self.scripts / "runs").read_text())
+
+    def sweep(self) -> list[str]:
+        return failures.sweep(self.ledger, "[widgets]", self.scripts, cooldown_s=0)
+
+    def watchdog(self) -> str:
+        return subprocess.run([sys.executable, str(SCRIPTS / "watchdog.py")], text=True,
+                              capture_output=True, env=dict(os.environ), timeout=120).stdout
+
+    def test_the_failure_names_the_login_and_never_githubs_answer(self):
+        refuse(**SEAT)
+        key = self.deliver()
+        entry = self.ledger.entries()[key]
+        self.assertEqual(entry["refused_logins"], [t.SEAT])
+        self.assertIn(f"GitHub refused {t.SEAT}'s token (HTTP 401)", entry["error"])
+        self.assertNotIn(BODY, json.dumps(entry))
+        self.assertNotIn("token-seat", json.dumps(entry))
+
+    def test_a_refused_event_spends_no_redrive_and_runs_once_when_the_token_works(self):
+        refuse(**SEAT)
+        key = self.deliver()
+        for _ in range(failures.MAX_REDRIVES + 2):
+            (line,) = self.sweep()
+            self.assertIn(f"once GitHub accepts {t.SEAT}'s token", line)
+        self.assertEqual((self.runs(), self.ledger.entries()[key]["redrives"]), (1, 0))
+        self.assertIn(f"once GitHub accepts {t.SEAT}'s token",
+                      explain.gate_failure_line(self.ledger.entries()[key]))
+        refuse()
+        self.assertIn("re-driven — completed", self.sweep()[0])
+        self.assertEqual(self.sweep(), [])
+        self.assertEqual(self.runs(), 2)
+        self.assertTrue(self.ledger.entries()[key]["resolved"])
+
+    def test_no_answer_about_the_token_keeps_the_event_held(self):
+        refuse(**SEAT)
+        key = self.deliver()
+        refuse(**{t.SEAT.replace("-", "_"): 502})
+        self.sweep()
+        self.assertEqual((self.runs(), self.ledger.entries()[key]["redrives"]), (1, 0))
+
+    def test_an_outage_is_redriven_and_given_up_as_before(self):
+        refuse(**{t.SEAT.replace("-", "_"): 502})
+        key = self.deliver()
+        self.assertEqual(self.ledger.entries()[key]["refused_logins"], [])
+        for _ in range(failures.MAX_REDRIVES):
+            self.assertIn("failed again", self.sweep()[0])
+        self.assertIn("gave up after", self.sweep()[0])
+        self.assertEqual(self.runs(), 1 + failures.MAX_REDRIVES)
+
+    def test_a_token_refused_after_an_outage_holds_the_event_from_then_on(self):
+        refuse(**{t.SEAT.replace("-", "_"): 502})
+        key = self.deliver()
+        refuse(**SEAT)
+        self.sweep()                      # found refused by this re-drive
+        self.sweep()
+        self.assertEqual((self.runs(), self.ledger.entries()[key]["redrives"]), (2, 1))
+
+    def test_the_watchdog_says_whose_token_once_and_then_runs_the_event(self):
+        refuse(**SEAT)
+        key = self.deliver()
+        said = self.watchdog()
+        self.assertIn(f"GitHub refused {t.SEAT}'s token (HTTP 401) — expired or revoked? "
+                      "0 turn(s) and 1 gate event(s) wait for it", said)
+        self.assertNotIn(BODY, said)
+        self.assertEqual(self.ledger.entries()[key]["redrives"], 0)
+        refuse()
+        self.watchdog()                    # the real reviewer gate, on the stored event
+        self.assertTrue(self.ledger.entries()[key]["resolved"])
+
+    def test_the_alert_repeats_once_per_cooldown_and_leaves_the_read_token_to_its_own(self):
+        refuse(**SEAT, **{t.READ_LOGIN.replace("-", "_"): 401})
+        loop, watch, now = config.load_id("widgets"), {}, time.time()
+        entries = {"k": {"refused_logins": [t.SEAT]}, "r": {"refused_logins": [t.READ_LOGIN]},
+                   "done": {"refused_logins": [t.SEAT], "resolved": True}}
+        with mock.patch("diaktoros.watch_mode.TEST", False):
+            first = token_refused.sweep(loop, watch, now, 3600, entries)
+            again = token_refused.sweep(loop, watch, now + 60, 3600, entries)
+            later = token_refused.sweep(loop, watch, now + 3700, 3600, entries)
+        self.assertEqual((len(first), again, len(later)), (1, [], 1))
+        self.assertIn(t.SEAT, first[0])
+        self.assertIn("1 gate event(s)", first[0])
+
+    # -- the command ------------------------------------------------------------------------
+
+    def give_up(self) -> str:
+        """An event GitHub never delivered, given up on after an outage."""
+        refuse(**{t.SEAT.replace("-", "_"): 502})
+        key = self.deliver(diaktoros_recovered=True)
+        for _ in range(failures.MAX_REDRIVES):
+            self.sweep()
+        return key
+
+    def redrive(self, key: str) -> tuple[int, str]:
+        out = io.StringIO()
+        with mock.patch.object(failures, "SCRIPTS_DIR", self.scripts), \
+                mock.patch("diaktoros.gate.hooks_read", return_value=(self.armed, "")), \
+                contextlib.redirect_stdout(out):
+            code = cli.cmd_redrive(SimpleNamespace(event=key))
+        return code, out.getvalue()
+
+    armed = True
+
+    def test_redrive_runs_a_recovered_event_the_watchdog_gave_up_on(self):
+        key = self.give_up()
+        for said in (self.sweep()[0], explain.gate_failure_line(self.ledger.entries()[key])):
+            self.assertIn(f"`hermes dk redrive {key}`", said)
+        code, said = self.redrive(key)
+        self.assertEqual(code, 1)
+        self.assertIn("failed again", said)
+        refuse()
+        ran = self.runs()
+        self.assertEqual(self.redrive(key)[0], 0)
+        self.assertEqual(self.runs(), ran + 1)
+        code, said = self.redrive(key)
+        self.assertEqual((code, self.runs()), (2, ran + 1))
+        self.assertIn("already settled", said)
+
+    def test_redrive_refuses_what_it_cannot_or_must_not_run(self):
+        self.assertEqual(self.redrive("0" * 16)[0], 2)
+        key = self.give_up()
+        ran = self.runs()
+        self.armed = False
+        self.assertIn("hermes dk arm --loop widgets", self.redrive(key)[1])
+        self.armed = True
+        self.ledger.update(key, {"claim": {"sweep": "other", "until": time.time() + 60}})
+        self.assertIn("running it now", self.redrive(key)[1])
+        self.ledger.update(key, {"claim": {"sweep": "other", "until": 0}})
+        with mock.patch("diaktoros.gate.pause.paused_now", return_value={"backup": True}):
+            self.assertIn("nothing runs during a backup", self.redrive(key)[1])
+        (self.ledger.payload_dir / f"{key}.json").unlink()
+        code, said = self.redrive(key)
+        self.assertEqual((code, self.runs()), (2, ran))
+        self.assertIn("re-deliver it from GitHub", said)
+        self.assertIn("re-deliver it from GitHub", explain.gate_failure_line(
+            self.ledger.with_payload_state(key, self.ledger.entries()[key])))
+
+
+REPO, HEAD = "acme/widgets", "a" * 40
+
+
+class Turns(unittest.TestCase):
+    """A turn, and a claim's read, that a refused token stopped."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = pathlib.Path(tmp.name)
+        self.loop = config.normalize({
+            "id": "widgets", "repo": REPO, "base": "main", "cap": 3, "fixers": ["fixer"],
+            "reviewers": ["rev-bot"], "read_token": "reader", "clone": str(root),
+            "state_dir": str(root / "state"),
+            "seats": {"reviewer": {"profile": "rev", "route": "r", "login": "rev-bot"},
+                      "fixer": {"profile": "fix", "route": "f", "login": "fixer"}}})
+        self.db = root / "runs.sqlite"
+        self.sup = Supervisor(self.db)
+        self.notices = []
+        for patch in (mock.patch.object(config, "by_repo", return_value=self.loop),
+                      mock.patch.object(observer, "notify", side_effect=lambda *a, **k:
+                                        self.notices.append((k["identity"], k["outcome"]))),
+                      mock.patch.object(self.sup, "_refresh_check"),
+                      mock.patch.object(self.sup, "recover"),
+                      mock.patch.object(self.sup, "_shadow_notice"),
+                      mock.patch.object(claims, "release_seat")):
+            patch.start()
+            self.addCleanup(patch.stop)
+        token_refused.answered("rev-bot", 200)
+        self.addCleanup(token_refused.answered, "rev-bot", 200)
+
+    def row(self, seat="reviewer", state="running", retries=0):
+        self.sup.enqueue(f"d-{seat}", REPO, 8, HEAD, seat)
+        with ledger.connect(self.db) as con:
+            con.execute("UPDATE runs SET state=?, owner='w', launch_intent=1, retries=? "
+                        "WHERE delivery=?", (state, retries, f"d-{seat}"))
+        return self.sup.get(f"d-{seat}")
+
+    def run_turn(self, exc, *, status=401, row=None, launched=False):
+        row = row or self.row()
+
+        def body(_self, turn):
+            turn.row, turn.loop, turn.launched = row, self.loop, launched
+            token_refused.answered("rev-bot", status)
+            raise exc
+        with mock.patch.object(turns.ClaimAndLaunch, "_production_turn", body):
+            self.sup._run_production(row["id"], "w")
+        return self.sup.get(row["delivery"])
+
+    REFUSED = trusted_fetch.TokenRefused(token_refused.words(["rev-bot"]))
+
+    def assertHeld(self, got, retries=0):
+        self.assertEqual((got["state"], got["retries"]), ("waiting", retries), got["error"])
+        self.assertEqual(token_refused.held_login(got["error"]), "rev-bot")
+        self.assertAlmostEqual(got["retry_at"], time.time() + token_refused.POLL_S, delta=30)
+
+    def test_a_refused_turn_waits_for_its_login_however_often_it_is_tried(self):
+        row = self.row(retries=MAX_RETRIES - 1)     # one more counted failure would end it
+        for _ in range(MAX_RETRIES + 1):
+            with ledger.connect(self.db) as con:
+                con.execute("UPDATE runs SET state='running', owner='w'")
+            self.assertHeld(self.run_turn(self.REFUSED, row=row), MAX_RETRIES - 1)
+        self.assertEqual({identity for identity, _ in self.notices},
+                         {f"{row['id']}:held:token:rev-bot"})       # one notice, not one per poll
+        self.assertIn("GitHub refused rev-bot's token (HTTP 401)", self.notices[0][1])
+
+    def test_an_outage_still_spends_a_retry(self):
+        for status in (None, 502, 403, 429):
+            with self.subTest(status=status):
+                got = self.run_turn(trusted_fetch.FetchDenied("GitHub response unavailable"),
+                                    status=status, row=self.row())
+                self.assertEqual((got["state"], got["retries"]), ("waiting", 1))
+                self.assertIn("GitHub response unavailable", got["error"])
+
+    def test_a_write_the_broker_refused_for_the_token_is_held_and_one_never_tried_is_not(self):
+        tried = "agent exited without a confirmed scoped write (last refused: x)"
+        self.assertHeld(self.run_turn(trusted_turn.TurnDenied(tried), launched=True))
+        with ledger.connect(self.db) as con:
+            con.execute("DELETE FROM runs")
+        got = self.run_turn(trusted_turn.TurnUnpublished(
+            "agent exited without a confirmed scoped write "
+            f"({trusted_turn.NEVER_CALLED})"), launched=True, row=self.row())
+        self.assertIn(trusted_turn.NEVER_CALLED, got["error"])
+
+    def test_a_final_reason_stands_whatever_else_was_refused(self):
+        got = self.run_turn(ValueError("PR head moved"))
+        self.assertEqual(got["state"], "failed")
+        self.assertIn("PR head moved", got["error"])
+
+    def test_a_turn_with_a_write_on_record_is_never_held_for_replay(self):
+        with mock.patch.object(run_supervisor, "write_records", return_value="triage recorded"):
+            got = self.run_turn(run_supervisor.RetryableError(
+                'read failed: HTTP 401 {"message": "Bad credentials"}'))
+        self.assertEqual(got["state"], "failed")
+        self.assertTrue(got["error"].startswith("GitHub refused rev-bot's token (HTTP 401); "))
+        self.assertNotIn(BODY, got["error"])
+
+    def test_a_shadow_is_held_only_if_its_model_never_ran(self):
+        seat = run_supervisor.SHADOW
+        self.assertHeld(self.run_turn(self.REFUSED, row=self.row(seat), launched=True))
+        with ledger.connect(self.db) as con:
+            con.execute("DELETE FROM runs")
+        got = self.run_turn(run_supervisor.RetryableError("broker read failed"),
+                            row=self.row(seat), launched=True)
+        self.assertEqual(got["state"], "failed")
+
+    def test_a_refused_claim_read_spends_no_attempt_and_an_outage_does(self):
+        for status, retries in ((401, 0), (502, 1)):
+            with self.subTest(status=status):
+                with ledger.connect(self.db) as con:
+                    con.execute("DELETE FROM runs")
+                row = self.row(state="pending")
+                read = turns._ClaimRead(read_error="PR unreadable", since=time.time())
+                token_refused.answered("rev-bot", status)
+                self.sup._claim_commit(row, read)
+                got = self.sup.get(row["delivery"])
+                self.assertEqual((got["state"], got["retries"] or 0), ("waiting", retries))
+                self.assertEqual(token_refused.held_login(got["error"]),
+                                 "" if retries else "rev-bot")
+                token_refused.answered("rev-bot", 200)
+
+    def test_a_held_turn_is_explained_with_the_token_to_replace(self):
+        got = self.run_turn(self.REFUSED)
+        row = {**dict(got), "write": None}
+        self.assertEqual(views.hold_explanation(row)["reason_code"], "token_refused")
+        self.assertIn("replace rev-bot's token", views.next_step(row, "widgets"))
+
+    def test_held_turns_are_counted_for_the_alert(self):
+        self.run_turn(self.REFUSED)
+        with mock.patch.object(config, "host_path", return_value=self.db):
+            self.assertEqual(token_refused.waiting(self.loop, {}), {"rev-bot": (1, 0)})
+
+
+class Fetch(unittest.TestCase):
+    """The code export's reads: a 401 is raised by its login, anything else as an outage."""
+
+    def ask(self, code: int):
+        loop = {"repo": REPO, "read_token": "reader"}
+        error = urllib.error.HTTPError("u", code, "x", {}, io.BytesIO(BODY.encode()))
+        opener = SimpleNamespace(open=mock.Mock(side_effect=error))
+        raised = []
+        with mock.patch.object(gh, "token", return_value="secret-token"), \
+                mock.patch("diaktoros.config.host_guards.guard_network"), \
+                mock.patch("urllib.request.urlopen", side_effect=error), \
+                mock.patch("urllib.request.build_opener", return_value=opener):
+            for read in (lambda: trusted_fetch._request(loop, "/user", "rev-bot", 100, "x"),
+                         lambda: trusted_fetch._fetch_tarball(loop, REPO, "rev-bot", HEAD, 100)):
+                with self.assertRaises(trusted_fetch.FetchDenied) as caught:
+                    read()
+                raised.append(caught.exception)
+        return raised
+
+    def test_only_a_401_names_the_login(self):
+        self.addCleanup(token_refused.answered, "rev-bot", 200)
+        began = time.time()
+        for exc in self.ask(401):
+            self.assertIsInstance(exc, trusted_fetch.TokenRefused)
+            self.assertEqual(str(exc), "GitHub refused rev-bot's token (HTTP 401)")
+        self.assertEqual(token_refused.since(began), ["rev-bot"])
+        for exc in self.ask(502) + self.ask(403):
+            self.assertEqual(str(exc), "GitHub response unavailable")
+            self.assertNotIsInstance(exc, trusted_fetch.TokenRefused)
+
+    def test_an_app_key_github_refuses_counts_as_its_login(self):
+        began = time.time()
+        self.addCleanup(token_refused.answered, "app[bot]", 200)
+        with mock.patch.object(gh, "token_path", return_value=None), \
+                mock.patch("diaktoros.github_app.is_app", return_value=True), \
+                mock.patch("diaktoros.github_app.installation_token",
+                           side_effect=gh.GitHubError("could not mint (HTTP 401 bad JWT)")):
+            with self.assertRaises(gh.GitHubError):
+                gh.token({"repo": REPO}, "app[bot]")
+        self.assertEqual(token_refused.since(began), ["app[bot]"])
+
+    def test_an_accepted_call_withdraws_the_refusal_and_an_outage_does_not(self):
+        began = time.time()
+        token_refused.answered("Rev-Bot", 401)
+        for status in (None, 500, 503):
+            token_refused.answered("rev-bot", status)
+            self.assertEqual(token_refused.since(began), ["Rev-Bot"])
+        token_refused.answered("rev-bot", 404)
+        self.assertEqual(token_refused.since(began), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

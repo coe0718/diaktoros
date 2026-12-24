@@ -54,9 +54,10 @@ import time
 import traceback
 from collections.abc import Callable
 
-from .. import config, drain_ack, gh
+from .. import config, drain_ack, gh, token_refused
 from ..util import flock_held, iso_at, log, register_lock
 from .. import envnames
+from . import refused as _refused
 from .entry import read_delivery, serving_home
 from .pause import paused_now as _paused_now, refund_deferred as _refund_deferred
 from .pause import run_admitted as _run_admitted
@@ -1243,7 +1244,7 @@ def run(gate: str, main: Callable[[], None]) -> None:
         signal.signal(signal.SIGALRM, _backstop)
         signal.setitimer(signal.ITIMER_REAL, budget + backstop)
     signal.signal(signal.SIGTERM, _stopped)
-    kind, exc, code = "", None, 0
+    kind, exc, code, paused = "", None, 0, None
     # Paused (a migration, #431; a backup's copy, #1053): nothing acts. The delivery is
     # recorded below as deferred, with its payload, and re-driven once the pause ends.
     try:
@@ -1286,24 +1287,13 @@ def run(gate: str, main: Callable[[], None]) -> None:
         signal.setitimer(signal.ITIMER_REAL, RECORD_S)
     record_start = time.monotonic()
     facts = describe(payload)
-    if kind == "incomplete":
-        error_type = "GitHubReadFailed"
-        message = "; ".join(f"{m} {p}: {e}" for m, p, e in failed_reads[:4])
-        trace = ""
-    elif kind == DEFERRED:
-        from ..state import migrate
-        error_type = "MigrationInProgress"
-        message = f"deferred: {migrate.describe(paused)}"
-        trace = ""
-    else:
-        error_type = type(exc).__name__
-        message = str(exc) if not isinstance(exc, SystemExit) else f"exit code {code}"
-        trace = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    refused = [] if kind == DEFERRED else token_refused.since(started_wall)
+    error_type, message, trace = _refused.told(kind, exc, code, failed_reads, paused, refused)
     entry = {"gate": gate, "kind": kind, **facts, "error_type": error_type,
              **_route_fields(gate, payload),
              "error": _bounded(message, 500), "traceback": _bounded(trace, 4000),
              "elapsed_s": round(elapsed, 2), "budget_s": budget,
-             "redrivable": gate in REDRIVABLE, "released_claims": []}
+             "redrivable": gate in REDRIVABLE, "released_claims": [], "refused_logins": refused}
     # The record comes first, and no lock may make it miss the gateway's kill: each ledger
     # gets an equal share of what is left of the record phase (the last 0.5s is kept for the
     # seat release and the exit), and a busy one hands over to the next — the fallback ledger,
@@ -1401,6 +1391,8 @@ def explain_status(entry: dict) -> str:
     redrives = int(entry.get("redrives") or 0)
     if (entry.get("redrivable") and entry.get("payload_kept") and not entry.get("payload_missing")
             and redrives < MAX_REDRIVES and (SCRIPTS_DIR / f"{entry.get('gate')}.py").is_file()):
+        if entry.get("refused_logins"):
+            return _refused.token_hold(entry)
         return f"{redrives} watchdog re-drive(s) so far; the next sweep retries it"
     return not_driven(entry, SCRIPTS_DIR)
 
@@ -1417,7 +1409,7 @@ def not_driven(entry: dict, scripts_dir: pathlib.Path | None = None, held: str =
         return (f"payload not kept (empty or over {MAX_PAYLOAD_BYTES >> 20} MiB), so it cannot be "
                 f"re-driven — " + redeliver_hint(entry))
     if int(entry.get("redrives") or 0) >= MAX_REDRIVES:
-        return f"gave up after {MAX_REDRIVES} re-drives — needs you"
+        return f"gave up after {MAX_REDRIVES} re-drives — needs you: {_refused.run_again(entry)}"
     if entry.get("payload_missing"):
         return ("stored payload is missing (deleted from the gate-failures directory), so it "
                 "cannot be re-driven — " + redeliver_hint(entry))
@@ -1489,7 +1481,7 @@ def sweep(ledger: Ledger, header: str, scripts_dir: pathlib.Path, *, cooldown_s:
     me = uuid.uuid4().hex
     lines: list[str] = []
     say = emit or lines.append
-    snapshot = ledger.snapshot()
+    snapshot, probe = ledger.snapshot(), token_refused.Probe()
 
     def age(item) -> float:
         return _number(item[1].get("last_at")) if isinstance(item[1], dict) else 0.0
@@ -1509,11 +1501,13 @@ def sweep(ledger: Ledger, header: str, scripts_dir: pathlib.Path, *, cooldown_s:
                            settle=False,             # the original there still owns its read
                            duplicate_of=str(home.path))
             continue
+        # Asked before the claim: no GitHub read under the ledger's lock (#3371).
+        accepted = _refused.accepted(seen, probe) if may_redrive else set()
         claimed = ledger.claim(
             key, me, now=time.time(), cooldown_s=cooldown_s, may_redrive=may_redrive,
-            can_drive=lambda e, key=key: ((scripts_dir / f"{e.get('gate')}.py").is_file()
-                                 and (ledger.payload_dir / f"{key}.json").is_file()
-                                 and _paused_now() is None))   # none while paused (#1053 F3)
+            can_drive=lambda e, key=key, ok=accepted: (
+                _refused.can_drive(ledger, key, e, ok, scripts_dir)
+                and _paused_now() is None))   # none while paused (#1053 F3)
         if claimed is None:
             continue
         entry, drive = claimed
@@ -1534,7 +1528,7 @@ def sweep(ledger: Ledger, header: str, scripts_dir: pathlib.Path, *, cooldown_s:
                     continue
             else:
                 outcome = not_driven(ledger.with_payload_state(key, entry), scripts_dir,
-                                     held if not may_redrive else "")
+                                     _refused.token_hold(entry) if may_redrive else held)
             pr = f"#{entry['pr']}" if entry.get("pr") else "no PR"
             head = str(entry.get("head") or "")[:7] or "?"
             line = (f"⚠️ Diaktoros {header} — gate failure {key}: {entry.get('gate')} "

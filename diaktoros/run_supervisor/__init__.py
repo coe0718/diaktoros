@@ -477,7 +477,8 @@ def waiting_hold(error: object) -> str:
     (``CI_FIXER_FIRST``: the fixer goes first until CI_WAIT_MAX_S at the latest; the failed checks
     then hold it with no time limit), ``ci_failed`` (``CI_FAILED_WAIT``: no time limit, only green
     checks or a new head end it), ``provider_window`` (``pacing.hold_line``'s closed account) or
-    ``daily_cap`` (``daily_hold_line``, until local midnight). Only those writers' exact line
+    ``daily_cap`` (``daily_hold_line``, until local midnight) or ``token_refused``
+    (``token_refused.hold_line``, until GitHub accepts that login's token, #3371). Only those writers' exact line
     structure decides: any other ``held:`` line, a lookalike that merely mentions their words, the shadow's
     draft wait, a retry backoff or a read failure is ''. The caller decides that the row is
     waiting and that no write evidence overrides it; this never grants a retry."""
@@ -491,9 +492,11 @@ def waiting_hold(error: object) -> str:
             return "ci_fixer_first"
         return ("ci_failed" if re.match(r"\d+ " + re.escape(CI_FAILED_WAIT) + r"(?: |\Z)",
                                         ci_line[1]) else "ci")
-    from .. import pacing
+    from .. import pacing, token_refused
     if pacing.is_hold_line(error):
         return "provider_window"
+    if token_refused.held_login(error):
+        return "token_refused"
     return "daily_cap" if _DAILY_LINE.match(error) else ""
 
 
@@ -507,6 +510,8 @@ def retryable(exc: BaseException) -> bool:
         return True
     if ledger.locked(exc):          # another connection held the ledger past the wait (#601)
         return True
+    if isinstance(exc, trusted_fetch.TokenRefused):     # held for its login instead (#3371)
+        return True
     if isinstance(exc, trusted_fetch.FetchDenied):
         text = str(exc)
         return text in ('GitHub response unavailable', 'exclusive sandbox publish unavailable') \
@@ -515,6 +520,15 @@ def retryable(exc: BaseException) -> bool:
         return 'did not resolve within' in str(exc)
     return isinstance(exc, OSError) and not isinstance(
         exc, (FileNotFoundError, PermissionError, IsADirectoryError, NotADirectoryError))
+
+
+def token_failure(exc: BaseException, began: float) -> bool:
+    """Whether a turn's failure is a refused token's (#3371) though its kind is not retried: the
+    broker denied the turn's write, and GitHub refused a login since the turn ``began``."""
+    from .. import token_refused, trusted_turn
+    return (isinstance(exc, trusted_turn.TurnDenied)
+            and not isinstance(exc, trusted_turn.TurnUnpublished)
+            and bool(token_refused.since(began)))
 
 
 # A conflict-resolution fixer turn (#303 stage 3): its turn key is this prefix and the base commit
