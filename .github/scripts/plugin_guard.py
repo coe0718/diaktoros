@@ -14,7 +14,8 @@ offset, reason}``, each finding of severity high that has been read and is true 
 High is what makes a verdict ``caution``. A reason is about what the code around the line does,
 so what is reviewed is that code: ``context_sha256`` is the first 16 hex digits of the SHA-256 of
 the finding's context, which in a Python file is the whole top-level statement the line is in (a
-function, a constant; inside a class, the method), and in any other file the whole file. One item
+function, a constant; inside a class, the method), with its name and class, and in any other
+file the whole file. One item
 is one finding, and which one it is inside its context is ``offset``: how many lines below the
 context's first line it stands (0 is the first). The digest fixes every line of the context, so
 an offset names one line of it and no other, two lines with the same text included, and stays
@@ -39,19 +40,28 @@ from pathlib import Path
 
 def context(text: str, name: str, line: int) -> tuple[str, str, int]:
     """(digest, what it covers, the line's offset in it) for the code a finding on ``line`` of
-    the file ``name`` sits in."""
-    lines, first, last, what = text.splitlines(), 1, None, "the whole file"
+    the file ``name`` sits in. The digest is of where the context is as well as what it says: its
+    name with the class it is in, and which one it is in file order among contexts with that same
+    name and text. So two contexts of one file never share a digest, the same method written in
+    two classes included, and one keeps its digest when it moves with nothing in it changed."""
+    lines, first, last, path, twin = text.splitlines(), 1, None, [], 0
     if name.endswith(".py"):
         body = _statements(text)
         for _depth in range(2):                    # a top-level statement; in a class, its member
             node = next((n for n in body if _first(n) <= line <= (n.end_lineno or n.lineno)), None)
             if node is None:
                 break
-            first, last, what = _first(node), node.end_lineno, getattr(node, "name", type(node).__name__)
+            first, last = _first(node), node.end_lineno
+            path.append(getattr(node, "name", type(node).__name__))
+            said = lines[first - 1:last]
+            twin = sum(1 for n in body if _first(n) < first and getattr(n, "name", type(n).__name__) == path[-1]
+                       and lines[_first(n) - 1:n.end_lineno] == said)
             if not isinstance(node, ast.ClassDef):
                 break
+            path.append(f"#{twin}")                # which class of that name and text, for its members
             body = node.body
-    covered = "\n".join(lines[first - 1:last])
+    what = ".".join(part for part in path if not part.startswith("#")) or "the whole file"
+    covered = "\n".join([".".join(path), f"#{twin}", *lines[first - 1:last]])
     return (hashlib.sha256(covered.encode("utf-8")).hexdigest()[:16],
             f"{what}, lines {first}-{last or len(lines)}", line - first)
 

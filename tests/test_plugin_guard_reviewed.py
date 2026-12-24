@@ -97,8 +97,8 @@ class Context(unittest.TestCase):
         self.assertEqual([context(A_PY, "pkg/a.py", n)[1] for n in (4, 6, 7)], ["probe, lines 4-7"] * 3)
         self.assertEqual(context(A_PY, "pkg/a.py", 11)[1], "other, lines 10-11")
         self.assertEqual(context(B_PY, "pkg/b.py", 2)[1], "Assign, lines 1-2")
-        self.assertEqual(context(B_PY, "pkg/b.py", 9)[1], "say, lines 8-9")          # in a class: the method
-        self.assertEqual(context(B_PY, "pkg/b.py", 6)[1], "Assign, lines 6-6")
+        self.assertEqual(context(B_PY, "pkg/b.py", 9)[1], "Seat.say, lines 8-9")     # in a class: the method
+        self.assertEqual(context(B_PY, "pkg/b.py", 6)[1], "Seat.Assign, lines 6-6")
         self.assertEqual(context(A_PY, "pkg/a.py", 2)[1], "the whole file, lines 1-11")     # between statements
         self.assertEqual(context("sudo x\ny\n", "run.sh", 1)[1], "the whole file, lines 1-2")
         self.assertEqual(context("def (:\n", "bad.py", 1)[1], "the whole file, lines 1-1")
@@ -131,7 +131,7 @@ class Reviewed(unittest.TestCase):
                 # Review of #3379, F1: one reviewed line let every later one in its file through.
                 ("the same rule in another function of the file", ["proc_access", "pkg/a.py", 11], "other, lines 10-11"),
                 ("the same rule again in the reviewed function", ["proc_access", "pkg/a.py", 7], "probe, lines 4-7"),
-                ("the same rule in a method of the file", ["sudo_usage", "pkg/b.py", 9], "say, lines 8-9")):
+                ("the same rule in a method of the file", ["sudo_usage", "pkg/b.py", 9], "Seat.say, lines 8-9")):
             with self.subTest(name):
                 code, output = run([*FOUND, extra], LISTED)
                 self.assertEqual(code, 1, output)
@@ -212,6 +212,47 @@ class Reviewed(unittest.TestCase):
         one = item("sudo_usage", "run.sh", 1, "the first call only", sh_twin)
         self.assertEqual(run([["sudo_usage", "run.sh", 1]], [one], sh_twin)[0], 0)
         self.assertEqual(run([["sudo_usage", "run.sh", 3]], [one], sh_twin)[0], 1)
+
+    def test_the_same_code_in_another_place_of_the_file_is_another_context(self):
+        # Review of #3379, F4, third round: a method with one name and one body in two classes
+        # had one digest and one offset, so a finding that moved from the reviewed class to the
+        # other passed, with the reason written for the first.
+        method = "    def probe(self):\n        return open('/proc/self/fd/3')\n"
+        files = {"t.py": "class Trusted:\n" + method + "\n\nclass Untrusted:\n" + method}
+        self.assertNotEqual(sha(files["t.py"], "t.py", 3), sha(files["t.py"], "t.py", 8))
+        first = item("proc_access", "t.py", 3, "trusted instance only", files)
+        self.assertEqual(run([["proc_access", "t.py", 3]], [first], files)[0], 0)
+        code, output = run([["proc_access", "t.py", 8]], [first], files)                # nothing edited
+        self.assertEqual(code, 1, output)
+        self.assertIn("- not reviewed: proc_access in t.py, line 8 "
+                      + said(files, "t.py", 8, "Untrusted.probe, lines 7-8"), output)
+        self.assertIn("- reviewed but no longer found: proc_access in t.py", output)
+        self.assertNotIn("trusted instance only", output)
+        # The same for every way one file can hold the same code twice.
+        function = "def probe():\n    return open('/proc/self/fd/3')\n"
+        klass = "class Seat:\n" + method
+        for name, text, one, other in (
+                ("a function written twice", function + "\n\n" + function, 2, 6),
+                ("a class written twice", klass + "\n\n" + klass, 3, 8),
+                ("a method written twice in one class", "class Seat:\n" + method + "\n" + method, 3, 6),
+                ("a constant written twice", "X = open('/proc/self/fd/3')\nX = open('/proc/self/fd/3')\n", 1, 2)):
+            with self.subTest(name):
+                twice = {"t.py": text}
+                self.assertEqual(text.splitlines()[one - 1], text.splitlines()[other - 1])
+                self.assertNotEqual(sha(text, "t.py", one), sha(text, "t.py", other))
+                reviewed = item("proc_access", "t.py", one, "the first one only", twice)
+                self.assertEqual(run([["proc_access", "t.py", one]], [reviewed], twice)[0], 0)
+                self.assertEqual(run([["proc_access", "t.py", other]], [reviewed], twice)[0], 1)
+        # Moved down the file with nothing in it changed, each still is what it was.
+        moved = {"t.py": "import os\n\n\n" + files["t.py"]}
+        self.assertEqual(sha(moved["t.py"], "t.py", 6), first["context_sha256"])
+        self.assertEqual(run([["proc_access", "t.py", 6]], [first], moved)[0], 0)
+        self.assertEqual(run([["proc_access", "t.py", 11]], [first], moved)[0], 1)
+        # No two lines of a file share a context digest and an offset: every line is one place.
+        from plugin_guard import context
+        for text in (files["t.py"], function + "\n\n" + function, klass + "\n\n" + klass, A_PY, B_PY):
+            places = [context(text, "t.py", n)[::2] for n in range(1, len(text.splitlines()) + 1)]
+            self.assertEqual(len(places), len(set(places)), text)
 
     def test_an_edit_outside_it_or_a_move_is_the_same_finding(self):
         elsewhere = {**FILES, "pkg/a.py": A_PY.replace("return 1", "return 2")}
