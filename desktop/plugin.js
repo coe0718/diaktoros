@@ -1384,6 +1384,7 @@ function Setup() {
   const [built, setBuilt] = useState(null)
   const [hostCheck, setHostCheck] = useState(null)
   const [copied, setCopied] = useState(null)
+  const asking = useRef(0)
   const data = query.data
   const step = data ? data.steps.find(item => item.key === data.next && item.key === 'try') : null
   const asks = step ? step.asks.filter(ask => !ask.secret) : []
@@ -1399,11 +1400,15 @@ function Setup() {
     call('/setup/preflight').then(validatePreflight).then(result => setHostCheck({ result }),
       error => setHostCheck({ error: safeError(error) }))
   }
+  // Only the newest question's answer is kept: one that comes back after a later question was
+  // asked (Check again twice, a slow first reply) would put an older state back on the page.
   const build = () => {
+    const mine = ++asking.current
+    const newest = set => value => { if (asking.current === mine) setBuilt(set(value)) }
     setBuilt({ asked, reading: true })
     call('/setup/command', { method: 'POST', body: { step: step.key, answers: given } })
       .then(result => validateCommand(result, step.key, asks.map(ask => ask.key)))
-      .then(result => setBuilt({ asked, result }), error => setBuilt({ asked, error: safeError(error) }))
+      .then(newest(result => ({ asked, result })), newest(error => ({ asked, error: safeError(error) })))
   }
   // Check again re-reads everything this section shows. What the host said about the boxes
   // (a command, a problem, whether Hermes has a profile) is asked again when it was showing or

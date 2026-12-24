@@ -4247,6 +4247,38 @@ test('setup: Check again asks the host again about the boxes, so a profile made 
   assert.deepEqual(setupCode(h), [])
 })
 
+test('setup: an answer that comes back after a later question was asked does not replace the later answer', async () => {
+  // Review of #3373, F3, fourth round: Check again is held only while the read of the steps is
+  // out, so a second check can start while the first one's question about the boxes is. The
+  // first reply, arriving last, put its older status and create commands back on the page.
+  const commands = ['hermes -p default profile create rev', 'hermes -p rev model']
+  const reply = profile => ({ step: 'try', problems: {}, command: 'hermes dk start --repo=acme/widgets --reviewer-profile=rev',
+    terminal: [], profiles: { reviewer_profile: profile } })
+  const missing = { name: 'rev', valid: true, exists: false, commands }
+  const present = { name: 'rev', valid: true, exists: true, commands: [] }
+  for (const first of ['answers', 'fails']) {
+    const h = await harness()
+    h.queries.setup = h.good(setupFixture({ kept: { repo: 'acme/widgets', reviewer_profile: 'rev' }, profiles: { reviewer_profile: missing } }))
+    h.render('page')
+    let release
+    h.respond(new Promise((resolve, reject) => { release = first === 'answers' ? () => resolve(reply(missing)) : () => reject(new Error('503')) }))
+    setupButton(h, 'Check again').props.onClick()
+    // The profile is made in a terminal, and the second check sees it.
+    h.respond(reply(present))
+    setupButton(h, 'Check again').props.onClick()
+    await setupSettle()
+    assert.equal(h.setupCalls.length, 2)
+    assert.match(h.text(h.tree()), /Hermes has a profile named rev\./)
+    // The first reply arrives now, and changes nothing.
+    release()
+    await setupSettle()
+    const text = h.text(h.tree())
+    assert.match(text, /Hermes has a profile named rev\./, first)
+    assert.doesNotMatch(text, /no profile named rev|Command not built|was not checked/, first)
+    assert.deepEqual(setupCode(h), ['hermes dk start --repo=acme/widgets --reviewer-profile=rev'], first)
+  }
+})
+
 test('setup: a profile\'s status is never said from an answer older than the question in flight, or after it failed', async () => {
   // Review of #3373, F3, third round: while the re-check was out, and after it failed, the page
   // fell back to the older read and went on saying the profile was missing, with its commands.
