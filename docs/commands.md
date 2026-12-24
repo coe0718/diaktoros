@@ -1301,6 +1301,7 @@ accepts these combinations, and the handler applies flags in order (unmute wins 
 | flag | value | default | what it does |
 | --- | --- | --- | --- |
 | `--loop` | `LOOP` |  | loop id (its config file name; `list` shows them); required unless only --host-notice-* flags are given |
+| `--if-config` | `SHA256` |  | change the loop only if its config file is exactly the one with this SHA-256, else refuse. `hermes dk start` passes this |
 | `--concurrency` | `CONCURRENCY` |  | default PRs per seat at once (1 = serialized; above 1 needs a clone unless the isolated worker's runtime file exists, since each run gets its own) |
 | `--cap` | `CAP` |  | verdicts allowed before adjudication |
 | `--clone` | `CLONE` |  | local clone the runs isolate from |

@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from .. import observer
-from . import seat_flags, setup_steps
+from . import as_seen, seat_flags, setup_steps
 from . import set_command
 from ..config.ingress import INGRESS_HELP
 from ..config import prices
@@ -16,6 +16,7 @@ def add_set(sub) -> None:  # noqa: ANN001
     change.add_argument("--loop", default=None,
                         help="loop id (its config file name; `list` shows them); required "
                              "unless only --host-notice-* flags are given")
+    as_seen.add(change)                      # with --adjudicator-profile, alone (#3378)
     _set_capacity_flags(change)
     _set_switch_flags(change)
     _set_review_only_flags(change)

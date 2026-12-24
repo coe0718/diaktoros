@@ -10,9 +10,29 @@ from .. import (
     routes,
 )
 from ..gate import shims as gate_shims
+from . import as_seen
 from . import common as cli_common
 from ..config import credentials
 from ..config import settings_form
+
+
+def unbound(args, loop: dict, alone: bool = True) -> str:
+    """Why ``set`` refuses ``--if-config`` (``as_seen``, #3378), or "". The flag is the wizard's
+    "is this still the loop I showed" for turning adjudication on, and for nothing else ``set``
+    does: with no ``--adjudicator-profile`` it is refused, and with another setting beside it
+    (``alone=False``: ``set`` found one). A file that is already another is refused at once, so
+    nothing is checked or said about a loop the person did not see; the comparison that counts
+    is the one ``_commit`` makes under the write lock."""
+    if not getattr(args, "if_config", ""):
+        return ""
+    if not alone:
+        return (f"refused: {as_seen.FLAG} binds turning adjudication on, alone: drop the other "
+                "settings, or make them in a second `set`; nothing written")
+    if not getattr(args, "adjudicator_profile", None):
+        return (f"refused: {as_seen.FLAG} goes with --adjudicator-profile: it binds turning "
+                "adjudication on to the loop that was shown, and no other change; nothing written")
+    wrong = as_seen.changed(args, as_seen.read(loop["id"]))
+    return f"refused: {wrong}; nothing written" if wrong else ""
 
 
 def _check(args, loop: dict):
@@ -68,12 +88,16 @@ def _check(args, loop: dict):
     return {**plan, "off": False, "updated": updated, "route": route, "profile": profile}
 
 
-def _commit(plan) -> int:
+def _commit(plan, args=None) -> int:
     """Write a plan from ``_check`` (0 or None: nothing to change). On: the route is written
     the way ``init --adjudicator-route`` writes it (ownership check, intent record, shim) and the
     ``adjudicator`` block with it. Off: the route, its intent record and its shim go, and so does
     the block; the ledger's breach markers and rulings stay. A failed route write puts the
     config and the registry back.
+
+    ``args``: with ``--if-config`` (``as_seen``, #3378), turning it on is refused unless the
+    config file is the one named, compared under the lock every config write takes and held to
+    the end of the change, as ``setup --add-fixer`` holds it.
     """
     if not isinstance(plan, dict):
         return plan or 0    # None: no adjudication flag
@@ -106,17 +130,21 @@ def _commit(plan) -> int:
 
     route, profile = plan["route"], plan["profile"]
     names = {route, *([old_route] if old_route else [])}
-    with route_rebind.rebinding(updated):
+    with route_rebind.rebinding(updated), config.push_policy_lock():
         previous_config = path.read_bytes()
+        wrong = as_seen.changed(args, previous_config)
+        if wrong:
+            print(f"refused: {wrong}; nothing written")
+            return 2
         previous_routes = {name: routes.route(name) for name in names}
         try:
-            cli_common._write_config(updated)
+            cli_common._write_config_locked(updated)
             cli_common._install_routes(updated, roles=("adjudicator",))
             route_intent.record_live(updated, [route])
         except Exception as exc:
             try:
                 routes.restore_entries(previous_routes)
-                cli_common._restore_config(path, previous_config)
+                cli_common._restore_config_locked(path, previous_config)
             except Exception as rollback_exc:
                 print(f"ROLLBACK FAILED: {rollback_exc} — inspect {path} and route {route}")
                 return 2

@@ -698,6 +698,9 @@ def _refuse_fixer_flags(args, loop: dict) -> None:
 def _set(args) -> int:
     """``cmd_set``'s steps, in order; a step that refuses raises ``_Refused``."""
     loop = _load_loop(args)
+    if (wrong := set_adjudication.unbound(args, loop)):
+        print(wrong)
+        raise _Refused
     _refuse_fixer_flags(args, loop)
     # #1293: moving the reader or the adjudicator waits for its runs, as `identity` does.
     _refuse_busy_identity(args, loop)
@@ -729,18 +732,21 @@ def _set(args) -> int:
             and not read_changed
             and observer_cfg == (loop.get("observer") or {})):
         if adj is not None:
-            return set_adjudication._commit(adj)
+            return set_adjudication._commit(adj, args)
         print("nothing to change — pass at least one setting "
               "(--concurrency, --reviewer-concurrency, --fixer-concurrency, "
               "--shadow-concurrency, --triage-concurrency, --cap, --clone, --turn-budget, "
               "--observer-profile, ...)")
         return 0
 
+    if (wrong := set_adjudication.unbound(args, loop, alone=False)):
+        print(wrong)
+        raise _Refused
     updated, app_route = _validated(loop, changes, seats, observer_cfg, tokens, apps, read_after,
                                     read_changed, adj_changed)
     before, after, destination_changed, urgent_changed = _observer_move(
         loop, updated, set_adjudication.freed(adj))
-    if (rc := set_adjudication._commit(adj)):
+    if (rc := set_adjudication._commit(adj, args)):
         return rc
     try:
         shims_ok = set_routes.observer_route(loop, updated, before, after, destination_changed)
