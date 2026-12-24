@@ -17,10 +17,40 @@ from pathlib import Path
 
 NAME = "r" + "m"       # the command, never written beside its flags here: this file is scanned too
 QUOTING = re.compile(r"""["'\\]""")
-# One command and its words, to the end of it: a separator, a redirect or a comment.
-COMMAND = re.compile(rf"(?<![A-Za-z0-9_.-]){NAME}((?:[ \t]+[^\s;&|<>#]+)+)")
+START = re.compile(rf"(?<![A-Za-z0-9_.-]){NAME}(?=[ \t])")
+# A redirection is not a word of the command, and neither is the file it names; the command's
+# words go on after it (``-rf 2>/dev/null /path`` is one command).
+REDIRECT = re.compile(r"(?:\d*|&)(?:>>|>\||>&|<&|<<<|<>|>|<)(.*)")
+END = re.compile(r";|\|(?!&)|(?<![<>])&(?![>&])|&&")       # the next command starts here
 RECURSIVE = re.compile(r"-[A-Za-z]*[rR][A-Za-z]*|--recursive")
 ROOTED = re.compile(r"/(?!/$)")                 # from the root; a bare // is not a path
+
+
+def words(rest: str) -> list[str]:
+    """The command's own words in ``rest``, the text after its name: up to a separator or a
+    comment, with redirections and the files they name left out."""
+    out, skip = [], False
+    for word in rest.split():
+        if word.startswith("#"):
+            break
+        redirect = REDIRECT.fullmatch(word)
+        if redirect:
+            target = redirect.group(1)
+            if END.search(target.replace(">|", "")):
+                break
+            skip = not target                    # ``2> file``: the next word is the file
+            continue
+        if skip:
+            skip = False
+            if END.search(word):
+                break
+            continue
+        end = END.search(word)
+        if end:
+            out.append(word[:end.start()])
+            break
+        out.append(word)
+    return [word for word in out if word]
 
 
 def found(text: str) -> list[str]:
@@ -28,12 +58,26 @@ def found(text: str) -> list[str]:
     hits = []
     for line in text.replace("\\\n", " ").splitlines():
         # Quotes and backslashes change what a shell is given, not what the words are.
-        for command in COMMAND.finditer(QUOTING.sub("", line)):
-            words = command.group(1).split()
-            if any(RECURSIVE.fullmatch(w) for w in words) and any(ROOTED.match(w) for w in words):
+        plain = QUOTING.sub("", line)
+        for start in START.finditer(plain):
+            given = words(plain[start.end():])
+            if any(RECURSIVE.fullmatch(w) for w in given) and any(ROOTED.match(w) for w in given):
                 hits.append(line.strip())
                 break
     return hits
+
+
+def tracked(root: Path) -> list[str]:
+    """The files git tracks under ``root``; every file under it where there is no repository
+    (an exported tree), so the check is the same check there."""
+    import subprocess
+    try:
+        listed = subprocess.run(["git", "ls-files", "-z"], cwd=root, check=True, capture_output=True, text=True)
+        return [name for name in listed.stdout.split("\0") if name]
+    except (OSError, subprocess.CalledProcessError):
+        return sorted(path.relative_to(root).as_posix() for path in root.rglob("*")
+                      if path.is_file() and ".git" not in path.relative_to(root).parts
+                      and "__pycache__" not in path.parts)
 
 
 def scan(root: Path, names) -> dict[str, list[str]]:

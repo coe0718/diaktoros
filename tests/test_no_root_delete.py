@@ -7,7 +7,6 @@ Hermes's scan, which reads tests too.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -15,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
-from root_delete import found, scan  # noqa: E402
+from root_delete import found, scan, tracked  # noqa: E402
 
 ME = Path(__file__).resolve().relative_to(ROOT).as_posix()
 
@@ -35,7 +34,11 @@ class NoRootDelete(unittest.TestCase):
                      '@ "-rf" /target/npm-work', "@ '-r' '-f' /srv/x", '@ -r"f" /srv/x',
                      '@ "--recursive" "/srv/x"', '"@" -rf /srv/x', "\\@ -rf /srv/x",
                      "@ -rf \\/srv/x", "'@' '-rf' '/'",
-                     '"@ -rf " + "/target"'):        # two strings that make the line are the line
+                     '"@ -rf " + "/target"',         # two strings that make the line are the line
+                     "@ -rf 2>/dev/null /target/npm-work", "@ -rf </dev/null /target/npm-work",
+                     "@ -rf 2> /dev/null /srv/x", "@ >/dev/null 2>&1 -rf /srv/x", "@ -rf &>/dev/null /srv/x",
+                     "@ -rf >>log /srv/x; ls", "@ -rf /srv/x&", "@ -rf /srv/x|cat", "@ 2>&1 -r /srv/x && ls",
+                     "@ -rf >| out /srv/x", "@ -r <<<x /srv/x"):
             self.assertEqual(found(sh(line)), [sh(line)], line)
         self.assertEqual(found(sh("@ -rf \\\n  /target/npm-work")), [sh("@ -rf    /target/npm-work")])
 
@@ -44,7 +47,11 @@ class NoRootDelete(unittest.TestCase):
                      "chmod -R u+w /target/npm-work", "platform -r /etc", '@ -rf "$a" # /etc',
                      "@ -rf dist; ls /etc", "@ -rf dist && cat /etc/hosts", "@ -rf dist > /dev/null",
                      "@ -rf -- {shlex.quote(str(raw))}", "@ -rf a/b", "confirm -r /x", "@ -rf dist //",
-                     '@ "-f" /srv/x', '["@", "-rf", "/srv/x"]', '"-rf " + "/target"'):
+                     '@ "-f" /srv/x', '["@", "-rf", "/srv/x"]', '"-rf " + "/target"',
+                     "@ -rf dist 2>/dev/null", "@ -rf dist 2> /dev/null", "@ -rf dist >/srv/log",
+                     "@ -rf dist 2>/dev/null; ls /etc", "@ -rf dist | tee /srv/x", "@ -rf dist & ls /srv",
+                     "@ -rf dist >/dev/null; cat /etc/hosts", "@ -rf dist 2>&1 | grep /x",
+                     "@ -f 2>/dev/null /srv/x", "@ -rf a>/srv/log"):
             self.assertEqual(found(sh(line)), [], line)
 
     def test_every_text_file_is_read_whatever_its_name_this_one_and_the_rules_own_too(self):
@@ -64,11 +71,19 @@ class NoRootDelete(unittest.TestCase):
         self.assertEqual((got["notes.rst"], got[ME]), ([bad.strip()], [bad.strip()]))
 
     def test_no_tracked_file_has_one(self):
-        names = [name for name in subprocess.run(
-            ["git", "ls-files", "-z"], cwd=ROOT, check=True, capture_output=True, text=True).stdout.split("\0") if name]
+        names = tracked(ROOT)
         for mine in (ME, "tools/root_delete.py"):
             self.assertIn(mine, names)
         self.assertEqual(scan(ROOT, names), {})
+
+    def test_a_tree_with_no_repository_is_read_file_by_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("a.txt", "sub/b.sh", ".git/config", "sub/__pycache__/c.pyc"):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(sh("@ -rf /srv/x\n"))
+            self.assertEqual(tracked(root), ["a.txt", "sub/b.sh"])
+            self.assertEqual(sorted(scan(root, tracked(root))), ["a.txt", "sub/b.sh"])
 
     def test_the_rule_before_this_review_missed_what_it_now_reads(self):
         # The first rule, kept as it was written, so each fix has a case that rule let through.
