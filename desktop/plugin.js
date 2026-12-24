@@ -7,6 +7,8 @@
 // Issue dependencies (#1301) are listed from their own GitHub-reading read (never polled), with
 // who waived each removed one, and are declared or waived through that same preview and
 // confirmation. The drawer shows its issue's rows from that cached read and never starts one.
+// Set up (#2967) is the first-run wizard's guide: it reads the steps and builds a command to run
+// in a terminal, takes no token and runs no step.
 // Re-review and drain are refused here: the core binds the confirmed head and queue, but the page's
 // controls for them are not wired yet.
 // Plain ESM, loaded uncompiled: jsx() calls, not JSX syntax, and only the three specifiers the
@@ -1282,6 +1284,220 @@ function Settings() {
   ] }) })
 }
 
+// The first-run wizard's guide (#2967). The page takes no GitHub token, and every step after
+// the host check needs one, so nothing here runs a step: it shows the steps as the terminal
+// has them, where this host is, the host check, and the `hermes dk start` command to run in a
+// terminal. The steps, their order, what is next and every check of an answer are the host's
+// (GET /setup, POST /setup/command); the page holds none of them and adds no field of its own.
+// A secret ask is never an input: it is named as what the terminal will ask for.
+const SETUP_STATES = { check: 'Check any time', done: 'Done', next: 'Next', later: 'Later',
+  blocked: 'Not from here', other: 'The other way in' }
+const SETUP_FIXER = {
+  start: 'This loop only reviews. To give it a fixer, run in a terminal:',
+  setup: 'This loop only reviews, and the wizard cannot tell it from another loop of its repository. To give it a fixer, run in a terminal:',
+  sweep: 'This loop only reviews, and a fixer can be added only to a loop on the sweep. To move it there first, run in a terminal:' }
+// The host's bounds: a profile's name may be as long as a directory's, and is never cut to fit.
+const SETUP_ANSWER_MAX = 200
+const SETUP_PROFILE_MAX = 255
+
+// Whether Hermes has each profile named, and Hermes's own commands that make one it lacks
+// (the host's, from the terminal's own list). A profile that exists has no command.
+function validProfiles(value, asked) {
+  return settingsObject(value) && Object.entries(value).every(([key, p]) => asked.includes(key) &&
+    settingsObject(p) && typeof p.name === 'string' && !!p.name && typeof p.valid === 'boolean' &&
+    typeof p.exists === 'boolean' && Array.isArray(p.commands) &&
+    p.commands.every(line => typeof line === 'string' && line.startsWith('hermes -p ')) &&
+    (p.valid && !p.exists ? p.commands.length > 0 : p.commands.length === 0) && (p.valid || !p.exists))
+}
+
+function validateSetup(data) {
+  const object = settingsObject
+  const text = value => typeof value === 'string'
+  const filled = value => typeof value === 'string' && value.length > 0
+  if (!object(data) || !Array.isArray(data.steps) || !Array.isArray(data.loops) || !object(data.kept) ||
+      typeof data.withheld !== 'boolean' || (data.withheld && Object.keys(data.kept).length > 0) ||
+      !text(data.next) || !Object.values(data.kept).every(filled) ||
+      !validProfiles(data.profiles, Object.keys(data.kept)) ||
+      !Object.entries(data.profiles).every(([key, p]) => p.name === data.kept[key]) ||
+      !Object.keys(data.kept).every(key => ['repo', 'pr', 'reviewer_profile'].includes(key))) throw invalidResponse('setup')
+  const keys = new Set()
+  for (const step of data.steps) {
+    if (!object(step) || !filled(step.key) || keys.has(step.key) || !filled(step.title) || !text(step.needs) ||
+        !Object.hasOwn(SETUP_STATES, step.state) || !Array.isArray(step.asks) ||
+        !step.asks.every(ask => object(ask) && filled(ask.key) && filled(ask.question) && text(ask.why) &&
+          typeof ask.secret === 'boolean' && typeof ask.optional === 'boolean')) throw invalidResponse('setup')
+    keys.add(step.key)
+  }
+  // "Next" is said of exactly the step the host names, and of no step when it names none.
+  if ((data.next && !keys.has(data.next)) ||
+      data.steps.some(step => (step.state === 'next') !== (step.key === data.next))) throw invalidResponse('setup')
+  for (const loop of data.loops) {
+    if (!object(loop) || !filled(loop.id) || !text(loop.repo) || typeof loop.fixer !== 'boolean' ||
+        !(loop.fixer ? loop.fixer_way === '' && loop.fixer_command === ''
+          : Object.hasOwn(SETUP_FIXER, loop.fixer_way) && filled(loop.fixer_command) &&
+            loop.fixer_command.startsWith('hermes dk '))) throw invalidResponse('setup')
+  }
+  return data
+}
+
+function validatePreflight(data) {
+  const lines = value => Array.isArray(value) && value.every(item => typeof item === 'string')
+  if (!settingsObject(data) || typeof data.ready !== 'boolean' || !lines(data.runtimes) ||
+      !Array.isArray(data.missing) || data.ready !== (data.missing.length === 0) ||
+      !data.missing.every(item => settingsObject(item) && typeof item.name === 'string' && !!item.name &&
+        typeof item.detail === 'string' && typeof item.fix === 'string')) throw invalidResponse('preflight')
+  return data
+}
+
+// The answer to POST /setup/command for `step`: a command and no problems, or problems and no
+// command. Anything else is not shown: a command beside a problem would be run by mistake.
+function validateCommand(data, step, asked) {
+  if (!settingsObject(data) || data.step !== step || typeof data.command !== 'string' ||
+      !settingsObject(data.problems) || !Array.isArray(data.terminal) || !validProfiles(data.profiles, asked) ||
+      !Object.entries(data.problems).every(([key, why]) => asked.includes(key) && typeof why === 'string' && !!why) ||
+      !data.terminal.every(item => settingsObject(item) && typeof item.question === 'string' && !!item.question) ||
+      (Object.keys(data.problems).length ? data.command !== '' : !data.command.startsWith('hermes dk start'))) throw invalidResponse('command')
+  return data
+}
+
+// A command to run in a terminal, with a button that copies exactly what is shown. `copied` is
+// the last attempt, { text, ok }: the answer is said beside the command it was for, and a copy
+// that failed says to select the command, which a click on it does.
+function SetupCommand({ text, copied, onCopy }) {
+  const shown = settingsText(text)
+  return jsxs('div', { className: 'flex min-w-0 flex-wrap items-center gap-2', children: [
+    jsx('code', { className: 'block min-w-0 flex-1 select-all break-all rounded-md border border-(--ui-stroke-secondary) p-2 font-mono text-xs',
+      children: shown }),
+    jsx(Button, { size: 'xs', variant: 'ghost', 'aria-label': 'Copy the command', onClick: () => onCopy(shown), children: 'Copy' }),
+    copied?.text === shown ? jsx('span', { role: 'status', className: 'text-xs', children: copied.ok ? 'Copied.'
+      : 'Not copied: select the command and copy it.' }) : null] })
+}
+
+function SetupProfile({ profile, copied, onCopy }) {
+  const name = settingsText(profile.name)
+  if (profile.exists) return jsx(Muted, { text: 'Hermes has a profile named ' + name + '.' })
+  if (!profile.valid) return jsx('span', { role: 'alert', children: 'Hermes has no profile named ' + name + ' and cannot make one with that name: a new profile’s name is lowercase letters, digits, - and _, starting with a letter or digit.' })
+  return jsxs('div', { role: 'alert', className: 'flex min-w-0 flex-col gap-2', children: [
+    'Hermes has no profile named ' + name + ' yet. The terminal offers to make it; or run these, then Check again:',
+    ...profile.commands.map(line => jsx(SetupCommand, { text: line, copied, onCopy }, line))] })
+}
+
+function Setup() {
+  const query = useQuery({ queryKey: [ID, 'setup'], queryFn: async () => validateSetup(await call('/setup')),
+    staleTime: 60000, refetchOnWindowFocus: false })
+  const state = useViewState(query, false)
+  const [answers, setAnswers] = useState({})
+  const [built, setBuilt] = useState(null)
+  const [hostCheck, setHostCheck] = useState(null)
+  const [copied, setCopied] = useState(null)
+  const asking = useRef(0)
+  const data = query.data
+  const step = data ? data.steps.find(item => item.key === data.next && item.key === 'try') : null
+  const asks = step ? step.asks.filter(ask => !ask.secret) : []
+  // What the terminal kept from a run that stopped is the starting answer, until one is typed.
+  const value = key => answers[key] ?? data?.kept?.[key] ?? ''
+  const given = Object.fromEntries(asks.map(ask => [ask.key, value(ask.key).trim()]).filter(([, text]) => text))
+  // An answer from the host is shown only for the answers it was asked about: a box that
+  // changes, by typing or by a fresh read of what the terminal kept, takes it off the page.
+  const asked = JSON.stringify([step?.key, given])
+  const shown = built?.asked === asked ? built : null
+  const checkHost = () => {
+    setHostCheck({ reading: true })
+    call('/setup/preflight').then(validatePreflight).then(result => setHostCheck({ result }),
+      error => setHostCheck({ error: safeError(error) }))
+  }
+  // Only the newest question's answer is kept: one that comes back after a later question was
+  // asked (Check again twice, a slow first reply) would put an older state back on the page.
+  const build = () => {
+    const mine = ++asking.current
+    const newest = set => value => { if (asking.current === mine) setBuilt(set(value)) }
+    setBuilt({ asked, reading: true })
+    call('/setup/command', { method: 'POST', body: { step: step.key, answers: given } })
+      .then(result => validateCommand(result, step.key, asks.map(ask => ask.key)))
+      .then(newest(result => ({ asked, result })), newest(error => ({ asked, error: safeError(error) })))
+  }
+  // Check again re-reads everything this section shows. What the host said about the boxes
+  // (a command, a problem, whether Hermes has a profile) is asked again when it was showing or
+  // a profile is named, so a profile made in a terminal since then is seen.
+  const recheck = () => {
+    query.refetch()
+    if (step && (shown || asks.some(ask => ask.key.endsWith('_profile') && given[ask.key]))) build()
+  }
+  const onCopy = text => {
+    // Inside the promise, so a clipboard that is missing or throws is a copy that failed.
+    Promise.resolve().then(() => globalThis.navigator.clipboard.writeText(text))
+      .then(() => setCopied({ text, ok: true }), () => setCopied({ text, ok: false }))
+  }
+  // Whether Hermes has the profile a box names has one source at a time, and is never said from
+  // an answer older than the question in flight. Once the host has been asked about the boxes
+  // as they are, only that request speaks: its answer, "checking" while it is out, "not
+  // checked" when it failed. Before that, the read of what the terminal kept speaks for a box
+  // that still holds the kept name, and only while that read is neither in flight nor failed.
+  // { profile } is a status to show; { checking } and { failed } say there is none.
+  const profileOf = key => {
+    if (!key.endsWith('_profile') || !given[key]) return null
+    if (shown) {
+      return shown.reading ? { checking: true } : shown.error ? { failed: true }
+        : shown.result.profiles[key] ? { profile: shown.result.profiles[key] } : null
+    }
+    if (data?.profiles?.[key]?.name !== given[key]) return null
+    return query.isFetching ? { checking: true } : query.isError ? { failed: true } : { profile: data.profiles[key] }
+  }
+  return jsx(Section, { title: 'Set up', children: jsxs('div', { className: 'flex min-w-0 flex-col gap-4', children: [
+    jsx(Muted, { text: 'The first-run wizard, as hermes dk start runs it in a terminal. This page takes no GitHub token and runs no step: it shows where this host is and the command to run. The terminal asks for each token and shows it to no one.' }),
+    // The status line's own retry re-checks the same way Check again does.
+    jsx(QueryStatus, { query: { ...query, refetch: recheck }, state, label: 'Set up' }),
+    !data ? null : jsxs('div', { className: 'flex min-w-0 flex-col gap-4', children: [
+      jsx('ol', { className: 'm-0 flex list-none flex-col gap-2 p-0', children: data.steps.map(item =>
+        jsxs('li', { className: 'min-w-0 rounded-md border border-(--ui-stroke-secondary) p-3', children: [
+          jsxs('div', { className: 'flex flex-wrap items-start gap-2', children: [
+            jsx('h3', { className: 'min-w-0 flex-1 break-words text-sm font-medium', children: settingsText(item.title) }),
+            jsx(Badge, { size: 'xs', variant: item.state === 'next' ? 'warn' : 'muted', children: SETUP_STATES[item.state] })] }),
+          item.needs ? jsx('p', { className: 'my-1 break-words text-xs text-(--ui-text-secondary)', children: 'Needs ' + settingsText(item.needs) }) : null
+        ] }, item.key)) }),
+      jsxs('div', { className: 'flex min-w-0 flex-col gap-2', children: [
+        jsxs('div', { className: 'flex flex-wrap items-center gap-2', children: [
+          jsx(Button, { size: 'xs', variant: 'ghost', disabled: !!hostCheck?.reading, onClick: checkHost,
+            children: hostCheck?.reading ? 'Checking…' : 'Check this host' }),
+          jsx(Button, { size: 'xs', variant: 'ghost', disabled: query.isFetching, onClick: recheck,
+            children: query.isFetching ? 'Reading…' : 'Check again' })] }),
+        hostCheck?.error ? jsx('div', { role: 'alert', className: 'text-xs', children: 'Host check not read. ' + hostCheck.error }) : null,
+        hostCheck?.result?.ready ? jsxs('div', { role: 'status', className: 'flex flex-col gap-1 text-xs', children: [
+          'This host can run a sandboxed turn.', ...hostCheck.result.runtimes.map((line, i) => jsx(Muted, { text: settingsText(line) }, i))] }) : null,
+        hostCheck?.result && !hostCheck.result.ready ? jsxs('div', { role: 'alert', className: 'flex flex-col gap-2 text-xs', children: [
+          'This host cannot run a sandboxed turn yet. Missing:',
+          ...hostCheck.result.missing.map((item, i) => jsxs('div', { className: 'flex flex-col gap-1', children: [
+            settingsText(item.name) + ': ' + settingsText(item.detail),
+            item.fix ? jsx(Muted, { text: 'Fix: ' + settingsText(item.fix) }) : null] }, i))] }) : null] }),
+      data.loops.filter(loop => !loop.fixer).map(loop => jsxs('div', { className: 'flex min-w-0 flex-col gap-2 text-xs', children: [
+        settingsText(loop.id) + (loop.repo ? ' · ' + settingsText(loop.repo) : '') + ': ' + SETUP_FIXER[loop.fixer_way],
+        jsx(SetupCommand, { text: loop.fixer_command, copied, onCopy })] }, loop.id)),
+      !step ? null : jsxs('div', { className: 'flex min-w-0 flex-col gap-3', children: [
+        jsx('h3', { className: 'text-sm font-medium', children: 'Next: ' + settingsText(step.title) }),
+        // Kept answers are shown together or not at all: some of them would build a command that
+        // starts the kept review again without the rest.
+        data.withheld ? jsx('div', { role: 'status', className: 'max-w-lg text-xs', children: 'The terminal kept answers from a run that stopped, and they are not shown here: one of them has the shape of a key, which this page never shows. Run hermes dk start with no flags in a terminal; it offers what it kept.' }) : null,
+        ...asks.map(ask => jsx('label', { className: 'flex min-w-0 max-w-lg flex-col gap-1 text-xs', children: jsxs('span', { className: 'flex flex-col gap-1', children: [
+          settingsText(ask.question) + (ask.optional ? ' · optional' : ''),
+          jsx(Input, { 'aria-label': ask.question, value: value(ask.key), maxLength: ask.key.endsWith('_profile') ? SETUP_PROFILE_MAX : SETUP_ANSWER_MAX, disabled: !!shown?.reading,
+            onChange: e => setAnswers(old => ({ ...old, [ask.key]: e.target.value })) }),
+          ask.why ? jsx(Muted, { text: settingsText(ask.why) }) : null,
+          shown?.result?.problems?.[ask.key] ? jsx('span', { role: 'alert', children: settingsText(shown.result.problems[ask.key]) }) : null,
+          profileOf(ask.key)?.profile ? jsx(SetupProfile, { profile: profileOf(ask.key).profile, copied, onCopy }) : null,
+          profileOf(ask.key)?.checking ? jsx('span', { role: 'status', children: 'Checking whether Hermes has this profile…' }) : null,
+          profileOf(ask.key)?.failed ? jsx('span', { role: 'alert', children: 'Whether Hermes has this profile was not checked. Check again.' }) : null] }) }, ask.key)),
+        ...step.asks.filter(ask => ask.secret).map(ask => jsx(Muted, { text: settingsText(ask.question) + ': asked in the terminal, never here.' }, ask.key)),
+        jsx('div', { children: jsx(Button, { size: 'xs', variant: 'ghost', disabled: !!shown?.reading, onClick: build,
+          children: shown?.reading ? 'Checking…' : 'Show the command' }) }),
+        shown?.error ? jsx('div', { role: 'alert', className: 'text-xs', children: 'Command not built. ' + shown.error }) : null,
+        shown?.result?.command ? jsxs('div', { role: 'status', className: 'flex min-w-0 flex-col gap-2 text-xs', children: [
+          'Run this in a terminal. It asks for anything left out, and for: ' +
+            (shown.result.terminal.map(item => settingsText(item.question)).join('; ') || 'nothing more') + '.',
+          jsx(SetupCommand, { text: shown.result.command, copied, onCopy })] }) : null] })
+    ] })
+  ] }) })
+}
+
 // Local records are intentionally not live policy/CI verdicts. Validate every nested row
 // before caching; unavailable placeholders can never masquerade as verified empty history.
 function validateRecords(data, loop) {
@@ -2125,7 +2341,7 @@ function Page() {
     className: 'flex flex-col gap-4',
     children: [jsx(QueryStatus, { query: loops, state: loopsState, label: 'Configured loops' }),
       unreadableBlock,
-      loopsState === 'verified-empty' ? jsx(Muted, { text: 'No loops configured. Run: hermes dk setup, in a terminal.' }) : null]
+      loopsState === 'verified-empty' ? jsx(Muted, { text: 'No loops configured. Set up, below, shows the first step; or run: hermes dk start, in a terminal.' }) : null]
   })
   else body = jsxs('div', {
     className: 'flex flex-col gap-5',
@@ -2181,6 +2397,7 @@ function Page() {
       jsx(Dependencies, { loop, known: list.some(item => item.id === loop) }),
       jsx(Records, { loop, known: list.some(item => item.id === loop) }),
       jsx(Settings, {}),
+      jsx(Setup, {}),
       retryDialog,
       openPr && openPr.loop === loop
         ? jsx(Drawer, { loop, pr: openPr.pr, onClose: () => setOpenPr(null) }, 'drawer-' + openPr.loop + '-' + openPr.pr)
