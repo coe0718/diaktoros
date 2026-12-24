@@ -1158,6 +1158,15 @@ Its flags are in [commands](commands.md#migrate). Running it again after it fini
 In Hermes Desktop, the plugin adds a **Diaktoros** page (with a sidebar entry) and a status-bar
 summary such as `loop: 1 running · 1 held`.
 
+The page's **Set up** section is the first-run wizard's guide: the same steps `hermes dk start`
+walks in a terminal, which of them this host has done, and which is next. **Check this host**
+runs the terminal's host check. For the first step it takes the answers that are not secret (a
+repository or a pull request's address, a reviewer profile), checks them by the terminal's own
+rules and shows the command to run in a terminal, with a **Copy** button. A profile you name
+that Hermes does not have yet is said, with Hermes's own two commands that make it; **Check
+again** asks the host again, about the boxes as they are too. It never takes a GitHub token and runs no step: the terminal asks for each
+token. A loop that only reviews is listed with the command that gives it a fixer.
+
 A passive **Diaktoros · Right now** pane initially docks below the conversation as a 200px strip
 (the normal Desktop pane chrome still lets you rearrange it). It mounts independently of the page,
 shows the selected loop's live and recent failed runs with their host-written reasons, and scrolls

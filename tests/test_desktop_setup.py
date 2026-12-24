@@ -16,8 +16,8 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from diaktoros import config, desktop_api, desktop_setup, wizard_steps  # noqa: E402
-from diaktoros.cli import (start_command, start_fix_later, start_resume, try_command,  # noqa: E402
-                           try_runtimes)
+from diaktoros.cli import (start_command, start_fix_later, start_profile, start_resume,  # noqa: E402
+                           try_command, try_runtimes)
 
 SECRETS = [ask.key for step in wizard_steps.STEPS for ask in step.asks if ask.secret]
 
@@ -57,6 +57,7 @@ class Command(unittest.TestCase):
         ask = {a.key: a for a in wizard_steps.step("try").asks}
         got = desktop_setup.command_view("try", {"repo": "acme/widgets", "pr": "seven"})
         self.assertEqual(got, {"step": "try", "command": "", "terminal": got["terminal"],
+                               "profiles": {},
                                "problems": {"pr": wizard_steps.problem(ask["pr"], "seven")}})
         self.assertEqual(desktop_setup.command_view("try", {"repo": "#7"})["problems"],
                          {"repo": wizard_steps.problem(ask["repo"], "#7")},
@@ -67,6 +68,7 @@ class Command(unittest.TestCase):
         for bad in ("acme/widgets\n--yes", "a" * 201, 7, ["acme/widgets"]):
             self.assertEqual(desktop_setup.command_view("try", {"repo": bad}),
                              {"step": "try", "command": "", "terminal": got["terminal"],
+                              "profiles": {},
                               "problems": {"repo": "one line of at most 200 characters"}})
         self.assertNotIn("review_only", desktop_setup.command_view("try", {})["problems"])
 
@@ -89,7 +91,8 @@ class Command(unittest.TestCase):
                 got = desktop_setup.command_view("fix", {key: pasted, "repo": "acme/widgets"}
                                                  if key != "repo" else {key: pasted})
                 self.assertEqual((got["command"], got["problems"][key]),
-                                 ("", desktop_setup.CREDENTIAL), (key, pasted))
+                                 ("", desktop_setup.CREDENTIAL_NAME if key.endswith("_profile")
+                                  else desktop_setup.CREDENTIAL), (key, pasted))
                 self.assertNotIn("THESECRET", json.dumps(got))
                 self.assertNotIn("SHORT", json.dumps(got))
         for fine in ("desk-tools/task-runner", "ask-me/sk-lib", "acme/laughs_out"):      # not a key: no refusal
@@ -100,6 +103,38 @@ class Command(unittest.TestCase):
             with self.assertRaises((desktop_api.BadRequest, desktop_api.NotFound)) as refused:
                 call()
             self.assertNotIn("THESECRET", str(refused.exception))
+
+    def test_a_profile_named_is_said_to_be_there_or_comes_with_hermes_commands(self):
+        # Review of #3373, F3: the terminal checks that the profile exists and offers Hermes's
+        # commands for one that does not (start_profile). The page is told the same.
+        asked = []
+
+        def exists(name):
+            asked.append(name)
+            return name == "reviewer-1"
+        with mock.patch.object(config, "profile_exists", side_effect=exists):
+            there = desktop_setup.command_view("try", {"reviewer_profile": "reviewer-1"})
+            missing = desktop_setup.command_view("fix", {"reviewer_profile": "newone",
+                                                         "fixer_profile": "reviewer-1"})
+            odd = desktop_setup.command_view("try", {"reviewer_profile": "../../etc"})
+        self.assertEqual(there["profiles"], {"reviewer_profile": {
+            "name": "reviewer-1", "valid": True, "exists": True, "commands": []}})
+        self.assertEqual(missing["profiles"], {
+            "reviewer_profile": {"name": "newone", "valid": True, "exists": False, "commands": [
+                "hermes -p default profile create newone", "hermes -p newone model"]},
+            "fixer_profile": {"name": "reviewer-1", "valid": True, "exists": True, "commands": []}})
+        self.assertEqual(missing["profiles"]["reviewer_profile"]["commands"],
+                         ["hermes " + " ".join(step) for step in start_profile.commands("newone")],
+                         "the terminal's own commands, not a second list")
+        # A name that cannot be a profile's is asked about nowhere: no path outside is probed.
+        self.assertEqual(odd["profiles"], {"reviewer_profile": {
+            "name": "../../etc", "valid": False, "exists": False, "commands": []}})
+        self.assertNotIn("../../etc", asked)
+        self.assertEqual(desktop_setup.command_view("try", {"repo": "acme/widgets"})["profiles"], {})
+        # Where profiles live cannot be told under a named launch profile: nothing is said.
+        with mock.patch.object(config, "profile_exists", side_effect=config.ConfigError("named")):
+            self.assertEqual(desktop_setup.command_view(
+                "try", {"reviewer_profile": "reviewer-1"})["profiles"], {})
 
     def test_what_is_not_a_step_with_answers_or_not_one_of_its_answers(self):
         for step in ("preflight", "loop", "nope", "", None):
@@ -119,7 +154,7 @@ class Where(unittest.TestCase):
     def view(self, loops=(), kept=None, offered=("acme/widgets",)) -> dict:
         """``offered``: the repositories whose loop the terminal would offer its fixer."""
         with mock.patch.object(config, "readable_loops", return_value=(list(loops), [])), \
-                mock.patch.object(start_resume, "load", return_value=kept), \
+                mock.patch.object(start_resume, "peek", return_value=kept), \
                 mock.patch.object(config, "sweep_ingress",
                                   side_effect=lambda loop: loop["ingress"] == "sweep"), \
                 mock.patch.object(start_fix_later, "reviewing",
@@ -133,6 +168,7 @@ class Where(unittest.TestCase):
         none = self.view()
         self.assertEqual([{k: v for k, v in step.items() if k != "state"}
                           for step in none["steps"]], wizard_steps.describe())
+        self.assertEqual(none["profiles"], {})
         self.assertEqual((none["next"], none["loops"], none["kept"], self.states(none)),
                          ("try", [], {}, {"preflight": "check", "try": "next", "review": "later",
                                           "fix": "later", "loop": "other"}))
@@ -169,7 +205,7 @@ class Where(unittest.TestCase):
 
     def test_the_terminal_is_asked_with_its_own_rule(self):
         with mock.patch.object(config, "readable_loops", return_value=([self.REVIEWS], [])), \
-                mock.patch.object(start_resume, "load", return_value=None), \
+                mock.patch.object(start_resume, "peek", return_value=None), \
                 mock.patch.object(config, "sweep_ingress", return_value=True), \
                 mock.patch.object(start_fix_later, "reviewing", return_value=None) as asked:
             view = desktop_setup.setup_view()
@@ -180,9 +216,18 @@ class Where(unittest.TestCase):
         kept = {"version": 1, "step": "try", "repo": "acme/widgets", "pr": "7", "at": 1.0,
                 "reviewer_profile": "", "token": "ghp_NEVERKEPT"}
         self.assertEqual(self.view(kept=kept)["kept"], {"repo": "acme/widgets", "pr": "7"})
+        with mock.patch.object(config, "profile_exists", return_value=False):
+            named = self.view(kept=dict(kept, reviewer_profile="nonexistent"))
+        self.assertEqual((named["kept"]["reviewer_profile"], named["profiles"]),
+                         ("nonexistent", {"reviewer_profile": {
+                             "name": "nonexistent", "valid": True, "exists": False, "commands": [
+                                 "hermes -p default profile create nonexistent",
+                                 "hermes -p nonexistent model"]}}))
         pasted = dict(kept, reviewer_profile="ghp_PASTEDINTOTHEWRONGBOX")
-        self.assertEqual(self.view(kept=pasted)["kept"], {"repo": "acme/widgets", "pr": "7"},
-                         "a kept answer that looks like a token is not shown either")
+        view = self.view(kept=pasted)
+        self.assertEqual((view["kept"], view["withheld"]), ({}, True),
+                         "a kept answer that looks like a token is not shown, and then none is")
+        self.assertIs(self.view(kept=kept)["withheld"], False)
 
 
 class Preflight(unittest.TestCase):
