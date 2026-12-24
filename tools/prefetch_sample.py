@@ -7,7 +7,8 @@
 ``OWNER__REPO`` (the document says how to read one by its git blob). Each is checked against the
 blob the document gives, so a different file is refused. Its packages are counted by the
 document's rule, and PyPI's JSON API is asked for the files of every version. ``--check`` compares
-with the table in docs/ and exits 1 on a difference, instead of writing it. Nothing is installed.
+with the table in docs/ and exits 1 on a difference, instead of writing it. Either way it names the
+versions that have lost a wheel on PyPI since a lock listed it. Nothing is installed.
 
 Reads PyPI only, with the standard library. Not part of the plugin: nothing in diaktoros/ imports it.
 """
@@ -63,7 +64,8 @@ def excluded(marker: str | None) -> bool:
 
 
 def pins(text: str, kind: str) -> dict[tuple[str, str], list[str]]:
-    """The packages counted in one file, by name and version, with the wheels a lock lists."""
+    """The packages counted in one file, by name and version, with the PyPI wheels a lock lists (a
+    mirror's are its own builds, so they are left out)."""
     if "requirements" in kind:
         found = (_PIN.match(line.strip()) for line in text.splitlines())
         return {(normalized(pin[1]), pin[2]): [] for pin in found if pin}
@@ -84,8 +86,9 @@ def pins(text: str, kind: str) -> dict[tuple[str, str], list[str]]:
         wanted = edges[package["name"]]
         if index.match(package["source"].get("registry", "")) \
                 and not (wanted and all(map(excluded, wanted))):
+            wheels = [] if "mirror" in kind else package.get("wheels", [])
             counted[normalized(package["name"]), package["version"]] = [
-                wheel["url"].rsplit("/", 1)[1] for wheel in package.get("wheels", [])]
+                wheel["url"].rsplit("/", 1)[1] for wheel in wheels]
     return counted
 
 
@@ -111,28 +114,36 @@ def tags(files: list[str]) -> list[str]:
                   if any(map(_FITS.match, tag.rsplit("-", 1)[1].split("."))))
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("files", type=pathlib.Path)
-    parser.add_argument("--check", action="store_true")
-    options = parser.parse_args()
-    users, locked = collections.defaultdict(list), {}
+def table(folder: pathlib.Path) -> str:
+    """The whole table, made from the pinned files in ``folder`` and PyPI."""
+    users, locked = collections.defaultdict(list), collections.defaultdict(set)
     for project, blob, kind in projects():
-        for pin, wheels in pins(read(options.files, project, blob), kind).items():
+        for pin, wheels in pins(read(folder, project, blob), kind).items():
             users[pin].append(project)
-            locked.setdefault(pin, wheels)
+            locked[pin].update(name for name in wheels if name.endswith(".whl"))
     order = sorted(users)
     with ThreadPoolExecutor(16) as pool:
-        answers = dict(zip(order, pool.map(listed, order), strict=True))
+        answers = list(pool.map(listed, order))
     made = HEAD
-    for pin in order:
-        files = answers[pin]
-        if files is None:
-            print("not on PyPI any more, so read from the lock: {}=={}".format(*pin), file=sys.stderr)
-            files = locked[pin]
+    for pin, files in zip(order, answers, strict=True):
+        if gone := locked[pin] - set(files or ()):
+            print("{}=={}: PyPI no longer has {} of the {} wheels a lock lists".format(
+                *pin, len(gone), len(locked[pin])))
+        if files is None:                               # the version is gone: only the lock knows
+            files = sorted(locked[pin])
         fit = tags(files)
         made += "\t".join(("==".join(pin), " ".join(fit) or "-", str(len(files) - len(fit)),
                            ",".join(users[pin]))) + "\n"
+    print(f"{sum(map(len, locked.values()))} wheels in the locks compared with PyPI")
+    return made
+
+
+def main(arguments: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("files", type=pathlib.Path)
+    parser.add_argument("--check", action="store_true")
+    options = parser.parse_args(arguments)
+    made = table(options.files)
     if not options.check:
         TABLE.write_text(made, encoding="utf-8")
         return 0

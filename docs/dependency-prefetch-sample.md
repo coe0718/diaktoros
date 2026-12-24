@@ -130,8 +130,12 @@ that step needs the network.
 
 **Later uploads play no part.** None of the files PyPI now lists for these versions was uploaded
 after 2026-12-17. One version, `boxlite==0.10.7` in pydantic/pydantic-ai, is no longer on PyPI, so
-it was judged by the wheels its lock lists. Whether PyPI removed any other file since the first
-measurement was not checked.
+it was judged by the wheels its lock lists.
+
+**Nor do removals.** The locks list 20,571 wheels from PyPI, for 2,475 of the versions, and only
+`boxlite`'s 15 are gone. The other 497 versions are pinned only by a requirements file or by
+sentry's mirror, so there is no earlier list to compare. A removal could only make a package look
+blocked when it wasn't, and the three in the table above are all in locks that were compared.
 
 ## Python, own-hash audit
 

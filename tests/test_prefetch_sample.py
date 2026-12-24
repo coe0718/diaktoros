@@ -10,12 +10,18 @@ from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import collections
+import contextlib
 import csv
+import hashlib
+import io
+import json
 import pathlib
 import re
 import sys
 import tempfile
 import unittest
+from unittest import mock
+import urllib.error
 
 from diaktoros.deps import wheels
 from diaktoros.deps.markers import Target
@@ -156,6 +162,80 @@ source = { git = "https://github.com/a/forked" }
             self.assertEqual(prefetch_sample.read(pathlib.Path(folder), "a/b", "ce013625030b"), "hello\n")
             with self.assertRaises(SystemExit):
                 prefetch_sample.read(pathlib.Path(folder), "a/b", "000000000000")
+
+
+class TheScript(unittest.TestCase):
+    """tools/prefetch_sample.py from end to end, on two small projects and a PyPI made here."""
+
+    UV = """
+[[package]]
+name = "kept"
+version = "1"
+source = { registry = "https://pypi.org/simple" }
+wheels = [{ url = "https://h/kept-1-py3-none-any.whl" }, { url = "https://h/kept-1-cp311-cp311-win32.whl" }]
+[[package]]
+name = "gone"
+version = "2"
+source = { registry = "https://pypi.org/simple" }
+wheels = [{ url = "https://h/gone-2-cp311-cp311-manylinux_2_34_x86_64.whl" }]
+"""
+    PYPI = {"kept/1": ["kept-1-py3-none-any.whl", "kept-1.tar.gz"], "only/3": ["only-3.tar.gz"]}
+    MADE = ("package\twheels\tother files\tprojects\n"
+            "gone==2\tcp311-cp311-manylinux_2_34_x86_64\t0\ta/uv\n"
+            "kept==1\tpy3-none-any\t1\ta/uv,b/req\n"
+            "only==3\t-\t1\tb/req\n")
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = pathlib.Path(folder.name)
+        lines = ["## Python, per project"]
+        for name, kind, text in (("a/uv", "uv.lock", self.UV),
+                                 ("b/req", "requirements", "kept==1\nonly==3\n")):
+            data = text.encode()
+            (self.folder / name.replace("/", "__")).write_bytes(data)
+            blob = hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
+            lines.append(f"| {name} | f @ c | `{blob[:12]}` | {kind} |" + " x |" * 8)
+        (self.folder / "sample.md").write_text("\n".join(lines), encoding="utf-8")
+        self.table = self.folder / "wheels.tsv"
+        for name, value in (("SAMPLE", self.folder / "sample.md"), ("TABLE", self.table)):
+            patch = mock.patch.object(prefetch_sample, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def answer(self, url, timeout):
+        pin = url.removeprefix("https://pypi.org/pypi/").removesuffix("/json")
+        if pin not in self.PYPI:
+            raise urllib.error.HTTPError(url, 404, "Not Found", None, None)
+        return io.BytesIO(json.dumps({"urls": [{"filename": n} for n in self.PYPI[pin]]}).encode())
+
+    def run_script(self, *arguments):
+        said = io.StringIO()
+        with mock.patch("urllib.request.urlopen", self.answer), contextlib.redirect_stdout(said):
+            return prefetch_sample.main([str(self.folder), *arguments]), said.getvalue()
+
+    def test_it_writes_the_table_and_names_what_pypi_lost(self):
+        code, said = self.run_script()
+        self.assertEqual((code, self.table.read_text(encoding="utf-8")), (0, self.MADE))
+        self.assertEqual(said.splitlines(), [
+            "gone==2: PyPI no longer has 1 of the 1 wheels a lock lists",
+            "kept==1: PyPI no longer has 1 of the 2 wheels a lock lists",
+            "3 wheels in the locks compared with PyPI"])
+
+    def test_check_compares_and_writes_nothing(self):
+        for text, code, last in ((self.MADE, 0, "the table is the same"),
+                                 (self.MADE.replace("2_34", "2_28"), 1, "the table differs")):
+            with self.subTest(last):
+                self.table.write_text(text, encoding="utf-8")
+                got, said = self.run_script("--check")
+                self.assertEqual((got, said.splitlines()[-1]), (code, last))
+                self.assertEqual(self.table.read_text(encoding="utf-8"), text)
+
+    def test_pypi_not_answering_stops_it(self):
+        with mock.patch("urllib.request.urlopen", side_effect=OSError("no route")) as asked, \
+                mock.patch("time.sleep"), self.assertRaises(SystemExit):
+            prefetch_sample.listed(("kept", "1"))
+        self.assertEqual(asked.call_count, 4)
 
 
 if __name__ == "__main__":
