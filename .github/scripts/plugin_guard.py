@@ -39,21 +39,25 @@ from pathlib import Path
 
 def context(text: str, name: str, line: int) -> tuple[str, str, int]:
     """(digest, what it covers, the line's offset in it) for the code a finding on ``line`` of
-    the file ``name`` sits in: in a Python file the whole top-level statement, a class entire.
-    The digest is of what the context says and of which one it is, in file order, among top-level
-    statements with that same name and text. So two contexts of one file never share a digest,
-    and within one the offset is the line: every line of a file is one place. A context keeps
-    its digest when it moves with nothing in it changed."""
-    lines, first, last, what, twin = text.splitlines(), 1, None, "the whole file", 0
+    the file ``name`` sits in: in a Python file the whole top-level statement, a class entire,
+    when no other top-level statement of the file has that name and text; otherwise the whole
+    file. A statement written twice cannot be told from its twin by anything of its own, and
+    numbering the twins hands the first one's review to the second when the first is deleted. So
+    a twin is known by everything around it: nothing in that file changes without a new look.
+    Every line of a file is one place, and a statement written once keeps its digest when it
+    moves with nothing in it changed."""
+    lines, first, last, what = text.splitlines(), 1, None, "the whole file"
     if name.endswith(".py"):
         body = _statements(text)
         node = next((n for n in body if _first(n) <= line <= (n.end_lineno or n.lineno)), None)
         if node is not None:
-            first, last, what = _first(node), node.end_lineno, _name(node)
-            said = lines[first - 1:last]
-            twin = sum(1 for n in body if _first(n) < first and _name(n) == what
-                       and lines[_first(n) - 1:n.end_lineno] == said)
-    covered = "\n".join([what, f"#{twin}", *lines[first - 1:last]])
+            said = lines[_first(node) - 1:node.end_lineno]
+            twins = sum(1 for n in body if _name(n) == _name(node) and lines[_first(n) - 1:n.end_lineno] == said)
+            if twins == 1:
+                first, last, what = _first(node), node.end_lineno, _name(node)
+            else:
+                what = f"the whole file ({_name(node)} is written {twins} times in it)"
+    covered = "\n".join([what.split(" (")[0], *lines[first - 1:last]])
     return (hashlib.sha256(covered.encode("utf-8")).hexdigest()[:16],
             f"{what}, lines {first}-{last or len(lines)}", line - first)
 

@@ -241,6 +241,32 @@ class Reviewed(unittest.TestCase):
         # A reason about a method may rest on the rest of its class: an edit there is read again.
         flipped = {"t.py": seats["t.py"].replace("trusted = True", "trusted = None")}
         self.assertEqual(run([["proc_access", "t.py", 5]], [trusted], flipped)[0], 1)
+        # Fifth round: the first of two identical classes is deleted. Numbering the twins gave
+        # its review to the one that was left, whose surroundings are not the ones that were read.
+        klass2 = "class Seat:\n" + method
+        twins = {"t.py": "flag = True\n" + klass2 + "\n\nflag = False\n" + klass2}
+        reviewed = item("proc_access", "t.py", 4, "trusted class only", twins)
+        self.assertEqual(run([["proc_access", "t.py", 4]], [reviewed], twins)[0], 0)
+        deleted = {"t.py": "flag = True\n\n\nflag = False\n" + klass2}
+        self.assertEqual(deleted["t.py"].splitlines()[6], twins["t.py"].splitlines()[3])
+        code, output = run([["proc_access", "t.py", 7]], [reviewed], deleted)
+        self.assertEqual(code, 1, output)
+        self.assertIn("- not reviewed: proc_access in t.py, line 7 " + said(deleted, "t.py", 7, "Seat, lines 5-7"), output)
+        self.assertIn("- reviewed but no longer found: proc_access in t.py", output)
+        self.assertNotIn("trusted class only", output)
+        # The other way round: a second copy written into a file whose one copy was reviewed.
+        alone = item("proc_access", "t.py", 7, "the only one", deleted)
+        self.assertEqual(run([["proc_access", "t.py", 7]], [alone], deleted)[0], 0)
+        self.assertEqual(run([["proc_access", "t.py", 10]], [alone], twins)[0], 1)
+        self.assertEqual(run([["proc_access", "t.py", 4]], [alone], twins)[0], 1)
+        # And the second deleted, the first left: also read again, though the text is the same.
+        first_left = {"t.py": "flag = True\n" + klass2 + "\n\nflag = False\n"}
+        self.assertEqual(run([["proc_access", "t.py", 4]], [reviewed], first_left)[0], 1)
+        # While both are there, nothing else in the file changes without a new look either.
+        edited = {"t.py": twins["t.py"].replace("flag = False", "flag = None")}
+        self.assertEqual(run([["proc_access", "t.py", 4]], [reviewed], edited)[0], 1)
+        from plugin_guard import context
+        self.assertEqual(context(twins["t.py"], "t.py", 4)[1], "the whole file (Seat is written 2 times in it), lines 1-10")
         # The same for every way one file can hold the same code twice.
         function = "def probe():\n    return open('/proc/self/fd/3')\n"
         klass = "class Seat:\n" + method
