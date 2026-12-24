@@ -65,7 +65,8 @@ bytes that were measured, run `git cat-file -p <blob>` in a clone, or read
   - A package whose only files are non-Linux wheels (such as `pywin32`) blocks too. It is left
     out only when a marker on every edge that pulls it in excludes Linux CPython 3.11 or later;
     such entries are skipped before any count, as above.
-  - A package whose only Linux wheels need a newer glibc than the baseline blocks as well.
+  - A package blocks as well when every Linux x86_64 wheel it has needs a newer glibc than the
+    baseline and it has no usable `any` wheel.
   - The one package with only non-Linux wheels is `pywin32` in posthog/posthog, pulled in
     by `wmi` with no marker. That project is not covered for other reasons too, so its
     result is the same either way.
@@ -110,6 +111,14 @@ and result again. The baseline then takes the last usable wheel from three packa
 - On glibc 2.34 or newer, no package loses its last wheel and the earlier totals hold.
 - langchain-ai/langchain stays covered. The Linux wheels of `debugpy==1.8.17` need glibc 2.34, but
   its lock also lists the `py2.py3-none-any` one.
+
+**To check it offline.** [dependency-prefetch-wheels.tsv](dependency-prefetch-wheels.tsv) has a row
+for each of the 2,972 package versions behind the 5,463 pins. It gives the projects that pin it and,
+for 3.11, 3.12 and 3.13, the tag of its wheel that needs the oldest glibc. When that wheel doesn't
+fit a system, none of the package's wheels does. A `-` means no wheel passes the rule even without
+the baseline. `tests/test_prefetch_sample.py` works out the table above and every per-project
+result below from that file and the [own-hash audit](#python-own-hash-audit). The file itself was
+made from the pinned blobs and PyPI on 2026-12-24. Repeating that step needs the network.
 
 **Later uploads play no part.** None of the files PyPI now lists for these versions was uploaded
 after 2026-12-17. One version, `boxlite==0.10.7` in pydantic/pydantic-ai, is no longer on PyPI, so
