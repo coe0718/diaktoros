@@ -25,7 +25,7 @@ def sh(text):
 
 
 class NoRootDelete(unittest.TestCase):
-    def test_the_rule_reads_the_forms_a_shell_takes(self):
+    def test_a_line_with_the_name_a_recursive_flag_and_a_rooted_path_is_a_hit_however_joined(self):
         for line in ("@ -rf /target/npm-work", "x; @ -fr -- /srv/copy", "@ -R one /opt/two",
                      "if [ -e /a ]; then chmod -R u+w /a; @ -rf /a; fi",
                      "@ -f -r /target/npm-work", '@ -rf "/target/npm-work"', "@ -rf '/srv/x'",
@@ -33,25 +33,41 @@ class NoRootDelete(unittest.TestCase):
                      "@ -r -f -- \"/a b\"", "@ -rf /", "@ -rf /tmp/scratch", "@ /srv/x -rf",
                      '@ "-rf" /target/npm-work', "@ '-r' '-f' /srv/x", '@ -r"f" /srv/x',
                      '@ "--recursive" "/srv/x"', '"@" -rf /srv/x', "\\@ -rf /srv/x",
-                     "@ -rf \\/srv/x", "'@' '-rf' '/'",
-                     '"@ -rf " + "/target"',         # two strings that make the line are the line
+                     "@ -rf \\/srv/x", "'@' '-rf' '/'", '"@ -rf " + "/target"', '["@", "-rf", "/srv/x"]',
+                     # Redirections, wherever they are written (review F5, F6, F8).
                      "@ -rf 2>/dev/null /target/npm-work", "@ -rf </dev/null /target/npm-work",
                      "@ -rf 2> /dev/null /srv/x", "@ >/dev/null 2>&1 -rf /srv/x", "@ -rf &>/dev/null /srv/x",
-                     "@ -rf >>log /srv/x; ls", "@ -rf /srv/x&", "@ -rf /srv/x|cat", "@ 2>&1 -r /srv/x && ls",
-                     "@ -rf >| out /srv/x", "@ -r <<<x /srv/x"):
+                     "@ -rf>/dev/null /target/npm-work", "@ -r>/dev/null -f /srv/x", "@ -rf /srv/x>/dev/null",
+                     "@>/dev/null -rf /target/npm-work", "@</dev/null -rf /srv/x", "@&>/dev/null -rf /srv/x",
+                     "@ 2>/dev/null -rf /srv/x", "@\t-rf\t/srv/x",
+                     # The long flag cut short, as the command takes it; the command by its path.
+                     "@ --recurs /srv/x", "@ --r --force /srv/x", "/bin/@ -rf /srv/x", "command @ -fR /srv/x",
+                     # One slash or several (review F9).
+                     "@ -rf //target/npm-work", "@ -rf ///srv/x", '@ -rf "//srv/x"', "@ -rf //", "@ -rf dist //",
+                     "@ -rf --target=//srv/x", "@ -rf -/srv/x", "@ -rf dist # https://example.com/x",
+                     # The streams are paths from the root like any other (review F7).
+                     "@ -rf /dev/null", "@ -rf /dev/tty", "@ -rf -- /dev/stderr",
+                     # A rooted path inside something else on the line.
+                     "@ -rf --target=/srv/x", "@ -rf ${X:-/srv/x}", "@ -rf {/srv/x,/opt/y}", "@ -rf $(echo /srv/x)",
+                     "(@ -rf /srv/x)", "exec @ -rf /srv/x", "then @ -rf /srv/x; fi", "@ -rf /srv/x&", "@ -rf /srv/x|cat",
+                     # Stricter than a shell, on purpose: nothing after the name is parsed.
+                     "@ -rf dist 2>/dev/null", "@ -rf dist >/srv/log", '@ -rf "$a" # /etc',
+                     "@ -rf dist; ls /etc", "@ -rf dist && cat /etc/hosts", "@ -rf dist | tee /srv/x"):
             self.assertEqual(found(sh(line)), [sh(line)], line)
         self.assertEqual(found(sh("@ -rf \\\n  /target/npm-work")), [sh("@ -rf    /target/npm-work")])
+        self.assertEqual(found(sh("@ -rf \\\r\n  /srv/x\r\n")), [sh("@ -rf    /srv/x")])
 
-    def test_what_is_not_one_is_left_alone(self):
-        for line in ('@ -rf "$copy"', "@ -rf node_modules", "@ -f /target/npm-installed",
-                     "chmod -R u+w /target/npm-work", "platform -r /etc", '@ -rf "$a" # /etc',
-                     "@ -rf dist; ls /etc", "@ -rf dist && cat /etc/hosts", "@ -rf dist > /dev/null",
-                     "@ -rf -- {shlex.quote(str(raw))}", "@ -rf a/b", "confirm -r /x", "@ -rf dist //",
-                     '@ "-f" /srv/x', '["@", "-rf", "/srv/x"]', '"-rf " + "/target"',
-                     "@ -rf dist 2>/dev/null", "@ -rf dist 2> /dev/null", "@ -rf dist >/srv/log",
-                     "@ -rf dist 2>/dev/null; ls /etc", "@ -rf dist | tee /srv/x", "@ -rf dist & ls /srv",
-                     "@ -rf dist >/dev/null; cat /etc/hosts", "@ -rf dist 2>&1 | grep /x",
-                     "@ -f 2>/dev/null /srv/x", "@ -rf a>/srv/log"):
+    def test_a_line_missing_one_of_the_three_is_left_alone(self):
+        for line in ('@ -rf "$copy"', "@ -rf node_modules", "@ -rf dist build", "@ -rf -- {shlex.quote(str(raw))}",
+                     "@ -rf a/b", "@ -rf ./a/b", "@ -rf ../a", "@ -rf ~/a", "@ -rf $dir/a", "@ -rf ${dir}/a",
+                     '@ -rf "$(pwd)"/a', "@ -rf dist/", "@ -rf */cache", "@ -rf dist 2>&1", "@ -rf a//b",
+                     "@ -rf dist/ build//", "@ -rf ./a//b/", "@ -rf $dir//a",
+                     # No recursive flag.
+                     "@ -f /target/npm-installed", '@ "-f" /srv/x', "@ /srv/x", "@ -f>/dev/null /srv/x",
+                     "@ -f /srv/x-r", "@ /srv/a-rf/b", "@ --force --verbose /srv/x", "@ --no-preserve-root /srv/x",
+                     # Not the command: another word, or the flag and path come before it.
+                     "chmod -R u+w /target/npm-work", "platform -r /etc", "confirm -r /x", "perfo@ -rf /x",
+                     "@s -rf /x", "x.@ -rf /x", "ls -R /etc; @ dist", '"-rf " + "/target"'):
             self.assertEqual(found(sh(line)), [], line)
 
     def test_every_text_file_is_read_whatever_its_name_this_one_and_the_rules_own_too(self):
@@ -85,16 +101,16 @@ class NoRootDelete(unittest.TestCase):
             self.assertEqual(tracked(root), ["a.txt", "sub/b.sh"])
             self.assertEqual(sorted(scan(root, tracked(root))), ["a.txt", "sub/b.sh"])
 
-    def test_the_rule_before_this_review_missed_what_it_now_reads(self):
-        # The first rule, kept as it was written, so each fix has a case that rule let through.
+    def test_the_rules_before_this_one_each_missed_a_form_it_reads(self):
+        # The first rule, kept as it was written, and the forms each later round found.
         import re
         first = re.compile(r"(?<![A-Za-z0-9_.-])rm\s+-[A-Za-z]*[rR][A-Za-z]*\s+(?:[^\s;&|<>#]+\s+)*?/[A-Za-z0-9_.]")
         for line in ("@ -f -r /target/npm-work", '@ -rf "/target/npm-work"', "@ --recursive /target/npm-work",
-                     '@ "-rf" /target/npm-work'):
+                     '@ "-rf" /target/npm-work', "@ -rf 2>/dev/null /target/npm-work",
+                     "@ -rf>/dev/null /target/npm-work", "@>/dev/null -rf /target/npm-work"):
             self.assertIsNone(first.search(sh(line)), line)
             self.assertEqual(found(sh(line)), [sh(line)], line)
         self.assertIsNotNone(first.search(sh("@ -rf /target/npm-work")))
-
 
 if __name__ == "__main__":
     unittest.main()
