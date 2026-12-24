@@ -29,7 +29,7 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import run_tests as t  # noqa: E402
-from diaktoros import (cli, config, explain, gh, observer, run_supervisor, seat_model,  # noqa: E402
+from diaktoros import (broker, cli, config, explain, gh, github_app, observer, run_supervisor, seat_model,  # noqa: E402
                        token_refused, trusted_fetch, trusted_turn)
 from diaktoros.gate import failures, refused  # noqa: E402
 from diaktoros.run_supervisor import MAX_RETRIES, Supervisor, claims, pr_facts, turn_prompts, turns, views  # noqa: E402
@@ -177,6 +177,35 @@ class Events(unittest.TestCase):
         refuse(**{t.SEAT.replace("-", "_"): 502})
         self.sweep()
         self.assertEqual((self.runs(), self.ledger.entries()[key]["redrives"]), (1, 0))
+
+    def test_a_credential_that_cannot_be_read_holds_its_event_and_no_other(self):
+        refuse(**SEAT)
+        held = self.deliver()
+        refuse(**{t.SEAT.replace("-", "_"): 502})
+        self.deliver_other()
+        seat = t.TMP / "seat.pat"
+        seat.unlink()
+        seat.mkdir()
+        self.addCleanup(seat.rmdir)
+        refuse()
+        with mock.patch.dict(os.environ):
+            os.environ.pop("DIAKTOROS_GH_STUB")          # the real read of the file
+            line, other = self.sweep_driving()
+        self.assertIn(f"once GitHub accepts {t.SEAT}'s token", line)
+        self.assertIn("re-driven", other)
+        entries = self.ledger.entries()
+        self.assertEqual((entries[held]["resolved"], entries[held]["redrives"]), (False, 0))
+
+    def deliver_other(self) -> None:
+        subprocess.run([sys.executable, str(self.scripts / "gate_reviewer.py")],
+                       input=json.dumps({**t.pr_payload(7), "action": "reopened"}), text=True,
+                       capture_output=True, env=dict(os.environ), timeout=60)
+
+    def sweep_driving(self) -> list[str]:
+        with mock.patch.object(failures, "redrive", return_value="re-driven — completed") as drive:
+            lines = self.sweep()
+        drive.assert_called_once()
+        return lines
 
     def test_an_outage_is_redriven_and_given_up_as_before(self):
         refuse(**{t.SEAT.replace("-", "_"): 502})
@@ -405,6 +434,19 @@ class Turns(unittest.TestCase):
         self.assertEqual(got["state"], "failed")
         self.assertIn("PR head moved", got["error"])
 
+    def test_a_login_with_no_token_to_send_is_held_only_if_github_refused_it(self):
+        exc = gh.GitHubError("App rev-bot could not mint a token (HTTP 401 bad JWT)")
+        self.assertHeld(self.run_turn(exc))
+        with ledger.connect(self.db) as con:
+            con.execute("DELETE FROM runs")
+        got = self.run_turn(gh.GitHubError("no token file"), status=200, row=self.row())
+        self.assertEqual(got["state"], "failed")
+
+    def test_a_final_reason_keeps_no_answer_of_githubs(self):
+        got = self.run_turn(ValueError(f"read failed: HTTP 401 {BODY}"))
+        self.assertEqual(got["state"], "failed")
+        self.assertNotIn(BODY, got["error"])
+
     def test_a_turn_with_a_write_on_record_is_never_held_for_replay(self):
         with mock.patch.object(run_supervisor, "write_records", return_value="triage recorded"):
             got = self.run_turn(run_supervisor.RetryableError(
@@ -454,16 +496,33 @@ class GitHub(http.server.BaseHTTPRequestHandler):
     accounts: dict[str, dict] = {}
     refused: list[str] = []
 
+    def as_app(self, token: str, path: str) -> tuple[int, object]:
+        """What GitHub answers an App's own JWT: its installation, a token for it, and itself."""
+        if token != "jwt-good":
+            self.refused.append(token)
+            return 401, JWT_BODY
+        return (201, {"token": "good-rev-app[bot]", "expires_at": "2099-01-01T00:00:00Z"}) \
+            if self.command == "POST" else (200, APP if path == "/app" else {"id": 5})
+
     def do_GET(self):
         token = self.headers["Authorization"].split()[-1]
         account = self.accounts.get(token)
         path = self.path.split("?")[0]
+        if token.startswith("jwt-"):
+            return self.answer(*self.as_app(token, path))
         if account is None:
             self.refused.append(token)
         status, body = ((401, {"message": BODY}) if account is None else (200, account)
-                        if path == "/user" else (200, PULL) if path == f"/repos/{REPO}/pulls/8"
+                        if path == "/user" else (200, {**account, "type": "Bot"})
+                        if path == "/users/rev-app[bot]" else (200, PULL) if path == f"/repos/{REPO}/pulls/8"
                         else (200, []))
-        raw = json.dumps(body).encode()
+        self.answer(status, body)
+
+    do_POST = do_GET
+
+    def answer(self, status: int, body: object) -> None:
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        raw = body.encode() if isinstance(body, str) else json.dumps(body).encode()
         self.send_response(status)
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
@@ -473,6 +532,7 @@ class GitHub(http.server.BaseHTTPRequestHandler):
         pass
 
 
+APP, JWT_BODY = {"id": 7, "slug": "rev-app"}, "bad JWT: could not be decoded"
 PULL = {"number": 8, "state": "open", "draft": False, "user": {"login": "fixer"}, "body": "",
         "title": "t", "labels": [], "requested_reviewers": [{"login": "rev-bot"}],
         "base": {"ref": "main", "sha": "b" * 40, "repo": {"full_name": REPO}},
@@ -484,6 +544,7 @@ class Recovery(unittest.TestCase):
     the launch, the ledger and the sweep's ``recover`` are the real ones, and each login's token
     is read from its file and sent to a GitHub on loopback. Only the sandbox is faked: the turn
     does the real identity check that stages every checkout, then counts one model call."""
+    REVIEWER = "rev-bot"
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -496,17 +557,17 @@ class Recovery(unittest.TestCase):
         self.addCleanup(thread.join)
         self.addCleanup(server.shutdown)
         GitHub.accounts = {f"good-{login}": {"login": login, "id": number}
-                           for number, login in enumerate(("reader", "rev-bot", "fixer"), 1)}
+                           for number, login in enumerate(("reader", self.REVIEWER, "fixer"), 1)}
         GitHub.refused = []
         tokens = {}
-        for login in ("reader", "rev-bot", "fixer"):
+        for login in {"reader", "rev-bot", "fixer"} & {"reader", self.REVIEWER, "fixer"}:
             tokens[login] = str(self.root / f"{login}.pat")
             self.token(login, f"good-{login}")
         self.loop = config.normalize({
             "id": "widgets", "repo": REPO, "base": "main", "cap": 3, "fixers": ["fixer"],
-            "reviewers": ["rev-bot"], "read_token": "reader", "clone": str(self.root),
-            "state_dir": str(self.root / "state"), "tokens": tokens,
-            "seats": {"reviewer": {"profile": "rev", "route": "r", "login": "rev-bot"},
+            "reviewers": [self.REVIEWER], "read_token": "reader", "clone": str(self.root),
+            "state_dir": str(self.root / "state"), "tokens": tokens, **self.apps(),
+            "seats": {"reviewer": {"profile": "rev", "route": "r", "login": self.REVIEWER},
                       "fixer": {"profile": "fix", "route": "f", "login": "fixer"}}})
         env = {k: v for k, v in os.environ.items() if k != "DIAKTOROS_GH_STUB"}
         self.model_calls = 0
@@ -533,8 +594,15 @@ class Recovery(unittest.TestCase):
         spawn = mock.patch.object(self.sup, "_spawn")        # the test is the worker
         spawn.start()
         self.addCleanup(spawn.stop)
-        self.addCleanup(token_refused.answered, "rev-bot", 200)
+        self.addCleanup(token_refused.answered, self.REVIEWER, 200)
         self.sup.submit("d", REPO, 8, HEAD, "reviewer")
+
+    def apps(self) -> dict:
+        return {}
+
+    def credential(self, good: bool) -> None:
+        """Whether the reviewer's credential file holds one GitHub accepts."""
+        self.token(self.REVIEWER, f"good-{self.REVIEWER}" if good else "expired")
 
     def token(self, login: str, value: str) -> None:
         path = self.root / f"{login}.pat"
@@ -552,22 +620,23 @@ class Recovery(unittest.TestCase):
         with ledger.connect(self.db) as con:
             con.execute("UPDATE runs SET retry_at=0 WHERE state='waiting'")
         self.sup.recover()
+        github_app.forget()             # each worker is a process of its own
         self.sup._run_one()
         return self.sup.get("d")
 
     def test_a_held_review_calls_no_model_until_the_token_works_and_then_runs_once(self):
-        self.token("rev-bot", "expired")
+        self.credential(False)
         self.sup._run_one()
         for polls in range(MAX_RETRIES + 2):              # past what an outage may spend
             row = self.sup.get("d")
             self.assertEqual((row["state"], row["retries"]), ("waiting", 0), row["error"])
-            self.assertEqual(token_refused.held_login(row["error"]), "rev-bot")
+            self.assertEqual(token_refused.held_login(row["error"]), self.REVIEWER)
             self.assertEqual((self.model_calls, len(GitHub.refused)), (0, polls + 1))
             self.sup.recover()                            # before its time: not even asked
             self.sup._run_one()
             self.assertEqual(len(GitHub.refused), polls + 1)
             self.poll()
-        self.token("rev-bot", "good-rev-bot")             # replaced, and nothing else done
+        self.credential(True)             # replaced, and nothing else done
         row = self.poll()
         self.assertEqual((row["state"], self.model_calls), ("succeeded", 1), row["error"])
         for _ in range(3):
@@ -575,14 +644,58 @@ class Recovery(unittest.TestCase):
         self.assertEqual(self.model_calls, 1)
 
     def test_a_held_review_whose_head_moved_meanwhile_never_runs(self):
-        self.token("rev-bot", "expired")
+        self.credential(False)
         self.sup._run_one()
         self.assertEqual(self.sup.get("d")["state"], "waiting", self.sup.get("d")["error"])
-        self.token("rev-bot", "good-rev-bot")
+        self.credential(True)
         with mock.patch.dict(PULL, {"head": {**PULL["head"], "sha": "c" * 40}}):
             row = self.poll()
         self.assertNotIn(row["state"], ("succeeded", "waiting"), row["error"])
         self.assertEqual(self.model_calls, 0)
+
+
+class AppRecovery(Recovery):
+    """The same for a reviewer that is a GitHub App, whose key GitHub refuses (review of #3389,
+    F3 and F5): there is no token to send, and the answer to its JWT is plain text."""
+    REVIEWER = "rev-app[bot]"
+
+    def setUp(self):
+        signed = mock.patch.object(github_app, "jwt", side_effect=lambda loop, login, now=None:
+                                   "jwt-" + pathlib.Path(loop["apps"][login]["key_file"]).read_text())
+        signed.start()
+        self.addCleanup(signed.stop)
+        github_app.forget()
+        self.addCleanup(github_app.forget)
+        super().setUp()
+
+    def apps(self) -> dict:
+        self.credential(True)
+        return {"apps": {self.REVIEWER: {"app_id": APP["id"], "key_file": str(self.root / "app.pem")}}}
+
+    def credential(self, good: bool) -> None:
+        (self.root / "app.pem").write_text("good" if good else "expired")
+        (self.root / "app.pem").chmod(0o600)
+
+    def test_githubs_answer_to_the_key_is_in_no_record_or_notice(self):
+        self.credential(False)
+        self.sup._run_one()
+        with ledger.connect(self.db) as con:
+            kept = json.dumps([list(map(str, row)) for row in con.execute("SELECT * FROM runs")])
+        self.assertIn(f"GitHub refused {self.REVIEWER}'s token (HTTP 401)", kept)
+        self.assertNotIn(JWT_BODY, kept + str(observer.notify.call_args_list))
+        with self.assertRaises(broker.BrokerDenied) as caught:
+            broker._verify_identities(self.loop, ("reader", self.REVIEWER), "both")
+        self.assertEqual(str(caught.exception), f"could not mint a token for {self.REVIEWER} (HTTP 401)")
+
+    def test_a_key_refused_while_its_last_token_still_works_is_held_too(self):
+        self.assertEqual(gh.token(self.loop, self.REVIEWER), f"good-{self.REVIEWER}")
+        self.credential(False)
+        self.sup._run_one()
+        row = self.sup.get("d")
+        self.assertEqual((row["state"], row["retries"], self.model_calls), ("waiting", 0, 0), row["error"])
+        self.assertEqual(token_refused.held_login(row["error"]), self.REVIEWER)
+        self.credential(True)
+        self.assertEqual((self.poll()["state"], self.model_calls), ("succeeded", 1))
 
 
 class Fetch(unittest.TestCase):

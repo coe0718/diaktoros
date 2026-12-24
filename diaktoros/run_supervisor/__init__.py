@@ -524,9 +524,10 @@ def retryable(exc: BaseException) -> bool:
 
 def token_failure(exc: BaseException, began: float) -> bool:
     """Whether a turn's failure is a refused token's (#3371) though its kind is not retried: the
-    broker denied the turn's write, and GitHub refused a login since the turn ``began``."""
-    from .. import token_refused, trusted_turn
-    return (isinstance(exc, trusted_turn.TurnDenied)
+    broker denied the turn's write, or a login had no token to send (an App's key), and GitHub
+    refused a login since the turn ``began``."""
+    from .. import gh, token_refused, trusted_turn
+    return (isinstance(exc, (trusted_turn.TurnDenied, gh.GitHubError))
             and not isinstance(exc, trusted_turn.TurnUnpublished)
             and bool(token_refused.since(began)))
 

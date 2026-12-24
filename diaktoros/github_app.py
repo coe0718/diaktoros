@@ -29,7 +29,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import app_tokens, gh, util
+from . import app_tokens, gh, token_refused, util
 
 JWT_TTL_S = 540                 # GitHub allows at most 10 minutes; the clock may run ahead
 REUSE_MARGIN_S = 600            # a token is replaced ten minutes before it expires
@@ -372,9 +372,12 @@ def principal(loop: dict, login: str, fetch=None) -> dict | None:
         app = {"id": cached["app_id"], "slug": cached["slug"]}
     else:
         try:
-            app = _as_app(loop, login, "/app").data
+            answer = _as_app(loop, login, "/app")
         except AppError:
             return None
+        if answer.status == 401:        # its key is refused, though a token minted before may work
+            token_refused.answered(login, 401)
+        app = answer.data
         if not isinstance(app, dict) or not isinstance(app.get("slug"), str) \
                 or app.get("id") != found.get("app_id"):
             return None

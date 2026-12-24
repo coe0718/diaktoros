@@ -24,6 +24,8 @@ import re
 import threading
 import time
 
+from .util import log
+
 # How soon a held turn may ask again. Under the watchdog's 15 minutes, so each sweep finds it due.
 POLL_S = 10 * 60
 _LINE = re.compile(r"held: GitHub refused (?P<who>.+)'s token \(HTTP 401\) — .+", re.S)
@@ -96,6 +98,8 @@ def settle(sup, turn) -> None:
     record is never replayed: it ends as it did, its error naming the refused login."""
     from . import run_supervisor, trusted_turn
     names = since(turn.began)
+    if names and turn.error:            # whatever becomes of the run, GitHub's answer is not kept
+        turn.error = without_body(turn.error)
     if (not names or not turn.retry or turn.cancel or not turn.stopped
             or turn.paced_until is not None or trusted_turn.NEVER_CALLED in (turn.error or "")):
         return
@@ -103,7 +107,7 @@ def settle(sup, turn) -> None:
     with sup._connect() as con:
         wrote = run_supervisor.write_records(con, turn.run_id)
     if wrote is not None:
-        turn.error = f"{words(names)}; {without_body(turn.error or 'the turn failed')}"[:600]
+        turn.error = f"{words(names)}; {turn.error or 'the turn failed'}"[:600]
         return
     turn.error, turn.paced_until = hold_line(names[0]), time.time() + POLL_S
 
@@ -121,7 +125,12 @@ class Probe:
             return "accepted"
         key = (str(loop.get("repo") or ""), login.casefold())
         if key not in self._said:
-            self._said[key] = self._ask(loop, login)
+            try:
+                self._said[key] = self._ask(loop, login)
+            except Exception as exc:  # noqa: BLE001 - its credential file is unreadable, say: the
+                # work waiting for this login stays held, and the sweep goes on to the next
+                log(f"cannot tell whether GitHub accepts {login}'s token: {type(exc).__name__}")
+                self._said[key] = "unknown"
         return self._said[key]
 
     @staticmethod

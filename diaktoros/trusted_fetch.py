@@ -13,6 +13,7 @@ import pathlib
 import re
 import sys
 import tempfile
+import time
 import ctypes
 import urllib.error
 import urllib.parse
@@ -147,9 +148,17 @@ def _identity(loop: dict, repo: str, number: int, head: str, ref: str, role: str
     # The broker's one four-identity rule (#1498) over the identities this loop has
     # (``broker.loop_identities``), each principal read through this module's bounded
     # transport, so an oversized or failed read is still this module's FetchDenied.
-    broker._verify_identities(
-        loop, *broker.loop_identities(loop, the="the "), denied=FetchDenied,
-        fetch=lambda login: (lambda path: _json(loop, path, login)))
+    began = time.time()
+    try:
+        broker._verify_identities(
+            loop, *broker.loop_identities(loop, the="the "), denied=FetchDenied,
+            fetch=lambda login: (lambda path: _json(loop, path, login)))
+    except FetchDenied as exc:
+        # The rule stops at the first identity it cannot verify. One GitHub refused (a PAT, or
+        # an App's key as it is minted with or read) is that refusal, not a broken rule (#3371).
+        if names := token_refused.since(began):
+            raise TokenRefused(token_refused.words(names)) from exc
+        raise
     assert isinstance(reader, str)
     return reader
 
