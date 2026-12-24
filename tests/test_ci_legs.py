@@ -164,11 +164,15 @@ SCANNER = '''PLUGIN_SCANNER_VERSION = "fixture"
 class Result:
     verdict, findings = "safe", []
 class Finding:
-    severity, line = "high", 1
-    def __init__(self, item): self.pattern_id, self.file = item["pattern_id"], item["file"]
+    severity = "high"
+    def __init__(self, path, item):
+        import hashlib
+        self.pattern_id, self.file = item["pattern_id"], item["file"]
+        self.line = 1 + [hashlib.sha256(text.strip().encode()).hexdigest()[:16] for text in
+                         (path / self.file).read_text().splitlines()].index(item["line_sha256"])
 def scan_plugin(path, source=None):          # finds what the plugin's own reviewed list names
     import json
-    Result.findings = [Finding(i) for i in json.loads((path / "catalog/scan-reviewed.json").read_text())]
+    Result.findings = [Finding(path, i) for i in json.loads((path / "catalog/scan-reviewed.json").read_text())]
     return Result()
 def format_scan_report(result):
     return "fixture report"
