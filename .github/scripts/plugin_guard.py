@@ -23,7 +23,9 @@ function and starts reporting another has found something new, though nothing wa
 line that trips the same rule is not on the list until it is read and added, and any edit inside
 a reviewed context, the line or the condition it sits under, has to be read again. A digest and not the text, because the list is scanned too. The run fails when the
 scan's high findings and the list differ, either way; when they agree, the catalog entry's
-``reviewed_scan_findings`` for this tree is printed, with the lines the scan found them on.
+``reviewed_scan_findings`` for this tree is printed, with the lines the scan found them on, and
+then tried: the items are put through Hermes's own catalog loader and the tree scanned again with
+them, and the run fails unless every item is taken and the verdict is ``safe``.
 """
 from __future__ import annotations
 
@@ -102,10 +104,32 @@ def reviewed_check(findings, listed: list[dict], plugin: Path) -> tuple[list[str
         lines.setdefault((pid, file, match[4]), []).append(line)
     wrong += [f"reviewed but no longer found: {pid} in {file} (context_sha256 {sha}, offset {offset})"
               for pid, file, sha, offset, _ in left]
+    items = [{"pattern_id": pid, "file": file, "lines": sorted(set(found)), "reason": reason}
+             for (pid, file, reason), found in sorted(lines.items())]
     block = "reviewed_scan_findings:\n" + "".join(
-        f"  - pattern_id: {pid}\n    file: {file}\n    lines: {json.dumps(sorted(set(found)))}\n"
-        f"    reason: {json.dumps(reason)}\n" for (pid, file, reason), found in sorted(lines.items()))
-    return wrong, block
+        f"  - pattern_id: {item['pattern_id']}\n    file: {item['file']}\n    lines: "
+        f"{json.dumps(item['lines'])}\n    reason: {json.dumps(item['reason'])}\n" for item in items)
+    return wrong, block, items
+
+
+def catalog_verdict(scan_plugin, should_allow, plugin: Path, source: str, items: list[dict]) -> str:
+    """What Hermes itself makes of the block, so that is a fact of this run and not a claim:
+    the items go through Hermes's own catalog loader, which drops any it will not take, and the
+    tree is scanned again with what the loader kept. "" when every item was taken and the
+    install is then allowed with no ``--force``; else what fell short."""
+    try:
+        from hermes_cli.plugin_catalog import _reviewed_scan_findings as load
+    except ImportError as exc:
+        return f"this Hermes has no catalog loader to try the block with ({exc})"
+    kept = load(items, "diaktoros")
+    if len(kept) != len(items):
+        return f"Hermes's catalog loader took {len(kept)} of the {len(items)} items"
+    result = scan_plugin(plugin, source=source, reviewed=kept)
+    allowed, reason = should_allow(result, force=False)
+    if result.verdict != "safe" or not allowed:
+        return (f"with the block, the verdict is {result.verdict} and an install without --force "
+                f"is {'allowed' if allowed else 'not allowed'} ({reason})")
+    return ""
 
 
 def main() -> int:
@@ -120,7 +144,8 @@ def main() -> int:
     from tools.plugin_guard import (PLUGIN_SCANNER_VERSION, format_scan_report, scan_plugin,
                                     should_allow_plugin_install)
 
-    result = scan_plugin(plugin, source="https://github.com/coe0718/diaktoros.git")
+    source = "https://github.com/coe0718/diaktoros.git"
+    result = scan_plugin(plugin, source=source)
     counts = Counter(f.severity for f in result.findings)
     allowed, reason = should_allow_plugin_install(result, force=True)
     print(format_scan_report(result))
@@ -129,10 +154,17 @@ def main() -> int:
                + f"\n\n`install --force`: {'allowed' if allowed else 'BLOCKED'} ({reason})\n")
     wrong: list[str] = []
     if reviewed is not None:
-        wrong, block = reviewed_check(result.findings, reviewed, plugin)
+        wrong, block, items = reviewed_check(result.findings, reviewed, plugin)
+        short = "" if wrong else catalog_verdict(scan_plugin, should_allow_plugin_install, plugin, source, items)
         summary += ("\nHigh findings differ from the reviewed list:\n" + "".join(f"- {w}\n" for w in wrong)
                     if wrong else "\nEvery high finding is on the reviewed list. For the catalog entry "
                                   f"at this commit:\n\n```yaml\n{block}```\n")
+        if not wrong:
+            summary += (f"\nThe block does not do what it is for: {short}.\n" if short else
+                        f"\nHermes's catalog loader takes all {len(items)} items, and with them this "
+                        "tree scans **safe**: an install from the catalog at this commit is allowed "
+                        "with no `--force`.\n")
+            wrong = [short] if short else []
     print(summary)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:

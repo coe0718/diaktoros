@@ -18,14 +18,23 @@ class Finding:
     def __init__(self, pattern_id, file, line, severity="high"):
         self.pattern_id, self.file, self.line, self.severity = pattern_id, file, line, severity
 class Result:
-    verdict = "caution"
-def scan_plugin(path, source=None):
-    Result.findings = [Finding(*row) for row in json.loads((path / "found.json").read_text())]
-    return Result()
+    def __init__(self, findings):
+        self.findings = findings
+        self.verdict = "caution" if any(f.severity == "high" for f in findings) else "safe"
+def scan_plugin(path, source=None, reviewed=()):          # a reviewed finding leaves the verdict
+    taken = {(r["pattern_id"], r["file"], line) for r in reviewed for line in r["lines"]}
+    rows = [Finding(*row) for row in json.loads((path / "found.json").read_text())]
+    return Result([f for f in rows if (f.pattern_id, f.file, f.line) not in taken or STRICT])
 def format_scan_report(result):
     return "fixture report"
 def should_allow_plugin_install(result, force=False):
-    return True, "fixture"
+    return (force or result.verdict == "safe"), "fixture"
+STRICT = False
+'''
+# Hermes's catalog loader, stood in for: it keeps the items it takes; DROPS is how many it will not.
+LOADER = '''DROPS = 0
+def _reviewed_scan_findings(raw, label):
+    return tuple(raw[DROPS:])
 '''
 
 
@@ -67,12 +76,17 @@ def item(pattern_id: str, file: str, line: int, reason: str, files: dict = FILES
             "context_sha256": sha(files[file], file, line), "offset": offset(files[file], file, line)}
 
 
-def run(found: list, listed: list | None, files: dict = FILES) -> tuple[int, str]:
+def run(found: list, listed: list | None, files: dict = FILES, scanner: str = "",
+        loader: str | None = "") -> tuple[int, str]:
     with tempfile.TemporaryDirectory() as tmp:
         hermes, plugin = Path(tmp) / "hermes", Path(tmp) / "plugin"
         (hermes / "tools").mkdir(parents=True)
         (hermes / "tools" / "__init__.py").write_text("")
-        (hermes / "tools" / "plugin_guard.py").write_text(SCANNER)
+        (hermes / "tools" / "plugin_guard.py").write_text(SCANNER + scanner)
+        if loader is not None:
+            (hermes / "hermes_cli").mkdir()
+            (hermes / "hermes_cli" / "__init__.py").write_text("")
+            (hermes / "hermes_cli" / "plugin_catalog.py").write_text(LOADER + loader)
         for name, text in files.items():
             (plugin / name).parent.mkdir(parents=True, exist_ok=True)
             (plugin / name).write_text(text)
@@ -124,6 +138,28 @@ class Reviewed(unittest.TestCase):
                       '    reason: "reads \\"its own\\" fd"\n'
                       '  - pattern_id: sudo_usage\n    file: pkg/b.py\n    lines: [1, 2]\n'
                       '    reason: "advice"\n```', output)
+
+    def test_the_block_is_tried_with_hermes_own_loader_and_must_scan_safe(self):
+        # Review F5: that the printed block is taken by Hermes and turns the verdict was a claim
+        # made once by hand. The run now does it, and fails when it does not hold.
+        code, output = run(FOUND, LISTED)
+        self.assertEqual(code, 0, output)
+        self.assertIn("Hermes's catalog loader takes all 2 items, and with them this tree scans "
+                      "**safe**: an install from the catalog at this commit is allowed with no `--force`.", output)
+        for name, kwargs, said in (
+                ("the loader drops an item", {"loader": "DROPS = 1\n"},
+                 "Hermes's catalog loader took 1 of the 2 items"),
+                ("the scanner does not let a reviewed finding leave the verdict", {"scanner": "STRICT = True\n"},
+                 "with the block, the verdict is caution and an install without --force is not allowed"),
+                ("this Hermes has no catalog loader", {"loader": None},
+                 "this Hermes has no catalog loader to try the block with")):
+            with self.subTest(name):
+                code, output = run(FOUND, LISTED, **kwargs)
+                self.assertEqual(code, 1, output)
+                self.assertIn("The block does not do what it is for: " + said, output)
+                self.assertNotIn("scans **safe**", output)
+        # A medium finding beside them is not the list's business and does not stop safe.
+        self.assertEqual(run(FOUND + [["other", "pkg/a.py", 1, "medium"]], LISTED)[0], 0)
 
     def test_a_high_finding_not_on_the_list_fails_naming_it(self):
         for name, extra, what in (

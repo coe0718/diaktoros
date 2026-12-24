@@ -166,8 +166,11 @@ class Result:
 class Finding:
     severity = "high"
     def __init__(self, item, line): self.pattern_id, self.file, self.line = item["pattern_id"], item["file"], line
-def scan_plugin(path, source=None):          # finds what the plugin's own reviewed list names
+def scan_plugin(path, source=None, reviewed=()):   # finds what the plugin's own reviewed list names
     import json, sys
+    if reviewed:                                 # the catalog's reviewed findings leave the verdict
+        Result.findings = []
+        return Result()
     sys.path.insert(0, str(path / ".github/scripts"))
     from plugin_guard import context
     Result.findings = []
@@ -187,6 +190,8 @@ SHIM_HERMES = {      # Hermes main: tools/plugin_guard.py forwards into hermes_a
     "tools/plugin_guard.py": "from hermes_agent.scan import *  # noqa\n",
     "hermes_agent/__init__.py": "",
     "hermes_agent/scan.py": "import locked_dep_fixture  # noqa: F401  a uv.lock dependency\n" + SCANNER,
+    "hermes_cli/__init__.py": "",                # Hermes's catalog loader, which the block is tried with
+    "hermes_cli/plugin_catalog.py": "def _reviewed_scan_findings(raw, label):\n    return tuple(raw)\n",
 }
 SELF_CONTAINED_HERMES = {"tools/__init__.py": "", "tools/plugin_guard.py": SCANNER}   # the pinned Hermes
 
@@ -246,6 +251,7 @@ class PluginGuard(unittest.TestCase):
                 self.assertEqual(code, 0, output)
                 self.assertIn("fixture report", output)
                 self.assertIn("Every high finding is on the reviewed list", output)
+                self.assertIn("with them this tree scans **safe**", output)
 
     def test_the_pinned_leg_still_scans_the_pin_on_the_plain_interpreter(self):
         for event in EVERY_PR + SCHEDULED:
