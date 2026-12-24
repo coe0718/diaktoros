@@ -152,8 +152,9 @@ returns leaves the token for the terminal to ask for. No refusal repeats what wa
 **A Hermes profile for a seat (#3372):** `POST /setup/profile/plan` accepts `{name, provider,
 model}` and changes nothing. It returns the providers Hermes says are signed in, with their
 models by name, and the exact Hermes commands that would run. `POST /setup/profile` runs them
-only with the confirmation issued for those commands, one profile at a time, and only for a
-profile that isn't there or has no model. The provider and model must be in Hermes's own list.
+only with the confirmation this server gave for those commands, one profile at a time, and only to
+make a new profile. A profile that is there already is never changed, even if it appears while the
+request runs: Hermes refuses the name, and no later command is run. The provider and model must be in Hermes's own list.
 The commands get no terminal and none of the server's environment. Neither route takes, reads or
 returns a model key; Hermes itself may copy the default profile's keys into a profile it creates,
 and the plan says so. Whether the profile is ready is Hermes's own resolution of it, which reads

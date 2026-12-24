@@ -5,6 +5,8 @@ two stand-ins here: a ``hermes`` on disk that records how it was run and makes a
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import hashlib
+import importlib.util
 import json
 import os
 import pathlib
@@ -29,6 +31,11 @@ fail = home / "fail"
 if fail.exists() and fail.read_text() in args:
     print("Working...\\nError: no {KEY} for you")
     sys.exit(3)
+meanwhile = home / "meanwhile"
+if meanwhile.exists():                      # someone else makes the profile just before this does
+    theirs = home / "profiles" / meanwhile.read_text()
+    theirs.mkdir()
+    (theirs / "config.yaml").write_text("model: theirs\\n")
 if "create" in args:
     made = home / ("elsewhere" if (home / "lost").exists() else "profiles") / args[4]
     made.mkdir(parents=True)
@@ -108,29 +115,25 @@ class Plan(Base):
         self.assertEqual(got["commands"], [CREATE, PROVIDER, MODEL])
         self.assertIn("API keys", got["keys"])
 
-    def test_a_profile_that_is_there_is_given_a_model_and_not_made_again(self):
+    def test_a_profile_that_is_there_is_never_changed_with_a_model_or_without_one(self):
         self.profile()
-        got = profile_setup.plan_view("seat1", "anthropic", "sonnet")
-        self.assertEqual(got["commands"], [PROVIDER, MODEL.replace("opus", "sonnet")])
-        self.assertEqual((got["keys"], got["providers"][-1]["provider"]), ("", "seat1"),
-                         "nothing is copied, and its own sign-ins are the ones listed")
-
-    def test_a_profile_with_a_model_is_never_changed(self):
-        self.profile()
-        self.described = {"model": "theirs"}
-        got = profile_setup.plan_view("seat1")
-        self.assertEqual((got["model"], got["commands"], got["confirmation"]), ("theirs", [], ""))
-        with self.assertRaises(BadRequest):
-            profile_setup.plan_view("seat1", "anthropic", "opus")
-        with self.assertRaises(Conflict):
-            profile_setup.perform_view("seat1", "", "", "")
+        for model, terminal in (("theirs", ""), ("", "`hermes -p seat1 model`")):
+            with self.subTest(model=model):
+                self.described = {"model": model}
+                got = profile_setup.plan_view("seat1")
+                self.assertEqual((got["exists"], got["model"], got["commands"], got["providers"],
+                                  got["keys"], got["confirmation"]), (True, model, [], [], "", ""))
+                self.assertIn(terminal, got["terminal"])
+                self.assertEqual(bool(got["terminal"]), not model)
+                with self.assertRaisesRegex(Conflict, "does not change it"):
+                    profile_setup.plan_view("seat1", "anthropic", "opus")
+                with self.assertRaises(Conflict):
+                    profile_setup.perform_view("seat1", "", "", "")
         self.assertEqual(self.ran(), [])
 
     def test_with_no_signed_in_provider_it_sends_the_person_to_a_terminal(self):
         with mock.patch.object(profile_setup, "_providers", return_value=[]):
             self.assertIn("`hermes -p default model`", profile_setup.plan_view("seat1")["terminal"])
-            self.profile()
-            self.assertIn("`hermes -p seat1 model`", profile_setup.plan_view("seat1")["terminal"])
 
     def test_a_name_or_a_model_that_could_be_anything_else_is_refused_and_not_repeated(self):
         token = "ghp_" + "a1b2c3d4" * 5
@@ -185,9 +188,31 @@ class Perform(Base):
         with self.assertRaises(BadRequest):
             profile_setup.perform_view("seat1", "anthropic", "opus", None)
         self.profile()                              # made meanwhile, in a terminal
-        with self.assertRaisesRegex(Conflict, "changed since"):
+        with self.assertRaises(Conflict):
             profile_setup.perform_view("seat1", "anthropic", "opus", shown)
         self.assertEqual(self.ran(), [])
+
+    def test_a_confirmation_nobody_was_given_cannot_be_worked_out(self):
+        steps = [["-p", "default", "profile", "create", "seat1", "--no-alias"]]
+        for form in (steps, [CREATE], CREATE):
+            made = hashlib.sha256(json.dumps(form).encode()).hexdigest()
+            with self.assertRaisesRegex(Conflict, "changed since"):
+                profile_setup.perform_view("seat1", "", "", made)
+        given = profile_setup.plan_view("seat1")["confirmation"]
+        spec = importlib.util.spec_from_file_location("diaktoros.started_again", profile_setup.__file__)
+        again = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(again)              # what a restart of the server has for a key
+        with mock.patch.object(profile_setup, "_SECRET", again._SECRET), \
+                self.assertRaisesRegex(Conflict, "changed since"):
+            profile_setup.perform_view("seat1", "", "", given)
+        self.assertEqual(self.ran(), [])
+
+    def test_a_profile_someone_else_makes_while_it_runs_keeps_their_model(self):
+        (self.home / "meanwhile").write_text("seat1")
+        got = self.make()
+        self.assertEqual((got["ready"], got["ran"], got["left"]), (False, [], [CREATE, PROVIDER, MODEL]))
+        self.assertEqual(len(self.ran()), 1, "Hermes refused the name, and nothing followed")
+        self.assertEqual((self.home / "profiles/seat1/config.yaml").read_text(), "model: theirs\n")
 
     def test_ready_is_hermes_own_answer_not_the_exit_status(self):
         self.resolve.side_effect = seat_model.SeatModelError("resolved without a usable credential")

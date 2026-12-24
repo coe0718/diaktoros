@@ -3,7 +3,7 @@
 A profile is Hermes's, and so is its model's key. This runs Hermes's own commands, exactly the
 ones it showed and the person confirmed, and writes no file of a profile itself:
 
-    hermes -p default profile create NAME --no-alias     (only when there is no such profile)
+    hermes -p default profile create NAME --no-alias
     hermes -p NAME config set model.provider P           (these two when a model was chosen)
     hermes -p NAME config set model.default M
 
@@ -18,7 +18,12 @@ the one every turn starts from (``seat_model.resolve_profile``).
 
 A new Hermes copies the default profile's API keys into a profile it creates; an older one does
 not, and the profile then has a model and no key. Both are said before the person confirms or by
-the resolution after. A profile that has a model already is never changed.
+the resolution after.
+
+A profile that is there already is never changed, with a model or without one. Nothing here could
+promise to keep a model someone else is setting on it: ``hermes config set`` takes no lock. A
+create can: Hermes puts the finished profile in place with one rename and refuses a name that is
+taken, and after a refusal nothing more is run.
 """
 from __future__ import annotations
 
@@ -26,6 +31,7 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 import subprocess
 import threading
 
@@ -38,7 +44,10 @@ MODELS_MAX = 200        # models listed for one provider
 KEYS_NOTE = ("Hermes may copy the default profile's API keys into the new profile. Diaktoros does "
              "not read or send them")
 SIGN_IN = ("Hermes has no signed-in provider a seat can use here. In a terminal, run "
-           "`hermes -p {name} model`: a key typed there goes to Hermes alone")
+           "`hermes -p default model`: a key typed there goes to Hermes alone")
+NO_MODEL = ("the profile {name} is there and has no model. This page changes no profile that is "
+            "there already: in a terminal, run `hermes -p {name} model`")
+_SECRET = secrets.token_bytes(32)      # of this process: a confirmation is one it gave, or none
 _BUSY = threading.Lock()        # one change at a time in this process; Hermes refuses a second create
 
 # Run in Hermes's interpreter, like ``seat_resolver.RESOLVER``: Hermes's list of the providers
@@ -79,10 +88,10 @@ def _name(name: object) -> str:
     return name
 
 
-def _providers(profile: str, settings: dict | None) -> list[dict]:
-    """The signed-in providers ``profile`` could use for a seat, each with its models."""
+def _providers(settings: dict | None) -> list[dict]:
+    """The default profile's signed-in providers that a seat could use, each with its models."""
     python, source = seat_model.hermes_interpreter(settings)
-    home = config.profile_dir(profile)
+    home = config.profile_dir("default")
     try:
         process, _said = seat_model._run_child(
             [python, "-E", "-s", "-B", "-c", util.leak_guard_code(MODELS), source],
@@ -94,7 +103,7 @@ def _providers(profile: str, settings: dict | None) -> list[dict]:
                 and row["provider"] not in seat_model.UNSUPPORTED_PROVIDERS]
     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
         raise Conflict("Hermes did not list its providers and models; try again, or run "
-                       f"`hermes -p {profile} model` in a terminal") from None
+                       "`hermes -p default model` in a terminal") from None
 
 
 def _model(name: str, settings: dict | None) -> str:
@@ -106,15 +115,14 @@ def _model(name: str, settings: dict | None) -> str:
     return str(answer.get("model") or "")
 
 
-def _steps(name: str, exists: bool, provider: str, model: str) -> list[list[str]]:
-    create = [] if exists else [["-p", "default", "profile", "create", name, "--no-alias"]]
+def _steps(name: str, provider: str, model: str) -> list[list[str]]:
     choose = [["-p", name, "config", "set", "model.provider", provider],
               ["-p", name, "config", "set", "model.default", model]] if provider else []
-    return create + choose
+    return [["-p", "default", "profile", "create", name, "--no-alias"], *choose]
 
 
-def _digest(steps: list[list[str]]) -> str:
-    return hashlib.sha256(json.dumps(steps).encode()).hexdigest()
+def _confirmation(steps: list[list[str]]) -> str:
+    return hmac.new(_SECRET, json.dumps(steps).encode(), hashlib.sha256).hexdigest()
 
 
 def _plan(name: object, provider: object, model: object) -> tuple[dict, list[list[str]]]:
@@ -127,20 +135,22 @@ def _plan(name: object, provider: object, model: object) -> tuple[dict, list[lis
             raise Conflict(f"something named {name} is where Hermes keeps profiles, and it is not a "
                            "profile Diaktoros can use; look at it in a terminal first")
         has = _model(name, settings) if exists else ""
-        providers = [] if has else _providers(name if exists else "default", settings)
+        providers = [] if exists else _providers(settings)
     except config.ConfigError as exc:       # a named launch profile (#2944)
         raise Conflict(str(exc)) from None
     except seat_model.SeatModelError as exc:
         raise Conflict(str(exc)) from None
+    if exists and provider:
+        raise Conflict(f"the profile {name} is there already, and this page does not change it")
     if provider and not any(row["provider"] == provider and model in row["models"]
                             for row in providers):
         raise BadRequest("that provider and model are not in Hermes's list for this profile")
-    steps = _steps(name, exists, provider, model)
+    steps = [] if exists else _steps(name, provider, model)
     view = {"name": name, "exists": exists, "model": has, "providers": providers,
             "commands": ["hermes " + " ".join(step) for step in steps],
-            "keys": KEYS_NOTE if steps and not exists else "",
-            "terminal": "" if has or providers else SIGN_IN.format(name=name if exists else "default"),
-            "confirmation": _digest(steps) if steps else ""}
+            "keys": KEYS_NOTE if steps else "",
+            "terminal": "" if has or providers else NO_MODEL.format(name=name) if exists else SIGN_IN,
+            "confirmation": _confirmation(steps) if steps else ""}
     return view, steps
 
 
