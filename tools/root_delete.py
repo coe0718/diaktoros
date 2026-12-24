@@ -29,18 +29,19 @@ NAME = "r" + "m"       # the command, never written beside its flags here: this 
 QUOTING = re.compile(r"""["'\\]""")
 WORD = r"A-Za-z0-9_.-"
 START = re.compile(rf"(?<![{WORD}]){NAME}(?![{WORD}])")
-# A flag: a dash that starts a word, then letters with an r among them, or the long spelling.
-RECURSIVE = re.compile(rf"(?<![{WORD}])(?:-[A-Za-z]*[rR][A-Za-z]*|--recursive)(?![{WORD}])")
-# A path from the root: a slash that does not carry on a name, a variable or another slash
-# (a/b, a path under a variable or a command substitution, ~/b and */b are not from the root),
-# and is not a bare //.
-ROOTED = re.compile(r"(?<![A-Za-z0-9_.~*?)}\]/-])/(?!/)|(?<=[-=:])/(?!/)")
+# A flag: a dash that starts a word, then letters with an r among them, or the long spelling,
+# which may be cut short (--recurs, --r): it is the command's only long option that begins with r.
+RECURSIVE = re.compile(rf"(?<![{WORD}])(?:-[A-Za-z]*[rR][A-Za-z]*|--r[a-z]*)(?![{WORD}])")
+# A path from the root: a slash that does not carry on a name, a variable, a glob or another
+# slash (a/b, a path under a variable or a command substitution, ~/b and */b are not from the
+# root). However many slashes it begins with: //srv is the root too.
+ROOTED = re.compile(r"(?<![A-Za-z0-9_.~*?)}\]/])/")
 
 
 def found(text: str) -> list[str]:
     """The lines with the command's name and, after it, a recursive flag and a rooted path."""
     hits = []
-    for line in text.replace("\\\n", " ").splitlines():
+    for line in re.sub(r"\\\r?\n", " ", text).splitlines():
         plain = QUOTING.sub("", line)           # quotes and backslashes are not part of a word
         for start in START.finditer(plain):
             rest = plain[start.end():]
