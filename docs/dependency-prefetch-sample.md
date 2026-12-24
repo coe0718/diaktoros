@@ -111,6 +111,8 @@ and result again. The baseline then takes the last usable wheel from three packa
 
 - So the totals go from 16/35 to 15/35 with the files' own hashes, and from 18/35 to 17/35 with
   PyPI's filled in.
+- The first pair rests only on wheels the pinned files list. The second goes by what PyPI listed on
+  2026-12-24, so it holds only if PyPI had not removed a usable wheel that no lock lists.
 - On glibc 2.34 or newer, no package loses its last wheel and the earlier totals hold.
 - langchain-ai/langchain stays covered. The Linux wheels of `debugpy==1.8.17` need glibc 2.34, but
   its lock also lists the `py2.py3-none-any` one.
@@ -317,4 +319,4 @@ through `optionalDependencies` when the script is skipped.
 | wagtail/wagtail | `uv.lock` @ `e49a3ed0c8c2` | `59cbb27d57a4` | uv.lock | yes | 171/171 | semgrep==1.187.0 (sdist+newer-glibc) | - | no | no | no | no / no / no |
 | zulip/zulip | `uv.lock` @ `874761d8ee8a` | `276bd99ba531` | uv.lock | yes | 312/312 | django-bmemcached==0.3.0 (sdist-only), psycopg2==2.9.13 (sdist+other-wheels), pyicu==2.16.2 (sdist-only), pyinotify==0.9.6 (sdist-only), pyoembed==0.1.2 (sdist-only), python-ldap==3.4.8 (sdist-only), pyvips==3.2.0 (sdist-only), uwsgi==2.0.31 (sdist-only) | talon (git); zulint (git); zulip (git); zulip-bots (git) | no | no | no | no / no / no |
 
-**Totals:** with the file's own hashes 15/35; with PyPI's hashes filled in 17/35 (on 3.11 16, 3.12 17, 3.13 17).
+**Totals:** with the file's own hashes 15/35; with PyPI's hashes filled in 17/35 (on 3.11 16, 3.12 17, 3.13 17), if PyPI had not removed a usable wheel that [no lock lists](#the-glibc-baseline).

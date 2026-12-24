@@ -106,7 +106,7 @@ Dev dependencies were counted, since tests need them.
 | npm, mirror URLs too | 15/34 (44%) | The same, plus public-npm mirror URLs fetched from the registry by name and version. Every entry still carries its own `integrity` |
 | npm, registry integrity filled in | 18/34 (53%) | The same, plus entries with no `resolved` and no `integrity`, verified against the registry's published integrity for that version |
 | Python, own hashes | 15/35 (43%) | Every pinned package has a wheel for Linux x86_64 (glibc 2.28) CPython 3.11–3.13 whose own hash the file lists (checked per wheel; every covered lock does, six of the seven requirements files carry no hashes); 14/35 on 3.11 alone |
-| Python, PyPI hashes filled in | 17/35 (49%) | The same wheels, with each hash taken from PyPI's published digests (16/35 on 3.11 alone) |
+| Python, PyPI hashes filled in | 17/35 (49%) | The same wheels, with each hash taken from PyPI's published digests (16/35 on 3.11 alone), if PyPI had not since removed a usable wheel that no lock lists |
 
 **The offline install was checked for each case** with npm 12.0.2, pip 26.0.1 and uv 0.12.5,
 using a local package and no network:
