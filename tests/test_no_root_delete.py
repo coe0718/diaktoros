@@ -40,6 +40,11 @@ class NoRootDelete(unittest.TestCase):
                      "@ -rf>/dev/null /target/npm-work", "@ -r>/dev/null -f /srv/x", "@ -rf /srv/x>/dev/null",
                      "@>/dev/null -rf /target/npm-work", "@</dev/null -rf /srv/x", "@&>/dev/null -rf /srv/x",
                      "@ 2>/dev/null -rf /srv/x", "@\t-rf\t/srv/x",
+                     # The long flag cut short, as the command takes it; the command by its path.
+                     "@ --recurs /srv/x", "@ --r --force /srv/x", "/bin/@ -rf /srv/x", "command @ -fR /srv/x",
+                     # One slash or several (review F9).
+                     "@ -rf //target/npm-work", "@ -rf ///srv/x", '@ -rf "//srv/x"', "@ -rf //", "@ -rf dist //",
+                     "@ -rf --target=//srv/x", "@ -rf -/srv/x", "@ -rf dist # https://example.com/x",
                      # The streams are paths from the root like any other (review F7).
                      "@ -rf /dev/null", "@ -rf /dev/tty", "@ -rf -- /dev/stderr",
                      # A rooted path inside something else on the line.
@@ -50,14 +55,16 @@ class NoRootDelete(unittest.TestCase):
                      "@ -rf dist; ls /etc", "@ -rf dist && cat /etc/hosts", "@ -rf dist | tee /srv/x"):
             self.assertEqual(found(sh(line)), [sh(line)], line)
         self.assertEqual(found(sh("@ -rf \\\n  /target/npm-work")), [sh("@ -rf    /target/npm-work")])
+        self.assertEqual(found(sh("@ -rf \\\r\n  /srv/x\r\n")), [sh("@ -rf    /srv/x")])
 
     def test_a_line_missing_one_of_the_three_is_left_alone(self):
         for line in ('@ -rf "$copy"', "@ -rf node_modules", "@ -rf dist build", "@ -rf -- {shlex.quote(str(raw))}",
                      "@ -rf a/b", "@ -rf ./a/b", "@ -rf ../a", "@ -rf ~/a", "@ -rf $dir/a", "@ -rf ${dir}/a",
-                     '@ -rf "$(pwd)"/a', "@ -rf dist/", "@ -rf */cache", "@ -rf dist 2>&1", "@ -rf dist //",
+                     '@ -rf "$(pwd)"/a', "@ -rf dist/", "@ -rf */cache", "@ -rf dist 2>&1", "@ -rf a//b",
+                     "@ -rf dist/ build//", "@ -rf ./a//b/", "@ -rf $dir//a",
                      # No recursive flag.
                      "@ -f /target/npm-installed", '@ "-f" /srv/x', "@ /srv/x", "@ -f>/dev/null /srv/x",
-                     "@ -f /srv/x-r", "@ /srv/a-rf/b",
+                     "@ -f /srv/x-r", "@ /srv/a-rf/b", "@ --force --verbose /srv/x", "@ --no-preserve-root /srv/x",
                      # Not the command: another word, or the flag and path come before it.
                      "chmod -R u+w /target/npm-work", "platform -r /etc", "confirm -r /x", "perfo@ -rf /x",
                      "@s -rf /x", "x.@ -rf /x", "ls -R /etc; @ dist", '"-rf " + "/target"'):
