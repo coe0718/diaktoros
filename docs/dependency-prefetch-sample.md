@@ -3,7 +3,7 @@
 The sample behind [the design's measured coverage](dependency-prefetch-design.md#measured-coverage),
 so each count can be checked. Measured on 2026-12-17 from public data only: each project's lockfile
 as committed (read through the GitHub contents API) and the PyPI JSON API. Nothing was installed
-or run.
+or run. The Python wheels were rechecked on 2026-12-24 against a [glibc baseline](#the-glibc-baseline).
 
 Each file is pinned below to the commit that last changed it and to its git blob. To read the exact
 bytes that were measured, run `git cat-file -p <blob>` in a clone, or read
@@ -55,7 +55,9 @@ bytes that were measured, run `git cat-file -p <blob>` in a clone, or read
   - Git, URL and other-index sources block.
 - **Wheels.** For each pinned version, its files were read from PyPI. A wheel is usable on Linux
   x86_64 CPython 3.v when two things hold:
-  - its platform is `any`, or `manylinux*` ending in `x86_64`;
+  - its platform is `any`, or a `manylinux` tag for `x86_64` that needs glibc 2.28 or older:
+    `manylinux_2_Y` with Y ≤ 28, `manylinux2014` (2.17), `manylinux2010` (2.12) or `manylinux1`
+    (2.5). When a wheel lists several platforms, one that fits is enough;
   - its tags are `py3`, `py2.py3` or `py3N` (N ≤ v) with `none`; `cp3v-cp3v` (not free-threaded);
     or `cp3N-abi3` with N ≤ v.
 - **Blocking.**
@@ -63,8 +65,10 @@ bytes that were measured, run `git cat-file -p <blob>` in a clone, or read
   - A package whose only files are non-Linux wheels (such as `pywin32`) blocks too. It is left
     out only when a marker on every edge that pulls it in excludes Linux CPython 3.11 or later;
     such entries are skipped before any count, as above.
-  - The one such package in the sample is `pywin32` in posthog/posthog, pulled in by `wmi` with
-    no marker. That project is not covered for other reasons too, so no row changes.
+  - A package whose only Linux wheels need a newer glibc than the baseline blocks as well.
+  - The one package with only non-Linux wheels is `pywin32` in posthog/posthog, pulled in
+    by `wmi` with no marker. That project is not covered for other reasons too, so its
+    result is the same either way.
 - **Hashes.** "Has hashes" is checked per wheel, not per package. For a lock, a counted package
   is served only when the lock lists a usable wheel's file, by name, together with its hash.
   pip installs only files whose hash is listed (`--require-hashes`), so an sdist's hash alone
@@ -81,15 +85,44 @@ bytes that were measured, run `git cat-file -p <blob>` in a clone, or read
   - *covered, PyPI hashes filled in*: drops the hash condition, the hash of the wheel to install
     being taken from PyPI's published digest.
   - The per-interpreter columns need every dependency usable on that one interpreter. With the
-    files' own hashes the per-interpreter totals are 15 (3.11), 16 (3.12) and 16 (3.13).
+    files' own hashes the per-interpreter totals are 14 (3.11), 15 (3.12) and 15 (3.13).
 
+### The glibc baseline
+
+A `manylinux` tag names the oldest glibc its wheel runs on, and pip refuses a wheel that needs a
+newer one than the system has. The first measurement did not check this (#3183).
+
+**Why 2.28.** It is the default of `Target` in [`deps/markers.py`](../diaktoros/deps/markers.py), the
+system the wheel chooser is written against. A real run doesn't rely on it: it asks the seat's
+sandbox which glibc it has. On a newer glibc the counts can only go up.
+
+**What changed.** All 35 pinned files were read again. The original rule gave every published count
+and result again. The baseline then takes the last usable wheel from three packages:
+
+| package | project | its x86_64 wheels need | effect |
+|---|---|---|---|
+| `semgrep==1.187.0` | wagtail/wagtail | glibc 2.34 | no longer covered, on any of 3.11 to 3.13 |
+| `smolmachines==1.22.2` | pydantic/pydantic-ai | glibc 2.34 | none, already not covered |
+| `stpyv8==13.1.201.22` | posthog/posthog | glibc 2.31 | none, already not covered |
+
+- So the totals go from 16/35 to 15/35 with the files' own hashes, and from 18/35 to 17/35 with
+  PyPI's filled in.
+- On glibc 2.34 or newer, no package loses its last wheel and the earlier totals hold.
+- langchain-ai/langchain stays covered. The Linux wheels of `debugpy==1.8.17` need glibc 2.34, but
+  its lock also lists the `py2.py3-none-any` one.
+
+**Later uploads play no part.** None of the files PyPI now lists for these versions was uploaded
+after 2026-12-17. One version, `boxlite==0.10.7` in pydantic/pydantic-ai, is no longer on PyPI, so
+it was judged by the wheels its lock lists. Whether PyPI removed any other file since the first
+measurement was not checked.
 
 ## Python, own-hash audit
 
-Every Python project counted as covered, checked per wheel. Inputs:
+Every Python project counted as covered, and wagtail/wagtail, which was until the glibc baseline,
+checked per wheel. Inputs:
 - the pinned files in the table below (path, commit and git blob);
 - PyPI's published sha256 of every file of each counted package version (JSON API, fetched
-  2026-12-18).
+  2026-12-18, and again on 2026-12-24 for the baseline).
 
 Population: the same packages the measurement counts, one per name and version. A lock that lists
 a package once per extras variant is counted once: pdm.lock has 99 `[[package]]` entries but 94
@@ -104,8 +137,9 @@ Rules:
 - Packages left out of the counts (marker-excluded, editable, local) are left out here too.
 
 The package-level result is [dependency-prefetch-audit.tsv](dependency-prefetch-audit.tsv): one
-row per project, package and passing wheel, giving the interpreters it serves and its sha256, and
-one row per interpreter a package fails on, with `-` for the wheel. The counts below are its rows.
+row per project, package and wheel, giving the interpreters it serves and its sha256, and one row
+per interpreter a package fails on, with `-` for the wheel. When several wheels pass for an
+interpreter, it gives one of them. The counts below are its rows.
 
 "Checked" is the number of packages checked. A cell gives the count of packages with no usable
 wheel's hash listed.
@@ -129,11 +163,13 @@ wheel's hash listed.
 | python-poetry/poetry | poetry.lock | 77 | all listed | all listed | all listed |
 | python-poetry/poetry-core | poetry.lock | 48 | all listed | all listed | all listed |
 | tiangolo/sqlmodel | uv.lock | 89 | all listed | all listed | all listed |
-| wagtail/wagtail | uv.lock | 171 | all listed | all listed | all listed |
+| wagtail/wagtail | uv.lock | 171 | 1 missing | 1 missing | 1 missing |
 
 mitmproxy/mitmproxy lists no usable 3.11 wheel for seven packages:
 `backports-zstd==1.7.0`, `brotli==1.2.1`, `cffi==2.1.1`, `librt==0.11.0`, `markupsafe==3.0.3`,
 `mitmproxy-rs==0.12.16` and `pyyaml==6.0.3`. It is already counted as not covered on 3.11.
+
+wagtail/wagtail lists no usable wheel for `semgrep==1.187.0`, whose x86_64 wheel needs glibc 2.34.
 
 The one platform-only package is `pywin32` in posthog/posthog. Its lock pulls it in from five
 packages:
@@ -220,7 +256,7 @@ through `optionalDependencies` when the script is skipped.
 
 ## Python, per project
 
-| repo | file @ commit | git blob | kind | hashes | pinned deps checked | no usable wheel (has an sdist) | sources not on PyPI | every dep has a wheel | covered, own hashes | covered, PyPI hashes filled in | 3.11 / 3.12 / 3.13 (filled in) |
+| repo | file @ commit | git blob | kind | hashes | pinned deps checked | no usable wheel (what PyPI has instead) | sources not on PyPI | every dep has a wheel | covered, own hashes | covered, PyPI hashes filled in | 3.11 / 3.12 / 3.13 (filled in) |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | aio-libs/aiohttp | `requirements/dev.txt` @ `9d1c5ca7d5c4` | `b5e0784f496b` | requirements | no | 103/103 | forbiddenfruit==0.1.4 (sdist-only) | - | no | no | no | no / no / no |
 | anthropics/anthropic-sdk-python | `uv.lock` @ `7258b8c478e7` | `7c018b4973ae` | uv.lock | yes | 96/96 | - | - | yes | yes | yes | yes / yes / yes |
@@ -243,10 +279,10 @@ through `optionalDependencies` when the script is skipped.
 | pallets/jinja | `uv.lock` @ `b7ce542db1cd` | `df2fe0ac67ce` | uv.lock | yes | 68/68 | - | - | yes | yes | yes | yes / yes / yes |
 | paperless-ngx/paperless-ngx | `uv.lock` @ `2cdc28a0fcad` | `55364c1a26bc` | uv.lock | yes | 261/261 | langdetect==1.0.9 (sdist+other-wheels), mysqlclient==2.3.2 (sdist+other-wheels), psycopg-c==3.3.8 (sdist-only) | microsoft-python-type-stubs (git); psycopg-c (git); psycopg-c (git); psycopg-c (git); psycopg-c (git); sqlite-vec (git); sqlite-vec (git); sqlite-vec (git); torch (url); torch (url) | no | no | no | no / no / no |
 | pdm-project/pdm | `pdm.lock` @ `a8138c1bcdb6` | `45a792c3d02a` | pdm.lock | yes | 94/94 | - | - | yes | yes | yes | yes / yes / yes |
-| posthog/posthog | `uv.lock` @ `585de12ad510` | `1d3900dee204` | uv.lock | yes | 615/615 | bingads==13.0.30.1 (sdist-only), flameprof==0.4 (sdist-only), lzstring==1.0.4 (sdist-only), pywatchman==4.0.0 (sdist+other-wheels) | infi-clickhouse-orm (git); pytest-split (git); torch (url); torch (url) | no | no | no | no / no / no |
+| posthog/posthog | `uv.lock` @ `585de12ad510` | `1d3900dee204` | uv.lock | yes | 615/615 | bingads==13.0.30.1 (sdist-only), flameprof==0.4 (sdist-only), lzstring==1.0.4 (sdist-only), pywatchman==4.0.0 (sdist+other-wheels), pywin32==312 (other-wheels), stpyv8==13.1.201.22 (sdist+newer-glibc) | infi-clickhouse-orm (git); pytest-split (git); torch (url); torch (url) | no | no | no | no / no / no |
 | PrefectHQ/prefect | `uv.lock` @ `28b30f5bf969` | `cc06ed0d6863` | uv.lock | yes | 353/353 | dbt-core-experimental-parser==2.0.8 (sdist-only), testslide==2.7.1 (sdist-only) | python-cli-bench (git) | no | no | no | no / no / no |
 | pydantic/pydantic | `uv.lock` @ `f572cc8ddc2c` | `b241b9941d84` | uv.lock | yes | 163/163 | mkdocs-exclude==1.0.2 (sdist-only) | pydantic-docs (git) | no | no | no | no / no / no |
-| pydantic/pydantic-ai | `uv.lock` @ `13eb4381468b` | `588ac549b44d` | uv.lock | yes | 449/449 | forbiddenfruit==0.1.4 (sdist-only) | strict-no-cover (git) | no | no | no | no / no / no |
+| pydantic/pydantic-ai | `uv.lock` @ `13eb4381468b` | `588ac549b44d` | uv.lock | yes | 449/449 | forbiddenfruit==0.1.4 (sdist-only), smolmachines==1.22.2 (newer-glibc) | strict-no-cover (git) | no | no | no | no / no / no |
 | pypa/warehouse | `requirements/tests.txt` @ `16edd157cd93` | `e2ec1f30ed29` | requirements (hashed) | yes | 47/47 | - | - | yes | yes | yes | yes / yes / yes |
 | python-poetry/poetry | `poetry.lock` @ `64b38a9fd3a8` | `1fe0d59024e0` | poetry.lock | yes | 77/77 | - | - | yes | yes | yes | yes / yes / yes |
 | python-poetry/poetry-core | `poetry.lock` @ `625c5cbe20bb` | `d199a5c1a4e4` | poetry.lock | yes | 48/48 | - | - | yes | yes | yes | yes / yes / yes |
@@ -255,7 +291,7 @@ through `optionalDependencies` when the script is skipped.
 | saleor/saleor | `uv.lock` @ `7131a970fdf1` | `8498243b24d5` | uv.lock | yes | 229/229 | promise==2.3 (sdist-only), pybars3==0.9.7 (sdist-only), pymeta3==0.5.1 (sdist-only), pytest-django-queries==1.2.0 (sdist-only), pywatchman==3.0.0 (sdist+other-wheels), rx==1.6.3 (sdist-only) | - | no | no | no | no / no / no |
 | Textualize/rich | `uv.lock` @ `bde311ee8c68` | `b621aec34fc1` | uv.lock | yes | 56/56 | - | - | yes | yes | yes | yes / yes / yes |
 | tiangolo/sqlmodel | `uv.lock` @ `80d2f2201367` | `e942fb6a368a` | uv.lock | yes | 89/89 | - | - | yes | yes | yes | yes / yes / yes |
-| wagtail/wagtail | `uv.lock` @ `e49a3ed0c8c2` | `59cbb27d57a4` | uv.lock | yes | 171/171 | - | - | yes | yes | yes | yes / yes / yes |
+| wagtail/wagtail | `uv.lock` @ `e49a3ed0c8c2` | `59cbb27d57a4` | uv.lock | yes | 171/171 | semgrep==1.187.0 (sdist+newer-glibc) | - | no | no | no | no / no / no |
 | zulip/zulip | `uv.lock` @ `874761d8ee8a` | `276bd99ba531` | uv.lock | yes | 312/312 | django-bmemcached==0.3.0 (sdist-only), psycopg2==2.9.13 (sdist+other-wheels), pyicu==2.16.2 (sdist-only), pyinotify==0.9.6 (sdist-only), pyoembed==0.1.2 (sdist-only), python-ldap==3.4.8 (sdist-only), pyvips==3.2.0 (sdist-only), uwsgi==2.0.31 (sdist-only) | talon (git); zulint (git); zulip (git); zulip-bots (git) | no | no | no | no / no / no |
 
-**Totals:** with the file's own hashes 16/35; with PyPI's hashes filled in 18/35 (on 3.11 17, 3.12 18, 3.13 18).
+**Totals:** with the file's own hashes 15/35; with PyPI's hashes filled in 17/35 (on 3.11 16, 3.12 17, 3.13 17).
