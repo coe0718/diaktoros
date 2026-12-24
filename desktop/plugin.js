@@ -1293,7 +1293,9 @@ const SETUP_FIXER = {
   start: 'This loop only reviews. To give it a fixer, run in a terminal:',
   setup: 'This loop only reviews, and the wizard cannot tell it from another loop of its repository. To give it a fixer, run in a terminal:',
   sweep: 'This loop only reviews, and a fixer can be added only to a loop on the sweep. To move it there first, run in a terminal:' }
+// The host's bounds: a profile's name may be as long as a directory's, and is never cut to fit.
 const SETUP_ANSWER_MAX = 200
+const SETUP_PROFILE_MAX = 255
 
 // Whether Hermes has each profile named, and Hermes's own commands that make one it lacks
 // (the host's, from the terminal's own list). A profile that exists has no command.
@@ -1470,7 +1472,7 @@ function Setup() {
         jsx('h3', { className: 'text-sm font-medium', children: 'Next: ' + settingsText(step.title) }),
         ...asks.map(ask => jsx('label', { className: 'flex min-w-0 max-w-lg flex-col gap-1 text-xs', children: jsxs('span', { className: 'flex flex-col gap-1', children: [
           settingsText(ask.question) + (ask.optional ? ' · optional' : ''),
-          jsx(Input, { 'aria-label': ask.question, value: value(ask.key), maxLength: SETUP_ANSWER_MAX, disabled: !!shown?.reading,
+          jsx(Input, { 'aria-label': ask.question, value: value(ask.key), maxLength: ask.key.endsWith('_profile') ? SETUP_PROFILE_MAX : SETUP_ANSWER_MAX, disabled: !!shown?.reading,
             onChange: e => setAnswers(old => ({ ...old, [ask.key]: e.target.value })) }),
           ask.why ? jsx(Muted, { text: settingsText(ask.why) }) : null,
           shown?.result?.problems?.[ask.key] ? jsx('span', { role: 'alert', children: settingsText(shown.result.problems[ask.key]) }) : null,

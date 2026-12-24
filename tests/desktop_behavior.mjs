@@ -4247,6 +4247,26 @@ test('setup: Check again asks the host again about the boxes, so a profile made 
   assert.deepEqual(setupCode(h), [])
 })
 
+test('setup: a profile box takes a name as long as the host does, and sends it whole', async () => {
+  // Review of #3373, F4, second round: every box stopped at 200 characters, and the host cut a
+  // longer kept name to 200, which names another profile.
+  const long = 'A.'.repeat(105) + 'A'
+  const h = await harness()
+  h.queries.setup = h.good(setupFixture({ kept: { repo: 'acme/widgets', reviewer_profile: long },
+    profiles: { reviewer_profile: { name: long, valid: true, exists: true, commands: [] } } }))
+  assert.match(h.text(h.render('page')), new RegExp('Hermes has a profile named ' + long.replaceAll('.', '\\.') + '\\.'))
+  const lengths = Object.fromEntries(setupInputs(h).map(input => [input.props['aria-label'], input.props.maxLength]))
+  assert.equal(lengths['Hermes profile the reviewer runs as'], 255)
+  assert.equal(lengths['Repository, or the address of a pull request'], 200)
+  assert.equal(lengths['Pull request'], 200)
+  assert.equal(setupInputs(h).find(input => input.props.value === long).props.value.length, 211)
+  h.respond({ step: 'try', problems: {}, command: 'hermes dk start --repo=acme/widgets --reviewer-profile=' + long,
+    terminal: [], profiles: { reviewer_profile: { name: long, valid: true, exists: true, commands: [] } } })
+  setupButton(h, 'Check again').props.onClick()
+  await setupSettle()
+  assert.equal(h.setupCalls[0].body.answers.reviewer_profile, long)
+})
+
 test('setup: an answer that comes back after a later question was asked does not replace the later answer', async () => {
   // Review of #3373, F3, fourth round: Check again is held only while the read of the steps is
   // out, so a second check can start while the first one's question about the boxes is. The

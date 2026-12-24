@@ -18,7 +18,14 @@ import tempfile
 from . import config, wizard_steps
 from .desktop_api import BadRequest, NotFound, _bounded
 
-ANSWER_MAX = 200            # characters of one answer: longer is no repository, number or name
+ANSWER_MAX = 200            # characters of one answer: longer is no repository or number
+PROFILE_MAX = 255           # a profile is a directory: the terminal's bound (start_resume.NAME_MAX)
+
+
+def _longest(key: str) -> int:
+    """The most characters the answer ``key`` may have. An answer is never cut to fit: a
+    shortened profile name is another profile's name."""
+    return PROFILE_MAX if key.endswith("_profile") else ANSWER_MAX
 _LADDER = ("try", "review", "fix")      # the steps one `hermes dk start` walks, in order
 SECRET = "a token is never given to this page: the terminal asks for it, and shows it to no one"
 # What a token or a key pasted into the wrong box looks like, also cut short: a known prefix,
@@ -45,6 +52,21 @@ def _asks(step_key: str) -> tuple:
                  for ask in wizard_steps.step(key).asks)
 
 
+def _there(name: str) -> bool:
+    """Whether ``name`` is a Hermes profile that is there, by the terminal's rule for one."""
+    from .cli import start_resume
+    try:
+        return start_resume.existing_name(name) and config.profile_exists(name)
+    except config.ConfigError:
+        return False
+
+
+def _credential(key: str, text: str) -> bool:
+    """Whether ``text`` is refused as token-shaped. A long name is token-shaped, and the name of
+    a profile that is there is still that profile's name, so it is not refused."""
+    return bool(_CREDENTIAL.search(text)) and not (key.endswith("_profile") and _there(text))
+
+
 def _profile(name: str) -> dict:
     """Whether the Hermes profile ``name`` is there, and Hermes's own commands that make it
     when it is not: the ones the terminal shows and offers to run (``start_profile``). One that
@@ -55,7 +77,7 @@ def _profile(name: str) -> dict:
     from .cli import start_profile, start_resume
     exists = start_resume.existing_name(name) and config.profile_exists(name)
     valid = exists or bool(start_profile.NAME.fullmatch(name))
-    return {"name": _bounded(name, ANSWER_MAX), "valid": valid, "exists": exists,
+    return {"name": name, "valid": valid, "exists": exists,
             "commands": ["hermes " + " ".join(step) for step in start_profile.commands(name)]
             if valid and not exists else []}
 
@@ -92,8 +114,11 @@ def setup_view() -> dict:
              "try": "done" if loops else "next", "review": "done" if loops else "later",
              "fix": "next" if "start" in ways else "blocked" if ways - {""} else
                     "done" if loops else "later"}
-    shown = {key: _bounded(kept[key], ANSWER_MAX) for key in ("repo", "pr", "reviewer_profile")
-             if kept.get(key) and not _CREDENTIAL.search(str(kept[key]))}
+    # Whole or not at all: what the terminal kept is its own, already checked and bounded.
+    shown = {key: kept[key] for key in ("repo", "pr", "reviewer_profile")
+             if isinstance(kept.get(key), str) and kept[key] and len(kept[key]) <= _longest(key)
+             and kept[key].isprintable() and kept[key] == kept[key].strip()
+             and not _credential(key, kept[key])}
     return {"steps": [dict(step, state=state[step["key"]]) for step in wizard_steps.describe()],
             "next": next((key for key in _LADDER if state[key] == "next"), ""), "loops": loops,
             "kept": shown, "profiles": _profiles(shown)}
@@ -136,10 +161,10 @@ def command_view(step_key: object, given: object) -> dict:
         text = given.get(ask.key)
         if text in (None, ""):                  # a secret is never here: refused above
             continue
-        if not isinstance(text, str) or len(text) > ANSWER_MAX or not text.isprintable():
-            problems[ask.key] = f"one line of at most {ANSWER_MAX} characters"
+        if not isinstance(text, str) or len(text) > _longest(ask.key) or not text.isprintable():
+            problems[ask.key] = f"one line of at most {_longest(ask.key)} characters"
             continue
-        if _CREDENTIAL.search(text):
+        if _credential(ask.key, text.strip()):
             problems[ask.key] = CREDENTIAL
             continue
         found, wrong = wizard_steps.read(asks, ask, text.strip())
