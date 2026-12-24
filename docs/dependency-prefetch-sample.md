@@ -50,6 +50,9 @@ bytes that were measured, run `git cat-file -p <blob>` in a clone, or read
   - From a lock: every registry package. The project itself (editable, virtual or directory
     entries) is skipped. So is an entry whose every dependency edge has a marker that can't
     hold on Linux CPython 3.11 or later (1 to 6 per project).
+  - Some such entries are counted all the same, because the count did not read their markers: any in
+    a `poetry.lock` or `pdm.lock`, and in a `uv.lock` the ones that name `emscripten`,
+    `<= '3.11'` or `!= 'CPython'`.
   - From a requirements file: every `name==version` line. `-r` and `-c` includes are not
     followed.
   - Git, URL and other-index sources block.
@@ -112,13 +115,18 @@ and result again. The baseline then takes the last usable wheel from three packa
 - langchain-ai/langchain stays covered. The Linux wheels of `debugpy==1.8.17` need glibc 2.34, but
   its lock also lists the `py2.py3-none-any` one.
 
-**To check it offline.** [dependency-prefetch-wheels.tsv](dependency-prefetch-wheels.tsv) has a row
-for each of the 2,972 package versions behind the 5,463 pins. It gives the projects that pin it and,
-for 3.11, 3.12 and 3.13, the tag of its wheel that needs the oldest glibc. When that wheel doesn't
-fit a system, none of the package's wheels does. A `-` means no wheel passes the rule even without
-the baseline. `tests/test_prefetch_sample.py` works out the table above and every per-project
-result below from that file and the [own-hash audit](#python-own-hash-audit). The file itself was
-made from the pinned blobs and PyPI on 2026-12-24. Repeating that step needs the network.
+**To check it.** [dependency-prefetch-wheels.tsv](dependency-prefetch-wheels.tsv) has a row for each
+of the 2,972 package versions behind the 5,463 pins:
+- the tag of every wheel it has for Linux x86_64 or any platform, whatever glibc that needs, or `-`
+  for none;
+- how many other files it has: source distributions, and wheels for other systems;
+- the projects that pin it.
+
+`tests/test_prefetch_sample.py` works out the table above and every per-project result below from
+that file and the [own-hash audit](#python-own-hash-audit), with no network.
+`tools/prefetch_sample.py` makes the file from the 35 pinned files, each checked against its git
+blob, and PyPI. With `--check` it compares instead. The pinned files are not in this repository, so
+that step needs the network.
 
 **Later uploads play no part.** None of the files PyPI now lists for these versions was uploaded
 after 2026-12-17. One version, `boxlite==0.10.7` in pydantic/pydantic-ai, is no longer on PyPI, so
