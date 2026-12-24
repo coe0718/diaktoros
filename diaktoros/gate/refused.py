@@ -72,17 +72,19 @@ def claim_by_hand(ledger, key: str, who: str, now: float) -> tuple[dict, str]:
     """Claim ``key`` for an operator's re-run (#3371): ``(entry, "")``, or why not. It takes
     no re-drive from the watchdog's allowance, and needs none left."""
     from .failures import CLAIM_LEASE_S, _number
-    with ledger._locked():
-        data = ledger._load_for_write()
-        entry = data.get(key)
-        if not isinstance(entry, dict):
-            return {}, "no such gate failure"
-        if entry.get("resolved"):
-            return entry, f"already settled: {entry.get('resolution') or 'resolved'}"
+    said: tuple[dict, str] = ({}, "no such gate failure")
+
+    def fields(entry: dict) -> dict:
+        nonlocal said
         held = entry.get("claim")
+        if entry.get("resolved"):
+            said = entry, f"already settled: {entry.get('resolution') or 'resolved'}"
+            return {}
         if isinstance(held, dict) and _number(held.get("until")) > now:
-            return entry, "a watchdog sweep or another command is running it now; try again shortly"
-        data[key] = {**entry, "claim": {"sweep": who, "until": now + CLAIM_LEASE_S},
-                     "last_redrive_at": now}
-        ledger._save(data)
-        return dict(data[key]), ""
+            said = entry, "a watchdog sweep or another command is running it now; try again shortly"
+            return {}
+        new = {"claim": {"sweep": who, "until": now + CLAIM_LEASE_S}, "last_redrive_at": now}
+        said = {**entry, **new}, ""
+        return new
+    ledger.update(key, fields)
+    return said

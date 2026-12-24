@@ -124,13 +124,11 @@ class Probe:
 
     @staticmethod
     def _ask(loop: dict, login: str) -> str:
-        from . import gh, github_app
+        from . import gh
         if gh.credential_path(loop, login) is None:
             return "accepted"
-        # An App's installation token cannot call /user (#1163).
-        app = gh.token_path(loop, login) is None and github_app.is_app(loop, login)
         began = time.time()
-        answer = gh.request(loop, f"/repos/{loop.get('repo')}" if app else "/user", login=login)
+        answer = gh.auth_probe(loop, login)
         if login.casefold() in {name.casefold() for name in since(began)}:
             return "refused"
         return "accepted" if answer.status is not None and answer.status < 500 else "unknown"

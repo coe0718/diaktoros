@@ -397,11 +397,16 @@ class Principal(Base):
         del self.loop["tokens"]["read"]
         with mock.patch.object(gh, "request", return_value=gh.Response({}, "", 200, {})) as req:
             gh.auth_probe(self.loop)
-        req.assert_called_once_with(self.loop, f"/repos/{REPO}")
+        req.assert_called_once_with(self.loop, f"/repos/{REPO}", login=None)
         self.loop["read_token"] = "fix"
+        for login, path in (("acme-reader[bot]", f"/repos/{REPO}"), ("fix", "/user")):
+            with self.subTest(login=login), \
+                    mock.patch.object(gh, "request", return_value=gh.Response({}, "", 200, {})) as req:
+                gh.auth_probe(self.loop, login)      # a named login's own credential (#3371)
+            req.assert_called_once_with(self.loop, path, login=login)
         with mock.patch.object(gh, "request", return_value=gh.Response({}, "", 200, {})) as req:
             gh.auth_probe(self.loop)
-        req.assert_called_once_with(self.loop, "/user")
+        req.assert_called_once_with(self.loop, "/user", login=None)
 
 
 class Broker(Base):

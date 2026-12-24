@@ -436,15 +436,15 @@ def principal(loop: dict, login: str, fetch=None) -> dict | None:
     return account if isinstance(account, dict) else None
 
 
-def auth_probe(loop: dict) -> Response:
-    """``GET /user`` as the read token: who it is, and (in the headers) when it expires. An App
-    reader (#1163) cannot call ``/user`` and has no expiry: its probe reads the loop's repository,
-    so a key that cannot mint a token still fails here."""
+def auth_probe(loop: dict, login: str | None = None) -> Response:
+    """``GET /user`` as ``login`` (the read token when none is named): who it is, and
+    (in the headers) when it expires. An App (#1163) cannot call ``/user`` and has no expiry: its
+    probe reads the loop's repository, so a key that cannot mint a token still fails here."""
     from . import github_app
-    reader = loop.get("read_token")
-    if token_path(loop, reader) is None and github_app.is_app(loop, reader):
-        return request(loop, f"/repos/{loop.get('repo')}")
-    return request(loop, "/user")
+    who = login or loop.get("read_token")
+    if token_path(loop, who) is None and github_app.is_app(loop, who):
+        return request(loop, f"/repos/{loop.get('repo')}", login=login)
+    return request(loop, "/user", login=login)
 
 
 _RECORD_FAILURES = False

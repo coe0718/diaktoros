@@ -678,11 +678,12 @@ class Ledger:
             self._save(data)
             return merged
 
-    def update(self, key: str, fields: dict, deadline: float | None = None) -> None:
+    def update(self, key: str, fields, deadline: float | None = None) -> None:
+        """Merge ``fields`` into the entry; a callable makes them from the entry."""
         with self._locked(deadline):
             data = self._load_for_write()
-            if isinstance(data.get(key), dict):
-                data[key] = {**data[key], **fields}
+            if isinstance(entry := data.get(key), dict):
+                data[key] = {**entry, **(fields(entry) if callable(fields) else fields)}
                 self._save(data)
 
     def resolve(self, key: str, how: str, settle: bool = True, duplicate_of: str = "",
