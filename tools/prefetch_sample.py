@@ -123,7 +123,7 @@ def main() -> int:
             locked.setdefault(pin, wheels)
     order = sorted(users)
     with ThreadPoolExecutor(16) as pool:
-        answers = dict(zip(order, pool.map(listed, order)))
+        answers = dict(zip(order, pool.map(listed, order), strict=True))
     made = HEAD
     for pin in order:
         files = answers[pin]
