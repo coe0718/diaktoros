@@ -3,7 +3,8 @@
 The banner once said the seats were disabled and the runtime file should stay absent, while the
 numbered "First run" steps told the operator to create that file — the one switch (with `arm`)
 that turns a queued event into a real seat turn that posts a review. A reader could not tell
-from the front page whether seat turns post. These checks pin the two together.
+from the front page whether seat turns post. These checks pin the two together. The steps
+themselves now live in the getting-started guide, which the front page links (#3255).
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 from pathlib import Path
@@ -29,20 +30,26 @@ def _banner(text: str) -> str:
     return "\n".join(out)
 
 
-def _first_run(text: str) -> str:
-    start = text.index("### First run, in order")
-    fence = text.index("```bash", start)
-    return text[fence:text.index("```\n", fence + 7)]
+def _first_run() -> str:
+    """The guide's steps from choosing a setup path through "Verify and arm"'s commands: where
+    the runtime file is written and where the hooks are armed."""
+    text = (ROOT / "docs" / "getting-started.md").read_text()
+    start = text.index("## Choose one setup path")
+    fence = text.index("```bash", text.index("## Verify and arm"))
+    return text[start:text.index("```\n", fence + 7)]
 
 
 class BannerMatchesFirstRun(unittest.TestCase):
     def setUp(self):
         self.readme = (ROOT / "README.md").read_text()
         self.banner = _banner(self.readme)
-        self.steps = _first_run(self.readme)
+        self.steps = _first_run()
 
     def test_banner_is_found(self):
         self.assertGreater(len(self.banner), 200)
+
+    def test_the_front_page_links_the_steps(self):
+        self.assertIn("(docs/getting-started.md#verify-and-arm)", self.readme)
 
     def test_no_status_line_contradicts_the_first_run_steps(self):
         for path in (ROOT / "README.md", ROOT / "docs" / "architecture.md"):
