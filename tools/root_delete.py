@@ -3,8 +3,8 @@
 Hermes's install scan calls such a line critical, outside a few temporary folders, and a critical
 finding blocks ``hermes plugins install`` with no way past it, ``--force`` included. The scan reads
 text, so this does too: ``found`` gives the lines of a text that hold one, in any spelling a shell
-takes as written (flags apart or together, short or long, quoted or escaped words, a continued
-line), and ``scan`` reads files. It is stricter than Hermes's rule on purpose: no folder is
+takes as written (flags apart or together, short or long, quoted or escaped words, a
+redirection beside a word or apart, a continued line), and ``scan`` reads files. It is stricter than Hermes's rule on purpose: no folder is
 excused. A command put together when it runs is not text, and is not read.
 tests/test_no_root_delete.py holds every tracked file to it. The rule lives outside ``tests/``
 so a fix to it is proven against the base's own copy: the change proof applies a PR's test
@@ -18,39 +18,30 @@ from pathlib import Path
 NAME = "r" + "m"       # the command, never written beside its flags here: this file is scanned too
 QUOTING = re.compile(r"""["'\\]""")
 START = re.compile(rf"(?<![A-Za-z0-9_.-]){NAME}(?=[ \t])")
-# A redirection is not a word of the command, and neither is the file it names; the command's
-# words go on after it (``-rf 2>/dev/null /path`` is one command).
-REDIRECT = re.compile(r"(?:\d*|&)(?:>>|>\||>&|<&|<<<|<>|>|<)(.*)")
-END = re.compile(r";|\|(?!&)|(?<![<>])&(?![>&])|&&")       # the next command starts here
+# A redirection may be written against a word or apart from it (``-rf>/dev/null /path`` is two
+# words and a redirection), so its operator is read as a space wherever it stands. The file it
+# names is then a word like any other: a rooted file redirected to counts as a rooted operand,
+# which is stricter than a shell and has no state to get wrong. Only the streams are let be.
+DUPLICATE = re.compile(r"[<>]&|&[<>]|>\|")        # 2>&1, <&3, &>file, >|file: no separator in these
+REDIRECT = re.compile(r"[<>]+")
+END = re.compile(r"[;|&]")                         # the next command starts here
+STREAMS = re.compile(r"/dev/(?:null|stdin|stdout|stderr|fd/\d+|tty)")
 RECURSIVE = re.compile(r"-[A-Za-z]*[rR][A-Za-z]*|--recursive")
 ROOTED = re.compile(r"/(?!/$)")                 # from the root; a bare // is not a path
 
 
 def words(rest: str) -> list[str]:
-    """The command's own words in ``rest``, the text after its name: up to a separator or a
-    comment, with redirections and the files they name left out."""
-    out, skip = [], False
-    for word in rest.split():
+    """The words after the command's name in ``rest``, up to a separator or a comment:
+    redirection operators taken out, the streams left out."""
+    out = []
+    for word in REDIRECT.sub(" ", DUPLICATE.sub(" ", rest)).split():
         if word.startswith("#"):
             break
-        redirect = REDIRECT.fullmatch(word)
-        if redirect:
-            target = redirect.group(1)
-            if END.search(target.replace(">|", "")):
-                break
-            skip = not target                    # ``2> file``: the next word is the file
-            continue
-        if skip:
-            skip = False
-            if END.search(word):
-                break
-            continue
         end = END.search(word)
+        out.append(word[:end.start()] if end else word)
         if end:
-            out.append(word[:end.start()])
             break
-        out.append(word)
-    return [word for word in out if word]
+    return [word for word in out if word and not STREAMS.fullmatch(word)]
 
 
 def found(text: str) -> list[str]:

@@ -38,7 +38,13 @@ class NoRootDelete(unittest.TestCase):
                      "@ -rf 2>/dev/null /target/npm-work", "@ -rf </dev/null /target/npm-work",
                      "@ -rf 2> /dev/null /srv/x", "@ >/dev/null 2>&1 -rf /srv/x", "@ -rf &>/dev/null /srv/x",
                      "@ -rf >>log /srv/x; ls", "@ -rf /srv/x&", "@ -rf /srv/x|cat", "@ 2>&1 -r /srv/x && ls",
-                     "@ -rf >| out /srv/x", "@ -r <<<x /srv/x"):
+                     "@ -rf >| out /srv/x", "@ -r <<<x /srv/x",
+                     # Review of #3376, F6: a redirection written against a word, with no space.
+                     "@ -rf>/dev/null /target/npm-work", "@ -rf>/dev/null</dev/null /srv/x",
+                     "@ -r>/dev/null -f /srv/x", "@ -rf /srv/x>/dev/null", "@ -rf 2>/dev/null>/dev/null /srv/x",
+                     "@ -rf>>log /srv/x", "@ -rf 2>&1 /srv/x", "@ -rf&>/dev/null /srv/x", "@ -rf /srv/x2>&1",
+                     # Stricter than a shell: a rooted file that is only redirected to counts.
+                     "@ -rf dist >/srv/log", "@ -rf a>/srv/log", "@ -rf dist 2>> /var/log/x"):
             self.assertEqual(found(sh(line)), [sh(line)], line)
         self.assertEqual(found(sh("@ -rf \\\n  /target/npm-work")), [sh("@ -rf    /target/npm-work")])
 
@@ -48,10 +54,12 @@ class NoRootDelete(unittest.TestCase):
                      "@ -rf dist; ls /etc", "@ -rf dist && cat /etc/hosts", "@ -rf dist > /dev/null",
                      "@ -rf -- {shlex.quote(str(raw))}", "@ -rf a/b", "confirm -r /x", "@ -rf dist //",
                      '@ "-f" /srv/x', '["@", "-rf", "/srv/x"]', '"-rf " + "/target"',
-                     "@ -rf dist 2>/dev/null", "@ -rf dist 2> /dev/null", "@ -rf dist >/srv/log",
+                     "@ -rf dist 2>/dev/null", "@ -rf dist 2> /dev/null", "@ -rf dist>/dev/null",
+                     "@ -rf dist>/dev/null 2>&1", "@ -rf dist &>/dev/null", "@ -rf dist </dev/null >/dev/stderr",
+                     "@ -rf dist>/dev/null; ls /etc", "@ -rf dist 2>/dev/null|tee /srv/x",
                      "@ -rf dist 2>/dev/null; ls /etc", "@ -rf dist | tee /srv/x", "@ -rf dist & ls /srv",
                      "@ -rf dist >/dev/null; cat /etc/hosts", "@ -rf dist 2>&1 | grep /x",
-                     "@ -f 2>/dev/null /srv/x", "@ -rf a>/srv/log"):
+                     "@ -f 2>/dev/null /srv/x", "@ -f>/dev/null /srv/x"):
             self.assertEqual(found(sh(line)), [], line)
 
     def test_every_text_file_is_read_whatever_its_name_this_one_and_the_rules_own_too(self):
