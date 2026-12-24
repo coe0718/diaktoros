@@ -1312,6 +1312,7 @@ function validateSetup(data) {
   const text = value => typeof value === 'string'
   const filled = value => typeof value === 'string' && value.length > 0
   if (!object(data) || !Array.isArray(data.steps) || !Array.isArray(data.loops) || !object(data.kept) ||
+      typeof data.withheld !== 'boolean' || (data.withheld && Object.keys(data.kept).length > 0) ||
       !text(data.next) || !Object.values(data.kept).every(filled) ||
       !validProfiles(data.profiles, Object.keys(data.kept)) ||
       !Object.entries(data.profiles).every(([key, p]) => p.name === data.kept[key]) ||
@@ -1470,6 +1471,9 @@ function Setup() {
         jsx(SetupCommand, { text: loop.fixer_command, copied, onCopy })] }, loop.id)),
       !step ? null : jsxs('div', { className: 'flex min-w-0 flex-col gap-3', children: [
         jsx('h3', { className: 'text-sm font-medium', children: 'Next: ' + settingsText(step.title) }),
+        // Kept answers are shown together or not at all: some of them would build a command that
+        // starts the kept review again without the rest.
+        data.withheld ? jsx('div', { role: 'status', className: 'max-w-lg text-xs', children: 'The terminal kept answers from a run that stopped, and they are not shown here: one of them has the shape of a key, which this page never shows. Run hermes dk start with no flags in a terminal; it offers what it kept.' }) : null,
         ...asks.map(ask => jsx('label', { className: 'flex min-w-0 max-w-lg flex-col gap-1 text-xs', children: jsxs('span', { className: 'flex flex-col gap-1', children: [
           settingsText(ask.question) + (ask.optional ? ' · optional' : ''),
           jsx(Input, { 'aria-label': ask.question, value: value(ask.key), maxLength: ask.key.endsWith('_profile') ? SETUP_PROFILE_MAX : SETUP_ANSWER_MAX, disabled: !!shown?.reading,

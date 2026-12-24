@@ -39,6 +39,11 @@ CREDENTIAL = ("this looks like a token or a key, which this page never takes. It
 # the name is there does not make an answer a name: a key can be given the name of a profile, and
 # an answer taken is an answer sent back and put in a command. So the page takes neither, and
 # says where such a name is taken: the terminal, which shows a name to the person who typed it.
+# Said of a repository typed here when the terminal kept answers for it that this page withholds.
+RESUME = ("the terminal kept answers for this repository from a run that stopped, and one of them is "
+          "not shown on this page. A command built here would start again without it. Run `hermes dk "
+          "start` with no flags in a terminal: it offers what it kept. To start afresh on purpose, "
+          "name the reviewer profile here as well")
 CREDENTIAL_NAME = (CREDENTIAL + ". If it is the name of a profile, run `hermes dk start` in a "
                    "terminal, which takes a name this page cannot tell from a key")
 # What to run for a loop that only reviews, by where it stands (#3285). `hermes dk start`
@@ -105,14 +110,21 @@ def setup_view() -> dict:
              "try": "done" if loops else "next", "review": "done" if loops else "later",
              "fix": "next" if "start" in ways else "blocked" if ways - {""} else
                     "done" if loops else "later"}
-    # Whole or not at all: what the terminal kept is its own, already checked and bounded.
-    shown = {key: kept[key] for key in ("repo", "pr", "reviewer_profile")
-             if isinstance(kept.get(key), str) and kept[key] and len(kept[key]) <= _longest(key)
-             and kept[key].isprintable() and kept[key] == kept[key].strip()
-             and not _CREDENTIAL.search(kept[key])}
+    shown, withheld = _kept(kept)
     return {"steps": [dict(step, state=state[step["key"]]) for step in wizard_steps.describe()],
             "next": next((key for key in _LADDER if state[key] == "next"), ""), "loops": loops,
-            "kept": shown, "profiles": _profiles(shown)}
+            "kept": shown, "withheld": withheld, "profiles": _profiles(shown)}
+
+
+def _kept(kept: dict) -> tuple[dict, bool]:
+    """(the answers the terminal kept that the page shows, whether any is withheld). An answer
+    is shown whole or not at all, and the answers are shown together or not at all: a repository
+    and pull request shown without the reviewer profile kept with them would build a command
+    that starts that review afresh, as whoever the launch profile is (#3373 F7)."""
+    mine = {key: kept[key] for key in ("repo", "pr", "reviewer_profile") if kept.get(key) not in (None, "")}
+    fit = all(isinstance(text, str) and len(text) <= _longest(key) and text.isprintable()
+              and text == text.strip() and not _CREDENTIAL.search(text) for key, text in mine.items())
+    return (mine, False) if fit else ({}, True)
 
 
 def preflight_view() -> dict:
@@ -163,6 +175,11 @@ def command_view(step_key: object, given: object) -> dict:
             problems[ask.key] = wrong
         else:
             answers.update(found)
+    if "repo" in answers and not {"reviewer_profile"} & {*answers, *problems}:
+        from .cli import start_resume
+        kept = start_resume.peek() or {}
+        if _kept(kept)[1] and str(kept.get("repo", "")).lower() == answers["repo"].lower():
+            problems["repo"] = RESUME
     # --flag=value: an answer that begins with a dash is still that flag's value (#3283).
     flags = [f"{ask.flag}={shlex.quote(answers[ask.key])}" for ask in asks if ask.key in answers]
     return {"step": str(step_key), "problems": problems, "profiles": _profiles(answers),

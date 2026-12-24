@@ -224,8 +224,10 @@ class Where(unittest.TestCase):
                                  "hermes -p default profile create nonexistent",
                                  "hermes -p nonexistent model"]}}))
         pasted = dict(kept, reviewer_profile="ghp_PASTEDINTOTHEWRONGBOX")
-        self.assertEqual(self.view(kept=pasted)["kept"], {"repo": "acme/widgets", "pr": "7"},
-                         "a kept answer that looks like a token is not shown either")
+        view = self.view(kept=pasted)
+        self.assertEqual((view["kept"], view["withheld"]), ({}, True),
+                         "a kept answer that looks like a token is not shown, and then none is")
+        self.assertIs(self.view(kept=kept)["withheld"], False)
 
 
 class Preflight(unittest.TestCase):

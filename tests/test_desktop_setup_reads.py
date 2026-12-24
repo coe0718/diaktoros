@@ -169,8 +169,7 @@ class LongName(unittest.TestCase):
                 self.assertEqual(start_resume.peek()["reviewer_profile"], name)
                 with mock.patch.object(config, "readable_loops", return_value=([], [])):
                     view = desktop_setup.setup_view()
-                self.assertEqual(view["kept"], {"repo": "acme/widgets", "pr": "7"})
-                self.assertEqual(view["profiles"], {})
+                self.assertEqual((view["kept"], view["withheld"], view["profiles"]), ({}, True, {}))
                 self.assertNotIn(name, json.dumps(view))
         self.assertIn("hermes dk start", desktop_setup.CREDENTIAL_NAME)
         with mock.patch.object(config, "profile_exists", return_value=True) as asked:
@@ -178,6 +177,55 @@ class LongName(unittest.TestCase):
         self.assertEqual(got["problems"], {"repo": desktop_setup.CREDENTIAL,
                                            "reviewer_profile": desktop_setup.CREDENTIAL_NAME})
         asked.assert_not_called()
+
+    def test_a_withheld_kept_answer_does_not_leave_a_command_that_skips_it(self):
+        # Review of #3373, F7: the kept reviewer profile was dropped in silence, the repository
+        # and pull request kept with it were shown, and the command built from those two made the
+        # terminal start afresh (flags given: no pick-up) and review as the launch profile.
+        import argparse
+        import contextlib
+        import io
+        name = "review-seat-" * 4                 # a real profile's name with a key's shape
+        start_resume.forget()
+        self.addCleanup(start_resume.forget)
+        start_resume.keep({"repo": "acme/widgets", "pr": "7", "reviewer_profile": name}, True)
+        with mock.patch.object(config, "readable_loops", return_value=([], [])):
+            view = desktop_setup.setup_view()
+        self.assertEqual((view["kept"], view["withheld"]), ({}, True))
+
+        def flags(**given):
+            return argparse.Namespace(**{key: given.get(key, "") for key in start_resume.FLAGS})
+
+        def terminal(args):                       # the terminal's own decision, answered "yes"
+            with mock.patch("builtins.input", return_value=""), contextlib.redirect_stdout(io.StringIO()):
+                return start_resume.offer(args, lambda text: text, True)
+        # What a person would do next: type the same repository, with or without the pull request.
+        for typed in ({"repo": "acme/widgets", "pr": "7"}, {"repo": "ACME/Widgets"},
+                      {"repo": "https://github.com/acme/widgets/pull/7"}):
+            with self.subTest(typed):
+                got = desktop_setup.command_view("try", typed)
+                self.assertEqual((got["command"], got["problems"]), ("", {"repo": desktop_setup.RESUME}))
+                self.assertNotIn(name, json.dumps(got))
+        self.assertIn("`hermes dk start` with no flags", desktop_setup.RESUME)
+        # The command the page did build before, in the terminal: nothing picked up, so the
+        # kept profile was never offered. The one the page now points at: picked up, profile and all.
+        self.assertEqual(terminal(flags(repo="acme/widgets", pr="7")), {})
+        self.assertEqual(terminal(flags())["reviewer_profile"], name)
+        # Starting afresh on purpose is still possible, and another repository is not held up.
+        with mock.patch.object(config, "profile_exists", return_value=True):
+            named = desktop_setup.command_view("try", {"repo": "acme/widgets", "reviewer_profile": "vex"})
+        self.assertEqual(named["command"], "hermes dk start --repo=acme/widgets --reviewer-profile=vex")
+        self.assertEqual(desktop_setup.command_view("try", {"repo": "other/repo"})["command"],
+                         "hermes dk start --repo=other/repo")
+        # With nothing withheld, the kept answers are shown and build their command as before.
+        start_resume.keep({"repo": "acme/widgets", "pr": "7", "reviewer_profile": "vex"}, True)
+        with mock.patch.object(config, "readable_loops", return_value=([], [])), \
+                mock.patch.object(config, "profile_exists", return_value=True):
+            view = desktop_setup.setup_view()
+            self.assertEqual((view["kept"], view["withheld"]),
+                             ({"repo": "acme/widgets", "pr": "7", "reviewer_profile": "vex"}, False))
+            self.assertEqual(desktop_setup.command_view("try", {"repo": "acme/widgets", "pr": "7"})["command"],
+                             "hermes dk start --repo=acme/widgets --pr=7")
 
     def test_a_long_name_the_terminal_kept_is_shown_whole(self):
         start_resume.forget()
@@ -197,7 +245,7 @@ class LongName(unittest.TestCase):
                     mock.patch.object(start_resume, "peek", return_value=kept), \
                     mock.patch.object(config, "profile_exists", return_value=True) as asked:
                 view = desktop_setup.setup_view()
-                self.assertEqual((view["kept"], view["profiles"]), ({}, {}))
+                self.assertEqual((view["kept"], view["withheld"], view["profiles"]), ({}, True, {}))
                 asked.assert_not_called()
 
 

@@ -32,7 +32,7 @@ function overview(...loops) {
 
 // GET /setup as desktop_setup.setup_view gives it for a host with no loop (#2967): the
 // step list's own keys, the first rung next.
-function setupFixture({ next = 'try', loops = [], kept = {}, profiles = {} } = {}) {
+function setupFixture({ next = 'try', loops = [], kept = {}, profiles = {}, withheld = false } = {}) {
   const ask = (key, question, extra = {}) => ({ key, flag: '--' + key.replace(/_/g, '-'), question,
     why: 'why ' + key, secret: false, optional: false, listed: false, ...extra })
   const states = next === 'try' ? ['check', 'next', 'later', 'later', 'other']
@@ -44,7 +44,7 @@ function setupFixture({ next = 'try', loops = [], kept = {}, profiles = {} } = {
     ['review', 'Install a loop that reviews', [ask('reviewer_token', 'Reviewer token', { secret: true })]],
     ['fix', 'Add a fixer', [ask('fixer_token', 'Fixer token', { secret: true }), ask('fixer_profile', 'Fixer profile')]],
     ['loop', 'Install a loop', []]]
-  return { next, loops, kept, profiles, steps: steps.map(([key, title, asks], i) =>
+  return { next, loops, kept, withheld, profiles, steps: steps.map(([key, title, asks], i) =>
     ({ key, title, needs: key === 'loop' ? '' : 'something for ' + key, result: '', verb: 'start', asks, state: states[i] })) }
 }
 
@@ -4265,6 +4265,27 @@ test('setup: a profile box takes a name as long as the host does, and sends it w
   setupButton(h, 'Check again').props.onClick()
   await setupSettle()
   assert.equal(h.setupCalls[0].body.answers.reviewer_profile, long)
+})
+
+test('setup: answers the terminal kept and the page withholds are said to be, and none is filled in', async () => {
+  // Review of #3373, F7: a kept reviewer profile was left out in silence while the repository
+  // and pull request kept with it filled the boxes, and built a command that reviewed as someone else.
+  const h = await harness()
+  h.queries.setup = h.good(setupFixture({ withheld: true }))
+  const text = h.text(h.render('page'))
+  assert.match(text, /The terminal kept answers from a run that stopped, and they are not shown here/)
+  assert.match(text, /Run hermes dk start with no flags in a terminal; it offers what it kept\./)
+  assert.deepEqual(setupInputs(h).map(input => input.props.value), ['', '', ''])
+  assert.deepEqual(setupCode(h), [])
+  // Not said when nothing is withheld, and a reply that withholds and shows at once is refused.
+  h.queries.setup = h.good(setupFixture({ kept: { repo: 'acme/widgets' } }))
+  assert.doesNotMatch(h.text(h.render('page')), /not shown here/)
+  for (const bad of [setupFixture({ withheld: true, kept: { repo: 'acme/widgets' } }), { ...setupFixture(), withheld: undefined }]) {
+    h.respond(bad)
+    await assert.rejects(h.options.setup.queryFn(), /setup/)
+  }
+  h.respond(setupFixture({ withheld: true }))
+  assert.equal((await h.options.setup.queryFn()).withheld, true)
 })
 
 test('setup: an answer that comes back after a later question was asked does not replace the later answer', async () => {
