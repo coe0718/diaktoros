@@ -37,15 +37,15 @@
   {
     "pattern_id": "sudo_usage",
     "file": "tools/apt_install.sh",
-    "context_sha256": "e21e4ec6a8df35b7",
+    "context_sha256": "ef2bd4b8a6cf2c9a",
     "offset": 59,
     "reason": "This repository's own CI helper for installing apt packages on a runner. Not run by the installed plugin."
   },
   {
     "pattern_id": "read_secrets_file",
     "file": "tests/test_route_worker_vertical.py",
-    "context_sha256": "76efe6743db1ef58",
-    "offset": 9,
+    "context_sha256": "f54589ceab1229c3",
+    "offset": 69,
     "reason": "A test that tries to read Hermes's .env from inside the sandbox, to prove the sandbox cannot. It runs against a temporary home."
   }
 ]

@@ -97,8 +97,8 @@ class Context(unittest.TestCase):
         self.assertEqual([context(A_PY, "pkg/a.py", n)[1] for n in (4, 6, 7)], ["probe, lines 4-7"] * 3)
         self.assertEqual(context(A_PY, "pkg/a.py", 11)[1], "other, lines 10-11")
         self.assertEqual(context(B_PY, "pkg/b.py", 2)[1], "Assign, lines 1-2")
-        self.assertEqual(context(B_PY, "pkg/b.py", 9)[1], "Seat.say, lines 8-9")     # in a class: the method
-        self.assertEqual(context(B_PY, "pkg/b.py", 6)[1], "Seat.Assign, lines 6-6")
+        self.assertEqual(context(B_PY, "pkg/b.py", 9)[1], "Seat, lines 5-9")         # in a class: the class entire
+        self.assertEqual(context(B_PY, "pkg/b.py", 6)[1], "Seat, lines 5-9")
         self.assertEqual(context(A_PY, "pkg/a.py", 2)[1], "the whole file, lines 1-11")     # between statements
         self.assertEqual(context("sudo x\ny\n", "run.sh", 1)[1], "the whole file, lines 1-2")
         self.assertEqual(context("def (:\n", "bad.py", 1)[1], "the whole file, lines 1-1")
@@ -110,6 +110,7 @@ class Context(unittest.TestCase):
         self.assertEqual([context(A_PY, "pkg/a.py", n)[2] for n in (4, 6, 7, 10, 11)], [0, 2, 3, 0, 1])
         self.assertEqual(context("x\ny\nz\n", "run.sh", 3)[2], 2)                # whole file: from line 1
         self.assertEqual(context(decorated, "d.py", 5)[2], 1)                      # counted from the decorator
+        self.assertEqual([context(B_PY, "pkg/b.py", n)[2] for n in (5, 6, 9)], [0, 1, 4])     # from the class's first line
         self.assertRegex(A["context_sha256"], r"\A[0-9a-f]{16}\Z")
 
 
@@ -131,7 +132,7 @@ class Reviewed(unittest.TestCase):
                 # Review of #3379, F1: one reviewed line let every later one in its file through.
                 ("the same rule in another function of the file", ["proc_access", "pkg/a.py", 11], "other, lines 10-11"),
                 ("the same rule again in the reviewed function", ["proc_access", "pkg/a.py", 7], "probe, lines 4-7"),
-                ("the same rule in a method of the file", ["sudo_usage", "pkg/b.py", 9], "Seat.say, lines 8-9")):
+                ("the same rule in a method of the file", ["sudo_usage", "pkg/b.py", 9], "Seat, lines 5-9")):
             with self.subTest(name):
                 code, output = run([*FOUND, extra], LISTED)
                 self.assertEqual(code, 1, output)
@@ -225,9 +226,21 @@ class Reviewed(unittest.TestCase):
         code, output = run([["proc_access", "t.py", 8]], [first], files)                # nothing edited
         self.assertEqual(code, 1, output)
         self.assertIn("- not reviewed: proc_access in t.py, line 8 "
-                      + said(files, "t.py", 8, "Untrusted.probe, lines 7-8"), output)
+                      + said(files, "t.py", 8, "Untrusted, lines 6-8"), output)
         self.assertIn("- reviewed but no longer found: proc_access in t.py", output)
         self.assertNotIn("trusted instance only", output)
+        # Fourth round: two classes of one name whose bodies differ elsewhere, the method the same.
+        seats = {"t.py": "class Seat:\n    trusted = True\n\n" + method + "\n\nclass Seat:\n    trusted = False\n\n" + method}
+        self.assertEqual(seats["t.py"].splitlines()[4], seats["t.py"].splitlines()[11])
+        trusted = item("proc_access", "t.py", 5, "trusted class only", seats)
+        self.assertEqual(run([["proc_access", "t.py", 5]], [trusted], seats)[0], 0)
+        code, output = run([["proc_access", "t.py", 12]], [trusted], seats)
+        self.assertEqual(code, 1, output)
+        self.assertIn("- not reviewed: proc_access in t.py, line 12 " + said(seats, "t.py", 12, "Seat, lines 8-12"), output)
+        self.assertNotIn("trusted class only", output)
+        # A reason about a method may rest on the rest of its class: an edit there is read again.
+        flipped = {"t.py": seats["t.py"].replace("trusted = True", "trusted = None")}
+        self.assertEqual(run([["proc_access", "t.py", 5]], [trusted], flipped)[0], 1)
         # The same for every way one file can hold the same code twice.
         function = "def probe():\n    return open('/proc/self/fd/3')\n"
         klass = "class Seat:\n" + method
@@ -239,7 +252,8 @@ class Reviewed(unittest.TestCase):
             with self.subTest(name):
                 twice = {"t.py": text}
                 self.assertEqual(text.splitlines()[one - 1], text.splitlines()[other - 1])
-                self.assertNotEqual(sha(text, "t.py", one), sha(text, "t.py", other))
+                self.assertNotEqual((sha(text, "t.py", one), offset(text, "t.py", one)),
+                                    (sha(text, "t.py", other), offset(text, "t.py", other)))
                 reviewed = item("proc_access", "t.py", one, "the first one only", twice)
                 self.assertEqual(run([["proc_access", "t.py", one]], [reviewed], twice)[0], 0)
                 self.assertEqual(run([["proc_access", "t.py", other]], [reviewed], twice)[0], 1)
@@ -250,7 +264,10 @@ class Reviewed(unittest.TestCase):
         self.assertEqual(run([["proc_access", "t.py", 11]], [first], moved)[0], 1)
         # No two lines of a file share a context digest and an offset: every line is one place.
         from plugin_guard import context
-        for text in (files["t.py"], function + "\n\n" + function, klass + "\n\n" + klass, A_PY, B_PY):
+        nested = "def outer():\n" + "".join("    " + row + "\n" for row in (klass + "\n" + klass).splitlines())
+        for text in (files["t.py"], seats["t.py"], function + "\n\n" + function, klass + "\n\n" + klass,
+                     "class Seat:\n" + method + "\n" + method, nested, "x = 1\nx = 1\n\nx = 1\n", A_PY, B_PY,
+                     (ROOT / "diaktoros" / "selftest.py").read_text(), GUARD.read_text()):
             places = [context(text, "t.py", n)[::2] for n in range(1, len(text.splitlines()) + 1)]
             self.assertEqual(len(places), len(set(places)), text)
 
