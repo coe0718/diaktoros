@@ -2,7 +2,7 @@
 
 The weekly and hand-started runs add Ubuntu 26.04 legs of ``installed-mode`` and ``verticals``
 under their own, optional names; PRs and pushes run the 24.04 legs only, named as before. The
-weekly ``plugin-guard`` leg against Hermes main scans from a full Hermes checkout and a venv of
+``plugin-guard`` leg against Hermes main scans from a full Hermes checkout and a venv of
 Hermes's locked dependencies, because Hermes main's ``tools/plugin_guard.py`` is a shim into
 ``hermes_agent`` (failed weekly 2026-11-23 to 2026-12-15); the pinned leg is unchanged.
 
@@ -223,8 +223,10 @@ class PluginGuard(unittest.TestCase):
                     code, output = done.returncode, done.stdout + done.stderr
             return code, output, ran
 
-    def test_the_weekly_main_leg_scans_hermes_mains_shim_from_its_locked_dependencies(self):
-        for event in SCHEDULED:
+    def test_the_main_leg_scans_hermes_mains_shim_from_its_locked_dependencies_on_every_event(self):
+        # On a PR too (#3375): a line the pinned scanner passed blocked every install (#3374), and
+        # the weekly run was the first to see it.
+        for event in EVERY_PR + SCHEDULED:
             with self.subTest(event=event):
                 code, output, ran = self.run_leg("main", event, SHIM_HERMES)
                 self.assertEqual(ran, ["hermes@main", "uv sync", "scan with hermes/.venv/bin/python"])
@@ -238,10 +240,14 @@ class PluginGuard(unittest.TestCase):
                 self.assertEqual(ran, [f"hermes@{PINNED}", "scan with python"])
                 self.assertEqual(code, 0, output)
 
-    def test_prs_skip_the_main_leg(self):
+    def test_a_dangerous_verdict_from_hermes_main_fails_a_pr(self):
+        blocked = SCANNER.replace('return True, "fixture"', 'return False, "fixture block"')
+        tree = {**SHIM_HERMES, "hermes_agent/scan.py": SHIM_HERMES["hermes_agent/scan.py"].replace(SCANNER, blocked)}
         for event in EVERY_PR:
             with self.subTest(event=event):
-                self.assertEqual(self.run_leg("main", event, SHIM_HERMES)[2], [])
+                code, output, _ = self.run_leg("main", event, tree)
+                self.assertEqual(code, 1, output)
+                self.assertIn("BLOCKED (fixture block)", output)
 
 
 if __name__ == "__main__":
