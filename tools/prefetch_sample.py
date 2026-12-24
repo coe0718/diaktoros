@@ -100,8 +100,10 @@ def listed(pin: tuple[str, str]) -> list[str] | None:
             with urllib.request.urlopen(url, timeout=30) as answer:
                 return [file["filename"] for file in json.load(answer)["urls"]]
         except (OSError, ValueError) as why:
-            if isinstance(why, urllib.error.HTTPError) and why.code == 404:
-                return None
+            if isinstance(why, urllib.error.HTTPError):
+                why.close()
+                if why.code == 404:
+                    return None
             if wait is None:
                 raise SystemExit(f"{url}: {why}") from why
             time.sleep(wait)
