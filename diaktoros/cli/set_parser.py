@@ -27,7 +27,12 @@ def add_set(sub) -> None:  # noqa: ANN001
     _set_identity_flags(change)
     _set_observer_flags(change)
     _set_host_notice_flags(change)
-    change.set_defaults(func=set_command.cmd_set)
+    # --if-config: left out is None, so an empty value is seen for what it is; and every flag's
+    # default, so a bound `set` can tell what else it was given (set_adjudication.unbound).
+    change.set_defaults(if_config=None)
+    change.set_defaults(func=set_command.cmd_set, dk_set_defaults={
+        action.dest: change.get_default(action.dest) for action in change._actions
+        if action.dest != "help"})
 
 
 def _set_capacity_flags(change) -> None:  # noqa: ANN001

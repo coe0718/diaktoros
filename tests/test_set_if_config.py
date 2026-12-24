@@ -69,22 +69,95 @@ class IfConfig(tgs.Base):
             rc, out = self.run_cli([*ON, "--if-config", self.digest])
         self.assertEqual(seen, [self.shown], "the early check passed on the file as shown")
         self.assertEqual(rc, 2, out)
-        self.assertIn("refused: the loop is not as it was when this change was confirmed", out)
+        self.assertIn("refused: [widgets] was changed by something else while this was being made", out)
+        self.assertIn("nothing written", out)
         self.unchanged(late)
 
     def test_it_binds_turning_adjudication_on_and_nothing_else(self):
+        cap = str(config.load_id("widgets")["cap"])
         for argv, said in (
                 (("set", "--loop", "widgets", "--cap", "7"), "goes with --adjudicator-profile"),
                 (("set", "--loop", "widgets", "--adjudicator", "off"), "goes with --adjudicator-profile"),
-                ((*ON, "--cap", "7"), "binds turning adjudication on, alone"),
+                ((*ON, "--cap", "7"), "and --cap was given beside it"),
+                # Review F4: a flag that would change nothing is still a flag given.
+                ((*ON, "--cap", cap), "and --cap was given beside it"),
+                ((*ON, "--adjudicator-route", "widgets-breach"), "and --adjudicator-route was given beside it"),
                 ((*ON, "--observer-profile", "default", "--observer-route", "widgets-watch"),
-                 "binds turning adjudication on, alone")):
+                 "and --observer-profile, --observer-route were given beside it")):
             with self.subTest(argv[3:]):
                 rc, out = self.run_cli([*argv, "--if-config", self.digest])
                 self.assertEqual(rc, 2, out)
-                self.assertIn(f"refused: {as_seen.FLAG} {said}", out)
+                self.assertIn(f"refused: {as_seen.FLAG} ", out)
+                self.assertIn(said, out)
                 self.assertIn("nothing written", out)
                 self.unchanged(self.shown)
+
+    def test_an_empty_or_malformed_digest_is_not_the_flag_left_out(self):
+        # Review F3: a caller's empty variable turned the binding and the alone-rule off.
+        for value in ("", "  ", "abc", self.digest[:-1], self.digest + "0", "z" * 64):
+            for extra in ((), ("--cap", "7")):
+                with self.subTest(value=value, extra=extra):
+                    rc, out = self.run_cli([*ON, *extra, "--if-config", value])
+                    self.assertEqual(rc, 2, out)
+                    self.assertIn(f"refused: {as_seen.FLAG} takes the SHA-256", out)
+                    self.unchanged(self.shown)
+        # Left out altogether, `set` is as it always was, other settings and all.
+        rc, out = self.run_cli([*ON, "--cap", "7"])
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(config.load_id("widgets")["cap"], 7)
+
+    def test_the_host_wide_notice_is_not_touched_by_a_refused_bound_set(self):
+        # Review F2: the host-notice flags were applied before the binding was looked at.
+        from diaktoros import host_notice
+        rc, out = self.run_cli(["set", "--host-notice-route", "host-warning", "--host-notice-profile", "default"])
+        self.assertEqual(rc, 0, out)
+        before = host_notice.read()
+        self.assertTrue(before)
+        for name, digest in (("a stale digest", "0" * 64), ("the matching digest", self.digest)):
+            with self.subTest(name):
+                rc, out = self.run_cli([*ON, "--if-config", digest, "--host-notice-off"])
+                self.assertEqual(rc, 2, out)
+                self.assertIn("--host-notice-off was given beside it", out)
+                self.assertNotIn("removed", out)
+                self.assertEqual(host_notice.read(), before)
+                self.unchanged(self.shown)
+
+    def test_the_change_is_built_from_the_file_that_was_shown(self):
+        # Review F1: `set` loaded the loop while the file was another (A), the shown file (B) was
+        # put back before the bytes were compared, both comparisons saw B, and A's settings were
+        # written over B's. The loop is now parsed from the bytes that are compared, so a read
+        # that sees another file has nothing to hand the change.
+        from diaktoros.cli import set_command
+        shown_cap = json.loads(self.shown)["cap"]
+        other = json.loads(self.shown)
+        other["cap"] = shown_cap + 4
+        another = json.dumps(other).encode()
+
+        def sees_another(real):
+            def read(*args, **kwargs):
+                self.file.write_bytes(another)          # A is there for this read only
+                try:
+                    return real(*args, **kwargs)
+                finally:
+                    self.file.write_bytes(self.shown)   # and B is back straight after
+            return read
+        for name, target, attr in (("the loader", config, "load_id"), ("set's own load", set_command, "_load_loop")):
+            with self.subTest(name), patch.object(target, attr, side_effect=sees_another(getattr(target, attr))):
+                rc, out = self.run_cli([*ON, "--if-config", self.digest])
+                self.assertEqual(rc, 0, out)
+                after = json.loads(self.file.read_bytes())
+                self.assertEqual(after["cap"], shown_cap, "another file's setting was written over the shown one")
+                self.assertEqual(after["adjudicator"]["profile"], "arbiter")
+                self.assertEqual({**after, "adjudicator": {}, "seats": None},
+                                 {**json.loads(self.shown), "adjudicator": {}, "seats": None})
+            self.run_cli(["set", "--loop", "widgets", "--adjudicator", "off"])
+            self.file.write_bytes(self.shown)
+        # Changed and still changed: the named file is not the one there.
+        self.file.write_bytes(another)
+        rc, out = self.run_cli([*ON, "--if-config", self.digest])
+        self.assertEqual(rc, 2, out)
+        self.assertIn("the loop is not as it was when this change was confirmed", out)
+        self.assertEqual(self.file.read_bytes(), another)
 
     def test_a_failed_route_write_puts_the_shown_file_back(self):
         from diaktoros import routes

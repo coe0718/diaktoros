@@ -3,6 +3,9 @@ turn ruling on, ``--adjudicator off`` turns it off (#1349, split from ``set_comm
 """
 from __future__ import annotations
 
+import json
+import re
+
 from .. import (
     config,
     route_intent,
@@ -16,23 +19,73 @@ from ..config import credentials
 from ..config import settings_form
 
 
-def unbound(args, loop: dict, alone: bool = True) -> str:
-    """Why ``set`` refuses ``--if-config`` (``as_seen``, #3378), or "". The flag is the wizard's
-    "is this still the loop I showed" for turning adjudication on, and for nothing else ``set``
-    does: with no ``--adjudicator-profile`` it is refused, and with another setting beside it
-    (``alone=False``: ``set`` found one). A file that is already another is refused at once, so
-    nothing is checked or said about a loop the person did not see; the comparison that counts
-    is the one ``_commit`` makes under the write lock."""
-    if not getattr(args, "if_config", ""):
+BOUND = ("loop", "if_config", "adjudicator_profile")     # all a bound ``set`` may be given
+
+
+def unbound(args) -> str:
+    """Why ``set`` refuses ``--if-config`` (``as_seen``, #3378) as it was given, or "". Asked
+    before ``set`` does anything at all, the host-wide notice flags included.
+
+    The flag is the wizard's "is this still the loop I showed" for turning adjudication on, and
+    for nothing else ``set`` does. So it is refused without ``--adjudicator-profile``, and with
+    any other flag beside it, whether or not that flag would change anything: the test is what
+    was given, not what would differ. An empty value is not the flag left out (a caller's empty
+    variable must not turn the binding off), and neither is anything that is not a SHA-256."""
+    wanted = getattr(args, "if_config", None)
+    if wanted is None:
         return ""
-    if not alone:
-        return (f"refused: {as_seen.FLAG} binds turning adjudication on, alone: drop the other "
-                "settings, or make them in a second `set`; nothing written")
+    if not re.fullmatch(r"[0-9A-Fa-f]{64}", wanted.strip()):
+        return (f"refused: {as_seen.FLAG} takes the SHA-256 of the loop's config file, 64 hex "
+                "digits, and was given something else (an empty value is not the flag left "
+                "out); nothing written")
     if not getattr(args, "adjudicator_profile", None):
         return (f"refused: {as_seen.FLAG} goes with --adjudicator-profile: it binds turning "
                 "adjudication on to the loop that was shown, and no other change; nothing written")
-    wrong = as_seen.changed(args, as_seen.read(loop["id"]))
-    return f"refused: {wrong}; nothing written" if wrong else ""
+    defaults = getattr(args, "dk_set_defaults", None)
+    if not defaults:              # not through `set`'s parser: what else was given is unknown
+        return (f"refused: {as_seen.FLAG} was given to a `set` that cannot tell what else it "
+                "was given; nothing written")
+    beside = sorted("--" + dest.replace("_", "-") for dest, default in defaults.items()
+                    if dest not in BOUND and getattr(args, dest, default) != default)
+    if beside:
+        return (f"refused: {as_seen.FLAG} binds turning adjudication on, alone, and "
+                f"{', '.join(beside)} {'was' if len(beside) == 1 else 'were'} given beside it: "
+                "make other changes in a second `set`; nothing written")
+    return ""
+
+
+def bound(args, busy) -> int:
+    """``set --adjudicator-profile P --if-config SHA256``, all of it: the one change, on the
+    loop whose config file was named, or nothing.
+
+    Held from the first read to the last write are the two locks a config and a route write
+    take, so no ``hermes dk`` verb changes the loop in between. And the loop the change is built
+    from is parsed from the very bytes that were compared, not read a second time (#3391 F1: a
+    loop loaded while the file was another, with the named file put back before the comparison,
+    was written over it). ``busy(loop)`` is ``set``'s refusal while the adjudicator has a run in
+    flight; it raises."""
+    path = config.config_dir() / f"{args.loop}.json"
+    with route_rebind.rebinding({"id": args.loop}), config.push_policy_lock():
+        try:
+            config.load_id(args.loop)             # the loader's own refusals, said as it says them
+            seen = path.read_bytes()
+            wrong = as_seen.changed(args, seen)
+            loop = None if wrong else config.normalize(json.loads(seen), path)
+            if loop is not None and loop["id"] != args.loop:
+                raise config.ConfigError(f"{path}: loop ID does not match filename")
+        except (OSError, ValueError, config.ConfigError) as exc:
+            print(f"refused: no such loop: {exc}; nothing written")
+            return 2
+        if wrong:
+            print(f"refused: {wrong}; nothing written")
+            return 2
+        busy(loop)
+        plan = _check(args, loop)
+        if not isinstance(plan, dict):
+            return plan or 0
+        if (rc := _write_on(plan, path, seen)):
+            return rc
+    return _after_on(plan)
 
 
 def _check(args, loop: dict):
@@ -88,16 +141,16 @@ def _check(args, loop: dict):
     return {**plan, "off": False, "updated": updated, "route": route, "profile": profile}
 
 
-def _commit(plan, args=None) -> int:
+def _commit(plan) -> int:
     """Write a plan from ``_check`` (0 or None: nothing to change). On: the route is written
     the way ``init --adjudicator-route`` writes it (ownership check, intent record, shim) and the
     ``adjudicator`` block with it. Off: the route, its intent record and its shim go, and so does
     the block; the ledger's breach markers and rulings stay. A failed route write puts the
     config and the registry back.
 
-    ``args``: with ``--if-config`` (``as_seen``, #3378), turning it on is refused unless the
-    config file is the one named, compared under the lock every config write takes and held to
-    the end of the change, as ``setup --add-fixer`` holds it.
+    Turning it on holds the lock every config write takes for the whole change and its
+    rollback, as ``setup --add-fixer`` does (``_write_on``; a ``set`` bound with ``--if-config``
+    goes through ``bound``, which holds it from the first read).
     """
     if not isinstance(plan, dict):
         return plan or 0    # None: no adjudication flag
@@ -128,28 +181,43 @@ def _commit(plan, args=None) -> int:
             print(f"  {line}")
         return 0
 
-    route, profile = plan["route"], plan["profile"]
-    names = {route, *([old_route] if old_route else [])}
     with route_rebind.rebinding(updated), config.push_policy_lock():
-        previous_config = path.read_bytes()
-        wrong = as_seen.changed(args, previous_config)
-        if wrong:
-            print(f"refused: {wrong}; nothing written")
-            return 2
-        previous_routes = {name: routes.route(name) for name in names}
+        if (rc := _write_on(plan, path, None)):
+            return rc
+    return _after_on(plan)
+
+
+def _write_on(plan: dict, path, seen: bytes | None) -> int:
+    """Turning adjudication on, under both locks: the config, the route and its intent record
+    as one change, put back if any of it fails. ``seen``: the config file the plan was built
+    from, when the change is bound to it; the file must still be those bytes."""
+    updated, old_route, route = plan["updated"], plan["old_route"], plan["route"]
+    previous_config = path.read_bytes()
+    if seen is not None and previous_config != seen:
+        print(f"refused: [{updated['id']}] was changed by something else while this was being "
+              "made, outside the lock; nothing written")
+        return 2
+    previous_routes = {name: routes.route(name) for name in {route, *([old_route] if old_route else [])}}
+    try:
+        cli_common._write_config_locked(updated)
+        cli_common._install_routes(updated, roles=("adjudicator",))
+        route_intent.record_live(updated, [route])
+    except Exception as exc:
         try:
-            cli_common._write_config_locked(updated)
-            cli_common._install_routes(updated, roles=("adjudicator",))
-            route_intent.record_live(updated, [route])
-        except Exception as exc:
-            try:
-                routes.restore_entries(previous_routes)
-                cli_common._restore_config_locked(path, previous_config)
-            except Exception as rollback_exc:
-                print(f"ROLLBACK FAILED: {rollback_exc} — inspect {path} and route {route}")
-                return 2
-            print(f"adjudication install FAILED: {exc}; config and route restored")
+            routes.restore_entries(previous_routes)
+            cli_common._restore_config_locked(path, previous_config)
+        except Exception as rollback_exc:
+            print(f"ROLLBACK FAILED: {rollback_exc} — inspect {path} and route {route}")
             return 2
+        print(f"adjudication install FAILED: {exc}; config and route restored")
+        return 2
+    return 0
+
+
+def _after_on(plan: dict) -> int:
+    """What follows the write, outside the locks: the old route, the gate shim, what to run."""
+    loop, updated, old_route = plan["loop"], plan["updated"], plan["old_route"]
+    route, profile = plan["route"], plan["profile"]
     print(f"[{loop['id']}] adjudication on: profile {profile}, route {route} written")
     if old_route and old_route != route:
         try:
