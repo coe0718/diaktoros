@@ -39,11 +39,11 @@ CREDENTIAL = ("this looks like a token or a key, which this page never takes. It
 # the name is there does not make an answer a name: a key can be given the name of a profile, and
 # an answer taken is an answer sent back and put in a command. So the page takes neither, and
 # says where such a name is taken: the terminal, which shows a name to the person who typed it.
-# Said of a repository typed here when the terminal kept answers for it that this page withholds.
-RESUME = ("the terminal kept answers for this repository from a run that stopped, and one of them is "
-          "not shown on this page. A command built here would start again without it. Run `hermes dk "
-          "start` with no flags in a terminal: it offers what it kept. To start afresh on purpose, "
-          "name the reviewer profile here as well")
+# Said of a target typed here while the terminal holds kept answers that this page withholds.
+RESUME = ("the terminal kept answers from a run that stopped, and one of them is not shown on this "
+          "page. A command that names a repository or a pull request starts again without them. Run "
+          "`hermes dk start` with no flags in a terminal: it offers what it kept. To start afresh on "
+          "purpose, name the reviewer profile here as well, or another repository")
 CREDENTIAL_NAME = (CREDENTIAL + ". If it is the name of a profile, run `hermes dk start` in a "
                    "terminal, which takes a name this page cannot tell from a key")
 # What to run for a loop that only reviews, by where it stands (#3285). `hermes dk start`
@@ -175,11 +175,16 @@ def command_view(step_key: object, given: object) -> dict:
             problems[ask.key] = wrong
         else:
             answers.update(found)
-    if "repo" in answers and not {"reviewer_profile"} & {*answers, *problems}:
+    # Any target flag stops the terminal offering what it kept (start_resume.FLAGS), a pull
+    # request alone included: the repository is then asked for there, and the kept reviewer
+    # profile is never offered. Only another repository, or a reviewer named here, is a new start.
+    target = [key for key in ("repo", "pr") if key in answers]
+    if target and not {"reviewer_profile"} & {*answers, *problems}:
         from .cli import start_resume
         kept = start_resume.peek() or {}
-        if _kept(kept)[1] and str(kept.get("repo", "")).lower() == answers["repo"].lower():
-            problems["repo"] = RESUME
+        same = "repo" not in answers or str(kept.get("repo", "")).lower() == answers["repo"].lower()
+        if _kept(kept)[1] and same:
+            problems[target[0]] = RESUME
     # --flag=value: an answer that begins with a dash is still that flag's value (#3283).
     flags = [f"{ask.flag}={shlex.quote(answers[ask.key])}" for ask in asks if ask.key in answers]
     return {"step": str(step_key), "problems": problems, "profiles": _profiles(answers),

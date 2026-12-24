@@ -200,12 +200,19 @@ class LongName(unittest.TestCase):
             with mock.patch("builtins.input", return_value=""), contextlib.redirect_stdout(io.StringIO()):
                 return start_resume.offer(args, lambda text: text, True)
         # What a person would do next: type the same repository, with or without the pull request.
-        for typed in ({"repo": "acme/widgets", "pr": "7"}, {"repo": "ACME/Widgets"},
-                      {"repo": "https://github.com/acme/widgets/pull/7"}):
+        for typed, at in (({"repo": "acme/widgets", "pr": "7"}, "repo"), ({"repo": "ACME/Widgets"}, "repo"),
+                          ({"repo": "https://github.com/acme/widgets/pull/7"}, "repo"),
+                          # Second round: a pull request alone is a target flag too, of any number.
+                          ({"pr": "7"}, "pr"), ({"pr": "8"}, "pr"), ({"pr": "#7"}, "pr")):
             with self.subTest(typed):
                 got = desktop_setup.command_view("try", typed)
-                self.assertEqual((got["command"], got["problems"]), ("", {"repo": desktop_setup.RESUME}))
+                self.assertEqual((got["command"], got["problems"]), ("", {at: desktop_setup.RESUME}))
                 self.assertNotIn(name, json.dumps(got))
+        # Every flag that stops the terminal's pick-up is one this covers, or a new start on purpose.
+        self.assertEqual(set(start_resume.FLAGS), {"repo", "pr", "reviewer_profile"})
+        self.assertEqual(terminal(flags(pr="7")), {})
+        # With no answer typed the command is the bare one, which picks up.
+        self.assertEqual(desktop_setup.command_view("try", {})["command"], "hermes dk start")
         self.assertIn("`hermes dk start` with no flags", desktop_setup.RESUME)
         # The command the page did build before, in the terminal: nothing picked up, so the
         # kept profile was never offered. The one the page now points at: picked up, profile and all.
@@ -215,8 +222,11 @@ class LongName(unittest.TestCase):
         with mock.patch.object(config, "profile_exists", return_value=True):
             named = desktop_setup.command_view("try", {"repo": "acme/widgets", "reviewer_profile": "vex"})
         self.assertEqual(named["command"], "hermes dk start --repo=acme/widgets --reviewer-profile=vex")
-        self.assertEqual(desktop_setup.command_view("try", {"repo": "other/repo"})["command"],
-                         "hermes dk start --repo=other/repo")
+        self.assertEqual(desktop_setup.command_view("try", {"repo": "other/repo", "pr": "7"})["command"],
+                         "hermes dk start --repo=other/repo --pr=7")
+        with mock.patch.object(config, "profile_exists", return_value=True):
+            self.assertEqual(desktop_setup.command_view("try", {"pr": "7", "reviewer_profile": "vex"})["command"],
+                             "hermes dk start --pr=7 --reviewer-profile=vex")
         # With nothing withheld, the kept answers are shown and build their command as before.
         start_resume.keep({"repo": "acme/widgets", "pr": "7", "reviewer_profile": "vex"}, True)
         with mock.patch.object(config, "readable_loops", return_value=([], [])), \
@@ -226,6 +236,7 @@ class LongName(unittest.TestCase):
                              ({"repo": "acme/widgets", "pr": "7", "reviewer_profile": "vex"}, False))
             self.assertEqual(desktop_setup.command_view("try", {"repo": "acme/widgets", "pr": "7"})["command"],
                              "hermes dk start --repo=acme/widgets --pr=7")
+            self.assertEqual(desktop_setup.command_view("try", {"pr": "9"})["command"], "hermes dk start --pr=9")
 
     def test_a_long_name_the_terminal_kept_is_shown_whole(self):
         start_resume.forget()
