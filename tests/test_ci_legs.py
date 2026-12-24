@@ -173,10 +173,8 @@ def scan_plugin(path, source=None):          # finds what the plugin's own revie
     Result.findings = []
     for item in json.loads((path / "catalog/scan-reviewed.json").read_text()):
         text = (path / item["file"]).read_text()
-        import hashlib
-        line = next(n for n, own in enumerate(text.splitlines(), 1)
-                    if context(text, item["file"], n)[0] == item["context_sha256"]
-                    and hashlib.sha256(own.strip().encode()).hexdigest()[:16] == item["line_sha256"])
+        line = next(n for n in range(1, len(text.splitlines()) + 1)
+                    if context(text, item["file"], n)[::2] == (item["context_sha256"], item["offset"]))
         Result.findings.append(Finding(item, line))
     return Result()
 def format_scan_report(result):
