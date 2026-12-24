@@ -1207,11 +1207,11 @@ def resolve_in_process(gate: str, payload, started: float | None = None) -> None
         log(f"in-process gate-failure resolve failed: {type(err).__name__}: {err}")
 
 
-def _resolve_completed(payload, key: str, redrive: bool, started_wall: float) -> None:
+def _resolve_completed(payload, key: str, redrive: bool, started_wall: float, exc=None) -> None:
     """:func:`run`'s event completed: answer a confirmed drain's claim (``drain_ack``), settle
     its earlier failure in every ledger, and the GitHub read it owned. An answer that could not
     be settled leaves the failure open, so the watchdog re-drives it again (#2937, F8)."""
-    if not drain_ack.gate_ended({}):
+    if redrive and _refused.dropped(_ledgers_for(payload), key, exc) or not drain_ack.gate_ended({}):
         return
     how = (f"re-driven by the watchdog; completed at {iso_at(time.time())}" if redrive
            else f"event completed on a later delivery at {iso_at(time.time())}")
@@ -1262,8 +1262,7 @@ def run(gate: str, main: Callable[[], None]) -> None:
         kind, exc = "stopped", stop
     except SystemExit as stop:
         code = stop.code if isinstance(stop.code, int) else (0 if stop.code is None else 1)
-        if code != 0:
-            kind, exc = "crash", stop
+        kind, exc = "crash" if code else "", stop
     except gh.GateBudgetExceeded as over:
         kind, exc = "timeout", over
     except Exception as crash:  # noqa: BLE001 - the whole point: nothing escapes unrecorded
@@ -1280,7 +1279,7 @@ def run(gate: str, main: Callable[[], None]) -> None:
     key = fingerprint(gate, raw)
     redrive = envnames.get("GATE_REDRIVE", "")  # either spelling (#2300)
     if not kind:
-        _resolve_completed(payload, key, redrive, started_wall)
+        _resolve_completed(payload, key, redrive, started_wall, exc)
         raise SystemExit(code)
 
     if alarm:
@@ -1434,10 +1433,7 @@ def redrive(ledger: Ledger, key: str, gate: str, scripts_dir: pathlib.Path) -> s
                               env={**os.environ, REDRIVE_ENV: key})
     except subprocess.TimeoutExpired:
         return "re-drive timed out"
-    entry = ledger.entries().get(key) or {}
-    if entry.get("resolved"):
-        return "re-driven — completed" + (f" ({proc.stdout.strip()[:40]})" if proc.stdout.strip() else "")
-    return f"re-driven — failed again (exit {proc.returncode})"
+    return _refused.outcome(ledger.entries().get(key) or {}, proc)
 
 
 def _corrupt_line(header: str, entry: dict) -> str:

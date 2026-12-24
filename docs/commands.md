@@ -2865,7 +2865,8 @@ hermes dk redrive "<gate-failure-id>"
 The id is in the watchdog's alert and in `hermes dk explain`. The gate reads the pull request as
 it is now, so an event for a replaced or already reviewed head starts nothing and is settled.
 It exits 0 when the event completed, 1 when it failed again, and 2 when nothing was run: an
-unknown or settled id, no stored payload, a paused loop, or a sweep already running it.
+unknown or settled id, no stored payload, a paused loop or one whose pause flag can't be read, or
+a sweep already running it. The failure stays open then, also when the loop is paused meanwhile.
 
 <!-- flags:redrive -->
 No flags.

@@ -12,6 +12,7 @@ from __future__ import annotations
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 
 import contextlib
+import http.server
 import io
 import json
 import os
@@ -19,6 +20,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -27,9 +29,10 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import run_tests as t  # noqa: E402
-from diaktoros import (cli, config, explain, gh, observer, run_supervisor, token_refused, trusted_fetch, trusted_turn)
-from diaktoros.gate import failures  # noqa: E402
-from diaktoros.run_supervisor import MAX_RETRIES, Supervisor, claims, turns, views  # noqa: E402
+from diaktoros import (cli, config, explain, gh, observer, run_supervisor, seat_model,  # noqa: E402
+                       token_refused, trusted_fetch, trusted_turn)
+from diaktoros.gate import failures, refused  # noqa: E402
+from diaktoros.run_supervisor import MAX_RETRIES, Supervisor, claims, pr_facts, turn_prompts, turns, views  # noqa: E402
 from diaktoros.state import ledger  # noqa: E402
 
 SCRIPTS = t.ROOT / "scripts"
@@ -124,6 +127,26 @@ class Events(unittest.TestCase):
         return subprocess.run([sys.executable, str(SCRIPTS / "watchdog.py")], text=True,
                               capture_output=True, env=dict(os.environ), timeout=120).stdout
 
+    def test_githubs_answer_is_cut_whatever_its_format(self):
+        for body in ("Bad credentials", '{"message": "x", "errors": [{"a": 1}], "tail": "leak"}',
+                     '{"message": "x", "errors": [{"a": "le', "<html>leak</html>", "(leak)", ""):
+            with self.subTest(body=body):
+                error = f"HTTP 401{' ' if body else ''}{body}"
+                self.assertEqual(token_refused.without_body(f"read: {error}\nnext"),
+                                 "read: HTTP 401\nnext")
+                reads = [("GET", "/a", error), ("GET", "/b", "HTTP 502 down")]
+                self.assertEqual(refused.told("incomplete", None, 0, reads, None, ["rev-bot"])[1],
+                                 "GitHub refused rev-bot's token (HTTP 401): "
+                                 "GET /a: HTTP 401; GET /b: HTTP 502 down")
+                try:
+                    raise gh.GitHubError(f"could not post: {error}")
+                except gh.GitHubError as exc:
+                    _, said, trace = refused.told("crash", exc, 2, [], None, ["rev-bot"])
+                self.assertTrue(said.endswith("could not post: HTTP 401"), said)
+                self.assertTrue(trace.endswith("could not post: HTTP 401\n"), trace)
+        words = token_refused.words(["rev-bot"])
+        self.assertEqual(token_refused.without_body(f"{words} — said"), f"{words} — said")
+
     def test_the_failure_names_the_login_and_never_githubs_answer(self):
         refuse(**SEAT)
         key = self.deliver()
@@ -170,7 +193,33 @@ class Events(unittest.TestCase):
         refuse(**SEAT)
         self.sweep()                      # found refused by this re-drive
         self.sweep()
-        self.assertEqual((self.runs(), self.ledger.entries()[key]["redrives"]), (2, 1))
+        self.assertEqual((self.runs(), self.ledger.entries()[key]["redrives"]), (2, 0))
+
+    def test_a_token_refused_on_the_last_redrive_leaves_it_for_when_the_token_works(self):
+        refuse(**{t.SEAT.replace("-", "_"): 502})
+        key = self.deliver()
+        for _ in range(failures.MAX_REDRIVES - 1):
+            self.sweep()
+        refuse(**SEAT)
+        for _ in range(3):
+            (line,) = self.sweep()
+            self.assertNotIn("gave up", line)
+        self.assertEqual((self.runs(), self.ledger.entries()[key]["redrives"]),
+                         (1 + failures.MAX_REDRIVES, failures.MAX_REDRIVES - 1))
+        refuse()
+        self.assertIn("re-driven — completed", self.sweep()[0])
+        self.assertEqual(self.sweep(), [])
+        self.assertEqual(self.runs(), 2 + failures.MAX_REDRIVES)
+
+    def test_a_redrive_that_records_nothing_is_counted_whatever_was_refused_before(self):
+        refuse(**SEAT)
+        key = self.deliver()
+        refuse()
+        with mock.patch.object(failures, "redrive", return_value="re-drive timed out"):
+            for _ in range(failures.MAX_REDRIVES):
+                self.sweep()
+        self.assertEqual(self.ledger.entries()[key]["redrives"], failures.MAX_REDRIVES)
+        self.assertIn("gave up after", self.sweep()[0])
 
     def test_the_watchdog_says_whose_token_once_and_then_runs_the_event(self):
         refuse(**SEAT)
@@ -398,6 +447,142 @@ class Turns(unittest.TestCase):
         self.run_turn(self.REFUSED)
         with mock.patch.object(config, "host_path", return_value=self.db):
             self.assertEqual(token_refused.waiting(self.loop, {}), {"rev-bot": (1, 0)})
+
+
+class GitHub(http.server.BaseHTTPRequestHandler):
+    """GitHub on loopback: an account per token, 401 for any other token, and one open PR."""
+    accounts: dict[str, dict] = {}
+    refused: list[str] = []
+
+    def do_GET(self):
+        token = self.headers["Authorization"].split()[-1]
+        account = self.accounts.get(token)
+        path = self.path.split("?")[0]
+        if account is None:
+            self.refused.append(token)
+        status, body = ((401, {"message": BODY}) if account is None else (200, account)
+                        if path == "/user" else (200, PULL) if path == f"/repos/{REPO}/pulls/8"
+                        else (200, []))
+        raw = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def log_message(self, *args):
+        pass
+
+
+PULL = {"number": 8, "state": "open", "draft": False, "user": {"login": "fixer"}, "body": "",
+        "title": "t", "labels": [], "requested_reviewers": [{"login": "rev-bot"}],
+        "base": {"ref": "main", "sha": "b" * 40, "repo": {"full_name": REPO}},
+        "head": {"ref": "fix-8", "sha": HEAD, "repo": {"full_name": REPO}}}
+
+
+class Recovery(unittest.TestCase):
+    """A queued review whose seat token is dead, then replaced (review of #3389, F4). The claim,
+    the launch, the ledger and the sweep's ``recover`` are the real ones, and each login's token
+    is read from its file and sent to a GitHub on loopback. Only the sandbox is faked: the turn
+    does the real identity check that stages every checkout, then counts one model call."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = pathlib.Path(tmp.name)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), GitHub)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        GitHub.accounts = {f"good-{login}": {"login": login, "id": number}
+                           for number, login in enumerate(("reader", "rev-bot", "fixer"), 1)}
+        GitHub.refused = []
+        tokens = {}
+        for login in ("reader", "rev-bot", "fixer"):
+            tokens[login] = str(self.root / f"{login}.pat")
+            self.token(login, f"good-{login}")
+        self.loop = config.normalize({
+            "id": "widgets", "repo": REPO, "base": "main", "cap": 3, "fixers": ["fixer"],
+            "reviewers": ["rev-bot"], "read_token": "reader", "clone": str(self.root),
+            "state_dir": str(self.root / "state"), "tokens": tokens,
+            "seats": {"reviewer": {"profile": "rev", "route": "r", "login": "rev-bot"},
+                      "fixer": {"profile": "fix", "route": "f", "login": "fixer"}}})
+        env = {k: v for k, v in os.environ.items() if k != "DIAKTOROS_GH_STUB"}
+        self.model_calls = 0
+        inference = mock.Mock(upstream="https://x.example", provider="p", profile="rev", key="k",
+                              model="m", api_mode="codex_responses", proxy_model="",
+                              client_identity="", reasoning_effort="")
+        for patch in (mock.patch.dict(os.environ, {**env, "HERMES_HOME": str(self.root)}, clear=True),
+                      mock.patch.object(gh, "API", f"http://127.0.0.1:{server.server_port}"),
+                      mock.patch.object(config, "by_repo", return_value=self.loop),
+                      mock.patch.object(observer, "notify"),
+                      mock.patch.object(seat_model, "load_runtime", return_value=dict.fromkeys(
+                          ("source", "venv", "runtime", "rust"), "/x")),
+                      mock.patch.object(seat_model, "resolve_seat", return_value=inference),
+                      mock.patch.object(turn_prompts, "isolated_prompt", return_value="PROMPT"),
+                      mock.patch.object(pr_facts, "pr_change", return_value=None),
+                      mock.patch.object(trusted_turn, "run_turn", side_effect=self.sandbox)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.db = self.root / "runs.sqlite"
+        (self.root / "runtime.json").write_text("{}")          # load_runtime is faked above
+        (self.root / "runtime.json").chmod(0o600)
+        self.sup = Supervisor(self.db, production_config=self.root / "runtime.json",
+                              hermes_home=self.root)
+        spawn = mock.patch.object(self.sup, "_spawn")        # the test is the worker
+        spawn.start()
+        self.addCleanup(spawn.stop)
+        self.addCleanup(token_refused.answered, "rev-bot", 200)
+        self.sup.submit("d", REPO, 8, HEAD, "reviewer")
+
+    def token(self, login: str, value: str) -> None:
+        path = self.root / f"{login}.pat"
+        path.write_text(value + "\n")
+        path.chmod(0o600)
+
+    def sandbox(self, loop, scope, on_launch=None, **kwargs) -> int:
+        trusted_fetch._identity(loop, REPO, 8, scope.head, "fix-8", "reviewer")
+        on_launch()
+        self.model_calls += 1
+        return 0
+
+    def poll(self):
+        """The next sweep, once the row's wait is over: ``recover``, then a worker."""
+        with ledger.connect(self.db) as con:
+            con.execute("UPDATE runs SET retry_at=0 WHERE state='waiting'")
+        self.sup.recover()
+        self.sup._run_one()
+        return self.sup.get("d")
+
+    def test_a_held_review_calls_no_model_until_the_token_works_and_then_runs_once(self):
+        self.token("rev-bot", "expired")
+        self.sup._run_one()
+        for polls in range(MAX_RETRIES + 2):              # past what an outage may spend
+            row = self.sup.get("d")
+            self.assertEqual((row["state"], row["retries"]), ("waiting", 0), row["error"])
+            self.assertEqual(token_refused.held_login(row["error"]), "rev-bot")
+            self.assertEqual((self.model_calls, len(GitHub.refused)), (0, polls + 1))
+            self.sup.recover()                            # before its time: not even asked
+            self.sup._run_one()
+            self.assertEqual(len(GitHub.refused), polls + 1)
+            self.poll()
+        self.token("rev-bot", "good-rev-bot")             # replaced, and nothing else done
+        row = self.poll()
+        self.assertEqual((row["state"], self.model_calls), ("succeeded", 1), row["error"])
+        for _ in range(3):
+            self.assertEqual(self.poll()["state"], "succeeded")
+        self.assertEqual(self.model_calls, 1)
+
+    def test_a_held_review_whose_head_moved_meanwhile_never_runs(self):
+        self.token("rev-bot", "expired")
+        self.sup._run_one()
+        self.assertEqual(self.sup.get("d")["state"], "waiting", self.sup.get("d")["error"])
+        self.token("rev-bot", "good-rev-bot")
+        with mock.patch.dict(PULL, {"head": {**PULL["head"], "sha": "c" * 40}}):
+            row = self.poll()
+        self.assertNotIn(row["state"], ("succeeded", "waiting"), row["error"])
+        self.assertEqual(self.model_calls, 0)
 
 
 class Fetch(unittest.TestCase):

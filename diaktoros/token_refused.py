@@ -27,8 +27,9 @@ import time
 # How soon a held turn may ask again. Under the watchdog's 15 minutes, so each sweep finds it due.
 POLL_S = 10 * 60
 _LINE = re.compile(r"held: GitHub refused (?P<who>.+)'s token \(HTTP 401\) — .+", re.S)
-# GitHub's words after the status: a JSON body, or what is left of one that was cut.
-_BODY = re.compile(r"(\bHTTP 401\b)[ \t]*\{[^}\n]*\}?")
+# GitHub's answer after the status, whatever its format: ``gh`` puts it on one line, unmarked, so
+# the whole rest of that line goes. ``words``' own "(HTTP 401)" is followed by no answer.
+_BODY = re.compile(r"(\bHTTP 401\b)(?!\))[^\n]*")
 
 _lock = threading.Lock()
 _seen: dict[str, tuple[str, float]] = {}    # login (any case) -> (login, when it was refused)
@@ -61,7 +62,8 @@ def words(logins: list[str]) -> str:
 
 
 def without_body(text: str) -> str:
-    """``text`` with GitHub's answer to a 401 cut down to its status."""
+    """``text`` with GitHub's answer to a 401 cut down to its status, and the rest of that line
+    with it: nothing marks where the answer ends."""
     return _BODY.sub(r"\1", str(text or ""))
 
 

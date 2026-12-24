@@ -21,8 +21,11 @@ def _find(event: str) -> tuple[dict | None, failures.Ledger | None]:
     places.append((None, failures.fallback_ledger()))
     found = [(loop, ledger, entry) for loop, ledger in places
              if isinstance(entry := ledger.entries().get(event), dict)]
-    found.sort(key=lambda hit: bool(hit[2].get("resolved")))
-    return found[0][:2] if found else (None, None)
+    if not found:
+        return None, None
+    loop, ledger, entry = min(found, key=lambda hit: bool(hit[2].get("resolved")))
+    # The host's own ledger holds events of any loop: this one's is its repo's.
+    return loop or next((at for at in loops if at["repo"] == entry.get("repo")), None), ledger
 
 
 def _refusal(loop: dict | None, ledger: failures.Ledger, event: str, entry: dict) -> str:
@@ -37,8 +40,14 @@ def _refusal(loop: dict | None, ledger: failures.Ledger, event: str, entry: dict
     if (paused := pause.paused_now()) is not None:
         from .state import migrate
         return f"nothing runs during {migrate.describe(paused)}; try again when it ends"
-    if loop is not None and gate.hooks_read(loop)[0] is False:
+    if loop is None:
+        return ""
+    armed, why = gate.hooks_read(loop)
+    if armed is False:
         return f"the loop is paused; `hermes dk arm --loop {loop['id']}` resumes it"
+    # As the watchdog has it: an unread hook list is not a pause, a damaged pause flag may be one.
+    if armed is None and config.hookless(loop):
+        return f"{why} (`hermes dk arm --loop {loop['id']}`)"
     return ""
 
 
@@ -61,4 +70,6 @@ def perform(event: str) -> tuple[int, str]:
     what = f"{entry.get('gate')} on {'#' + str(entry['pr']) if entry.get('pr') else 'no PR'}"
     if now.get("resolved"):
         return 0, f"{what}: {outcome}"
+    if refused.dropped_last(now):
+        return 2, f"{what}: {outcome}"
     return 1, f"{what}: {outcome}: {now.get('error') or 'no reason recorded'}"
