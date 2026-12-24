@@ -129,7 +129,7 @@ class LongName(unittest.TestCase):
         self.assertFalse(start_resume.existing_name("a" * 256))
 
     def test_a_long_name_typed_is_asked_about_whole_and_is_in_the_command_whole(self):
-        for name in (self.LONG, "ab-" * 85):          # 211 and 255 characters
+        for name in (self.LONG, "ab." * 85):          # 211 and 255 characters
             with self.subTest(len(name)), mock.patch.object(config, "profile_exists",
                                                              side_effect=lambda asked, name=name: asked == name):
                 got = desktop_setup.command_view("try", {"reviewer_profile": name})
@@ -138,28 +138,45 @@ class LongName(unittest.TestCase):
                     "name": name, "valid": True, "exists": True, "commands": []}})
                 self.assertEqual(got["command"], f"hermes dk start --reviewer-profile={name}")
         with mock.patch.object(config, "profile_exists", return_value=True) as asked:
-            over = desktop_setup.command_view("try", {"reviewer_profile": "ab-" * 85 + "a", "repo": "r" * 201})
+            over = desktop_setup.command_view("try", {"reviewer_profile": "ab." * 85 + "a", "repo": "ab." * 67})
         self.assertEqual(over["problems"], {"reviewer_profile": "one line of at most 255 characters",
                                             "repo": "one line of at most 200 characters"})
         self.assertEqual((over["command"], over["profiles"]), ("", {}))
         asked.assert_not_called()
 
-    def test_a_long_name_is_token_shaped_only_when_no_profile_has_it(self):
-        name = "review-seat-" * 4                 # 48 characters: the shape of a pasted key
-        for there, problems in ((True, {}), (False, {"reviewer_profile": desktop_setup.CREDENTIAL})):
-            with self.subTest(there=there), mock.patch.object(config, "profile_exists", return_value=there):
-                got = desktop_setup.command_view("try", {"reviewer_profile": name})
-                self.assertEqual(got["problems"], problems)
-                self.assertEqual(bool(got["command"]), there)
-                self.assertEqual(name in json.dumps(got), there, "a refused answer is in nothing sent back")
-        # A token is never a profile that is there, so it is refused without its name being probed
-        # as a path outside the profiles folder, and where profiles live cannot be told it is refused.
-        with mock.patch.object(config, "profile_exists", side_effect=config.ConfigError("named")):
-            self.assertEqual(desktop_setup.command_view("try", {"reviewer_profile": name})["problems"],
-                             {"reviewer_profile": desktop_setup.CREDENTIAL})
+    def test_an_answer_shaped_like_a_key_is_refused_even_when_a_profile_has_that_name(self):
+        # Review of #3373, F6: for a round, a profile of that name being there made the answer a
+        # name, and a token given the name of a real profile came back in the reply and the command.
+        names = ("ghp_" + "a1B2" * 9, "github_pat_" + "x" * 30, "review-seat-" * 4, "sk-" + "k" * 20)
+        made = []
+        for name in names:                          # real profiles, in the guarded temporary home
+            folder = config.profile_dir(name)
+            folder.mkdir(parents=True)
+            (folder / "config.yaml").write_text("model: x\n")
+            made.append(folder)
+        self.addCleanup(lambda: [(os.remove(f / "config.yaml"), os.rmdir(f)) for f in made])
+        start_resume.forget()
+        self.addCleanup(start_resume.forget)
+        for name in names:
+            with self.subTest(name[:12]):
+                self.assertTrue(config.profile_exists(name), "the collision is real")
+                got = desktop_setup.command_view("try", {"repo": "acme/widgets", "reviewer_profile": name})
+                self.assertEqual(got["problems"], {"reviewer_profile": desktop_setup.CREDENTIAL_NAME})
+                self.assertEqual((got["command"], got["profiles"]), ("", {}))
+                self.assertNotIn(name, json.dumps(got))
+                # The same value as an answer the terminal kept: not shown, not asked about.
+                start_resume.keep({"repo": "acme/widgets", "pr": "7", "reviewer_profile": name}, True)
+                self.assertEqual(start_resume.peek()["reviewer_profile"], name)
+                with mock.patch.object(config, "readable_loops", return_value=([], [])):
+                    view = desktop_setup.setup_view()
+                self.assertEqual(view["kept"], {"repo": "acme/widgets", "pr": "7"})
+                self.assertEqual(view["profiles"], {})
+                self.assertNotIn(name, json.dumps(view))
+        self.assertIn("hermes dk start", desktop_setup.CREDENTIAL_NAME)
         with mock.patch.object(config, "profile_exists", return_value=True) as asked:
-            got = desktop_setup.command_view("try", {"repo": name, "reviewer_profile": "ghp_/" + "x" * 40})
-        self.assertEqual(set(got["problems"]), {"repo", "reviewer_profile"})
+            got = desktop_setup.command_view("try", {"repo": "review-seat-" * 4, "reviewer_profile": names[0]})
+        self.assertEqual(got["problems"], {"repo": desktop_setup.CREDENTIAL,
+                                           "reviewer_profile": desktop_setup.CREDENTIAL_NAME})
         asked.assert_not_called()
 
     def test_a_long_name_the_terminal_kept_is_shown_whole(self):

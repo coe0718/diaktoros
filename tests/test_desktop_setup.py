@@ -91,7 +91,8 @@ class Command(unittest.TestCase):
                 got = desktop_setup.command_view("fix", {key: pasted, "repo": "acme/widgets"}
                                                  if key != "repo" else {key: pasted})
                 self.assertEqual((got["command"], got["problems"][key]),
-                                 ("", desktop_setup.CREDENTIAL), (key, pasted))
+                                 ("", desktop_setup.CREDENTIAL_NAME if key.endswith("_profile")
+                                  else desktop_setup.CREDENTIAL), (key, pasted))
                 self.assertNotIn("THESECRET", json.dumps(got))
                 self.assertNotIn("SHORT", json.dumps(got))
         for fine in ("desk-tools/task-runner", "ask-me/sk-lib", "acme/laughs_out"):      # not a key: no refusal

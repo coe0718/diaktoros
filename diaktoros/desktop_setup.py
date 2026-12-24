@@ -35,6 +35,12 @@ _CREDENTIAL = re.compile(r"(?<![A-Za-z0-9])(?:gh[pousr]_|github_pat_|sk-[A-Za-z0
                          r"|bearer\s|[A-Za-z0-9_+=-]{40,}", re.I)
 CREDENTIAL = ("this looks like a token or a key, which this page never takes. It was not kept; "
               "if it was one, treat it as shown to this page and replace it")
+# A profile's name may have that shape too (40 plain characters and up), and that a profile of
+# the name is there does not make an answer a name: a key can be given the name of a profile, and
+# an answer taken is an answer sent back and put in a command. So the page takes neither, and
+# says where such a name is taken: the terminal, which shows a name to the person who typed it.
+CREDENTIAL_NAME = (CREDENTIAL + ". If it is the name of a profile, run `hermes dk start` in a "
+                   "terminal, which takes a name this page cannot tell from a key")
 # What to run for a loop that only reviews, by where it stands (#3285). `hermes dk start`
 # offers the fixer only to the one loop of a repository, on the sweep; `setup --add-fixer`
 # takes any loop on the sweep by its id; a loop not on the sweep has to move there first.
@@ -50,21 +56,6 @@ def _asks(step_key: str) -> tuple:
         raise NotFound(f"that step takes no answers: {', '.join(_LADDER)} do")
     return tuple(ask for key in _LADDER[:_LADDER.index(step_key) + 1]
                  for ask in wizard_steps.step(key).asks)
-
-
-def _there(name: str) -> bool:
-    """Whether ``name`` is a Hermes profile that is there, by the terminal's rule for one."""
-    from .cli import start_resume
-    try:
-        return start_resume.existing_name(name) and config.profile_exists(name)
-    except config.ConfigError:
-        return False
-
-
-def _credential(key: str, text: str) -> bool:
-    """Whether ``text`` is refused as token-shaped. A long name is token-shaped, and the name of
-    a profile that is there is still that profile's name, so it is not refused."""
-    return bool(_CREDENTIAL.search(text)) and not (key.endswith("_profile") and _there(text))
 
 
 def _profile(name: str) -> dict:
@@ -118,7 +109,7 @@ def setup_view() -> dict:
     shown = {key: kept[key] for key in ("repo", "pr", "reviewer_profile")
              if isinstance(kept.get(key), str) and kept[key] and len(kept[key]) <= _longest(key)
              and kept[key].isprintable() and kept[key] == kept[key].strip()
-             and not _credential(key, kept[key])}
+             and not _CREDENTIAL.search(kept[key])}
     return {"steps": [dict(step, state=state[step["key"]]) for step in wizard_steps.describe()],
             "next": next((key for key in _LADDER if state[key] == "next"), ""), "loops": loops,
             "kept": shown, "profiles": _profiles(shown)}
@@ -164,8 +155,8 @@ def command_view(step_key: object, given: object) -> dict:
         if not isinstance(text, str) or len(text) > _longest(ask.key) or not text.isprintable():
             problems[ask.key] = f"one line of at most {_longest(ask.key)} characters"
             continue
-        if _credential(ask.key, text.strip()):
-            problems[ask.key] = CREDENTIAL
+        if _CREDENTIAL.search(text):
+            problems[ask.key] = CREDENTIAL_NAME if ask.key.endswith("_profile") else CREDENTIAL
             continue
         found, wrong = wizard_steps.read(asks, ask, text.strip())
         if wrong:
