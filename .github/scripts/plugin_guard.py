@@ -10,14 +10,16 @@ forwards to ``hermes_agent`` and ``hermes_cli``. A
 findings stay visible for review rather than disappearing behind a green check.
 
 ``--reviewed FILE`` (the Hermes main leg): FILE lists, as ``{pattern_id, file, context_sha256,
-reason}``, each finding of severity high that has been read and is true of what the plugin does.
+line_sha256, reason}``, each finding of severity high that has been read and is true of what the plugin does.
 High is what makes a verdict ``caution``. A reason is about what the code around the line does,
 so what is reviewed is that code: ``context_sha256`` is the first 16 hex digits of the SHA-256 of
 the finding's context, which in a Python file is the whole top-level statement the line is in (a
 function, a constant; inside a class, the method), and in any other file the whole file. One item
-is one finding. A second line that trips the same rule is not on the list until it is read and
-added, and any edit inside a reviewed context, the line or the condition it sits under, has to be
-read again. A digest and not the text, because the list is scanned too. The run fails when the
+is one finding, and which one it is inside its context is ``line_sha256``, the same digest of
+its own line without indent: a scanner that stops reporting one line of a reviewed function and
+starts reporting another has found something new, though the function has not changed. A second
+line that trips the same rule is not on the list until it is read and added, and any edit inside
+a reviewed context, the line or the condition it sits under, has to be read again. A digest and not the text, because the list is scanned too. The run fails when the
 scan's high findings and the list differ, either way; when they agree, the catalog entry's
 ``reviewed_scan_findings`` for this tree is printed, with the lines the scan found them on.
 """
@@ -64,24 +66,30 @@ def _first(node) -> int:
 
 def reviewed_check(findings, listed: list[dict], plugin: Path) -> tuple[list[str], str]:
     """(what differs, the catalog block) for the high findings against the reviewed list. A
-    finding is known by its rule, its file and its context's digest, each as many times as found."""
-    def around(file: str, line: int) -> tuple[str, str]:
+    finding is known by its rule, its file, its context's digest and its own line's digest, each
+    as many times as found."""
+    def around(file: str, line: int) -> tuple[str, str, str]:
         try:
-            return context((plugin / file).read_text(encoding="utf-8", errors="replace"), file, line)
+            text = (plugin / file).read_text(encoding="utf-8", errors="replace")
         except OSError:
-            return "", "unreadable"
+            return "", "", "unreadable"
+        own = text.splitlines()[line - 1].strip() if 0 < line <= len(text.splitlines()) else ""
+        return (*context(text, file, line), hashlib.sha256(own.encode("utf-8")).hexdigest()[:16])
     high = sorted((f.pattern_id, str(f.file), *around(str(f.file), int(f.line)), int(f.line))
                   for f in findings if f.severity == "high")
-    left = [(item["pattern_id"], item["file"], item["context_sha256"], item["reason"]) for item in listed]
+    left = [(item["pattern_id"], item["file"], item["context_sha256"], item["line_sha256"], item["reason"])
+            for item in listed]
     wrong, lines = [], {}
-    for pid, file, sha, what, line in high:
-        match = next((item for item in left if item[:3] == (pid, file, sha)), None)
+    for pid, file, sha, what, own, line in high:
+        match = next((item for item in left if item[:4] == (pid, file, sha, own)), None)
         if match is None:
-            wrong.append(f"not reviewed: {pid} in {file}, line {line} (context_sha256 {sha}: {what})")
+            wrong.append(f"not reviewed: {pid} in {file}, line {line} "
+                         f"(context_sha256 {sha}: {what}; line_sha256 {own})")
             continue
         left.remove(match)
-        lines.setdefault((pid, file, match[3]), []).append(line)
-    wrong += [f"reviewed but no longer found: {pid} in {file} (context_sha256 {sha})" for pid, file, sha, _ in left]
+        lines.setdefault((pid, file, match[4]), []).append(line)
+    wrong += [f"reviewed but no longer found: {pid} in {file} (context_sha256 {sha}, line_sha256 {own})"
+              for pid, file, sha, own, _ in left]
     block = "reviewed_scan_findings:\n" + "".join(
         f"  - pattern_id: {pid}\n    file: {file}\n    lines: {json.dumps(sorted(set(found)))}\n"
         f"    reason: {json.dumps(reason)}\n" for (pid, file, reason), found in sorted(lines.items()))

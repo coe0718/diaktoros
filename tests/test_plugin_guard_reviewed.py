@@ -2,6 +2,7 @@
 the Hermes main scan to it (.github/scripts/plugin_guard.py --reviewed), with a stand-in scanner."""
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 
+import hashlib
 import json
 import re
 import subprocess
@@ -51,10 +52,19 @@ def sha(text: str, name: str, line: int) -> str:
     return context(text, name, line)[0]
 
 
+def own(text: str, line: int) -> str:
+    return hashlib.sha256(text.splitlines()[line - 1].strip().encode()).hexdigest()[:16]
+
+
+def said(files: dict, file: str, line: int, what: str) -> str:
+    """How a failed run names the finding at ``line`` of ``file``."""
+    return f"(context_sha256 {sha(files[file], file, line)}: {what}; line_sha256 {own(files[file], line)})"
+
+
 def item(pattern_id: str, file: str, line: int, reason: str, files: dict = FILES) -> dict:
     """A reviewed item for the finding at ``line`` of ``file`` as it is in ``files``."""
     return {"pattern_id": pattern_id, "file": file, "reason": reason,
-            "context_sha256": sha(files[file], file, line)}
+            "context_sha256": sha(files[file], file, line), "line_sha256": own(files[file], line)}
 
 
 def run(found: list, listed: list | None, files: dict = FILES) -> tuple[int, str]:
@@ -96,6 +106,7 @@ class Context(unittest.TestCase):
         self.assertEqual(context(decorated, "d.py", 6)[1], "h, lines 4-6")
         self.assertNotEqual(context(decorated, "d.py", 6)[0], context(decorated.replace("@f.g", "@f.k"), "d.py", 6)[0])
         self.assertEqual(B1["context_sha256"], B2["context_sha256"])
+        self.assertNotEqual(B1["line_sha256"], B2["line_sha256"])
         self.assertRegex(A["context_sha256"], r"\A[0-9a-f]{16}\Z")
 
 
@@ -122,7 +133,7 @@ class Reviewed(unittest.TestCase):
                 code, output = run([*FOUND, extra], LISTED)
                 self.assertEqual(code, 1, output)
                 self.assertIn(f"- not reviewed: {extra[0]} in {extra[1]}, line {extra[2]} "
-                              f"(context_sha256 {sha(FILES[extra[1]], extra[1], extra[2])}: {what})", output)
+                              + said(FILES, extra[1], extra[2], what), output)
                 self.assertNotIn("no longer found", output)
                 self.assertNotIn("reviewed_scan_findings:", output)
 
@@ -137,10 +148,30 @@ class Reviewed(unittest.TestCase):
                 self.assertNotEqual(edited, FILES)
                 code, output = run(FOUND, LISTED, edited)
                 self.assertEqual(code, 1, output)
-                self.assertIn("- not reviewed: proc_access in pkg/a.py, line 6 (context_sha256 "
-                              + sha(edited["pkg/a.py"], "pkg/a.py", 6) + ": probe, lines 4-7)", output)
-                self.assertIn(f"- reviewed but no longer found: proc_access in pkg/a.py (context_sha256 {A['context_sha256']})", output)
+                self.assertIn("- not reviewed: proc_access in pkg/a.py, line 6 "
+                              + said(edited, "pkg/a.py", 6, "probe, lines 4-7"), output)
+                self.assertIn("- reviewed but no longer found: proc_access in pkg/a.py (context_sha256 "
+                              f"{A['context_sha256']}, line_sha256 {A['line_sha256']})", output)
                 self.assertNotIn("reviewed_scan_findings:", output)
+
+    def test_another_line_of_an_unchanged_context_is_another_finding(self):
+        # Review of #3379, F4: the scanner follows Hermes main, and its rules move. When it stops
+        # reporting one line of a reviewed constant and reports another, the count, rule, file and
+        # context are all the same, and the old reason was printed for the line nobody had read.
+        only_first = [A, B1]
+        self.assertEqual(run([FOUND[1], ["sudo_usage", "pkg/b.py", 1]], only_first)[0], 0)
+        code, output = run([FOUND[1], ["sudo_usage", "pkg/b.py", 2]], only_first)       # the file is unchanged
+        self.assertEqual(code, 1, output)
+        self.assertIn("- not reviewed: sudo_usage in pkg/b.py, line 2 " + said(FILES, "pkg/b.py", 2, "Assign, lines 1-2"), output)
+        self.assertIn(f"- reviewed but no longer found: sudo_usage in pkg/b.py (context_sha256 {B1['context_sha256']}, "
+                      f"line_sha256 {B1['line_sha256']})", output)
+        self.assertNotIn("reviewed_scan_findings:", output)
+        # In a function too: line 7 of probe in place of line 6, with nothing edited.
+        code, output = run([["proc_access", "pkg/a.py", 7], *FOUND[::2]], LISTED)
+        self.assertEqual(code, 1, output)
+        self.assertIn("- not reviewed: proc_access in pkg/a.py, line 7 ", output)
+        # Two reviewed lines of one context found the other way round are the same two findings.
+        self.assertEqual(run([FOUND[1], FOUND[2], FOUND[0]], LISTED)[0], 0)
 
     def test_an_edit_outside_it_or_a_move_is_the_same_finding(self):
         elsewhere = {**FILES, "pkg/a.py": A_PY.replace("return 1", "return 2")}
@@ -168,7 +199,8 @@ class Reviewed(unittest.TestCase):
                 self.assertNotIn("- not reviewed", output)
         code, output = run(FOUND, [*LISTED, B2])            # listed three times, found twice
         self.assertEqual(code, 1, output)
-        self.assertIn(f"no longer found: sudo_usage in pkg/b.py (context_sha256 {B2['context_sha256']})", output)
+        self.assertIn(f"no longer found: sudo_usage in pkg/b.py (context_sha256 {B2['context_sha256']}, "
+                      f"line_sha256 {B2['line_sha256']})", output)
 
     def test_without_the_list_high_findings_pass_as_before(self):
         code, output = run([["proc_access", "pkg/new.py", 3]], None)
@@ -182,13 +214,13 @@ class TheList(unittest.TestCase):
         listed = json.loads((ROOT / "catalog" / "scan-reviewed.json").read_text())
         self.assertTrue(listed)
         for entry in listed:
-            self.assertEqual(set(entry), {"pattern_id", "file", "context_sha256", "reason"}, entry)
+            self.assertEqual(set(entry), {"pattern_id", "file", "context_sha256", "line_sha256", "reason"}, entry)
             self.assertRegex(entry["pattern_id"], r"\A[a-z0-9_]{1,64}\Z")       # Hermes's own shapes
             self.assertRegex(entry["file"], r"\A[A-Za-z0-9._@+-]+(?:/[A-Za-z0-9._@+-]+)*\Z")
             self.assertGreater(len(entry["reason"].split()), 5, entry)
             text = (ROOT / entry["file"]).read_text()
-            there = {context(text, entry["file"], n)[0] for n in range(1, text.count("\n") + 2)}
-            self.assertIn(entry["context_sha256"], there,
+            there = {(context(text, entry["file"], n)[0], own(text, n)) for n in range(1, len(text.splitlines()) + 1)}
+            self.assertIn((entry["context_sha256"], entry["line_sha256"]), there,
                           f"{entry['file']}: the code this was reviewed in has changed; read it again")
 
     def test_ci_holds_the_hermes_main_scan_to_it(self):
