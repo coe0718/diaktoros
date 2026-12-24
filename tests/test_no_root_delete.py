@@ -1,60 +1,26 @@
-"""No tracked file deletes recursively from a path written out from the root.
+"""No tracked file deletes recursively from a path written out from the root (#3374).
 
-Hermes's install scan calls a recursive delete of such a path critical, outside a few temporary
-folders, and a critical finding blocks ``hermes plugins install`` with no way past it,
-``--force`` included (#3374: the npm install script deleted its working copy by its full path
-under ``/target``; that is the sandbox's own mount, and the scan reads text, not mounts).
-This reads every tracked file that is text, whatever its name, on each
-change. It is stricter than Hermes's rule on purpose: any spelling a shell takes, and no folder
-excused. A script names such a path once, in a variable, and deletes that.
+The rule is tools/root_delete.py. Every tracked file that is text is held to it, this one and
+the rule's own included: the example commands below are written with ``@`` for the command's
+name and put together when run, so neither file is itself a blocked line to this check or to
+Hermes's scan, which reads tests too.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 
-import re
-import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+from root_delete import found, scan, tracked  # noqa: E402
+
 ME = Path(__file__).resolve().relative_to(ROOT).as_posix()
-# One ``rm`` and its words, to the end of the command: a separator, a redirect or a comment.
-COMMAND = re.compile(r"(?<![A-Za-z0-9_.-])rm((?:[ \t]+[^\s;&|<>#]+)+)")
-RECURSIVE = re.compile(r"-[A-Za-z]*[rR][A-Za-z]*|--recursive")
-ROOTED = re.compile(r"""["']?/(?!/["']?$)""")     # from the root, quoted or not; a bare // is not
-
-
-def found(text):
-    """The lines holding an ``rm`` with a recursive flag and an operand written from the root."""
-    hits = []
-    for line in text.replace("\\\n", " ").splitlines():
-        for command in COMMAND.finditer(line):
-            words = command.group(1).split()
-            if any(RECURSIVE.fullmatch(w) for w in words) and any(ROOTED.match(w) for w in words):
-                hits.append(line.strip())
-                break
-    return hits
-
-
-def scan(root, names, skip=ME):
-    """{name: lines} for each named file under ``root`` that is text; only ``skip`` is left out."""
-    hits = {}
-    for name in names:
-        path = root / name
-        if name == skip or not path.is_file():
-            continue
-        data = path.read_bytes()
-        if b"\0" in data:
-            continue
-        lines = found(data.decode("utf-8", errors="replace"))
-        if lines:
-            hits[name] = lines
-    return hits
 
 
 def sh(text):
-    """An example with the command's name put in. The examples are written with ``@`` for it, so
-    this file is not itself a string of blocked lines to Hermes's scan, which reads tests too."""
+    """An example with the command's name put in."""
     return text.replace("@", "rm")
 
 
@@ -64,7 +30,15 @@ class NoRootDelete(unittest.TestCase):
                      "if [ -e /a ]; then chmod -R u+w /a; @ -rf /a; fi",
                      "@ -f -r /target/npm-work", '@ -rf "/target/npm-work"', "@ -rf '/srv/x'",
                      "@ --recursive /target/npm-work", "@ --force --recursive -- /opt/x",
-                     "@ -r -f -- \"/a b\"", "@ -rf /", "@ -rf /tmp/scratch", "@ /srv/x -rf"):
+                     "@ -r -f -- \"/a b\"", "@ -rf /", "@ -rf /tmp/scratch", "@ /srv/x -rf",
+                     '@ "-rf" /target/npm-work', "@ '-r' '-f' /srv/x", '@ -r"f" /srv/x',
+                     '@ "--recursive" "/srv/x"', '"@" -rf /srv/x', "\\@ -rf /srv/x",
+                     "@ -rf \\/srv/x", "'@' '-rf' '/'",
+                     '"@ -rf " + "/target"',         # two strings that make the line are the line
+                     "@ -rf 2>/dev/null /target/npm-work", "@ -rf </dev/null /target/npm-work",
+                     "@ -rf 2> /dev/null /srv/x", "@ >/dev/null 2>&1 -rf /srv/x", "@ -rf &>/dev/null /srv/x",
+                     "@ -rf >>log /srv/x; ls", "@ -rf /srv/x&", "@ -rf /srv/x|cat", "@ 2>&1 -r /srv/x && ls",
+                     "@ -rf >| out /srv/x", "@ -r <<<x /srv/x"):
             self.assertEqual(found(sh(line)), [sh(line)], line)
         self.assertEqual(found(sh("@ -rf \\\n  /target/npm-work")), [sh("@ -rf    /target/npm-work")])
 
@@ -72,30 +46,54 @@ class NoRootDelete(unittest.TestCase):
         for line in ('@ -rf "$copy"', "@ -rf node_modules", "@ -f /target/npm-installed",
                      "chmod -R u+w /target/npm-work", "platform -r /etc", '@ -rf "$a" # /etc',
                      "@ -rf dist; ls /etc", "@ -rf dist && cat /etc/hosts", "@ -rf dist > /dev/null",
-                     "@ -rf -- {shlex.quote(str(raw))}", "@ -rf a/b", "confirm -r /x", "@ -rf dist //"):
+                     "@ -rf -- {shlex.quote(str(raw))}", "@ -rf a/b", "confirm -r /x", "@ -rf dist //",
+                     '@ "-f" /srv/x', '["@", "-rf", "/srv/x"]', '"-rf " + "/target"',
+                     "@ -rf dist 2>/dev/null", "@ -rf dist 2> /dev/null", "@ -rf dist >/srv/log",
+                     "@ -rf dist 2>/dev/null; ls /etc", "@ -rf dist | tee /srv/x", "@ -rf dist & ls /srv",
+                     "@ -rf dist >/dev/null; cat /etc/hosts", "@ -rf dist 2>&1 | grep /x",
+                     "@ -f 2>/dev/null /srv/x", "@ -rf a>/srv/log"):
             self.assertEqual(found(sh(line)), [], line)
 
-    def test_every_text_file_is_read_whatever_its_name_and_only_this_file_is_left_out(self):
+    def test_every_text_file_is_read_whatever_its_name_this_one_and_the_rules_own_too(self):
         bad = sh("@ -rf /target/npm-work\n")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             files = {"sample.html": bad, "Makefile": bad, "notes.rst": "x\n" + bad, "a/b.unknown": bad,
-                     "nested/test_no_root_delete.py": bad, ME: bad, "fine.sh": sh('@ -rf "$copy"\n')}
+                     "nested/test_no_root_delete.py": bad, ME: "ok\n" + bad, "tools/root_delete.py": bad,
+                     "fine.sh": sh('@ -rf "$copy"\n')}
             for name, text in files.items():
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_text(text)
             (root / "image.bin").write_bytes(b"\0" + bad.encode())
             (root / "folder").mkdir()
             got = scan(root, [*files, "image.bin", "folder", "gone.txt"])
-        self.assertEqual(sorted(got), ["Makefile", "a/b.unknown", "nested/test_no_root_delete.py",
-                                       "notes.rst", "sample.html"])
-        self.assertEqual(got["notes.rst"], [bad.strip()])
+        self.assertEqual(sorted(got), sorted(set(files) - {"fine.sh"}))
+        self.assertEqual((got["notes.rst"], got[ME]), ([bad.strip()], [bad.strip()]))
 
     def test_no_tracked_file_has_one(self):
-        names = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, check=True,
-                               capture_output=True, text=True).stdout.split("\0")
-        self.assertIn(ME, names)
-        self.assertEqual(scan(ROOT, [name for name in names if name]), {})
+        names = tracked(ROOT)
+        for mine in (ME, "tools/root_delete.py"):
+            self.assertIn(mine, names)
+        self.assertEqual(scan(ROOT, names), {})
+
+    def test_a_tree_with_no_repository_is_read_file_by_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("a.txt", "sub/b.sh", ".git/config", "sub/__pycache__/c.pyc"):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(sh("@ -rf /srv/x\n"))
+            self.assertEqual(tracked(root), ["a.txt", "sub/b.sh"])
+            self.assertEqual(sorted(scan(root, tracked(root))), ["a.txt", "sub/b.sh"])
+
+    def test_the_rule_before_this_review_missed_what_it_now_reads(self):
+        # The first rule, kept as it was written, so each fix has a case that rule let through.
+        import re
+        first = re.compile(r"(?<![A-Za-z0-9_.-])rm\s+-[A-Za-z]*[rR][A-Za-z]*\s+(?:[^\s;&|<>#]+\s+)*?/[A-Za-z0-9_.]")
+        for line in ("@ -f -r /target/npm-work", '@ -rf "/target/npm-work"', "@ --recursive /target/npm-work",
+                     '@ "-rf" /target/npm-work'):
+            self.assertIsNone(first.search(sh(line)), line)
+            self.assertEqual(found(sh(line)), [sh(line)], line)
+        self.assertIsNotNone(first.search(sh("@ -rf /target/npm-work")))
 
 
 if __name__ == "__main__":
