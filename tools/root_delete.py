@@ -1,0 +1,52 @@
+"""Find a recursive delete of a path written out from the root (#3374).
+
+Hermes's install scan calls such a line critical, outside a few temporary folders, and a critical
+finding blocks ``hermes plugins install`` with no way past it, ``--force`` included. The scan reads
+text, so this does too: ``found`` gives the lines of a text that hold one, in any spelling a shell
+takes as written (flags apart or together, short or long, quoted or escaped words, a continued
+line), and ``scan`` reads files. It is stricter than Hermes's rule on purpose: no folder is
+excused. A command put together when it runs is not text, and is not read.
+tests/test_no_root_delete.py holds every tracked file to it. The rule lives outside ``tests/``
+so a fix to it is proven against the base's own copy: the change proof applies a PR's test
+paths to the base.
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+NAME = "r" + "m"       # the command, never written beside its flags here: this file is scanned too
+QUOTING = re.compile(r"""["'\\]""")
+# One command and its words, to the end of it: a separator, a redirect or a comment.
+COMMAND = re.compile(rf"(?<![A-Za-z0-9_.-]){NAME}((?:[ \t]+[^\s;&|<>#]+)+)")
+RECURSIVE = re.compile(r"-[A-Za-z]*[rR][A-Za-z]*|--recursive")
+ROOTED = re.compile(r"/(?!/$)")                 # from the root; a bare // is not a path
+
+
+def found(text: str) -> list[str]:
+    """The lines holding the command with a recursive flag and an operand written from the root."""
+    hits = []
+    for line in text.replace("\\\n", " ").splitlines():
+        # Quotes and backslashes change what a shell is given, not what the words are.
+        for command in COMMAND.finditer(QUOTING.sub("", line)):
+            words = command.group(1).split()
+            if any(RECURSIVE.fullmatch(w) for w in words) and any(ROOTED.match(w) for w in words):
+                hits.append(line.strip())
+                break
+    return hits
+
+
+def scan(root: Path, names) -> dict[str, list[str]]:
+    """{name: lines} for each named file under ``root`` that is text. No file is left out."""
+    hits = {}
+    for name in names:
+        path = root / name
+        if not path.is_file():
+            continue
+        data = path.read_bytes()
+        if b"\0" in data:
+            continue
+        lines = found(data.decode("utf-8", errors="replace"))
+        if lines:
+            hits[name] = lines
+    return hits
