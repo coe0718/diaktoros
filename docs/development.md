@@ -376,7 +376,7 @@ Enabling unattended fixer push is a separate policy decision with a documented P
 | `tests` | Python 3.11/3.14 syntax and behavioral harness only |
 | `lint` | `ruff check .` with [`ruff.toml`](../ruff.toml)'s rules at a pinned ruff release, and actionlint with shellcheck over the workflows at a pinned, checksum-verified release; any finding fails it |
 | `unit` | The leak-guarded unit suite sharded 3 ways across Python 3.11/3.14, with bubblewrap installed so the sandbox tests run; scheduled runs repeat boundary discovery |
-| `plugin-guard` | The Hermes install scanner at the pinned version; also Hermes `main` on scheduled/manual runs |
+| `plugin-guard` | The Hermes install scanner, at the pinned version (required) and at Hermes `main` (reports, does not hold a merge) |
 | `plugin-validate` | Hermes's own catalog validation action against the manifest and the pinned Hermes checkout |
 | `installed-mode` | Two parts: the harness with the pinned Hermes importable (model/cron resolver checks and gateway shims), and the `installed-mode (resolver)` tests, both on Python 3.14 |
 | `verticals` | Prepared real Hermes/uv runtime/Rust/bubblewrap with local fakes, required prerequisites and no-skips enforcement |
