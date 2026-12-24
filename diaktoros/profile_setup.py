@@ -1,0 +1,205 @@
+"""A Hermes profile for a seat, made from the desktop page (#3372): create it, choose its model.
+
+A profile is Hermes's, and so is its model's key. This runs Hermes's own commands, exactly the
+ones it showed and the person confirmed, and writes no file of a profile itself:
+
+    hermes -p default profile create NAME --no-alias     (only when there is no such profile)
+    hermes -p NAME config set model.provider P           (these two when a model was chosen)
+    hermes -p NAME config set model.default M
+
+None of them needs a terminal. ``hermes model``, which the terminal wizard runs
+(``cli.start_profile``), does. The choices are the providers Hermes says are signed in, with
+Hermes's own list of their models, by name: no key is read here, asked for or sent back. With
+none, the page sends the person to a terminal.
+
+An exit status of 0 is not a profile that can review: ``config set`` takes a provider that does
+not exist. So what is reported at the end is Hermes's own resolution of the finished profile,
+the one every turn starts from (``seat_model.resolve_profile``).
+
+A new Hermes copies the default profile's API keys into a profile it creates; an older one does
+not, and the profile then has a model and no key. Both are said before the person confirms or by
+the resolution after. A profile that has a model already is never changed.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import subprocess
+import threading
+
+from . import config, seat_model, util
+from .desktop_api import BadRequest, Conflict
+from .desktop_setup import _CREDENTIAL, CREDENTIAL
+
+RUN_TIMEOUT = 180       # seconds for one command: a create copies Hermes's bundled skills
+MODELS_MAX = 200        # models listed for one provider
+KEYS_NOTE = ("Hermes may copy the default profile's API keys into the new profile. Diaktoros does "
+             "not read or send them")
+SIGN_IN = ("Hermes has no signed-in provider a seat can use here. In a terminal, run "
+           "`hermes -p {name} model`: a key typed there goes to Hermes alone")
+_BUSY = threading.Lock()        # one change at a time in this process; Hermes refuses a second create
+
+# Run in Hermes's interpreter, like ``seat_resolver.RESOLVER``: Hermes's list of the providers
+# that are signed in, from what it has on disk (no provider is asked). Names only.
+MODELS = r'''
+import json, os, sys
+out = os.fdopen(os.dup(1), "w")
+os.dup2(2, 1)
+sys.stdout = sys.stderr
+sys.path.insert(0, sys.argv[1])
+from hermes_cli.inventory import build_models_payload, load_picker_context
+rows = build_models_payload(load_picker_context(), probe_custom_providers=False,
+                            non_blocking_catalogs=True, canonical_order=True)["providers"]
+out.write(json.dumps([{"provider": str(r.get("slug") or ""), "name": str(r.get("name") or ""),
+                       "own": bool(r.get("is_user_defined")),
+                       "models": [str(m) for m in r.get("models") or []]} for r in rows]))
+out.close()
+'''
+
+
+def _settings() -> dict | None:
+    """The runtime file's settings, or ``None`` before there is one: then this process's own
+    Hermes answers, which the desktop page always runs inside."""
+    path = config.host_path("runtime")
+    try:
+        return seat_model.load_runtime(path) if path.exists() else None
+    except ValueError as exc:
+        raise Conflict(f"the runtime file cannot be used: {exc}") from None
+
+
+def _name(name: object) -> str:
+    from .cli.start_profile import NAME
+    if not isinstance(name, str) or not NAME.fullmatch(name) or name == "default":
+        raise BadRequest("a new profile's name is lowercase letters, digits, - and _, starting "
+                         "with a letter or digit, at most 64 characters, and not `default`")
+    if _CREDENTIAL.search(name):
+        raise BadRequest(CREDENTIAL)
+    return name
+
+
+def _providers(profile: str, settings: dict | None) -> list[dict]:
+    """The signed-in providers ``profile`` could use for a seat, each with its models."""
+    python, source = seat_model.hermes_interpreter(settings)
+    home = config.profile_dir(profile)
+    try:
+        process, _said = seat_model._run_child(
+            [python, "-E", "-s", "-B", "-c", util.leak_guard_code(MODELS), source],
+            util.leak_guard_env(seat_model.child_env(home), pythonpath=False), home,
+            seat_model.RESOLVE_TIMEOUT)
+        rows = json.loads(process.stdout.decode("utf-8"))
+        return [{"provider": row["provider"], "name": row["name"], "models": row["models"][:MODELS_MAX]}
+                for row in rows if row["models"] and not row["own"]
+                and row["provider"] not in seat_model.UNSUPPORTED_PROVIDERS]
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
+        raise Conflict("Hermes did not list its providers and models; try again, or run "
+                       f"`hermes -p {profile} model` in a terminal") from None
+
+
+def _model(name: str, settings: dict | None) -> str:
+    """The model the profile ``name`` has, or ``""``. Reads its config only, no credential."""
+    answer = seat_model.run_resolver(name, "describe", settings)
+    if answer.get("error"):
+        raise Conflict(f"profile {name} is there and its config cannot be read; look at it in a "
+                       "terminal first")
+    return str(answer.get("model") or "")
+
+
+def _steps(name: str, exists: bool, provider: str, model: str) -> list[list[str]]:
+    create = [] if exists else [["-p", "default", "profile", "create", name, "--no-alias"]]
+    choose = [["-p", name, "config", "set", "model.provider", provider],
+              ["-p", name, "config", "set", "model.default", model]] if provider else []
+    return create + choose
+
+
+def _digest(steps: list[list[str]]) -> str:
+    return hashlib.sha256(json.dumps(steps).encode()).hexdigest()
+
+
+def _plan(name: object, provider: object, model: object) -> tuple[dict, list[list[str]]]:
+    name = _name(name)
+    if not isinstance(provider, str) or not isinstance(model, str) or bool(provider) != bool(model):
+        raise BadRequest("name a provider and a model of its list, or neither")
+    try:
+        settings, exists = _settings(), config.profile_exists(name)
+        if not exists and os.path.lexists(config.profile_dir(name)):
+            raise Conflict(f"something named {name} is where Hermes keeps profiles, and it is not a "
+                           "profile Diaktoros can use; look at it in a terminal first")
+        has = _model(name, settings) if exists else ""
+        providers = [] if has else _providers(name if exists else "default", settings)
+    except config.ConfigError as exc:       # a named launch profile (#2944)
+        raise Conflict(str(exc)) from None
+    except seat_model.SeatModelError as exc:
+        raise Conflict(str(exc)) from None
+    if provider and not any(row["provider"] == provider and model in row["models"]
+                            for row in providers):
+        raise BadRequest("that provider and model are not in Hermes's list for this profile")
+    steps = _steps(name, exists, provider, model)
+    view = {"name": name, "exists": exists, "model": has, "providers": providers,
+            "commands": ["hermes " + " ".join(step) for step in steps],
+            "keys": KEYS_NOTE if steps and not exists else "",
+            "terminal": "" if has or providers else SIGN_IN.format(name=name if exists else "default"),
+            "confirmation": _digest(steps) if steps else ""}
+    return view, steps
+
+
+def plan_view(name: object, provider: object = "", model: object = "") -> dict:
+    """What making the profile ``name`` would run, and what may be chosen for it. Changes nothing.
+    With no provider chosen, a new profile keeps the model Hermes gives it (the default one's)."""
+    return _plan(name, provider, model)[0]
+
+
+def _run(hermes: str, step: list[str]) -> str:
+    """Run one of Hermes's commands with no terminal and none of this process's environment,
+    which holds the launch profile's keys; ``""``, or why it did not finish."""
+    try:
+        done = subprocess.run([hermes, *step], env=seat_model.child_env(config.home(), launch=True),
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, timeout=RUN_TIMEOUT, check=False)
+    except subprocess.TimeoutExpired:
+        return f"did not finish within {RUN_TIMEOUT} seconds"
+    except OSError as exc:
+        return f"could not be started ({type(exc).__name__})"
+    if done.returncode == 0:
+        return ""
+    said = [line.strip() for line in done.stdout.decode("utf-8", "replace").splitlines()
+            if line.strip().startswith("Error")]
+    return f"exited with status {done.returncode}" + (
+        f": {seat_model._redact(said[-1])}" if said else "")
+
+
+def perform_view(name: object, provider: object, model: object, confirmation: object) -> dict:
+    """Run the commands ``confirmation`` was given for, then ask Hermes whether the profile can
+    review. ``ready`` is that answer; ``detail`` is the model, or what is still wrong."""
+    from .cli import common as cli_common
+    if not isinstance(confirmation, str) or not confirmation.isascii():
+        raise BadRequest("a valid confirmation is required")
+    if not _BUSY.acquire(blocking=False):
+        raise Conflict("another profile is being set up; try again when it is done")
+    try:
+        view, steps = _plan(name, provider, model)
+        if not steps or not hmac.compare_digest(view["confirmation"], confirmation):
+            raise Conflict("the profile or its commands changed since they were shown; look again")
+        hermes = cli_common._hermes_bin()
+        if hermes is None:
+            raise Conflict("there is no `hermes` on PATH here to run that with")
+        name, ran = view["name"], []
+        for step, said in zip(steps, view["commands"], strict=True):
+            if why := _run(hermes, step):
+                return _answer(name, ran, view["commands"][len(ran):], f"`{said}` {why}")
+            ran.append(said)
+            if "create" in step and not config.profile_exists(name):
+                return _answer(name, ran, view["commands"][len(ran):],
+                               "Hermes made the profile, but not where Diaktoros looks for it")
+        try:
+            seat = seat_model.resolve_profile(name, "reviewer", _settings())
+        except seat_model.SeatModelError as exc:
+            return _answer(name, ran, [], str(exc))
+        return _answer(name, ran, [], f"{seat.provider} · {seat.model}", ready=True)
+    finally:
+        _BUSY.release()
+
+
+def _answer(name: str, ran: list[str], left: list[str], detail: str, ready: bool = False) -> dict:
+    return {"name": name, "ran": ran, "left": left, "ready": ready, "detail": detail}

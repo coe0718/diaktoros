@@ -25,7 +25,7 @@ if str(_ROOT) not in sys.path:          # Hermes imports this file by path, not 
 
 from fastapi import APIRouter, Body, HTTPException, Request, WebSocket  # noqa: E402
 
-from diaktoros import desktop_api, desktop_events, desktop_setup  # noqa: E402
+from diaktoros import desktop_api, desktop_events, desktop_setup, profile_setup  # noqa: E402
 
 router = APIRouter()
 
@@ -130,6 +130,25 @@ def setup_command(payload: Any = Body(None)):
     if not isinstance(payload, dict) or set(payload) - {"step", "answers"}:
         raise HTTPException(status_code=400, detail="body must be {step, answers}")
     return _answer(desktop_setup.command_view, payload.get("step"), payload.get("answers", {}))
+
+
+@router.post("/setup/profile/plan")
+def setup_profile_plan(payload: Any = Body(None)):
+    """What making a Hermes profile would run, and the models it may have (#3372). No change."""
+    if not isinstance(payload, dict) or set(payload) - {"name", "provider", "model"}:
+        raise HTTPException(status_code=400, detail="body must be {name, provider, model}")
+    return _read_answer(profile_setup.plan_view, payload.get("name"), payload.get("provider", ""),
+                        payload.get("model", ""))
+
+
+@router.post("/setup/profile")
+def setup_profile(payload: Any = Body(None)):
+    """Run the confirmed plan through Hermes's own commands, and read the profile back."""
+    if not isinstance(payload, dict) or set(payload) != {"name", "provider", "model", "confirmation"}:
+        raise HTTPException(status_code=400,
+                            detail="body must be {name, provider, model, confirmation}")
+    return _answer(profile_setup.perform_view, payload["name"], payload["provider"],
+                   payload["model"], payload["confirmation"])
 
 
 @router.get("/deps")
