@@ -96,20 +96,7 @@ hermes dk setup --repo "<owner>/<repository>"
 
 `setup` detects runtime paths, installs the loop, schedules the watchdog and runs `doctor` and `selftest --no-model`. It asks before arming; **decline arming until ready**. To wire it flag by flag instead, use [explicit `init`](docs/getting-started.md#b-explicit-init-for-controlled-wiring).
 
-### First run, in order
-
-For a loop already installed with paused hooks (`ID` is the loop id, `N` a PR number):
-
-```bash
-# setup writes $HERMES_HOME/diaktoros-runtime.json; init alone does not.
-hermes dk doctor --loop ID
-hermes dk selftest --loop ID --no-model
-hermes dk selftest --loop ID --pr N
-hermes dk selftest --loop ID --pr N --live-turn
-hermes dk arm --loop ID
-```
-
-The two selftests with `--pr` spend model quota, and `arm` sends each hook a GitHub ping, a write. [Verify and arm](docs/getting-started.md#verify-and-arm) says what each step proves.
+Then verify and arm the paused hooks with `doctor`, the three `selftest` stages and `arm`, in the order [Verify and arm](docs/getting-started.md#verify-and-arm) gives. The selftests with `--pr` spend model quota, and `arm` sends each hook a GitHub ping, a write.
 
 Coming from hermes-review-loop? `hermes review-loop` was removed in v0.6.0: use `hermes dk`, and follow [Upgrading from hermes-review-loop](docs/operations.md#upgrading-from-hermes-review-loop).
 

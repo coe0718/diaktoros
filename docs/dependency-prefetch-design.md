@@ -105,8 +105,8 @@ Dev dependencies were counted, since tests need them.
 | npm, scripts skipped | 14/34 (41%) | The same, but the install scripts that are known to be optional (a native speed-up, a banner) are skipped by `--ignore-scripts`: esbuild (18 projects), unrs-resolver, core-js, @parcel/watcher, protobufjs, nx, es5-ext, @swc/core |
 | npm, mirror URLs too | 15/34 (44%) | The same, plus public-npm mirror URLs fetched from the registry by name and version. Every entry still carries its own `integrity` |
 | npm, registry integrity filled in | 18/34 (53%) | The same, plus entries with no `resolved` and no `integrity`, verified against the registry's published integrity for that version |
-| Python, own hashes | 16/35 (46%) | Every pinned package has a wheel for Linux x86_64 CPython 3.11–3.13 whose own hash the file lists (checked per wheel; every covered lock does, six of the seven requirements files carry no hashes); 15/35 on 3.11 alone |
-| Python, PyPI hashes filled in | 18/35 (51%) | The same wheels, with each hash taken from PyPI's published digests (17/35 on 3.11 alone) |
+| Python, own hashes | 15/35 (43%) | Every pinned package has a wheel for Linux x86_64 (glibc 2.28) CPython 3.11–3.13 whose own hash the file lists (checked per wheel; every covered lock does, six of the seven requirements files carry no hashes); 14/35 on 3.11 alone |
+| Python, PyPI hashes filled in | 17/35 (49%) | The same wheels, with each hash taken from PyPI's published digests (16/35 on 3.11 alone), if PyPI had not since removed a usable wheel that no lock lists |
 
 **The offline install was checked for each case** with npm 12.0.2, pip 26.0.1 and uv 0.12.5,
 using a local package and no network:
@@ -130,10 +130,13 @@ using a local package and no network:
   - 5 lockfiles omit `resolved` on many entries, and usually `integrity` too (github/docs,
     netlify/cli, npm/cli, puppeteer, Kong/insomnia).
 - **Python:**
-  - Only 50 of 5,463 pinned packages (0.9%) have no usable wheel, but one is enough to block a project. The most common were forbiddenfruit, mysqlclient, python-ldap, sphinx-paramlinks, pywatchman and psycopg2.
+  - Only 54 of 5,463 pinned packages (1.0%) have no usable wheel, but one is enough to block a project. The most common were forbiddenfruit, mysqlclient, python-ldap, sphinx-paramlinks, pywatchman and psycopg2.
   - 8 projects also have git or PyTorch-index sources, mostly for docs or lint tooling.
 
 **Caveats.**
+- The Python rows assume glibc 2.28, corrected on 2026-12-24 (#3183). On 2.34 or newer one more
+  project is covered: 16/35 and 18/35. See
+  [the glibc baseline](dependency-prefetch-sample.md#the-glibc-baseline).
 - The samples are hand-picked and lean toward large organizations and modern tooling. pnpm and yarn lockfiles are out by construction.
 - Counting dev dependencies cuts both ways:
   - Several blockers are docs or release tooling that tests never import (sphinx-paramlinks, electron-winstaller, dprint), so installing only the test group would cover more.
@@ -183,7 +186,7 @@ What the measurement changes in #669's plan:
      threat is a source the pull request chose, and the registry is fixed.
    - The sandbox's install then runs against a copy of the lockfile, or a requirements list, in
      which every entry has its registry URL and its hash. Those are the shapes checked above.
-   - This is the difference between 41% and 53% for npm, and between 46% and 51% for Python.
+   - This is the difference between 41% and 53% for npm, and between 43% and 49% for Python.
 2. **Serve a project whose install scripts are skipped.** Report each package with a script that
    did not run as a fact for the seat, instead of refusing the project. `--ignore-scripts` is
    what makes the scripts harmless. Refusing them would cut npm coverage from 41% to 15%.
