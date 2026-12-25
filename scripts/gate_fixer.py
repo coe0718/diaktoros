@@ -39,6 +39,7 @@ from diaktoros import (  # noqa: E402
     review_grant,
     ruled_round,
     transition,
+    unchecked,
     verdict_delivery,
 )
 from diaktoros.util import log, silence  # noqa: E402
@@ -84,11 +85,13 @@ def _escalate_instead(loop: dict, st, number: int, pr_head: str, prior: int, pr:
     """A ruling instead of a fix round at this changes-requested verdict, when one is owed: the
     operator's pending escalation (#1246), else a blocking finding that names the PR itself or
     an issue it closes (#754: the fixer cannot deliver its own PR's work, and a round there only
-    burns the cap), a UI-linked issue included (#2310, ``issue_facts.cited_own_work``). Returns
-    only when neither applies, and the fixer gets the finding."""
+    burns the cap), a UI-linked issue included (#2310, ``issue_facts.cited_own_work``), or a
+    verdict that leaves open only what the reviewer could not check (#3398). Returns only when
+    none applies, and the fixer gets the finding."""
     pending = escalate_pending.get(st, number)
     if pending:
         _take_pending_escalation(loop, st, number, pr_head, prior, pending)
+    _unchecked_instead(loop, st, number, pr_head, prior, review)
     # #2548: the ids recorded before this review, so a state line reads as the broker read it.
     known = findings.recorded_before(st.findings_get(number), review.get("id"))
     cited = issue_facts.cited_own_work(loop, number, pr.get("body"),
@@ -96,16 +99,33 @@ def _escalate_instead(loop: dict, st, number: int, pr_head: str, prior: int, pr:
                                        read_linked=True)
     if not cited:
         return
-    import secrets
-    from diaktoros.util import now_iso
     why = (f"a blocking finding names {', '.join(f'#{n}' for n in cited)}, this PR or an issue "
            "it closes: a fix round cannot deliver the PR's own work")
+    _park(loop, st, number, pr_head, prior, gate.CYCLE_ESCALATION, why)
+
+
+def _unchecked_instead(loop: dict, st, number: int, pr_head: str, prior: int,
+                       review: dict) -> None:
+    """A ruling for a verdict that leaves open only findings the reviewer could not check
+    (#3398): nobody has a defect to fix, and the next review has the same limits. On a
+    review-only author's PR too, whose other rulings are only on request (the maintainer's
+    decision on #3398, 2026-12-24). With no adjudicator the head is parked for a person, with
+    the reason. Returns when a defect is open."""
+    ids = unchecked.only(st.findings_get(number), review.get("body"), review.get("id"))
+    if ids:
+        _park(loop, st, number, pr_head, prior, gate.UNCHECKED_ESCALATION, unchecked.reason(ids))
+
+
+def _park(loop: dict, st, number: int, pr_head: str, prior: int, by: str, why: str) -> NoReturn:
+    """Park this head for a ruling, of the kind ``by``, instead of a fix; always silences."""
+    import secrets
+    from diaktoros.util import now_iso
     outcome = gate.breach(loop, st, number, pr_head, prior + 1, f"escalated: {why}",
-                          escalated={"by": gate.CYCLE_ESCALATION, "at": now_iso(), "reason": why,
+                          escalated={"by": by, "at": now_iso(), "reason": why,
                                      "operation_id": secrets.token_hex(16)})
     if outcome not in PARKED:
-        _unparked(f"#{number} @ {pr_head[:7]} finding cites the PR's own work, but the breach "
-                  f"was {outcome}: nothing parked, no fix queued")
+        _unparked(f"#{number} @ {pr_head[:7]} {why}, but the breach was {outcome}: nothing "
+                  "parked, no fix queued")
     silence(f"#{number} @ {pr_head[:7]} {why} — handed to adjudication instead of a fix",
             "accepted")
 
@@ -350,7 +370,7 @@ def _return_to_author(loop: dict, st, number: int, pr_head: str, prior: int, rev
     #2607) to its author."""
     # #191: the fixer never touches a review-only author's PR. The verdict goes back to the
     # author (their push and request start the next review). The PR spends no fixer rounds and
-    # is never adjudicated; its verdicts still have a cap (review_only_cap).
+    # gets no ruling at a cap; its verdicts still have one (review_only_cap).
     observer.notify(loop, st, "verdict", number, pr_head, identity=review.get("id"),
                     outcome="changes requested", actor=gate.reviewer_login(review),
                     next_turn=f"{author}: returned to the author (review-only — no fixer)",
@@ -487,6 +507,7 @@ def _decide(loop: dict, st, payload: dict) -> None:
     gate.drain_seat(loop, "reviewer")
 
     if review_only:
+        _unchecked_instead(loop, st, number, pr_head, prior, review)
         _return_to_author(loop, st, number, pr_head, prior, review, author)
     _adjudicated_instead(loop, st, number, pr_head, prior)
     _escalate_instead(loop, st, number, pr_head, prior, pr, review)

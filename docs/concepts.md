@@ -83,6 +83,26 @@ Explicit `review_requested` events must name the configured reviewer seat and co
 4. The third change request reaches the cap (3 of 3). The adjudicator checks each finding against the code at that head, rules **ACCEPT** because the one finding left is a gap in the review's evidence rather than a defect, approves the head and dismisses the overruled request.
 5. The maintainer merges.
 
+### What the reviewer could not check
+
+An approval must not rest on a claim the reviewer could not check, so such a claim is a change
+request too. But it names no defect: the author has nothing to fix, and the next review has the
+same sandbox and the same limits. The reviewer tags that finding `[unchecked]` and says, on its
+own line, what is missing and where it looked; the broker refuses one that leaves either out:
+
+```text
+F5 [unchecked]: src/scan.py:12: the real scan passes. Missing: the scanner's own run. Looked: /work, CI
+```
+
+When every finding a verdict leaves open is `[unchecked]`, the PR goes to the adjudicator at that
+verdict, once per head (`by: unchecked`). No fix turn starts, and the PR isn't returned to its
+author. This includes a `review_only` author's PR, whose other rulings are only on request. The
+ruling's brief lists each claim with its tag, so a defect tagged that way is ruled on as a defect.
+It is not an approval: only the ruling or a later APPROVE clears it. With no adjudicator the head
+is held for a person, and `explain` gives the reason. One defect among them, and the verdict goes
+to the author or the fixer as usual; a later round moves a finding to or from the kind by tagging
+its state line, `F5 [correctness]: open — …`.
+
 ### When the fixer disputes the review
 
 A fixer turn may answer a changes-requested verdict with a **dispute** instead of a fix: it marks

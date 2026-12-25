@@ -77,6 +77,9 @@ _BELOW_CAP_HOLD = {
                 "the disputed review"),
     gate.CYCLE_ESCALATION: ("nothing else fires for this PR (a blocking finding asks for the PR's "
                             "own work, #754: that escalation stops both gates below the cap)"),
+    gate.UNCHECKED_ESCALATION: ("nothing else fires for this PR (the reviewer left open only what "
+                                "it could not check, #3398: that escalation stops both gates at "
+                                "this head)"),
 }
 
 

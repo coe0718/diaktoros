@@ -370,7 +370,7 @@ def check_caps(loop: dict, st, number: int, head: str, reviews: list, action: st
             dispute_key and ((marker or {}).get("escalated") or {}).get("by") == "dispute"):
         silence(f"#{number} @ {head[:7]} is escalated to adjudication — no further review here")
     rounds = len(gate.verdicts(reviews, loop))
-    # A review-only author's PR (#191) spends no fixer rounds and is never adjudicated: the author
+    # A review-only author's PR (#191) spends no fixer rounds and gets no ruling at a cap: the author
     # answers each verdict by pushing and asking again, up to its own verdict cap (review_only_cap).
     if review_grant.review_only(loop, st, number, author):     # #2607: or granted
         review_only_cap(loop, st, number, head, rounds, reviews, action, sender, current)

@@ -179,7 +179,7 @@ class Ledger(unittest.TestCase):
         data = stats.report(loop, self.db, since, NOW, breaches=breaches)
         self.assertEqual(data["escalations"], {"total": 7, "ruled": 1, "awaiting": 6,
                                                "by": {"cap": 4, "dispute": 0, "shadow": 0,
-                                                      "cycle": 0, "operator": 1,
+                                                      "cycle": 0, "unchecked": 0, "operator": 1,
                                                       "unknown": 2}})
         self.assertEqual(data["escalations_before"]["total"], 2)    # PR 11's turn, PR 13's marker
         later = stats.escalations(self.db, REPO, NOW, NOW + DAY, breaches)
@@ -187,7 +187,7 @@ class Ledger(unittest.TestCase):
         self.assertEqual(data["reviews"]["rulings"], {"fixer-wins": 1})
         out = stats.report_text(data)
         self.assertIn("escalations: 7 (+5 vs previous) · ruled 1, awaiting 6 · by cap 4, "
-                      "by dispute 0, by shadow 0, by cycle 0, by operator 1, unknown 2", out)
+                      "by dispute 0, by shadow 0, by cycle 0, by unchecked 0, by operator 1, unknown 2", out)
         self.assertEqual(json.loads(json.dumps(data))["escalations"]["total"], 7)
 
     def test_escalations_name_who_asked(self):
@@ -209,9 +209,10 @@ class Ledger(unittest.TestCase):
                            "escalated": {"by": "shadow", "reason": "x"}}}
         data = stats.report(loop, self.db, since, NOW, breaches=breaches)
         self.assertEqual(data["escalations"]["by"], {"cap": 0, "dispute": 1, "shadow": 2,
-                                                     "cycle": 0, "operator": 2, "unknown": 0})
+                                                     "cycle": 0, "unchecked": 0, "operator": 2,
+                                                     "unknown": 0})
         self.assertEqual(data["escalations"]["total"], 5)
-        self.assertIn("by cap 0, by dispute 1, by shadow 2, by cycle 0, by operator 2, unknown 0",
+        self.assertIn("by cap 0, by dispute 1, by shadow 2, by cycle 0, by unchecked 0, by operator 2, unknown 0",
                       stats.report_text(data))
 
     def test_cycle_escalation_is_its_own_kind(self):
@@ -224,8 +225,9 @@ class Ledger(unittest.TestCase):
                                    "escalated": {"by": "cycle", "reason": "x"}}}
         data = stats.report(loop, self.db, since, NOW, breaches=breaches)
         self.assertEqual(data["escalations"]["by"], {"cap": 0, "dispute": 0, "shadow": 0,
-                                                     "cycle": 1, "operator": 0, "unknown": 0})
-        self.assertIn("by cap 0, by dispute 0, by shadow 0, by cycle 1, by operator 0, unknown 0",
+                                                     "cycle": 1, "unchecked": 0, "operator": 0,
+                                                     "unknown": 0})
+        self.assertIn("by cap 0, by dispute 0, by shadow 0, by cycle 1, by unchecked 0, by operator 0, unknown 0",
                       stats.report_text(data))
 
     def turn(self, pr, seat, created, launched=True, repo=REPO):

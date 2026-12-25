@@ -623,12 +623,13 @@ Escalations are counted apart from rulings. One escalation is one adjudicator tu
 spent cap or `escalate` started it, dated when it was committed; a redelivered breach is the same
 turn, and a re-breach at a new head is a new one. `ruled` means it has a ruling (at any time),
 `awaiting` that it has none yet. A breach with no adjudicator configured has no turn and counts
-from its marker. Who asked (`by cap`, `by dispute`, `by shadow`, `by cycle`, `by operator`) comes
+from its marker. Who asked (`by cap`, `by dispute`, `by shadow`, `by cycle`, `by unchecked`, `by operator`) comes
 from the breach marker, which keeps only each PR's latest head: an older escalation, or one whose
 marker is gone, reads `unknown`. A marker with no `escalated` record is the spent cap; otherwise
 `escalated.by` names it: the fixer's dispute (`dispute`), the shadow review requesting changes at an
 approved head (`shadow`), the fixer gate parking a PR whose blocking finding asks for the PR's own
-work (`cycle`) or `escalate` (`operator`, which is also what an unrecognised `by` reads).
+work (`cycle`) or whose verdict leaves open only what the reviewer could not check (`unchecked`), or
+`escalate` (`operator`, which is also what an unrecognised `by` reads).
 
 Issue fixes: the cohort is the issue-fix writes recorded in the window, so a PR opened last week
 and merged this week stays in last week's cohort, and its outcome is read from GitHub (as the
@@ -690,7 +691,7 @@ checked merge is not read again. A later submission is therefore recorded only w
 marked the merge checked first (the watchdog not running in between) and the PR is still within
 the 7 days and the 30 listed. The report lists them by the day of the merge,
 with a count per model and per category of the findings still open (each blocking finding carries one of
-`correctness`, `test`, `requirement`, `docs`, `security` or `other`, tagged by the reviewer as
+`correctness`, `test`, `requirement`, `docs`, `security`, `unchecked` or `other`, tagged by the reviewer as
 `F1 [test]: …`). Nothing changes behaviour. Not recorded yet: a dismissed review, a reversed
 ruling, or a reverted fixer push (so zero is not zero overrides). Detection needs the watchdog
 running; a merge it never saw within the window (host off, or more than 30 PRs updated since) is
