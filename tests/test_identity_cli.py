@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_app_cli as app_cli  # noqa: E402
 import test_token_file_settings as tfs  # noqa: E402
 from diaktoros import gh  # noqa: E402
+from diaktoros.cli import common as cli_common  # noqa: E402
 
 BOT_REV, BOT_FIX, BOT_READ = "acme-reviewer[bot]", "acme-fixer[bot]", "acme-reader[bot]"
 
@@ -45,6 +46,21 @@ class Identity(app_cli.Base):
         self.assertIn(f"reviewer: {tfs.REV} → {BOT_REV} (App 5416187", out)
         self.assertIn("hermes dk protect --loop widgets", out)       # the merge check is on now
         self.assert_no_leak()
+
+    def test_no_uninstall_begins_while_an_identity_is_moved(self):
+        # #3407: `identity` holds the host's install lock, the one `uninstall` runs inside.
+        import test_set_if_config as lock
+        real, said = cli_common._write_config, []
+
+        def then_an_uninstall_tries(*args, **kwargs):
+            said.append(lock.other("pass").communicate(timeout=30)[0])
+            return real(*args, **kwargs)
+        with mock.patch.object(cli_common, "_write_config", side_effect=then_an_uninstall_tries):
+            rc, out = self.identity("--seat", "reviewer", "--app", f"{BOT_REV}=5416187:{self.key('rev')}")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(said, ["busy\n"], "an uninstall began inside the change")
+        self.assertEqual(self.loop_json()["seats"]["reviewer"]["login"], BOT_REV)
+        self.assertEqual(lock.other("pass").communicate(timeout=30)[0], "held\n")
 
     def test_the_fixer_and_the_reader_move_and_back_to_a_pat(self):
         rc, out = self.identity("--seat", "fixer", "--app", f"{BOT_FIX}=7:{self.key('fix')}")

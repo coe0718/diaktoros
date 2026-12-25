@@ -9,6 +9,7 @@ to be named below. tests/test_set_if_config.py has the adjudication change's own
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import argparse
 import importlib
+import json
 import pathlib
 import re
 import sys
@@ -18,7 +19,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from diaktoros import cli, config  # noqa: E402
 from diaktoros.cli import common as cli_common  # noqa: E402
-from diaktoros.cli import host_lock  # noqa: E402
+from diaktoros.cli import host_lock, setup_command  # noqa: E402
 from diaktoros.config import install_marker  # noqa: E402
 import test_gate_shims as tgs  # noqa: E402
 import test_set_if_config as bound  # noqa: E402
@@ -97,7 +98,7 @@ class Held(tgs.Base):
         changes = (("set", "--loop", "widgets", "--cap", "7"),
                    ("fixer-push", "--loop", "widgets", "--enable", "--acknowledge-pr-race"),
                    ("identity", "--loop", "widgets", "--seat", "reviewer", "--pat", "x=/nope"),
-                   ("apply", "--loop", "widgets"), TRIAGE)
+                   ("apply", "--loop", "widgets"), TRIAGE, ("migrate",))
         for argv in changes:
             with self.subTest(verb=argv[0]), patch.object(install_marker, "TRIES", 1):
                 rc, out = self.run_cli(list(argv), settings={"cap": 9})
@@ -158,6 +159,47 @@ class AddFixer(adds.AddFixer):
             rc, out = self.add()
         self.assertEqual(rc, 0, out)
         self.assertEqual(said, ["busy\n"], "an uninstall began inside the change")
+
+    def test_a_loop_taken_back_while_the_question_was_read_is_refused_not_a_crash(self):
+        # Review F1: the lock is held from the write, not from the question. An uninstall that
+        # finished in between left no config, and the add raised FileNotFoundError.
+        from diaktoros.cli import setup_add_fixer
+        lid, real = adds.base.LOOP_ID, setup_add_fixer._agree
+        file, gone = config.config_dir() / f"{lid}.json", []
+
+        def then_taken_back(*args, **kwargs):
+            gone.append(setup_command._verb("uninstall", "--loop", lid))     # the real uninstall
+            return real(*args, **kwargs)
+        with patch.object(setup_add_fixer, "_agree", side_effect=then_taken_back):
+            rc, out = self.add()
+        self.assertEqual((gone, file.exists()), ([0], False), out)
+        self.assertEqual(rc, 2, out)
+        self.assertIn(f"[{lid}] is no longer installed: it was taken back while this was being "
+                      "confirmed. Nothing was added", out)
+        self.assertNotIn("Traceback", out)
+        self.assertFalse(file.exists(), "the add wrote a config for a loop that was removed")
+
+
+class FixerPush(tgs.Base):
+    def test_fixer_push_and_an_uninstall_keep_each_other_out(self):
+        self.install("acme/widgets")
+        file = config.config_dir() / "widgets.json"
+        real, said = cli_common._write_config_locked, []
+
+        def then_an_uninstall_tries(*args, **kwargs):
+            said.append(bound.other("pass").communicate(timeout=30)[0])
+            return real(*args, **kwargs)
+        for switch, on in ((("--enable", "--acknowledge-pr-race"), True), (("--disable",), False)):
+            with self.subTest(switch=switch[0]):
+                said.clear()
+                with patch.object(cli_common, "_write_config_locked",
+                                  side_effect=then_an_uninstall_tries):
+                    rc, out = self.run_cli(["fixer-push", "--loop", "widgets", *switch])
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(said, ["busy\n"], "an uninstall began inside the change")
+                self.assertIs(config.unattended_fixer_push_enabled(config.load_id("widgets")), on)
+                self.assertEqual(json.loads(file.read_bytes())["id"], "widgets")
+                self.assertEqual(bound.other("pass").communicate(timeout=30)[0], "held\n")
 
 
 if __name__ == "__main__":
