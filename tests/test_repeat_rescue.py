@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import contextlib
+import io
 import json
 import sqlite3
 import time
@@ -12,6 +13,7 @@ from unittest import mock
 
 import test_fix_rescue as tfr
 import test_fixer_gating as fg  # noqa: E402
+from test_fixer_gating import gate_fixer  # noqa: E402
 from diaktoros import config, escalate_pending, findings, gate, gh, unstick, util  # noqa: E402
 from diaktoros import explain, watch_sweep_ingress  # noqa: E402
 from diaktoros.run_supervisor import turn_prompts  # noqa: E402
@@ -44,6 +46,8 @@ class Rescue(tfr.SweepQueuesIt):
         return entry
 
     def configure(self, author="fixer", **more):
+        """``cap=2``: at the verdict cap, with an earlier verdict at another head before it."""
+        self.before = [{**asked(minutes=120), "id": 4, "commit_id": "b" * 40}] * (more.get("cap") == 2)
         path = config.config_dir() / "one.json"
         path.write_text(json.dumps({**json.loads(path.read_text()), "adjudicator":
                                     {"route": "one-breach"}, "review_only": ["opus"], **more}))
@@ -53,7 +57,7 @@ class Rescue(tfr.SweepQueuesIt):
 
     def swept(self, review, grace_s=None):
         with mock.patch.dict(fg.LIVE, self.live):
-            return self.sweep_fix([review], grace_s=grace_s)
+            return self.sweep_fix([*self.before, review], grace_s=grace_s)
 
     def assert_parked(self):
         marker = self.st.breach_get(7)
@@ -115,7 +119,7 @@ class Rescue(tfr.SweepQueuesIt):
 
     def explained(self):
         return explain.explain(self.loop, self.st, 7, {
-            "pr": self.live, "reviews": [asked()], "armed": True, "read_at": time.time()})
+            "pr": self.live, "reviews": [*self.before, asked()], "armed": True, "read_at": time.time()})
 
     def test_a_verdict_already_ruled_on_is_not_sent_again_after_a_base_merge(self):
         """Unfinished work is the fixer's to do, or the author's. Any other ruling, one that lets
@@ -141,6 +145,38 @@ class Rescue(tfr.SweepQueuesIt):
                     self.assertEqual(self.st.breach_get(7)["head"], tfr.OLD)     # not asked again
                     with contextlib.closing(sqlite3.connect(self.db)) as con, con:
                         con.execute("DELETE FROM runs")
+
+    def delivered(self, review):
+        """``review``'s event through the real fixer gate; what it said."""
+        payload = {"action": "submitted", "repository": {"full_name": fg.REPO},
+                   "pull_request": self.live, "review": review}
+        with mock.patch.object(gate_fixer.sys, "stdin", io.StringIO(json.dumps(payload))), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()) as err, \
+                mock.patch.object(gate, "fetch_reviews", return_value=[*self.before, review]), \
+                mock.patch.object(gate, "drain_seat"), \
+                mock.patch.object(gate, "enqueue_isolated") as enqueue, \
+                self.assertRaises(SystemExit):
+            gate_fixer.main()
+        enqueue.assert_not_called()
+        return err.getvalue()
+
+    def test_a_ruling_left_to_a_person_stands_at_the_verdict_cap_too(self):
+        """The cap asks for no second ruling on the same verdict: not the sweep, not ``unstick``,
+        not the gate, and ``explain`` says whose move it is (as #3401 F4 found there)."""
+        for author in ("fixer", "Opus"):
+            with self.subTest(author=author):
+                self.configure(author, cap=2)
+                self.ruling("ACCEPT")
+                self.arm()
+                self.swept(asked())
+                out = self.unstick([*self.before, asked()], pr=self.live)["lines"][0]
+                self.assertIn("the decision is a person's", out)
+                self.assertIn("the decision is a person's", self.delivered(asked()))
+                self.assertIn("your decision: the adjudicator ruled ACCEPT",
+                              self.explained()["next"]["action"])
+                self.assertEqual((self.st.breach_get(7)["head"], self.queued), (tfr.OLD, []))
+                self.wake.assert_not_called()
 
     def test_a_base_merge_is_no_fix(self):
         """The verdict carried to the merged head counts at its own."""

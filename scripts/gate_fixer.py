@@ -111,6 +111,18 @@ def _escalate_instead(loop: dict, st, number: int, pr_head: str, prior: int, pr:
             "accepted")
 
 
+def _settled_already(loop: dict, st, number: int, pr_head: str, review: dict) -> None:
+    """Silence when a verdict that goes to a ruling has had it, at a head before a base merge: what
+    to do about it is a person's, at the verdict cap too (review of #3401, F3 and F4). An operator
+    who asked for another ruling (#1246) still gets it."""
+    if escalate_pending.get(st, number) or not ruling_rescue.owed(loop, st, number, pr_head, review):
+        return
+    ruled = ruling_rescue.settled(loop, number, review)
+    if ruled:
+        silence(f"#{number} @ {pr_head[:7]}: the adjudicator ruled {ruled['verdict']} on this "
+                f"verdict at head {ruled['head'][:7]} — the decision is a person's", "accepted")
+
+
 def _repeated_instead(loop: dict, st, number: int, pr_head: str, prior: int,
                       review: dict) -> None:
     """A ruling for a verdict that keeps a finding open after ``finding_fix_cap`` fixes (#3399),
@@ -120,10 +132,6 @@ def _repeated_instead(loop: dict, st, number: int, pr_head: str, prior: int,
     if not found:
         return
     if ruling_rescue.ruled(loop, number, review):
-        ruling = ruling_rescue.settled(loop, number, review)
-        if ruling:
-            silence(f"#{number} @ {pr_head[:7]}: the adjudicator ruled {ruling['verdict']} on this "
-                    f"verdict at head {ruling['head'][:7]} — the decision is a person's", "accepted")
         return                       # unfinished work: the fixer's, or the author's, to do
     why = found[1]
     outcome = ruling_rescue.park(loop, st, number, pr_head, prior + 1, *found)
@@ -510,6 +518,7 @@ def _decide(loop: dict, st, payload: dict) -> None:
         log(f"released reviewer seat for {key}")
     gate.drain_seat(loop, "reviewer")
 
+    _settled_already(loop, st, number, pr_head, review)
     if review_only:
         _repeated_instead(loop, st, number, pr_head, prior, review)
         _return_to_author(loop, st, number, pr_head, prior, review, author)

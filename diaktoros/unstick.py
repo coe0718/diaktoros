@@ -133,15 +133,15 @@ def _owed(loop: dict, st, number: int, head: str, pr: dict, reviews: list, lates
                                         and gate.breach_delivery_status(marker, head)):
         return 1, (f"{at}: parked for a ruling — the adjudicator's; `hermes dk explain --loop "
                    f"{loop['id']} --pr {number}` follows it")
+    found = ruling_rescue.owed(loop, st, number, head, latest) if state == "CHANGES_REQUESTED" else None
+    ruled = ruling_rescue.settled(loop, number, latest) if found else None
+    if ruled:                                       # at the cap too (review of #3401, F4)
+        return 1, (f"{at}: the adjudicator ruled {ruled['verdict']} on this change request at head "
+                   f"{ruled['head'][:7]} — the decision is a person's")
     if not review_only and spent >= cap:
         return 1, (f"{at}: {spent}/{cap} verdicts spent — `hermes dk escalate --loop "
                    f"{loop['id']} --pr {number}` sends it for a ruling")
     if state == "CHANGES_REQUESTED":
-        found = ruling_rescue.owed(loop, st, number, head, latest)
-        ruled = ruling_rescue.settled(loop, number, latest) if found else None
-        if ruled:
-            return 1, (f"{at}: the adjudicator ruled {ruled['verdict']} on this change request at "
-                       f"head {ruled['head'][:7]} — the decision is a person's")
         if (found and not ruling_rescue.ruled(loop, number, latest)
                 and not _live_at(loop, number, head, "fixer")):
             return RULING, (spent, *found)

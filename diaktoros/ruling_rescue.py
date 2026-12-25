@@ -61,17 +61,22 @@ def settled(loop: dict, number: int, review: dict) -> dict | None:
         return row
 
 
-def swept(sweep, number: int, head: str, rounds: int, review: dict, wait_min: float) -> str | None:
+def swept(sweep, number: int, head: str, rounds: int, review: dict, wait_min: float,
+          capped: bool = False) -> str | None:
     """The sweep's look at a change request at ``head`` that nothing is parked for. None when it
     is owed no ruling, or one says the work is unfinished, and the sweep goes on. Else it starts no
-    fix turn: "" when a ruling is asked for now or left it to a person, or GitHub's own event has ``wait_min`` minutes yet
-    to arrive, and otherwise the stall to raise. On a sweep loop the gate asks, never the sweep."""
+    fix turn: "" when a ruling is asked for now or left it to a person, or GitHub's own event has
+    ``wait_min`` minutes yet to arrive, and otherwise the stall to raise. On a sweep loop the gate
+    asks, never the sweep. ``capped``: the verdict cap is spent too, so a ruling still to be asked
+    for is the cap's."""
     from . import watch_sweep_ingress
     loop, found = sweep.loop, owed(sweep.loop, sweep.st, number, head, review)
     if found is None:
         return None
     if ruled(loop, number, review):
         return "" if settled(loop, number, review) else None
+    if capped:
+        return None
     seen = sweep.current_heads[str(number)].get("first_seen_at")
     seen = seen if seen is not None else watch_mode.valid_clock(sweep.watch.get("armed_since"),
                                                                 sweep.now)
