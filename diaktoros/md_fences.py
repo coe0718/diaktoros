@@ -132,7 +132,7 @@ def visible(text: str) -> str:
             at = stop
             continue
         if token.group()[0] == "`":                     # a code span: kept as it is
-            close = re.compile(rf"(?<!`){token.group()}(?!`)").search(text, stop)
+            close = re.compile(rf"(?<![`]){token.group()}(?![`])").search(text, stop)
             stop = close.end() if close else stop
         out.append(text[at:stop])
         at = stop

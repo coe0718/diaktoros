@@ -228,7 +228,13 @@ jobs:
         if: matrix.hermes == 'main'
         run: cd hermes && uv sync --frozen --no-dev --no-install-project
       - name: Scan the plugin as `hermes plugins install` would
-        run: ${{ matrix.hermes == 'main' && 'hermes/.venv/bin/python' || 'python' }} plugin/.github/scripts/plugin_guard.py hermes plugin
+        if: matrix.hermes == 'pinned'
+        run: python plugin/.github/scripts/plugin_guard.py hermes plugin
+      # On Hermes main the high findings, which are what make the verdict "caution", must also be
+      # exactly the ones read and listed with a reason in catalog/scan-reviewed.json (#3375).
+      - name: Scan the plugin as `hermes plugins install` would, and check the reviewed list
+        if: matrix.hermes == 'main'
+        run: hermes/.venv/bin/python plugin/.github/scripts/plugin_guard.py hermes plugin --reviewed plugin/catalog/scan-reviewed.json
       # A green scan proves nothing unless the scanner could have gone red: the line that blocked
       # every install (#3374) must still be blocked by this Hermes, and its replacement must not be.
       - name: The scanner still blocks the line that blocked installs

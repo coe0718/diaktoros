@@ -163,7 +163,22 @@ def steps(name: str) -> list[list[str]]:
 SCANNER = '''PLUGIN_SCANNER_VERSION = "fixture"
 class Result:
     verdict, findings = "safe", []
-def scan_plugin(path, source=None):
+class Finding:
+    severity = "high"
+    def __init__(self, item, line): self.pattern_id, self.file, self.line = item["pattern_id"], item["file"], line
+def scan_plugin(path, source=None, reviewed=()):   # finds what the plugin's own reviewed list names
+    import json, sys
+    if reviewed:                                 # the catalog's reviewed findings leave the verdict
+        Result.findings = []
+        return Result()
+    sys.path.insert(0, str(path / ".github/scripts"))
+    from plugin_guard import context
+    Result.findings = []
+    for item in json.loads((path / "catalog/scan-reviewed.json").read_text()):
+        text = (path / item["file"]).read_text()
+        line = next(n for n in range(1, len(text.splitlines()) + 1)
+                    if context(text, item["file"], n)[::2] == (item["context_sha256"], item["offset"]))
+        Result.findings.append(Finding(item, line))
     return Result()
 def format_scan_report(result):
     return "fixture report"
@@ -175,6 +190,8 @@ SHIM_HERMES = {      # Hermes main: tools/plugin_guard.py forwards into hermes_a
     "tools/plugin_guard.py": "from hermes_agent.scan import *  # noqa\n",
     "hermes_agent/__init__.py": "",
     "hermes_agent/scan.py": "import locked_dep_fixture  # noqa: F401  a uv.lock dependency\n" + SCANNER,
+    "hermes_cli/__init__.py": "",                # Hermes's catalog loader, which the block is tried with
+    "hermes_cli/plugin_catalog.py": "def _reviewed_scan_findings(raw, label):\n    return tuple(raw)\n",
 }
 SELF_CONTAINED_HERMES = {"tools/__init__.py": "", "tools/plugin_guard.py": SCANNER}   # the pinned Hermes
 
@@ -216,7 +233,7 @@ class PluginGuard(unittest.TestCase):
                     (venv / "python").chmod(0o755)
                 elif "plugin_guard.py" in run:
                     argv = shlex.split(render(run, context))
-                    ran.append(f"scan with {argv[0]}")
+                    ran.append(f"scan with {' '.join([argv[0], *argv[4:]])}".rstrip())
                     argv[0] = sys.executable if argv[0] == "python" else str(work / argv[0])
                     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "GITHUB_STEP_SUMMARY")}
                     done = subprocess.run(argv, cwd=work, env=env, capture_output=True, text=True, timeout=60)
@@ -229,9 +246,12 @@ class PluginGuard(unittest.TestCase):
         for event in EVERY_PR + SCHEDULED:
             with self.subTest(event=event):
                 code, output, ran = self.run_leg("main", event, SHIM_HERMES)
-                self.assertEqual(ran, ["hermes@main", "uv sync", "scan with hermes/.venv/bin/python"])
+                self.assertEqual(ran, ["hermes@main", "uv sync", "scan with hermes/.venv/bin/python "
+                                       "--reviewed plugin/catalog/scan-reviewed.json"])
                 self.assertEqual(code, 0, output)
                 self.assertIn("fixture report", output)
+                self.assertIn("Every high finding is on the reviewed list", output)
+                self.assertIn("with them this tree scans **safe**", output)
 
     def test_the_pinned_leg_still_scans_the_pin_on_the_plain_interpreter(self):
         for event in EVERY_PR + SCHEDULED:
