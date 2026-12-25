@@ -19,6 +19,7 @@ from .. import (
 )
 from ..gate import shims as gate_shims
 from . import common as cli_common
+from . import host_lock
 from . import merge_check_off, route_sync, set_host_notice
 from ..config import credentials
 from ..config import ingress, settings_form
@@ -38,6 +39,7 @@ def _shim_refusal(exc: OSError) -> str:
             "re-run `apply --watchdog-shim`")
 
 
+@host_lock.exclusive
 def cmd_apply(args) -> int:
     """``apply``, then the explicit extras it was asked for (``--hooks``, ``--watchdog-shim``),
     after the routes are what the config says — their URLs are what the hooks must post to."""
