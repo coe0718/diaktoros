@@ -3,6 +3,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import pathlib
 
 from .. import (
@@ -16,8 +17,7 @@ from .. import (
 from ..gate import shims as gate_shims
 from ..doctor import hook_checks, seat_checks
 from . import common as cli_common
-from . import host_lock
-from . import route_sync
+from . import route_sync, triage_bound
 from ..config import credentials, lists
 
 
@@ -144,20 +144,26 @@ def _off_refusal(loop: dict, given: list[str]) -> str:
                "LOGIN` (#1222)" if "--maintainer" in given else ""))
 
 
-def _install_route(updated: dict, name: str, path) -> bool:
+def _install_route(updated: dict, name: str, path, held: bool = False) -> bool:
     """Write the config and the triage route, and record the route, under the loop's rebind lock
     (#1419); on any failure put the config and the route back, as read under that lock (#2996
-    F5). False when it failed (said)."""
-    with route_rebind.rebinding(updated):
+    F5). False when it failed (said).
+
+    The lock every config write takes is held from the read of what a rollback restores to the
+    end of that rollback, as ``set`` holds it to add an adjudicator: let go after the write, a
+    config change that landed before a route failure would be put back with the rest and lost.
+    ``held``: the caller holds it already (a bound run, ``triage_bound``)."""
+    with route_rebind.rebinding(updated), \
+            (contextlib.nullcontext() if held else config.push_policy_lock()):
         previous_config, previous_route = path.read_bytes(), routes.route(name)
         try:
-            cli_common._write_config(updated)
+            cli_common._write_config_locked(updated)
             cli_common._install_routes(updated, roles=("triage",))
             route_intent.record_live(updated, [name])
         except Exception as exc:
             try:
                 routes.restore_entries({name: previous_route})
-                cli_common._restore_config(path, previous_config)
+                cli_common._restore_config_locked(path, previous_config)
             except Exception as rollback_exc:
                 print(f"ROLLBACK FAILED: {rollback_exc} — inspect {path} and route {name}")
                 return False
@@ -166,12 +172,22 @@ def _install_route(updated: dict, name: str, path) -> bool:
     return True
 
 
+def _loaded(args) -> dict | None:
+    """The loop this run is about: a bound run's is the one that was shown (``triage_bound``),
+    any other loads it. ``None`` when it does not load (said)."""
+    try:
+        return triage_bound.shown(args) or config.load_id(args.loop)
+    except config.ConfigError as exc:
+        print(f"no such loop: {exc}")
+        return None
+
+
 def _shows(args) -> bool:
     """A ``triage`` run that changes nothing: a dry run, or no flag at all."""
     return bool(args.dry_run) or not (args.enable or args.disable or _triage_change_flags(args))
 
 
-@host_lock.exclusive(reads=_shows)
+@triage_bound.command(reads=_shows)
 def cmd_triage(args) -> int:
     """Turn issue triage (#213) on or off for one loop, or show it.
 
@@ -180,10 +196,8 @@ def cmd_triage(args) -> int:
     removes the route and shim, and with ``--admin-token`` the hook. Everything is validated
     before the first write, and a failed route write puts the config back.
     """
-    try:
-        loop = config.load_id(args.loop)
-    except config.ConfigError as exc:
-        print(f"no such loop: {exc}")
+    loop = _loaded(args)
+    if loop is None:
         return 2
     if not (args.enable or args.disable):
         given = _triage_change_flags(args)
@@ -328,7 +342,7 @@ def cmd_triage(args) -> int:
               "shim" + hook_note + "; nothing written")
         return 0
     name = updated["triage"]["route"]
-    if not _install_route(updated, name, path):
+    if not _install_route(updated, name, path, triage_bound.held(args)):
         return 2
     print(f"  route written: {name}")
     shims_ok = cli_common._install_shims(updated)
@@ -408,4 +422,5 @@ def add_triage(sub) -> None:  # noqa: ANN001
                              "with admin:repo_hook or repo, or a GitHub App with Webhooks: Read "
                              "and write")
     triage.add_argument("--dry-run", action="store_true", help="show the change, write nothing")
+    triage_bound.add(triage)
     triage.set_defaults(func=cmd_triage)

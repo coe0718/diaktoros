@@ -1654,6 +1654,7 @@ changing an already installed route.
 | `--auto-fix-daily` | `AUTO_FIX_DAILY` |  | at most this many automatic issue fixes per day (0 = the default, 25) |
 | `--admin-token` | `ADMIN_TOKEN` |  | login whose credential can create or delete repo hooks: a token with admin:repo_hook or repo, or a GitHub App with Webhooks: Read and write |
 | `--dry-run` |  |  | show the change, write nothing |
+| `--if-config` | `SHA256` |  | change the loop only if its config file is exactly the one with this SHA-256, else refuse. `hermes dk start` passes this |
 <!-- /flags -->
 
 ---
