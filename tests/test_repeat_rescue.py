@@ -15,7 +15,7 @@ import test_fix_rescue as tfr
 import test_fixer_gating as fg  # noqa: E402
 from test_fixer_gating import gate_fixer  # noqa: E402
 from diaktoros import config, escalate_pending, findings, gate, gh, unstick, util  # noqa: E402
-from diaktoros import explain, watch_sweep_ingress  # noqa: E402
+from diaktoros import explain, ready, watch_sweep_ingress  # noqa: E402
 from diaktoros.run_supervisor import turn_prompts  # noqa: E402
 
 RAISED = "F1 [correctness]: src/a.py:3: two lines alike in one function\n"
@@ -211,6 +211,40 @@ class Rescue(tfr.SweepQueuesIt):
         self.arm()
         self.swept({**asked(), "commit_id": tfr.OLD})       # the second verdict: one fix
         self.assertEqual((self.st.breach_get(7), self.queued), ({}, [(7, fg.HEAD)]))
+
+    def test_a_live_fixer_turn_ends_first_and_unstick_and_explain_say_so(self):
+        for author, cap in EACH[::2]:
+            with self.subTest(cap=cap):
+                self.configure(author, cap=cap)
+                with mock.patch.object(unstick, "_live_at", return_value="running"):
+                    out = self.unstick([*self.before, asked()], pr=self.live)
+                self.assertIn("a fixer turn is already running here — the ruling is asked for once "
+                              "it ends", out["lines"][0])
+                self.assertEqual((out["code"], self.st.breach_get(7)), (1, {}))
+                self.st.inflight(f"fix:7:{fg.HEAD}", record=True)
+                self.assertIn("once the fixer turn at this head ends, the next armed watchdog sweep",
+                              self.explained()["next"]["action"])
+                self.st.inflight_clear(f"fix:7:{fg.HEAD}")
+
+    def test_an_operators_pending_ask_hides_no_reason_at_the_cap(self):
+        """The sweep, ``unstick`` and the gate take it as this ruling (the cap's would say only
+        that the verdicts are spent)."""
+        self.configure(cap=2)
+        escalate_pending.record(self.st, 7, reason="stuck", head=fg.HEAD)
+        self.assertIn("F1 is still open after 2 fixes", self.delivered(asked()))
+        self.assertEqual(self.st.breach_get(7)["escalated"]["by"], "repeat")
+        self.assertIsNone(escalate_pending.get(self.st, 7))
+
+    def test_ready_asks_the_author_for_no_push(self):
+        """A review-only PR at its cap: its verdict waits for a ruling, not for a new head."""
+        self.configure("Opus", cap=2)
+        said = ready._changes_requested(self.loop, self.st, self.live, fg.HEAD, [*self.before, asked()])
+        self.assertIn("(2 of 2 verdicts)", said)
+        self.assertNotIn("pushes a new head", said)
+        fix = [*self.before, asked("F1: open — x\nF2 [test]: src/a.py:1: none\n")]
+        self.st.findings_put(7, {})
+        self.assertIn("the author pushes a new head first",
+                      ready._changes_requested(self.loop, self.st, self.live, fg.HEAD, fix))
 
     def test_an_operators_pending_request_is_this_ruling(self):
         self.configure("Opus")

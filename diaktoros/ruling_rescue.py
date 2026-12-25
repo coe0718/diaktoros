@@ -61,6 +61,13 @@ def settled(loop: dict, number: int, review: dict) -> dict | None:
         return row
 
 
+def answers(loop: dict, st, number: int, head: str, review: dict) -> bool:
+    """Whether a ruling answers the change request ``review``, not a fix or a push: one is owed, or
+    was given and left it to a person (``settled``). At any verdict count, marker or none."""
+    return owed(loop, st, number, head, review) is not None and (
+        not ruled(loop, number, review) or settled(loop, number, review) is not None)
+
+
 def swept(sweep, number: int, head: str, rounds: int, review: dict, wait_min: float) -> str | None:
     """The sweep's look at a change request at ``head`` that nothing is parked for. None when it
     is owed no ruling, or one says the work is unfinished, and the sweep goes on. Else it starts no

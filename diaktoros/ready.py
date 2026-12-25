@@ -270,14 +270,18 @@ def _not_approved(loop: dict, st, number: int, head: str, reviews: list, author:
 
 def _changes_requested(loop: dict, st, pr: dict, head: str, reviews: list) -> str:
     """A change request at the head, with the budget ``explain`` counts (#1245), a review-only
-    PR's spent cap (#2622 review, F2) and the fixer's turn answering it (#753)."""
+    PR's spent cap (#2622 review, F2) and the fixer's turn answering it (#753). One a ruling
+    answers (#3398, #3399) waits for no push, so it names no cap."""
+    from . import ruling_rescue
     number = pr.get("number")
     author = str((pr.get("user") or {}).get("login") or "").lower()
+    latest = gate.latest_effective_review_at_head(reviews, loop, head) or {}
     return _with_turn(loop, number, head, "fixer",
                       f"changes requested at head {head[:7]} "
                       f"({len(gate.verdicts(reviews, loop))} of "
                       f"{ruled_round.cap(loop, number, head)} verdicts)"
-                      + _cap_reached(loop, st, number, head, reviews, author, pr, push_first=True))
+                      + ("" if ruling_rescue.answers(loop, st, number, head, latest) else
+                         _cap_reached(loop, st, number, head, reviews, author, pr, push_first=True)))
 
 
 def _cap_reached(loop: dict, st, number: int, head: str, reviews: list, author: str, pr,

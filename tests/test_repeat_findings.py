@@ -159,11 +159,20 @@ class Gate(te.Base):
             with self.subTest(name):
                 body = (f"F1 [correctness]: a.py:3: dup\nEvidence:\n{code}\nthe deciding line\n\n"
                         "F3 [test]: a.py:4: none\nits own\nNot verified: the live run\nREQUEST_CHANGES\n")
+                self.assertEqual(findings.check({"repo": "o/r"}, {}, 7, HEAD, body), "")
                 entry = findings.apply({}, HEAD, body)["findings"]
+                self.assertEqual(list(entry), ["F1", "F3"])
                 text = entry["F1"]["rounds"][0]["text"]
                 self.assertTrue(text.endswith(code + "\nthe deciding line"), text)
                 self.assertEqual(entry["F3"]["rounds"][0]["text"],
                                  "[test]: a.py:4: none\nits own")
+
+    def test_a_finding_after_a_block_that_never_closes_is_still_one(self):
+        """Nothing tells where its code ends, so no finding is lost to it."""
+        for opened in ("```", "<!-- note", "~~~~"):
+            with self.subTest(opened):
+                body = f"F1: a.py:3: dup\n{opened}\noutput\nF2: a.py:9: leak\n"
+                self.assertEqual([fid for fid, _, _ in findings.parse(body)], ["F1", "F2"])
 
     def test_the_brief_has_what_a_second_review_of_a_head_says(self):
         rounds = (*TWICE, (HEAD, "F1: open — two modules alike\n"))

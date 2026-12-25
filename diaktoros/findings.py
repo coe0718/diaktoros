@@ -44,13 +44,28 @@ _BARE_STATUS = re.compile(r"^[\s:*\-–—]*" + _TAG + rf"({_WORDS})" + r"(?:\*\
                           re.IGNORECASE)
 
 
+def _shown(body: str) -> list[str]:
+    """The body's lines as Markdown shows them (``md_fences.unfenced``: code is ""), or as they are
+    when a fence or comment never closes: nothing then tells where the review's own text goes on."""
+    lines = body.splitlines()
+    *shown, last = md_fences.unfenced([*lines, "."])
+    return shown if last else lines
+
+
+def prose(body: str) -> list[str]:
+    """The body's lines, each line of code ``""``. Output a review shows may say ``F2: open``, and
+    states nothing: whoever looks for a finding looks here, so the broker's checks and the record
+    agree on what is one (review of #3402, F5). A line in other HTML is as it is."""
+    return [line if seen.strip() else "" for line, seen in zip(body.splitlines(), _shown(body), strict=True)]
+
+
 def parse(body: str, known=()) -> list[tuple[str, str, str]]:
     """``(id, kind, rest)`` per finding line; kind is a state word or ``new``.
 
     A line is a state when its id is in ``known``, or when the state word is the whole line
-    (plus an optional reason); otherwise it is a new finding."""
+    (plus an optional reason); otherwise it is a new finding. Code holds none (``prose``)."""
     out = []
-    for line in body.splitlines():
+    for line in prose(body):
         found = _LINE.match(line)
         if found:
             status = (_STATUS if found.group(1) in known else _BARE_STATUS).match(found.group(2))
@@ -315,18 +330,14 @@ def whole(body: str) -> list[str]:
     follow it, up to the next finding or section: a paragraph of evidence is the finding's too.
     So is fenced code, whatever its lines look like: output that says ``Not verified:`` or ``F2:``
     is no section, and no end of the finding that shows it (review of #3402, F3)."""
-    out, at = [], None                            # at: whose text the lines are
-    lines = body.splitlines()
-    for line, shown in zip(lines, md_fences.unfenced(lines), strict=True):    # shown: "" in code
-        found = _LINE.match(line)
+    out, inside = [], False
+    for line, text, seen in zip(body.splitlines(), prose(body), _shown(body), strict=True):
+        found = _LINE.match(text)
         if found:
             out.append(found.group(2).strip())
-        if found and (at is None or _LINE.match(shown)):
-            at = len(out) - 1
-        elif at is not None:
-            at = None if _AFTER.match(shown) else at
-            if at is not None:
-                out[at] += "\n" + line.rstrip()
+        inside = bool(found) or (inside and not _AFTER.match(seen))
+        if inside and not found:
+            out[-1] += "\n" + line.rstrip()
     return [text.strip() for text in out]
 
 

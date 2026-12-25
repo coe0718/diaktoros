@@ -292,7 +292,8 @@ case is real, but nobody asks whether the one that is left matters. So when a ve
 finding still open after `finding_fix_cap` fixes (default 2, `0` = off), the PR goes to the
 adjudicator at that verdict (`by: repeat`) instead of back to the fixer or the author, a
 `review_only` author's PR included. If GitHub never delivers the verdict, the sweep or `unstick`
-sends it there. The ruling's brief has the finding's text from every round, and
+sends it there. The ruling's brief has the finding's text from every round, with
+any output it shows (a line in a code block never counts as a finding of its own), and
 asks one thing: does the case that is left block the PR, should it be filed as an issue, or can it
 be dropped?
 

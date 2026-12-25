@@ -914,6 +914,8 @@ class CITestsUnit(unittest.TestCase):
                      "test_x passes, but authorize cannot run without a token here",
                      "test_x ok; publish cannot run when the cache is down here"):
             self.assertEqual(ci_tests.refusal(r, "REQUEST_CHANGES", "F1: a.py:1: " + text), "", text)
+        shown = "F1: a.py:1: leak\n```\nF2: test_x could not run it here\n```\n"    # output (#3402 F5)
+        self.assertEqual(ci_tests.refusal(r, "REQUEST_CHANGES", shown), "")
 
     DUP = ("test_auth (a.Security.test_auth) ... skipped no token\n"
            "test_auth (b.UI.test_auth) ... ok\n")
