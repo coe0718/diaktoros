@@ -9,7 +9,8 @@ whose token must be allowed to write issues. It asks three things: a Hermes prof
 loop already uses will do), whose issues, and which labels.
 
 The loop the wizard makes has no webhook, so nothing tells it at once that an issue was opened:
-the sweep that finds its pull requests finds new issues too, once they are a few minutes old.
+the sweep that finds its pull requests finds new issues too, at its first pass after one is a
+few minutes old (and none that is days old: ``triage_sweep``).
 
 What turns triage on is ``hermes dk triage --enable``; this collects the answers and adds no
 second way to do it. It changes a loop only after showing the change and a yes, and the change
@@ -37,6 +38,13 @@ def _by_hand(lid: str, profile: str = "PROFILE", authors=("LOGIN",), labels=("LA
             f"{shlex.quote(profile)} {who} --labels {shlex.quote(','.join(labels))}")
 
 
+def _when(wait: int) -> str:
+    """When a swept loop triages an issue, said as what it is: no promise of a time."""
+    return (f"the loop's sweep takes it up at its first pass after the issue is {wait} minutes "
+            f"old, so later when the sweep is late, and not at all once the issue is over "
+            f"{int(triage_sweep.HORIZON_S // 86400)} days old")
+
+
 def _stop(lid: str) -> int:
     print(f"That is fine: the loop goes on as it is and labels no issues. When you want it: "
           f"`{_by_hand(lid)}`.")
@@ -59,30 +67,41 @@ def _answer(args, ask) -> str:
     return ""
 
 
+def _asked(profile: str, authors: list, labels: list) -> dict:
+    """The triage block ``triage --enable`` saves for these answers and nothing else, less its
+    route: the logins as it saves them (lowercase, once each, sorted) and its own defaults for
+    what this part does not ask, which are what the confirmation says: up to three labels, no
+    comment."""
+    return {"profile": profile, "authors": sorted({login.lower() for login in authors}),
+            "labels": list(labels), "max_labels": 3, "comment": False}
+
+
 def _in_place(lid: str, before: bytes, want: dict) -> tuple[str, str]:
     """After ``triage`` ran: ``(what the loop's triage is, how the loop differs from the one
     this part showed plus the triage it asked for, or "")``. The first is ``"asked"``,
     ``"none"`` (triage is off), ``"other"`` (on, and not as asked) or ``"unknown"`` (the loop
     cannot be read). The verb's exit status alone is not taken for it: a bound ``triage`` is
-    meant to leave triage on or nothing changed, and this reads which, from the loop itself."""
+    meant to leave triage on or nothing changed, and this reads which, from the loop itself.
+
+    ``want`` is the whole block but its route (``_asked``), and the comparison is of the whole
+    block: a setting this part did not ask for, whether it posts a comment or how many labels
+    it may apply among them, is a triage that is not the one asked for. Everything outside the
+    block, the seats too, must be as it was shown."""
     try:
         was, now = json.loads(before), json.loads(as_seen.read(lid))
         block = dict(now.get("triage") or {})
-        seats = lambda loop: {k: v for k, v in loop["seats"].items() if k != "triage"}  # noqa: E731
-        rest = {**now, "triage": {}, "seats": seats(now)}
-        base = {**was, "triage": {}, "seats": seats(was)}
+        rest, base = {**now, "triage": {}}, {**was, "triage": {}}
+        route = block.pop("route", "")
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         return "unknown", f"it cannot be read ({type(exc).__name__})"
-    asked = {key: block.get(key) for key in want} == want and bool(block.get("route"))
-    extra = sorted(key for key in ("login", "fix_label", "auto_fix_labels") if block.get(key))
+    off = sorted(key for key in set(block) | set(want) if block.get(key) != want.get(key))
+    asked = bool(route) and not off
     wrong = [what for what, bad in (
         ("something other than its triage has changed since this part showed it to you",
          rest != base),
-        ("its triage is not the one asked for", bool(block) and not asked),
-        (f"its triage has settings this part did not ask for ({', '.join(extra)})", bool(extra)),
+        (f"its triage is not the one asked for ({', '.join(off)})", bool(route) and bool(off)),
     ) if bad]
-    has = "none" if not block.get("route") else "asked" if asked else "other"
-    return has, ", ".join(wrong)
+    return ("none" if not route else "asked" if asked else "other"), ", ".join(wrong)
 
 
 def _unfinished(code: int, has: str, differs: str, lid: str, name: str, again: str) -> None:
@@ -126,8 +145,7 @@ def offer(args, repo: str, redact, interactive: bool, settings=None,
           f"apply up to three of the labels you name. It needs no new GitHub account: it labels "
           f"as {_line(redact, account)}, the reviewer's account, whose token must be allowed to "
           "write issues (a fine-grained token: Issues, read and write). The loop has no webhook, "
-          f"so an issue is picked up by its sweep once it is about {wait} minutes old, not at "
-          "once.")
+          f"so an issue is not labelled at once: {_when(wait)}.")
     if not _yes("Label new issues too?"):
         return start_finish.declined(args, loop, "triage", "labels on new issues", _PROFILE) \
             if later else (start_declined.said_no(loop, "triage") or _stop(lid))
@@ -152,8 +170,7 @@ def offer(args, repo: str, redact, interactive: bool, settings=None,
         "triage", f"--loop={lid}", "--enable", f"--triage-profile={profile}",
         *[f"--author={login}" for login in authors], f"--labels={','.join(labels)}",
         f"{as_seen.FLAG}={as_seen.digest(seen)}")
-    want = {"profile": profile, "authors": [login.lower() for login in authors], "labels": labels}
-    has, differs = _in_place(lid, seen, want)
+    has, differs = _in_place(lid, seen, _asked(profile, authors, labels))
     if code:
         _unfinished(code, has, differs, lid, name, again)
         return code
@@ -163,8 +180,8 @@ def offer(args, repo: str, redact, interactive: bool, settings=None,
               f"--loop {lid}`.")
         return 1
     held = start_fix_paused.unless_armed(lid, "labels")
-    print(f"\nIssue triage is on: a new issue from {', '.join(authors)} gets its labels once it "
-          f"is about {wait} minutes old. To turn it off: `hermes dk triage --loop {lid} "
+    print(f"\nIssue triage is on for new issues from {', '.join(authors)}: {_when(wait)}. To "
+          f"turn it off: `hermes dk triage --loop {lid} "
           "--disable`. To let a label hand an issue to the fixer: `hermes dk triage --loop "
           f"{lid} --fix-label LABEL --maintainer LOGIN`." + (f" {held}" if held else ""))
     return 0

@@ -198,9 +198,10 @@ It goes one step at a time, asks only what the step in front of it needs, and of
    whose token must be allowed to write issues. It asks three things: a Hermes profile (one
    the loop already uses will do), whose issues, and which labels. Yes runs
    [`triage --enable`](#triage), bound to the loop you were shown (`--if-config`), and reads
-   the loop back. The wizard's loop has no webhook, so a new issue is picked up by its sweep
-   once it is about five minutes old, not at once. Handing an issue to the fixer with a label
-   is not asked here; it is `triage --fix-label LABEL --maintainer LOGIN` when you want it.
+   the loop back. The wizard's loop has no webhook, so a new issue is not labelled at once:
+   the loop's sweep takes it up at its first pass after the issue is five minutes old, later
+   when the sweep is late, and not at all once the issue is over three days old. Handing an
+   issue to the fixer with a label is not asked here; it is `triage --fix-label LABEL --maintainer LOGIN` when you want it.
 
    On a later run each part is offered again: once `hermes dk start` knows the repository, and
    finds no loop there that only reviews, it looks for one that has a fixer and lacks the part,

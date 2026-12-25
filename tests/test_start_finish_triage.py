@@ -18,12 +18,17 @@ import test_start_finish as fin  # noqa: E402
 import commands_doc  # noqa: E402
 from diaktoros import config, wizard_finish, wizard_steps  # noqa: E402
 from diaktoros.cli import as_seen, start_declined, start_finish, start_finish_triage  # noqa: E402
+from diaktoros.config import blocks  # noqa: E402
 
 FIXED, GO = fin.FIXED, fin.GO
 MORE, ON = "Label new issues too? [y/N]:", "Turn issue triage on? [y/N]:"
 PROFILE_Q, WHO_Q, LABELS_Q = ("Hermes profile that reads new issues:",
                               "GitHub logins whose new issues get labels:", "Labels it may apply:")
 YES = ["y", "default", "Owner, @second", "bug, good first issue", "y"]
+# Review P2: said as what it is. An issue becomes eligible then; the sweep can be late, and one
+# that is days old is not taken up.
+WHEN = ("the loop's sweep takes it up at its first pass after the issue is 5 minutes old, so later "
+        "when the sweep is late, and not at all once the issue is over 3 days old")
 BY_HAND = ("hermes dk triage --loop widgets --enable --triage-profile PROFILE --author LOGIN "
            "--labels LABELS")
 
@@ -50,9 +55,8 @@ class Adds(Triage):
         self.assertEqual(self.said_to_finish(), [GO, MORE, PROFILE_Q, WHO_Q, LABELS_Q, ON])
         self.assertEqual(self.after_fix(), [self.turned_on()])
         self.assertIn("That is fine: the loop goes on as it is, with no adjudicator.", out)
-        self.assertIn("Issue triage is on: a new issue from Owner, second gets its labels once it "
-                      "is about 5 minutes old. To turn it off: `hermes dk triage --loop widgets "
-                      "--disable`.", out)
+        self.assertIn(f"Issue triage is on for new issues from Owner, second: {WHEN}. To turn it "
+                      "off: `hermes dk triage --loop widgets --disable`.", out)
         self.assertIn("`hermes dk triage --loop widgets --fix-label LABEL --maintainer LOGIN`", out)
         self.assertEqual(self.made, [])                 # the reviewer's profile: Hermes not run
         self.assertIn(("profile", "default", "triage"), self.c.asked)
@@ -71,8 +75,7 @@ class Adds(Triage):
                      "It needs no new GitHub account: it labels as rev-bot, the reviewer's account, "
                      "whose token must be allowed to write issues (a fine-grained token: Issues, "
                      "read and write).",
-                     "The loop has no webhook, so an issue is picked up by its sweep once it is "
-                     "about 5 minutes old, not at once."):
+                     f"The loop has no webhook, so an issue is not labelled at once: {WHEN}."):
             self.assertIn(said, out)
             self.assertLess(told, out.index(said))
             self.assertLess(out.index(said), out.index("The profile may be one the loop already"))
@@ -129,6 +132,12 @@ class Answers(Triage):
                 code, out = self.start(flag, value, typed=[*FIXED, "n", "y", "default", "owner", "bug"])
                 self.assertEqual(code, 2, out)
                 self.assertEqual(self.after_fix(), [])
+
+    def test_a_login_typed_twice_is_asked_for_once(self):
+        code, out = self.start(typed=[*FIXED, "n", "y", "default", "Owner, second, OWNER", "bug", "y"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.after_fix(), [self.turned_on(labels="bug")])
+        self.assertIn("reads the new issues of Owner, second and applies", out)
 
     def test_an_answer_not_given_stops_it(self):
         for typed in (["y", ""], ["y", "default", ""], ["y", "default", "owner", ""]):
@@ -263,8 +272,15 @@ class Part(unittest.TestCase):
         for text in ("", " , ", "a_b", "x" * 40, "-lead"):
             self.assertTrue(wizard_steps.problem(who, text), text)
         self.assertEqual(wizard_finish.labels(" bug , good first issue,,P1 "), ["bug", "good first issue", "P1"])
-        for text in ("", ",", "bug,BUG", "x" * 51, "two\nlines"):
-            self.assertTrue(wizard_steps.problem(labels, text), text)
+        for text in ("", ",", "bug,BUG", "x" * 51, "two\nlines", "a`b", "a{b", "a}b",
+                     ",".join(f"l{n}" for n in range(config.TRIAGE_LABELS_MAX + 1))):
+            self.assertTrue(wizard_steps.problem(labels, text), text[:20])
+        self.assertEqual(wizard_steps.problem(labels, ",".join(
+            f"l{n}" for n in range(config.TRIAGE_LABELS_MAX))), "")
+        for text in ("a`b", "a{b", "x" * 51, "bug,Bug"):       # what it refuses, triage refuses
+            with self.assertRaises(config.ConfigError):
+                blocks.normalize_triage({"route": "r", "profile": "p", "authors": ["a"],
+                                         "labels": wizard_finish.labels(text)}, {}, "here")
         self.assertEqual(wizard_steps.problem(labels, "bug, good first issue"), "")
 
 
@@ -276,7 +292,7 @@ class Loop(tgs.Base):
         self.install("acme/widgets")
         self.file = config.config_dir() / "widgets.json"
         self.shown = self.file.read_bytes()
-        self.want = {"profile": "arbiter", "authors": ["owner"], "labels": ["bug", "docs"]}
+        self.want = start_finish_triage._asked("arbiter", ["Owner"], ["bug", "docs"])
 
     def turn_on(self, *more):
         return self.run_cli(["triage", "--loop", "widgets", "--enable", "--triage-profile", "arbiter",
@@ -297,19 +313,49 @@ class Loop(tgs.Base):
         self.assertEqual(rc, 0, out)
         self.assertEqual(start_finish_triage._in_place("widgets", self.shown, self.want), ("asked", ""))
         has, differs = start_finish_triage._in_place("widgets", self.shown, {**self.want, "labels": ["bug"]})
-        self.assertEqual((has, differs), ("other", "its triage is not the one asked for"))
+        self.assertEqual((has, differs), ("other", "its triage is not the one asked for (labels)"))
         rc, out = self.run_cli(["set", "--loop", "widgets", "--cap", "7"])
         self.assertEqual(rc, 0, out)
         has, differs = start_finish_triage._in_place("widgets", self.shown, self.want)
         self.assertEqual(has, "asked")
         self.assertIn("something other than its triage has changed", differs)
-        rc, out = self.run_cli(["triage", "--loop", "widgets", "--fix-label", "agent-fix",
-                                "--maintainer", "owner"])
-        if rc == 0:
-            self.assertIn("settings this part did not ask for (fix_label)",
-                          start_finish_triage._in_place("widgets", self.shown, self.want)[1])
         self.file.write_text("{not json")
         self.assertEqual(start_finish_triage._in_place("widgets", self.shown, self.want)[0], "unknown")
+
+    def test_several_logins_in_any_order_and_case_read_back_as_asked(self):
+        # Review P1: the command saves the logins lowercase, once each and sorted. Compared
+        # with them as typed, a change that worked was reported as failed.
+        rc, out = self.run_cli(["triage", "--loop", "widgets", "--enable", "--triage-profile", "arbiter",
+                                "--author", "Zed", "--author", "alice", "--author", "ZED",
+                                "--labels", "bug,docs", "--if-config", as_seen.digest(self.shown)])
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(json.loads(self.file.read_bytes())["triage"]["authors"], ["alice", "zed"])
+        want = start_finish_triage._asked("arbiter", ["Zed", "alice", "ZED"], ["bug", "docs"])
+        self.assertEqual(start_finish_triage._in_place("widgets", self.shown, want), ("asked", ""))
+
+    def test_a_triage_with_any_setting_this_part_did_not_ask_for_is_not_the_one_asked_for(self):
+        # Review P1: the confirmation says labels only, up to three. A saved triage that also
+        # comments, or may apply another number, or labels as another account, read as asked.
+        rc, out = self.turn_on()
+        self.assertEqual(rc, 0, out)
+        saved = json.loads(self.file.read_bytes())
+        for key, value in (("comment", True), ("max_labels", 1), ("max_labels", 4),
+                           ("login", "other-bot"), ("fix_label", "agent-fix"),
+                           ("auto_fix_labels", ["bug"]), ("fix_daily_turns", 3),
+                           ("authors", ["owner", "second"]), ("profile", "critic")):
+            with self.subTest(key=key, value=value):
+                self.file.write_text(json.dumps({**saved, "triage": {**saved["triage"], key: value}}))
+                self.assertEqual(start_finish_triage._in_place("widgets", self.shown, self.want),
+                                 ("other", f"its triage is not the one asked for ({key})"))
+        for where, loop in (("seats", {**saved, "seats": {**saved["seats"], "triage": {"daily_turns": 2}}}),
+                            ("maintainers", {**saved, "maintainers": ["owner"]})):
+            with self.subTest(where=where):
+                self.file.write_text(json.dumps(loop))
+                has, differs = start_finish_triage._in_place("widgets", self.shown, self.want)
+                self.assertEqual(has, "asked")
+                self.assertIn("something other than its triage has changed", differs)
+        self.file.write_text(json.dumps({**saved, "triage": {**saved["triage"], "route": ""}}))
+        self.assertEqual(start_finish_triage._in_place("widgets", self.shown, self.want)[0], "none")
 
     def test_a_swept_loop_is_not_told_to_make_a_hook(self):
         from diaktoros.cli import triage_command
@@ -318,7 +364,8 @@ class Loop(tgs.Base):
                       triage_command._no_hook(loop))
         said = triage_command._no_hook({**loop, "ingress": "sweep"})
         self.assertIn("no repo hook is needed: this loop is swept", said)
-        self.assertIn("about 5 minutes old", said)
+        self.assertIn("at its first pass after the issue is 5 minutes old (not once it is over 3 "
+                      "days old)", said)
         self.assertNotIn("--hooks", said)
 
 

@@ -10,14 +10,20 @@ from __future__ import annotations
 
 import re
 
+from . import config
 from .wizard_steps import Ask, Step, _login, _profile
 
 SPLIT = re.compile(r"[,\s]+")
 
 
 def logins(text: str) -> list[str]:
-    """The GitHub logins in an answer: separated by commas or spaces, an ``@`` allowed."""
-    return [part.lstrip("@") for part in SPLIT.split(text.strip()) if part.lstrip("@")]
+    """The GitHub logins in an answer: separated by commas or spaces, an ``@`` allowed. Each
+    once, whatever its case, as first typed."""
+    found: dict[str, str] = {}
+    for part in SPLIT.split(text.strip()):
+        if part.lstrip("@"):
+            found.setdefault(part.lstrip("@").lower(), part.lstrip("@"))
+    return list(found.values())
 
 
 def labels(text: str) -> list[str]:
@@ -36,9 +42,11 @@ def _labels(text: str) -> str:
     found = labels(text)
     if not found:
         return "name at least one label, with commas between them"
-    if any(len(label) > 50 or not label.isprintable() for label in found):
-        return "a GitHub label is at most 50 characters, on one line"
-    return "" if len({label.lower() for label in found}) == len(found) else "a label is there twice"
+    if len(found) > config.TRIAGE_LABELS_MAX:
+        return f"at most {config.TRIAGE_LABELS_MAX} labels"
+    if not all(config.TRIAGE_LABEL.fullmatch(label) for label in found):    # triage's own rule
+        return "a label is 1 to 50 characters, with no braces, backticks or control characters"
+    return "" if len({label.casefold() for label in found}) == len(found) else "a label is there twice"
 
 
 TRIAGE_ASKS = (
