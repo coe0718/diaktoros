@@ -111,6 +111,11 @@ class Rescue(tfr.SweepQueuesIt):
         self.swept({**asked(minutes=10), "id": 6})          # a verdict after the ruling: its own
         self.assert_parked()
 
+    def explained(self, review):
+        facts = {"pr": self.live, "reviews": [review], "armed": True, "read_at": time.time()}
+        with mock.patch.object(merge_only, "lookup", side_effect=tfr.merged_from_old):
+            return explain.explain(self.loop, self.st, 7, facts)
+
     def test_unstick_and_explain_leave_a_verdict_already_ruled_on_to_a_person(self):
         """After a base merge no marker holds the head, and neither a fix nor the author is owed
         a turn (#3401 F3)."""
@@ -124,10 +129,7 @@ class Rescue(tfr.SweepQueuesIt):
                     self.assertIn("the adjudicator ruled REJECT", out["lines"][0])
                     self.assertIn("a person's", out["lines"][0])
                     self.assertEqual((self.st.breach_get(7), self.queued), ({}, []))
-                    facts = {"pr": self.live, "reviews": [review], "armed": True,
-                             "read_at": time.time()}
-                    with mock.patch.object(merge_only, "lookup", side_effect=tfr.merged_from_old):
-                        report = explain.explain(self.loop, self.st, 7, facts)
+                    report = self.explained(review)
                     self.assertEqual(report["next"]["kind"], "operator")
                     ruled = f"the adjudicator ruled REJECT at head {tfr.OLD[:7]}"
                     self.assertIn(f"your decision: {ruled}", report["next"]["action"])
@@ -182,6 +184,11 @@ class Rescue(tfr.SweepQueuesIt):
                 self.st.breach.unlink(missing_ok=True)
                 self.wake.reset_mock()
                 self.configure(author)
+                report = self.explained(asked())
+                self.assertEqual(report["next"]["kind"], "adjudication")
+                self.assertIn("unstick", report["next"]["action"])
+                self.assertIn("a ruling is owed", " ".join(report["blockers"]))
+                self.assertNotIn("fix run", " ".join(report["blockers"]))
                 dry = self.unstick([asked()], pr=self.live, dry_run=True)
                 self.assertIn(f"would {unstick.RULING}", dry["lines"][0])
                 self.assertEqual(self.st.breach_get(7), {})

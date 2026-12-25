@@ -245,6 +245,10 @@ def _next_ruling(c) -> tuple[str, str] | None:
     elif c.parked:
         kind = "adjudication"
         action = explain._adjudication_next(c.loop, c.head, escalated_by=_below_cap_escalation(c))
+    elif getattr(c, "owed_ruling", ""):       # #3398: no event reached the fixer's gate
+        kind = "adjudication"
+        action = (f"the next armed watchdog sweep asks for a ruling on head {c.short}, or "
+                  f"`hermes dk unstick --loop {c.loop['id']} --pr {c.number}` does now")
     else:
         return None
     return kind, action
