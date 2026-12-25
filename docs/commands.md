@@ -749,6 +749,15 @@ What it reads, and what it says:
 - **`--format release`** gives a title, one line of counts (each count only when it is not
   zero, so an empty range has no such line), who to thank, the highlights, then each kind
   folded, and the gaps when there are any. Nothing is written for you there either.
+- **`--format site`** gives the data of the website's "New in" section as JSON, to commit in the
+  release pull request as `docs/site/release.json`: the version (null unless `--to` is a tag such
+  as `v0.8.0`), the counts by kind, every highlight in number order, and the gaps. Write the
+  headline, put the highlights in the order the page should show them, and read the gaps. A
+  highlight's `note` is the first line of its description that begins `Release note:`, up to 280
+  characters, on one line, as plain text. It is not read from a quote, a list or anything indented,
+  nor after a line that may open a code block, a comment or HTML, so put it near the top; when one
+  is there and was not read, was cut or seems to go on below, the gaps say so. With no such line
+  the note is null, and the page only names the pull request.
 - **Highlights** are the pull requests a maintainer labelled `release-highlight`, and no
   others: they are listed first, in number order, and again under their kind, where they are
   counted. Nothing is chosen or written for you. One reverted within the range is not one.
@@ -770,7 +779,8 @@ What it reads, and what it says:
 - **What a description is read for** is its first line of text alone (blank lines and a
   template's HTML comments above it are passed over), and only when that line is the whole
   reference: `Reverts #N` or `Reverts owner/name#N`, as GitHub's Revert button writes
-  it, or `Backport of #N` on a pull request marked a backport. Everything else in a
+  it, or `Backport of #N` on a pull request marked a backport; and the `Release note:` line
+  `--format site` uses (above). Everything else in a
   description is prose, whatever it quotes. A revert with no such line is still paired by
   its title, `Revert "the other title"`. A later line that is exactly `Reverts #N`, naming a
   pull request in the range, is never read as a revert: when nothing else paired the two, the
@@ -808,7 +818,8 @@ it shows only what a pull request marks.
 | `--loop` | `LOOP` |  | loop id (default: the only configured loop) |
 | `--since` | `TAG` | **required** | the last release's tag, such as v0.7.0 |
 | `--to` | `REF` |  | where the notes end: a branch, tag or commit (default: the default branch's head) |
-| `--format` | `markdown` \| `release` \| `json` | `markdown` | markdown: the whole changelog to edit; release: the same for a release page, each kind folded; json: for tools (default markdown) |
+| `--format` | `markdown` \| `release` \| `site` \| `json` | `markdown` | markdown: the whole changelog to edit; release: the same for a release page, each kind folded; site: the website's "New in" section, to edit and commit as docs/site/release.json; json: for tools (default markdown) |
+| `--site-cards` | `N` | `4` | with --format site: how many highlights with a `Release note:` line get a card (default 4) |
 | `--announce` |  |  | print a few lines for an announcement instead, from the same counts |
 <!-- /flags -->
 
