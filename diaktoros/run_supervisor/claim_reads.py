@@ -13,7 +13,7 @@ from __future__ import annotations
 import time
 import uuid
 
-from .. import claimant, merge_only, ruled_round, run_supervisor, util
+from .. import claimant, merge_only, ruled_round, run_supervisor, token_refused, util
 from . import claims, merge_hold, pr_facts, review_posts, waits
 from . import turns as _turns
 
@@ -345,6 +345,14 @@ class ClaimReads:
         (#53): back off, then fail with the reason and a notice. Pre-write, so `retry` (or a
         new event) re-arms it. A read the reader's spent rate limit refused waits for the reset
         instead, spending no attempt (#2608, ``_limit_wait``)."""
+        if since and (refused := token_refused.since(since)):
+            # #3371: no attempt spent; the row waits for that login's token.
+            con.execute("UPDATE runs SET state='waiting', retry_at=?, error=?, updated=? "
+                        "WHERE id=?", (now + token_refused.POLL_S,
+                                       token_refused.hold_line(refused[0]), now, row['id']))
+            con.execute('COMMIT')
+            self._refresh_check(None, row, 'waiting')
+            return
         self.held_for_ci = True     # this worker lingers to schedule the retry (#1302)
         until, started, reset = self._limit_wait(row, current, now, since)
         # The limit's note leads the reason (#2613 review, F8): every bounded output of it (the

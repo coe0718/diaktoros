@@ -274,11 +274,63 @@ class Flow(app_cli.Base):
                 decisions.unlink(missing_ok=True)
                 ledger.record(key, {"gate": "gate_reviewer", "kind": "crash", "pr": 7,
                                     "repo": "acme/widgets", "redrivable": True}, raw)
+                spent = ledger.entries()[key]["redrives"]
                 lines = gate_failures.sweep(ledger, "widgets", root / "scripts", cooldown_s=0)
                 text = decisions.read_text() if decisions.exists() else ""
                 self.assertEqual("widgets is paused: the App's delivery is dropped" in text,
                                  paused is True, f"{lines}\n{text}")
                 self.assertEqual(damaged in text, paused is None, f"{lines}\n{text}")
+                if paused is not False:       # dropped, not run (#3371): still open, not counted
+                    entry = ledger.entries()[key]
+                    self.assertEqual((entry["resolved"], entry["redrives"]), (False, spent))
+                    self.assertIn("not run: its loop is paused", lines[0])
+
+    def test_a_redrive_by_hand_never_settles_an_event_the_gate_would_drop(self):
+        # #3371 (review of #3389, F2): refused before it runs; and where the flag changes after
+        # that check, the real gate drops the event and the failure stays open.
+        from diaktoros import gate, redrive_action
+        from diaktoros.gate import failures as gate_failures
+        raw = json.dumps({"action": "opened", "number": 7, "pull_request": {
+            "number": 7, "head": {"sha": "a" * 40}, "base": {"ref": "main"},
+            "user": {"login": tfs.FIX}}, "repository": {"full_name": "acme/widgets"},
+            "sender": {"login": tfs.FIX}})
+        loop = self.loop()
+        st = state_mod.state_for(loop)
+        decisions = st.dir / "gate-decisions.jsonl"
+        key = gate_failures.fingerprint("gate_reviewer", raw)
+        entry = {"gate": "gate_reviewer", "kind": "crash", "pr": 7, "repo": "acme/widgets",
+                 "redrivable": True}
+        for where in (gate_failures.loop_ledger(loop), gate_failures.fallback_ledger()):
+            for paused, why in ((True, "the loop is paused"), (None, "cannot be read or is malformed")):
+                app_ingress.set_paused(st, True)
+                if paused is None:
+                    (st.dir / app_ingress.FILE).write_text("{not json")
+                where.record(key, entry, raw)
+                for late in (False, True):
+                    decisions.unlink(missing_ok=True)
+                    changed = (mock.patch.object(gate, "hooks_read", return_value=(True, ""))
+                               if late else contextlib.nullcontext())
+                    with self.subTest(ledger=where.path.parent.name, paused=paused, late=late), changed:
+                        code, said = redrive_action.perform(key)
+                        self.assertEqual(code, 2, said)
+                        self.assertIn("not run: ", said)
+                        self.assertIn("hermes dk arm --loop", said)
+                        if not late:
+                            self.assertIn(why, said)
+                        self.assertEqual(decisions.exists(), late)      # the gate ran, and dropped it
+                        kept = where.entries()[key]
+                        self.assertFalse(kept["resolved"], said)
+                        self.assertNotIn("claim", kept)
+                        self.assertIsNotNone(where.payload(key))
+            where.resolve(key, "done")
+
+    def test_a_redrive_by_hand_runs_when_a_hook_list_is_only_unread(self):
+        from diaktoros import gate, redrive_action
+        loop = {"id": "widgets", "repo": "acme/widgets"}
+        entry, ledger = {"redrivable": True}, mock.Mock()
+        with mock.patch.object(gate, "hooks_read", return_value=(None, "HTTP 502")), \
+                mock.patch.object(config, "hookless", return_value=False):
+            self.assertEqual(redrive_action._refusal(loop, ledger, "k", entry), "")
 
     def test_a_paused_redrive_through_the_reviewer_gate_refreshes_no_merge_check(self):
         # #1297 (review of #1963): the reviewer gate's wrapper refreshes the merge check for a

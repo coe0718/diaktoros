@@ -333,7 +333,9 @@ class Routes(unittest.TestCase):
                                  (503, "Desktop read unavailable; retry the read."))
         self.assertEqual({key for key in self.routes if "setup" in key[1]},
                          {("get", "/setup"), ("get", "/setup/preflight"),
-                          ("post", "/setup/command")})
+                          ("post", "/setup/command"),
+                      # #3372: a Hermes profile, made by Hermes (test_profile_setup)
+                      ("post", "/setup/profile/plan"), ("post", "/setup/profile")})
 
 
 if __name__ == "__main__":

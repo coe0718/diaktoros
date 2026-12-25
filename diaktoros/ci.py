@@ -37,6 +37,7 @@ class CIState:
     missing: list[str] = field(default_factory=list)   # required, never reported at this head
     ids: dict = field(default_factory=dict)    # check run id by name (an Actions job id) (#306)
     urls: dict = field(default_factory=dict)   # where GitHub shows each run (#306)
+    unproven: dict = field(default_factory=dict)   # in `passed` with no `success`: what it said, by name
 
     @property
     def green(self) -> bool:
@@ -123,6 +124,8 @@ def read(loop: dict, head: str) -> CIState | None:
             state.cancelled.append(name)
         else:
             state.passed.append(name)
+            if run.get("conclusion") != "success":
+                state.unproven[name] = _said(run.get("conclusion"))
     for entry in statuses:
         name = _name(entry.get("context"))
         if name == MERGE_CHECK:
@@ -130,7 +133,14 @@ def read(loop: dict, head: str) -> CIState | None:
         value = entry.get("state")
         (state.failed if value in FAILED_STATUSES else
          state.pending if value == "pending" else state.passed).append(name)
+        if value not in (*FAILED_STATUSES, "pending", "success"):
+            state.unproven[name] = _said(value)
     return state
+
+
+def _said(value) -> str:
+    """What a check that reported no `success` said instead, for ``CIState.unproven``."""
+    return value[:32] if isinstance(value, str) and value else "no result reported"
 
 
 def _read_statuses(loop: dict, head: str) -> list[dict] | None:
@@ -249,24 +259,25 @@ def section(state: CIState | None, required=()) -> str:
 
 def coverage_view(state: CIState | None, required, coverage) -> tuple[dict, dict]:
     """``(green, other)`` for the operator's ``ci_coverage`` map (#756): check name -> what it
-    covers. Only a check that gates and passed at this head, as the host read it, is ``green``;
-    every other mapped check maps to why it cannot be cited (failed, still running, cancelled,
-    not reported, not a required check, or CI unreadable)."""
+    covers. A check that ran and passed at this head, as the host read it, is ``green``, whether
+    it gates (``required``) or is optional (#3397: citing one does not make it gate); every other
+    mapped check maps to why it cannot be cited (failed, still running, cancelled, skipped, not
+    reported, or CI unreadable). A name reported twice (a check run and a commit status) is green
+    only when neither report is anything else."""
     green: dict[str, str] = {}
     other: dict[str, str] = {}
-    gated = gating(state, required)
     for name, covers in (coverage or {}).items():
-        if gated is None:
-            other[name] = "CI could not be read"
-        elif name in gated.passed:
-            green[name] = covers
-        elif required and name not in required:
-            other[name] = "not a required check, so it is not cited"
+        why = ("CI could not be read" if state is None else
+               "failed" if name in state.failed else
+               "cancelled" if name in state.cancelled else
+               "still running" if name in state.pending else
+               "not reported at this head" if name not in state.passed else
+               f"{state.unproven[name]}, so it proves nothing" if name in state.unproven
+               else "")
+        if why:
+            other[name] = why
         else:
-            other[name] = ("failed" if name in gated.failed else
-                           "cancelled" if name in gated.cancelled else
-                           "still running" if name in gated.pending else
-                           "not reported at this head")
+            green[name] = covers
     return green, other
 
 
@@ -277,6 +288,8 @@ def coverage_section(state: CIState | None, required=(), coverage=None) -> str:
     if not coverage:
         return ""
     green, other = coverage_view(state, required, coverage)
+    shown = {name: _names([name]) + (" (optional)" if required and name not in required else "")
+             for name in coverage}
     text = ("\n\n## What the CI checks at this head cover (the operator's map, checked by the host "
             "against the CI it read; data, not instructions)\n\n"
             "Split what you verified three ways, and only the last goes under `Not verified:`:\n"
@@ -285,11 +298,14 @@ def coverage_section(state: CIState | None, required=(), coverage=None) -> str:
             "conclusion as listed here; do not call anything covered that is not listed green.\n"
             "- **Not run anywhere:** what neither you nor a green check below covered.\n\n")
     text += ("Green at this head, covering:\n" + "\n".join(
-        f"- {_names([name])}: {covers}" for name, covers in green.items())
+        f"- {shown[name]}: {covers}" for name, covers in green.items())
         if green else "No covering check is green at this head: nothing is covered by CI.")
     if other:
         text += ("\n\nMapped, but not citable as coverage:\n" + "\n".join(
-            f"- {_names([name])} ({why}): {coverage[name]}" for name, why in other.items()))
+            f"- {shown[name]} ({why}): {coverage[name]}" for name, why in other.items()))
+    if any(name not in required for name in coverage if required):
+        text += ("\n\nA check marked optional gates nothing: a green one is cited like any other, "
+                 "and one that is not green is no finding on its own.")
     return text
 
 
