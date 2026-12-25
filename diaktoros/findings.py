@@ -308,6 +308,13 @@ def check_citations(loop: dict, number: int, verdict: str, body: str, failing=()
     return ""
 
 
+def _kept(text: str, category) -> str:
+    """What the record keeps of a finding line: its start, or all of an ``unchecked`` one, whose end
+    says what is missing and where the reviewer looked, for the ruling on it (#3398; the broker's
+    limit on a review's body bounds it)."""
+    return text if category == UNCHECKED else text[:300]
+
+
 def apply(entry: dict, head: str, body: str, at: float | None = None, review=None) -> dict:
     """The entry after this review: new findings open, states updated, ``last_head`` moved. A
     new finding keeps the id of the GitHub review that raised it (``review``), when known."""
@@ -316,10 +323,11 @@ def apply(entry: dict, head: str, body: str, at: float | None = None, review=Non
     now = time.time() if at is None else at
     for fid, kind, rest in parse(body, entry["findings"]):
         if kind == "new":
+            text = _kept(rest, category_of(rest))
             entry["findings"][fid] = {
-                "state": "open", "text": rest[:300], "head": head, "category": category_of(rest),
+                "state": "open", "text": text, "head": head, "category": category_of(rest),
                 "missed": later and MISSED in rest.lower(), "at": now,
-                "stated_at": now, "last_text": rest[:300]}
+                "stated_at": now, "last_text": text}
             if review is not None:
                 entry["findings"][fid]["review"] = review
         elif fid in entry["findings"]:
@@ -332,7 +340,7 @@ def apply(entry: dict, head: str, body: str, at: float | None = None, review=Non
             if kind == "open" and tag_of(rest) and UNCHECKED in (tag_of(rest), item.get("category")):
                 item["category"] = category_of(rest)
             if kind == "open" and state_reason(rest):
-                item["last_text"] = state_reason(rest)[:300]
+                item["last_text"] = _kept(state_reason(rest), item.get("category"))
     entry["last_head"] = head
     return entry
 

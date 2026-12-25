@@ -148,6 +148,18 @@ class Gate(te.Base):
         self.assertIn("> F2 [unchecked]: src/a.py:9: the loop is off by one.", text)
         self.assertIn("ruled on as a defect, whatever its tag", text)
 
+    def test_the_brief_has_the_end_of_a_long_claim_too(self):
+        """What is missing and where the reviewer looked stand at the end of the line."""
+        long = "the real scan passes" + " and so on" * 60
+        first = f"F1 [unchecked]: src/a.py:3: {long}. Missing: its own run. Looked: /work\n"
+        again = f"F1: open — {long}. Missing: a second run. Looked: CI\n"
+        from diaktoros import unchecked
+        text = unchecked.section(findings.apply(findings.apply({}, "b" * 40, first), HEAD, again))
+        for end in ("Missing: its own run. Looked: /work", "Missing: a second run. Looked: CI"):
+            self.assertIn(f"{long}. {end}", text)
+        kept = findings.apply({}, HEAD, first.replace("unchecked", "test"))["findings"]["F1"]
+        self.assertEqual(len(kept["text"]), 300)                 # any other kind: as before
+
     def test_a_ruling_at_the_cap_lists_them_beside_the_defects(self):
         from diaktoros import unchecked
         entry = findings.apply({}, HEAD, f"F1 {CLAIM}\nF2 {DEFECT}\n", review=5)
