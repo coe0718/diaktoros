@@ -280,13 +280,13 @@ class Rescue(tfr.SweepQueuesIt):
         body = CLAIM + "F2: fixed\nF3: open\n"
         late, full = before, findings.apply(before, fg.HEAD, body, review=5)
         marker = {"rounds": 2, "reason": "x", "escalated": {"by": "unchecked", "reason": "x"}}
-        texts = []
+        texts, review = [], asked(body)               # one review: its time is in both
         for entry in (late, full):
             self.st.findings_put(7, entry)
             row = {"repo": fg.REPO, "pr": 7, "head": fg.HEAD, "seat": "adjudicator"}
             with mock.patch.object(gh, "issue_comments_read", return_value=([], "")), \
                     mock.patch.object(gh, "api", return_value=None):
-                texts.append(turn_prompts.isolated_prompt(self.loop, row, [asked(body)], marker))
+                texts.append(turn_prompts.isolated_prompt(self.loop, row, [review], marker))
             self.assertIn("## Claims the reviewer could not check", texts[-1])
             self.assertIn("> F1 [unchecked]: src/a.py:3: the real scan passes.", texts[-1])
             self.assertIn("> F3 [unchecked]: src/a.py:3: the real scan passes.", texts[-1])
