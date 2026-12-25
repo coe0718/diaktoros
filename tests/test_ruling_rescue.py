@@ -1,0 +1,303 @@
+"""#3401 review F1 and F2: a verdict owed a ruling gets one when GitHub never delivered it, and its
+brief lists the claims before the broker has recorded them. The real sweep, ``unstick`` and prompt
+builder run; GitHub is mocked, state and the run ledger are real."""
+from __future__ import annotations
+
+import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import contextlib
+import io
+import json
+import sqlite3
+import time
+from unittest import mock
+
+import test_fix_rescue as tfr
+import test_fixer_gating as fg  # noqa: E402
+from test_fixer_gating import gate_fixer  # noqa: E402
+from diaktoros import config, escalate_pending, findings, gate, gh, unstick, util  # noqa: E402
+from diaktoros import explain, merge_only, ready, watch_sweep_ingress  # noqa: E402
+from diaktoros.run_supervisor import turn_prompts  # noqa: E402
+
+CLAIM = ("F1 [unchecked]: src/a.py:3: the real scan passes. Missing: the scanner's own run. "
+         "Looked: /work and the CI section\n")
+EACH = [("fixer", 3), ("Opus", 3), ("fixer", 2), ("Opus", 2)]     # below the verdict cap, and at it
+DEFECT = "F2 [correctness]: src/a.py:9: off by one\n"
+
+
+def asked(body=CLAIM, minutes=60):
+    return {**fg.verdict(), "body": body, "submitted_at": util.iso_at(time.time() - 60 * minutes)}
+
+
+class Rescue(tfr.SweepQueuesIt):
+    unstick = tfr.Unstick.unstick
+
+    def setUp(self):
+        super().setUp()
+        self.live = fg.LIVE
+        live = mock.patch.object(gh, "pr", side_effect=lambda *a, **k: self.live)
+        wake = mock.patch.object(gate, "wake_adjudicator", return_value=True)
+        self.wake = wake.start()
+        live.start()
+        self.addCleanup(mock.patch.stopall)
+
+    def configure(self, author="fixer", **more):
+        """``cap=2``: at the verdict cap, with an earlier verdict at another head before it."""
+        self.before = [{**asked(minutes=120), "id": 4, "commit_id": "b" * 40}] * (more.get("cap") == 2)
+        path = config.config_dir() / "one.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "adjudicator":
+                                    {"route": "one-breach"}, "review_only": ["opus"], **more}))
+        self.loop = config.load_id("one")
+        self.live = {**fg.LIVE, "user": {"login": author}}
+
+    def swept(self, review, grace_s=None):
+        with mock.patch.dict(fg.LIVE, self.live):
+            return self.sweep_fix([*self.before, review], grace_s=grace_s)
+
+    def assert_parked(self):
+        marker = self.st.breach_get(7)
+        self.assertEqual((marker.get("head"), (marker.get("escalated") or {}).get("by")),
+                         (fg.HEAD, "unchecked"))
+        self.assertIn("could not check F1", marker["reason"])
+        self.wake.assert_called_once()
+        self.assertEqual(self.queued, [])
+
+    def test_a_lost_webhook_goes_to_a_ruling_for_either_kind_of_author(self):
+        for author, cap in EACH:
+            with self.subTest(author=author, cap=cap):
+                self.st.breach.unlink(missing_ok=True)
+                self.wake.reset_mock()
+                self.configure(author, cap=cap)
+                self.arm()
+                self.swept(asked())
+                self.assert_parked()
+                self.swept(asked())                         # parked: once per head
+                self.assert_parked()
+
+    def test_with_fixer_pushes_off_too(self):
+        self.set_push(False)
+        self.configure()
+        self.arm()
+        self.swept(asked())
+        self.assert_parked()
+
+    def test_a_defect_among_them_is_the_fixers_or_the_authors_as_before(self):
+        for author, queued in (("fixer", [(7, fg.HEAD)]), ("Opus", [])):
+            with self.subTest(author=author):
+                self.queued = []
+                self.configure(author)
+                self.arm()
+                self.swept(asked(CLAIM + DEFECT))
+                self.assertEqual((self.st.breach_get(7), self.queued), ({}, queued))
+
+    def test_githubs_own_event_has_its_time_first(self):
+        self.configure()
+        self.arm(grace_s=36000)
+        self.swept(asked(), grace_s=36000)                  # the head was just seen
+        self.observed_long_ago()
+        self.swept(asked(minutes=1), grace_s=36000)
+        self.assertEqual((self.st.breach_get(7), self.queued), ({}, []))
+        self.swept(asked(), grace_s=36000)
+        self.assert_parked()
+
+    def ruling(self, minutes):
+        with contextlib.closing(sqlite3.connect(self.db)) as con, con:
+            con.execute("INSERT OR REPLACE INTO rulings (run_id, repo, pr, head, turn_key, verdict, body, "
+                        "created, updated) VALUES ('a', ?, 7, ?, 'breach:1', 'REJECT', '', ?, 0)",
+                        (fg.REPO, tfr.OLD, time.time() - 60 * minutes))
+
+    def test_a_verdict_already_ruled_on_is_not_sent_again_after_a_base_merge(self):
+        self.ruling(minutes=30)                             # at the head before, on this verdict
+        for author, cap in EACH:
+            with self.subTest(author=author, cap=cap):
+                self.configure(author, cap=cap)
+                self.arm()
+                self.swept(asked())
+                self.assertEqual((self.st.breach_get(7), self.queued), ({}, []))
+                self.wake.assert_not_called()
+        self.configure()
+        self.swept({**asked(minutes=10), "id": 6})          # a verdict after the ruling: its own
+        self.assert_parked()
+
+    def explained(self, review):
+        facts = {"pr": self.live, "reviews": [*self.before, review], "armed": True, "read_at": time.time()}
+        with mock.patch.object(merge_only, "lookup", side_effect=tfr.merged_from_old):
+            return explain.explain(self.loop, self.st, 7, facts)
+
+    def test_unstick_and_explain_leave_a_verdict_already_ruled_on_to_a_person(self):
+        """After a base merge no marker holds the head, and neither a fix nor the author is owed
+        a turn (#3401 F3)."""
+        self.ruling(minutes=30)
+        for author, cap in EACH:
+            for review in (asked(), {**asked(), "commit_id": tfr.OLD}):     # or carried here
+                with self.subTest(author=author, cap=cap, at=review["commit_id"][:1]):
+                    self.configure(author, cap=cap)
+                    out = self.unstick([*self.before, review], pr=self.live)
+                    self.assertEqual(out["code"], 1, out)
+                    self.assertIn("the adjudicator ruled REJECT", out["lines"][0])
+                    self.assertIn("a person's", out["lines"][0])
+                    self.assertEqual((self.st.breach_get(7), self.queued), ({}, []))
+                    report = self.explained(review)
+                    self.assertEqual(report["next"]["kind"], "operator")
+                    ruled = f"the adjudicator ruled REJECT at head {tfr.OLD[:7]}"
+                    self.assertIn(f"your decision: {ruled}", report["next"]["action"])
+                    self.assertIn(ruled, " ".join(report["blockers"]))
+                    self.assertNotIn("unstick", " ".join(report["blockers"]))
+        self.st.breach.unlink(missing_ok=True)
+        out = self.unstick([{**asked(minutes=10), "id": 6}], pr=self.live)      # a new verdict
+        self.assertIn("parked for a ruling", out["lines"][0])
+
+    def delivered(self, review):
+        """``review``'s event through the real fixer gate; what it said."""
+        payload = {"action": "submitted", "repository": {"full_name": fg.REPO},
+                   "pull_request": self.live, "review": review}
+        with mock.patch.object(gate_fixer.sys, "stdin", io.StringIO(json.dumps(payload))), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()) as err, \
+                mock.patch.object(gate, "fetch_reviews", return_value=[*self.before, review]), \
+                mock.patch.object(gate, "drain_seat"), \
+                mock.patch.object(gate, "enqueue_isolated") as enqueue, \
+                self.assertRaises(SystemExit):
+            gate_fixer.main()
+        enqueue.assert_not_called()
+        return err.getvalue()
+
+    def test_the_gate_does_not_ask_again_either(self):
+        self.ruling(minutes=30)
+        for author, cap in EACH:
+            with self.subTest(author=author, cap=cap):
+                self.configure(author, cap=cap)
+                self.assertIn("the decision is a person's", self.delivered(asked()))
+                self.assertEqual(self.st.breach_get(7), {})
+        self.configure()
+        escalate_pending.record(self.st, 7, reason="again", head=fg.HEAD)    # an operator's ask
+        self.assertIn("pending escalation taken", self.delivered(asked()))
+        self.assertEqual(self.st.breach_get(7)["escalated"]["by"], "operator")
+
+    def test_a_person_is_told_what_could_not_be_checked_at_the_cap_too(self):
+        """With no adjudicator, whoever sees the verdict first: the marker and ``explain`` give the
+        ruling's own reason, not the spent cap's (#3401 F5)."""
+        def gate_sees():
+            self.assertIn("handed to adjudication instead of a fix", self.delivered(asked()))
+
+        def sweep_sees():
+            self.arm()
+            self.swept(asked())
+
+        def unstick_sees():
+            self.assertEqual(self.unstick([*self.before, asked()], pr=self.live)["code"], 0)
+        for sees in (gate_sees, sweep_sees, unstick_sees):
+            for author, cap in EACH:
+                with self.subTest(sees.__name__, author=author, cap=cap):
+                    self.st.breach.unlink(missing_ok=True)
+                    self.configure(author, cap=cap, adjudicator=None)
+                    self.assertIn("unstick", self.explained(asked())["next"]["action"])
+                    sees()
+                    marker, report = self.st.breach_get(7), self.explained(asked())
+                    self.assertIn("could not check F1", marker["reason"])
+                    self.assertIn("could not check F1", report["escalation"])
+                    self.assertIn("this loop has no adjudicator route", report["next"]["action"])
+        self.wake.assert_not_called()
+
+    def test_a_live_fixer_turn_ends_first_and_unstick_and_explain_say_so(self):
+        for author, cap in EACH[::2]:
+            with self.subTest(cap=cap):
+                self.configure(author, cap=cap)
+                with mock.patch.object(unstick, "_live_at", return_value="running"):
+                    out = self.unstick([*self.before, asked()], pr=self.live)
+                self.assertIn("a fixer turn is already running here — the ruling is asked for once "
+                              "it ends", out["lines"][0])
+                self.assertEqual((out["code"], self.st.breach_get(7)), (1, {}))
+                self.st.inflight(f"fix:7:{fg.HEAD}", record=True)
+                self.assertIn("once the fixer turn at this head ends, the next armed watchdog sweep",
+                              self.explained(asked())["next"]["action"])
+                self.st.inflight_clear(f"fix:7:{fg.HEAD}")
+
+    def test_an_operators_pending_ask_hides_no_reason_at_the_cap(self):
+        """The sweep, ``unstick`` and the gate take it as this ruling (the cap's would say only
+        that the verdicts are spent)."""
+        self.configure(cap=2)
+        escalate_pending.record(self.st, 7, reason="stuck", head=fg.HEAD)
+        self.assertIn("could not check F1", self.delivered(asked()))
+        self.assertEqual(self.st.breach_get(7)["escalated"]["by"], "unchecked")
+        self.assertIsNone(escalate_pending.get(self.st, 7))
+
+    def test_ready_asks_the_author_for_no_push(self):
+        """A review-only PR at its cap: its verdict waits for a ruling, not for a new head."""
+        self.configure("Opus", cap=2)
+        said = ready._changes_requested(self.loop, self.st, self.live, fg.HEAD, [*self.before, asked()])
+        self.assertIn("(2 of 2 verdicts)", said)
+        self.assertNotIn("pushes a new head", said)
+        fix = [*self.before, asked("F1: open — x\nF2 [test]: src/a.py:1: none\n")]
+        self.st.findings_put(7, {})
+        self.assertIn("the author pushes a new head first",
+                      ready._changes_requested(self.loop, self.st, self.live, fg.HEAD, fix))
+
+    def test_an_operators_pending_request_is_this_ruling(self):
+        self.configure("Opus")
+        self.arm()
+        escalate_pending.record(self.st, 7, reason="stuck", head=fg.HEAD)
+        self.swept(asked())
+        self.assert_parked()
+        self.assertIsNone(escalate_pending.get(self.st, 7))
+
+    def test_a_ruling_that_cannot_be_asked_for_is_said_and_no_fix_is_queued(self):
+        self.configure()
+        self.arm()
+        with mock.patch.object(gate, "breach", side_effect=OSError("disk full")):
+            out = self.swept(asked())
+        self.assertIn("waits for a ruling the sweep could not ask for", out)
+        self.assertEqual(self.queued, [])
+
+    def test_on_a_sweep_loop_the_gate_asks_for_it_never_the_sweep(self):
+        self.configure(ingress="sweep")
+        with mock.patch.object(watch_sweep_ingress, "deliver_verdict", return_value=None):
+            self.swept(asked())                             # decided, and nothing came of it
+        self.assertEqual((self.st.breach_get(7), self.queued), ({}, []))
+
+    def test_unstick_sends_it_too(self):
+        for author, cap in EACH:
+            with self.subTest(author=author, cap=cap):
+                self.st.breach.unlink(missing_ok=True)
+                self.wake.reset_mock()
+                self.configure(author, cap=cap)
+                report = self.explained(asked())
+                self.assertEqual(report["next"]["kind"], "adjudication")
+                self.assertIn("unstick", report["next"]["action"])
+                self.assertIn("a ruling is owed", " ".join(report["blockers"]))
+                self.assertNotIn("fix run", " ".join(report["blockers"]))
+                reviews = [*self.before, asked()]
+                dry = self.unstick(reviews, pr=self.live, dry_run=True)
+                self.assertIn(f"would {unstick.RULING}", dry["lines"][0])
+                self.assertEqual(self.st.breach_get(7), {})
+                out = self.unstick(reviews, pr=self.live)
+                self.assertEqual(out["code"], 0, out)
+                self.assertIn("parked for a ruling", out["lines"][0])
+                self.assert_parked()
+
+    def test_the_brief_lists_the_claims_whether_or_not_they_are_recorded_yet(self):
+        self.configure()
+        before = findings.apply({}, "b" * 40, CLAIM.replace("F1", "F3") + DEFECT, review=4)
+        body = CLAIM + "F2: fixed\nF3: open\n"
+        late, full = before, findings.apply(before, fg.HEAD, body, review=5)
+        marker = {"rounds": 2, "reason": "x", "escalated": {"by": "unchecked", "reason": "x"}}
+        texts = []
+        for entry in (late, full):
+            self.st.findings_put(7, entry)
+            row = {"repo": fg.REPO, "pr": 7, "head": fg.HEAD, "seat": "adjudicator"}
+            with mock.patch.object(gh, "issue_comments_read", return_value=([], "")), \
+                    mock.patch.object(gh, "api", return_value=None):
+                texts.append(turn_prompts.isolated_prompt(self.loop, row, [asked(body)], marker))
+            self.assertIn("## Claims the reviewer could not check", texts[-1])
+            self.assertIn("> F1 [unchecked]: src/a.py:3: the real scan passes.", texts[-1])
+            self.assertIn("> F3 [unchecked]: src/a.py:3: the real scan passes.", texts[-1])
+            self.assertIn("It left nothing else open.", texts[-1])
+            self.assertEqual(self.st.findings_get(7), entry)     # read, never written
+        self.assertEqual(*texts)
+
+
+for _name in [n for n in dir(tfr.SweepQueuesIt) if n.startswith("test_")]:
+    setattr(Rescue, _name, None)                 # the fixture's own tests are not ours
+
+if __name__ == "__main__":
+    import unittest
+    unittest.main()

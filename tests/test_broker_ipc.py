@@ -244,6 +244,27 @@ class BrokerIPCTests(BrokerIPCBase):
         self.assertEqual(got["F1"]["rounds"][-1]["text"], f"it prints\n{output}\nand leaks")
         self.assertEqual(got["F3"]["rounds"][-1]["text"], f": src/a.py:3: new\n{left}\n{output}")
 
+    def test_a_finding_between_blocks_after_a_list_and_a_heading_is_recorded(self):
+        """A heading, a break or a quote ends a list, so the indented fence after it is in none and
+        its flush-left line closes it (#3413). ``- - -`` is a break, no item (review of #3414, F1)."""
+        from diaktoros import ci, findings, state as state_mod
+        after = "\n   ```\n   out\n```\nF2: a.py:4: second\n```\nout\n```\n"
+        spaced = "   ```\n- item\n---\n  ```\nF2: a.py:4: second\n   ```\nNot verified: nothing\n"
+        shown = [f"- F1: a.py:3: leak\n{ends}{after}" for ends in ("- - -", "## More", "---", "> quoted")]
+        shown += [f"F1: a.py:3: leak\n{rule}\n{spaced}" for rule in ("* * *", "- - -")]
+        for body in shown:
+            with self.subTest(body):
+                self.assertEqual([fid for fid, _, _ in findings.parse(body)], ["F1", "F2"])
+        files = [{"filename": "a.py", "patch": "@@ -1,1 +1,5 @@\n+x"}]
+        with mock.patch.object(findings, "changed_files", return_value={"a.py"}), \
+                mock.patch.object(gh, "pr_files_read", return_value=(files, "")), \
+                mock.patch.object(gh, "issue_comments_read", return_value=([], "")), \
+                mock.patch.object(ci, "read", return_value=ci.CIState()):
+            sent = self.send(self.start(), {
+                "operation": "review", "verdict": "REQUEST_CHANGES", "body": shown[-1]})
+        self.assertTrue(sent["ok"], sent)
+        self.assertEqual(sorted(state_mod.state_for(self.loop).findings_get(7)["findings"]), ["F1", "F2"])
+
     def test_a_restated_finding_that_was_answered_must_deal_with_the_answer_through_the_broker(self):
         # #703: the enforcing entry point. Removing the call in findings.check turns this red.
         import time

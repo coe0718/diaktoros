@@ -63,8 +63,8 @@ def _in_place(lid: str, before: bytes, want: dict) -> tuple[str, str]:
     """After ``triage`` ran: ``(what the loop's triage is, how the loop differs from the one
     this part showed plus the triage it asked for, or "")``. The first is ``"asked"``,
     ``"none"`` (triage is off), ``"other"`` (on, and not as asked) or ``"unknown"`` (the loop
-    cannot be read). The verb's exit status alone says none of this: it writes the config and
-    the route as one change and the gate shim after, so it can exit nonzero with triage on."""
+    cannot be read). The verb's exit status alone is not taken for it: a bound ``triage`` is
+    meant to leave triage on or nothing changed, and this reads which, from the loop itself."""
     try:
         was, now = json.loads(before), json.loads(as_seen.read(lid))
         block = dict(now.get("triage") or {})
