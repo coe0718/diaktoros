@@ -340,6 +340,27 @@ class HostLock(tgs.Base):
                 self.assertEqual(said_off, ["busy\n"], "an uninstall began inside turning off")
                 self.digest = as_seen.digest(self.file.read_bytes())
 
+    def test_a_set_refused_for_a_busy_lock_has_not_touched_the_host_notice(self):
+        # Review F7: the host-notice flags were applied before the lock was asked for, so a
+        # refusal that said "nothing written" had already removed the host's destination.
+        from diaktoros import host_notice
+        rc, out = self.run_cli(["set", "--host-notice-route", "host-warning",
+                                "--host-notice-profile", "default"])
+        self.assertEqual(rc, 0, out)
+        before, file = host_notice.read(), self.file.read_bytes()
+        self.assertTrue(before)
+        self.held_elsewhere()
+        changes = ((*ON, "--host-notice-off"), (*ON[:3], "--adjudicator", "off", "--host-notice-off"),
+                   (*ON[:3], "--adjudicator-route", "other-breach", "--host-notice-off"))
+        for argv in changes:
+            with self.subTest(argv=argv[3:]), patch.object(install_marker, "TRIES", 1):
+                rc, out = self.run_cli(list(argv))
+                self.assertEqual(rc, 2, out)
+                self.assertIn("is running on this host right now", out)
+                self.assertNotIn("removed", out)
+                self.assertEqual(host_notice.read(), before)
+                self.assertEqual(self.file.read_bytes(), file)
+
     def test_a_lock_path_that_cannot_be_used_is_a_refusal_not_a_crash(self):
         lock = config.config_dir() / install_marker.LOCK
         lock.unlink(missing_ok=True)
