@@ -1382,11 +1382,13 @@ function validateProfilePlan(data, name, provider) {
   return data
 }
 
-// The answer to POST /setup/profile. "Ready" with commands left to run is no answer.
+// The answer to POST /setup/profile: the commands that finished (`ran`), the one that was started
+// and failed (`stopped`), those never started (`left`). "Ready" with any of the last two is no answer.
 function validateProfileMade(data, name) {
   if (!settingsObject(data) || data.name !== name || !hermesLines(data.ran) || !hermesLines(data.left) ||
+      (data.stopped !== '' && !hermesLines([data.stopped])) || typeof data.replaced !== 'boolean' ||
       typeof data.ready !== 'boolean' || typeof data.detail !== 'string' || !data.detail ||
-      (data.ready && (data.left.length > 0 || !data.ran.length))) throw invalidResponse('profile')
+      (data.ready && (data.left.length > 0 || !data.ran.length || data.stopped || data.replaced))) throw invalidResponse('profile')
   return data
 }
 
@@ -1412,16 +1414,28 @@ function SetupProfile({ profile, copied, onCopy }) {
     ...profile.commands.map(line => jsx(SetupCommand, { text: line, copied, onCopy }, line))] })
 }
 
+// What came of making the profile: the host's answer (validateProfileMade).
+function SetupMade({ result, onPlan, copied, onCopy }) {
+  // The commands find a profile by its name. Unless that is surely the one made here, they are
+  // shown and not offered to copy: they would change someone else's.
+  const ours = result.ran.length > 0 && !result.replaced
+  const line = text => ours ? jsx(SetupCommand, { text, copied, onCopy }, text)
+    : jsx('code', { className: 'block min-w-0 break-all font-mono text-xs', children: settingsText(text) }, text)
+  return jsxs('div', { role: result.ready ? 'status' : 'alert', className: 'flex min-w-0 flex-col gap-2', children: [
+    result.ready ? 'Made, and Hermes says it can review with ' + settingsText(result.detail) + '.'
+      : (ours ? 'Hermes made it, and it cannot review yet: ' : 'Not finished: ') + settingsText(result.detail),
+    result.stopped ? 'Started and failed, and it may have changed something first:' : null,
+    result.stopped ? line(result.stopped) : null,
+    result.left.length ? 'Not run:' : null,
+    ...result.left.map(line),
+    result.ran.length ? null : jsx('div', { children: jsx(Button, { size: 'xs', variant: 'ghost', onClick: () => onPlan(false), children: 'Try again' }) })] })
+}
+
 // Making the profile a box names, here: ask Hermes what it can run on, choose, confirm. `making` is
 // what is known of it, { plan, provider, model, reading, error, result }, or null before a click.
 function SetupMake({ making, onPlan, onChoose, copied, onCopy }) {
   const { plan, provider = '', model = '', reading, error, result } = making || {}
-  if (result) return jsxs('div', { role: result.ready ? 'status' : 'alert', className: 'flex min-w-0 flex-col gap-2', children: [
-    result.ready ? 'Made, and Hermes says it can review with ' + settingsText(result.detail) + '.'
-      : (result.ran.length ? 'Hermes made it, and it cannot review yet: ' : 'Not finished: ') + settingsText(result.detail),
-    result.left.length ? 'Not run:' : null,
-    ...result.left.map(line => jsx(SetupCommand, { text: line, copied, onCopy }, line)),
-    result.ran.length ? null : jsx('div', { children: jsx(Button, { size: 'xs', variant: 'ghost', onClick: () => onPlan(false), children: 'Try again' }) })] })
+  if (result) return jsx(SetupMade, { result, onPlan, copied, onCopy })
   const failed = error ? jsx('span', { role: 'alert', children: settingsText(error) }) : null
   if (!plan) return jsxs('div', { className: 'flex min-w-0 flex-col items-start gap-2', children: [
     jsx(Button, { size: 'xs', variant: 'ghost', disabled: !!reading, onClick: () => onPlan(false), children: reading ? 'Asking Hermes…' : 'Make it here' }), failed] })

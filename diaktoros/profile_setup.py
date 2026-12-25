@@ -27,8 +27,9 @@ taken, and after a refusal nothing more is run. ``config set`` finds a profile b
 that someone else deletes and makes again in between would be the one that is set: the directory
 the create made is held open, and nothing more is run, or called ready, once the name leads to
 another (#3405). The limits: one replaced before the host opens it is taken for the one made, and
-one replaced while a ``config set`` is starting may be set, and is then said to be another. Hermes
-has no command that makes a profile with its model, which would end both.
+one replaced while a ``config set`` is starting may be set, and is then said to be another, also
+when that command failed. #3405 stays open for them: Hermes has no command that makes a profile
+with its model, which would end both.
 """
 from __future__ import annotations
 
@@ -197,14 +198,18 @@ def _is(held: int, name: str) -> bool:
 
 
 def _make(hermes: str, name: str, steps: list[list[str]], commands: list[str]) -> dict:
-    """Run the confirmed ``steps`` (the create first), then ask Hermes about the profile."""
+    """Run the confirmed ``steps`` (the create first), then ask Hermes about the profile. A command
+    that failed is said apart from those never run: it may have changed something first, and that
+    may have been another's profile (#3427)."""
     ran, held = [], None
     try:
         for step, said in zip(steps, commands, strict=True):
             if held is not None and not _is(held, name):
-                return _answer(name, ran, commands[len(ran):], REPLACED.format(name=name))
+                return _answer(name, ran, commands[len(ran):], REPLACED.format(name=name), replaced=True)
             if why := _run(hermes, step):
-                return _answer(name, ran, commands[len(ran):], f"`{said}` {why}")
+                other = held is not None and not _is(held, name)
+                return _answer(name, ran, commands[len(ran) + 1:], f"`{said}` {why}" + (
+                    f". {REPLACED.format(name=name)}" if other else ""), stopped=said, replaced=other)
             ran.append(said)
             if held is None:
                 try:
@@ -218,7 +223,7 @@ def _make(hermes: str, name: str, steps: list[list[str]], commands: list[str]) -
         except seat_model.SeatModelError as exc:
             detail, ready = str(exc), False
         if not _is(held, name):
-            detail, ready = REPLACED.format(name=name), False
+            return _answer(name, ran, [], REPLACED.format(name=name), replaced=True)
         return _answer(name, ran, [], detail, ready)
     finally:
         if held is not None:
@@ -245,5 +250,8 @@ def perform_view(name: object, provider: object, model: object, confirmation: ob
         _BUSY.release()
 
 
-def _answer(name: str, ran: list[str], left: list[str], detail: str, ready: bool = False) -> dict:
-    return {"name": name, "ran": ran, "left": left, "ready": ready, "detail": detail}
+def _answer(name: str, ran: list[str], left: list[str], detail: str, ready: bool = False, *,
+            stopped: str = "", replaced: bool = False) -> dict:
+    """``ran`` finished, ``stopped`` was started and failed, ``left`` was never started."""
+    return {"name": name, "ran": ran, "stopped": stopped, "left": left, "ready": ready,
+            "replaced": replaced, "detail": detail}

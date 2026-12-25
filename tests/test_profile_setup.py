@@ -26,7 +26,7 @@ from diaktoros.desktop_api import BadRequest, Conflict  # noqa: E402
 ASK, RESOLVE = seat_model.run_resolver, seat_model.resolve_profile       # Base stands in for both
 KEY = "sk-or-v1-0123456789abcdef0123"
 HERMES = f"""#!{sys.executable}
-import json, os, pathlib, sys
+import json, os, pathlib, shutil, sys
 home = pathlib.Path(os.environ["HERMES_HOME"])
 args = sys.argv[1:]
 with open(home / "ran.jsonl", "a") as out:
@@ -45,8 +45,16 @@ if "create" in args:
     made.mkdir(parents=True)
     (made / "config.yaml").write_text("model: {{}}\\n")
 elif "set" in args:
-    with open(home / "profiles" / args[1] / "config.yaml", "a") as out:
+    config, late = home / "profiles" / args[1] / "config.yaml", home / "late"
+    late = late.exists() and late.read_text().split()
+    if late and late[0] in args:            # someone else replaces it once this has started
+        shutil.rmtree(config.parent)
+        config.parent.mkdir()
+        config.write_text("x: 1\\n")
+    with open(config, "a") as out:
         out.write(args[4] + ": " + args[5] + "\\n")
+    if late and late[0] in args:
+        sys.exit(int(late[1]))
 """
 INVENTORY = """
 import os
@@ -176,8 +184,8 @@ class Plan(Base):
 class Perform(Base):
     def test_it_runs_exactly_what_was_shown_with_no_terminal_and_no_key_of_this_process(self):
         got = self.make()
-        self.assertEqual(got, {"name": "seat1", "ran": [CREATE, PROVIDER, MODEL], "left": [],
-                               "ready": True, "detail": "anthropic · opus"})
+        self.assertEqual(got, {"name": "seat1", "ran": [CREATE, PROVIDER, MODEL], "stopped": "", "left": [],
+                               "ready": True, "replaced": False, "detail": "anthropic · opus"})
         ran = self.ran()
         self.assertEqual(["hermes " + " ".join(run["args"]) for run in ran], [CREATE, PROVIDER, MODEL])
         for run in ran:
@@ -217,7 +225,8 @@ class Perform(Base):
     def test_a_profile_someone_else_makes_while_it_runs_keeps_their_model(self):
         (self.home / "meanwhile").write_text("seat1")
         got = self.make()
-        self.assertEqual((got["ready"], got["ran"], got["left"]), (False, [], [CREATE, PROVIDER, MODEL]))
+        self.assertEqual((got["ready"], got["ran"], got["stopped"], got["left"]),
+                         (False, [], CREATE, [PROVIDER, MODEL]))
         self.assertEqual(len(self.ran()), 1, "Hermes refused the name, and nothing followed")
         self.assertEqual((self.home / "profiles/seat1/config.yaml").read_text(), "model: theirs\n")
 
@@ -230,7 +239,9 @@ class Perform(Base):
     def test_a_command_that_fails_stops_the_rest_and_says_what_is_left(self):
         (self.home / "fail").write_text("model.provider")
         got = self.make()
-        self.assertEqual((got["ready"], got["ran"], got["left"]), (False, [CREATE], [PROVIDER, MODEL]))
+        self.assertEqual((got["ready"], got["ran"], got["stopped"], got["left"], got["replaced"]),
+                         (False, [CREATE], PROVIDER, [MODEL], False), "started is not never run")
+        self.assertNotIn("no longer the profile", got["detail"])
         self.assertIn("exited with status 3: Error: no ", got["detail"])
         self.assertNotIn(KEY, got["detail"])
         self.resolve.assert_not_called()
@@ -276,17 +287,34 @@ class Replaced(Base):
             with self.subTest(ran=ran), self.replace(len(ran)):
                 got = self.make()
             self.assertEqual((self.home / "profiles/seat1/config.yaml").read_text(), "x: 1\n")
-            self.assertEqual((got["ready"], got["ran"], got["left"]),
-                             (False, ran, [CREATE, PROVIDER, MODEL][len(ran):]))
+            self.assertEqual((got["ready"], got["ran"], got["stopped"], got["left"], got["replaced"]),
+                             (False, ran, "", [CREATE, PROVIDER, MODEL][len(ran):], True))
             self.assertIn("seat1 is no longer the profile made here", got["detail"])
             shutil.rmtree(self.home / "profiles/seat1")
             (self.home / "ran.jsonl").unlink()
         self.resolve.assert_not_called()
 
+    def test_one_that_replaces_it_as_a_setting_starts_is_said_whether_the_command_fails_or_not(self):
+        """The moment that cannot be closed (#3405, still open): the other profile was changed."""
+        for setting, status, ran, stopped, left in (
+                ("model.provider", 0, [CREATE, PROVIDER], "", [MODEL]),
+                ("model.provider", 3, [CREATE], PROVIDER, [MODEL]),
+                ("model.default", 3, [CREATE, PROVIDER], MODEL, [])):
+            with self.subTest(setting=setting, status=status):
+                (self.home / "late").write_text(f"{setting} {status}")
+                got = self.make()
+                self.assertIn(setting, (self.home / "profiles/seat1/config.yaml").read_text())
+                self.assertEqual((got["ready"], got["ran"], got["stopped"], got["left"], got["replaced"]),
+                                 (False, ran, stopped, left, True))
+                self.assertIn("may have changed the other one", got["detail"])
+                self.assertEqual("exited with status 3" in got["detail"], bool(status))
+                shutil.rmtree(self.home / "profiles/seat1")
+        self.resolve.assert_not_called()
+
     def test_one_that_replaces_it_at_the_end_is_not_called_ready(self):
         with self.replace(3):
             got = self.make()
-        self.assertEqual((got["ready"], got["left"]), (False, []))
+        self.assertEqual((got["ready"], got["left"], got["replaced"]), (False, [], True))
         self.assertIn("no longer the profile made here", got["detail"])
 
     def test_a_profile_that_is_gone_is_not_ready_and_nothing_stays_open(self):

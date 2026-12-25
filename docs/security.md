@@ -157,9 +157,11 @@ make a new profile. A profile that is there when Hermes creates it is never chan
 the name, and no later command is run. The commands that set the model name the profile, as
 Hermes's do. If another program run by the same user deletes the new profile and makes its own with
 that name before they finish, the host sees that the name leads to another directory: it runs
-nothing more, and says so instead of calling the profile ready. Two moments are left, because
-Hermes has no command that makes a profile with its model: one replaced before the host first looks
-at it is taken for the new one, and one replaced just as a command starts may be set by it. The provider and model must be in Hermes's own list.
+nothing more, and says so instead of calling the profile ready, also when the command it was running
+failed. The page then shows the commands that are left without offering them to copy. Two moments
+are left (#3405), because Hermes has no command that makes a profile with its model: one replaced
+before the host first looks at it is taken for the new one, and one replaced just as a command
+starts may be set by it. The provider and model must be in Hermes's own list.
 The commands get no terminal and none of the server's environment. Neither route takes, reads or
 returns a model key; Hermes itself may copy the default profile's keys into a profile it creates,
 and the plan says so. Whether the profile is ready is Hermes's own resolution of it, which reads
