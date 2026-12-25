@@ -135,9 +135,15 @@ class Probe:
 
     @staticmethod
     def _ask(loop: dict, login: str) -> str:
-        from . import gh
+        from . import gh, github_app
         if gh.credential_path(loop, login) is None:
             return "accepted"
+        if gh.token_path(loop, login) is None and github_app.is_app(loop, login):
+            # The key itself, and first: a token minted before GitHub refused it works for up to
+            # an hour more, and every turn asks who the key is (``github_app.principal``).
+            key = github_app.key_answer(loop, login).status
+            if key is None or key == 401 or key >= 500:
+                return "refused" if key == 401 else "unknown"
         began = time.time()
         answer = gh.auth_probe(loop, login)
         if login.casefold() in {name.casefold() for name in since(began)}:
@@ -171,15 +177,15 @@ def waiting(loop: dict, entries: dict) -> dict[str, tuple[int, int]]:
 
 
 def sweep(loop: dict, watch: dict, now: float, cooldown: float, entries: dict) -> list[str]:
-    """One alert per login whose refused token holds work, once per cooldown. The read token has
-    its own alert (#54, ``watch_health``)."""
-    from . import watch_mode
+    """One alert per login whose refused token holds work, once per cooldown. A read token GitHub
+    refuses has its own alert (#54, ``watch_health``); a read App whose key alone is refused still
+    reads, so it is told here."""
+    from . import gh, watch_mode
     lines, probe = [], Probe()
     for login, (turns, events) in sorted(waiting(loop, entries).items()):
-        if login.casefold() == str(loop.get("read_token") or "").casefold():
-            continue
-        if probe(loop, login) != "refused" or not watch_mode.alert_due(
-                watch, f"token:{login}", now, cooldown):
+        reads = login.casefold() == str(loop.get("read_token") or "").casefold()
+        if (probe(loop, login) != "refused" or (reads and gh.auth_probe(loop).error)
+                or not watch_mode.alert_due(watch, f"token:{login}", now, cooldown)):
             continue
         lines.append(f"⚠️ Diaktoros [{loop['id']}] {loop['repo']}: {words([login])} — expired or "
                      f"revoked? {turns} turn(s) and {events} gate event(s) wait for it. Replace "

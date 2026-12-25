@@ -352,6 +352,16 @@ def refused(loop: dict, login: str | None, sent: str) -> None:
             app_tokens.drop(key)
 
 
+def key_answer(loop: dict, login: str) -> gh.Response:
+    """GitHub's answer to the App's own key (``/app``, with its JWT). A 401 notes the login as
+    refused, though a token minted with the key before may still work (#3371). Raises
+    ``AppError`` when the key cannot sign."""
+    answer = _as_app(loop, login, "/app")
+    if answer.status == 401:
+        token_refused.answered(login, 401)
+    return answer
+
+
 def principal(loop: dict, login: str, fetch=None) -> dict | None:
     """The App's bot user (login, numeric id, ``type: Bot``) when the key in ``apps`` belongs to
     the App ``login`` names; ``None`` when it cannot be read. A key for another App answers with
@@ -372,12 +382,9 @@ def principal(loop: dict, login: str, fetch=None) -> dict | None:
         app = {"id": cached["app_id"], "slug": cached["slug"]}
     else:
         try:
-            answer = _as_app(loop, login, "/app")
+            app = key_answer(loop, login).data
         except AppError:
             return None
-        if answer.status == 401:        # its key is refused, though a token minted before may work
-            token_refused.answered(login, 401)
-        app = answer.data
         if not isinstance(app, dict) or not isinstance(app.get("slug"), str) \
                 or app.get("id") != found.get("app_id"):
             return None

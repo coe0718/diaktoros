@@ -697,6 +697,59 @@ class AppRecovery(Recovery):
         self.credential(True)
         self.assertEqual((self.poll()["state"], self.model_calls), ("succeeded", 1))
 
+    def key_refused_while_its_token_works(self) -> None:
+        """A review held for the App's key, whose installation token GitHub still accepts."""
+        self.assertEqual(gh.token(self.loop, self.REVIEWER), f"good-{self.REVIEWER}")
+        self.credential(False)
+        self.sup._run_one()
+        self.assertEqual(self.sup.get("d")["state"], "waiting", self.sup.get("d")["error"])
+        read = gh.request(self.loop, f"/repos/{REPO}/pulls/8", login=self.REVIEWER)
+        self.assertEqual(read.error, "", "the token still reads, so only the key can say")
+
+    def alerts(self, watch: dict, cooldown: float = 0, **loop) -> list[str]:
+        with mock.patch.object(config, "host_path", side_effect=lambda what: self.db):
+            return token_refused.sweep({**self.loop, **loop}, watch, time.time(), cooldown, {})
+
+    def test_the_watchdog_says_a_key_is_refused_while_its_last_token_still_works(self):
+        self.key_refused_while_its_token_works()
+        for loop in ({}, {"read_token": self.REVIEWER}):    # a read App still reads: no other alert
+            with self.subTest(loop=loop):
+                watch = {}
+                (line,) = self.alerts(watch, 3600, **loop)
+                self.assertIn(f"GitHub refused {self.REVIEWER}'s token (HTTP 401)", line)
+                self.assertIn("1 turn(s) and 0 gate event(s) wait for it", line)
+                self.assertEqual(self.alerts(watch, 3600, **loop), [], "once per cooldown")
+        github_app.forget()             # and with no token left, the read App's own alert says it
+        self.assertEqual(self.alerts({}, read_token=self.REVIEWER), [])
+        self.credential(True)
+        self.assertEqual(self.alerts({}), [])
+
+    def test_a_gate_event_waits_for_the_key_while_its_last_token_still_works(self):
+        self.key_refused_while_its_token_works()
+        held = failures.Ledger(self.root / "state")
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        (scripts / "gate_reviewer.py").write_text("")
+        held.record("e1", {"gate": "gate_reviewer", "repo": REPO, "pr": 8, "head": HEAD,
+                           "kind": "incomplete", "error": token_refused.words([self.REVIEWER]),
+                           "redrivable": True, "refused_logins": [self.REVIEWER]}, "{}")
+        with mock.patch.object(failures, "redrive", return_value="done") as run:
+            for _ in range(failures.MAX_REDRIVES + 1):
+                failures.sweep(held, "[widgets]", scripts, cooldown_s=0)
+            self.assertEqual((run.call_count, held.entries()["e1"]["redrives"]), (0, 0))
+            self.credential(True)
+            failures.sweep(held, "[widgets]", scripts, cooldown_s=0)
+            self.assertEqual(run.call_count, 1)
+
+    def test_a_key_github_gave_no_answer_about_is_unknown(self):
+        self.key_refused_while_its_token_works()
+        for status, said in ((None, "unknown"), (500, "unknown"), (401, "refused"), (200, "accepted")):
+            with self.subTest(status=status), mock.patch.object(
+                    github_app, "_as_app", return_value=gh.Response(None, "x", status, {})):
+                self.assertEqual(token_refused.Probe()(self.loop, self.REVIEWER), said)
+        with mock.patch.object(github_app, "_as_app", side_effect=github_app.AppError("cannot sign")):
+            self.assertEqual(token_refused.Probe()(self.loop, self.REVIEWER), "unknown")
+
 
 class Fetch(unittest.TestCase):
     """The code export's reads: a 401 is raised by its login, anything else as an outage."""
