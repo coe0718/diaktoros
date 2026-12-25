@@ -16,6 +16,7 @@ from .. import (
     watch_sweep_ingress,
 )
 from . import common as cli_common
+from . import host_lock
 from . import identity_command, merge_check_off
 from . import set_adjudication, set_routes, setup_steps
 from . import triage_command
@@ -654,6 +655,7 @@ def _print_summary(loop: dict, updated: dict, path, changes: dict, seat_changes:
               + "   (queued turns keep the budget they were enqueued with)")
 
 
+@host_lock.exclusive(reads=lambda args: False)
 def cmd_set(args) -> int:
     """Change a loop's settings in place, through the same validation ``init`` uses.
 
@@ -665,15 +667,6 @@ def cmd_set(args) -> int:
     if (wrong := set_adjudication.unbound(args)):      # before anything is written (#3391 F2)
         print(wrong)
         return 2
-    if any(getattr(args, name, None) for name in set_adjudication.FLAGS):
-        # The host's install lock before the first write, the host notice's included: a
-        # refusal for a busy lock says nothing was written (#3391 F7).
-        return set_adjudication.host_held(lambda: _cmd_set(args))
-    return _cmd_set(args)
-
-
-def _cmd_set(args) -> int:
-    """``cmd_set`` once the bound flags are checked and any lock it needs is held."""
     try:
         if set_host_notice.given(args):
             if not args.loop and (stray := _loop_flags(args)):
