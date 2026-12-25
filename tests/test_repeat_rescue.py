@@ -222,8 +222,9 @@ class Rescue(tfr.SweepQueuesIt):
                               "it ends", out["lines"][0])
                 self.assertEqual((out["code"], self.st.breach_get(7)), (1, {}))
                 self.st.inflight(f"fix:7:{fg.HEAD}", record=True)
-                self.assertIn("once the fixer turn at this head ends, the next armed watchdog sweep",
-                              self.explained()["next"]["action"])
+                action = self.explained()["next"]["action"]
+                self.assertIn("once the fixer turn at this head ends, the next armed watchdog sweep", action)
+                self.assertTrue(action.endswith("--pr 7` does"), action)        # not "now" (#3412)
                 self.st.inflight_clear(f"fix:7:{fg.HEAD}")
 
     def test_an_operators_pending_ask_hides_no_reason_at_the_cap(self):
@@ -289,13 +290,13 @@ class Rescue(tfr.SweepQueuesIt):
     def test_the_brief_has_the_last_round_whether_or_not_it_is_recorded_yet(self):
         self.configure()
         marker = {"rounds": 3, "reason": "x", "escalated": {"by": "repeat", "reason": "x"}}
-        late, texts = self.rounds(), []
+        late, texts, review = self.rounds(), [], asked()        # one review: its time is in both
         for entry in (late, findings.apply(late, fg.HEAD, STILL, review=5)):
             self.st.findings_put(7, entry)
             row = {"repo": fg.REPO, "pr": 7, "head": fg.HEAD, "seat": "adjudicator"}
             with mock.patch.object(gh, "issue_comments_read", return_value=([], "")), \
                     mock.patch.object(gh, "api", return_value=None):
-                texts.append(turn_prompts.isolated_prompt(self.loop, row, [asked()], marker))
+                texts.append(turn_prompts.isolated_prompt(self.loop, row, [review], marker))
             self.assertIn("> F1 [correctness], still open after 2 fixes:", texts[-1])
             self.assertIn("> - at `aaaaaaa`: two classes alike", texts[-1])
             self.assertEqual(self.st.findings_get(7), entry)     # read, never written

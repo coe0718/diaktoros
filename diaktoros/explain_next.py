@@ -249,7 +249,8 @@ def _next_ruling(c) -> tuple[str, str] | None:
         kind = "adjudication"
         action = (("once the fixer turn at this head ends, " if c.fix_live else "")
                   + f"the next armed watchdog sweep asks for a ruling on head {c.short}, or "
-                  f"`hermes dk unstick --loop {c.loop['id']} --pr {c.number}` does now")
+                  f"`hermes dk unstick --loop {c.loop['id']} --pr {c.number}` does"
+                  + ("" if c.fix_live else " now"))        # it waits for that turn too (#3412)
     else:
         return None
     return kind, action

@@ -38,6 +38,21 @@ class Fences(Mocked):
                 reason = check(fence + "- second: export flag\n")
                 self.assertIn('"- second: export flag" has no status', reason)
 
+    def test_a_requirement_not_met_after_a_list_and_a_quote_is_still_refused(self):
+        """A quote, a heading or a break ends the list, so the indented fence after it closes flush
+        left, and the item between two blocks is no code (#3413; review of #3414, F2)."""
+        block = "   ```\n   out\n```\n"
+        for ends in ("> quoted", "- - -", "---", "* * *"):
+            with self.subTest(ends):
+                shown = f"- two: met\n{ends}\n{block}- three: {{}}\n```\nout\n```\n"
+                self.assertIn("`not met` requirement", check(shown.format("not met")))
+                hidden = f"- two: met\n{ends}\n   ```\n- three: not met\n```\n"
+                self.assertEqual(check(hidden), "")                     # control: code
+                nested = f"- two: met\n{ends}\n  - three: export flag\n"         # the list ended: no note
+                self.assertIn('"- three: export flag" has no status', check(nested))
+        after = "- two: met\n  ---\nprose\n  - three: export flag\n"       # nor does prose run on
+        self.assertIn('"- three: export flag" has no status', check(after))
+
     def test_a_status_inside_a_fence_counts_for_nothing(self):
         self.assertIn("`not met` requirement", check("- two: not met\n"))       # control
         self.assertEqual(check("```\n- two: not met\n```\n"), "")
