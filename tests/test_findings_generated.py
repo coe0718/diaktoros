@@ -29,7 +29,8 @@ CASES = 120                       # review sequences per seed
 ROUNDS = 4
 CHANGED = ("src/a.py", "src/b.py")
 FILES = CHANGED + ("src/c.py", "lib/data.py")
-TAGS = findings.CATEGORIES + ("weird",)
+# ``unchecked`` has rules of its own, which these lines never meet (test_unchecked).
+TAGS = tuple(tag for tag in findings.CATEGORIES if tag != findings.UNCHECKED) + ("weird",)
 TEXTS = ("leaks the handle", "no test for the parser", "open file handle leaks",
          "Fixed-size buffer overflows", "withdrawn flag is never cleared")
 REASONS = ("", " — still no test", ": the guard is gone", " (moved to src/b.py:4)",
