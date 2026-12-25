@@ -101,7 +101,14 @@ def _commit(loop: dict, updated: dict, seen: bytes) -> int:
         # included (round 2, F4): released after the write, a config change that landed before
         # a route failure would be put back to ``seen`` with the rest and lost.
         with config.push_policy_lock():
-            if path.read_bytes() != seen:
+            try:
+                now = path.read_bytes()
+            except OSError:
+                # Taken back while the question was being read (#3409 F1): the lock that keeps
+                # an uninstall out is held only from here, so one may have finished before it.
+                return _refused(f"[{loop['id']}] is no longer installed: it was taken back "
+                                "while this was being confirmed. Nothing was added")
+            if now != seen:
                 return _refused(f"[{loop['id']}] was changed by something else while this "
                                 "was being confirmed, and what was shown is no longer the "
                                 "change that would be made. Run it again")
