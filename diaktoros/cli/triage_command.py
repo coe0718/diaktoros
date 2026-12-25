@@ -12,6 +12,7 @@ from .. import (
     route_intent,
     route_rebind,
     routes,
+    triage_sweep,
     util,
 )
 from ..gate import shims as gate_shims
@@ -180,6 +181,16 @@ def _install_route(updated: dict, name: str, path, held: bool = False) -> bool |
     for line in shims:
         print(f"  {line}")
     return True if held else cli_common._install_shims(updated)
+
+
+def _no_hook(loop: dict) -> str:
+    """What to say after triage is turned on with no ``--admin-token``, so with no hook made."""
+    if config.sweep_ingress(loop):    # nothing to make: this loop has no repo hooks on purpose
+        return ("  no repo hook is needed: this loop is swept, and its sweep takes a new issue "
+                f"up at its first pass after the issue is {int(triage_sweep.GRACE_S // 60)} "
+                f"minutes old (not once it is over {int(triage_sweep.HORIZON_S // 86400)} days old)")
+    return (f"  next: hermes dk apply --loop {loop['id']} --hooks --admin-token LOGIN "
+            "creates the issues hook (paused), then `arm`")
 
 
 def _loaded(args) -> dict | None:
@@ -372,8 +383,7 @@ def cmd_triage(args) -> int:
             print(f"  next: hermes dk arm --loop {loop['id']} --admin-token {admin} "
                   "(arm turns every loop hook on)")
     else:
-        print(f"  next: hermes dk apply --loop {loop['id']} --hooks --admin-token LOGIN "
-              "creates the issues hook (paused), then `arm`")
+        print(_no_hook(updated))
     return 0 if shims_ok else 1
 
 
