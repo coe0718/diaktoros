@@ -115,6 +115,25 @@ class IfConfig(Fixture):
         self.assertEqual(self.bound()[0], 0)        # and it is still the loop that was shown
 
 
+    def test_a_gate_shim_that_cannot_be_installed_takes_the_whole_change_back(self):
+        # Review F1: the shim was installed after the change was committed, so a failure left
+        # triage on with no gate, exit 1, and the same digest refused on the retry.
+        from diaktoros import route_intent
+        from diaktoros.gate import shims
+        intent = route_intent.load(config.load_id("widgets"))
+        with patch.object(shims, "install", side_effect=OSError("disk full")):
+            rc, out = self.bound()
+        self.assertEqual(rc, 2, out)
+        self.assertIn("triage install FAILED: disk full; config and route restored", out)
+        self.assertNotIn("route written", out)
+        self.assertNotIn("triage ON", out)
+        self.unchanged(self.shown)
+        self.assertEqual(route_intent.load(config.load_id("widgets")), intent)
+        rc, out = self.bound()                      # the same digest, once the disk has room
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f"route written: {ROUTE}", out)
+        self.assertIn(ROUTE, self.loop_routes())
+
 class Refused(Fixture):
     def test_an_empty_or_malformed_digest_is_not_the_flag_left_out(self):
         for digest in ("", " ", "abc", self.digest[:-1], self.digest + "0", "g" * 64):
@@ -174,6 +193,16 @@ class Unbound(Fixture):
         self.assertEqual(after["cap"], before["cap"] + 4, "the rollback put the older file back over it")
         self.assertFalse((after.get("triage") or {}).get("route"))
         self.assertNotIn(ROUTE, self.loop_routes())
+
+    def test_a_failed_gate_shim_is_still_said_with_its_repair_and_triage_stays_on(self):
+        from diaktoros.gate import shims
+        with patch.object(shims, "install", side_effect=OSError("disk full")):
+            rc, out = self.run_cli(list(ON))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("gate shim install FAILED: disk full", out)
+        self.assertIn("fix it, then: hermes dk apply --loop widgets", out)
+        self.assertIn(ROUTE, self.loop_routes())
+        self.assertEqual(config.load_id("widgets")["triage"]["route"], ROUTE)
 
     def test_it_still_turns_on_changes_and_off_as_it_did(self):
         self.assertEqual(self.run_cli(list(ON))[0], 0)

@@ -144,21 +144,28 @@ def _off_refusal(loop: dict, given: list[str]) -> str:
                "LOGIN` (#1222)" if "--maintainer" in given else ""))
 
 
-def _install_route(updated: dict, name: str, path, held: bool = False) -> bool:
+def _install_route(updated: dict, name: str, path, held: bool = False) -> bool | None:
     """Write the config and the triage route, and record the route, under the loop's rebind lock
     (#1419); on any failure put the config and the route back, as read under that lock (#2996
-    F5). False when it failed (said).
+    F5). ``None`` when it failed (said); else whether the gate shim is in place.
 
     The lock every config write takes is held from the read of what a rollback restores to the
     end of that rollback, as ``set`` holds it to add an adjudicator: let go after the write, a
     config change that landed before a route failure would be put back with the rest and lost.
-    ``held``: the caller holds it already (a bound run, ``triage_bound``)."""
+    ``held``: the caller holds it already, a bound run (``triage_bound``). Such a run promised
+    its loop triage or nothing, so its gate shim is part of the change: one that cannot be
+    installed takes the config and the route back with it, and the same digest can be run
+    again. Any other run installs the shim afterwards and says how to repair one that failed,
+    as it did."""
+    shims: list[str] = []
     with route_rebind.rebinding(updated), \
             (contextlib.nullcontext() if held else config.push_policy_lock()):
         previous_config, previous_route = path.read_bytes(), routes.route(name)
         try:
             cli_common._write_config_locked(updated)
             cli_common._install_routes(updated, roles=("triage",))
+            if held:
+                shims = list(gate_shims.install(updated))
             route_intent.record_live(updated, [name])
         except Exception as exc:
             try:
@@ -166,10 +173,13 @@ def _install_route(updated: dict, name: str, path, held: bool = False) -> bool:
                 cli_common._restore_config_locked(path, previous_config)
             except Exception as rollback_exc:
                 print(f"ROLLBACK FAILED: {rollback_exc} — inspect {path} and route {name}")
-                return False
+                return None
             print(f"triage install FAILED: {exc}; config and route restored")
-            return False
-    return True
+            return None
+    print(f"  route written: {name}")
+    for line in shims:
+        print(f"  {line}")
+    return True if held else cli_common._install_shims(updated)
 
 
 def _loaded(args) -> dict | None:
@@ -342,10 +352,9 @@ def cmd_triage(args) -> int:
               "shim" + hook_note + "; nothing written")
         return 0
     name = updated["triage"]["route"]
-    if not _install_route(updated, name, path, triage_bound.held(args)):
+    shims_ok = _install_route(updated, name, path, triage_bound.held(args))
+    if shims_ok is None:
         return 2
-    print(f"  route written: {name}")
-    shims_ok = cli_common._install_shims(updated)
     if admin:
         outcome: dict = {}
         rc = route_sync._ensure_hooks(updated, admin, dry_run=False, outcome=outcome)
