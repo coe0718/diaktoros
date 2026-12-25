@@ -147,6 +147,24 @@ class Gate(te.Base):
         self.assertTrue(all(line.startswith(">") for line in text.split("oldest first:\n\n")[1]
                             .split("\n\nFor each")[0].splitlines()))         # quoted, every line
 
+    def test_the_brief_has_the_output_a_finding_shows_whatever_its_lines_look_like(self):
+        """A section's name, a finding's id or a verdict in code or a quote ends nothing: what
+        follows it is the finding's still (#3402 F3)."""
+        looks = "Not verified: sample output\nF2: open\nF9 [test]: b.py:1: x\nREQUEST_CHANGES"
+        shown = {"fence": f"```\n{looks}\n```", "long fence": f"~~~~text\n~~~\n{looks}\n~~~~",
+                 "in a list": "- ran it:\n  ```\n  " + looks.replace("\n", "\n  ") + "\n  ```",
+                 "indented": "\n    " + looks.replace("\n", "\n    ") + "\n",
+                 "quoted": "> Not verified: sample output\n> REQUEST_CHANGES"}
+        for name, code in shown.items():
+            with self.subTest(name):
+                body = (f"F1 [correctness]: a.py:3: dup\nEvidence:\n{code}\nthe deciding line\n\n"
+                        "F3 [test]: a.py:4: none\nits own\nNot verified: the live run\nREQUEST_CHANGES\n")
+                entry = findings.apply({}, HEAD, body)["findings"]
+                text = entry["F1"]["rounds"][0]["text"]
+                self.assertTrue(text.endswith(code + "\nthe deciding line"), text)
+                self.assertEqual(entry["F3"]["rounds"][0]["text"],
+                                 "[test]: a.py:4: none\nits own")
+
     def test_the_brief_has_what_a_second_review_of_a_head_says(self):
         rounds = (*TWICE, (HEAD, "F1: open — two modules alike\n"))
         marker, _ = self.assert_ruled(rounds=rounds)             # no round of its own: 2 fixes

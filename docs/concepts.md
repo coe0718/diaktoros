@@ -306,7 +306,8 @@ be dropped?
 
 The count is per finding ID, over verdicts at different heads: a second review of the same head adds
 nothing. It starts again when a finding that was closed is raised again, and after a ruling asked
-for this way. A spent verdict cap still comes first, and its ruling gets the same record.
+for this way. At the verdict cap it is asked for with this reason too, and an unfinished-work `REJECT`
+there grants what it does at any spent cap: the one extra round.
 
 ### PRs that close an issue: the Requirements check
 

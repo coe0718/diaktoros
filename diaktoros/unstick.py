@@ -138,13 +138,13 @@ def _owed(loop: dict, st, number: int, head: str, pr: dict, reviews: list, lates
     if ruled:                                       # at the cap too (review of #3401, F4)
         return 1, (f"{at}: the adjudicator ruled {ruled['verdict']} on this change request at head "
                    f"{ruled['head'][:7]} — the decision is a person's")
+    if (found and not ruling_rescue.ruled(loop, number, latest)
+            and not _live_at(loop, number, head, "fixer")):               # before the cap's (F5)
+        return RULING, (spent, *found)
     if not review_only and spent >= cap:
         return 1, (f"{at}: {spent}/{cap} verdicts spent — `hermes dk escalate --loop "
                    f"{loop['id']} --pr {number}` sends it for a ruling")
     if state == "CHANGES_REQUESTED":
-        if (found and not ruling_rescue.ruled(loop, number, latest)
-                and not _live_at(loop, number, head, "fixer")):
-            return RULING, (spent, *found)
         if review_only:
             return 1, f"{at}: changes requested on a review-only PR — the author's move"
         if not config.unattended_fixer_push_enabled(loop):

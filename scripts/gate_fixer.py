@@ -390,14 +390,18 @@ def _return_to_author(loop: dict, st, number: int, pr_head: str, prior: int, rev
     silence(f"#{number} changes requested on a review-only author's PR — returned to {author}")
 
 
-def _adjudicated_instead(loop: dict, st, number: int, pr_head: str, prior: int) -> None:
-    """Silence when this head is already escalated, or when this verdict reaches the cap (the
-    PR is handed to adjudication instead of a fix). Returns only when neither applies. An
-    agreeing shadow escalation's hold, whose ruling has nothing to rule on, goes first (#2698)."""
+def _adjudicated_instead(loop: dict, st, number: int, pr_head: str, prior: int,
+                         review: dict) -> None:
+    """Silence when this head is already escalated, or when this verdict goes for a ruling: one
+    of its own (``_repeated_instead``: before the cap, whose reason would hide why; review of
+    #3401, F5), or the cap's, instead of a fix. Returns only when none applies. An agreeing
+    shadow escalation's hold, whose ruling has nothing to rule on, goes first (#2698)."""
     from diaktoros.gate import shadow_retired
     if gate.escalated(shadow_retired.reconcile(loop, st, number, pr_head, st.breach_get(number)),
                       pr_head):
         silence(f"#{number} @ {pr_head[:7]} is escalated to adjudication — no fix turn")
+    if not escalate_pending.get(st, number):       # an operator's ask is taken as theirs (#1246)
+        _repeated_instead(loop, st, number, pr_head, prior, review)
     if prior + 1 >= (cap := ruled_round.cap(loop, number, pr_head)):    # #2954 review F4
         outcome = gate.breach(loop, st, number, pr_head, prior + 1,
                               f"verdict {prior + 1} returned changes requested — loop exhausted "
@@ -522,9 +526,8 @@ def _decide(loop: dict, st, payload: dict) -> None:
     if review_only:
         _repeated_instead(loop, st, number, pr_head, prior, review)
         _return_to_author(loop, st, number, pr_head, prior, review, author)
-    _adjudicated_instead(loop, st, number, pr_head, prior)
+    _adjudicated_instead(loop, st, number, pr_head, prior, review)
     _escalate_instead(loop, st, number, pr_head, prior, pr, review)
-    _repeated_instead(loop, st, number, pr_head, prior, review)
     _queue_fixer(loop, st, number, pr_head, prior, review, drain_ack.claim_of(payload))
 
 

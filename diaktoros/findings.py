@@ -18,6 +18,8 @@ import re
 import time
 import unicodedata
 
+from . import md_fences
+
 STATES = ("fixed", "open", "withdrawn", "deferred")
 # #2793: ``deferred`` closes a still-valid finding outside a ruled round's scope, as a follow-up
 # issue filed from the PR; the broker accepts it only there (``ruled_scope.deferred_refusal``).
@@ -301,24 +303,30 @@ ROUNDS_MAX = 21            # heads kept per finding, for 20 fixes (``finding_fix
 
 
 # A line that ends the finding above it: a section of the review's own, however it is marked up,
-# or the verdict word. A finding's own sub-heading, list or code does not.
-_AFTER = re.compile(r"^[ \t>*_#-]*(?:(?:Requirements|Issues filed|Issues to file|Maintainers'? points"
+# or the verdict word. A finding's own sub-heading, list or code does not, nor a quoted line.
+_AFTER = re.compile(r"^[ \t*_#-]*(?:(?:Requirements|Issues filed|Issues to file|Maintainers'? points"
                     r"|Interactions|Not verified|Kind|Ran in the sandbox|CI at this head|Not run "
-                    r"anywhere|Per-test results|Verdict)[*_]*\s*(?:[:(].*)?|APPROVE|REQUEST_CHANGES"
-                    r"|<!--.*)[*_.]*\s*$", re.IGNORECASE)
+                    r"anywhere|Per-test results|Verdict)[*_]*\s*(?:[:(].*)?|APPROVE|REQUEST_CHANGES)"
+                    r"[*_.]*\s*$", re.IGNORECASE)
 
 
 def whole(body: str) -> list[str]:
     """Each finding line's text (as ``parse`` splits them, in the same order) with the lines that
-    follow it, up to the next finding or section: a paragraph of evidence is the finding's too."""
-    out, inside = [], False
-    for line in body.splitlines():
+    follow it, up to the next finding or section: a paragraph of evidence is the finding's too.
+    So is fenced code, whatever its lines look like: output that says ``Not verified:`` or ``F2:``
+    is no section, and no end of the finding that shows it (review of #3402, F3)."""
+    out, at = [], None                            # at: whose text the lines are
+    lines = body.splitlines()
+    for line, shown in zip(lines, md_fences.unfenced(lines), strict=True):    # shown: "" in code
         found = _LINE.match(line)
         if found:
             out.append(found.group(2).strip())
-        elif inside and not _AFTER.match(line):
-            out[-1] += "\n" + line.rstrip()
-        inside = bool(found) or (inside and not _AFTER.match(line))
+        if found and (at is None or _LINE.match(shown)):
+            at = len(out) - 1
+        elif at is not None:
+            at = None if _AFTER.match(shown) else at
+            if at is not None:
+                out[at] += "\n" + line.rstrip()
     return [text.strip() for text in out]
 
 
