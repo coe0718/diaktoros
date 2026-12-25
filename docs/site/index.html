@@ -67,7 +67,7 @@
         </picture>
       </a>
       <nav class="site-nav" aria-label="Sections">
-        <a href="#handoff">The loop</a><a href="#trust">Trust</a><a href="#case-study">Case study</a><a href="#wild">Proof</a><a href="#release">New</a><a href="#docs">Docs</a>
+        <a href="#handoff">The loop</a><a href="#trust">Trust</a><a href="#case-study">Case study</a><a href="#wild">Proof</a><a href="#release" data-release>New</a><a href="#docs">Docs</a>
       </nav>
       <div class="site-tools">
         <button type="button" class="button theme-toggle" id="theme-toggle" aria-label="Switch theme" hidden><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="7" fill="none" stroke="currentColor" stroke-width="1.6" /><path d="M9 2a7 7 0 0 1 0 14z" fill="currentColor" /></svg></button>
@@ -421,24 +421,24 @@ Nothing was posted to GitHub and nothing was installed.</pre>
       </div>
     </section>
 
-    <section class="shell section" id="release" aria-labelledby="release-title">
-      <!-- release:start: the deploy writes the latest release here (render-release.py) -->
+    <section class="shell section" id="release" aria-labelledby="release-title" data-release>
+      <!-- release:start: release.json, rendered by render-release.py; edit the file, not this -->
       <div class="section-head">
         <div>
           <div class="section-index">05 / New in v0.7.0</div>
-          <h2 id="release-title">First light on Mac.<br>Secrets in their place.</h2>
+          <h2 id="release-title">First light on Mac. Secrets in their place.</h2>
         </div>
-        <p class="section-intro">v0.7.0 brings an experimental native macOS backend, and reads every seat&rsquo;s secrets the way Hermes intends. <a href="https://github.com/coe0718/diaktoros/releases/tag/v0.7.0" target="_blank" rel="noopener noreferrer">Read the v0.7.0 notes</a></p>
+        <p class="section-intro"><a href="https://github.com/coe0718/diaktoros/releases/tag/v0.7.0" target="_blank" rel="noopener noreferrer">Read the v0.7.0 notes</a></p>
       </div>
       <div class="release-points" data-count="2">
         <article class="proof-point">
           <h3>First light on Mac.</h3>
-          <p>A native macOS backend, contributed by @vitaliy-blprnt, runs turns under Seatbelt on fixed-size APFS images with its own process supervision: no VM, and no unsandboxed fallback. It&rsquo;s a development opt-in, off unless the host sets <code>DIAKTOROS_NATIVE_MACOS=1</code>. The catalog install stays Linux-only until the backend meets its acceptance bar, and reports from Mac users help it get there.</p>
-          <p><a href="https://github.com/coe0718/diaktoros/blob/main/docs/native-macos.md" target="_blank" rel="noopener noreferrer">Read the macOS guide</a></p>
+          <p>A native macOS backend, contributed by @vitaliy-blprnt, runs turns under Seatbelt on fixed-size APFS images with its own process supervision: no VM, and no unsandboxed fallback. It’s a development opt-in, off unless the host sets DIAKTOROS_NATIVE_MACOS=1. The catalog install stays Linux-only until the backend meets its acceptance bar, and reports from Mac users help it get there.</p>
+          <p><a href="https://github.com/coe0718/diaktoros/pull/2502" target="_blank" rel="noopener noreferrer">See #2502</a></p>
         </article>
         <article class="proof-point">
           <h3>Secrets in their place.</h3>
-          <p>As the Hermes catalog review recommended, Diaktoros reads profile secrets through Hermes&rsquo;s <code>agent.secret_scope</code> instead of loading a profile&rsquo;s <code>.env</code> into the environment, so under a multiplexing gateway one profile&rsquo;s keys never reach another&rsquo;s turns. It does so when Hermes provides both the scope and its profile-source hydration; otherwise it keeps the old <code>.env</code> load. The loop also makes fewer GitHub calls.</p>
+          <p>As the Hermes catalog review recommended, Diaktoros reads profile secrets through Hermes’s agent.secret_scope instead of loading a profile’s .env into the environment, so under a multiplexing gateway one profile’s keys never reach another’s turns. It does so when Hermes provides both the scope and its profile-source hydration; otherwise it keeps the old .env load. The loop also makes fewer GitHub calls.</p>
           <p><a href="https://github.com/coe0718/diaktoros/issues/2374" target="_blank" rel="noopener noreferrer">See #2374</a></p>
         </article>
       </div>

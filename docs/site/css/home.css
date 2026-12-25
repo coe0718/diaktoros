@@ -174,7 +174,10 @@ h1 em { color: var(--gold); font-style: normal; }
 .proof-point h3 { padding-bottom: 16px; border-bottom: 1px solid var(--strong-line); color: var(--text); }
 .release-points { display: grid; grid-template-columns: 1fr; gap: 20px; }
 .release-points .proof-point { padding: 32px; border: 1px solid var(--line); background: var(--surface); }
+/* A person's text, a setting's long name included. */
+#release { overflow-wrap: anywhere; }
 .release-points h3 { padding: 0; border: 0; }
+.release-also { margin-top: 28px; color: var(--muted); }
 
 .install { margin-top: 96px; }
 .install > .shell { display: flex; flex-direction: column; gap: 48px; padding: 96px 0; }

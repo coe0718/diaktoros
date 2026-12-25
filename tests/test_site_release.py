@@ -1,10 +1,11 @@
-"""docs/site/render-release.py writes the latest release's notes into the launch page."""
+"""docs/site/render-release.py renders docs/site/release.json into the launch page (#3438)."""
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import contextlib
 import importlib.util
 import io
 import json
 import re
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,89 +16,113 @@ _spec = importlib.util.spec_from_file_location("site_render_release", SITE / "re
 rr = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rr)
 PAGE = (SITE / "index.html").read_text()
-PR = rr.REPO_URL + "/pull/"
 
 
-def release(body, name="v0.8.0: try before you wire", tag="v0.8.0"):
-    return {"tag_name": tag, "name": name, "body": body, "html_url": rr.REPO_URL + "/releases/tag/" + tag}
+def row(n, note=None, **more):
+    return {"number": n, "url": f"{rr.REPO_URL}/pull/{n}", "title": f"change {n}", "note": note, **more}
 
 
-def drafted(count):
-    """Notes as ``hermes dk release --format release`` writes them, for ``count`` highlights."""
-    from diaktoros.release_notes_text import _line
-    rows = [_line({"title": f"try: change {n} <b>", "number": n, "url": PR + str(n), "author": "drey-coe1",
-                   "turns": {}, "backport": False, "backport_of": "", "reverts_ref": "", "restored": [],
-                   "kind_by_title": False}) for n in range(1, count + 1)]
-    return "\n".join(["# Draft: coe0718/diaktoros, what changed since v0.7.0", "",
-                      "410 pull requests · 2,000 loop turns", "", "From v0.7.0 to main.", "",
-                      "## Highlights", "", *rows, "", "<details><summary>Features (9)</summary>", "",
-                      "- hidden ([#99](x))", "", "</details>"])
+def release(rows=(), **more):
+    return {"version": "v0.8.0", "headline": "Try before you wire.", "highlights": list(rows),
+            "counts": {"feature": 31, "fix": 1420, "docs": 1}, **more}
 
 
 class Section(unittest.TestCase):
-    def heads(self, html):
+    def cards(self, html):
         return re.findall(r"<h3>(.*?)</h3>", html)
 
-    def test_drafted_highlights_become_cards_that_link_their_pull_requests(self):
-        for count, shown in ((1, 1), (3, 3), (6, 4)):
-            html = rr.section(release(drafted(count)))
-            self.assertEqual(self.heads(html), [f"try: change {n} &lt;b&gt;" for n in range(1, shown + 1)])
-            self.assertIn(f'data-count="{shown}"', html)
-            self.assertIn(f'<a href="{PR}1" target="_blank" rel="noopener noreferrer">See #1</a>', html)
-        self.assertIn("05 / New in v0.8.0", html)
-        self.assertIn('id="release-title">Try before you wire.</h2>', html)
-        self.assertIn("410 pull requests · 2,000 loop turns <a", html)
-        self.assertNotIn("#99", html)
+    def also(self, html):
+        return re.findall(r">([^<]+)</a>", html.partition("Also: ")[2])
 
-    def test_highlights_a_person_wrote(self):
-        html = rr.section(release("Hi. More.\n\n## Highlights\n- **Try it first.** One `hermes dk try`,\n"
-                                  "  no loop (#7).\n- Plain words\n"))
-        self.assertEqual(self.heads(html), ["Try it first.", "Plain words"])
-        self.assertIn(f'<p>One <code>hermes dk try</code>, no loop (<a href="{rr.REPO_URL}/issues/7"', html)
-        self.assertIn('<p class="section-intro">Hi. <a', html)
+    def test_250_pull_requests_and_12_highlights_are_four_cards_a_line_and_a_sentence(self):
+        html = rr.section(release([row(n, "why") for n in range(12, 0, -1)], counts={"fix": 250}))
+        self.assertEqual(self.cards(html), ["change 12", "change 11", "change 10", "change 9"])
+        self.assertEqual(self.also(html), [f"change {n}" for n in range(8, 2, -1)] + ["and 2 more"])
+        self.assertIn('<p class="section-intro">250 fixes. <a href="' + rr.REPO_URL
+                      + '/releases/tag/v0.8.0"', html)
 
-    def test_notes_without_highlights_give_their_first_two_sections(self):
-        body = ("## Diaktoros 0.7.0\n\n154 pull requests. Below.\n\n### Mac\nA backend.\n- off\n\n"
-                "### Only a list\n- x\n\n### Secrets\nThey stay.\n\n### Fixes\nMany.\n")
-        html = rr.section(release(body, tag="v0.7.0", name="v0.7.0: first light on Mac"))
-        self.assertEqual(self.heads(html), ["Mac", "Secrets"])
-        self.assertIn("First light on Mac.", html)
+    def test_only_a_highlight_with_a_note_gets_a_card_and_the_file_can_say_how_many(self):
+        rows = [row(1), row(2, "two"), row(3, "three"), row(4, "")]
+        html = rr.section(release(rows))
+        self.assertEqual((self.cards(html), self.also(html)),
+                         (["change 2", "change 3"], ["change 1", "change 4"]))
+        self.assertIn('data-count="2"', html)
+        html = rr.section(release(rows, cards=1))
+        self.assertEqual((self.cards(html), self.also(html)),
+                         (["change 2"], ["change 1", "change 3", "change 4"]))
+        bare = rr.section(release(counts={}, headline=""))
+        self.assertEqual((self.cards(bare), "Also" in bare, "What&rsquo;s new." in bare), ([], False, True))
 
-    def test_the_notes_are_never_html(self):
-        html = rr.section(release("## Highlights\n- **<script>x</script>** <img src=x onerror=y> "
-                                  "[a](javascript:alert) [b](https://ok.test/\"><i>) `<u>`\n",
-                                  name='v0.8.0: <svg onload="x">'))
-        self.assertEqual(set(re.findall(r"<([a-z0-9]+)", html)) - {
-            "div", "h2", "h3", "p", "a", "article", "code"}, set())
-        self.assertNotIn('href="javascript', html)
+    def test_the_counts_are_one_sentence(self):
+        self.assertEqual(rr.counted({"docs": 1, "fix": 1420, "feature": 31}),
+                         "31 features, 1,420 fixes and 1 docs change. ")
+        self.assertEqual((rr.counted({"fix": 1}), rr.counted({"fix": 0})), ("1 fix. ", ""))
 
-    def test_another_repositorys_release_is_refused(self):
-        with self.assertRaises(ValueError):
-            rr.section({**release(drafted(1)), "html_url": "https://github.com/x/y/releases/tag/v0.8.0"})
+    def test_every_string_is_text_and_never_markup(self):
+        bad = '<img src=x onerror=y> **b** "q"'
+        html = rr.section(release([row(1, bad, title=bad), row(2, title=bad)], headline=bad))
+        self.assertEqual(html.count("&lt;img src=x onerror=y&gt; **b** &quot;q&quot;"), 4)
+        self.assertNotIn("<img", html)
+
+    def test_a_file_the_page_cannot_use_is_refused(self):
+        for bad in ([], release(version="0.8.0"), release(version=None), release(highlights={}),
+                    release(highlights=["x"]), release(counts=[]), release(counts={"fix": "many"}),
+                    release(cards=True), release([row(1, 7)]), release([row(1, "n", title="")]),
+                    release([row("1", "n")]), release([row(1, "n", url="https://github.com/x/y/pull/1")]),
+                    release([row(1, "n", url="javascript:alert(1)")])):
+            with self.subTest(bad=bad), self.assertRaises(rr.Unusable):
+                rr.section(bad)
 
 
 class Main(unittest.TestCase):
-    def run_main(self, data):
+    def render(self, text, latest="v0.8.0", argv=(), page=PAGE):
+        """The page after a run with ``text`` as release.json (None: no file), the exit code, and
+        what was said."""
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        page = root / "index.html"
-        page.write_text(PAGE)
-        (root / "r.json").write_text(data)
-        with mock.patch.object(rr, "PAGE", str(page)), contextlib.redirect_stdout(io.StringIO()) as said:
-            self.assertEqual(rr.main([str(root / "r.json")]), 0)
-        return page.read_text(), said.getvalue()
+        shutil.copy(SITE / "render-stats.py", root)
+        (root / "index.html").write_text(page)
+        (root / "data.json").write_text(json.dumps({"version": latest}))
+        if text is not None:
+            (root / "release.json").write_text(text)
+        said = io.StringIO()
+        with mock.patch.object(rr, "HERE", str(root)), contextlib.redirect_stdout(said), \
+                contextlib.redirect_stderr(said):
+            code = rr.main(list(argv))
+        return (root / "index.html").read_text(), code, said.getvalue()
+
+    def hidden(self, page):
+        return [" hidden" in tag for tag in re.findall(r"<[^>]*\sdata-release\b[^>]*>", page)]
+
+    def test_the_checked_in_page_is_the_checked_in_file(self):
+        text = (SITE / "release.json").read_text()
+        page, code, _ = self.render(text, argv=["--check-in"])
+        self.assertEqual((page == PAGE, code), (True, 0), "run docs/site/render-release.py --check-in")
+        self.assertEqual(self.hidden(PAGE), [False, False])
 
     def test_only_the_section_between_the_comments_changes(self):
-        html, _ = self.run_main(json.dumps(release(drafted(2))))
-        self.assertNotEqual(html, PAGE)
-        self.assertEqual(rr.BLOCK.sub("", html), rr.BLOCK.sub("", PAGE))
-        self.assertEqual(html.count('id="release-title"'), 1)
-        self.assertEqual(self.run_main(json.dumps(release(drafted(2))))[0], html)
+        page, code, _ = self.render(json.dumps(release([row(1, "why")])))
+        self.assertEqual((code, self.hidden(page)), (0, [False, False]))
+        self.assertIn("New in v0.8.0", page)
+        self.assertEqual(rr.BLOCK.sub("", page), rr.BLOCK.sub("", PAGE))
 
-    def test_notes_it_cannot_use_leave_the_page_as_checked_in(self):
-        for data in ("{", "{}", "[]", json.dumps(release("")), json.dumps(release(None))):
-            html, said = self.run_main(data)
-            self.assertEqual(html, PAGE)
-            self.assertIn("::warning::render-release", said)
+    def test_no_file_a_broken_one_or_another_versions_hides_the_section_and_its_link(self):
+        for text, latest in ((None, "v0.8.0"), ("{", "v0.8.0"), ("[]", "v0.8.0"),
+                             (json.dumps(release()), "v0.9.0"), (json.dumps(release()), None)):
+            with self.subTest(text=text, latest=latest):
+                page, code, said = self.render(text, latest)
+                self.assertEqual((code, self.hidden(page)), (0, [True, True]))
+                self.assertNotIn("release-title\">", page)
+                self.assertIn("::warning::render-release: hidden", said)
+                shown, _, _ = self.render(json.dumps(release()), page=page)      # and back again
+                self.assertEqual(self.hidden(shown), [False, False])
+
+    def test_the_page_from_before_the_redesign_is_left_alone(self):
+        self.assertEqual(self.render(json.dumps(release()), page="<p>old</p>")[0], "<p>old</p>")
+
+    def test_checking_in_a_broken_file_fails_and_writes_nothing(self):
+        page, code, said = self.render('{"version": null}', argv=["--check-in"])
+        self.assertEqual((page, code), (PAGE, 1))
+        self.assertIn("version is not a release's", said)
 
 
 if __name__ == "__main__":

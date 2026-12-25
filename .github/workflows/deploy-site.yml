@@ -13,7 +13,7 @@ name: Deploy site to Pages
 # docs/site/render-stats.py then writes that snapshot into the page's HTML, so the deployed page
 # shows it, dated, before its script runs and without JavaScript; the checked-in page says its
 # figures are the checked-in ones. The browser makes no GitHub request (#3040). The "New in
-# v0.x" section comes from the latest release's notes (docs/site/render-release.py).
+# v0.x" section is docs/site/release.json, written in the release pull request.
 
 on:
   push:
@@ -111,13 +111,11 @@ jobs:
         run: python3 docs/site/render-stats.py
         timeout-minutes: 1
         continue-on-error: true
-      # "New in v0.x" from the latest release's notes. Never fatal: the section keeps its text.
-      - name: Render the latest release's notes into the launch page
+      # "New in v0.x" from docs/site/release.json (#3438). Hidden when that file is about another
+      # release than the snapshot's latest, so old news never stands under a new version.
+      - name: Render the release's section into the launch page
         run: python3 docs/site/render-release.py
-        timeout-minutes: 2
-        continue-on-error: true
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
+        timeout-minutes: 1
       - uses: actions/jekyll-build-pages@v1
         with:
           source: ./
