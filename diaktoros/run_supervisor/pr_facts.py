@@ -78,15 +78,13 @@ def adjudication_state(loop: dict | None, row, ledger=None) -> tuple[str, dict]:
     marker = state_mod.state_for(loop).breach_get(row['pr'])
     # #1004: a shadow escalation is a ruling on an APPROVED head (the shadow disagrees), and it
     # is wanted on any PR the loop reviews, a review-only author's included. Every other
-    # escalation keeps its rules: a fixer's PR, not approved at the head, cap spent or escalated.
+    # escalation keeps its rules: not approved at the head, cap spent or escalated.
     shadow = (isinstance(marker, dict) and marker.get('head') == row['head']
               and (marker.get('escalated') or {}).get('by') == gate.SHADOW_ESCALATION)
-    operator = (isinstance(marker, dict) and marker.get('head') == row['head']
-                and (marker.get('escalated') or {}).get('by') == gate.OPERATOR_ESCALATION)
-    # Shadow and operator rulings: the authors ``gate.breach`` parks, a granted PR's too (#2607).
-    allowed = (gate.breach_authors(loop, marker.get('escalated'), state_mod.state_for(loop),
-                                   row['pr']) if shadow or operator
-               else set(loop.get('fixers') or ()))
+    # The authors ``gate.breach`` parks for this kind of ruling, a granted PR's too (#2607).
+    at_head = isinstance(marker, dict) and marker.get('head') == row['head']
+    allowed = gate.breach_authors(loop, marker.get('escalated') if at_head else None,
+                                  state_mod.state_for(loop), row['pr'])
     if not author or author.lower() not in allowed:
         return 'superseded', {}
     # A retarget hold counts only receipted post-boundary verdicts: an old approval neither

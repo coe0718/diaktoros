@@ -201,6 +201,8 @@ async function harness({ cachedAge = null, queryClient: realQueryClient = null, 
   const hookCalls = []
   let hookResult = () => Promise.reject(new Error('fixture hook result not configured'))
   const setupCalls = []
+  const answers = new Map()        // path -> a function of the request, for a page that asks several
+  const asked = []
   const retryCalls = []
   let retryResult = { ok: false, error: new Error('fixture retry not configured') }
   const sockets = []
@@ -214,6 +216,7 @@ async function harness({ cachedAge = null, queryClient: realQueryClient = null, 
       if (path === '/actions' && opts?.method === 'POST') { actionCalls.push(opts); return actionResult() }
       if (path === '/hooks' && opts?.method === 'POST') { hookCalls.push(opts); return hookResult() }
       if (path === '/setup/command') setupCalls.push(opts)
+      if (answers.has(path)) { asked.push({ path, ...opts }); return answers.get(path)(opts) }
       if (path === '/retry') {
         retryCalls.push(opts || {})
         return retryResult.ok ? Promise.resolve(retryResult.data) : Promise.reject(retryResult.error)
@@ -265,7 +268,7 @@ async function harness({ cachedAge = null, queryClient: realQueryClient = null, 
     queryFor: (key, query) => { scopedKinds.add(key[1]); keyedQueries.set(JSON.stringify(key), query) },
     actionCalls, actionResult: fn => { actionResult = fn },
     hookCalls, hookResult: fn => { hookResult = fn },
-    setupCalls, copies, clipboard: value => { clipboard = value }, retryCalls, retryAnswer: data => { retryResult = { ok: true, data } },
+    setupCalls, asked, answer: (path, fn) => { answers.set(path, fn) }, copies, clipboard: value => { clipboard = value }, retryCalls, retryAnswer: data => { retryResult = { ok: true, data } },
     retryFails: error => { retryResult = { ok: false, error } },
     render, text, buttons, flatten, respond: value => { response = value; readError = null },
     readFails: (path, error = new Error('private transport fixture')) => { readErrorPath = path; readError = error },
@@ -4154,7 +4157,7 @@ test('setup: a profile Hermes lacks is named with Hermes\'s commands, one it has
   const h = await harness()
   h.queries.setup = h.good(setupFixture({ kept: { repo: 'acme/widgets', reviewer_profile: 'nonexistent' }, profiles: { reviewer_profile: missing } }))
   let text = h.text(h.render('page'))
-  assert.match(text, /Hermes has no profile named nonexistent yet\. The terminal offers to make it; or run these, then Check again:/)
+  assert.match(text, /Hermes has no profile named nonexistent yet\. The terminal offers to make it\. You can also make it here, or run these and Check again:/)
   assert.deepEqual(setupCode(h), missing.commands)
   // Check again, after the profile was made in a terminal: the host now says it is there.
   h.queries.setup = h.good(setupFixture({ kept: { repo: 'acme/widgets', reviewer_profile: 'nonexistent' },
@@ -4383,4 +4386,278 @@ test('setup: a profile\'s status is never said from an answer older than the que
   setupButton(other, 'Show the command').props.onClick()
   assert.ok(setupButton(other, 'Checking…'))
   assert.doesNotMatch(other.text(other.tree()), /Checking whether Hermes|was not checked/)
+})
+
+// --- Set up: making a profile Hermes lacks (#3372) ------------------------------------------------
+
+const makeCommands = ['hermes -p default profile create rev1 --no-alias', 'hermes -p rev1 config set model.provider anthropic',
+  'hermes -p rev1 config set model.default opus']
+const makePlan = ({ provider = '', ...extra } = {}) => ({ name: 'rev1', exists: false, model: '',
+  providers: [{ provider: 'anthropic', name: 'Anthropic', models: ['opus', 'sonnet'] }, { provider: 'nous', name: '', models: ['hermes'] }],
+  commands: provider ? makeCommands : makeCommands.slice(0, 1), keys: 'Hermes may copy the keys', terminal: '',
+  confirmation: 'a'.repeat(64), ...extra })
+const makeMade = (extra = {}) => ({ name: 'rev1', ran: makeCommands, left: [], ready: true, detail: 'anthropic · opus', ...extra })
+const makeHost = h => h.asked.filter(call => call.path.startsWith('/setup/profile'))
+  .map(({ path, method, body, timeoutMs }) => JSON.parse(JSON.stringify([path, method, body, timeoutMs])))
+const makeSelect = (h, label) => h.flatten(h.tree()).find(n => n.type === 'select' && n.props['aria-label'] === label)
+const makeDialog = h => h.flatten(h.tree()).find(n => n.type === 'ConfirmDialog' && /Make the Hermes profile/.test(n.props.title))
+const PLAN = '/setup/profile/plan', MAKE = '/setup/profile'
+
+// The page with a profile the box names and Hermes lacks. The host says it has it once `there()`.
+async function makeHarness(there = () => false) {
+  const h = await harness()
+  const profile = () => ({ name: 'rev1', valid: true, exists: there(), commands: there() ? [] : ['hermes -p default profile create rev1', 'hermes -p rev1 model'] })
+  h.queries.setup = h.good(setupFixture({ kept: { reviewer_profile: 'rev1' }, profiles: { reviewer_profile: profile() } }))
+  h.answer('/setup/command', () => Promise.resolve({ step: 'try', problems: {}, terminal: [],
+    profiles: { reviewer_profile: profile() }, command: 'hermes dk start --reviewer-profile=rev1' }))
+  h.answer(PLAN, ({ body }) => Promise.resolve(makePlan(body)))
+  h.render('page')
+  return h
+}
+const makeOpen = async h => { setupButton(h, 'Make it here').props.onClick(); await setupSettle() }
+const makeAsk = async h => { setupButton(h, 'Make this profile…').props.onClick(); await setupSettle() }
+
+test('setup: a profile is made only after a confirmation that lists the host\'s commands, and the host\'s own answer is what is said', async () => {
+  let made = false
+  const h = await makeHarness(() => made)
+  h.answer(MAKE, () => { made = true; return Promise.resolve(makeMade()) })
+  assert.deepEqual(makeHost(h), [], 'nothing is asked before a click')
+  setupButton(h, 'Make it here').props.onClick()
+  assert.equal(setupButton(h, 'Asking Hermes…').props.disabled, true)
+  await setupSettle()
+  assert.deepEqual([...makeSelect(h, 'Provider for the new profile').children].map(n => [n.props.value, h.text([n])]),
+    [['', 'The model of the default profile'], ['anthropic', 'Anthropic'], ['nous', 'nous']])
+  assert.equal(makeSelect(h, 'Model for the new profile'), undefined)
+  makeSelect(h, 'Provider for the new profile').props.onChange({ target: { value: 'anthropic' } })
+  assert.equal(setupButton(h, 'Make this profile…').props.disabled, true, 'a provider with no model is no choice')
+  makeSelect(h, 'Model for the new profile').props.onChange({ target: { value: 'opus' } })
+  assert.equal(makeDialog(h), undefined)
+  await makeAsk(h)
+  const dialog = makeDialog(h)
+  assert.deepEqual(h.flatten(dialog.children).filter(n => n.type === 'code').map(n => n.children.join('')), makeCommands)
+  assert.match(h.text([dialog]), /Hermes may copy the keys\./)
+  const choice = { name: 'rev1', provider: 'anthropic', model: 'opus' }
+  assert.deepEqual(makeHost(h), [[PLAN, 'POST', { name: 'rev1', provider: '', model: '' }, 200000], [PLAN, 'POST', choice, 200000]],
+    'and nothing is made before the confirmation')
+  await dialog.props.onConfirm()
+  await setupSettle()
+  assert.deepEqual(makeHost(h).slice(2), [[MAKE, 'POST', { ...choice, confirmation: 'a'.repeat(64) }, 660000]])
+  assert.equal(makeDialog(h), undefined)
+  const text = h.text(h.tree())
+  assert.match(text, /Made, and Hermes says it can review with anthropic · opus\./)
+  assert.match(text, /Hermes has a profile named rev1\./, 'read again, without a click')
+  assert.equal(setupButton(h, 'Make it here'), undefined)
+  // Used once: the same dialog's button, pressed again by a late event, makes nothing.
+  await dialog.props.onConfirm()
+  assert.equal(makeHost(h).length, 3)
+})
+
+test('setup: a profile with the default one\'s model is one command, and a dismissed or changed question makes nothing', async () => {
+  const h = await makeHarness()
+  h.answer(MAKE, () => Promise.resolve(makeMade()))
+  await makeOpen(h)
+  await makeAsk(h)
+  let dialog = makeDialog(h)
+  assert.deepEqual(h.flatten(dialog.children).filter(n => n.type === 'code').length, 1)
+  dialog.props.onClose()
+  assert.equal(makeDialog(h), undefined)
+  await dialog.props.onConfirm()
+  // Another choice, or another name in the box, is another question.
+  await makeAsk(h)
+  dialog = makeDialog(h)
+  makeSelect(h, 'Provider for the new profile').props.onChange({ target: { value: 'nous' } })
+  assert.equal(makeDialog(h), undefined)
+  await dialog.props.onConfirm()
+  makeSelect(h, 'Provider for the new profile').props.onChange({ target: { value: '' } })
+  let later
+  h.answer(PLAN, () => new Promise(resolve => { later = resolve }))
+  setupButton(h, 'Make this profile…').props.onClick()
+  setupInputs(h)[2].props.onChange({ target: { value: 'rev2' } })
+  later(makePlan())
+  await setupSettle()
+  setupInputs(h)[2].props.onChange({ target: { value: 'rev1' } })
+  assert.equal(makeDialog(h), undefined, 'an answer about a name that left the box opens nothing')
+  assert.ok(setupButton(h, 'Make it here'))
+  assert.equal(makeHost(h).filter(([path]) => path === MAKE).length, 0)
+})
+
+test('setup: a late plan opens no confirmation, and one confirmation makes one profile', async () => {
+  const h = await makeHarness()
+  await makeOpen(h)
+  let later
+  h.answer(PLAN, () => new Promise(resolve => { later = resolve }))
+  setupButton(h, 'Make this profile…').props.onClick()
+  setupButton(h, 'Check again').props.onClick()
+  later(makePlan())
+  await setupSettle()
+  assert.equal(makeDialog(h), undefined, 'the host was asked again since')
+  assert.ok(setupButton(h, 'Make it here'))
+  h.answer(PLAN, ({ body }) => Promise.resolve(makePlan(body)))
+  await makeOpen(h)
+  await makeAsk(h)
+  let finish
+  h.answer(MAKE, () => new Promise(resolve => { finish = resolve }))
+  const dialog = makeDialog(h)
+  const first = dialog.props.onConfirm()
+  dialog.props.onConfirm()                      // Enter, twice
+  assert.equal(makeHost(h).filter(([path]) => path === MAKE).length, 1)
+  dialog.props.onClose()
+  assert.ok(makeDialog(h), 'and it stays until the host has answered')
+  finish(makeMade())
+  await first
+  await setupSettle()
+  assert.match(h.text(h.tree()), /Made, and Hermes says it can review/)
+})
+
+test('setup: a confirmation is not shown for a name a fresh read took out of the box', async () => {
+  const h = await makeHarness()
+  await makeOpen(h)
+  await makeAsk(h)
+  assert.ok(makeDialog(h))
+  h.queries.setup = h.good(setupFixture({ kept: { reviewer_profile: 'other' } }))
+  h.render('page')
+  assert.equal(makeDialog(h), undefined)
+})
+
+test('setup: with no signed-in provider the page sends the person to a terminal, and a profile made meanwhile is seen', async () => {
+  const h = await makeHarness()
+  h.answer(PLAN, () => Promise.resolve(makePlan({ providers: [], terminal: 'In a terminal, run `hermes -p default model`' })))
+  await makeOpen(h)
+  assert.match(h.text(h.tree()), /In a terminal, run `hermes -p default model`/)
+  assert.equal(setupButton(h, 'Make this profile…'), undefined)
+  let there = false
+  const other = await makeHarness(() => there)
+  other.answer(PLAN, () => { there = true; return Promise.resolve(makePlan({ exists: true, model: 'theirs', providers: [], commands: [], keys: '', confirmation: '' })) })
+  await makeOpen(other)
+  await setupSettle()
+  assert.match(other.text(other.tree()), /Hermes has a profile named rev1\./)
+  assert.equal(setupButton(other, 'Make this profile…'), undefined)
+})
+
+test('setup: a profile that was not finished says so with what is left, until the host is asked again', async () => {
+  let made = true
+  const h = await makeHarness(() => made)
+  made = false
+  h.queries.setup = h.good(setupFixture({ kept: { reviewer_profile: 'rev1' }, profiles: { reviewer_profile:
+    { name: 'rev1', valid: true, exists: false, commands: ['hermes -p default profile create rev1'] } } }))
+  h.render('page')
+  h.answer(MAKE, () => { made = true; return Promise.resolve(makeMade({ ran: makeCommands.slice(0, 1), left: makeCommands.slice(1), ready: false, detail: 'it stopped' })) })
+  await makeOpen(h)
+  await makeAsk(h)
+  await makeDialog(h).props.onConfirm()
+  await setupSettle()
+  assert.match(h.text(h.tree()), /Hermes made it, and it cannot review yet: it stopped Not run:/)
+  assert.deepEqual(setupCode(h).slice(-3, -1), makeCommands.slice(1))
+  assert.equal(setupButton(h, 'Try again'), undefined, 'the profile is there: the rest is for a terminal')
+  setupButton(h, 'Check again').props.onClick()
+  await setupSettle()
+  assert.doesNotMatch(h.text(h.tree()), /cannot review yet/, 'it may be fixed by now, in a terminal')
+  const none = await makeHarness()
+  none.answer(MAKE, () => Promise.resolve(makeMade({ ran: [], left: makeCommands, ready: false, detail: 'name taken' })))
+  await makeOpen(none)
+  await makeAsk(none)
+  await makeDialog(none).props.onConfirm()
+  await setupSettle()
+  assert.match(none.text(none.tree()), /Not finished: name taken/)
+  setupButton(none, 'Try again').props.onClick()
+  await setupSettle()
+  assert.ok(setupButton(none, 'Make this profile…'))
+})
+
+test('setup: a refusal says nothing was run, and an answer that never came or is malformed says it is not known', async () => {
+  const refusal = new Error('409: {"detail":"the profile or its commands changed since they were shown; look again"}')
+  const bad = [makeMade({ name: 'other' }), makeMade({ left: makeCommands }), makeMade({ ran: [] }), makeMade({ detail: '' }),
+    makeMade({ ready: 'yes' }), makeMade({ ran: ['rm -rf ~'] }), null]
+  for (const [answer, says] of [[() => Promise.reject(refusal), /Nothing was run\. the profile or its commands changed/],
+    [() => Promise.reject(new Error('timed out ghp_THESECRETVALUE0123456789')), /Whether the profile rev1 was made is not known/],
+    [() => Promise.reject(new Error('500: {"detail":"x"}')), /Whether the profile rev1 was made is not known/],
+    ...bad.map(value => [() => Promise.resolve(value), /Whether the profile rev1 was made is not known/])]) {
+    const h = await makeHarness()
+    h.answer(MAKE, answer)
+    await makeOpen(h)
+    await makeAsk(h)
+    await makeDialog(h).props.onConfirm()
+    await setupSettle()
+    assert.match(h.text(h.tree()), says)
+    assert.doesNotMatch(h.text(h.tree()), /THESECRET|Made, and Hermes/)
+    assert.equal(makeDialog(h), undefined)
+  }
+})
+
+test('setup: an answer that was lost is still said when the profile turns out to be there, until it is dismissed', async () => {
+  for (const answer of [() => Promise.reject(new Error('timed out')), () => Promise.reject(new Error('500: {"detail":"x"}')),
+    () => Promise.resolve(makeMade({ detail: '' }))]) {
+    let made = false
+    const h = await makeHarness(() => made)
+    h.answer(MAKE, () => { made = true; return answer() })
+    await makeOpen(h)
+    await makeAsk(h)
+    await makeDialog(h).props.onConfirm()
+    await setupSettle()
+    const said = () => {
+      const text = h.text(h.tree())
+      assert.match(text, /Hermes has a profile named rev1\./)
+      assert.match(text, /The answer about making rev1 could not be read\..*not known whether its model was set or whether it can review/)
+      assert.doesNotMatch(text, /Made, and Hermes/)
+      assert.ok(setupCode(h).includes('hermes -p rev1 model'))
+    }
+    said()
+    setupButton(h, 'Check again').props.onClick()
+    await setupSettle()
+    said()
+    setupInputs(h)[2].props.onChange({ target: { value: 'rev2' } })
+    assert.doesNotMatch(h.text(h.tree()), /the answer about making|the answer could not be read/i, 'it is said of the profile it is about')
+    setupInputs(h)[2].props.onChange({ target: { value: 'rev1' } })
+    assert.match(h.text(h.tree()), /The answer about making rev1 could not be read/)
+    setupButton(h, 'Dismiss').props.onClick()
+    assert.doesNotMatch(h.text(h.tree()), /the answer about making|the answer could not be read/i)
+  }
+})
+
+test('setup: a lost answer outlasts a refused second try, and ends with an answer that says what ran', async () => {
+  let there = false
+  const h = await makeHarness(() => there)
+  const lost = /Whether the profile rev1 was made is not known: the answer could not be read/
+  const make = async answer => { h.answer(MAKE, answer); await makeAsk(h); await makeDialog(h).props.onConfirm(); await setupSettle() }
+  await makeOpen(h)
+  await make(() => Promise.reject(new Error('timed out')))
+  assert.match(h.text(h.tree()), lost)
+  await make(() => Promise.reject(new Error('409: {"detail":"another profile is being set up"}')))
+  assert.match(h.text(h.tree()), /Nothing was run\. another profile is being set up/)
+  assert.match(h.text(h.tree()), lost, 'nothing was run this time; the first time is still not known')
+  await make(() => Promise.resolve(makeMade({ ran: [], left: makeCommands, ready: false, detail: 'name taken' })))
+  assert.match(h.text(h.tree()), lost)
+  setupButton(h, 'Try again').props.onClick()
+  await setupSettle()
+  // The first one finished meanwhile: the plan finds the profile, and still nobody said what ran.
+  const found = await makeHarness(() => there)
+  found.answer(MAKE, () => Promise.reject(new Error('timed out')))
+  await makeOpen(found)
+  await makeAsk(found)
+  await makeDialog(found).props.onConfirm()
+  await setupSettle()
+  found.answer(PLAN, () => { there = true; return Promise.resolve(makePlan({ exists: true, model: 'm', providers: [], commands: [], keys: '', confirmation: '' })) })
+  await makeAsk(found)
+  await setupSettle()
+  assert.match(found.text(found.tree()), /Hermes has a profile named rev1\..*The answer about making rev1 could not be read/)
+  there = false
+  await make(() => { there = true; return Promise.resolve(makeMade()) })
+  assert.match(h.text(h.tree()), /Made, and Hermes says it can review/)
+  assert.doesNotMatch(h.text(h.tree()), /the answer about making|the answer could not be read/i)
+})
+
+test('setup: a plan that cannot be verified offers nothing to confirm', async () => {
+  for (const extra of [{ name: 'other' }, { confirmation: '' }, { commands: [] }, { commands: ['rm -rf ~'] }, { commands: makeCommands },
+    { exists: true }, { providers: [{ provider: 'x', name: 'X', models: [] }] }, { providers: null }, { keys: undefined }]) {
+    const h = await makeHarness()
+    h.answer(PLAN, () => Promise.resolve(makePlan(extra)))
+    await makeOpen(h)
+    assert.match(h.text(h.tree()), /Hermes was not asked, or did not answer\. Backend response could not be verified\./, JSON.stringify(extra))
+    assert.equal(setupButton(h, 'Make this profile…'), undefined)
+  }
+  const h = await makeHarness()
+  h.answer(PLAN, () => Promise.reject(new Error('409: {"detail":"Hermes did not list its providers"}')))
+  await makeOpen(h)
+  assert.match(h.text(h.tree()), /did not answer\. Hermes did not list its providers/)
+  assert.ok(setupButton(h, 'Make it here'), 'and may be asked again')
 })

@@ -237,14 +237,19 @@ def _next_ruling(c) -> tuple[str, str] | None:
     elif getattr(c, "ruled_round", None) and c.ruled_round[0] == "fixer":
         kind, action = _ruled_round_next(c)
     elif c.ruled:
-        kind = "operator"
+        kind, at = "operator", explain_ruling.head_of(c)
         spent = ruled_round.SPENT if getattr(c, "ruled_round", None) else ""
-        action = (f"your decision: the adjudicator ruled {c.ruled} at head {c.short} "  # #2868
+        action = (f"your decision: the adjudicator ruled {c.ruled} at head {at[:7]} "  # #2868
                   f"({explain_ruling.comment_words(c)}); {spent}merge, close, or push a new head, "
                   "which starts a fresh review")
     elif c.parked:
         kind = "adjudication"
         action = explain._adjudication_next(c.loop, c.head, escalated_by=_below_cap_escalation(c))
+    elif getattr(c, "owed_ruling", ""):       # #3398: no event reached the fixer's gate
+        kind = "adjudication"
+        action = (("once the fixer turn at this head ends, " if c.fix_live else "")
+                  + f"the next armed watchdog sweep asks for a ruling on head {c.short}, or "
+                  f"`hermes dk unstick --loop {c.loop['id']} --pr {c.number}` does now")
     else:
         return None
     return kind, action

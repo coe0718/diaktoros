@@ -264,6 +264,11 @@ config_schema:
     type: str
     default: ""
     description: "CI-fix turns per PR (across its heads) before a red head's review waits for green or a new head, a whole number 1-10. Red required CI goes to the fixer first and spends no review verdict. With fix_ci off a fixer's PR is still reviewed red. Blank = not set here: the loop's own value, else 3"
+  finding_fix_cap:
+    label: "Fixes before a repeated finding gets a ruling"
+    type: str
+    default: ""
+    description: "When a review keeps the same finding open after this many fixes, the adjudicator says whether the case that is left blocks, is filed as an issue or is dropped; with no adjudicator a person does. A whole number 0-20, 0 = off. Blank = not set here: the loop's own value, else 2"
   kind_labels:
     label: "Label a pull request with its kind"
     type: bool

@@ -285,6 +285,31 @@ evidence. A REQUEST_CHANGES with no numbered finding, or with one outside the di
 anything outside the diff is an issue to file, not a block. A seat shown only part of the change
 is exempt from the citation check and may block while saying what it could not see.
 
+### When a finding stays open fix after fix
+
+A fix answers a finding, and the next review keeps the same finding open with a narrower case. Each
+case is real, but nobody asks whether the one that is left matters. So when a verdict states a
+finding still open after `finding_fix_cap` fixes (default 2, `0` = off), the PR goes to the
+adjudicator at that verdict (`by: repeat`) instead of back to the fixer or the author, a
+`review_only` author's PR included. If GitHub never delivers the verdict, the sweep or `unstick`
+sends it there. The ruling's brief has the finding's text from every round, with
+any output it shows (a line in a code block never counts as a finding of its own), and
+asks one thing: does the case that is left block the PR, should it be filed as an issue, or can it
+be dropped?
+
+- **It blocks:** a `REJECT`. On a fixer's PR an unfinished-work `REJECT` queues the next fix round
+  with the ruling's list ([a ruled round](configuration.md#write-policy-and-attribution), but an
+  ordinary one: no extra verdict, and it can happen again). A `review_only` author pushes the fix.
+- **It can wait, or doesn't matter:** an `ACCEPT`, with an issue asked for where
+  `adjudicator_file_issues` is on.
+- **No adjudicator:** the head is held for a person, and `explain` says how many fixes the finding
+  has been open for.
+
+The count is per finding ID, over verdicts at different heads: a second review of the same head adds
+nothing. It starts again when a finding that was closed is raised again, and after a ruling asked
+for this way. At the verdict cap it is asked for with this reason too, and an unfinished-work `REJECT`
+there grants what it does at any spent cap: the one extra round.
+
 ### PRs that close an issue: the Requirements check
 
 When a PR closes an issue, the host gives the reviewer and the

@@ -34,6 +34,7 @@ LOOP = {"id": "l", "repo": "o/r", "cap": 3}
 GRACE_MIN = 30.0
 # path::function -> how many age_min calls it makes; each has a test below.
 AGE_DECISIONS = {
+    "diaktoros/ruling_rescue.py::swept": 1,      # test_a_ruling_the_sweep_asks_for
     "scripts/watchdog.py::_stall_kind": 1,       # test_push_off_wait
     "scripts/watchdog.py::_fixer_kind": 1,       # test_fixer_never_pushed (via _stall_kind)
     "scripts/watchdog.py::_disputed_kind": 1,    # test_disputed_wait
@@ -79,9 +80,10 @@ class EveryAgeDecision(unittest.TestCase):
         latest = with_time({"state": "CHANGES_REQUESTED", "user": {"login": "r"}},
                            "submitted_at", submitted)
         # The sweep reads a granted PR's record for an author the config doesn't serve (#2607).
-        st = SimpleNamespace(dir=Path("/nonexistent"), kv_get=lambda path, default: default)
+        st = SimpleNamespace(dir=Path("/nonexistent"), kv_get=lambda path, default: default,
+                             findings_get=lambda number: {})
         c = SimpleNamespace(loop=LOOP, st=st, breach={}, grace={"fixer": GRACE_MIN},
-                            current_heads={"7": {"observed_at": None}}, watch={},
+                            current_heads={"7": {"observed_at": None, "first_seen_at": 1.0}}, watch={},
                             now=time.time())
         gate, config = watchdog.gate, watchdog.config
         views = watchdog.run_supervisor.views
@@ -118,6 +120,18 @@ class EveryAgeDecision(unittest.TestCase):
 
     def test_fixer_never_pushed(self):
         self.check_decision(lambda at: self.stall_kind(at), "fixer never pushed")
+
+    def test_a_ruling_the_sweep_asks_for(self):
+        """No stall text: an unknown time asks for the ruling, a fresh one leaves it to GitHub's
+        own event."""
+        rescue = watchdog.ruling_rescue
+
+        def asked(at):
+            with mock.patch.object(rescue, "owed", return_value=("kind", "why")), \
+                    mock.patch.object(rescue, "ruled", return_value=False), \
+                    mock.patch.object(rescue, "park", return_value="new") as park:
+                return self.stall_kind(at) + "asked" * park.call_count
+        self.check_decision(asked, "asked", says_unreadable=False)
 
     def test_disputed_wait(self):
         # Its wording ages the dispute (a readable time from the ledger), not the verdict.
