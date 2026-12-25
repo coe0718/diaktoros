@@ -6,6 +6,7 @@ The reviewer numbers each blocking finding in its review body, one per line::
     F2: missed earlier: what is wrong           (new, but about code not changed this round)
     F1: fixed | open | withdrawn [reason]       (the state of an earlier finding)
     F1: deferred #N                             (outside a ruled round's scope, filed as #N)
+    F1 [unchecked]: path:line: what it could not check   (no defect found: ``unchecked``, #3398)
 
 From the second round on, the review must give a state to every finding still open, and a new
 finding must cite a file changed in that round or say ``missed earlier`` (the stats count those
@@ -29,7 +30,8 @@ MISSED = "missed earlier"
 # What kind of defect a blocking finding is (#220): the reviewer tags it after the id,
 # `F1 [test]: …`. No tag, or one not listed, is `other`. The weekly report counts the findings a
 # human overrode per category.
-CATEGORIES = ("correctness", "test", "requirement", "docs", "security", "other")
+UNCHECKED = "unchecked"        # not a defect: a claim the reviewer could not check (#3398)
+CATEGORIES = ("correctness", "test", "requirement", "docs", "security", UNCHECKED, "other")
 _TAG = r"(?:\[[A-Za-z-]+\][\s:]*)?"
 _CATEGORY = re.compile(r"^\s*\[([A-Za-z-]+)\]")
 _LINE = re.compile(r"^\s*(?:[-*]\s*)?(?:\*\*)?(F\d+)\b(.*)$")
@@ -84,10 +86,15 @@ def state_reason(rest: str) -> str:
     return _REASON_LEAD.sub("", rest or "", count=1).strip()
 
 
+def tag_of(rest: str) -> str:
+    """The tag on a finding line's text, listed in ``CATEGORIES`` or not; '' when it has none."""
+    found = _CATEGORY.match(re.sub(r"^[\s:*\-–—]+", "", rest or ""))
+    return found.group(1).lower() if found else ""
+
+
 def category_of(rest: str) -> str:
     """The category a finding line's text is tagged with, or ``other``."""
-    found = _CATEGORY.match(rest or "")
-    name = found.group(1).lower() if found else ""
+    name = tag_of(rest)
     return name if name in CATEGORIES else "other"
 
 
@@ -158,6 +165,10 @@ def check(loop: dict, entry: dict, number: int, head: str, body: str, verdict: s
     later = bool(entry.get("last_head"))
     first = ("" if later else " This is the PR's first review round: no finding has a state yet, "
              "so number each finding once (F1, F2, …) and give no `fixed`/`open` lines.")
+    from . import unchecked
+    reason = unchecked.refusal(lines)
+    if reason:
+        return reason
     stated = {}
     new = []
     for fid, kind, rest in lines:
@@ -357,6 +368,13 @@ def _rounds(item: dict, head: str, text: str) -> list[dict]:
             for entry in kept]
 
 
+def _kept(text: str, category) -> str:
+    """What the record keeps of a finding line: its start, or all of an ``unchecked`` one, whose end
+    says what is missing and where the reviewer looked, for the ruling on it (#3398; the broker's
+    limit on a review's body bounds it)."""
+    return text if category == UNCHECKED else text[:300]
+
+
 def apply(entry: dict, head: str, body: str, at: float | None = None, review=None) -> dict:
     """The entry after this review: new findings open, states updated, ``last_head`` moved. A
     new finding keeps the id of the GitHub review that raised it (``review``), when known. The
@@ -368,10 +386,11 @@ def apply(entry: dict, head: str, body: str, at: float | None = None, review=Non
     now = time.time() if at is None else at
     for (fid, kind, rest), text in zip(parse(body, entry["findings"]), whole(body), strict=True):
         if kind == "new":
+            said = _kept(rest, category_of(rest))
             entry["findings"][fid] = {
-                "state": "open", "text": rest[:300], "head": head, "category": category_of(rest),
+                "state": "open", "text": said, "head": head, "category": category_of(rest),
                 "missed": later and MISSED in rest.lower(), "at": now,
-                "stated_at": now, "last_text": rest[:300],
+                "stated_at": now, "last_text": said,
                 "rounds": [{"head": head, "text": text}]}
             if review is not None:
                 entry["findings"][fid]["review"] = review
@@ -385,8 +404,11 @@ def apply(entry: dict, head: str, body: str, at: float | None = None, review=Non
             # What the answers check (finding_answers) compares with: when this review stated
             # the finding, and the last text it carried (a bare restatement adds none).
             item["stated_at"] = now
+            # #3398: a tag on a state line moves a finding to or from ``unchecked``, nothing else.
+            if kind == "open" and tag_of(rest) and UNCHECKED in (tag_of(rest), item.get("category")):
+                item["category"] = category_of(rest)
             if kind == "open" and state_reason(rest):
-                item["last_text"] = state_reason(rest)[:300]
+                item["last_text"] = _kept(state_reason(rest), item.get("category"))
     entry["last_head"], entry["last_review"] = head, review
     return entry
 

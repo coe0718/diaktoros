@@ -210,7 +210,8 @@ These things differ from a webhook loop:
   GitHub would have sent, at the first sweep that sees the verdict. The gate decides
   everything it decides for a webhook: a fix turn, a ruling in its place (an operator's
   pending escalation, a finding that names the pull request's own work or
-  [stays open fix after fix](concepts.md#when-a-finding-stays-open-fix-after-fix)), the cap, the hold
+  [stays open fix after fix](concepts.md#when-a-finding-stays-open-fix-after-fix), a verdict that leaves
+  open only what the reviewer [could not check](concepts.md#what-the-reviewer-could-not-check)), the cap, the hold
   while fixer pushes are off. The gateway taking the event is not the gate deciding it, so
   the delivery stays owed until the gate records that it decided, and every sweep delivers it
   again until then: after a gate that crashed, ran out of time, could not read GitHub, or

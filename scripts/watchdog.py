@@ -724,7 +724,7 @@ def _stall_kind(c: _Sweep, pr: dict, number: int, head: str, author: str, review
     # A marker at this head is the escalation: whether it is a stall is its own question
     # (parked_kind), and it is never "no escalation marker" while it is young (#98).
     parked = parked_kind(loop, marker, number, head, c.marker_grace) if holds else None
-    # A review-only PR has no fixer and no adjudication: changes requested is back with its author (#191).
+    # A review-only PR has no fixer and gets no ruling at a cap: changes requested is back with its author (#191).
     # Its verdicts still have a cap (review_only_cap): at it, the next move is a maintainer's.
     review_only = review_grant.review_only(loop, st, number, author)       # #2607: or granted
     review_capped = review_only and review_asks.at_cap(loop, st, pr, number, head, len(changes))

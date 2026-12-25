@@ -78,16 +78,19 @@ def _adjudicator_facts(loop: dict, row, marker, facts: dict) -> list:
 
 
 def _ruled_on_sections(loop: dict, row, marker, shadow, reviews) -> str:
-    """What a ruling is about besides the PR record: the findings still open after several fixes
-    (#3399), and a shadow escalation's own review (#1004)."""
-    from .. import findings, gate, repeat_findings, state as state_mod
+    """What a ruling is about besides the PR record: the findings the reviewer could not check
+    (#3398), those still open after several fixes (#3399), and a shadow escalation's own review
+    (#1004)."""
+    from .. import findings, gate, repeat_findings, state as state_mod, unchecked
+    text = unchecked.UNREAD
     try:
         latest = gate.latest_effective_review_at_head(reviews or [], loop, row['head'])
         at = str((latest or {}).get('commit_id') or row['head'])       # the verdict's own head
         entry = findings.including(state_mod.state_for(loop).findings_get(row['pr']), latest, at)
-        text = repeat_findings.section(loop, entry, at)
-    except Exception:       # a ruling is never held for the record: the verdicts are below
-        text = ''
+        text = unchecked.section(entry)
+        text += repeat_findings.section(loop, entry, at)
+    except Exception:   # noqa: S110 -- a ruling is never held for the lists: the verdicts are below
+        pass
     if ((marker or {}).get('escalated') or {}).get('by') == 'shadow':
         text += shadow_review_section(loop, row, shadow)
     return text
@@ -413,6 +416,11 @@ def adjudication_situation(marker: dict) -> str:
                 "closes (see **Why it stopped**): the review asks for the work this PR exists to "
                 "deliver, so a fix round could not answer it. Rule on whether that finding "
                 "blocks this PR")
+    if by == 'unchecked':
+        return ("the latest verdict found no defect: every finding it leaves open is a claim the "
+                "reviewer could not check, listed below under **Claims the reviewer could not "
+                "check**. A fix round has nothing to fix and another review has the same limits, "
+                "so you decide whether they hold this PR")
     return ("the operator asked for a ruling at this head instead of waiting for another "
             "round")
 
