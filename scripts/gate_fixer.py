@@ -38,8 +38,8 @@ from diaktoros import (  # noqa: E402
     observer,
     review_grant,
     ruled_round,
+    ruling_rescue,
     transition,
-    unchecked,
     verdict_delivery,
 )
 from diaktoros.util import log, silence  # noqa: E402
@@ -111,18 +111,14 @@ def _unchecked_instead(loop: dict, st, number: int, pr_head: str, prior: int,
     review-only author's PR too, whose other rulings are only on request (the maintainer's
     decision on #3398, 2026-12-24). With no adjudicator the head is parked for a person, with
     the reason. Returns when a defect is open."""
-    ids = unchecked.only(st.findings_get(number), review.get("body"), review.get("id"))
-    if ids:
-        _park(loop, st, number, pr_head, prior, gate.UNCHECKED_ESCALATION, unchecked.reason(ids))
+    found = ruling_rescue.owed(loop, st, number, pr_head, review)
+    if found:
+        _park(loop, st, number, pr_head, prior, *found)
 
 
 def _park(loop: dict, st, number: int, pr_head: str, prior: int, by: str, why: str) -> NoReturn:
     """Park this head for a ruling, of the kind ``by``, instead of a fix; always silences."""
-    import secrets
-    from diaktoros.util import now_iso
-    outcome = gate.breach(loop, st, number, pr_head, prior + 1, f"escalated: {why}",
-                          escalated={"by": by, "at": now_iso(), "reason": why,
-                                     "operation_id": secrets.token_hex(16)})
+    outcome = ruling_rescue.park(loop, st, number, pr_head, prior + 1, by, why)
     if outcome not in PARKED:
         _unparked(f"#{number} @ {pr_head[:7]} {why}, but the breach was {outcome}: nothing "
                   "parked, no fix queued")

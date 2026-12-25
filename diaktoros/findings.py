@@ -349,6 +349,16 @@ def recorded_before(entry: dict, review) -> dict:
             or not (isinstance(item, dict) and item.get("review") == review)}
 
 
+def including(entry: dict, review: dict | None, head: str) -> dict:
+    """``entry`` as it reads once the GitHub review ``review`` is in it. The broker records a
+    review after GitHub has it, and best effort, so a reader that acts on a review must not take
+    the record for complete (review of #3401, F2). The same whether it is recorded or not."""
+    if not isinstance(review, dict) or not isinstance(review.get("body"), str):
+        return entry
+    known = {**entry, "findings": recorded_before(entry, review.get("id"))}
+    return apply(known, head, review["body"], review=review.get("id"))
+
+
 def record(loop: dict, number: int, head: str, body: str, review=None) -> None:
     from . import state as state_mod
     st = state_mod.state_for(loop)

@@ -141,7 +141,7 @@ class Gate(te.Base):
         marker, _ = self.assert_ruled(f"F1 {CLAIM}\nF2 [unchecked]: src/a.py:9: the loop is off by "
                                       "one. Missing: a fix. Looked: src/a.py\n", "F1, F2")
         self.assertIn("found no defect", turn_prompts.adjudication_situation(marker))
-        text = turn_prompts._ruled_on_sections(self.loop, {"pr": 7}, marker, None)
+        text = turn_prompts._ruled_on_sections(self.loop, {"pr": 7, "head": HEAD}, marker, None, [])
         self.assertIn("## Claims the reviewer could not check", text)
         self.assertIn("> F1 [unchecked]: src/a.py:3: the real scan passes. Missing: the scanner's "
                       "own run. Looked: /work and the CI section", text)
