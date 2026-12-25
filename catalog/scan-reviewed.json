@@ -46,6 +46,6 @@
     "file": "tests/test_route_worker_vertical.py",
     "context_sha256": "4c48b08997848b80",
     "offset": 69,
-    "reason": "A test that tries to read Hermes's .env from inside the sandbox, to prove the sandbox cannot. It runs against a temporary home."
+    "reason": "A test that tries to read Hermes's real .env, in the home of whoever runs the test, from inside the sandbox, to prove the sandbox hides it. Only the worker's own home is temporary."
   }
 ]

@@ -275,7 +275,7 @@ class RouteWorkerVertical(unittest.TestCase):
         self.assertIn('"ok": true', output.replace('\\"', '"'))
         self.assertNotIn('HOST_ONLY_MODEL_SENTINEL', output)
         self.assertNotIn('dummy-reviewer', output)
-        self.assertIn('No such file or directory', output)
+        self.assertIn(f"{_home_guard.USER_HOME / '.hermes/.env'}: No such file or directory", output)
         duplicate = self.route()
         self.assertEqual((duplicate.returncode, duplicate.stdout.strip()),
                          (0, '[SILENT]'), duplicate.stderr)
