@@ -4,14 +4,14 @@
     python3 tools/site_launch.py watch --published URL             # site-launch.yml, on a timer
 
 ``docs/site/launch.json`` names the release and says ``launched: false``. The deploy publishes that
-file too, and the published copy is the memory: once it says true, every later deploy is launched,
-whatever the catalog answers then.
+file too, and what is published is the memory: once that copy says true, or the published page is
+the new one, every later deploy is launched, whatever the catalog answers then.
 
-``stage`` decides, in this order: ``--now`` (a person's button), the published copy, the live
+``stage`` decides, in this order: ``--now`` (a person's button), what is published, the live
 catalog feed. Launched, it unhides what is marked ``data-launch`` on the page. Held, it puts back
-the page files main had before the redesign was merged, so what visitors see does not change. If the
-published copy cannot be read (a 404 is an answer: nothing launched yet), it fails, and the
-site stays as it is: a guess here could take a launched page down.
+the page files main had before the redesign was merged, so what visitors see does not change. If what
+is published cannot be read, or its launch.json says anything but true or false, it fails, and the
+site stays as it is: a guess here could take a launched page down. ``--now`` gets it going again.
 
 ``watch`` prints ``ready`` when the site is held and the feed serves the release, else why not. It
 reads the small catalog entry on Hermes's main first, and the feed, which is large, only once
@@ -80,14 +80,24 @@ def reached(version, wanted: str) -> bool:
 
 
 def published(url: str) -> bool:
-    """Whether the site's own published launch.json says it has launched."""
+    """Whether the site has launched, from its own launch.json and, when that does not say so, its
+    page. The file is absent before the first deploy, and could be lost or stale after a launch;
+    only the new page has parts marked ``data-launch``, and only a launch publishes it."""
     body = fetch(url)
-    if body is None:
-        return False
-    try:
-        return json.loads(body)["launched"] is True
-    except (ValueError, KeyError, TypeError) as exc:
-        raise Unknown(f"{url} is not a launch.json") from exc
+    if body is not None:
+        try:
+            launched = json.loads(body)["launched"]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise Unknown(f"{url} is not a launch.json") from exc
+        if not isinstance(launched, bool):
+            raise Unknown(f"{url} says launched: {json.dumps(launched)}, not true or false")
+        if launched:
+            return True
+    site = url.rsplit("/", 1)[0] + "/"
+    page = fetch(site)
+    if page is None:
+        raise Unknown(f"{site} has no page")
+    return b" data-launch" in page
 
 
 def merged(wanted: str) -> bool:

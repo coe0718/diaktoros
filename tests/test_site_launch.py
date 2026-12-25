@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import site_launch as sl  # noqa: E402
 
-LIVE = "https://site.test/launch.json"
+LIVE, SITE = "https://site.test/launch.json", "https://site.test/"
 STATE = {"version": "0.8.0", "launched": False}
 NEW = ('<section id="try" data-launch hidden></section><p id="try-link" data-launch hidden>x</p>'
        '<div id="history-viewer" hidden></div>')
@@ -35,7 +35,7 @@ class Case(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (self.root / "docs/site").mkdir(parents=True)
         self.asked = []
-        self.answers = {LIVE: None, sl.ENTRY: b'version: "0.7.0"\n', sl.FEEDS[0]: feed("0.7.0"),
+        self.answers = {LIVE: None, SITE: b"old", sl.ENTRY: b'version: "0.7.0"\n', sl.FEEDS[0]: feed("0.7.0"),
                         sl.FEEDS[1]: feed("0.7.0")}
         self.enterContext(mock.patch.object(sl, "fetch", self.fetch))
 
@@ -120,12 +120,30 @@ class Stage(Case):
         self.answers[sl.FEEDS[0]] = self.answers[sl.FEEDS[1]] = sl.Unknown("down")
         self.assertIn("::warning::", self.stage())
         self.assertEqual(self.page(), "old, fixed")
-        for answer in (sl.Unknown("503"), b"<html>", b"{}", b"[]"):
-            self.answers[LIVE] = answer
+        broken = (sl.Unknown("503"), b"<html>", b"{}", b"[]", b'{"launched": null}',
+                  b'{"launched": "true"}', b'{"launched": 1}', b'{"launched": 0}')
+        for state, live in [(answer, b"old") for answer in broken] + [
+                (None, None), (None, sl.Unknown("503")), (json.dumps(STATE).encode(), None)]:
+            self.answers.update({LIVE: state, SITE: live})
             (self.root / sl.PAGE).write_text(NEW)
             with self.assertRaises(sl.Unknown):
                 self.stage()
             self.assertEqual(self.page(), NEW)
+
+    def test_a_launched_page_stays_when_the_published_state_is_lost_or_wrong(self):
+        # Launched by hand, so the catalog is still behind (#3435 review F1).
+        (self.root / sl.PAGE).write_text(NEW)
+        self.stage(now=True)
+        live = self.page().encode()
+        for state in (None, json.dumps(STATE).encode()):
+            with self.subTest(state=state):
+                (self.root / sl.PAGE).write_text(NEW)
+                (self.root / sl.STATE).write_text(json.dumps(STATE))
+                self.answers.update({LIVE: state, SITE: live})
+                self.stage()
+                self.assertTrue(self.launched())
+                self.assertEqual(self.page().encode(), live)
+                self.assertIn("launched already", sl.watch(STATE, LIVE))
 
     def test_a_squash_merge_holds_too(self):
         self.git("init", "-q", "-b", "main")

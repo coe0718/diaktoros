@@ -53,6 +53,25 @@ class Section(unittest.TestCase):
         bare = rr.section(release(counts={}, headline=""))
         self.assertEqual((self.cards(bare), "Also" in bare, "What&rsquo;s new." in bare), ([], False, True))
 
+    def test_the_file_cannot_ask_for_more_than_four_cards(self):
+        rows = [row(n, "why") for n in range(1, 10)]
+        for cards in (4, 5, 9):
+            html = rr.section(release(rows, cards=cards))
+            self.assertEqual((len(self.cards(html)), len(self.also(html))), (4, 5), cards)
+
+    def test_a_card_can_link_a_guide_beside_its_pull_request(self):
+        guide = {"text": "Read <the> guide", "url": rr.REPO_URL + "/blob/main/docs/native-macos.md"}
+        html = rr.section(release([row(1, "why", more=guide)]))
+        self.assertRegex(html, r'>See #1</a> &middot; <a href="[^"]+/docs/native-macos\.md"[^>]*>'
+                               r"Read &lt;the&gt; guide</a>")
+        for bad in ("x", {"text": "x"}, {"url": guide["url"]}, {**guide, "url": "https://x.test/"}):
+            with self.subTest(bad=bad), self.assertRaises(rr.Unusable):
+                rr.section(release([row(1, "why", more=bad)]))
+
+    def test_v0_7_0s_mac_card_still_links_the_guide(self):
+        self.assertIn(">Read the macOS guide</a>", rr.section(json.loads(
+            (SITE / "release.json").read_text())))
+
     def test_the_counts_are_one_sentence(self):
         self.assertEqual(rr.counted({"docs": 1, "fix": 1420, "feature": 31}),
                          "31 features, 1,420 fixes and 1 docs change. ")

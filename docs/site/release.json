@@ -9,7 +9,11 @@
       "number": 2502,
       "url": "https://github.com/coe0718/diaktoros/pull/2502",
       "title": "First light on Mac.",
-      "note": "A native macOS backend, contributed by @vitaliy-blprnt, runs turns under Seatbelt on fixed-size APFS images with its own process supervision: no VM, and no unsandboxed fallback. It’s a development opt-in, off unless the host sets DIAKTOROS_NATIVE_MACOS=1. The catalog install stays Linux-only until the backend meets its acceptance bar, and reports from Mac users help it get there."
+      "note": "A native macOS backend, contributed by @vitaliy-blprnt, runs turns under Seatbelt on fixed-size APFS images with its own process supervision: no VM, and no unsandboxed fallback. It’s a development opt-in, off unless the host sets DIAKTOROS_NATIVE_MACOS=1. The catalog install stays Linux-only until the backend meets its acceptance bar, and reports from Mac users help it get there.",
+      "more": {
+        "text": "Read the macOS guide",
+        "url": "https://github.com/coe0718/diaktoros/blob/main/docs/native-macos.md"
+      }
     },
     {
       "number": 2374,

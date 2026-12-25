@@ -264,7 +264,7 @@ their test and the page's `data-launch hidden` marks.
 
 "New in v0.x" is `docs/site/release.json` (#3438), committed in the release pull request: the
 version, a headline a person wrote, and the highlights in the order to show them. The first four
-with a `note` are cards, the next six are named on one line, and the rest are a number and a link
+with a `note` are cards (a `more` link beside the pull request's is optional), the next six are named on one line, and the rest are a number and a link
 to the notes. All of it is shown as text, so Markdown and HTML come out as typed. After editing the
 file run `python3 docs/site/render-release.py --check-in`, which writes the section into the page.
 A deploy hides the section, and the header's link to it, when the file is missing, broken or about

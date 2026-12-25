@@ -7,7 +7,8 @@ live. ``hermes dk release --format site`` drafts it; it can also be written by h
 - ``version`` (``v0.8.0``) and ``headline``, a person's words;
 - ``counts``, pull requests by kind, for one sentence;
 - ``highlights``, in the order the page shows them: ``number``, ``url``, ``title``, ``note``;
-- ``cards``, how many highlights with a ``note`` get a card (4 when absent).
+  A card links to its ``url``; ``more`` (``text`` and ``url``) adds a second link, to a guide;
+- ``cards``, how many highlights with a ``note`` get a card: 4 when absent, and never more.
 
 The section keeps its size whatever the release holds: those cards, one line naming at most six
 other highlights and how many more there are, and one sentence of counts with the link to the notes.
@@ -82,7 +83,7 @@ def section(data):
     notes, rows = REPO_URL + "/releases/tag/" + version, data.get("highlights", [])
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise Unusable("highlights is not a list of pull requests")
-    most = _whole(data.get("cards", CARDS), "cards")
+    most = min(_whole(data.get("cards", CARDS), "cards"), CARDS)
     cards = [row for row in rows if row.get("note")][:most]
     also = [row for row in rows if not any(row is card for card in cards)]
     out = ['      <div class="section-head">', "        <div>",
@@ -96,10 +97,15 @@ def section(data):
     if cards:
         out.append('      <div class="release-points" data-count="%d">' % len(cards))
         for row in cards:
+            links, more = [_link(row.get("url"), "See #%d" % _whole(row.get("number"), "a number"))], row.get("more")
+            if more:
+                if not isinstance(more, dict):
+                    raise Unusable("more is not a link's text and url")
+                links.append(_link(more.get("url"), _text(more.get("text"), "a link's text")))
             out += ['        <article class="proof-point">',
                     "          <h3>%s</h3>" % _text(row.get("title"), "a title"),
                     "          <p>%s</p>" % _text(row["note"], "a note"),
-                    "          <p>%s</p>" % _link(row.get("url"), "See #%d" % _whole(row.get("number"), "a number")),
+                    "          <p>%s</p>" % " &middot; ".join(links),
                     "        </article>"]
         out.append("      </div>")
     if also:
