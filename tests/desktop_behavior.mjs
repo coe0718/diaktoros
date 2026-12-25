@@ -4441,7 +4441,7 @@ test('setup: a profile is made only after a confirmation that lists the host\'s 
     'and nothing is made before the confirmation')
   await dialog.props.onConfirm()
   await setupSettle()
-  assert.deepEqual(makeHost(h).slice(2), [[MAKE, 'POST', { ...choice, confirmation: 'a'.repeat(64) }, 660000]])
+  assert.deepEqual(makeHost(h).slice(2), [[MAKE, 'POST', { ...choice, confirmation: 'a'.repeat(64) }, 780000]])
   assert.equal(makeDialog(h), undefined)
   const text = h.text(h.tree())
   assert.match(text, /Made, and Hermes says it can review with anthropic · opus\./)

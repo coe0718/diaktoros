@@ -1361,11 +1361,12 @@ function validateCommand(data, step, asked) {
   return data
 }
 
-// The longest the host may take, by its own limits (diaktoros/profile_setup.py): two reads of
-// Hermes for a plan; three of Hermes's commands and a read to make the profile. The desktop's
-// own limit, 30 seconds, would give up on a create that is still running.
+// Longer than the host may take by its own limits (diaktoros/profile_setup.py; a test there adds
+// them up): a read of Hermes for a plan; to make the profile, that read again, three of Hermes's
+// commands and a last read, 720 seconds. The desktop's own limit, 30 seconds, would give up on a
+// create that is still running.
 const SETUP_PLAN_MS = 200000
-const SETUP_MAKE_MS = 660000
+const SETUP_MAKE_MS = 780000
 const hermesLines = value => Array.isArray(value) && value.every(line => typeof line === 'string' && line.startsWith('hermes -p '))
 
 // The answer to POST /setup/profile/plan for this name and choice: something to confirm, or a
