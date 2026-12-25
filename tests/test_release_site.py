@@ -95,8 +95,10 @@ class Site(unittest.TestCase):
         self.h.pull(1, "a", body="Release note: x")
         data = self.site("--site-cards", "2")
         self.assertEqual((data["highlights"], data["gaps"], data["cards"]), ([], [], 2))
-        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
-            self.run_cli("--site-cards", "-1")
+        for cards in ("-1", "5", "x"):
+            with self.subTest(cards=cards), self.assertRaises(SystemExit), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.run_cli("--site-cards", cards)
 
     def test_a_reverted_highlight_is_not_in_the_file(self):
         self.h.pull(1, "a", labels=HIGH, body="Release note: gone")

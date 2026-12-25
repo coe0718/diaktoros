@@ -819,7 +819,7 @@ it shows only what a pull request marks.
 | `--since` | `TAG` | **required** | the last release's tag, such as v0.7.0 |
 | `--to` | `REF` |  | where the notes end: a branch, tag or commit (default: the default branch's head) |
 | `--format` | `markdown` \| `release` \| `site` \| `json` | `markdown` | markdown: the whole changelog to edit; release: the same for a release page, each kind folded; site: the website's "New in" section, to edit and commit as docs/site/release.json; json: for tools (default markdown) |
-| `--site-cards` | `N` | `4` | with --format site: how many highlights with a `Release note:` line get a card (default 4) |
+| `--site-cards` | `N` | `4` | with --format site: how many highlights with a `Release note:` line get a card, at most 4 (default 4) |
 | `--announce` |  |  | print a few lines for an announcement instead, from the same counts |
 <!-- /flags -->
 

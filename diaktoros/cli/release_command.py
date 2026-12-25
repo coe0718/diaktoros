@@ -45,8 +45,8 @@ def cmd_release(args) -> int:
 
 
 def _cards(text: str) -> int:
-    if not (text.isascii() and text.isdigit()):
-        raise argparse.ArgumentTypeError(f"{text!r} is not a number of cards")
+    if text not in ("0", "1", "2", "3", "4"):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number of cards from 0 to 4")
     return int(text)
 
 
@@ -70,7 +70,7 @@ def add_release(sub) -> None:  # noqa: ANN001
                               "(default markdown)")
     release.add_argument("--site-cards", type=_cards, default=4, metavar="N",
                          help="with --format site: how many highlights with a `Release note:` "
-                              "line get a card (default 4)")
+                              "line get a card, at most 4 (default 4)")
     release.add_argument("--announce", action="store_true",
                          help="print a few lines for an announcement instead, from the same counts")
     release.set_defaults(func=cmd_release)
