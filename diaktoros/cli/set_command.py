@@ -193,8 +193,7 @@ def _list_changes(args, loop: dict, changes: dict) -> None:
 
 
 def _limit_changes(args, loop: dict, changes: dict) -> None:
-    """The caps and the check names; ``0`` or blank removes a cap. ``provider_breaker_failures``
-    and ``finding_fix_cap`` keep ``0`` (off); blank is their default."""
+    """The caps and the check names. Each row ends with what unsets it (elsewhere ``0`` is off)."""
     for key, check, unset in (("ci_fix_cap", lists.check_ci_fix_cap, ("0", "")),
                               ("change_proof_max", lists.check_change_proof_max, ("0", "")),
                               ("finding_fix_cap", lists.check_finding_fix_cap, ("",)),

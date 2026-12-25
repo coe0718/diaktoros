@@ -563,7 +563,7 @@ class CapSites(Base):
                     mock.patch.object(merge_only, "undecided", return_value=False):
                 self.assertEqual(watch_conflicts.fix_owed(self.loop, st, 7, NEXT), want)
 
-    def test_a_conflict_turn_does_not_wait_for_a_fix_nobody_owes(self):
+    def test_a_conflict_turn_does_not_wait_on_a_finding_a_ruling_answers(self):
         """A finding open fix after fix is a ruling's to answer, with no marker at the head too;
         after one that calls the work unfinished the fix is owed again (#3399)."""
         from diaktoros import findings, merge_only, ruling_rescue, transition, watch_conflicts
