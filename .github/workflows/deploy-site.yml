@@ -1,6 +1,7 @@
 name: Deploy site to Pages
 
-# The only thing that publishes coe0718.github.io/diaktoros. Pages' source must be
+# The only thing that publishes diaktoros.patchhive.dev (GitHub Pages; the custom domain is set in
+# Settings → Pages, and coe0718.github.io/diaktoros redirects to it). Pages' source must be
 # "GitHub Actions" (Settings → Pages); a "Deploy from a branch" source runs GitHub's own
 # Jekyll build of the repository root as well, and whichever finishes last wins.
 #
