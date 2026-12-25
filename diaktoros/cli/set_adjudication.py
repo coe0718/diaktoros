@@ -15,7 +15,7 @@ from .. import (
 from ..gate import shims as gate_shims
 from . import as_seen
 from . import common as cli_common
-from ..config import credentials
+from ..config import credentials, install_marker
 from ..config import settings_form
 
 
@@ -54,7 +54,30 @@ def unbound(args) -> str:
     return ""
 
 
+def host_held(change) -> int:
+    """``change()``, under the host's install lock. ``uninstall`` holds that lock for the whole
+    of its run, and so do ``init`` and ``backup``; it takes neither the rebind nor the config
+    lock, so nothing else keeps an uninstall out of a change to the loop it is removing
+    (#3391 F6, #3407). With this, no uninstall begins while the change is being made, and a
+    change does not begin while one runs: it is refused with nothing written. Taken first,
+    outside the other two, the order ``init`` takes them in."""
+    try:
+        with install_marker.held():
+            return change()
+    except install_marker.Busy:
+        print("refused: an `init`, `uninstall` or `backup` is running on this host right now. "
+              "Wait for it, then run this again; nothing written")
+    except install_marker.Unusable as exc:
+        print(f"refused: {exc}. Remove it, then run this again; nothing written")
+    return 2
+
+
 def bound(args, busy) -> int:
+    """``_bound`` under the host's install lock (``host_held``)."""
+    return host_held(lambda: _bound(args, busy))
+
+
+def _bound(args, busy) -> int:
     """``set --adjudicator-profile P --if-config SHA256``, all of it: the one change, on the
     loop whose config file was named, or nothing.
 
@@ -148,12 +171,18 @@ def _commit(plan) -> int:
     the block; the ledger's breach markers and rulings stay. A failed route write puts the
     config and the registry back.
 
-    Turning it on holds the lock every config write takes for the whole change and its
-    rollback, as ``setup --add-fixer`` does (``_write_on``; a ``set`` bound with ``--if-config``
+    Either way the host's install lock is held (``host_held``), so no uninstall of the loop
+    begins meanwhile. Turning it on also holds the lock every config write takes for the whole
+    change and its rollback, as ``setup --add-fixer`` does (``_write_on``; a ``set`` bound with ``--if-config``
     goes through ``bound``, which holds it from the first read).
     """
     if not isinstance(plan, dict):
         return plan or 0    # None: no adjudication flag
+    return host_held(lambda: _committed(plan))
+
+
+def _committed(plan: dict) -> int:
+    """``_commit``'s writes, on or off, with the host's install lock held."""
     loop, updated, old_route = plan["loop"], plan["updated"], plan["old_route"]
     path = config.config_dir() / f"{loop['id']}.json"
     if plan["off"]:

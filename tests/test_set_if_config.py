@@ -4,6 +4,7 @@ this; ``set`` reads the loop afresh, so without the flag it changes whatever is 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import json
 import pathlib
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -12,9 +13,31 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from diaktoros import config  # noqa: E402
 from diaktoros.cli import as_seen  # noqa: E402
 from diaktoros.cli import common as cli_common  # noqa: E402
+from diaktoros.config import install_marker  # noqa: E402
 import test_gate_shims as tgs  # noqa: E402
 
 ON = ("set", "--loop", "widgets", "--adjudicator-profile", "arbiter")
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+# A second process at the host's install lock, the one `uninstall` holds for its whole run.
+OTHER = """
+import pathlib, sys
+sys.path.insert(0, {root!r})
+from diaktoros.config import install_marker
+install_marker._dir = lambda: pathlib.Path({loops!r})
+install_marker.TRIES = 1
+try:
+    with install_marker.removing("widgets"):
+        print("held", flush=True)
+        {then}
+except install_marker.Busy:
+    print("busy", flush=True)
+"""
+
+
+def other(then: str) -> subprocess.Popen:
+    code = OTHER.format(root=str(ROOT), loops=str(config.config_dir()), then=then)
+    return subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
 
 class IfConfig(tgs.Base):
@@ -241,12 +264,94 @@ class Unbound(tgs.Base):
         self.assertNotIn("widgets-breach", self.loop_routes())
 
     def test_it_still_turns_on_and_off_as_it_did(self):
+        self.on_then_off()
+
+    def on_then_off(self):
         self.install("acme/widgets")
         rc, out = self.run_cli(list(ON))
         self.assertEqual(rc, 0, out)
         self.assertEqual(config.load_id("widgets")["adjudicator"]["profile"], "arbiter")
         rc, out = self.run_cli(["set", "--loop", "widgets", "--adjudicator", "off"])
         self.assertEqual(rc, 0, out)
+
+
+class HostLock(tgs.Base):
+    """Review F6, #3407: ``uninstall`` holds the host's install lock for its whole run and
+    neither of the others, so that is the lock a change to a loop has to hold too."""
+
+    def setUp(self):
+        super().setUp()
+        self.install("acme/widgets")
+        self.file = config.config_dir() / "widgets.json"
+        self.digest = as_seen.digest(self.file.read_bytes())
+
+    def held_elsewhere(self) -> None:
+        process = other("sys.stdin.readline()")      # until this test lets it go
+        self.addCleanup(process.communicate, "\n")
+        self.assertEqual(process.stdout.readline(), "held\n")
+
+    def test_while_an_uninstall_runs_no_adjudication_change_begins(self):
+        self.refused_while_held((ON, (*ON, "--if-config", self.digest)), on=False)
+
+    def test_while_an_uninstall_runs_adjudication_is_not_turned_off(self):
+        rc, out = self.run_cli(list(ON))
+        self.assertEqual(rc, 0, out)
+        self.refused_while_held(((*ON[:3], "--adjudicator", "off"),), on=True)
+
+    def refused_while_held(self, changes, on: bool) -> None:
+        before = self.file.read_bytes()
+        self.held_elsewhere()
+        for argv in changes:
+            with self.subTest(argv=argv[3:]), patch.object(install_marker, "TRIES", 1):
+                rc, out = self.run_cli(list(argv))
+                self.assertEqual(rc, 2, out)
+                self.assertIn("refused: an `init`, `uninstall` or `backup` is running on this "
+                              "host right now", out)
+                self.assertIn("nothing written", out)
+                self.assertNotIn("adjudication o", out)
+                self.assertEqual(self.file.read_bytes(), before)
+                self.assertEqual("widgets-breach" in self.loop_routes(), on)
+
+    def test_while_adjudication_is_changed_no_uninstall_begins(self):
+        real, said = cli_common._install_routes, []
+
+        def then_an_uninstall_tries(updated, roles=None, **more):
+            real(updated, roles=roles, **more)
+            said.append(other("pass").communicate(timeout=30)[0])
+        real_write, said_off = cli_common._write_config, []
+
+        def off_then_tries(*args, **kwargs):
+            said_off.append(other("pass").communicate(timeout=30)[0])
+            return real_write(*args, **kwargs)
+        for bound in ((), ("--if-config", self.digest)):
+            with self.subTest(bound=bool(bound)):
+                said.clear()
+                with patch.object(cli_common, "_install_routes",
+                                  side_effect=then_an_uninstall_tries):
+                    rc, out = self.run_cli([*ON, *bound])
+                self.assertEqual(said, ["busy\n"], "an uninstall began inside the change")
+                self.assertEqual(rc, 0, out)
+                self.assertIn("adjudication on: profile arbiter", out)
+                self.assertEqual(other("pass").communicate(timeout=30)[0], "held\n")  # let go
+                said_off.clear()
+                with patch.object(cli_common, "_write_config", side_effect=off_then_tries):
+                    rc, out = self.run_cli([*ON[:3], "--adjudicator", "off"])
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(said_off, ["busy\n"], "an uninstall began inside turning off")
+                self.digest = as_seen.digest(self.file.read_bytes())
+
+    def test_a_lock_path_that_cannot_be_used_is_a_refusal_not_a_crash(self):
+        lock = config.config_dir() / install_marker.LOCK
+        lock.unlink(missing_ok=True)
+        lock.mkdir()
+        self.addCleanup(lock.rmdir)
+        before = self.file.read_bytes()
+        rc, out = self.run_cli(list(ON))
+        self.assertEqual(rc, 2, out)
+        self.assertIn("install.lock cannot be opened as a lock", out)
+        self.assertIn("Remove it, then run this again; nothing written", out)
+        self.assertNotIn("Traceback", out)
+        self.assertEqual(self.file.read_bytes(), before)
 
 
 if __name__ == "__main__":
