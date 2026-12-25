@@ -35,27 +35,43 @@ def owed(loop: dict, st, number: int, head: str, review: dict) -> tuple | None:
     at = str(review.get("commit_id") or head)          # its own head: a base merge is no fix
     due = repeat_findings.due(loop, findings.including(st.findings_get(number), review, at), at)
     return (gate.REPEAT_ESCALATION, repeat_findings.reason(due),
-            lambda: repeat_findings.mark(st, number, at, due)) if due else None
+            lambda: repeat_findings.mark(st, number, at, due, review)) if due else None
 
 
-def ruled(loop: dict, number: int, review: dict) -> bool:
-    """Whether a ruling came after ``review``, at whatever head: a base merge carries the verdict
-    to a new head, and the ruling on it stands: it is not asked for again."""
+def ruled(loop: dict, number: int, review: dict) -> dict | None:
+    """The ruling that came after ``review`` (``views.ruling_row``), at whatever head, else None: a
+    base merge carries the verdict to a new head, and it is not asked for again there."""
     from .run_supervisor import views
     row = views.ruling_row(config.host_path("ledger"), loop["repo"], number)
     at = util.iso_epoch(review.get("submitted_at"))
-    return row is not None and at is not None and row["created"] >= at
+    return row if row is not None and at is not None and row["created"] >= at else None
+
+
+def settled(loop: dict, number: int, review: dict) -> dict | None:
+    """The ruling on ``review`` that leaves the decision to a person, so no fix or author is owed a
+    turn, on a head a base merge carried it to either; else None. Not one that says the work is
+    unfinished (``ruled_round.ruling``): that is the fixer's, or the author's, to do. Read only
+    for a verdict ``owed`` sends to a ruling."""
+    from . import ruled_round
+    from .run_supervisor import RetryableError
+    row = ruled(loop, number, review)
+    try:
+        return None if row and ruled_round.ruling(loop, number, row["head"]) else row
+    except RetryableError:
+        return row
 
 
 def swept(sweep, number: int, head: str, rounds: int, review: dict, wait_min: float) -> str | None:
     """The sweep's look at a change request at ``head`` that nothing is parked for. None when it
-    is owed no ruling, or was given one, and the sweep goes on. Else the sweep starts no fix turn
-    for it: "" when a ruling is asked for now, or GitHub's own event has ``wait_min`` minutes yet
+    is owed no ruling, or one says the work is unfinished, and the sweep goes on. Else it starts no
+    fix turn: "" when a ruling is asked for now or left it to a person, or GitHub's own event has ``wait_min`` minutes yet
     to arrive, and otherwise the stall to raise. On a sweep loop the gate asks, never the sweep."""
     from . import watch_sweep_ingress
     loop, found = sweep.loop, owed(sweep.loop, sweep.st, number, head, review)
-    if found is None or ruled(loop, number, review):
-        return None                  # ruled on: a fix round, or the author's move, as it says
+    if found is None:
+        return None
+    if ruled(loop, number, review):
+        return "" if settled(loop, number, review) else None
     seen = sweep.current_heads[str(number)].get("first_seen_at")
     seen = seen if seen is not None else watch_mode.valid_clock(sweep.watch.get("armed_since"),
                                                                 sweep.now)

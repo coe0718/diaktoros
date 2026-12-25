@@ -40,13 +40,19 @@ def escalation_line(c) -> str:
             + f"{marker.get('reason') or 'no reason recorded'})")
 
 
+def head_of(c) -> str:
+    """The head the ruling was at: the PR's, or the one before a base merge carried the verdict
+    here (``ruling_rescue.settled``, #3398)."""
+    return getattr(c, "ruled_head", "") or c.head
+
+
 def comment_words(c) -> str:
     """Where the ruling's PR comment is, for the next step: on the PR with its link, not posted
     (read it from the ledger), or a POST whose outcome is unknown."""
     from . import explain
-    found = record(c.loop, c.number, c.head, c.marker) or {}
+    found = record(c.loop, c.number, head_of(c), c.marker) or {}
     comment = found.get("comment")
-    link = explain.ruling_link(c.loop, c.number, c.head, c.marker) if comment == "posted" else ""
+    link = explain.ruling_link(c.loop, c.number, head_of(c), c.marker) if comment == "posted" else ""
     if link:
         return f"its comment is on the PR: {link}"
     if comment == "denied":

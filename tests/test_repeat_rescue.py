@@ -13,7 +13,7 @@ from unittest import mock
 import test_fix_rescue as tfr
 import test_fixer_gating as fg  # noqa: E402
 from diaktoros import config, escalate_pending, findings, gate, gh, unstick, util  # noqa: E402
-from diaktoros import watch_sweep_ingress  # noqa: E402
+from diaktoros import explain, watch_sweep_ingress  # noqa: E402
 from diaktoros.run_supervisor import turn_prompts  # noqa: E402
 
 RAISED = "F1 [correctness]: src/a.py:3: two lines alike in one function\n"
@@ -102,23 +102,45 @@ class Rescue(tfr.SweepQueuesIt):
         self.swept(asked(), grace_s=36000)
         self.assert_parked()
 
-    def ruling(self, minutes):
+    def ruling(self, verdict="ACCEPT", kind=None):
+        """A ruling 30 minutes ago at the head before the merge, on this verdict."""
+        self.st.breach_set(7, {"pr": 7, "head": tfr.OLD, "rounds": 3, "status": "adjudicating",
+                               "escalated": {"by": "repeat"}})
         with contextlib.closing(sqlite3.connect(self.db)) as con, con:
+            con.execute("DELETE FROM rulings")
             con.execute("INSERT INTO rulings (run_id, repo, pr, head, turn_key, verdict, body, "
-                        "created, updated) VALUES ('a', ?, 7, ?, 'breach:1', 'REJECT', '', ?, 0)",
-                        (fg.REPO, tfr.OLD, time.time() - 60 * minutes))
+                        "created, updated, kind, must) VALUES ('a', ?, 7, ?, 'breach:3', ?, '', ?, "
+                        "0, ?, ?)", (fg.REPO, tfr.OLD, verdict, time.time() - 1800, kind,
+                                     '["merge them"]' if kind == "unfinished" else None))
+
+    def explained(self):
+        return explain.explain(self.loop, self.st, 7, {
+            "pr": self.live, "reviews": [asked()], "armed": True, "read_at": time.time()})
 
     def test_a_verdict_already_ruled_on_is_not_sent_again_after_a_base_merge(self):
-        """The ruling was at the head before the merge: the fix it asked for is the fixer's."""
-        for author, queued in (("fixer", [(7, fg.HEAD)]), ("Opus", [])):
-            with self.subTest(author=author):
-                self.queued = []
-                self.configure(author)
-                self.arm()
-                if author == "fixer":
-                    self.ruling(minutes=30)
-                self.swept(asked())
-                self.assertEqual((self.st.breach_get(7), self.queued), ({}, queued))
+        """Unfinished work is the fixer's to do, or the author's. Any other ruling, one that lets
+        the case through included, leaves the decision to a person: no fix is queued for it."""
+        for author in ("fixer", "Opus"):
+            for verdict, kind in (("ACCEPT", None), ("REJECT", "disagreement"),
+                                  ("REJECT", "unfinished")):
+                with self.subTest(author=author, verdict=verdict, kind=kind):
+                    self.configure(author, cap=6)
+                    self.ruling(verdict, kind)
+                    fixes = [(7, fg.HEAD)] if (author, kind) == ("fixer", "unfinished") else []
+                    out = self.unstick([asked()], pr=self.live, dry_run=True)["lines"][0]
+                    self.assertEqual(f"would {unstick.FIX}" in out, bool(fixes))
+                    self.assertEqual("the decision is a person's" in out, kind != "unfinished")
+                    self.queued = []
+                    self.arm()
+                    self.swept(asked())
+                    self.assertEqual(self.queued, fixes)
+                    report = self.explained()
+                    self.assertNotIn("a ruling is owed", " ".join(report["blockers"]))
+                    self.assertEqual("your decision: the adjudicator ruled" in
+                                     report["next"]["action"], kind != "unfinished")
+                    self.assertEqual(self.st.breach_get(7)["head"], tfr.OLD)     # not asked again
+                    with contextlib.closing(sqlite3.connect(self.db)) as con, con:
+                        con.execute("DELETE FROM runs")
 
     def test_a_base_merge_is_no_fix(self):
         """The verdict carried to the merged head counts at its own."""
@@ -156,6 +178,9 @@ class Rescue(tfr.SweepQueuesIt):
                 self.st.breach.unlink(missing_ok=True)
                 self.wake.reset_mock()
                 self.configure(author)
+                report = self.explained()
+                self.assertEqual(report["next"]["kind"], "adjudication")
+                self.assertIn("a ruling is owed", " ".join(report["blockers"]))
                 dry = self.unstick([asked()], pr=self.live, dry_run=True)
                 self.assertIn(f"would {unstick.RULING}", dry["lines"][0])
                 self.assertEqual(self.st.breach_get(7), {})

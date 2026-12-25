@@ -300,45 +300,75 @@ def check_citations(loop: dict, number: int, verdict: str, body: str, failing=()
 ROUNDS_MAX = 21            # heads kept per finding, for 20 fixes (``finding_fix_cap``'s most)
 
 
+# A line that ends the finding above it: a section of the review's own, however it is marked up,
+# or the verdict word. A finding's own sub-heading, list or code does not.
+_AFTER = re.compile(r"^[ \t>*_#-]*(?:(?:Requirements|Issues filed|Issues to file|Maintainers'? points"
+                    r"|Interactions|Not verified|Kind|Ran in the sandbox|CI at this head|Not run "
+                    r"anywhere|Per-test results|Verdict)[*_]*\s*(?:[:(].*)?|APPROVE|REQUEST_CHANGES"
+                    r"|<!--.*)[*_.]*\s*$", re.IGNORECASE)
+
+
+def whole(body: str) -> list[str]:
+    """Each finding line's text (as ``parse`` splits them, in the same order) with the lines that
+    follow it, up to the next finding or section: a paragraph of evidence is the finding's too."""
+    out, inside = [], False
+    for line in body.splitlines():
+        found = _LINE.match(line)
+        if found:
+            out.append(found.group(2).strip())
+        elif inside and not _AFTER.match(line):
+            out[-1] += "\n" + line.rstrip()
+        inside = bool(found) or (inside and not _AFTER.match(line))
+    return [text.strip() for text in out]
+
+
+AGAIN = "A later review of this head: "
+
+
 def _rounds(item: dict, head: str, text: str) -> list[dict]:
     """The finding's rounds with this one added (#3399): one ``{"head", "text"}`` per head it was
-    stated open at, so a second review of one head adds none. A finding recorded before rounds
-    were kept starts from the head it was raised at. The text is whole: a ruling is on the case
-    that is left, which can be at its end (the broker's limit on a review body bounds it)."""
+    stated open at. A second review of one head adds its text there and no round. A finding
+    recorded before rounds were kept starts from the head it was raised at. The text is whole: a
+    ruling is on the case that is left (the broker's limit on a review body bounds it)."""
     kept = item.get("rounds") or [{"head": item.get("head"), "text": item.get("text")}]
-    if head in [entry.get("head") for entry in kept]:
-        return kept
-    return [*kept, {"head": head, "text": text}][-ROUNDS_MAX:]
+    if head not in [entry.get("head") for entry in kept]:
+        return [*kept, {"head": head, "text": text}][-ROUNDS_MAX:]
+    return [{**entry, "text": f"{entry.get('text') or ''}\n{AGAIN}{text}".strip()}
+            if entry.get("head") == head and text not in str(entry.get("text") or "") else entry
+            for entry in kept]
 
 
 def apply(entry: dict, head: str, body: str, at: float | None = None, review=None) -> dict:
     """The entry after this review: new findings open, states updated, ``last_head`` moved. A
-    new finding keeps the id of the GitHub review that raised it (``review``), when known."""
+    new finding keeps the id of the GitHub review that raised it (``review``), when known. The
+    review recorded last, given again, changes nothing: the host and the broker both record one."""
+    if review is not None and entry.get("last_review") == review:
+        return entry
     entry = {**entry, "findings": {k: dict(v) for k, v in (entry.get("findings") or {}).items()}}
     later = bool(entry.get("last_head"))
     now = time.time() if at is None else at
-    for fid, kind, rest in parse(body, entry["findings"]):
+    for (fid, kind, rest), text in zip(parse(body, entry["findings"]), whole(body), strict=True):
         if kind == "new":
             entry["findings"][fid] = {
                 "state": "open", "text": rest[:300], "head": head, "category": category_of(rest),
                 "missed": later and MISSED in rest.lower(), "at": now,
                 "stated_at": now, "last_text": rest[:300],
-                "rounds": [{"head": head, "text": rest}]}
+                "rounds": [{"head": head, "text": text}]}
             if review is not None:
                 entry["findings"][fid]["review"] = review
         elif fid in entry["findings"]:
             item = entry["findings"][fid]
             if kind == "open" and item.get("state") in CLOSED:      # raised again: a new count
-                item.update(rounds=[{"head": head, "text": state_reason(rest)}], asked=[])
+                item.update(rounds=[{"head": head, "text": state_reason(text)}], asked=[])
             elif kind == "open":
-                item["rounds"] = _rounds(item, head, state_reason(rest))
+                item["rounds"] = _rounds(item, head, state_reason(text))
             item["state"] = kind
             # What the answers check (finding_answers) compares with: when this review stated
             # the finding, and the last text it carried (a bare restatement adds none).
             item["stated_at"] = now
             if kind == "open" and state_reason(rest):
                 item["last_text"] = state_reason(rest)[:300]
-    entry["last_head"] = head
+    entry["last_head"], entry["last_review"] = head, review
     return entry
 
 

@@ -119,6 +119,12 @@ def _repeated_instead(loop: dict, st, number: int, pr_head: str, prior: int,
     found = ruling_rescue.owed(loop, st, number, pr_head, review)
     if not found:
         return
+    if ruling_rescue.ruled(loop, number, review):
+        ruling = ruling_rescue.settled(loop, number, review)
+        if ruling:
+            silence(f"#{number} @ {pr_head[:7]}: the adjudicator ruled {ruling['verdict']} on this "
+                    f"verdict at head {ruling['head'][:7]} — the decision is a person's", "accepted")
+        return                       # unfinished work: the fixer's, or the author's, to do
     why = found[1]
     outcome = ruling_rescue.park(loop, st, number, pr_head, prior + 1, *found)
     if outcome not in PARKED:

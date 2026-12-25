@@ -47,11 +47,13 @@ def reason(found: dict[str, int]) -> str:
             + ": a ruling says whether the case that is left blocks")
 
 
-def mark(st, number: int, head: str, found: dict[str, int]) -> None:
-    """Record that ``found`` went to a ruling at ``head``, so their count starts again there."""
+def mark(st, number: int, head: str, found: dict[str, int], review: dict | None = None) -> None:
+    """Record that ``found`` went to a ruling at ``head``, so their count starts again there. The
+    verdict ``review`` that asked for it is recorded with it: the broker's own record may still be
+    to come, or never land, and a count from a round nobody recorded would not start again."""
     try:
         with st.locked():
-            entry = st.findings_get(number)
+            entry = findings.including(st.findings_get(number), review, head)
             for fid in found:
                 item = (entry.get("findings") or {}).get(fid)
                 if isinstance(item, dict) and head not in (item.get("asked") or []):
@@ -74,8 +76,8 @@ def section(loop: dict, entry: dict, head: str) -> str:
         rows.append(f"> {fid} [{item.get('category') or 'other'}], still open after {n} "
                     f"fix{'' if n == 1 else 'es'}:")
         rows += [f"> - at `{str(r.get('head'))[:7]}`: "
-                 + (" ".join(str(r.get("text") or "").split()).lstrip(": ") or "(no text of its own)")
-                 for r in item["rounds"]]
+                 + ("\n>   ".join(str(r.get("text") or "").lstrip(": ").splitlines())
+                    or "(no text of its own)") for r in item["rounds"]]
     rest = [fid for fid in findings.open_ids(entry) if fid not in found]
     file_it = ("ask for the issue as **Follow-up issues** says" if config.adjudicator_file_issues(loop)
                else "say in the ruling what a person should file")

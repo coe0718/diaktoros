@@ -77,7 +77,7 @@ class Count(unittest.TestCase):
 
     def test_a_record_from_before_rounds_were_kept_counts_from_where_it_was_raised(self):
         old = record((H1, RAISED))
-        del old["findings"]["F1"]["rounds"]
+        del old["findings"]["F1"]["rounds"], old["last_review"]
         self.assertEqual(self.due(*TWICE, entry=record(*TWICE[1:], entry=old)), {"F1": 2})
 
 
@@ -128,6 +128,43 @@ class Gate(te.Base):
                                                        None, [latest])
                 for case in ("case one", "case two", "case three"):
                     self.assertIn(f"{long}: {case}\n", text)
+
+    def test_the_brief_has_the_evidence_under_a_findings_line_too(self):
+        """Paragraphs, lists and code under the line are the finding's; the review's next section
+        is not (#3402 F3)."""
+        proof = ("\n\nEvidence:\n- ran `probe.py`\n```\n# two lines alike\nassert dup == {n}\n```\n\n"
+                 "**The case that is left:** number {n}\n")
+        rounds = [(H1, RAISED.rstrip() + proof.format(n=1) + "\nRequirements\n- a: met — t\n"),
+                  (H2, "F1: open — still" + proof.format(n=2) + "F2 [test]: src/a.py:1: none\n"),
+                  (HEAD, "F1: open — still" + proof.format(n=3) + "F2: fixed\nNot verified: x\n")]
+        marker, _ = self.assert_ruled(rounds=rounds)
+        text = turn_prompts._ruled_on_sections(self.loop, {"pr": 7, "head": HEAD}, marker, None, [])
+        for n in (1, 2, 3):
+            self.assertIn(f">   assert dup == {n}\n", text)
+            self.assertIn(f">   **The case that is left:** number {n}\n", text)
+        for other in ("Requirements", "Not verified", "none"):
+            self.assertNotIn(other, text.split("For each, decide")[0])
+        self.assertTrue(all(line.startswith(">") for line in text.split("oldest first:\n\n")[1]
+                            .split("\n\nFor each")[0].splitlines()))         # quoted, every line
+
+    def test_the_brief_has_what_a_second_review_of_a_head_says(self):
+        rounds = (*TWICE, (HEAD, "F1: open — two modules alike\n"))
+        marker, _ = self.assert_ruled(rounds=rounds)             # no round of its own: 2 fixes
+        text = turn_prompts._ruled_on_sections(self.loop, {"pr": 7, "head": HEAD}, marker, None, [])
+        self.assertIn("> - at `aaaaaaa`: two classes alike\n"
+                      ">   A later review of this head: two modules alike", text)
+
+    def test_the_count_starts_again_though_the_broker_never_recorded_the_verdict(self):
+        """Parking the head records the verdict it is about, once (#3402 F4)."""
+        from diaktoros import repeat_findings
+        self.assert_ruled(recorded=False)
+        entry = self.st.findings_get(7)
+        self.assertEqual([r["head"] for r in entry["findings"]["F1"]["rounds"]], [H1, H2, HEAD])
+        findings.record(self.loop, 7, HEAD, TWICE[2][1], review=6)         # the broker, late
+        self.assertEqual(self.st.findings_get(7), entry)
+        for n, want in ((4, {}), (5, {"F1": 2})):
+            entry = findings.apply(entry, str(n) * 40, "F1: open\n", review=n + 10)
+            self.assertEqual(repeat_findings.due(self.loop, entry, str(n) * 40), want)
 
     def test_the_gate_does_not_wait_for_the_brokers_record(self):
         """GitHub's event can come before the broker has recorded the verdict (#3401 F2)."""
