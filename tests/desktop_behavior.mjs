@@ -4569,9 +4569,9 @@ test('setup: a refusal says nothing was run, and an answer that never came or is
   const bad = [makeMade({ name: 'other' }), makeMade({ left: makeCommands }), makeMade({ ran: [] }), makeMade({ detail: '' }),
     makeMade({ ready: 'yes' }), makeMade({ ran: ['rm -rf ~'] }), null]
   for (const [answer, says] of [[() => Promise.reject(refusal), /Nothing was run\. the profile or its commands changed/],
-    [() => Promise.reject(new Error('timed out ghp_THESECRETVALUE0123456789')), /Whether the profile was made is not known/],
-    [() => Promise.reject(new Error('500: {"detail":"x"}')), /Whether the profile was made is not known/],
-    ...bad.map(value => [() => Promise.resolve(value), /Whether the profile was made is not known/])]) {
+    [() => Promise.reject(new Error('timed out ghp_THESECRETVALUE0123456789')), /Whether the profile rev1 was made is not known/],
+    [() => Promise.reject(new Error('500: {"detail":"x"}')), /Whether the profile rev1 was made is not known/],
+    ...bad.map(value => [() => Promise.resolve(value), /Whether the profile rev1 was made is not known/])]) {
     const h = await makeHarness()
     h.answer(MAKE, answer)
     await makeOpen(h)
@@ -4582,6 +4582,68 @@ test('setup: a refusal says nothing was run, and an answer that never came or is
     assert.doesNotMatch(h.text(h.tree()), /THESECRET|Made, and Hermes/)
     assert.equal(makeDialog(h), undefined)
   }
+})
+
+test('setup: an answer that was lost is still said when the profile turns out to be there, until it is dismissed', async () => {
+  for (const answer of [() => Promise.reject(new Error('timed out')), () => Promise.reject(new Error('500: {"detail":"x"}')),
+    () => Promise.resolve(makeMade({ detail: '' }))]) {
+    let made = false
+    const h = await makeHarness(() => made)
+    h.answer(MAKE, () => { made = true; return answer() })
+    await makeOpen(h)
+    await makeAsk(h)
+    await makeDialog(h).props.onConfirm()
+    await setupSettle()
+    const said = () => {
+      const text = h.text(h.tree())
+      assert.match(text, /Hermes has a profile named rev1\./)
+      assert.match(text, /The answer about making rev1 could not be read\..*not known whether its model was set or whether it can review/)
+      assert.doesNotMatch(text, /Made, and Hermes/)
+      assert.ok(setupCode(h).includes('hermes -p rev1 model'))
+    }
+    said()
+    setupButton(h, 'Check again').props.onClick()
+    await setupSettle()
+    said()
+    setupInputs(h)[2].props.onChange({ target: { value: 'rev2' } })
+    assert.doesNotMatch(h.text(h.tree()), /the answer about making|the answer could not be read/i, 'it is said of the profile it is about')
+    setupInputs(h)[2].props.onChange({ target: { value: 'rev1' } })
+    assert.match(h.text(h.tree()), /The answer about making rev1 could not be read/)
+    setupButton(h, 'Dismiss').props.onClick()
+    assert.doesNotMatch(h.text(h.tree()), /the answer about making|the answer could not be read/i)
+  }
+})
+
+test('setup: a lost answer outlasts a refused second try, and ends with an answer that says what ran', async () => {
+  let there = false
+  const h = await makeHarness(() => there)
+  const lost = /Whether the profile rev1 was made is not known: the answer could not be read/
+  const make = async answer => { h.answer(MAKE, answer); await makeAsk(h); await makeDialog(h).props.onConfirm(); await setupSettle() }
+  await makeOpen(h)
+  await make(() => Promise.reject(new Error('timed out')))
+  assert.match(h.text(h.tree()), lost)
+  await make(() => Promise.reject(new Error('409: {"detail":"another profile is being set up"}')))
+  assert.match(h.text(h.tree()), /Nothing was run\. another profile is being set up/)
+  assert.match(h.text(h.tree()), lost, 'nothing was run this time; the first time is still not known')
+  await make(() => Promise.resolve(makeMade({ ran: [], left: makeCommands, ready: false, detail: 'name taken' })))
+  assert.match(h.text(h.tree()), lost)
+  setupButton(h, 'Try again').props.onClick()
+  await setupSettle()
+  // The first one finished meanwhile: the plan finds the profile, and still nobody said what ran.
+  const found = await makeHarness(() => there)
+  found.answer(MAKE, () => Promise.reject(new Error('timed out')))
+  await makeOpen(found)
+  await makeAsk(found)
+  await makeDialog(found).props.onConfirm()
+  await setupSettle()
+  found.answer(PLAN, () => { there = true; return Promise.resolve(makePlan({ exists: true, model: 'm', providers: [], commands: [], keys: '', confirmation: '' })) })
+  await makeAsk(found)
+  await setupSettle()
+  assert.match(found.text(found.tree()), /Hermes has a profile named rev1\..*The answer about making rev1 could not be read/)
+  there = false
+  await make(() => { there = true; return Promise.resolve(makeMade()) })
+  assert.match(h.text(h.tree()), /Made, and Hermes says it can review/)
+  assert.doesNotMatch(h.text(h.tree()), /the answer about making|the answer could not be read/i)
 })
 
 test('setup: a plan that cannot be verified offers nothing to confirm', async () => {

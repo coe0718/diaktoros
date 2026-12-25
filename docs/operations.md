@@ -1170,7 +1170,8 @@ runs no step: the terminal asks for each token.
 **Make it here** has Hermes make that profile. Choose one of the providers Hermes says are signed
 in and one of its models, or keep the default profile's. A confirmation lists the exact Hermes
 commands, which run on the host, and the page then says whether Hermes can review with the
-profile, or what is still wrong and which commands were not run. The page never takes a model
+profile, or what is still wrong and which commands were not run. If that answer is lost, the page
+says so until you dismiss it, even once the profile is there: its model may not be set. The page never takes a model
 key: with no signed-in provider it gives the command to run in a terminal. A profile that is
 there already is never changed. The rules are in [security](security.md).
 

@@ -1439,6 +1439,16 @@ function SetupMake({ making, onPlan, onChoose, copied, onCopy }) {
       children: reading ? 'Asking Hermes…' : 'Make this profile…' }), failed] })
 }
 
+// Hermes was asked to make the profile and its answer never came, or could not be read. That it is
+// there now does not say the rest ran, so this stands beside what the re-check finds.
+function SetupLost({ name, exists, copied, onCopy, onDismiss }) {
+  return jsxs('div', { role: 'alert', className: 'flex min-w-0 flex-col items-start gap-2', children: [
+    exists ? 'The answer about making ' + name + ' could not be read. The profile is there, but it is not known whether its model was set or whether it can review. Hermes may still be working on it. To see or choose its model, run this in a terminal:'
+      : 'Whether the profile ' + name + ' was made is not known: the answer could not be read, and Hermes may still be working on it. Check again before trying again.',
+    exists ? jsx(SetupCommand, { text: 'hermes -p ' + name + ' model', copied, onCopy }) : null,
+    jsx(Button, { size: 'xs', variant: 'ghost', onClick: onDismiss, children: 'Dismiss' })] })
+}
+
 function Setup() {
   const query = useQuery({ queryKey: [ID, 'setup'], queryFn: async () => validateSetup(await call('/setup')),
     staleTime: 60000, refetchOnWindowFocus: false })
@@ -1448,6 +1458,7 @@ function Setup() {
   const [hostCheck, setHostCheck] = useState(null)
   const [copied, setCopied] = useState(null)
   const [making, setMaking] = useState(null)
+  const [lost, setLost] = useState({})       // by name: made or not, the answer never said
   const asking = useRef(0)
   const makingTurn = useRef(0)
   const makingBusy = useRef(false)
@@ -1512,12 +1523,13 @@ function Setup() {
       const result = validateProfileMade(await call('/setup/profile', { method: 'POST', timeoutMs: SETUP_MAKE_MS,
         body: { name, provider: offer.provider, model: offer.model, confirmation } }), name)
       setMaking({ name, result })
+      if (result.ran.length) setLost(old => ({ ...old, [name]: false }))     // this answer says what ran
     } catch (error) {
       // The host refuses (4xx) before it runs anything. Any other failure is an unknown outcome.
       const failure = retryFailure(error)
-      setMaking({ ...keep, error: failure.status >= 400 && failure.status < 500
-        ? 'Nothing was run. ' + failure.detail
-        : 'Whether the profile was made is not known: the answer could not be read. Check again before trying again.' })
+      const refused = failure.status >= 400 && failure.status < 500
+      setMaking({ ...keep, error: refused ? 'Nothing was run. ' + failure.detail : '' })
+      if (!refused) setLost(old => ({ ...old, [name]: true }))
     } finally {
       makingBusy.current = false
       makingTurn.current++
@@ -1586,6 +1598,8 @@ function Setup() {
           ask.why ? jsx(Muted, { text: settingsText(ask.why) }) : null,
           shown?.result?.problems?.[ask.key] ? jsx('span', { role: 'alert', children: settingsText(shown.result.problems[ask.key]) }) : null,
           profileOf(ask.key)?.profile ? jsx(SetupProfile, { profile: profileOf(ask.key).profile, copied, onCopy }) : null,
+          lost[given[ask.key]] ? jsx(SetupLost, { name: given[ask.key], exists: !!profileOf(ask.key)?.profile?.exists, copied, onCopy,
+            onDismiss: () => setLost(old => ({ ...old, [given[ask.key]]: false })) }) : null,
           // What came of making it stays while the box still names it, whatever the re-check is doing.
           given[ask.key] && (making?.name === given[ask.key] && making.result ||
               profileOf(ask.key)?.profile?.valid && !profileOf(ask.key).profile.exists)
