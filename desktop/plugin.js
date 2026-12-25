@@ -1383,12 +1383,13 @@ function validateProfilePlan(data, name, provider) {
 }
 
 // The answer to POST /setup/profile: the commands that finished (`ran`), the one that was started
-// and failed (`stopped`), those never started (`left`). "Ready" with any of the last two is no answer.
+// and failed (`stopped`), those never started (`left`), and whether the profile by that name is
+// surely the one made (`ours`). "Ready" without that, or with a command unfinished, is no answer.
 function validateProfileMade(data, name) {
   if (!settingsObject(data) || data.name !== name || !hermesLines(data.ran) || !hermesLines(data.left) ||
-      (data.stopped !== '' && !hermesLines([data.stopped])) || typeof data.replaced !== 'boolean' ||
+      (data.stopped !== '' && !hermesLines([data.stopped])) || typeof data.ours !== 'boolean' || (data.ours && !data.ran.length) ||
       typeof data.ready !== 'boolean' || typeof data.detail !== 'string' || !data.detail ||
-      (data.ready && (data.left.length > 0 || !data.ran.length || data.stopped || data.replaced))) throw invalidResponse('profile')
+      (data.ready && (data.left.length > 0 || !data.ours || data.stopped))) throw invalidResponse('profile')
   return data
 }
 
@@ -1416,9 +1417,9 @@ function SetupProfile({ profile, copied, onCopy }) {
 
 // What came of making the profile: the host's answer (validateProfileMade).
 function SetupMade({ result, onPlan, copied, onCopy }) {
-  // The commands find a profile by its name. Unless that is surely the one made here, they are
-  // shown and not offered to copy: they would change someone else's.
-  const ours = result.ran.length > 0 && !result.replaced
+  // The commands find a profile by its name. Unless the host saw that it is the one made here,
+  // they are shown and not offered to copy: they could change someone else's.
+  const ours = result.ours
   const line = text => ours ? jsx(SetupCommand, { text, copied, onCopy }, text)
     : jsx('code', { className: 'block min-w-0 break-all font-mono text-xs', children: settingsText(text) }, text)
   return jsxs('div', { role: result.ready ? 'status' : 'alert', className: 'flex min-w-0 flex-col gap-2', children: [

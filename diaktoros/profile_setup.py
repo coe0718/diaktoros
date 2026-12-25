@@ -53,9 +53,12 @@ SIGN_IN = ("Hermes has no signed-in provider a seat can use here. In a terminal,
            "`hermes -p default model`: a key typed there goes to Hermes alone")
 NO_MODEL = ("the profile {name} is there and has no model. This page changes no profile that is "
             "there already: in a terminal, run `hermes -p {name} model`")
-REPLACED = ("{name} is no longer the profile made here: something else removed or replaced it, and "
-            "a command that ran after that may have changed the other one. Look at it in a terminal "
-            "before anything more is run on it")
+REPLACED = ("{name} no longer leads to the profile made here, or that cannot be checked: something "
+            "else may have removed or replaced it, and a command that ran after that may have "
+            "changed the other one. Look at it in a terminal before anything more is run on it")
+UNSEEN = ("Hermes said it made the profile, and Diaktoros could not open it ({why}), so whether a "
+          "profile named {name} is the one made here is not known. Look at it in a terminal before "
+          "anything more is run on it")
 _SECRET = secrets.token_bytes(32)      # of this process: a confirmation is one it gave, or none
 _BUSY = threading.Lock()        # one change at a time in this process; Hermes refuses a second create
 
@@ -205,26 +208,27 @@ def _make(hermes: str, name: str, steps: list[list[str]], commands: list[str]) -
     try:
         for step, said in zip(steps, commands, strict=True):
             if held is not None and not _is(held, name):
-                return _answer(name, ran, commands[len(ran):], REPLACED.format(name=name), replaced=True)
+                return _answer(name, ran, commands[len(ran):], REPLACED.format(name=name))
             if why := _run(hermes, step):
-                other = held is not None and not _is(held, name)
+                ours = held is not None and _is(held, name)
                 return _answer(name, ran, commands[len(ran) + 1:], f"`{said}` {why}" + (
-                    f". {REPLACED.format(name=name)}" if other else ""), stopped=said, replaced=other)
+                    f". {REPLACED.format(name=name)}" if held is not None and not ours else ""),
+                               stopped=said, ours=ours)
             ran.append(said)
             if held is None:
                 try:
                     held = os.open(config.profile_dir(name), os.O_RDONLY | os.O_DIRECTORY)
-                except OSError:
+                except OSError as exc:
                     return _answer(name, ran, commands[len(ran):],
-                                   "Hermes made the profile, but not where Diaktoros looks for it")
+                                   UNSEEN.format(name=name, why=type(exc).__name__))
         try:
             seat = seat_model.resolve_profile(name, "reviewer", _settings())
             detail, ready = f"{seat.provider} · {seat.model}", True
         except seat_model.SeatModelError as exc:
             detail, ready = str(exc), False
         if not _is(held, name):
-            return _answer(name, ran, [], REPLACED.format(name=name), replaced=True)
-        return _answer(name, ran, [], detail, ready)
+            return _answer(name, ran, [], REPLACED.format(name=name))
+        return _answer(name, ran, [], detail, ready, ours=True)
     finally:
         if held is not None:
             os.close(held)
@@ -251,7 +255,9 @@ def perform_view(name: object, provider: object, model: object, confirmation: ob
 
 
 def _answer(name: str, ran: list[str], left: list[str], detail: str, ready: bool = False, *,
-            stopped: str = "", replaced: bool = False) -> dict:
-    """``ran`` finished, ``stopped`` was started and failed, ``left`` was never started."""
+            stopped: str = "", ours: bool = False) -> dict:
+    """``ran`` finished, ``stopped`` was started and failed, ``left`` was never started. ``ours``:
+    the host saw that the name still leads to the profile it made. Without that, whatever the
+    reason, the page offers no command to copy: it would find a profile by that name only."""
     return {"name": name, "ran": ran, "stopped": stopped, "left": left, "ready": ready,
-            "replaced": replaced, "detail": detail}
+            "ours": ours, "detail": detail}

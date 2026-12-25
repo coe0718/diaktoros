@@ -4396,7 +4396,7 @@ const makePlan = ({ provider = '', ...extra } = {}) => ({ name: 'rev1', exists: 
   providers: [{ provider: 'anthropic', name: 'Anthropic', models: ['opus', 'sonnet'] }, { provider: 'nous', name: '', models: ['hermes'] }],
   commands: provider ? makeCommands : makeCommands.slice(0, 1), keys: 'Hermes may copy the keys', terminal: '',
   confirmation: 'a'.repeat(64), ...extra })
-const makeMade = (extra = {}) => ({ name: 'rev1', ran: makeCommands, stopped: '', left: [], ready: true, replaced: false, detail: 'anthropic · opus', ...extra })
+const makeMade = (extra = {}) => ({ name: 'rev1', ran: makeCommands, stopped: '', left: [], ready: true, ours: true, detail: 'anthropic · opus', ...extra })
 const makeHost = h => h.asked.filter(call => call.path.startsWith('/setup/profile'))
   .map(({ path, method, body, timeoutMs }) => JSON.parse(JSON.stringify([path, method, body, timeoutMs])))
 const makeSelect = (h, label) => h.flatten(h.tree()).find(n => n.type === 'select' && n.props['aria-label'] === label)
@@ -4553,7 +4553,7 @@ test('setup: a profile that was not finished says so with what is left, until th
   await setupSettle()
   assert.doesNotMatch(h.text(h.tree()), /cannot review yet/, 'it may be fixed by now, in a terminal')
   const none = await makeHarness()
-  none.answer(MAKE, () => Promise.resolve(makeMade({ ran: [], stopped: makeCommands[0], left: makeCommands.slice(1), ready: false, detail: 'name taken' })))
+  none.answer(MAKE, () => Promise.resolve(makeMade({ ran: [], stopped: makeCommands[0], left: makeCommands.slice(1), ready: false, ours: false, detail: 'name taken' })))
   await makeOpen(none)
   await makeAsk(none)
   await makeDialog(none).props.onConfirm()
@@ -4569,8 +4569,9 @@ test('setup: a command that failed is not called one that was not run, and none 
   const stopped = { ran: makeCommands.slice(0, 1), stopped: makeCommands[1], left: makeCommands.slice(2), ready: false, detail: 'it failed' }
   const said = /it failed Started and failed, and it may have changed something first: hermes -p rev1 config set model\.provider anthropic (Copy )?Not run: hermes -p rev1 config set model\.default opus/
   for (const [answer, first, offered] of [[stopped, /Hermes made it, and it cannot review yet: it failed/, 2],
-    [{ ...stopped, replaced: true }, /Not finished: it failed/, 0],
-    [{ ...stopped, ran: [], stopped: makeCommands[0], left: makeCommands.slice(1) }, /Not finished: it failed/, 0]]) {
+    [{ ...stopped, ours: false }, /Not finished: it failed/, 0],
+    [{ ...stopped, stopped: '', left: makeCommands.slice(1), ours: false }, /Not finished: it failed Not run:/, 0],
+    [{ ...stopped, ran: [], stopped: makeCommands[0], left: makeCommands.slice(1), ours: false }, /Not finished: it failed/, 0]]) {
     let made = false
     const h = await makeHarness(() => made)
     h.answer(MAKE, () => { made = true; return Promise.resolve(makeMade(answer)) })
@@ -4579,7 +4580,7 @@ test('setup: a command that failed is not called one that was not run, and none 
     await makeDialog(h).props.onConfirm()
     await setupSettle()
     assert.match(h.text(h.tree()), first)
-    if (answer.ran.length) assert.match(h.text(h.tree()), said)
+    if (answer.ran.length && answer.stopped) assert.match(h.text(h.tree()), said)
     for (const line of [answer.stopped, ...answer.left]) assert.ok(h.text(h.tree()).includes(line))
     assert.equal(copies(h) - 1, offered, 'the page\'s own start command has a copy button too')
   }
@@ -4588,8 +4589,9 @@ test('setup: a command that failed is not called one that was not run, and none 
 test('setup: a refusal says nothing was run, and an answer that never came or is malformed says it is not known', async () => {
   const refusal = new Error('409: {"detail":"the profile or its commands changed since they were shown; look again"}')
   const bad = [makeMade({ name: 'other' }), makeMade({ left: makeCommands }), makeMade({ ran: [] }), makeMade({ detail: '' }),
-    makeMade({ ready: 'yes' }), makeMade({ ran: ['rm -rf ~'] }), makeMade({ replaced: true }), makeMade({ stopped: makeCommands[2] }),
-    makeMade({ ready: false, stopped: 'rm -rf ~' }), makeMade({ ready: false, replaced: undefined }), null]
+    makeMade({ ready: 'yes' }), makeMade({ ran: ['rm -rf ~'] }), makeMade({ ours: false }), makeMade({ stopped: makeCommands[2] }),
+    makeMade({ ready: false, stopped: 'rm -rf ~' }), makeMade({ ready: false, ours: undefined }),
+    makeMade({ ready: false, ran: [], left: makeCommands }), null]
   for (const [answer, says] of [[() => Promise.reject(refusal), /Nothing was run\. the profile or its commands changed/],
     [() => Promise.reject(new Error('timed out ghp_THESECRETVALUE0123456789')), /Whether the profile rev1 was made is not known/],
     [() => Promise.reject(new Error('500: {"detail":"x"}')), /Whether the profile rev1 was made is not known/],
@@ -4672,7 +4674,7 @@ test('setup: a lost answer outlasts a refused second try, and ends with an answe
   await make(() => Promise.reject(new Error('409: {"detail":"another profile is being set up"}')))
   assert.match(h.text(h.tree()), /Nothing was run\. another profile is being set up/)
   assert.match(h.text(h.tree()), lost, 'nothing was run this time; the first time is still not known')
-  await make(() => Promise.resolve(makeMade({ ran: [], stopped: makeCommands[0], left: makeCommands.slice(1), ready: false, detail: 'name taken' })))
+  await make(() => Promise.resolve(makeMade({ ran: [], stopped: makeCommands[0], left: makeCommands.slice(1), ready: false, ours: false, detail: 'name taken' })))
   assert.match(h.text(h.tree()), lost)
   setupButton(h, 'Try again').props.onClick()
   await setupSettle()

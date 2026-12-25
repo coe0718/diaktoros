@@ -185,7 +185,7 @@ class Perform(Base):
     def test_it_runs_exactly_what_was_shown_with_no_terminal_and_no_key_of_this_process(self):
         got = self.make()
         self.assertEqual(got, {"name": "seat1", "ran": [CREATE, PROVIDER, MODEL], "stopped": "", "left": [],
-                               "ready": True, "replaced": False, "detail": "anthropic · opus"})
+                               "ready": True, "ours": True, "detail": "anthropic · opus"})
         ran = self.ran()
         self.assertEqual(["hermes " + " ".join(run["args"]) for run in ran], [CREATE, PROVIDER, MODEL])
         for run in ran:
@@ -225,8 +225,9 @@ class Perform(Base):
     def test_a_profile_someone_else_makes_while_it_runs_keeps_their_model(self):
         (self.home / "meanwhile").write_text("seat1")
         got = self.make()
-        self.assertEqual((got["ready"], got["ran"], got["stopped"], got["left"]),
-                         (False, [], CREATE, [PROVIDER, MODEL]))
+        self.assertEqual((got["ready"], got["ran"], got["stopped"], got["left"], got["ours"]),
+                         (False, [], CREATE, [PROVIDER, MODEL], False))
+        self.assertNotIn("no longer leads", got["detail"], "it was never the one made here")
         self.assertEqual(len(self.ran()), 1, "Hermes refused the name, and nothing followed")
         self.assertEqual((self.home / "profiles/seat1/config.yaml").read_text(), "model: theirs\n")
 
@@ -239,9 +240,9 @@ class Perform(Base):
     def test_a_command_that_fails_stops_the_rest_and_says_what_is_left(self):
         (self.home / "fail").write_text("model.provider")
         got = self.make()
-        self.assertEqual((got["ready"], got["ran"], got["stopped"], got["left"], got["replaced"]),
-                         (False, [CREATE], PROVIDER, [MODEL], False), "started is not never run")
-        self.assertNotIn("no longer the profile", got["detail"])
+        self.assertEqual((got["ready"], got["ran"], got["stopped"], got["left"], got["ours"]),
+                         (False, [CREATE], PROVIDER, [MODEL], True), "started is not never run")
+        self.assertNotIn("no longer leads", got["detail"])
         self.assertIn("exited with status 3: Error: no ", got["detail"])
         self.assertNotIn(KEY, got["detail"])
         self.resolve.assert_not_called()
@@ -249,9 +250,27 @@ class Perform(Base):
     def test_a_profile_made_where_it_is_not_read_gets_nothing_more(self):
         (self.home / "lost").write_text("")
         got = self.make()
-        self.assertEqual((got["ran"], got["left"]), ([CREATE], [PROVIDER, MODEL]))
-        self.assertIn("not where Diaktoros looks", got["detail"])
+        self.assertEqual((got["ran"], got["left"], got["ours"]), ([CREATE], [PROVIDER, MODEL], False))
+        self.assertIn("could not open it (FileNotFoundError)", got["detail"])
         self.assertEqual(len(self.ran()), 1)
+
+    def test_a_profile_that_could_not_be_opened_is_not_called_ours_whoever_has_the_name_now(self):
+        seat = self.home / "profiles/seat1"
+        for raised in (PermissionError(13, "no"), OSError(24, "too many open files")):
+            def cannot(path, *args, real=os.open, raised=raised, **how):
+                if path != seat:
+                    return real(path, *args, **how)
+                seat.rename(self.home / type(raised).__name__)      # and another has the name now
+                self.profile()
+                raise raised
+            with self.subTest(raised=raised), mock.patch.object(profile_setup.os, "open", cannot):
+                got = self.make()
+                self.assertEqual((got["ready"], got["ran"], got["stopped"], got["left"], got["ours"]),
+                                 (False, [CREATE], "", [PROVIDER, MODEL], False))
+                self.assertIn(f"could not open it ({type(raised).__name__})", got["detail"])
+                self.assertIn("is not known", got["detail"])
+                self.assertEqual((seat / "config.yaml").read_text(), "x: 1\n")
+            shutil.rmtree(seat)
 
     def test_one_at_a_time_and_the_next_one_may_run_after_a_refusal(self):
         shown = profile_setup.plan_view("seat1")["confirmation"]
@@ -287,9 +306,9 @@ class Replaced(Base):
             with self.subTest(ran=ran), self.replace(len(ran)):
                 got = self.make()
             self.assertEqual((self.home / "profiles/seat1/config.yaml").read_text(), "x: 1\n")
-            self.assertEqual((got["ready"], got["ran"], got["stopped"], got["left"], got["replaced"]),
-                             (False, ran, "", [CREATE, PROVIDER, MODEL][len(ran):], True))
-            self.assertIn("seat1 is no longer the profile made here", got["detail"])
+            self.assertEqual((got["ready"], got["ran"], got["stopped"], got["left"], got["ours"]),
+                             (False, ran, "", [CREATE, PROVIDER, MODEL][len(ran):], False))
+            self.assertIn("seat1 no longer leads to the profile made here", got["detail"])
             shutil.rmtree(self.home / "profiles/seat1")
             (self.home / "ran.jsonl").unlink()
         self.resolve.assert_not_called()
@@ -304,8 +323,8 @@ class Replaced(Base):
                 (self.home / "late").write_text(f"{setting} {status}")
                 got = self.make()
                 self.assertIn(setting, (self.home / "profiles/seat1/config.yaml").read_text())
-                self.assertEqual((got["ready"], got["ran"], got["stopped"], got["left"], got["replaced"]),
-                                 (False, ran, stopped, left, True))
+                self.assertEqual((got["ready"], got["ran"], got["stopped"], got["left"], got["ours"]),
+                                 (False, ran, stopped, left, False))
                 self.assertIn("may have changed the other one", got["detail"])
                 self.assertEqual("exited with status 3" in got["detail"], bool(status))
                 shutil.rmtree(self.home / "profiles/seat1")
@@ -314,8 +333,8 @@ class Replaced(Base):
     def test_one_that_replaces_it_at_the_end_is_not_called_ready(self):
         with self.replace(3):
             got = self.make()
-        self.assertEqual((got["ready"], got["left"], got["replaced"]), (False, [], True))
-        self.assertIn("no longer the profile made here", got["detail"])
+        self.assertEqual((got["ready"], got["left"], got["ours"]), (False, [], False))
+        self.assertIn("no longer leads to the profile made here", got["detail"])
 
     def test_a_profile_that_is_gone_is_not_ready_and_nothing_stays_open(self):
         opened = []
@@ -332,7 +351,7 @@ class Replaced(Base):
         with mock.patch.object(profile_setup, "_make", make):
             got = self.make()
         self.assertFalse(got["ready"])
-        self.assertIn("removed or replaced", got["detail"])
+        self.assertIn("removed or replaced it", got["detail"])
         self.assertTrue(opened)
         for fd in opened:
             with self.assertRaises(OSError):
