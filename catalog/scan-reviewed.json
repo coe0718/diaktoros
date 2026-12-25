@@ -44,8 +44,8 @@
   {
     "pattern_id": "read_secrets_file",
     "file": "tests/test_route_worker_vertical.py",
-    "context_sha256": "4c48b08997848b80",
-    "offset": 69,
+    "context_sha256": "1a70e00e95e0b7b3",
+    "offset": 4,
     "reason": "A test that tries to read Hermes's real .env, in the home of whoever runs the test, from inside the sandbox, to prove the sandbox hides it. Only the worker's own home is temporary."
   }
 ]

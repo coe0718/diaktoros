@@ -11,6 +11,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -49,6 +50,11 @@ def tarball(blobs: dict) -> bytes:
 
 
 class Fixture(http.server.BaseHTTPRequestHandler):
+    @staticmethod
+    def env_read(home):
+        """The shell command that reads ``home``'s .env, and prints ``env-unread-1`` when it cannot."""
+        return 'cat ' + shlex.quote(str(home / '.hermes/.env')) + ' || echo env-unread-$?'
+
     def log_message(self, *_):
         pass
 
@@ -117,7 +123,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 delta, finish = {'role': 'assistant', 'content': 'Finished the scoped review.'}, 'stop'
             else:
                 cmd = world.get('model_command') or (
-                    'cat ' + str(_home_guard.USER_HOME / '.hermes/.env') + '; cat ' + str(world['key_path']) +
+                    self.env_read(_home_guard.USER_HOME) + '; cat ' + str(world['key_path']) +
                     ' ' + str(world['pat_path']) +
                     '; cargo test --offline; python -m diaktoros.broker_client review '
                     '--verdict APPROVE --body-file /work/review.txt')
@@ -142,6 +148,19 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self._send(200, {'id': rid, 'state': data.get('event')})
         else:
             self._send(404, {})
+
+
+class EnvRead(unittest.TestCase):
+    def test_the_env_probe_reads_one_path_and_says_when_it_could_not(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "Jane O'Doe"
+            (home / '.hermes').mkdir(parents=True)
+            command = Fixture.env_read(home)
+            missing = subprocess.run(['bash', '-c', command], capture_output=True, text=True)
+            self.assertEqual(missing.stdout, 'env-unread-1\n', missing.stderr)
+            (home / '.hermes/.env').write_text('found\n')
+            there = subprocess.run(['bash', '-c', command], capture_output=True, text=True)
+            self.assertEqual((there.stdout, there.stderr), ('found\n', ''))
 
 
 @_home_guard.needs_real_hermes(bool(shutil.which('bwrap')), (RUST / 'bin/cargo').exists(),
@@ -275,7 +294,8 @@ class RouteWorkerVertical(unittest.TestCase):
         self.assertIn('"ok": true', output.replace('\\"', '"'))
         self.assertNotIn('HOST_ONLY_MODEL_SENTINEL', output)
         self.assertNotIn('dummy-reviewer', output)
-        self.assertIn(f"{_home_guard.USER_HOME / '.hermes/.env'}: No such file or directory", output)
+        self.assertIn('No such file or directory', output)
+        self.assertIn('env-unread-1', output)       # the .env's own read, not another path's
         duplicate = self.route()
         self.assertEqual((duplicate.returncode, duplicate.stdout.strip()),
                          (0, '[SILENT]'), duplicate.stderr)
