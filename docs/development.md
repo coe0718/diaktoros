@@ -280,9 +280,7 @@ mark a browser test `unittest.expectedFailure`: that passes any error, and the g
 
 A reviewer's sandbox has no browser driver, so a requirement that needs a browser is met by a
 test here passing in the `browser` job, which the reviewer cites from the loop's `ci_coverage`
-map. That holds once #3074 adds `browser` to `required_checks` as well: until then
-`diaktoros/ci.py` reports a mapped check that is not required as "not a required check, so it
-is not cited". Only a check no test
+map, whether or not `required_checks` names it too. Only a check no test
 can make, such as a look on a real phone, belongs under the issue's `Manual checks` (#3065).
 
 ## Installed-mode checks
@@ -376,7 +374,7 @@ Enabling unattended fixer push is a separate policy decision with a documented P
 | `tests` | Python 3.11/3.14 syntax and behavioral harness only |
 | `lint` | `ruff check .` with [`ruff.toml`](../ruff.toml)'s rules at a pinned ruff release, and actionlint with shellcheck over the workflows at a pinned, checksum-verified release; any finding fails it |
 | `unit` | The leak-guarded unit suite sharded 3 ways across Python 3.11/3.14, with bubblewrap installed so the sandbox tests run; scheduled runs repeat boundary discovery |
-| `plugin-guard` | The Hermes install scanner, at the pinned version (required) and at Hermes `main` (reports, does not hold a merge) |
+| `plugin-guard` | The Hermes install scanner, at the pinned version (required) and at Hermes `main` (reports, does not hold a merge). On `main` the high findings must be exactly those in `catalog/scan-reviewed.json`, one item per finding, known by rule, file, a digest of the code it sits in (in a Python file the whole top-level statement, a class entire, or the whole file when that statement is written more than once in it; any other file whole) and its place in that code (lines below its first line), each with its reason: a new one is fixed, or read and added there on the change that brings it, and an edit anywhere inside reviewed code means reading it again (the failed run prints the digest to use). The job's summary prints the catalog entry's `reviewed_scan_findings` for that commit, and the job then tries them: Hermes's own catalog loader must take every item and the tree must scan `safe` with them |
 | `plugin-validate` | Hermes's own catalog validation action against the manifest and the pinned Hermes checkout |
 | `installed-mode` | Two parts: the harness with the pinned Hermes importable (model/cron resolver checks and gateway shims), and the `installed-mode (resolver)` tests, both on Python 3.14 |
 | `verticals` | Prepared real Hermes/uv runtime/Rust/bubblewrap with local fakes, required prerequisites and no-skips enforcement |

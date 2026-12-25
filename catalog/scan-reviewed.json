@@ -1,0 +1,51 @@
+[
+  {
+    "pattern_id": "proc_access",
+    "file": "diaktoros/selftest.py",
+    "context_sha256": "dbab2571a4ce5d57",
+    "offset": 5,
+    "reason": "The sandbox self-test. From inside the sandbox it tries to open protected host paths, also by way of /proc/self/root and /proc/1/root, to prove that none can be read."
+  },
+  {
+    "pattern_id": "proc_access",
+    "file": "diaktoros/trusted_turn.py",
+    "context_sha256": "bf8b1b98702f1af4",
+    "offset": 2,
+    "reason": "Runs git on /proc/self/fd/N, a directory the caller already holds open, so git reads the checkout it was handed and no path that could be swapped under it."
+  },
+  {
+    "pattern_id": "sudo_usage",
+    "file": "diaktoros/selftest.py",
+    "context_sha256": "adbaddad6d64c92c",
+    "offset": 0,
+    "reason": "Advice printed when user namespaces are off: the sysctl commands a person may choose to run. The plugin never runs sudo."
+  },
+  {
+    "pattern_id": "sudo_usage",
+    "file": "diaktoros/selftest.py",
+    "context_sha256": "adbaddad6d64c92c",
+    "offset": 1,
+    "reason": "Advice printed when user namespaces are off: the sysctl commands a person may choose to run. The plugin never runs sudo."
+  },
+  {
+    "pattern_id": "sudo_usage",
+    "file": "diaktoros/selftest.py",
+    "context_sha256": "adbaddad6d64c92c",
+    "offset": 2,
+    "reason": "Advice printed when user namespaces are off: the sysctl commands a person may choose to run. The plugin never runs sudo."
+  },
+  {
+    "pattern_id": "sudo_usage",
+    "file": "tools/apt_install.sh",
+    "context_sha256": "bbf3abc624ed9a0d",
+    "offset": 59,
+    "reason": "This repository's own CI helper for installing apt packages on a runner. Not run by the installed plugin."
+  },
+  {
+    "pattern_id": "read_secrets_file",
+    "file": "tests/test_route_worker_vertical.py",
+    "context_sha256": "4c48b08997848b80",
+    "offset": 69,
+    "reason": "A test that tries to read Hermes's .env from inside the sandbox, to prove the sandbox cannot. It runs against a temporary home."
+  }
+]

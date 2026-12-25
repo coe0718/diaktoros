@@ -13,7 +13,7 @@ from __future__ import annotations
 import sqlite3
 import time
 
-from .. import provider_refusal, ruled_round, run_supervisor
+from .. import provider_refusal, ruled_round, run_supervisor, token_refused
 from . import stall_notices, views
 
 
@@ -490,7 +490,7 @@ class OperatorNotices:
                                "the loop cannot re-run CI itself")
             elif state == "waiting" and str(row["error"] or "").startswith("held:"):
                 # A pacing hold (#219, #247): the run waits without spending a retry.
-                event, kind = "held", f"held:{int(row['retry_at'] or 0)}"
+                event, kind = "held", token_refused.notice_kind(row)
                 outcome = f"{row['seat']} {row['error']}"
                 flag = run_supervisor.hold_remedy(row["seat"], str(row["error"] or ""))
                 if flag:

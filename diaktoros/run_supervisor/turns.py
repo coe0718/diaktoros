@@ -19,7 +19,7 @@ import time
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
-from .. import ruled_round, run_supervisor, runtime_detect, util
+from .. import ruled_round, run_supervisor, runtime_detect, token_refused, util
 from ..state import ledger
 from . import claims, pr_facts, turn_prompts, waits
 from .claim_reads import ClaimReads
@@ -69,6 +69,8 @@ class _Turn:
     run_id: str
     owner: str
     budget: int
+    began: float = field(default_factory=time.time)     # the refusals since are its own (#3371)
+    staged: bool = True         # False: its code export failed, so its model never ran
     rc: int | None = None
     error: str | None = None
     retry: bool = False
@@ -258,7 +260,7 @@ class ClaimAndLaunch(ClaimReads, TurnHolds):
 
     def _run_production(self, run_id: str, owner: str) -> None:
         """Worker-only host control plane; never pass credentials to bwrap."""
-        from .. import native_cleanup, native_lifecycle, pacing, trusted_turn
+        from .. import native_cleanup, native_lifecycle, pacing, trusted_fetch, trusted_turn
         turn = _Turn(run_id, owner, int(self.budget_of(run_id)))
         # An operator's stop (#1148: contained.Stopped, TurnCancelled) ends like any failed turn
         # here; complete_uncertain sees the request and makes it cancelled, never retried (or
@@ -290,7 +292,9 @@ class ClaimAndLaunch(ClaimReads, TurnHolds):
             # (no credential is ever formatted into one), and bounded.
             turn.error = (f"isolated turn failed: {type(exc).__name__}: {exc}"
                           f"{ledger.where(exc)}")[:600]
-            turn.retry = run_supervisor.retryable(exc)
+            turn.retry = (run_supervisor.retryable(exc)
+                          or run_supervisor.token_failure(exc, turn.began))
+            turn.staged = not isinstance(exc, trusted_fetch.FetchDenied)
             if isinstance(exc, trusted_turn.TurnUnpublished):
                 # The agent never called the broker (#144): nothing was refused or written, so
                 # one retry, nudged, is safe. A second such exit is a person's to look at.
@@ -878,7 +882,8 @@ class ClaimAndLaunch(ClaimReads, TurnHolds):
             # A shadow is a sample, never stuck work: a failed one is not retried (#218: the
             # first live one spent four whole turns' tokens to record nothing). A closed usage
             # window still waits for its reset, which costs nothing.
-            turn.retry = False
+            turn.retry = turn.retry and not (turn.launched and turn.staged) and bool(
+                token_refused.since(turn.began))    # held below, its model never ran (#3371)
             # #1361: a shadow whose verdict is recorded did its job, so it succeeds; the exit
             # is kept.
             recorded = (self._shadow_verdict_recorded(turn) and turn.rc not in (None, 0)
@@ -887,6 +892,7 @@ class ClaimAndLaunch(ClaimReads, TurnHolds):
                 turn.error = (f"verdict recorded, then the turn exited with status {turn.rc} "
                               "(its output is in the run's detail)")
         from .. import fix_retry, provider_refusal
+        token_refused.settle(self, turn)
         fix_retry.settle(turn)      # #2789
         provider_refusal.settle(self, turn)     # a provider's refusal, named (#3025)
         state = self.complete_uncertain(

@@ -111,6 +111,7 @@ shared rules.
 | link a later bug to the approved PR that shipped it | [`regression`](#regression) |
 | find out why a webhook started nothing | [`trace`](#trace) |
 | run a failed turn again | [`retry`](#retry) |
+| run a failed webhook event again | [`redrive`](#redrive) |
 | get a stuck PR moving again (queue or re-arm its fix, or ask for its review) | [`unstick`](#unstick) |
 | stop a queued, blocked, waiting or running turn | [`cancel`](#cancel) |
 | finish a half-written issue fix | [`continue`](#continue) |
@@ -2841,6 +2842,34 @@ hermes dk retry --loop "<loop-id>" --seat fixer --clear-hold
 | `--seat` | `reviewer` \| `fixer` \| `adjudicator` \| `triage` \| `issue_fixer` \| `shadow` |  | only that seat's run (default: whichever failed at the PR's newest head; a shadow run only when named) |
 | `--run` | `RUN` |  | only this run of the PR (`status` lists it), at its own head |
 | `--clear-hold` |  |  | with --seat: reopen the account that seat draws on (a provider outage or usage-window hold) and run its held turns now, e.g. after switching its model; with --pr, then re-arm that PR's run too |
+<!-- /flags -->
+
+### redrive
+
+<!-- usage:redrive -->
+Run a gate failure's stored event again, past the watchdog's three re-drives; the gate reads the live PR first, so an old event starts nothing.
+
+```
+usage: hermes dk redrive ID
+```
+<!-- /usage -->
+
+When a reviewer or fixer gate fails, the watchdog runs its event again up to three times, then
+gives up. `redrive` runs the stored event once more, whether or not GitHub ever delivered it (the
+host recovers some review requests itself, and GitHub can't redeliver those):
+
+```bash
+hermes dk redrive "<gate-failure-id>"
+```
+
+The id is in the watchdog's alert and in `hermes dk explain`. The gate reads the pull request as
+it is now, so an event for a replaced or already reviewed head starts nothing and is settled.
+It exits 0 when the event completed, 1 when it failed again, and 2 when nothing was run: an
+unknown or settled id, no stored payload, a paused loop or one whose pause flag can't be read, or
+a sweep already running it. The failure stays open then, also when the loop is paused meanwhile.
+
+<!-- flags:redrive -->
+No flags.
 <!-- /flags -->
 
 ### unstick

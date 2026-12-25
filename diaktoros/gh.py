@@ -34,7 +34,7 @@ import urllib.request
 from typing import NamedTuple
 
 from .util import epoch, log, login_entry, lost
-from . import envnames, gh_paging
+from . import envnames, gh_paging, token_refused
 
 API = "https://api.github.com"
 # The reads that inspect the credential itself, read for their headers (scopes, expiry, limits):
@@ -191,7 +191,12 @@ def token(loop: dict, login: str | None = None) -> str:
     if token_path(loop, name) is None:
         from . import github_app
         if github_app.is_app(loop, name):
-            return github_app.installation_token(loop, name)
+            try:
+                return github_app.installation_token(loop, name)
+            except GitHubError as exc:      # GitHub refused the App's key: no token to send
+                if status_of(str(exc)) == 401:
+                    token_refused.answered(name, 401)
+                raise
     path = token_path(loop, login)
     if not path or not path.exists():
         raise GitHubError(f"no token file for {login or loop.get('read_token')!r} "
@@ -252,6 +257,7 @@ def request(loop: dict, path: str, method: str = "GET", body=None,
     _LAST.status = None
     response = _request(loop, path, method, body, login, timeout)
     _LAST.status = response.status      # the answer's own status, never one read from error text
+    token_refused.answered(login or loop.get("read_token"), response.status)       # #3371
     return _outcome(method, path, response)
 
 
@@ -331,7 +337,8 @@ def fetch(loop: dict, path: str, method: str = "GET", body=None,
 def refusal(loop: dict, login: str | None, sent: str, status: int | None) -> None:
     """GitHub answered ``status`` to a request carrying ``sent``: a 401 to an App's shared token
     drops it (#1780). Every path that sends a token calls this, not only ``_request`` (review of
-    #1781, F3); a PAT's 401 changes nothing here."""
+    #1781, F3). Either kind of token's 401 is noted for its login (#3371)."""
+    token_refused.answered(login or loop.get("read_token"), status)
     if status == 401:
         from . import github_app
         github_app.refused(loop, login or loop.get("read_token"), sent)
@@ -429,15 +436,15 @@ def principal(loop: dict, login: str, fetch=None) -> dict | None:
     return account if isinstance(account, dict) else None
 
 
-def auth_probe(loop: dict) -> Response:
-    """``GET /user`` as the read token: who it is, and (in the headers) when it expires. An App
-    reader (#1163) cannot call ``/user`` and has no expiry: its probe reads the loop's repository,
-    so a key that cannot mint a token still fails here."""
+def auth_probe(loop: dict, login: str | None = None) -> Response:
+    """``GET /user`` as ``login`` (the read token when none is named): who it is, and
+    (in the headers) when it expires. An App (#1163) cannot call ``/user`` and has no expiry: its
+    probe reads the loop's repository, so a key that cannot mint a token still fails here."""
     from . import github_app
-    reader = loop.get("read_token")
-    if token_path(loop, reader) is None and github_app.is_app(loop, reader):
-        return request(loop, f"/repos/{loop.get('repo')}")
-    return request(loop, "/user")
+    who = login or loop.get("read_token")
+    if token_path(loop, who) is None and github_app.is_app(loop, who):
+        return request(loop, f"/repos/{loop.get('repo')}", login=login)
+    return request(loop, "/user", login=login)
 
 
 _RECORD_FAILURES = False

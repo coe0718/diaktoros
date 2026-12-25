@@ -354,6 +354,7 @@ function validHoldExplanation(value, head7) {
     ci_failed_wait: 'Recorded run is held for failed required checks at its recorded head, with no time limit; a new head queues a fresh run instead.',
     provider_window: 'Recorded run is held: its provider account is closed (a usage window or an unavailable provider).',
     daily_cap: "Recorded run is held: its seat's daily turn cap or token budget is reached.",
+    token_refused: "Recorded run is held: GitHub refused a login's token; it runs once that token is accepted again.",
     run_failed: 'Recorded run failed.',
     run_cancelled: 'Recorded run was cancelled.',
     unknown: 'The ledger does not establish a supported hold explanation.'
@@ -362,7 +363,8 @@ function validHoldExplanation(value, head7) {
     host_recheck: 'host recheck', operator_inspection: 'operator inspection', unknown: 'unknown',
     ci_checks_or_new_head: 'CI checks to settle or a new head',
     failed_checks_pass_or_new_head: 'the failed checks to pass or a new head',
-    provider_window_reset: 'the provider account to reopen', daily_cap_reset: 'the daily cap to reset'
+    provider_window_reset: 'the provider account to reopen', daily_cap_reset: 'the daily cap to reset',
+    token_accepted: 'GitHub to accept the token'
   }
   // reason_code: [waiting_for, automatic_resume, whether a recorded recheck time may be named]
   const pairs = {
@@ -373,6 +375,7 @@ function validHoldExplanation(value, head7) {
     ci_failed_wait: ['failed_checks_pass_or_new_head', 'after_event', true],
     provider_window: ['provider_window_reset', 'after_recorded_time', true],
     daily_cap: ['daily_cap_reset', 'after_recorded_time', true],
+    token_refused: ['token_accepted', 'after_event', true],
     run_failed: ['unknown', 'unknown', false],
     run_cancelled: ['unknown', 'unknown', false],
     unknown: ['unknown', 'unknown', false]

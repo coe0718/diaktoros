@@ -4,7 +4,7 @@ A credential is read by its path, every time it is used. A file that is private 
 closed to group and other) is not enough: whoever can write a directory on the way to it can
 move that directory aside and put their own in its place, with a file that looks just as
 private, and the reader then acts with their credential. So the way is checked as well as the
-file, as ssh checks the way to ``authorized_keys``.
+file, as ssh checks the way to the keys it trusts.
 
 The rule, for every directory from the root to the path: owned by this user or root, and not
 writable by group or other unless it is sticky (``/tmp``: nobody renames what is not theirs,
