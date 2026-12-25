@@ -13,7 +13,7 @@ from .gate import decisions as gate_decisions
 from .gate import failures as gate_failures
 from . import run_supervisor
 from . import drain, explain_next, explain_red_ci, explain_ruling, situation, transition
-from . import review_grant
+from . import review_grant, ruling_rescue
 from . import state as state_mod
 from .util import iso_at
 
@@ -647,6 +647,12 @@ def _local_state(c) -> None:
     c.parked = c.local["parked"] and (c.cap_spent or gate.escalated(c.marker, c.head))
     # A ruling at this head ends adjudication: the marker stays, and the decision is a person's.
     c.ruled = _ruled(c.loop, c.number, c.head, c.marker) if c.parked else None
+    c.ruled_head = c.head
+    if not c.parked and c.at_head and c.latest is not None:       # #3398: before a base merge
+        carried = (ruling_rescue.owed(c.loop, c.st, c.number, c.head, c.latest)
+                   and ruling_rescue.settled(c.loop, c.number, c.latest))
+        if carried:
+            c.parked, c.ruled, c.ruled_head = True, carried["verdict"], carried["head"]
     if c.parked and c.ruled == "ACCEPT" and (((c.marker or {}).get("escalated") or {}).get(
             "by") == gate.SHADOW_ESCALATION or gate.is_ruled_approval(getattr(c, "latest", None),
                                                                      c.loop)):
@@ -814,7 +820,7 @@ def _gate_blockers(c) -> None:
     elif c.ruled_round and c.ruled_round[0] == "fixer":
         c.blockers.append(ruled_round.line(c.head, c.ruled_round[1]["must"]))
     elif c.ruled:
-        c.blockers.append(f"ruled: the adjudicator ruled {c.ruled} at head {c.short}; "
+        c.blockers.append(f"ruled: the adjudicator ruled {c.ruled} at head {c.ruled_head[:7]}; "
                           + (ruled_round.SPENT if c.ruled_round else "") + "the decision is yours")
     elif c.parked:
         c.blockers.append(f"escalated: the PR is parked awaiting adjudication at head "

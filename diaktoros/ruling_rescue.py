@@ -31,13 +31,15 @@ def owed(loop: dict, st, number: int, head: str, review: dict) -> tuple[str, str
     return (gate.UNCHECKED_ESCALATION, unchecked.reason(ids)) if ids else None
 
 
-def ruled(loop: dict, number: int, review: dict) -> bool:
-    """Whether a ruling came after ``review``, at whatever head: a base merge carries the verdict
-    to a new head, and the ruling on it is still a person's to act on, not to ask for again."""
+def settled(loop: dict, number: int, review: dict) -> dict | None:
+    """The ruling that came after ``review`` (``views.ruling_row``), at whatever head, else None.
+    A base merge carries the verdict to a new head, where no marker holds it, and what to do about
+    the ruling is still a person's: it is not asked for again, and no fix or author is owed a turn
+    (review of #3401, F3). Read only for a verdict ``owed`` sends to a ruling."""
     from .run_supervisor import views
     row = views.ruling_row(config.host_path("ledger"), loop["repo"], number)
     at = util.iso_epoch(review.get("submitted_at"))
-    return row is not None and at is not None and row["created"] >= at
+    return row if row is not None and at is not None and row["created"] >= at else None
 
 
 def swept(sweep, number: int, head: str, rounds: int, review: dict, wait_min: float) -> str | None:
@@ -55,7 +57,7 @@ def swept(sweep, number: int, head: str, rounds: int, review: dict, wait_min: fl
     age = util.age_min(review.get("submitted_at"))
     young = not watch_mode.TEST and (
         age is not None and age <= wait_min or seen is None or (sweep.now - seen) / 60 < wait_min)
-    if (young or ruled(loop, number, review) or watch_health.live_turn(loop, number, head, "fixer")
+    if (young or settled(loop, number, review) or watch_health.live_turn(loop, number, head, "fixer")
             or watch_sweep_ingress.back_to_the_gate(sweep, number, head)):
         return ""
     try:

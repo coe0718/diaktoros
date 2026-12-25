@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import contextlib
+import io
 import json
 import sqlite3
 import time
@@ -12,8 +13,9 @@ from unittest import mock
 
 import test_fix_rescue as tfr
 import test_fixer_gating as fg  # noqa: E402
+from test_fixer_gating import gate_fixer  # noqa: E402
 from diaktoros import config, escalate_pending, findings, gate, gh, unstick, util  # noqa: E402
-from diaktoros import watch_sweep_ingress  # noqa: E402
+from diaktoros import explain, merge_only, watch_sweep_ingress  # noqa: E402
 from diaktoros.run_supervisor import turn_prompts  # noqa: E402
 
 CLAIM = ("F1 [unchecked]: src/a.py:3: the real scan passes. Missing: the scanner's own run. "
@@ -108,6 +110,49 @@ class Rescue(tfr.SweepQueuesIt):
         self.assertEqual((self.st.breach_get(7), self.queued), ({}, []))
         self.swept({**asked(minutes=10), "id": 6})          # a verdict after the ruling: its own
         self.assert_parked()
+
+    def test_unstick_and_explain_leave_a_verdict_already_ruled_on_to_a_person(self):
+        """After a base merge no marker holds the head, and neither a fix nor the author is owed
+        a turn (#3401 F3)."""
+        self.ruling(minutes=30)
+        for author in ("fixer", "Opus"):
+            for review in (asked(), {**asked(), "commit_id": tfr.OLD}):     # or carried here
+                with self.subTest(author=author, at=review["commit_id"][:1]):
+                    self.configure(author)
+                    out = self.unstick([review], pr=self.live)
+                    self.assertEqual(out["code"], 1, out)
+                    self.assertIn("the adjudicator ruled REJECT", out["lines"][0])
+                    self.assertIn("a person's", out["lines"][0])
+                    self.assertEqual((self.st.breach_get(7), self.queued), ({}, []))
+                    facts = {"pr": self.live, "reviews": [review], "armed": True,
+                             "read_at": time.time()}
+                    with mock.patch.object(merge_only, "lookup", side_effect=tfr.merged_from_old):
+                        report = explain.explain(self.loop, self.st, 7, facts)
+                    self.assertEqual(report["next"]["kind"], "operator")
+                    ruled = f"the adjudicator ruled REJECT at head {tfr.OLD[:7]}"
+                    self.assertIn(f"your decision: {ruled}", report["next"]["action"])
+                    self.assertIn(ruled, " ".join(report["blockers"]))
+                    self.assertNotIn("unstick", " ".join(report["blockers"]))
+        self.st.breach.unlink(missing_ok=True)
+        out = self.unstick([{**asked(minutes=10), "id": 6}], pr=self.live)      # a new verdict
+        self.assertIn("parked for a ruling", out["lines"][0])
+
+    def test_the_gate_does_not_ask_again_either(self):
+        self.configure()
+        self.ruling(minutes=30)
+        payload = {"action": "submitted", "repository": {"full_name": fg.REPO},
+                   "pull_request": self.live, "review": asked()}
+        with mock.patch.object(gate_fixer.sys, "stdin", io.StringIO(json.dumps(payload))), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()) as err, \
+                mock.patch.object(gate, "fetch_reviews", return_value=[asked()]), \
+                mock.patch.object(gate, "drain_seat"), \
+                mock.patch.object(gate, "enqueue_isolated") as enqueue, \
+                self.assertRaises(SystemExit):
+            gate_fixer.main()
+        enqueue.assert_not_called()
+        self.assertIn("the decision is a person's", err.getvalue())
+        self.assertEqual(self.st.breach_get(7), {})
 
     def test_an_operators_pending_request_is_this_ruling(self):
         self.configure("Opus")

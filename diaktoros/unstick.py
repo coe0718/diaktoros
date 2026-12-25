@@ -138,8 +138,11 @@ def _owed(loop: dict, st, number: int, head: str, pr: dict, reviews: list, lates
                    f"{loop['id']} --pr {number}` sends it for a ruling")
     if state == "CHANGES_REQUESTED":
         found = ruling_rescue.owed(loop, st, number, head, latest)
-        if (found and not ruling_rescue.ruled(loop, number, latest)
-                and not _live_at(loop, number, head, "fixer")):
+        ruled = ruling_rescue.settled(loop, number, latest) if found else None
+        if ruled:
+            return 1, (f"{at}: the adjudicator ruled {ruled['verdict']} on this change request at "
+                       f"head {ruled['head'][:7]} — the decision is a person's")
+        if found and not _live_at(loop, number, head, "fixer"):
             return RULING, (spent, *found)
         if review_only:
             return 1, f"{at}: changes requested on a review-only PR — the author's move"

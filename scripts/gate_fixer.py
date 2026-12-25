@@ -112,6 +112,10 @@ def _unchecked_instead(loop: dict, st, number: int, pr_head: str, prior: int,
     decision on #3398, 2026-12-24). With no adjudicator the head is parked for a person, with
     the reason. Returns when a defect is open."""
     found = ruling_rescue.owed(loop, st, number, pr_head, review)
+    ruled = ruling_rescue.settled(loop, number, review) if found else None
+    if ruled:
+        silence(f"#{number} @ {pr_head[:7]}: the adjudicator ruled {ruled['verdict']} on this "
+                f"verdict at head {ruled['head'][:7]} — the decision is a person's", "accepted")
     if found:
         _park(loop, st, number, pr_head, prior, *found)
 

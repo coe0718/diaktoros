@@ -237,9 +237,9 @@ def _next_ruling(c) -> tuple[str, str] | None:
     elif getattr(c, "ruled_round", None) and c.ruled_round[0] == "fixer":
         kind, action = _ruled_round_next(c)
     elif c.ruled:
-        kind = "operator"
+        kind, at = "operator", explain_ruling.head_of(c)
         spent = ruled_round.SPENT if getattr(c, "ruled_round", None) else ""
-        action = (f"your decision: the adjudicator ruled {c.ruled} at head {c.short} "  # #2868
+        action = (f"your decision: the adjudicator ruled {c.ruled} at head {at[:7]} "  # #2868
                   f"({explain_ruling.comment_words(c)}); {spent}merge, close, or push a new head, "
                   "which starts a fresh review")
     elif c.parked:

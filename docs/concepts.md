@@ -96,12 +96,13 @@ F5 [unchecked]: src/scan.py:12: the real scan passes. Missing: the scanner's own
 
 When every finding a verdict leaves open is `[unchecked]`, the PR goes to the adjudicator at that
 verdict, once per head (`by: unchecked`). No fix turn starts, and the PR isn't returned to its
-author. If GitHub never delivers the verdict, the sweep or `unstick` sends it there. This includes
-a `review_only` author's PR, whose other rulings are only on request. The ruling's brief lists
-each claim with its tag, so a defect tagged that way is ruled on as a defect. It is not an
-approval: only the ruling or a later APPROVE clears it. With no adjudicator the head is held for a
-person, and `explain` gives the reason. One defect among them, and the verdict goes
-to the author or the fixer as usual; a later round moves a finding to or from the kind by tagging
+author. This includes a `review_only` author's PR, whose other rulings are only on request. If GitHub
+never delivers the verdict, the sweep or `unstick` sends it there. The ruling's brief lists each
+claim with its tag, so a defect tagged that way is ruled on as a defect. It is not an approval:
+only the ruling or a later APPROVE clears it. After the ruling the decision is a person's, on a
+head that a base merge carries the verdict to as well. With no adjudicator the head is held for a
+person, and `explain` gives the reason. One defect among them, and the verdict goes to the author
+or the fixer as usual; a later round moves a finding to or from the kind by tagging
 its state line, `F5 [correctness]: open — …`.
 
 ### When the fixer disputes the review
