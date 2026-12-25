@@ -30,6 +30,7 @@ from ..gate import shims as gate_shims
 from ..config import install_marker
 from ..doctor import hook_checks
 from . import common as cli_common
+from . import host_lock
 from .common import SHARED_JOB_NAME, SHARED_JOB_NAMES, SHIM
 
 
@@ -442,6 +443,7 @@ def _rename_loop(spec: str, *, dry_run: bool, admin: str | None) -> tuple[list[s
     return lines, bool(unproven)
 
 
+@host_lock.exclusive
 def cmd_migrate(args) -> int:
     """Move an install from the ``hermes-review-loop`` plugin to this one (#425); see ``migrate``.
 

@@ -26,7 +26,7 @@ import shlex
 from .. import config, route_intent, route_rebind, routes, util
 from ..config import credentials
 from ..gate import shims as gate_shims
-from . import as_seen, start_fix_paused
+from . import as_seen, host_lock, start_fix_paused
 from . import common as cli_common
 from .prompts import _agree, _ask
 
@@ -153,7 +153,7 @@ def _seat(args, loop: dict, interactive: bool, seen: bytes) -> int | None:
     if not _agree("Add the fixer seat?", True, interactive, True):
         print("   not added; nothing written")
         return 0
-    return _commit(loop, updated, seen) or None
+    return host_lock.held(lambda: _commit(loop, updated, seen)) or None
 
 
 def run(args, repo: str, loop_id: str, interactive: bool) -> int:

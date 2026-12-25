@@ -16,6 +16,7 @@ from .. import (
     watch_sweep_ingress,
 )
 from . import common as cli_common
+from . import host_lock
 from . import identity_command, merge_check_off
 from . import set_adjudication, set_routes, setup_steps
 from . import triage_command
@@ -654,6 +655,7 @@ def _print_summary(loop: dict, updated: dict, path, changes: dict, seat_changes:
               + "   (queued turns keep the budget they were enqueued with)")
 
 
+@host_lock.exclusive(reads=lambda args: False)
 def cmd_set(args) -> int:
     """Change a loop's settings in place, through the same validation ``init`` uses.
 
