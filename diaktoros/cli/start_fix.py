@@ -246,4 +246,5 @@ def step(args, repo: str, seats: dict, author: str, scratch: pathlib.Path, redac
         print(f"\nsetup finished, but the loop's fixer is not the one this step asked for: "
               f"{differs}. Nothing more was changed; see `hermes dk status --loop {lid}`.")
         return 1
-    return _pushes(lid, login, seen)
+    from . import start_finish            # the next rung, for the loop as it now is (#3378)
+    return _pushes(lid, login, seen) or start_finish.offer(args, repo, redact, True, settings) or 0

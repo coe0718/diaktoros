@@ -17,7 +17,8 @@ import tempfile
 import warnings
 
 from .. import wizard_steps
-from . import start_fix_later, start_profile, start_resume, start_review, start_target
+from . import start_finish, start_fix_later, start_profile, start_resume, start_review
+from . import start_target
 from . import try_command, try_runtimes
 
 
@@ -29,7 +30,7 @@ def add_start(sub) -> None:  # noqa: ANN001
     cmd = sub.add_parser("start", help="First run: check this host, see one review of a pull "
                                        "request with nothing posted, then choose whether to "
                                        "install a loop that reviews")
-    for step in wizard_steps.STEPS:
+    for step in (*wizard_steps.STEPS, wizard_steps.FINISH):
         for ask in step.asks:
             cmd.add_argument(ask.flag, dest=ask.key, default="", help=ask.why)
     cmd.add_argument("--yes", action="store_true",
@@ -89,8 +90,10 @@ def _answer(ask, answers: dict, given: str, interactive: bool, also=None) -> boo
 def _ladder() -> None:
     print("hermes dk start: from nothing to a real review, one step at a time. Each step asks "
           "only what it needs, and the next is offered only when it worked.")
-    for number, step in enumerate(wizard_steps.STEPS):
+    *rungs, whole = wizard_steps.STEPS
+    for number, step in enumerate((*rungs, wizard_steps.FINISH)):
         print(f"  {number}. {step.title}: {step.result}.")
+    print(f"  Or all at once, with webhooks: {whole.title.lower()} with `hermes dk {whole.verb}`.")
 
 
 def _token(args, ask, answers: dict, scratch: pathlib.Path, redact, interactive: bool):
@@ -214,6 +217,9 @@ def _start(args, interactive: bool) -> int:
             if ask.key == "repo":         # #3107: a loop here that only reviews, before the token
                 code = start_fix_later.offer(args, answers["repo"], scratch, redact, interactive,
                                              settings)
+                if code is None:          # #3378: or one with a fixer and no adjudicator
+                    code = start_finish.offer(args, answers["repo"], redact, interactive,
+                                              settings, later=True)
                 if code is not None:
                     return code
         start_resume.keep(answers, interactive)
