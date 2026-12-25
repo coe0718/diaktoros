@@ -159,6 +159,44 @@ class IfConfig(tgs.Base):
         self.assertIn("the loop is not as it was when this change was confirmed", out)
         self.assertEqual(self.file.read_bytes(), another)
 
+    def test_a_loop_uninstalled_while_its_route_is_written_gets_no_adjudicator(self):
+        # Review F6: `uninstall` deletes the config under neither lock. It could land after the
+        # write and before the route was in, and `set` then said "adjudication on" for a loop
+        # that was gone, leaving its route behind.
+        from diaktoros.cli import lifecycle
+        loop = config.load_id("widgets")
+        real, removed = cli_common._install_routes, []
+
+        def then_uninstalled(updated, roles=None, **more):
+            real(updated, roles=roles, **more)
+            self.assertIsNone(lifecycle._uninstall_config(loop, None, False, removed, []))
+        for bound in ((), ("--if-config", self.digest)):
+            with self.subTest(bound=bool(bound)):
+                self.file.write_bytes(self.shown)
+                removed.clear()
+                with patch.object(cli_common, "_install_routes", side_effect=then_uninstalled):
+                    rc, out = self.run_cli([*ON, *bound])
+                self.assertEqual(removed, ["config"], "the real uninstall step ran inside the change")
+                self.assertEqual(rc, 2, out)
+                self.assertIn("adjudication NOT turned on: [widgets] was removed by something else "
+                              "while its route was being written. The route was taken back", out)
+                self.assertNotIn("adjudication on:", out)
+                self.assertFalse(self.file.exists(), "the uninstall was undone")
+                self.assertNotIn("widgets-breach", self.loop_routes())
+
+    def test_a_config_changed_by_a_writer_that_takes_no_lock_is_left_as_that_writer_made_it(self):
+        real = cli_common._install_routes
+        other = json.dumps({**json.loads(self.shown), "cap": json.loads(self.shown)["cap"] + 4}).encode()
+
+        def then_changed(updated, roles=None, **more):
+            real(updated, roles=roles, **more)
+            self.file.write_bytes(other)
+        with patch.object(cli_common, "_install_routes", side_effect=then_changed):
+            rc, out = self.run_cli([*ON, "--if-config", self.digest])
+        self.assertEqual(rc, 2, out)
+        self.assertIn("was changed by something else while its route was being written", out)
+        self.unchanged(other)
+
     def test_a_failed_route_write_puts_the_shown_file_back(self):
         from diaktoros import routes
         with patch.object(routes, "new_route", side_effect=OSError("disk full")):

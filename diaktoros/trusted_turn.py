@@ -237,6 +237,9 @@ class TurnDenied(Exception):
     pass
 
 
+NEVER_CALLED = 'it never called the broker'     # what a ``TurnUnpublished`` says
+
+
 class TurnUnpublished(TurnDenied):
     """The agent exited cleanly without asking the broker for anything: no write was attempted,
     so nothing was refused and nothing was written. The worker retries it once, with a nudge."""
@@ -1020,7 +1023,7 @@ def _require_published(result, broker) -> None:
     if result.returncode == 0 and not broker.completed:
         if not broker.requests:
             raise TurnUnpublished('agent exited without a confirmed scoped write '
-                                  '(it never called the broker)')
+                                  f'({NEVER_CALLED})')
         raise TurnDenied('agent exited without a confirmed scoped write')
 
 

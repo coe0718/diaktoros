@@ -629,13 +629,14 @@ class Health(unittest.TestCase):
 
 DASHBOARD_ROUTES = {"/loops", "/stats", "/now", "/overview", "/pr", "/health", "/settings", "/hooks", "/actions", "/records",
                     "/deps", "/setup", "/setup/preflight"}
-# Confirmed writes only: retry, hook pause/resume, and host-owned one-shot escalation.
+# Confirmed writes only: retry, hook pause/resume, host-owned one-shot escalation, and a Hermes
+# profile made by Hermes's own commands (#3372).
 # Review/drain are refused until the page's confirmed controls are wired (the core binds both).
-DASHBOARD_WRITE_ROUTES = {"/retry", "/hooks", "/actions"}
+DASHBOARD_WRITE_ROUTES = {"/retry", "/hooks", "/actions", "/setup/profile"}
 DASHBOARD_SOCKET_ROUTES = {"/events"}
 # A POST that writes nothing (#2967): what a person typed is checked and a command line is
 # returned. It is a POST so that a mistyped answer is in a body and never in an address.
-DASHBOARD_BODY_READS = {"/setup/command"}
+DASHBOARD_BODY_READS = {"/setup/command", "/setup/profile/plan"}
 
 
 class RouteListing(unittest.TestCase):

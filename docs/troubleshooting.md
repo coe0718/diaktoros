@@ -22,7 +22,7 @@ that no GitHub write happened.** Never delete safety state to bypass a refusal.
 - [Duplicate notices](#duplicate-telegram-messages-or-every-stall-twice)
 - [Resolver errors](#claude-code-is-not-installed-in-resolver-output)
 - [Identity refusals](#token-and-identity-refusals)
-- [Gate failures](#a-gate-crashed-or-timed-out)
+- [Gate failures](#a-gate-crashed-or-timed-out) and [expired tokens](#a-seats-token-expired-or-was-revoked)
 - [Routes changed](#routes-were-overwritten-or-changed-under-you)
 - [Disk](#disk-usage-keeps-growing) and [uninstall](#after-uninstall-things-are-left-behind)
 - [Triage](#an-issue-opened-and-nothing-was-labelled) and [issue fixes](#a-fix-label-was-applied-and-no-pr-came)
@@ -326,9 +326,25 @@ than discarding it. If the payload was too large/not retained, use GitHub Recent
 Only reviewer/fixer failures are automatically re-driven, at most three times, while
 eligible and armed. Adjudicator/triage failures are reported but not re-driven that way.
 A paused loop does not re-drive. A missing payload/script or spent retry allowance
-requires operator investigation. Before redelivery check for durable/uncertain run
+requires operator investigation: `hermes dk explain` names the failure's id, and
+[`hermes dk redrive ID`](commands.md#redrive) runs its stored event again, including one GitHub
+never delivered (a review request the host recovered itself). Before redelivery check for durable/uncertain run
 rows, because a crash can occur after enqueue. The watchdog itself is budgeted; zero
 cron exit status does not establish a successful sweep.
+
+## A seat's token expired or was revoked
+
+**Symptom:** the watchdog says `GitHub refused <login>'s token (HTTP 401)`, and `status` or
+`explain` shows turns `held:` with the same words.
+**Cause:** GitHub refuses that login's token. The loop's other tokens may still work.
+**Action:** replace the token in the file the loop's `tokens` names for that login (a GitHub App's
+key in `apps`). Nothing needs a retry: held turns and gate events spend no retry and no re-drive
+while the token is refused, and a watchdog sweep runs each of them once GitHub accepts it. The
+usual checks still apply, so an event for a replaced or already reviewed head starts nothing.
+
+Two cases still need you. A turn whose write was already on record is never run again by itself:
+follow its `explain` line. A gate failure the watchdog gave up on before the token was refused
+needs [`hermes dk redrive ID`](commands.md#redrive).
 
 ## Routes were overwritten or changed under you
 

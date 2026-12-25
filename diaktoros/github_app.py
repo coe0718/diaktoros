@@ -29,7 +29,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import app_tokens, gh, util
+from . import app_tokens, gh, token_refused, util
 
 JWT_TTL_S = 540                 # GitHub allows at most 10 minutes; the clock may run ahead
 REUSE_MARGIN_S = 600            # a token is replaced ten minutes before it expires
@@ -352,6 +352,16 @@ def refused(loop: dict, login: str | None, sent: str) -> None:
             app_tokens.drop(key)
 
 
+def key_answer(loop: dict, login: str) -> gh.Response:
+    """GitHub's answer to the App's own key (``/app``, with its JWT). A 401 notes the login as
+    refused, though a token minted with the key before may still work (#3371). Raises
+    ``AppError`` when the key cannot sign."""
+    answer = _as_app(loop, login, "/app")
+    if answer.status == 401:
+        token_refused.answered(login, 401)
+    return answer
+
+
 def principal(loop: dict, login: str, fetch=None) -> dict | None:
     """The App's bot user (login, numeric id, ``type: Bot``) when the key in ``apps`` belongs to
     the App ``login`` names; ``None`` when it cannot be read. A key for another App answers with
@@ -372,7 +382,7 @@ def principal(loop: dict, login: str, fetch=None) -> dict | None:
         app = {"id": cached["app_id"], "slug": cached["slug"]}
     else:
         try:
-            app = _as_app(loop, login, "/app").data
+            app = key_answer(loop, login).data
         except AppError:
             return None
         if not isinstance(app, dict) or not isinstance(app.get("slug"), str) \

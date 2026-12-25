@@ -339,6 +339,7 @@ class ReaderIdentityTests(_Loop):
                  # reads no loop file at all; stopped at its first check, before any turn
                  "try": ["--repo", "acme/other", "--pr", "1", "--token-file", "/nonexistent-token"],
                  "release": ["--since", "v1.0.0"],
+                 "redrive": ["gate-0"],          # an id nothing recorded: reads the ledgers only
                  "start": ["--yes"]}        # asks nothing, and stops at its host check
         self.assertIn("uninstall", verbs)
         self.assertIn("cleanup", verbs)
