@@ -1,0 +1,188 @@
+"""#3399: a verdict owed a ruling gets one when GitHub never delivered it, and its brief has the
+rounds before the broker has recorded the last one (#3402 review F2). The real sweep, ``unstick``
+and prompt builder run; GitHub is mocked, state and the run ledger are real."""
+from __future__ import annotations
+
+import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import contextlib
+import json
+import sqlite3
+import time
+from unittest import mock
+
+import test_fix_rescue as tfr
+import test_fixer_gating as fg  # noqa: E402
+from diaktoros import config, escalate_pending, findings, gate, gh, unstick, util  # noqa: E402
+from diaktoros import watch_sweep_ingress  # noqa: E402
+from diaktoros.run_supervisor import turn_prompts  # noqa: E402
+
+RAISED = "F1 [correctness]: src/a.py:3: two lines alike in one function\n"
+STILL = "F1: open — two classes alike\n"
+
+
+def asked(body=STILL, minutes=60):
+    return {**fg.verdict(), "body": body, "submitted_at": util.iso_at(time.time() - 60 * minutes)}
+
+
+class Rescue(tfr.SweepQueuesIt):
+    unstick = tfr.Unstick.unstick
+
+    def setUp(self):
+        super().setUp()
+        self.live = fg.LIVE
+        live = mock.patch.object(gh, "pr", side_effect=lambda *a, **k: self.live)
+        wake = mock.patch.object(gate, "wake_adjudicator", return_value=True)
+        self.wake = wake.start()
+        live.start()
+        self.addCleanup(mock.patch.stopall)
+
+    def rounds(self, n=2):
+        """The record after ``n`` verdicts that kept F1 open, each at its own head."""
+        entry = findings.apply({}, "1" * 40, RAISED, review=1)
+        for k in range(2, n + 1):
+            entry = findings.apply(entry, str(k) * 40, "F1: open — two branches alike\n", review=k)
+        return entry
+
+    def configure(self, author="fixer", **more):
+        path = config.config_dir() / "one.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "adjudicator":
+                                    {"route": "one-breach"}, "review_only": ["opus"], **more}))
+        self.loop = config.load_id("one")
+        self.live = {**fg.LIVE, "user": {"login": author}}
+        self.st.findings_put(7, self.rounds())              # this verdict is not recorded yet
+
+    def swept(self, review, grace_s=None):
+        with mock.patch.dict(fg.LIVE, self.live):
+            return self.sweep_fix([review], grace_s=grace_s)
+
+    def assert_parked(self):
+        marker = self.st.breach_get(7)
+        self.assertEqual((marker.get("head"), (marker.get("escalated") or {}).get("by")),
+                         (fg.HEAD, "repeat"))
+        self.assertIn("F1 is still open after 2 fixes", marker["reason"])
+        self.wake.assert_called_once()
+        self.assertEqual(self.queued, [])
+
+    def test_a_lost_webhook_goes_to_a_ruling_for_either_kind_of_author(self):
+        for author in ("fixer", "Opus"):
+            with self.subTest(author=author):
+                self.st.breach.unlink(missing_ok=True)
+                self.wake.reset_mock()
+                self.configure(author)
+                self.arm()
+                self.swept(asked())
+                self.assert_parked()
+                self.swept(asked())                         # parked: once per head
+                self.assert_parked()
+
+    def test_with_fixer_pushes_off_too(self):
+        self.set_push(False)
+        self.configure()
+        self.arm()
+        self.swept(asked())
+        self.assert_parked()
+
+    def test_after_one_fix_it_is_the_fixers_or_the_authors_as_before(self):
+        for author, queued in (("fixer", [(7, fg.HEAD)]), ("Opus", [])):
+            with self.subTest(author=author):
+                self.queued = []
+                self.configure(author)
+                self.st.findings_put(7, self.rounds(1))
+                self.arm()
+                self.swept(asked())
+                self.assertEqual((self.st.breach_get(7), self.queued), ({}, queued))
+
+    def test_githubs_own_event_has_its_time_first(self):
+        self.configure()
+        self.arm(grace_s=36000)
+        self.swept(asked(), grace_s=36000)                  # the head was just seen
+        self.observed_long_ago()
+        self.swept(asked(minutes=1), grace_s=36000)
+        self.assertEqual((self.st.breach_get(7), self.queued), ({}, []))
+        self.swept(asked(), grace_s=36000)
+        self.assert_parked()
+
+    def ruling(self, minutes):
+        with contextlib.closing(sqlite3.connect(self.db)) as con, con:
+            con.execute("INSERT INTO rulings (run_id, repo, pr, head, turn_key, verdict, body, "
+                        "created, updated) VALUES ('a', ?, 7, ?, 'breach:1', 'REJECT', '', ?, 0)",
+                        (fg.REPO, tfr.OLD, time.time() - 60 * minutes))
+
+    def test_a_verdict_already_ruled_on_is_not_sent_again_after_a_base_merge(self):
+        """The ruling was at the head before the merge: the fix it asked for is the fixer's."""
+        for author, queued in (("fixer", [(7, fg.HEAD)]), ("Opus", [])):
+            with self.subTest(author=author):
+                self.queued = []
+                self.configure(author)
+                self.arm()
+                if author == "fixer":
+                    self.ruling(minutes=30)
+                self.swept(asked())
+                self.assertEqual((self.st.breach_get(7), self.queued), ({}, queued))
+
+    def test_a_base_merge_is_no_fix(self):
+        """The verdict carried to the merged head counts at its own."""
+        self.configure()
+        self.st.findings_put(7, self.rounds(1))
+        self.arm()
+        self.swept({**asked(), "commit_id": tfr.OLD})       # the second verdict: one fix
+        self.assertEqual((self.st.breach_get(7), self.queued), ({}, [(7, fg.HEAD)]))
+
+    def test_an_operators_pending_request_is_this_ruling(self):
+        self.configure("Opus")
+        self.arm()
+        escalate_pending.record(self.st, 7, reason="stuck", head=fg.HEAD)
+        self.swept(asked())
+        self.assert_parked()
+        self.assertIsNone(escalate_pending.get(self.st, 7))
+
+    def test_a_ruling_that_cannot_be_asked_for_is_said_and_no_fix_is_queued(self):
+        self.configure()
+        self.arm()
+        with mock.patch.object(gate, "breach", side_effect=OSError("disk full")):
+            out = self.swept(asked())
+        self.assertIn("waits for a ruling the sweep could not ask for", out)
+        self.assertEqual(self.queued, [])
+
+    def test_on_a_sweep_loop_the_gate_asks_for_it_never_the_sweep(self):
+        self.configure(ingress="sweep")
+        with mock.patch.object(watch_sweep_ingress, "deliver_verdict", return_value=None):
+            self.swept(asked())                             # decided, and nothing came of it
+        self.assertEqual((self.st.breach_get(7), self.queued), ({}, []))
+
+    def test_unstick_sends_it_too(self):
+        for author in ("fixer", "Opus"):
+            with self.subTest(author=author):
+                self.st.breach.unlink(missing_ok=True)
+                self.wake.reset_mock()
+                self.configure(author)
+                dry = self.unstick([asked()], pr=self.live, dry_run=True)
+                self.assertIn(f"would {unstick.RULING}", dry["lines"][0])
+                self.assertEqual(self.st.breach_get(7), {})
+                out = self.unstick([asked()], pr=self.live)
+                self.assertEqual(out["code"], 0, out)
+                self.assertIn("parked for a ruling", out["lines"][0])
+                self.assert_parked()
+
+    def test_the_brief_has_the_last_round_whether_or_not_it_is_recorded_yet(self):
+        self.configure()
+        marker = {"rounds": 3, "reason": "x", "escalated": {"by": "repeat", "reason": "x"}}
+        late, texts = self.rounds(), []
+        for entry in (late, findings.apply(late, fg.HEAD, STILL, review=5)):
+            self.st.findings_put(7, entry)
+            row = {"repo": fg.REPO, "pr": 7, "head": fg.HEAD, "seat": "adjudicator"}
+            with mock.patch.object(gh, "issue_comments_read", return_value=([], "")), \
+                    mock.patch.object(gh, "api", return_value=None):
+                texts.append(turn_prompts.isolated_prompt(self.loop, row, [asked()], marker))
+            self.assertIn("> F1 [correctness], still open after 2 fixes:", texts[-1])
+            self.assertIn("> - at `aaaaaaa`: two classes alike", texts[-1])
+            self.assertEqual(self.st.findings_get(7), entry)     # read, never written
+        self.assertEqual(*texts)
+
+
+for _name in [n for n in dir(tfr.SweepQueuesIt) if n.startswith("test_")]:
+    setattr(Rescue, _name, None)                 # the fixture's own tests are not ours
+
+if __name__ == "__main__":
+    import unittest
+    unittest.main()

@@ -36,9 +36,9 @@ from diaktoros import (  # noqa: E402
     gh,
     issue_facts,
     observer,
-    repeat_findings,
     review_grant,
     ruled_round,
+    ruling_rescue,
     transition,
     verdict_delivery,
 )
@@ -111,23 +111,19 @@ def _escalate_instead(loop: dict, st, number: int, pr_head: str, prior: int, pr:
             "accepted")
 
 
-def _repeated_instead(loop: dict, st, number: int, pr_head: str, prior: int) -> None:
+def _repeated_instead(loop: dict, st, number: int, pr_head: str, prior: int,
+                      review: dict) -> None:
     """A ruling for a verdict that keeps a finding open after ``finding_fix_cap`` fixes (#3399),
     on a review-only author's PR too: whether the case that is left matters is nobody's fix. With
     no adjudicator the head is parked for a person, with the reason. Returns when none is due."""
-    due = repeat_findings.due(loop, st.findings_get(number), pr_head)
-    if not due:
+    found = ruling_rescue.owed(loop, st, number, pr_head, review)
+    if not found:
         return
-    import secrets
-    from diaktoros.util import now_iso
-    why = repeat_findings.reason(due)
-    outcome = gate.breach(loop, st, number, pr_head, prior + 1, f"escalated: {why}",
-                          escalated={"by": gate.REPEAT_ESCALATION, "at": now_iso(), "reason": why,
-                                     "operation_id": secrets.token_hex(16)})
+    why = found[1]
+    outcome = ruling_rescue.park(loop, st, number, pr_head, prior + 1, *found)
     if outcome not in PARKED:
         _unparked(f"#{number} @ {pr_head[:7]} {why}, but the breach was {outcome}: nothing "
                   "parked, no fix queued")
-    repeat_findings.mark(st, number, pr_head, due)
     silence(f"#{number} @ {pr_head[:7]} {why} — handed to adjudication instead of a fix",
             "accepted")
 
@@ -509,11 +505,11 @@ def _decide(loop: dict, st, payload: dict) -> None:
     gate.drain_seat(loop, "reviewer")
 
     if review_only:
-        _repeated_instead(loop, st, number, pr_head, prior)
+        _repeated_instead(loop, st, number, pr_head, prior, review)
         _return_to_author(loop, st, number, pr_head, prior, review, author)
     _adjudicated_instead(loop, st, number, pr_head, prior)
     _escalate_instead(loop, st, number, pr_head, prior, pr, review)
-    _repeated_instead(loop, st, number, pr_head, prior)
+    _repeated_instead(loop, st, number, pr_head, prior, review)
     _queue_fixer(loop, st, number, pr_head, prior, review, drain_ack.claim_of(payload))
 
 

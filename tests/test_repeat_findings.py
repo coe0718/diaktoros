@@ -13,6 +13,7 @@ import test_escalate as te
 import test_fixer_gating as fg  # noqa: E402
 import test_ruled_round as trr  # noqa: E402
 from diaktoros import config, explain, findings, gh, ruled_round  # noqa: E402
+from diaktoros.config import lists  # noqa: E402
 from diaktoros.run_supervisor import pr_facts, turn_prompts  # noqa: E402
 
 HEAD = fg.HEAD
@@ -60,6 +61,20 @@ class Count(unittest.TestCase):
         self.assertEqual(self.due(limit=3), {})
         self.assertEqual(self.due(*TWICE[:2], limit=1), {"F1": 1})
 
+    def test_the_highest_limit_still_asks_for_a_ruling(self):
+        """Every limit the setting takes is reached, and after a ruling reached again (#3402 F1)."""
+        from diaktoros import repeat_findings
+        most = lists.FINDING_FIX_CAP_MAX
+        entry, loop = record((f"{0:040x}", RAISED)), {"finding_fix_cap": most}
+        ruled = []
+        for n in range(1, 2 * most + 1):
+            head = f"{n:040x}"
+            entry = findings.apply(entry, head, "F1: open\n")
+            if repeat_findings.due(loop, entry, head):
+                ruled.append(n)
+                entry["findings"]["F1"]["asked"] = [head]          # ``mark``
+        self.assertEqual(ruled, [most, 2 * most])
+
     def test_a_record_from_before_rounds_were_kept_counts_from_where_it_was_raised(self):
         old = record((H1, RAISED))
         del old["findings"]["F1"]["rounds"]
@@ -67,9 +82,9 @@ class Count(unittest.TestCase):
 
 
 class Gate(te.Base):
-    def verdict(self, rounds=TWICE, pr=None):
+    def verdict(self, rounds=TWICE, pr=None, recorded=True):
         self.reviews = [te.verdict(6)]
-        self.st.findings_put(7, record(*rounds))
+        self.st.findings_put(7, record(*(rounds if recorded else rounds[:-1])))
         return self.fixer_gate(te.verdict(6) | {"state": "changes_requested", "body": rounds[-1][1]},
                                self.reviews, pr=pr, real_breach=True)
 
@@ -97,6 +112,30 @@ class Gate(te.Base):
         _, enqueue, breach, _ = self.verdict(((H1, RAISED), (HEAD, "F1: open\n")))
         breach.assert_not_called()
         enqueue.assert_called_once()
+
+    def test_the_brief_has_each_rounds_whole_text(self):
+        """The case that is left can be at the end of a long line (#3402 F3)."""
+        long = " and so on" * 60
+        rounds = [(H1, RAISED.rstrip() + f"{long}: case one\n"),
+                  (H2, f"F1: open — still{long}: case two\n"),
+                  (HEAD, f"F1: open — still{long}: case three\n")]
+        for recorded in (True, False):
+            with self.subTest(recorded=recorded):
+                self.st.breach.unlink(missing_ok=True)
+                marker, _ = self.assert_ruled(rounds=rounds, recorded=recorded)
+                latest = {**self.reviews[0], "body": rounds[-1][1]}
+                text = turn_prompts._ruled_on_sections(self.loop, {"pr": 7, "head": HEAD}, marker,
+                                                       None, [latest])
+                for case in ("case one", "case two", "case three"):
+                    self.assertIn(f"{long}: {case}\n", text)
+
+    def test_the_gate_does_not_wait_for_the_brokers_record(self):
+        """GitHub's event can come before the broker has recorded the verdict (#3401 F2)."""
+        self.assert_ruled(recorded=False)
+        entry = findings.apply(self.st.findings_get(7), HEAD, TWICE[2][1], review=6)
+        entry = findings.apply(entry, "4" * 40, "F1: open\n")
+        from diaktoros import repeat_findings
+        self.assertEqual(repeat_findings.due(self.loop, entry, "4" * 40), {})   # counted anew
 
     def test_off_it_goes_to_the_fixer_as_today(self):
         self.set_loop(finding_fix_cap=0)
@@ -139,7 +178,7 @@ class Gate(te.Base):
         marker, _ = self.assert_ruled(rounds=(*TWICE[:2], (
             HEAD, TWICE[2][1] + "F2 [test]: src/a.py:1: none\n")))
         self.assertIn("still open after several fixes", turn_prompts.adjudication_situation(marker))
-        text = turn_prompts._ruled_on_sections(self.loop, {"pr": 7, "head": HEAD}, marker, None)
+        text = turn_prompts._ruled_on_sections(self.loop, {"pr": 7, "head": HEAD}, marker, None, [])
         self.assertIn("> F1 [correctness], still open after 2 fixes:\n"
                       "> - at `1111111`: [correctness]: src/a.py:3: two lines alike in one function\n"
                       "> - at `2222222`: two branches alike\n"

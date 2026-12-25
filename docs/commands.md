@@ -2861,7 +2861,9 @@ It reads the PR live, then:
 
 - **Changes requested at the head** (its own, or one carried over a base merge): a fix turn at the
   head that ended is re-armed when `retry` would re-arm it; when it wouldn't, the line says why.
-  With no fix turn at the head, one is queued.
+  With no fix turn at the head, one is queued. When it keeps
+  [a finding open fix after fix](concepts.md#when-a-finding-stays-open-fix-after-fix), it goes for
+  a ruling instead.
 - **No verdict at the head**, and no review turn of any kind queued or running there: it finds
   the review turn the reviewer gate would queue (a fresh review, or the one a dismissal or a
   retarget asks for). If that turn ended, it is re-armed when `retry` would re-arm it, even after

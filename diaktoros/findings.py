@@ -297,17 +297,18 @@ def check_citations(loop: dict, number: int, verdict: str, body: str, failing=()
     return ""
 
 
-ROUNDS_MAX = 20            # heads kept per finding; a longer life drops its oldest
+ROUNDS_MAX = 21            # heads kept per finding, for 20 fixes (``finding_fix_cap``'s most)
 
 
 def _rounds(item: dict, head: str, text: str) -> list[dict]:
     """The finding's rounds with this one added (#3399): one ``{"head", "text"}`` per head it was
     stated open at, so a second review of one head adds none. A finding recorded before rounds
-    were kept starts from the head it was raised at."""
+    were kept starts from the head it was raised at. The text is whole: a ruling is on the case
+    that is left, which can be at its end (the broker's limit on a review body bounds it)."""
     kept = item.get("rounds") or [{"head": item.get("head"), "text": item.get("text")}]
     if head in [entry.get("head") for entry in kept]:
         return kept
-    return [*kept, {"head": head, "text": text[:300]}][-ROUNDS_MAX:]
+    return [*kept, {"head": head, "text": text}][-ROUNDS_MAX:]
 
 
 def apply(entry: dict, head: str, body: str, at: float | None = None, review=None) -> dict:
@@ -322,13 +323,13 @@ def apply(entry: dict, head: str, body: str, at: float | None = None, review=Non
                 "state": "open", "text": rest[:300], "head": head, "category": category_of(rest),
                 "missed": later and MISSED in rest.lower(), "at": now,
                 "stated_at": now, "last_text": rest[:300],
-                "rounds": [{"head": head, "text": rest[:300]}]}
+                "rounds": [{"head": head, "text": rest}]}
             if review is not None:
                 entry["findings"][fid]["review"] = review
         elif fid in entry["findings"]:
             item = entry["findings"][fid]
             if kind == "open" and item.get("state") in CLOSED:      # raised again: a new count
-                item.update(rounds=[{"head": head, "text": state_reason(rest)[:300]}], asked=[])
+                item.update(rounds=[{"head": head, "text": state_reason(rest)}], asked=[])
             elif kind == "open":
                 item["rounds"] = _rounds(item, head, state_reason(rest))
             item["state"] = kind
@@ -351,6 +352,16 @@ def recorded_before(entry: dict, review) -> dict:
     found = found if isinstance(found, dict) else {}
     return {fid: item for fid, item in found.items() if review is None
             or not (isinstance(item, dict) and item.get("review") == review)}
+
+
+def including(entry: dict, review: dict | None, head: str) -> dict:
+    """``entry`` as it reads once the GitHub review ``review`` is in it. The broker records a
+    review after GitHub has it, and best effort, so a reader that acts on a review must not take
+    the record for complete (review of #3401, F2). The same whether it is recorded or not."""
+    if not isinstance(review, dict) or not isinstance(review.get("body"), str):
+        return entry
+    known = {**entry, "findings": recorded_before(entry, review.get("id"))}
+    return apply(known, head, review["body"], review=review.get("id"))
 
 
 def record(loop: dict, number: int, head: str, body: str, review=None) -> None:

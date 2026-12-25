@@ -5,7 +5,9 @@
 verdict) and re-delivering a webhook by hand. ``unstick`` reads the PR live and takes the step its
 state owes, or says whose move it is:
 
-- a change request at the head: a fix turn at the head that ended is re-armed when ``retry``
+- a change request at the head that is owed a ruling, not a fix (``ruling_rescue``, #3398, #3399): the
+  head is parked for it;
+- any other change request at the head: a fix turn at the head that ended is re-armed when ``retry``
   would re-arm it (else the line says why not); with none there, one is queued (``fix_rescue``,
   without the sweep's wait);
 - no verdict at the head and no review turn of any key queued or running there: the review turn
@@ -25,7 +27,7 @@ from __future__ import annotations
 import sqlite3
 
 from . import (config, fix_rescue, gate, gh, merge_only, pr_hold, review_kick, ruled_round,
-               run_supervisor)
+               ruling_rescue, run_supervisor)
 from . import review_grant, state as state_mod
 from . import transition, util
 from .run_supervisor import views
@@ -115,7 +117,8 @@ def _read_owed(loop: dict, st, number: int, head: str, pr: dict):
 
 
 def _owed(loop: dict, st, number: int, head: str, pr: dict, reviews: list, latest):
-    """The step owed at ``head``: ``FIX`` or ``REVIEW``, ``(REFIX | REREVIEW, run id)``, or
+    """The step owed at ``head``: ``FIX`` or ``REVIEW``, ``(REFIX | REREVIEW, run id)``,
+    ``(RULING, its round, kind and reason)``, or
     ``(code, line)`` when nothing is the loop's to do."""
     at = f"[{loop['id']}] #{number} @ {head[:7]}"
     state = gh.review_state(latest) if latest is not None else ""
@@ -134,6 +137,10 @@ def _owed(loop: dict, st, number: int, head: str, pr: dict, reviews: list, lates
         return 1, (f"{at}: {spent}/{cap} verdicts spent — `hermes dk escalate --loop "
                    f"{loop['id']} --pr {number}` sends it for a ruling")
     if state == "CHANGES_REQUESTED":
+        found = ruling_rescue.owed(loop, st, number, head, latest)
+        if (found and not ruling_rescue.ruled(loop, number, latest)
+                and not _live_at(loop, number, head, "fixer")):
+            return RULING, (spent, *found)
         if review_only:
             return 1, f"{at}: changes requested on a review-only PR — the author's move"
         if not config.unattended_fixer_push_enabled(loop):
@@ -150,6 +157,7 @@ def _owed(loop: dict, st, number: int, head: str, pr: dict, reviews: list, lates
     return _review_step(loop, st, number, head, reviews)
 
 
+RULING = "send it for the ruling owed at this head"
 FIX = "queue the fix turn owed at this head"
 REFIX = "re-arm the fix turn at this head"
 REVIEW = "deliver the review request to the reviewer gate"
@@ -298,6 +306,11 @@ def _take(loop: dict, number: int, head: str, pr: dict, step: str, run_id) -> di
         lines += [f"{at}: {e['seat']} {e['state']}: {e['reason']}" for e in result["refused"]]
         return {"lines": lines or [f"{at}: nothing re-armed"], "code": 0 if result["ok"] else 2}
     try:
+        if step == RULING:              # ``run_id`` holds the ruling's round, kind and reason
+            outcome = ruling_rescue.park(loop, state_mod.state_for(loop), number, head, *run_id)
+            done = outcome in gate.BREACH_PARKED
+            return _out(0 if done else 1, f"{at}: {run_id[2]} — " + (
+                "parked for a ruling" if done else f"not parked ({outcome})"))
         if step == FIX:
             outcome = fix_rescue.queue(loop, number, head)
             done = outcome in gate.SCHEDULED_OUTCOMES
