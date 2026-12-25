@@ -553,7 +553,8 @@ class CapSites(Base):
     def test_a_conflict_turn_waits_for_the_fix_below_the_raised_cap(self):
         from diaktoros import merge_only, transition, watch_conflicts
         st = SimpleNamespace(breach_get=lambda n: {"pr": 7, "head": NEXT, "rounds": 3,
-                                                   "status": "awaiting-adjudication"})
+                                                   "status": "awaiting-adjudication"},
+                             findings_get=lambda n: {})
         for cap, want in ((3, ""), (4, "its changes-requested verdict is not answered yet")):
             with self.subTest(cap=cap), self.capped(cap), \
                     mock.patch.object(gh, "reviews", return_value=changes(3, NEXT)), \
@@ -562,12 +563,31 @@ class CapSites(Base):
                     mock.patch.object(merge_only, "undecided", return_value=False):
                 self.assertEqual(watch_conflicts.fix_owed(self.loop, st, 7, NEXT), want)
 
+    def test_a_conflict_turn_does_not_wait_for_a_fix_nobody_owes(self):
+        """A verdict that leaves open only what could not be checked is a ruling's to answer, with
+        no marker at the head too, below the cap and at it (#3398)."""
+        from diaktoros import merge_only, transition, watch_conflicts
+        st = SimpleNamespace(breach_get=lambda n: {}, findings_get=lambda n: {})
+        claim = "F1 [unchecked]: src/a.py:3: x. Missing: y. Looked: z\n"
+        for body, want in ((claim, ""), (claim + "F2: src/a.py:9: leak\n",
+                                         "its changes-requested verdict is not answered yet")):
+            for cap in (3, 4):
+                reviews = [{**r, "body": body} for r in changes(3, NEXT)]
+                with self.subTest(body=body, cap=cap), self.capped(cap), \
+                        mock.patch.object(gh, "reviews", return_value=reviews), \
+                        mock.patch.object(transition, "effective_reviews",
+                                          side_effect=lambda loop, st, n, h, r: r), \
+                        mock.patch.object(merge_only, "undecided", return_value=False):
+                    self.assertEqual(watch_conflicts.fix_owed(self.loop, st, 7, NEXT),
+                                     want if cap == 4 else "")
+
     def test_ready_counts_against_the_raised_cap(self):
         from diaktoros import ready
         pr = {**fg.LIVE, "head": {"sha": NEXT}}
+        st = SimpleNamespace(findings_get=lambda n: {})
         with self.capped(4), mock.patch.object(ready, "_cap_reached", return_value=""), \
                 mock.patch.object(ready, "_with_turn", side_effect=lambda *a: a[-1]):
-            said = ready._changes_requested(self.loop, None, pr, NEXT, changes(3, NEXT))
+            said = ready._changes_requested(self.loop, st, pr, NEXT, changes(3, NEXT))
         self.assertIn("(3 of 4 verdicts)", said)
 
     def park(self, status="awaiting-adjudication"):

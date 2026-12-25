@@ -394,9 +394,10 @@ def _adjudicated_instead(loop: dict, st, number: int, pr_head: str, prior: int,
     if gate.escalated(shadow_retired.reconcile(loop, st, number, pr_head, st.breach_get(number)),
                       pr_head):
         silence(f"#{number} @ {pr_head[:7]} is escalated to adjudication — no fix turn")
-    if not escalate_pending.get(st, number):       # an operator's ask is taken as theirs (#1246)
+    spent = prior + 1 >= (cap := ruled_round.cap(loop, number, pr_head))    # #2954 review F4
+    if spent or not escalate_pending.get(st, number):    # below it, an operator's ask is theirs (#1246)
         _unchecked_instead(loop, st, number, pr_head, prior, review)
-    if prior + 1 >= (cap := ruled_round.cap(loop, number, pr_head)):    # #2954 review F4
+    if spent:
         outcome = gate.breach(loop, st, number, pr_head, prior + 1,
                               f"verdict {prior + 1} returned changes requested — loop exhausted "
                               f"({cap} reviews / {cap - 1} fixes)")
