@@ -130,7 +130,7 @@ class Ruling(Base):
         self.assertIsNone(self.found())                              # no ruling
         at = self.rejected()
         self.assertEqual(self.found(), {"run": f"r{self.n}", "created": at, "must": MUST,
-                                        "body": "unfinished work"})
+                                        "body": "unfinished work", "early": False})
         self.assertIsNone(self.found(NEXT))                          # made at another head
         self.rejected(kind="disagreement")
         self.assertIsNone(self.found())                              # the newest is not unfinished

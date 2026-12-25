@@ -297,6 +297,19 @@ def check_citations(loop: dict, number: int, verdict: str, body: str, failing=()
     return ""
 
 
+ROUNDS_MAX = 20            # heads kept per finding; a longer life drops its oldest
+
+
+def _rounds(item: dict, head: str, text: str) -> list[dict]:
+    """The finding's rounds with this one added (#3399): one ``{"head", "text"}`` per head it was
+    stated open at, so a second review of one head adds none. A finding recorded before rounds
+    were kept starts from the head it was raised at."""
+    kept = item.get("rounds") or [{"head": item.get("head"), "text": item.get("text")}]
+    if head in [entry.get("head") for entry in kept]:
+        return kept
+    return [*kept, {"head": head, "text": text[:300]}][-ROUNDS_MAX:]
+
+
 def apply(entry: dict, head: str, body: str, at: float | None = None, review=None) -> dict:
     """The entry after this review: new findings open, states updated, ``last_head`` moved. A
     new finding keeps the id of the GitHub review that raised it (``review``), when known."""
@@ -308,11 +321,16 @@ def apply(entry: dict, head: str, body: str, at: float | None = None, review=Non
             entry["findings"][fid] = {
                 "state": "open", "text": rest[:300], "head": head, "category": category_of(rest),
                 "missed": later and MISSED in rest.lower(), "at": now,
-                "stated_at": now, "last_text": rest[:300]}
+                "stated_at": now, "last_text": rest[:300],
+                "rounds": [{"head": head, "text": rest[:300]}]}
             if review is not None:
                 entry["findings"][fid]["review"] = review
         elif fid in entry["findings"]:
             item = entry["findings"][fid]
+            if kind == "open" and item.get("state") in CLOSED:      # raised again: a new count
+                item.update(rounds=[{"head": head, "text": state_reason(rest)[:300]}], asked=[])
+            elif kind == "open":
+                item["rounds"] = _rounds(item, head, state_reason(rest))
             item["state"] = kind
             # What the answers check (finding_answers) compares with: when this review stated
             # the finding, and the last text it carried (a bare restatement adds none).

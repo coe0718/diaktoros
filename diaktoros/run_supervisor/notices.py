@@ -173,7 +173,7 @@ class OperatorNotices:
         ruled = self._ruled_round(row)
         if ruled == 'fixer':
             return ("it ruled the work unfinished, so the fixer does the list below in one extra "
-                    "round, once for this PR, and that head is reviewed. ")
+                    "round, and that head is reviewed. ")
         if self._fixer_answers(row):
             return ("it upheld the shadow review, so the fixer answers its findings and the fixed "
                     "head is reviewed fresh. ")
