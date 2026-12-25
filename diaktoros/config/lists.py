@@ -394,19 +394,41 @@ def check_change_proof_max(value, where: str) -> int | None:
                         config.CHANGE_PROOF_MAX_DEFAULT, where)
 
 
-def check_provider_breaker_failures(value, where: str) -> int | None:
-    """``provider_breaker_failures`` (#1155): a whole number 0-20, 0 = off, or empty (unset: the
-    default, 3). Unlike the caps, 0 is a value here, not "unset"."""
+def _check_zero_off(value, key: str, top: int, default: int, where: str) -> int | None:
+    """A whole number 0-``top``, 0 = off, or empty (unset: ``default``). Unlike the caps, 0 is a
+    value here, not "unset"."""
     if value is None or (isinstance(value, str) and not value.strip()):
         return None
     if isinstance(value, str):
         value = config.form_int(value)
-    top = config.PROVIDER_BREAKER_LIMIT
     if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= top:
-        raise config.ConfigError(f"{where}: provider_breaker_failures must be a whole number, "
-                                 f"0-{top} (0 = off; leave it empty for "
-                                 f"{config.PROVIDER_BREAKER_DEFAULT}), got {value!r}")
+        raise config.ConfigError(f"{where}: {key} must be a whole number, 0-{top} (0 = off; leave "
+                                 f"it empty for {default}), got {value!r}")
     return value
+
+
+def check_provider_breaker_failures(value, where: str) -> int | None:
+    """``provider_breaker_failures`` (#1155): 0-20, 0 = off, or empty (unset: the default, 3)."""
+    return _check_zero_off(value, "provider_breaker_failures", config.PROVIDER_BREAKER_LIMIT,
+                           config.PROVIDER_BREAKER_DEFAULT, where)
+
+
+FINDING_FIX_CAP_DEFAULT = 2
+FINDING_FIX_CAP_MAX = 20
+
+
+def finding_fix_cap(loop: dict) -> int:
+    """Fixes one finding may stay open through before the adjudicator says whether the case that
+    is left blocks (#3399); 0 = off."""
+    value = loop.get("finding_fix_cap")
+    ok = isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= FINDING_FIX_CAP_MAX
+    return value if ok else FINDING_FIX_CAP_DEFAULT
+
+
+def check_finding_fix_cap(value, where: str) -> int | None:
+    """``finding_fix_cap`` (#3399): 0-20, 0 = off, or empty (unset: the default, 2)."""
+    return _check_zero_off(value, "finding_fix_cap", FINDING_FIX_CAP_MAX, FINDING_FIX_CAP_DEFAULT,
+                           where)
 
 
 REPLY_SETTLE_MAX = 3600    # one hour: past that a reply's fix turn reads as forgotten
