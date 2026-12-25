@@ -177,6 +177,20 @@ class Gate(te.Base):
                      "F1: a.py:3: prints <b\nF2: a.py:9: x>\n\nNot verified: x\n"):     # nor within a line
             self.assertEqual([fid for fid, _, _ in findings.parse(body)], ["F1", "F2"])
 
+    def test_a_block_that_never_closes_leaves_every_closed_one_code(self):
+        """Before it, after it, in a list or on a list marker's line (review of #3402, F5)."""
+        code = "```\nF8: open\n```\n"
+        for opened in ("```", "~~~", "<!-- note", "<pre>"):
+            after = code if opened != "```" else code.replace("```", "~~~")
+            for body in (f"{code}{opened}\nF2: a.py:9: leak\n", f"{opened}\n{after}F2: a.py:9: leak\n",
+                         f"- it prints\n\n  {code.replace(chr(10), chr(10) + '  ')}\n{opened}\nF2: a.py:9: leak\n",
+                         f"- ```\n  F8: open\n  ```\n\n{opened}\nF2: a.py:9: leak\n"):
+                with self.subTest(body):
+                    self.assertEqual([fid for fid, _, _ in findings.parse("F1: a.py:3: dup\n" + body)],
+                                     ["F1", "F2"])
+        many = "F1: a.py:3: dup\n" + code + "~~~a\n" * 99 + "F2: a.py:9: leak\n"      # past the re-reads
+        self.assertEqual([fid for fid, _, _ in findings.parse(many)], ["F1", "F2"])
+
     def test_the_brief_has_what_a_second_review_of_a_head_says(self):
         rounds = (*TWICE, (HEAD, "F1: open — two modules alike\n"))
         marker, _ = self.assert_ruled(rounds=rounds)             # no round of its own: 2 fixes

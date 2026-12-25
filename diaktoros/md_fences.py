@@ -139,16 +139,28 @@ def visible(text: str) -> str:
     return "".join(out) + text[at:]
 
 
-def unfenced(lines: list[str]) -> list[str]:
+def fence_of(text: str):
+    """The match of a line that opens a fence, or None. A backtick fence with a backtick after it is
+    text (sixteenth review)."""
+    found = FENCE.match(text)
+    return None if found and found.group(1)[0] == "`" and "`" in found.group(2) else found
+
+
+def unfenced(lines: list[str], opened: list[int] | None = None) -> list[str]:
     """``lines`` with each fenced code block (its fences too) and HTML comment blanked: code or
     hidden text, not items, statuses or headings (seventh review on #2573: a ``diff`` given as
     evidence read as unmarked items), and every other HTML block ``RAW`` (#2636). The lines left
     are read for inline comments and tags a paragraph at a time (``visible``): one runs to a blank
-    line, item, fence, comment line or dedent."""
+    line, item, fence, comment line or dedent.
+
+    ``opened``, when given, takes the index of each line that opens a fence (on a list marker's
+    line too) or an HTML block, and the lines left keep their inline HTML: for a reader of the
+    blocks alone (``findings``)."""
     out, fence, cols, kinds, blank, html, para = [], None, [], [], False, None, []
 
     def flush():                          # the paragraph so far, read inline as one text
-        out[len(out) - len(para):] = visible("\n".join(para)).split("\n") if para else []
+        if opened is None:
+            out[len(out) - len(para):] = visible("\n".join(para)).split("\n") if para else []
         para.clear()
     for line in lines:
         at, ended = indent(line), False
@@ -177,13 +189,12 @@ def unfenced(lines: list[str]) -> list[str]:
             out.append(line)
             blank = True
             continue
-        item, found, opener = ITEM.match(line), FENCE.match(line), html_end(line.lstrip(), para)
+        item, found, opener = ITEM.match(line), fence_of(line), html_end(line.lstrip(), para)
         item = None if code_line(item, at, cols) else item
-        # A fence or comment line too deep for its item, or a backtick fence with a backtick
-        # after it, is text: it ends no paragraph and closes no item (sixteenth review).
+        # A fence or comment line too deep for its item is text: it ends no paragraph and closes
+        # no item (sixteenth review).
         deep = at - max((c for c in cols if c <= at), default=0) > 3
-        found = None if deep or (found and found.group(1)[0] == "`" and "`" in found.group(2)) \
-            else found
+        found = None if deep else found
         opener = None if deep else opener
         if deep and not para and not item:        # indented code: blanked, as fenced code is
             blank = False
@@ -198,6 +209,8 @@ def unfenced(lines: list[str]) -> list[str]:
         if item or found or opener or ended:   # a new block: its own paragraph
             flush()
         blank, col = False, cols[-1] if cols else 0
+        if opened is not None and (opener or found):
+            opened.append(len(out))
         if opener:                                 # a comment is hidden; other HTML is RAW
             end, comment = opener[0], line.lstrip().startswith("<!--")
             shut = end and end.search(line, line.index("<!--") + 2 if comment else 0)
@@ -211,6 +224,12 @@ def unfenced(lines: list[str]) -> list[str]:
         if item:
             cols.append(item_col(item))
             kinds.append(kind(item))
+            found = fence_of(line[item.end(2):]) if opened is not None else None
+            if found:                              # it opens on the marker's line
+                opened.append(len(out))
+                fence = (found.group(1)[0], len(found.group(1)), cols[-1])
+                out.append("")
+                continue
         out.append(line)
         para.append(line)
     flush()
