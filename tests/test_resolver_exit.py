@@ -179,7 +179,8 @@ class Exit(test_seat_models.Base):
         self.assertEqual(got, "vendor/rev-model")
         self.assertLess(took, 30)
         deadline = time.monotonic() + 30
-        while not cut_off.exists() and time.monotonic() < deadline:
+        # The file exists before its text does: wait for the text.
+        while not (cut_off.exists() and cut_off.read_text()) and time.monotonic() < deadline:
             time.sleep(0.05)
         self.assertEqual(cut_off.read_text() if cut_off.exists() else "still writing",
                          "BrokenPipeError")
