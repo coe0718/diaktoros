@@ -426,7 +426,7 @@ def add_triage(sub) -> None:  # noqa: ANN001
     triage.add_argument("--auto-fix-daily", type=int, default=None,
                         help="at most this many automatic issue fixes per day (0 = the "
                              f"default, {config.DEFAULT_AUTO_FIX_DAILY})")
-    triage.add_argument("--admin-token", default="",
+    triage.add_argument("--admin-token", default=None,      # "" is given: triage_bound
                         help="login whose credential can create or delete repo hooks: a token "
                              "with admin:repo_hook or repo, or a GitHub App with Webhooks: Read "
                              "and write")
