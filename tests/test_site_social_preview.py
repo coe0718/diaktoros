@@ -64,8 +64,8 @@ class SiteSocialPreviewTests(unittest.TestCase):
         self.assertIn("Diaktoros", self.meta("name", "twitter:image:alt"))
         parsed = urlparse(og_image)
         self.assertEqual(parsed.scheme, "https")
-        self.assertEqual(parsed.netloc, "coe0718.github.io")
-        self.assertEqual(parsed.path, "/diaktoros/docs/banner.jpg")
+        self.assertEqual(parsed.netloc, "diaktoros.patchhive.dev")
+        self.assertEqual(parsed.path, "/docs/banner.jpg")
         self.assertTrue(BANNER.is_file(), "Social preview asset must exist")
         self.assertEqual(BANNER.read_bytes()[:3], b"\xff\xd8\xff")
 
