@@ -29,6 +29,7 @@ statuses nor its HTML are read (#2642 F2).
 """
 from __future__ import annotations
 
+import functools
 import re
 
 RAW = "\x00"            # raw HTML, kept in place of what it holds: refused on an APPROVE
@@ -146,20 +147,50 @@ def fence_of(text: str):
     return None if found and found.group(1)[0] == "`" and "`" in found.group(2) else found
 
 
-def unfenced(lines: list[str], opened: list[int] | None = None) -> list[str]:
+def shut_by(line: str, end):
+    """What ends an HTML block on its opening line (``end``: its closing pattern), or None."""
+    return end and end.search(line, line.index("<!--") + 2 if line.lstrip().startswith("<!--") else 0)
+
+
+def _closing(lines: list[str]):
+    """``closes(at, block)``: whether the block opened at line ``at``, outside a list, is closed
+    there or on a later line: a fence (its ``FENCE`` match) or an HTML block (``html_end``'s; one
+    with no closing tag ends at a blank line or with the text)."""
+    @functools.cache
+    def last(char, size, end) -> int:              # the last line that closes such a block
+        for at in range(len(lines) - 1, -1, -1):
+            if end is not None:
+                if end.search(lines[at]):
+                    return at
+            elif (found := FENCE.match(lines[at])) and found.group(1)[0] == char \
+                    and len(found.group(1)) >= size and indent(lines[at]) <= 3 \
+                    and not found.group(2).strip():
+                return at
+        return -1
+
+    def closes(at: int, block) -> bool:
+        if isinstance(block, re.Match):
+            return last(block.group(1)[0], len(block.group(1)), None) > at
+        end = block[0]
+        return end is None or bool(shut_by(lines[at], end)) or last("", 0, end) > at
+    return closes
+
+
+def unfenced(lines: list[str], blocks: bool = False) -> list[str]:
     """``lines`` with each fenced code block (its fences too) and HTML comment blanked: code or
     hidden text, not items, statuses or headings (seventh review on #2573: a ``diff`` given as
     evidence read as unmarked items), and every other HTML block ``RAW`` (#2636). The lines left
     are read for inline comments and tags a paragraph at a time (``visible``): one runs to a blank
     line, item, fence, comment line or dedent.
 
-    ``opened``, when given, takes the index of each line that opens a fence (on a list marker's
-    line too) or an HTML block, and the lines left keep their inline HTML: for a reader of the
-    blocks alone (``findings``)."""
+    With ``blocks``, for a reader of the blocks alone (``findings``): the lines left keep their
+    inline HTML, a fence may open on a list marker's line, and the opening line of a block that
+    never closes (``_closing``; one in a list ends with its item) is text."""
     out, fence, cols, kinds, blank, html, para = [], None, [], [], False, None, []
+    closes = _closing(lines) if blocks else None
 
     def flush():                          # the paragraph so far, read inline as one text
-        if opened is None:
+        if not blocks:
             out[len(out) - len(para):] = visible("\n".join(para)).split("\n") if para else []
         para.clear()
     for line in lines:
@@ -193,9 +224,13 @@ def unfenced(lines: list[str], opened: list[int] | None = None) -> list[str]:
         item = None if code_line(item, at, cols) else item
         # A fence or comment line too deep for its item is text: it ends no paragraph and closes
         # no item (sixteenth review).
-        deep = at - max((c for c in cols if c <= at), default=0) > 3
+        base = max((c for c in cols if c <= at), default=0)
+        deep = at - base > 3
         found = None if deep else found
         opener = None if deep else opener
+        if closes and base == 0:
+            found = found if found and closes(len(out), found) else None
+            opener = opener if opener and closes(len(out), opener) else None
         if deep and not para and not item:        # indented code: blanked, as fenced code is
             blank = False
             out.append("")
@@ -209,11 +244,9 @@ def unfenced(lines: list[str], opened: list[int] | None = None) -> list[str]:
         if item or found or opener or ended:   # a new block: its own paragraph
             flush()
         blank, col = False, cols[-1] if cols else 0
-        if opened is not None and (opener or found):
-            opened.append(len(out))
         if opener:                                 # a comment is hidden; other HTML is RAW
             end, comment = opener[0], line.lstrip().startswith("<!--")
-            shut = end and end.search(line, line.index("<!--") + 2 if comment else 0)
+            shut = shut_by(line, end)
             html = None if shut else (col, end, comment)
             out.append(RAW if not comment or tail(line, shut) else "")
             continue
@@ -224,9 +257,8 @@ def unfenced(lines: list[str], opened: list[int] | None = None) -> list[str]:
         if item:
             cols.append(item_col(item))
             kinds.append(kind(item))
-            found = fence_of(line[item.end(2):]) if opened is not None else None
+            found = fence_of(line[item.end(2):]) if blocks else None
             if found:                              # it opens on the marker's line
-                opened.append(len(out))
                 fence = (found.group(1)[0], len(found.group(1)), cols[-1])
                 out.append("")
                 continue

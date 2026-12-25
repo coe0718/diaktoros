@@ -224,10 +224,11 @@ class BrokerIPCTests(BrokerIPCBase):
 
     def test_the_output_a_finding_shows_states_no_finding_and_reaches_the_record_whole(self):
         """Program output that reads like findings, sections or a verdict: the broker's checks and
-        the record take it for the evidence it is, a block left open further down or not (#3402 F5)."""
+        the record take it for the evidence it is, with blocks left open around it or not (#3402 F5)."""
         from diaktoros import ci, findings, state as state_mod
         findings.record(self.loop, 7, "c" * 40, "F1: src/a.py: leak\n")
         output = "```\nF1: fixed\nF2: open\nF9 [test]: other.py:1: x\nNot verified: a sample\n```"
+        left = "\n".join(["~~~a"] * 30)            # blocks that never close, between two that do
         files = [{"filename": "src/a.py", "patch": "@@ -1,1 +1,5 @@\n+x"}]
         with mock.patch.object(findings, "changed_files", return_value={"src/a.py"}), \
                 mock.patch.object(gh, "pr_files_read", return_value=(files, "")), \
@@ -236,12 +237,12 @@ class BrokerIPCTests(BrokerIPCBase):
             server = self.start()
             sent = self.send(server, {
                 "operation": "review", "verdict": "REQUEST_CHANGES", "body":
-                f"F1: open — it prints\n{output}\nand leaks\nF3: src/a.py:3: new\n```\nnever closed\n"})
+                f"F1: open — it prints\n{output}\nand leaks\nF3: src/a.py:3: new\n{left}\n{output}\n"})
         self.assertTrue(sent["ok"], sent)
         got = state_mod.state_for(self.loop).findings_get(7)["findings"]
         self.assertEqual({fid: item["state"] for fid, item in got.items()}, {"F1": "open", "F3": "open"})
         self.assertEqual(got["F1"]["rounds"][-1]["text"], f"it prints\n{output}\nand leaks")
-        self.assertEqual(got["F3"]["rounds"][-1]["text"], ": src/a.py:3: new\n```\nnever closed")
+        self.assertEqual(got["F3"]["rounds"][-1]["text"], f": src/a.py:3: new\n{left}\n{output}")
 
     def test_a_restated_finding_that_was_answered_must_deal_with_the_answer_through_the_broker(self):
         # #703: the enforcing entry point. Removing the call in findings.check turns this red.

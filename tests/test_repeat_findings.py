@@ -188,8 +188,9 @@ class Gate(te.Base):
                 with self.subTest(body):
                     self.assertEqual([fid for fid, _, _ in findings.parse("F1: a.py:3: dup\n" + body)],
                                      ["F1", "F2"])
-        many = "F1: a.py:3: dup\n" + code + "~~~a\n" * 99 + "F2: a.py:9: leak\n"      # past the re-reads
-        self.assertEqual([fid for fid, _, _ in findings.parse(many)], ["F1", "F2"])
+        for opened in ("~~~a\n" * 99, "<!-- a\n" * 99, "".join(f"{'~' * n}\n<pre>\n" for n in range(99, 3, -1))):
+            many = f"F1: a.py:3: dup\n{code}{opened}{code}F2: a.py:9: leak\n"          # however many
+            self.assertEqual([fid for fid, _, _ in findings.parse(many)], ["F1", "F2"])
 
     def test_the_brief_has_what_a_second_review_of_a_head_says(self):
         rounds = (*TWICE, (HEAD, "F1: open — two modules alike\n"))
