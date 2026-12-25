@@ -242,6 +242,20 @@ Some sandbox tests skip without usable bubblewrap/user namespaces; real-Hermes t
 
 The test guards in `tests/_home_guard.py`, `tests/_ledger_guard.py` and `tests/leakguard.py` isolate HOME/state, refuse the real ledger and detect resource leaks. Preserve their bootstrap ordering when adding tests. Fake network/token seams belong in tests; they must not become a production bypass.
 
+### The site's files
+
+The launch page is `docs/site/index.html`, with no build step. Its styles are in `docs/site/css/`:
+`base.css` (fonts, colours, buttons, header and footer) is for every page, `record.css` is the
+timelines, run viewer and second-opinion counts, and `home.css` is the launch page's own. A new
+page links `base.css`, adds `record.css` if it shows the record, and brings its own file.
+`theme.js` is the light/dark button, for every page; `home.js` is the launch page's compasses, seat
+tabs and copy buttons. The page must read whole without either, so a control that needs script
+starts `hidden` and its script shows it. The fonts are served from `docs/site/fonts/`, each beside
+its licence.
+
+The `hermes dk try` section and `#try-link` are in the page but `hidden`: the command is not in
+v0.7.0. Remove both `hidden` attributes with the release that ships it.
+
 ### The site in a browser (#3064)
 
 `tests/browser/` checks `docs/site` in a real browser: layout at desktop (1280 px) and mobile

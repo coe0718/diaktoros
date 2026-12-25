@@ -76,16 +76,10 @@ class SiteSocialPreviewTests(unittest.TestCase):
         self.assertIn("Three reviews. Two fixes. One adjudication.", self.html)
         self.assertIn("Explore PR #1624", self.html)
 
-    def test_teaser_has_mobile_stack_treatment(self):
-        # An inexpensive structural guard; actual visual layout still needs
-        # a browser smoke test. Require the mobile breakpoint to stack it.
-        self.assertRegex(
-            self.html,
-            r"@media\s*\(max-width:\s*600px\)\s*\{"
-            r"[\s\S]*?\.proof-feature\s*\{"
-            r"[^}]*flex-direction:\s*column",
-        )
-        self.assertRegex(self.html, r"\.proof-feature\s*\{[^}]*display:\s*flex")
+    def test_teaser_stacks_at_every_width(self):
+        # An inexpensive structural guard; tests/browser lays the page out.
+        css = (PAGE.parent / "css" / "home.css").read_text(encoding="utf-8")
+        self.assertRegex(css, r"\.proof-feature \{ display: flex; flex-direction: column;")
 
 
 if __name__ == "__main__":

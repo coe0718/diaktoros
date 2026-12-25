@@ -119,16 +119,19 @@
 
   function showRounds(data) {
     rounds.textContent = "";
-    data.rounds.forEach(function (rnd) {
-      var head = el("h3", "history-round", "Round " + rnd.round + " @ ");
+    data.rounds.forEach(function (rnd, i) {
+      var box = el("details", "history-round");       // one round open; the rest are a press away
+      box.open = i === 0;
+      var head = el("summary", "", "Round " + rnd.round + " @ ");
       if (/^[0-9a-f]{7,40}$/.test(rnd.head))
         head.appendChild(anchor("https://github.com/" + data.repo + "/commit/" + rnd.head,
                                 rnd.head.slice(0, 7)));
       else head.appendChild(document.createTextNode("no head on record"));
-      rounds.appendChild(head);
+      box.appendChild(head);
       var list = el("ol", "case-timeline");
       rnd.events.forEach(function (event) { list.appendChild(showEvent(data, event)); });
-      rounds.appendChild(list);
+      box.appendChild(list);
+      rounds.appendChild(box);
     });
   }
 

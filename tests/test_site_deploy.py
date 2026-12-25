@@ -202,7 +202,8 @@ class DeploySite(unittest.TestCase):
         self.assertRegex(img, r'alt="Diaktoros poster: [^"]+"')
         self.assertIn('<figcaption class="poster-caption">', figure)
         self.assertNotIn("<script", figure)
-        rule = re.search(r"\.poster-wrap img \{([^}]*)\}", page)[1]
+        css = (WORKFLOW.parents[2] / "docs" / "site" / "css" / "home.css").read_text()
+        rule = re.search(r"\.poster-wrap img \{([^}]*)\}", css)[1]
         self.assertIn("width: 100%;", rule)
         self.assertIn("height: auto;", rule)
 
