@@ -422,8 +422,9 @@ def _top_items(lines: list[str]) -> list[str]:
     is still top level, a bullet under ``1. item`` needs three spaces to nest, and an item that
     dedents is the new level. Prose after a blank line, not indented into the open item, ends it
     too; prose with no blank line before it is the item's own text. A marker alone on its line
-    starts an item whose text is the next line, indented past it (fourth review)."""
-    open_items, blank, out, empty = [], False, [], False
+    starts an item whose text is the next line, indented past it (fourth review), or the first
+    line after the breaks and quotes there, which are no text of its own (#3428)."""
+    open_items, blank, out, bare = [], False, [], 0   # bare: 1 a marker alone, 2 a break or quote since
     for line in lines:
         if not line.strip():
             blank = True
@@ -434,13 +435,17 @@ def _top_items(lines: list[str]) -> list[str]:
         if found or blank or rule:
             while open_items and indent < open_items[-1]:
                 open_items.pop()
-        if empty and not found and not blank and open_items and indent >= open_items[-1]:
+        if bare and (found or not open_items or indent < open_items[-1] or blank and bare == 1):
+            bare = 0                          # it has no text
+        elif bare and (rule and line.lstrip()[0] != "#" or bare == 2 and not blank and not rule):
+            bare = 2                          # a break, a quote, or text that runs on from one
+        elif bare:
             out.append(line)                  # the text of a top-level item's bare marker
-        empty = False
+            bare = 0
         if found:
             if not open_items:
-                empty = found.group(3) is None
-                out += [] if empty else [line]
+                bare = int(found.group(3) is None)
+                out += [] if bare else [line]
             open_items.append(md_fences.item_col(found))
         blank = bool(rule) and not line.lstrip().startswith(">")  # no text runs on from it
     return out

@@ -53,6 +53,18 @@ class Fences(Mocked):
         after = "- two: met\n  ---\nprose\n  - three: export flag\n"       # nor does prose run on
         self.assertIn('"- three: export flag" has no status', check(after))
 
+    def test_a_break_or_a_quote_under_a_bare_marker_is_no_requirement(self):
+        """Nor does it hide the item's own text after it (#3428)."""
+        for inside in ("- - -", "---", "* * *", "> quoted", "> quoted\n  more of it", "---\n  > quoted"):
+            with self.subTest(inside):
+                self.assertEqual(check(f"-\n  {inside}\n"), "")
+                self.assertEqual(check(f"-\n  {inside}\n\nprose\n"), "")
+                self.assertIn('"three: export flag" has no status',
+                              check(f"-\n  {inside}\n\n  three: export flag\n"))
+        for body in ("-\n  ---\n  three: export flag\n", "-\n  three: export flag\n",
+                     "100.\n     > quoted\n     ### three: export flag\n"):
+            self.assertIn('three: export flag" has no status', check(body))
+
     def test_a_status_inside_a_fence_counts_for_nothing(self):
         self.assertIn("`not met` requirement", check("- two: not met\n"))       # control
         self.assertEqual(check("```\n- two: not met\n```\n"), "")
