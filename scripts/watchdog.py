@@ -732,8 +732,8 @@ def _stall_kind(c: _Sweep, pr: dict, number: int, head: str, author: str, review
         kind = parked
     elif not at_head and isinstance(st.human_hold(number, head), dict):
         pass                                  # human_paths: a person's approval (#478)
-    elif at_head and (asked := ruling_rescue.swept(c, number, head, len(changes), latest, KICK_AFTER_MIN,
-                                                   not review_only and len(changes) >= cap)) is not None:
+    elif at_head and (asked := ruling_rescue.swept(c, number, head, len(changes), latest,
+                                                   KICK_AFTER_MIN)) is not None:
         kind = asked                          # #3398, #3399: a ruling's, not the fixer's or author's
     elif review_only and at_head:
         pass                                  # the author's move, not a stall

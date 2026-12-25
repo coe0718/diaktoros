@@ -101,7 +101,7 @@ never delivers the verdict, the sweep or `unstick` sends it there. The ruling's 
 claim with its tag, so a defect tagged that way is ruled on as a defect. It is not an approval:
 only the ruling or a later APPROVE clears it. After the ruling the decision is a person's, on a
 head that a base merge carries the verdict to as well. With no adjudicator the head is held for a
-person, and `explain` gives the reason. One defect among them, and the verdict goes to the author
+person, and `explain` gives the reason, at the verdict cap too. One defect among them, and the verdict goes to the author
 or the fixer as usual; a later round moves a finding to or from the kind by tagging
 its state line, `F5 [correctness]: open — …`.
 

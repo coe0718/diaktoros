@@ -85,13 +85,11 @@ def _escalate_instead(loop: dict, st, number: int, pr_head: str, prior: int, pr:
     """A ruling instead of a fix round at this changes-requested verdict, when one is owed: the
     operator's pending escalation (#1246), else a blocking finding that names the PR itself or
     an issue it closes (#754: the fixer cannot deliver its own PR's work, and a round there only
-    burns the cap), a UI-linked issue included (#2310, ``issue_facts.cited_own_work``), or a
-    verdict that leaves open only what the reviewer could not check (#3398). Returns only when
-    none applies, and the fixer gets the finding."""
+    burns the cap), a UI-linked issue included (#2310, ``issue_facts.cited_own_work``). Returns
+    only when neither applies, and the fixer gets the finding."""
     pending = escalate_pending.get(st, number)
     if pending:
         _take_pending_escalation(loop, st, number, pr_head, prior, pending)
-    _unchecked_instead(loop, st, number, pr_head, prior, review)
     # #2548: the ids recorded before this review, so a state line reads as the broker read it.
     known = findings.recorded_before(st.findings_get(number), review.get("id"))
     cited = issue_facts.cited_own_work(loop, number, pr.get("body"),
@@ -386,14 +384,18 @@ def _return_to_author(loop: dict, st, number: int, pr_head: str, prior: int, rev
     silence(f"#{number} changes requested on a review-only author's PR — returned to {author}")
 
 
-def _adjudicated_instead(loop: dict, st, number: int, pr_head: str, prior: int) -> None:
-    """Silence when this head is already escalated, or when this verdict reaches the cap (the
-    PR is handed to adjudication instead of a fix). Returns only when neither applies. An
-    agreeing shadow escalation's hold, whose ruling has nothing to rule on, goes first (#2698)."""
+def _adjudicated_instead(loop: dict, st, number: int, pr_head: str, prior: int,
+                         review: dict) -> None:
+    """Silence when this head is already escalated, or when this verdict goes for a ruling: one
+    of its own (``_unchecked_instead``: before the cap, whose reason would hide why; review of
+    #3401, F5), or the cap's, instead of a fix. Returns only when none applies. An agreeing
+    shadow escalation's hold, whose ruling has nothing to rule on, goes first (#2698)."""
     from diaktoros.gate import shadow_retired
     if gate.escalated(shadow_retired.reconcile(loop, st, number, pr_head, st.breach_get(number)),
                       pr_head):
         silence(f"#{number} @ {pr_head[:7]} is escalated to adjudication — no fix turn")
+    if not escalate_pending.get(st, number):       # an operator's ask is taken as theirs (#1246)
+        _unchecked_instead(loop, st, number, pr_head, prior, review)
     if prior + 1 >= (cap := ruled_round.cap(loop, number, pr_head)):    # #2954 review F4
         outcome = gate.breach(loop, st, number, pr_head, prior + 1,
                               f"verdict {prior + 1} returned changes requested — loop exhausted "
@@ -518,7 +520,7 @@ def _decide(loop: dict, st, payload: dict) -> None:
     if review_only:
         _unchecked_instead(loop, st, number, pr_head, prior, review)
         _return_to_author(loop, st, number, pr_head, prior, review, author)
-    _adjudicated_instead(loop, st, number, pr_head, prior)
+    _adjudicated_instead(loop, st, number, pr_head, prior, review)
     _escalate_instead(loop, st, number, pr_head, prior, pr, review)
     _queue_fixer(loop, st, number, pr_head, prior, review, drain_ack.claim_of(payload))
 

@@ -20,6 +20,7 @@ from diaktoros.run_supervisor import turn_prompts  # noqa: E402
 
 CLAIM = ("F1 [unchecked]: src/a.py:3: the real scan passes. Missing: the scanner's own run. "
          "Looked: /work and the CI section\n")
+EACH = [("fixer", 3), ("Opus", 3), ("fixer", 2), ("Opus", 2)]     # below the verdict cap, and at it
 DEFECT = "F2 [correctness]: src/a.py:9: off by one\n"
 
 
@@ -61,11 +62,11 @@ class Rescue(tfr.SweepQueuesIt):
         self.assertEqual(self.queued, [])
 
     def test_a_lost_webhook_goes_to_a_ruling_for_either_kind_of_author(self):
-        for author in ("fixer", "Opus"):
-            with self.subTest(author=author):
+        for author, cap in EACH:
+            with self.subTest(author=author, cap=cap):
                 self.st.breach.unlink(missing_ok=True)
                 self.wake.reset_mock()
-                self.configure(author)
+                self.configure(author, cap=cap)
                 self.arm()
                 self.swept(asked())
                 self.assert_parked()
@@ -106,14 +107,13 @@ class Rescue(tfr.SweepQueuesIt):
 
     def test_a_verdict_already_ruled_on_is_not_sent_again_after_a_base_merge(self):
         self.ruling(minutes=30)                             # at the head before, on this verdict
-        for cap in (3, 2):                                  # below the verdict cap, and at it (F4)
-            for author in ("fixer", "Opus"):
-                with self.subTest(cap=cap, author=author):
-                    self.configure(author, cap=cap)
-                    self.arm()
-                    self.swept(asked())
-                    self.assertEqual((self.st.breach_get(7), self.queued), ({}, []))
-                    self.wake.assert_not_called()
+        for author, cap in EACH:
+            with self.subTest(author=author, cap=cap):
+                self.configure(author, cap=cap)
+                self.arm()
+                self.swept(asked())
+                self.assertEqual((self.st.breach_get(7), self.queued), ({}, []))
+                self.wake.assert_not_called()
         self.configure()
         self.swept({**asked(minutes=10), "id": 6})          # a verdict after the ruling: its own
         self.assert_parked()
@@ -127,7 +127,7 @@ class Rescue(tfr.SweepQueuesIt):
         """After a base merge no marker holds the head, and neither a fix nor the author is owed
         a turn (#3401 F3)."""
         self.ruling(minutes=30)
-        for author, cap in (("fixer", 3), ("Opus", 3), ("fixer", 2), ("Opus", 2)):
+        for author, cap in EACH:
             for review in (asked(), {**asked(), "commit_id": tfr.OLD}):     # or carried here
                 with self.subTest(author=author, cap=cap, at=review["commit_id"][:1]):
                     self.configure(author, cap=cap)
@@ -163,7 +163,7 @@ class Rescue(tfr.SweepQueuesIt):
 
     def test_the_gate_does_not_ask_again_either(self):
         self.ruling(minutes=30)
-        for author, cap in (("fixer", 3), ("Opus", 3), ("fixer", 2), ("Opus", 2)):
+        for author, cap in EACH:
             with self.subTest(author=author, cap=cap):
                 self.configure(author, cap=cap)
                 self.assertIn("the decision is a person's", self.delivered(asked()))
@@ -172,6 +172,31 @@ class Rescue(tfr.SweepQueuesIt):
         escalate_pending.record(self.st, 7, reason="again", head=fg.HEAD)    # an operator's ask
         self.assertIn("pending escalation taken", self.delivered(asked()))
         self.assertEqual(self.st.breach_get(7)["escalated"]["by"], "operator")
+
+    def test_a_person_is_told_what_could_not_be_checked_at_the_cap_too(self):
+        """With no adjudicator, whoever sees the verdict first: the marker and ``explain`` give the
+        ruling's own reason, not the spent cap's (#3401 F5)."""
+        def gate_sees():
+            self.assertIn("handed to adjudication instead of a fix", self.delivered(asked()))
+
+        def sweep_sees():
+            self.arm()
+            self.swept(asked())
+
+        def unstick_sees():
+            self.assertEqual(self.unstick([*self.before, asked()], pr=self.live)["code"], 0)
+        for sees in (gate_sees, sweep_sees, unstick_sees):
+            for author, cap in EACH:
+                with self.subTest(sees.__name__, author=author, cap=cap):
+                    self.st.breach.unlink(missing_ok=True)
+                    self.configure(author, cap=cap, adjudicator=None)
+                    self.assertIn("unstick", self.explained(asked())["next"]["action"])
+                    sees()
+                    marker, report = self.st.breach_get(7), self.explained(asked())
+                    self.assertIn("could not check F1", marker["reason"])
+                    self.assertIn("could not check F1", report["escalation"])
+                    self.assertIn("this loop has no adjudicator route", report["next"]["action"])
+        self.wake.assert_not_called()
 
     def test_an_operators_pending_request_is_this_ruling(self):
         self.configure("Opus")
@@ -196,20 +221,21 @@ class Rescue(tfr.SweepQueuesIt):
         self.assertEqual((self.st.breach_get(7), self.queued), ({}, []))
 
     def test_unstick_sends_it_too(self):
-        for author in ("fixer", "Opus"):
-            with self.subTest(author=author):
+        for author, cap in EACH:
+            with self.subTest(author=author, cap=cap):
                 self.st.breach.unlink(missing_ok=True)
                 self.wake.reset_mock()
-                self.configure(author)
+                self.configure(author, cap=cap)
                 report = self.explained(asked())
                 self.assertEqual(report["next"]["kind"], "adjudication")
                 self.assertIn("unstick", report["next"]["action"])
                 self.assertIn("a ruling is owed", " ".join(report["blockers"]))
                 self.assertNotIn("fix run", " ".join(report["blockers"]))
-                dry = self.unstick([asked()], pr=self.live, dry_run=True)
+                reviews = [*self.before, asked()]
+                dry = self.unstick(reviews, pr=self.live, dry_run=True)
                 self.assertIn(f"would {unstick.RULING}", dry["lines"][0])
                 self.assertEqual(self.st.breach_get(7), {})
-                out = self.unstick([asked()], pr=self.live)
+                out = self.unstick(reviews, pr=self.live)
                 self.assertEqual(out["code"], 0, out)
                 self.assertIn("parked for a ruling", out["lines"][0])
                 self.assert_parked()
