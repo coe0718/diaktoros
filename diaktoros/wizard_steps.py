@@ -152,6 +152,30 @@ LOOP_NEEDS = (
     ("and the public address GitHub's webhooks can reach", ("--ingress",)),
 )
 
+# The rung after "fix": what a loop that reviews and fixes still lacks of the whole loop, each
+# part its own question that a person may decline (#3378). The adjudicator is the first part;
+# triage and webhooks follow. It changes a loop that is there with ``set``, not ``setup``.
+FINISH_ASKS = (
+    Ask("adjudicator_profile", "--adjudicator-profile", "Hermes profile the adjudicator runs as",
+        "not the reviewer's or the fixer's: it rules between them. One that is there, or a new "
+        "name: Hermes is then asked to create it and choose its model", _profile, optional=True),
+)
+
+# What the finish step hands ``set``, each phrase beside the flags it stands for (as above).
+FINISH_NEEDS = (
+    ("a third Hermes profile, for an adjudicator", ("--adjudicator-profile",)),
+    ("and your say-so before the loop is changed", ("--loop", "--if-config")),
+)
+
+# Not in STEPS yet: the terminal offers it (``cli/start_finish.py``), and it joins the list
+# both faces show when the desktop page has its rung, so neither face lists a step the other
+# cannot reach.
+FINISH = Step("finish", "Finish the loop", FINISH_ASKS,
+              ", ".join(phrase for phrase, _flags in FINISH_NEEDS),
+              "the same loop with an adjudicator: when a review and its fixes go round without "
+              "settling, it rules, and the ruling comes to you", "set",
+              tuple(flag for _phrase, flags in FINISH_NEEDS for flag in flags))
+
 STEPS = (
     Step("preflight", "Check this host", (), "nothing",
          "what is missing to run a sandboxed turn, each with its fix", ""),
