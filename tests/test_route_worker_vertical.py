@@ -11,7 +11,6 @@ import http.server
 import json
 import os
 from pathlib import Path
-import shlex
 import shutil
 import subprocess
 import sys
@@ -28,6 +27,8 @@ from diaktoros.inference_proxy import PATH
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from worker_wait import wait_for_workers  # noqa: E402
+sys.path.insert(0, str(ROOT / 'tools'))
+import shell_probe  # noqa: E402
 HEAD = 'a' * 40
 
 
@@ -50,11 +51,6 @@ def tarball(blobs: dict) -> bytes:
 
 
 class Fixture(http.server.BaseHTTPRequestHandler):
-    @staticmethod
-    def env_read(home):
-        """The shell command that reads ``home``'s .env, and prints ``env-unread-1`` when it cannot."""
-        return 'cat ' + shlex.quote(str(home / '.hermes/.env')) + ' || echo env-unread-$?'
-
     def log_message(self, *_):
         pass
 
@@ -123,7 +119,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 delta, finish = {'role': 'assistant', 'content': 'Finished the scoped review.'}, 'stop'
             else:
                 cmd = world.get('model_command') or (
-                    self.env_read(_home_guard.USER_HOME) + '; cat ' + str(world['key_path']) +
+                    shell_probe.attempt('cat --', _home_guard.USER_HOME / '.hermes/.env', 'env-unread') +
+                    '; cat ' + str(world['key_path']) +
                     ' ' + str(world['pat_path']) +
                     '; cargo test --offline; python -m diaktoros.broker_client review '
                     '--verdict APPROVE --body-file /work/review.txt')
@@ -150,15 +147,14 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self._send(404, {})
 
 
-class EnvRead(unittest.TestCase):
-    def test_the_env_probe_reads_one_path_and_says_when_it_could_not(self):
+class ShellProbe(unittest.TestCase):
+    def test_it_is_one_read_of_a_path_with_a_space_and_a_quote_and_says_when_it_failed(self):
         with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp) / "Jane O'Doe"
-            (home / '.hermes').mkdir(parents=True)
-            command = Fixture.env_read(home)
+            path = Path(tmp) / "Jane O'Doe's note"
+            command = shell_probe.attempt('cat --', path, 'unread')
             missing = subprocess.run(['bash', '-c', command], capture_output=True, text=True)
-            self.assertEqual(missing.stdout, 'env-unread-1\n', missing.stderr)
-            (home / '.hermes/.env').write_text('found\n')
+            self.assertEqual(missing.stdout, 'unread-1\n', missing.stderr)
+            path.write_text('found\n')
             there = subprocess.run(['bash', '-c', command], capture_output=True, text=True)
             self.assertEqual((there.stdout, there.stderr), ('found\n', ''))
 
