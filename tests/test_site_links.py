@@ -114,6 +114,49 @@ class Links(unittest.TestCase):
                 quoted = form.replace("'{}'", "{}").replace('"{}"', "{}").format(f'"{BLOB}ruff.toml"')
                 self.assertEqual(page.read_bytes().decode(), "é\r\n<p>" + quoted + "t")
 
+    def test_the_sites_own_host_however_it_is_spelled(self):
+        # Vex, PR #3432 r2 F5: DK.EXAMPLE and dk.example:443 passed for other sites.
+        for own in ("https://DK.EXAMPLE", "https://dk.example:443", "http://dk.example:80",
+                    "https://dk.example.", "https://me@dk.example", "https://dk%2Eexample", "//Dk.Example"):
+            with self.subTest(own):
+                self.refused(own + "/docs/missing.html")
+                self.assertEqual(self.run_on(own + "/ruff.toml", own + "/docs/commands.html", own),
+                                 ([BLOB + "ruff.toml", own + "/docs/commands.html", own], 1, []))
+        others = ["https://elsewhere.example/docs/missing.html", "https://dk.example:8443/docs/missing.html",
+                  "https://dk.example.org/missing.html", "https://www.dk.example/missing.html"]
+        self.assertEqual(self.run_on(*others), (others, 0, []))
+        self.refused("https://dk.example:port/docs/")
+
+    def test_a_path_is_decoded_and_resolved_before_it_is_looked_up(self):
+        # Vex, PR #3432 r2 F6: encoded dots reached a file beside the site.
+        site = self.site()
+        inner = site / "inner"
+        (inner / "docs").mkdir(parents=True)
+        (inner / "docs" / "index.html").write_text((site / "docs" / "index.html").read_text())
+        (site / "outside.txt").write_text("")
+        for up in ("%2e%2e/%2e%2e/", "..%2f..%2f", "%2E%2E%2F%2e.%2F", "../../"):
+            with self.subTest(up):
+                (inner / "docs" / "page.html").write_text(f'<a href="/docs/{up}outside.txt">t</a>')
+                self.assertEqual(len(site_links.rewrite(inner, SOURCES)[1]), 1)
+        served = ["/docs/%2e%2e/docs/commands.html", "/docs%2fcommands.html", "%63ommands.html",
+                  "/docs//commands.html", "./commands.html", "nested/..",
+                  "nested/%2e%2e/../docs/commands.html",        # up twice, as a browser counts it
+                  "https://dk.example/..", "https://dk.example/%2e%2e/docs/"]   # stops at the root
+        self.assertEqual(self.run_on(*served), (served, 0, []))
+        self.assertEqual(self.run_on("%2e%2e/ruff.toml", "..%2fscripts/")[0],
+                         [BLOB + "ruff.toml", TREE + "scripts"])
+        self.refused("/diaktoros/%2e%2e/docs/commands.html", base="/diaktoros/")
+        self.refused("commands.html%20")
+        self.refused("..%2f../")                                # above the root: Pages answers 400
+        self.assertEqual(self.run_on("/diaktoros", base="/diaktoros/"), (["/diaktoros"], 0, []))
+
+    def test_a_pages_base_moves_its_links(self):
+        site = self.site()
+        (site / "docs" / "page.html").write_text('<base href="nested/"><a href="other.html">t</a>'
+                                                 '<a href="commands.html">t</a>')
+        self.assertEqual(site_links.rewrite(site, SOURCES), (
+            0, ["docs/page.html links commands.html, which the site does not have"]))
+
     def test_text_that_is_not_a_link_stays(self):
         site = self.site()
         page = site / "docs" / "page.html"

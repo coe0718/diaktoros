@@ -12,35 +12,40 @@ Every other link to the site's own host must lead to something in the artifact. 
 from __future__ import annotations
 
 import html
+import posixpath
 import re
 import subprocess
 import sys
 from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
-from urllib.parse import quote, unquote, urljoin, urlsplit
+from urllib.parse import SplitResult, quote, unquote, urljoin, urlsplit
 
 REPO = Path(__file__).resolve().parents[1]
 GITHUB = "https://github.com/coe0718/diaktoros"
 # One attribute of a start tag: its name, and its value with any quotes.
 ATTR = re.compile(r"""[\s/]+([^\s/>=]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s>]+))?""")
 
+BLANK = "".join(map(chr, range(33)))                 # what a browser drops around an address
+
 
 class _Tags(HTMLParser):
-    """A page's links as (start, end, href), the span being the quoted value; and its canonical."""
+    """A page's links as (start, end, href), the span being the quoted value; its canonical and base."""
 
     def __init__(self, text: str):
         super().__init__()
         self.links: list[tuple[int, int, str]] = []
-        self.canonical = ""
+        self.canonical = self.base = ""
         self._lines = [0, *(m.end() for m in re.finditer("\n", text))]
         self.feed(text)
         self.close()
 
     def handle_starttag(self, tag, attrs):
         first = dict(reversed(attrs))                # a browser keeps the first of a repeated name
-        href = (first.get("href") or "").strip()
+        href = (first.get("href") or "").strip(BLANK)
         if tag == "link" and first.get("rel") == "canonical":
             self.canonical = href
+        if tag == "base":
+            self.base = self.base or href
         if tag not in ("a", "area") or first.get("href") is None:
             return
         line, column = self.getpos()
@@ -55,6 +60,27 @@ def tracked(repo: Path = REPO) -> set[str]:
     listed = subprocess.run(["git", "ls-files", "-z"], cwd=repo, check=True, capture_output=True, text=True)
     files = set(filter(None, listed.stdout.split("\0")))
     return files | {f"{folder}/" for name in files for folder in PurePosixPath(name).parents[:-1]}
+
+
+def _host(url: SplitResult) -> tuple[str, int | None]:
+    """The host and port asked, however they are spelled: no port is the scheme's own."""
+    port = None if url.port == {"http": 80, "https": 443}.get(url.scheme) else url.port
+    return unquote(url.hostname or "").lower().rstrip("."), port
+
+
+def _path(url: SplitResult) -> str:
+    """The path Pages looks up: decoded, then its dots and doubled slashes resolved.
+
+    A browser stops plain dots at the host's root before it asks. Encoded slashes can still climb
+    above it, which Pages answers 400: such a path keeps its leading ``..``.
+    """
+    folder = unquote(url.path).endswith(("/", "/.", "/.."))
+    asked = unquote(posixpath.normpath(f"/{url.path}"))
+    path = posixpath.normpath(asked.lstrip("/"))
+    if path == ".." or path.startswith("../"):
+        return path
+    path = "" if path == "." else path
+    return f"/{path}/" if folder and path else f"/{path}"
 
 
 def _served(site: Path, path: str) -> bool:
@@ -72,30 +98,36 @@ def rewrite(site: Path, sources: set[str]) -> tuple[int, list[str]]:
         return 0, ["docs/index.html has no canonical link to say where the site is published"]
     # The published address, whether that is a domain's root or a path such as /diaktoros/.
     root = urljoin("https://site.invalid/", canonical).removesuffix("docs/")
-    host, base = urlsplit(root).netloc, urlsplit(root).path
+    host, base = _host(urlsplit(root)), _path(urlsplit(root))
     moved, problems = 0, []
     for page in sorted((site / "docs").rglob("*.html")):
         name = page.relative_to(site).as_posix()
         text = page.read_bytes().decode()
         out, done = [], 0
-        for start, end, href in _Tags(text).links:
+        tags = _Tags(text)
+        for start, end, href in tags.links:
             try:
-                url = urlsplit(urljoin(root + quote(name), href))
+                # A browser reads %2e as a dot before it resolves the address.
+                url = urlsplit(urljoin(urljoin(root + quote(name), tags.base),
+                                       re.sub("%2e", ".", href, flags=re.I)))
+                own = url.scheme in ("http", "https") and _host(url) == host
             except ValueError:
                 problems.append(f"{name} links {href}, which is not an address")
                 continue
-            if url.scheme not in ("http", "https") or url.netloc != host:
+            if not own:
                 continue                             # another site, or mailto:
-            path = unquote(url.path.removeprefix(base))
+            path = _path(url)
+            path = base if f"{path}/" == base else path
+            inside, path = path.startswith(base), path.removeprefix(base)
             source = path if path in sources else f"{path}/"
-            if url.path.startswith(base) and not source.startswith("docs/") and source in sources:
+            if inside and not source.startswith("docs/") and source in sources:
                 kind = "tree" if source.endswith("/") else "blob"
                 target = f"{GITHUB}/{kind}/main/{quote(source.rstrip('/'))}"
                 target += f"#{url.fragment}" if url.fragment else ""
                 out += [text[done:start], f'"{html.escape(target)}"']
                 done = end
                 moved += 1
-            elif not (url.path.startswith(base) and _served(site, path)):
+            elif not (inside and _served(site, path)):
                 problems.append(f"{name} links {href}, which the site does not have")
         if out:
             page.write_bytes("".join([*out, text[done:]]).encode())
