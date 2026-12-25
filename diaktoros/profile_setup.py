@@ -23,7 +23,8 @@ the resolution after.
 A profile that is there already is never changed, with a model or without one. Nothing here could
 promise to keep a model someone else is setting on it: ``hermes config set`` takes no lock. A
 create can: Hermes puts the finished profile in place with one rename and refuses a name that is
-taken, and after a refusal nothing more is run.
+taken, and after a refusal nothing more is run. The limit: ``config set`` finds a profile by its
+name, so one that is deleted and made again by someone else in between is the one that is set.
 """
 from __future__ import annotations
 
