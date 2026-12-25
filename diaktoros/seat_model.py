@@ -637,6 +637,29 @@ def profile_lock(profile: str):
                 handle.close()                  # closing releases the flock
 
 
+def child_env(home, *, launch: bool = False) -> dict:
+    """The whole environment of a Hermes child run for ``home``: none of this process's own,
+    which inside Hermes holds the launch profile's keys. ``launch``: one of Hermes's commands,
+    not a program of ours run in its interpreter."""
+    try:
+        import pwd
+        user_home = pwd.getpwuid(os.getuid()).pw_dir
+    except (ImportError, KeyError):
+        user_home = os.environ.get("HOME", "/")
+    if host_guards.test_guard_active():
+        user_home = os.environ.get("HOME", "/")   # a guarded test never hands Hermes the real HOME
+    env = {"PATH": "/usr/bin:/bin", "HOME": user_home,
+           "HERMES_HOME": str(home), "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
+    if not launch:
+        # A resolution, not a Hermes launch: a source checkout with a pending dependency sync
+        # otherwise has Hermes's bootstrap (``venv_sync.prepare_launch``) re-exec this child
+        # into its package manager's interpreter, keeping our ``-E`` -- which hides the
+        # environment that interpreter needs, so Hermes is unimportable and the answer lands
+        # on the swapped stdout. Hermes's own opt-out for launch preparation.
+        env["HERMES_DISABLE_LAZY_INSTALLS"] = "1"
+    return env
+
+
 def run_resolver(profile: str, mode: str, settings: dict | None,
                  timeout: int = RESOLVE_TIMEOUT, stale: str = "") -> dict:
     """Run Hermes as ``profile`` in its own process and return its JSON answer.
@@ -649,21 +672,7 @@ def run_resolver(profile: str, mode: str, settings: dict | None,
     """
     home = config.profile_dir(profile)
     python, source = hermes_interpreter(settings)
-    try:
-        import pwd
-        user_home = pwd.getpwuid(os.getuid()).pw_dir
-    except (ImportError, KeyError):
-        user_home = os.environ.get("HOME", "/")
-    if host_guards.test_guard_active():
-        user_home = os.environ.get("HOME", "/")   # a guarded test never hands Hermes the real HOME
-    env = {"PATH": "/usr/bin:/bin", "HOME": user_home,
-           "HERMES_HOME": str(home), "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
-           # A resolution, not a Hermes launch: a source checkout with a pending dependency sync
-           # otherwise has Hermes's bootstrap (``venv_sync.prepare_launch``) re-exec this child
-           # into its package manager's interpreter, keeping our ``-E`` -- which hides the
-           # environment that interpreter needs, so Hermes is unimportable and the answer lands
-           # on the swapped stdout. Hermes's own opt-out for launch preparation.
-           "HERMES_DISABLE_LAZY_INSTALLS": "1"}
+    env = child_env(home)
     from .inference_proxy import SUPPORTED_MODES
     policy = json.dumps({"unsupported": sorted(UNSUPPORTED_PROVIDERS), "oauth": OAUTH_PROVIDERS,
                          "modes": sorted(SUPPORTED_MODES), "refused_modes": sorted(REFUSED_API_MODES),

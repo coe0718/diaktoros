@@ -128,5 +128,18 @@
     "next_eligible_start": 1234.0,
     "operator_action": "inspect",
     "text": "Recorded run is held: its seat's daily turn cap or token budget is reached. Ledger only (partial). Waiting for: the daily cap to reset. Recorded earliest recheck: 1970-01-01T00:20:34Z."
+  },
+  "token_refused": {
+    "schema": 1,
+    "reason_code": "token_refused",
+    "run_id": "00000000000000000000000000000001",
+    "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "evidence_source": "run_ledger",
+    "completeness": "partial",
+    "waiting_for": "token_accepted",
+    "automatic_resume": "after_event",
+    "next_eligible_start": 1234.0,
+    "operator_action": "inspect",
+    "text": "Recorded run is held: GitHub refused a login's token; it runs once that token is accepted again. Ledger only (partial). Waiting for: GitHub to accept the token. Recorded earliest recheck: 1970-01-01T00:20:34Z."
   }
 }

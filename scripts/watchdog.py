@@ -63,6 +63,7 @@ from diaktoros import ruling_rescue  # noqa: E402
 from diaktoros import pr_reply  # noqa: E402
 from diaktoros import shadow_issues  # noqa: E402
 from diaktoros import shadow_notice  # noqa: E402
+from diaktoros import token_refused  # noqa: E402
 from diaktoros import review_kick  # noqa: E402
 from diaktoros import (  # noqa: E402
     bounce,
@@ -407,8 +408,14 @@ def _heal_and_redrive(c: _Sweep) -> None:
     # Re-drive only while GitHub answers: a re-run during an outage would only fail again.
     # (The listing was read above, before the health check.)
     if loop.get("state_dir"):
+        entries = gate_failures.loop_ledger(loop)
+        try:
+            c.lines.extend(token_refused.sweep(loop, c.watch, c.now, c.cooldown, entries.entries()))
+        except Exception as exc:                  # the alert must not stop the sweep (#3371)
+            c.lines.append(f"⚠️ Diaktoros [{loop['id']}] refused-token check failed: "
+                           f"{type(exc).__name__}: {exc}")
         c.lines.extend(sweep_gate_failures(
-            gate_failures.loop_ledger(loop), f"[{loop['id']}] {loop['repo']}", c.cooldown,
+            entries, f"[{loop['id']}] {loop['repo']}", c.cooldown,
             may_redrive=isinstance(c.prs, list)))
 
     # Issue #53: a pre-write failure waits out its backoff in the run ledger, and a claim

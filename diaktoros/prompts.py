@@ -335,7 +335,9 @@ What to do:
    block on it; the broker refuses `manual` for any text those sections don't list (#3065). A requirement
    counts as deferred when the PR description, or a maintainer's comment on the PR or on the
    closing issue (both shown below), names an open issue for it: check that the issue exists and
-   is open. Any `not met` is
+   is open. A requirement that is about another issue ("#N's remaining items are closed or
+   moved") is checked against that issue's state and text under **Referenced issues**, not
+   against the PR author's account of it. Any `not met` is
    a blocking finding, numbered like the others, and the broker refuses an APPROVE that has one
    (and any review of such a PR without the section). Anything the PR description says is not
    tested, not run or not covered is a finding to weigh against the "no test that fails without
@@ -355,6 +357,7 @@ What to do:
    nothing, write `Not verified: nothing`. The broker refuses a review without the line. When
    a section **What the CI checks at this head cover** follows, an item a check listed there as
    green covers is not "not verified": say it ran under **CI at this head**, naming the check.
+   That holds for a check marked optional too: green, it is proof; otherwise it is no finding.
    Nothing a check listed as not citable (or not listed) covers moves out of `Not verified:`.
    **Interactions.** When the diff touches `diaktoros/broker/**`, `diaktoros/gate/**`,
    `diaktoros/safe_push.py`, `diaktoros/findings.py`, `diaktoros/issue_facts.py`,

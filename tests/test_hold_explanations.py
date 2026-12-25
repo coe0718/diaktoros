@@ -106,7 +106,7 @@ class LedgerExplanations(unittest.TestCase):
     # One line per structured hold, each made by its real writer (#674).
     def writer_lines(self):
         from types import SimpleNamespace
-        from diaktoros import pacing
+        from diaktoros import pacing, token_refused
         from diaktoros.run_supervisor import turns
         cap = SimpleNamespace(paced_until=None, error=None)
         turns._cap_held(cap, 'reviewer', 3)
@@ -129,6 +129,7 @@ class LedgerExplanations(unittest.TestCase):
                                                      pacing.UNAVAILABLE + ' (empty stream)'),
             'daily_cap': cap.error,
             'review_only_cap': review_only.error,
+            'token_refused': token_refused.hold_line('rev-bot'),
         }
 
     def ci_hold_lines(self):
@@ -154,7 +155,8 @@ class LedgerExplanations(unittest.TestCase):
                 'ci_fixer_first': CI_FIXER, 'ci_conflict': CI_TIMED, 'shadow_ci_wait': CI_TIMED,
                 'ci_failed_wait': CI_RED, 'ci_failed_fixer_done': CI_RED,
                 'provider_window': WINDOW, 'provider_unavailable': WINDOW,
-                'daily_cap': CAP, 'review_only_cap': CAP}
+                'daily_cap': CAP, 'review_only_cap': CAP,
+                'token_refused': ('token_refused', 'token_accepted', 'after_event')}
 
     def structured(self, result) -> tuple:
         return result['reason_code'], result['waiting_for'], result['automatic_resume']
@@ -343,7 +345,8 @@ class LedgerExplanations(unittest.TestCase):
                  'external_write_guard': self.row(state='uncertain')}
         cases['unknown'] = dict(cases['run_waiting'], state='future_state')
         lines = self.writer_lines()
-        for name in ('ci_wait', 'ci_failed_wait', 'provider_window', 'daily_cap'):
+        for name in ('ci_wait', 'ci_failed_wait', 'provider_window', 'daily_cap',
+                     'token_refused'):
             cases[name] = self.row(error=lines[name])
         cases['ci_fixer_first_wait'] = self.row(error=lines['ci_fixer_first'])
         result = {name: views.hold_explanation(row) for name, row in cases.items()}

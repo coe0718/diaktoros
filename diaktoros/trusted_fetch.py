@@ -13,12 +13,13 @@ import pathlib
 import re
 import sys
 import tempfile
+import time
 import ctypes
 import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import broker, gh, gh_calls
+from . import broker, gh, gh_calls, token_refused
 
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
@@ -37,6 +38,18 @@ _TARBALL_REDIRECT = ("https", "codeload.github.com")
 
 class FetchDenied(Exception):
     """The requested head cannot safely be staged."""
+
+
+class TokenRefused(FetchDenied):
+    """GitHub refused the token of the login that asked (HTTP 401), unlike an outage (#3371)."""
+
+
+def _failed(login: str, status: int | None) -> FetchDenied:
+    """What a failed read is raised as: a refused token by its login, anything else as before."""
+    if status == 401:
+        return TokenRefused(token_refused.words([login]))
+    return FetchDenied("GitHub response unavailable")
+
 
 def _publish_exclusive(private: pathlib.Path, root: pathlib.Path) -> None:
     """Atomically publish a staged directory without replacing an existing one."""
@@ -88,6 +101,7 @@ def _request(loop: dict, path: str, login: str, limit: int, accept: str) -> byte
         with urllib.request.urlopen(req, timeout=30) as response:
             answered = True     # counted on the answer: a body that fails to read was spent
             _count(login, path, response.status, response.headers)
+            token_refused.answered(login, response.status)
             if response.status != 200:
                 raise FetchDenied("GitHub response unavailable")
             if int(response.headers.get("Content-Length", "0")) > limit:
@@ -109,7 +123,7 @@ def _request(loop: dict, path: str, login: str, limit: int, accept: str) -> byte
             gh.refusal(loop, login, credential, exc.code)      # a dead App token (#1780)
         elif sent and not answered:                     # sent, but no HTTP answer
             _count(login, path, None)
-        raise FetchDenied("GitHub response unavailable") from exc
+        raise _failed(login, getattr(exc, "code", None)) from exc
 
 
 def _json(loop: dict, path: str, login: str, limit: int = _MAX_METADATA_RESPONSE):
@@ -134,9 +148,17 @@ def _identity(loop: dict, repo: str, number: int, head: str, ref: str, role: str
     # The broker's one four-identity rule (#1498) over the identities this loop has
     # (``broker.loop_identities``), each principal read through this module's bounded
     # transport, so an oversized or failed read is still this module's FetchDenied.
-    broker._verify_identities(
-        loop, *broker.loop_identities(loop, the="the "), denied=FetchDenied,
-        fetch=lambda login: (lambda path: _json(loop, path, login)))
+    began = time.time()
+    try:
+        broker._verify_identities(
+            loop, *broker.loop_identities(loop, the="the "), denied=FetchDenied,
+            fetch=lambda login: (lambda path: _json(loop, path, login)))
+    except FetchDenied as exc:
+        # The rule stops at the first identity it cannot verify. One GitHub refused (a PAT, or
+        # an App's key as it is minted with or read) is that refusal, not a broken rule (#3371).
+        if names := token_refused.since(began):
+            raise TokenRefused(token_refused.words(names)) from exc
+        raise
     assert isinstance(reader, str)
     return reader
 
@@ -252,7 +274,7 @@ def _fetch_tarball(loop: dict, repo: str, reader: str, head: str, limit: int) ->
         if exc.code not in (301, 302, 303, 307, 308):
             exc.close()
             gh.refusal(loop, reader, credential, exc.code)     # a dead App token (#1780)
-            raise FetchDenied("GitHub response unavailable") from exc
+            raise _failed(reader, exc.code) from exc
         location = exc.headers.get("Location")   # safe after close(): a property over .hdrs
         exc.close()
         if not location:

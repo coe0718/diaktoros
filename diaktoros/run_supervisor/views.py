@@ -17,7 +17,7 @@ from pathlib import Path
 import sqlite3
 import time
 
-from .. import config, run_supervisor
+from .. import config, run_supervisor, token_refused
 from ..state import ledger
 from . import claims
 from ..util import epoch
@@ -740,6 +740,7 @@ HOLD_REASONS = {
     'ci_failed': ('ci_failed_wait', 'failed_checks_pass_or_new_head', 'after_event'),
     'provider_window': ('provider_window', 'provider_window_reset', 'after_recorded_time'),
     'daily_cap': ('daily_cap', 'daily_cap_reset', 'after_recorded_time'),
+    'token_refused': ('token_refused', 'token_accepted', 'after_event'),
 }
 # ``hold_explanation.text``'s fixed copy, per reason code and per ``waiting_for``. The Desktop
 # validator (``validHoldExplanation`` in desktop/plugin.js) rebuilds the text from the same
@@ -759,6 +760,8 @@ HOLD_COPY = {
     'provider_window': ('Recorded run is held: its provider account is closed (a usage window or '
                         'an unavailable provider).'),
     'daily_cap': "Recorded run is held: its seat's daily turn cap or token budget is reached.",
+    'token_refused': ("Recorded run is held: GitHub refused a login's token; it runs once that "
+                      'token is accepted again.'),
     'run_failed': 'Recorded run failed.',
     'run_cancelled': 'Recorded run was cancelled.',
     'unknown': 'The ledger does not establish a supported hold explanation.',
@@ -769,6 +772,7 @@ WAITING_FOR_COPY = {
     'failed_checks_pass_or_new_head': 'the failed checks to pass or a new head',
     'provider_window_reset': 'the provider account to reopen',
     'daily_cap_reset': 'the daily cap to reset',
+    'token_accepted': 'GitHub to accept the token',
 }
 
 
@@ -828,6 +832,8 @@ def _held_step(row: dict, loop_id: str) -> str:
     at = f"at {pacing.when(due_at)} (in {due}s)" if due_at else f"in {due}s"
     step = (f"no retry spent — recorded earliest recheck {at} on the next event or armed "
             "watchdog sweep; a start still depends on host eligibility")
+    if login := token_refused.held_login(error):
+        return f"{step}; replace {login}'s token if it expired or was revoked"
     if run_supervisor.account_hold(error):
         return (f"{step}; to run it sooner once the account is usable again: `hermes dk retry "
                 f"--loop {loop_id} --seat {row['seat']} --clear-hold`")
