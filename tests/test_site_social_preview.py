@@ -5,19 +5,23 @@ so removing the features makes the tests fail even on lightweight CI runners.
 """
 import _home_guard  # noqa: F401  # first import: temp HOME/HERMES_HOME
 from html.parser import HTMLParser
+import json
 import pathlib
+import re
 import unittest
 from urllib.parse import urlparse
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PAGE = ROOT / "docs" / "site" / "index.html"
 BANNER = ROOT / "docs" / "banner.jpg"
+SITE = "https://diaktoros.patchhive.dev/"
 
 
 class PageParser(HTMLParser):
     def __init__(self):
         super().__init__()
         self.meta = []
+        self.canonical = []
         self.ids = set()
         self.feature_count = 0
         self.feature_links = []
@@ -27,6 +31,8 @@ class PageParser(HTMLParser):
         a = dict(attrs)
         if tag == "meta":
             self.meta.append(a)
+        if tag == "link" and a.get("rel") == "canonical":
+            self.canonical.append(a.get("href"))
         if a.get("id"):
             self.ids.add(a["id"])
         if tag == "aside" and "proof-feature" in a.get("class", "").split():
@@ -68,6 +74,13 @@ class SiteSocialPreviewTests(unittest.TestCase):
         self.assertEqual(parsed.path, "/docs/banner.jpg")
         self.assertTrue(BANNER.is_file(), "Social preview asset must exist")
         self.assertEqual(BANNER.read_bytes()[:3], b"\xff\xd8\xff")
+
+    def test_the_page_names_its_own_address(self):
+        # Vex, PR #3430 r1 F1: what search engines and link previews take as the page's address.
+        self.assertEqual(self.page.canonical, [SITE])
+        self.assertEqual(self.meta("property", "og:url"), SITE)
+        blocks = re.findall(r'<script type="application/ld\+json">(.*?)</script>', self.html, re.S)
+        self.assertEqual([json.loads(block)["url"] for block in blocks], [SITE])
 
     def test_featured_teaser_links_to_existing_case_study(self):
         self.assertEqual(self.page.feature_count, 1)
