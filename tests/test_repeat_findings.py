@@ -162,6 +162,8 @@ class Gate(te.Base):
         self.assertEqual([r["head"] for r in entry["findings"]["F1"]["rounds"]], [H1, H2, HEAD])
         findings.record(self.loop, 7, HEAD, TWICE[2][1], review=6)         # the broker, late
         self.assertEqual(self.st.findings_get(7), entry)
+        latest = {**te.verdict(6), "body": TWICE[2][1]}                    # recorded: as it is
+        self.assertEqual(findings.including(entry, latest, HEAD), entry)
         for n, want in ((4, {}), (5, {"F1": 2})):
             entry = findings.apply(entry, str(n) * 40, "F1: open\n", review=n + 10)
             self.assertEqual(repeat_findings.due(self.loop, entry, str(n) * 40), want)
@@ -212,10 +214,12 @@ class Gate(te.Base):
         self.assertIn("this loop has no adjudicator route", report["next"]["action"])
 
     def test_the_brief_has_the_text_of_every_round_after_the_ruling_was_asked_for(self):
-        marker, _ = self.assert_ruled(rounds=(*TWICE[:2], (
-            HEAD, TWICE[2][1] + "F2 [test]: src/a.py:1: none\n")))
+        last = TWICE[2][1] + "F2 [test]: src/a.py:1: none\n"
+        marker, _ = self.assert_ruled(rounds=(*TWICE[:2], (HEAD, last)))
         self.assertIn("still open after several fixes", turn_prompts.adjudication_situation(marker))
-        text = turn_prompts._ruled_on_sections(self.loop, {"pr": 7, "head": HEAD}, marker, None, [])
+        latest = {**self.reviews[0], "body": last}       # the verdict that is on record, read again
+        text = turn_prompts._ruled_on_sections(self.loop, {"pr": 7, "head": HEAD}, marker, None,
+                                               [latest])
         self.assertIn("> F1 [correctness], still open after 2 fixes:\n"
                       "> - at `1111111`: [correctness]: src/a.py:3: two lines alike in one function\n"
                       "> - at `2222222`: two branches alike\n"

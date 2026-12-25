@@ -388,7 +388,8 @@ def including(entry: dict, review: dict | None, head: str) -> dict:
     """``entry`` as it reads once the GitHub review ``review`` is in it. The broker records a
     review after GitHub has it, and best effort, so a reader that acts on a review must not take
     the record for complete (review of #3401, F2). The same whether it is recorded or not."""
-    if not isinstance(review, dict) or not isinstance(review.get("body"), str):
+    if (not isinstance(review, dict) or not isinstance(review.get("body"), str)
+            or entry.get("last_review", 0) == review.get("id")):
         return entry
     known = {**entry, "findings": recorded_before(entry, review.get("id"))}
     return apply(known, head, review["body"], review=review.get("id"))
