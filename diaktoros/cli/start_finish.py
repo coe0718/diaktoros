@@ -34,16 +34,23 @@ _PROFILE, = STEP.asks
 def unfinished(repo: str) -> tuple[dict, bytes] | None:
     """``(the loop, its config file as read)`` when this host has exactly one loop for ``repo``
     and it is one this step can finish: it has a fixer and no adjudicator. ``None`` otherwise,
-    also for a loop that does not load or was being written while it was read."""
+    also for a loop that does not load.
+
+    The loop is parsed from the very bytes that are returned, which are the bytes ``set`` is
+    later bound to: what the person is shown, the profiles the question refuses, and what the
+    change may be made on are one read, not two with a load between them that could have seen
+    another file (#3394 F1)."""
     mine = config.loop_ids_for_repo(repo)
     if len(mine) != 1:
         return None
-    seen = as_seen.read(mine[0])
+    path = config.config_dir() / f"{mine[0]}.json"
     try:
-        loop = config.load_id(mine[0])
-    except config.ConfigError:
+        config.load_id(mine[0])                   # the loader's own refusals; what it read is not used
+        seen = path.read_bytes()
+        loop = config.normalize(json.loads(seen), path)
+    except (OSError, ValueError, config.ConfigError):
         return None
-    if not seen or as_seen.read(mine[0]) != seen or loop["repo"].lower() != repo.lower():
+    if loop["id"] != mine[0] or loop["repo"].lower() != repo.lower():
         return None
     if not config.has_fixer(loop) or (loop.get("adjudicator") or {}).get("route"):
         return None
@@ -140,7 +147,7 @@ def offer(args, repo: str, redact, interactive: bool, settings=None,
           f"{fixer}, and has no adjudicator: when its verdict cap is spent it stops and tells "
           "you. An adjudicator needs no GitHub account. Its ruling comes to you and is kept in "
           "this host's ledger; nothing is posted on the pull request unless you name an "
-          f"account for that later (`hermes dk set --loop {lid} --adjudicator-login`).")
+          f"account for that later (`hermes dk set --loop {lid} --adjudicator-login LOGIN`).")
     if not _yes("Add an adjudicator to it?" if later else "Continue?"):
         if later:
             print("   Going on with one review, which changes nothing here.")
@@ -160,11 +167,21 @@ def offer(args, repo: str, redact, interactive: bool, settings=None,
     # command the person is shown: theirs is run on the loop as they then find it.
     code = setup_command._verb("set", f"--loop={lid}", f"--adjudicator-profile={profile}",
                                f"{as_seen.FLAG}={as_seen.digest(seen)}")
+    differs = _in_place(lid, seen, profile)
+    if code and not differs:
+        # `set` writes the config and the route as one change and installs the gate shims
+        # after it: a shim that fails leaves the adjudicator on and `set` exiting nonzero.
+        # Running `set` again would say "already on" and repair nothing.
+        print(f"\nThe adjudicator was added: the loop on {name} has it, as profile {profile}. "
+              f"But `set` did not finish (exit {code}), and what it said is above, with the "
+              "command that repairs it. Until that is done the adjudicator may not be able to "
+              f"run. Then check: `hermes dk doctor --loop {lid}`. Do not run `set` again for "
+              "this: it would find the adjudicator on and repair nothing.")
+        return code
     if code:
         print("\nThe adjudicator was not added; what `set` said is above. Nothing else was "
               f"changed. Again: `{_by_hand(lid, profile)}`")
         return code
-    differs = _in_place(lid, seen, profile)
     if differs:
         print(f"\nset finished, but the loop is not the one this step asked for: {differs}. "
               f"Nothing more was changed; see `hermes dk status --loop {lid}`.")

@@ -42,16 +42,75 @@ class Loop(tgs.Base):
             self.assertIsNone(start_finish.unfinished("acme/widgets"), "two loops for one repository")
         with mock.patch.object(config, "loop_ids_for_repo", return_value=[]):
             self.assertIsNone(start_finish.unfinished("acme/widgets"))
-        real = config.load_id
-
-        def written_meanwhile(loop_id):                 # the file changes while it is read
-            loop = real(loop_id)
-            self.file.write_bytes(self.shown + b" ")
-            return loop
-        with mock.patch.object(config, "load_id", side_effect=written_meanwhile):
-            self.assertIsNone(start_finish.unfinished("acme/widgets"))
         self.file.write_text("{not json")
         self.assertIsNone(start_finish.unfinished("acme/widgets"))
+
+    def test_the_loop_it_shows_is_parsed_from_the_bytes_it_binds_the_change_to(self):
+        # Review F1: the bytes for --if-config and the loop that was shown were two reads with a
+        # load between them. A file that was another only while it was loaded gave the wizard
+        # another loop to describe, and the digest of the first to authorize.
+        from unittest import mock
+        other = json.loads(self.shown)
+        other["seats"]["reviewer"]["profile"] = "different"
+        real = config.load_id
+
+        def sees_another(loop_id):
+            self.file.write_bytes(json.dumps(other).encode())      # another file, for this read only
+            try:
+                return real(loop_id)
+            finally:
+                self.file.write_bytes(self.shown)
+        with mock.patch.object(config, "load_id", side_effect=sees_another):
+            loop, seen = start_finish.unfinished("acme/widgets")
+        self.assertEqual(seen, self.shown)
+        shown = config.normalize(json.loads(self.shown), self.file)
+        self.assertEqual(config.seat_profile(loop, "reviewer"), config.seat_profile(shown, "reviewer"))
+        self.assertNotEqual(config.seat_profile(loop, "reviewer"), "different")
+        self.assertEqual(loop, shown)
+        # And a file that is another when it is read is that other loop, bytes and all.
+        self.file.write_bytes(json.dumps(other).encode())
+        loop, seen = start_finish.unfinished("acme/widgets")
+        self.assertEqual((config.seat_profile(loop, "reviewer"), seen), ("different", json.dumps(other).encode()))
+
+    def test_a_shim_that_fails_after_set_committed_is_said_as_added_and_not_finished(self):
+        # Review F2, through the real `set`: config and route are written, the shim install fails.
+        import argparse
+        import contextlib
+        import io
+        from unittest import mock
+        from diaktoros.cli import common as cli_common
+        args, out = argparse.Namespace(adjudicator_profile="arbiter"), io.StringIO()
+        with mock.patch.object(start_finish, "_yes", return_value=True), \
+                mock.patch.object(start_finish, "_profile", return_value="arbiter"), \
+                mock.patch.object(cli_common, "_install_shims", return_value=False), \
+                contextlib.redirect_stdout(out):
+            code = start_finish.offer(args, "acme/widgets", lambda text: text, True)
+        said = out.getvalue()
+        self.assertEqual(code, 1, said)
+        self.assertIn("adjudication on: profile arbiter, route widgets-breach written", said)   # set's own words
+        self.assertEqual(config.load_id("widgets")["adjudicator"]["profile"], "arbiter")
+        self.assertIn("The adjudicator was added: the loop on acme/widgets has it, as profile arbiter.", said)
+        self.assertIn("`set` did not finish (exit 1)", said)
+        self.assertNotIn("was not added", said)
+        self.assertNotIn("The adjudicator is in place", said)
+        # The retry the step used to print finds it on and repairs nothing, which is why it is not offered.
+        rc, again = self.run_cli(["set", "--loop", "widgets", "--adjudicator-profile", "arbiter"])
+        self.assertEqual(rc, 0, again)
+        self.assertIn("already on", again)
+
+    def test_the_real_set_with_everything_working_ends_in_place(self):
+        import argparse
+        import contextlib
+        import io
+        from unittest import mock
+        out = io.StringIO()
+        with mock.patch.object(start_finish, "_yes", return_value=True), \
+                mock.patch.object(start_finish, "_profile", return_value="arbiter"), \
+                contextlib.redirect_stdout(out):
+            code = start_finish.offer(argparse.Namespace(), "acme/widgets", lambda text: text, True)
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertIn("The adjudicator is in place", out.getvalue())
+        self.assertEqual(config.load_id("widgets")["adjudicator"]["profile"], "arbiter")
 
     def test_the_read_back_passes_what_a_real_set_wrote_and_nothing_else(self):
         rc, out = self.turn_on()

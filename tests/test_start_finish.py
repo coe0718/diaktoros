@@ -72,7 +72,7 @@ class Adds(Finish):
                      "reviews as profile default and fixes as profile fixer, and has no adjudicator",
                      "An adjudicator needs no GitHub account.",
                      "nothing is posted on the pull request unless you name an account for that "
-                     "later (`hermes dk set --loop widgets --adjudicator-login`)"):
+                     "later (`hermes dk set --loop widgets --adjudicator-login LOGIN`)"):
             self.assertIn(said, out)
             self.assertLess(told, out.index(said))
             self.assertLess(out.index(said), out.index("Step 4. Finish the loop"))
@@ -198,11 +198,29 @@ class Later(Finish):
 class Set(Finish):
     def test_a_set_that_fails_is_said_with_the_command_to_run_again(self):
         self.fails = "--adjudicator-profile=arbiter"
+        self.differs_finish = "its adjudicator runs as profile none, not arbiter"     # the loop has none
         code, out = self.start(typed=[*FIXED, "y", "arbiter", "y"])
         self.assertEqual(code, 1, out)
+        self.assertNotIn("The adjudicator was added", out)
         self.assertIn("The adjudicator was not added; what `set` said is above. Nothing else was "
                       "changed. Again: `hermes dk set --loop widgets --adjudicator-profile arbiter`", out)
         self.assertNotIn("--if-config", out)            # theirs runs on the loop as they find it
+        self.assertNotIn("The adjudicator is in place", out)
+
+    def test_a_set_that_exits_nonzero_with_the_adjudicator_in_place_is_not_called_not_added(self):
+        # Review F2: `set` writes the config and route, then installs shims; a shim that fails
+        # leaves the adjudicator on and `set` nonzero. The step said "not added" and offered a
+        # retry that finds it on and repairs nothing.
+        self.fails = "--adjudicator-profile=arbiter"                  # and the read-back finds it there
+        code, out = self.start(typed=[*FIXED, "y", "arbiter", "y"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("The adjudicator was added: the loop on acme/widgets has it, as profile arbiter. "
+                      "But `set` did not finish (exit 1), and what it said is above, with the command "
+                      "that repairs it.", out)
+        self.assertIn("Then check: `hermes dk doctor --loop widgets`.", out)
+        self.assertIn("Do not run `set` again for this", out)
+        self.assertNotIn("was not added", out)
+        self.assertNotIn("Again: `hermes dk set", out)
         self.assertNotIn("The adjudicator is in place", out)
 
     def test_a_loop_that_is_not_as_asked_after_set_is_said_and_not_called_done(self):

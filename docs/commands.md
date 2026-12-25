@@ -184,7 +184,7 @@ It goes one step at a time, asks only what the step in front of it needs, and of
    that you may decline. The first part, and the only one yet, is an adjudicator: when a pull
    request spends its verdict cap, a third profile rules, and the ruling comes to you. It needs
    no GitHub account; nothing is posted on the pull request unless you name an account for
-   that later (`set --adjudicator-login`). So it asks one thing, a Hermes profile, which may
+   that later (`set --adjudicator-login LOGIN`). So it asks one thing, a Hermes profile, which may
    not be the reviewer's or the fixer's, and which Hermes makes and gives a model if it is not
    there. It says what will change and asks; yes runs
    [`set --adjudicator-profile`](#set), bound to the loop you were shown the same way step 3's
