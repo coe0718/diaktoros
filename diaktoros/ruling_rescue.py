@@ -8,8 +8,8 @@ wrong for a verdict that is owed a ruling, so the sweep and ``unstick`` ask here
 """
 from __future__ import annotations
 
-from . import (config, escalate_pending, findings, gate, repeat_findings, util, watch_health,
-               watch_mode)
+from . import (config, escalate_pending, findings, gate, repeat_findings, unchecked, util,
+               watch_health, watch_mode)
 from .util import log
 
 
@@ -32,6 +32,9 @@ def park(loop: dict, st, number: int, head: str, rounds: int, by: str, why: str,
 def owed(loop: dict, st, number: int, head: str, review: dict) -> tuple | None:
     """``park``'s last arguments, ``(by, why, parked)``, when the change request ``review`` goes to
     a ruling instead of to a fix or back to its author, else None."""
+    ids = unchecked.only(st.findings_get(number), review.get("body"), review.get("id"))
+    if ids:
+        return gate.UNCHECKED_ESCALATION, unchecked.reason(ids), None
     at = str(review.get("commit_id") or head)          # its own head: a base merge is no fix
     due = repeat_findings.due(loop, findings.including(st.findings_get(number), review, at), at)
     return (gate.REPEAT_ESCALATION, repeat_findings.reason(due),

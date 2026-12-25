@@ -582,6 +582,23 @@ class CapSites(Base):
                                       side_effect=lambda loop, st, n, h, r: r), \
                     mock.patch.object(merge_only, "undecided", return_value=False):
                 self.assertEqual(watch_conflicts.fix_owed(self.loop, st, 7, NEXT), want)
+    def test_a_conflict_turn_does_not_wait_for_a_fix_nobody_owes(self):
+        """A verdict that leaves open only what could not be checked is a ruling's to answer, with
+        no marker at the head too, below the cap and at it (#3398)."""
+        from diaktoros import merge_only, transition, watch_conflicts
+        st = SimpleNamespace(breach_get=lambda n: {}, findings_get=lambda n: {})
+        claim = "F1 [unchecked]: src/a.py:3: x. Missing: y. Looked: z\n"
+        for body, want in ((claim, ""), (claim + "F2: src/a.py:9: leak\n",
+                                         "its changes-requested verdict is not answered yet")):
+            for cap in (3, 4):
+                reviews = [{**r, "body": body} for r in changes(3, NEXT)]
+                with self.subTest(body=body, cap=cap), self.capped(cap), \
+                        mock.patch.object(gh, "reviews", return_value=reviews), \
+                        mock.patch.object(transition, "effective_reviews",
+                                          side_effect=lambda loop, st, n, h, r: r), \
+                        mock.patch.object(merge_only, "undecided", return_value=False):
+                    self.assertEqual(watch_conflicts.fix_owed(self.loop, st, 7, NEXT),
+                                     want if cap == 4 else "")
 
     def test_ready_counts_against_the_raised_cap(self):
         from diaktoros import ready

@@ -165,7 +165,13 @@ class TheGateDecides(delivery.Base):
 
     def test_an_own_work_ruling_whose_breach_parked_nothing_is_tried_again(self):
         self.unparked_then_parked(verdict("F1: needs a PR first: #7 must land before this can\n"),
-                                  "finding cites the PR's own work, but the breach was stale")
+                                  "cannot deliver the PR's own work, but the breach was stale")
+
+    def test_an_unchecked_ruling_whose_breach_parked_nothing_is_tried_again(self):       # #3398
+        self.unparked_then_parked(
+            verdict("F1 [unchecked]: a.py:3: it scans. Missing: a scan. Looked: CI\n"),
+            "could not check F1, and nothing else it raised is open: there is no defect for the "
+            "author to fix, but the breach was stale")
 
     def test_a_cap_whose_breach_parked_nothing_is_tried_again(self):
         with mock.patch.object(gate_fixer.ruled_round, "cap", return_value=1):
