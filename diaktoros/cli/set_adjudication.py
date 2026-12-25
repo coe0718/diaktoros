@@ -54,6 +54,9 @@ def unbound(args) -> str:
     return ""
 
 
+FLAGS = ("adjudicator_profile", "adjudicator_route", "adjudicator")    # an adjudication change
+
+
 def host_held(change) -> int:
     """``change()``, under the host's install lock. ``uninstall`` holds that lock for the whole
     of its run, and so do ``init`` and ``backup``; it takes neither the rebind nor the config
