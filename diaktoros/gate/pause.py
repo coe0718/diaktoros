@@ -46,13 +46,15 @@ def refund_deferred(ledger, key: str, entry: dict, began: float) -> dict:
     after the re-drive was claimed, #1053 review round 2, F3) did not run the gate: the re-drive
     it was claimed with is given back, so the cap counts only gate runs. The sweep owns the
     entry's claim, so no other sweep writes it meanwhile. Returns the entry as it now stands.
+    So is one whose gate dropped the event or found a token refused (``refused.spent_nothing``).
 
     The gate records a deferral in the host's fallback ledger, not the loop's (round 3, F3), so
     that copy is looked for there too. Found, it is resolved as a duplicate of this entry, which
     keeps the payload and is re-driven later; one another sweep already resolved so counts."""
     if not int(entry.get("redrives") or 0) or entry.get("resolved"):
         return entry
-    if not _deferred_since(entry, began) and not _deferred_elsewhere(ledger, key, began):
+    from .refused import spent_nothing
+    if not spent_nothing(entry, began) and not _deferred_since(entry, began) and not _deferred_elsewhere(ledger, key, began):
         return entry
     try:
         ledger.update(key, {"redrives": int(entry["redrives"]) - 1})
