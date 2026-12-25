@@ -38,7 +38,8 @@ _ATTR = r"""(?:\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?
 TAG = re.compile(rf"<!--|-->|<[A-Za-z][A-Za-z0-9-]*{_ATTR}*\s*/?>|</[A-Za-z][A-Za-z0-9-]*\s*>")
 
 ITEM = re.compile(r"^([ \t]*)([-*+]|\d{1,9}[.)])(?:([ \t]+)\S|[ \t]*$)")
-# What ends an open list though it is no block of its own here: a heading, a break, a quote (#3413).
+# A heading, a thematic break (``- - -`` too: no list item) or a quote: each ends the list and the
+# paragraph before it (#3413), and the first two are a whole block, so no text runs on from them.
 BREAK = re.compile(r"^[ \t]*(?:#{1,6}(?:[ \t]|$)|>|([-*_])[ \t]*(?:\1[ \t]*){2,}$)")
 FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
 _BLOCK_TAGS = ("address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|"
@@ -80,6 +81,19 @@ def code_line(found, at: int, cols: list[int]) -> bool:
     or more columns past the content column of the deepest open item it sits in, 0 outside a list
     (ninth review on #2573: ``    - command --help`` after prose read as an unmarked item)."""
     return bool(found) and at - max((c for c in cols if c <= at), default=0) >= 4
+
+
+def rule_of(line: str, at: int, cols: list[int]):
+    """The match of a line at column ``at`` that ends the open list and the paragraph before it
+    (``BREAK``), or None; four or more columns past its item's content it is code or text."""
+    return None if at - max((c for c in cols if c <= at), default=0) > 3 else BREAK.match(line)
+
+
+def item_of(line: str, at: int, cols: list[int]):
+    """The match of a line at column ``at`` that is a list item, or None: ``- - -`` is a thematic
+    break (review of #3414, F1), and a marker too deep is code (``code_line``)."""
+    found = ITEM.match(line)
+    return None if code_line(found, at, cols) or rule_of(line, at, cols) else found
 
 
 def kind(found) -> str:
@@ -188,7 +202,7 @@ def unfenced(lines: list[str], blocks: bool = False) -> list[str]:
     With ``blocks``, for a reader of the blocks alone (``findings``): the lines left keep their
     inline HTML, a fence may open on a list marker's line, and the opening line of a block that
     never closes (``_closing``; one in a list ends with its item) is text."""
-    out, fence, cols, kinds, blank, html, para = [], None, [], [], False, None, []
+    out, fence, cols, kinds, html, para = [], None, [], [], None, []
     closes = _closing(lines) if blocks else None
 
     def flush():                          # the paragraph so far, read inline as one text
@@ -220,33 +234,30 @@ def unfenced(lines: list[str], blocks: bool = False) -> list[str]:
         if not line.strip():
             flush()
             out.append(line)
-            blank = True
             continue
-        item, found, opener = ITEM.match(line), fence_of(line), html_end(line.lstrip(), para)
-        item = None if code_line(item, at, cols) else item
-        # A fence or comment line too deep for its item is text: it ends no paragraph and closes
-        # no item (sixteenth review).
+        item, rule = item_of(line, at, cols), rule_of(line, at, cols)
+        found, opener = fence_of(line), html_end(line.lstrip(), para)
+        # A fence or comment line too deep for its item is text: it ends nothing (sixteenth review).
         base = max((c for c in cols if c <= at), default=0)
         deep = at - base > 3
-        found = None if deep else found
-        opener = None if deep else opener
+        found, opener = (None, None) if deep else (found, opener)
         if closes and base == 0:
             found = found if found and closes(len(out), found) else None
             opener = opener if opener and closes(len(out), opener) else None
         if deep and not para and not item:        # indented code: blanked, as fenced code is
-            blank = False
             out.append("")
             continue
         if item and para and not interrupts(item, at, cols, kinds):   # the paragraph's text
             item, line = None, " " * max(at, cols[-1] if cols else 0) + line.lstrip()
-        rule = not deep and BREAK.match(line)
-        if item or found or opener or blank or ended or rule:   # none is a lazy continuation
+        # Text goes on lazily only from an open paragraph: a blank line, a heading or a block
+        # that closed leaves none.
+        if item or found or opener or ended or rule or not para:
             while cols and at < cols[-1]:
                 cols.pop()
                 kinds.pop()
-        if item or found or opener or ended:   # a new block: its own paragraph
+        if item or found or opener or ended or rule:   # a new block: its own paragraph
             flush()
-        blank, col = False, cols[-1] if cols else 0
+        col = cols[-1] if cols else 0
         if opener:                                 # a comment is hidden; other HTML is RAW
             end, comment = opener[0], line.lstrip().startswith("<!--")
             shut = shut_by(line, end)
@@ -267,5 +278,7 @@ def unfenced(lines: list[str], blocks: bool = False) -> list[str]:
                 continue
         out.append(line)
         para.append(line)
+        if rule and not line.lstrip().startswith(">"):
+            flush()
     flush()
     return out

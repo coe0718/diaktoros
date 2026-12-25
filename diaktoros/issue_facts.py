@@ -428,9 +428,10 @@ def _top_items(lines: list[str]) -> list[str]:
         if not line.strip():
             blank = True
             continue
-        found, indent = md_fences.ITEM.match(line), md_fences.indent(line)
-        found = None if md_fences.code_line(found, indent, open_items) else found   # code (F9)
-        if found or blank:
+        indent = md_fences.indent(line)
+        found = md_fences.item_of(line, indent, open_items)       # no code (F9), no ``- - -``
+        rule = md_fences.rule_of(line, indent, open_items)
+        if found or blank or rule:
             while open_items and indent < open_items[-1]:
                 open_items.pop()
         if empty and not found and not blank and open_items and indent >= open_items[-1]:
@@ -441,7 +442,7 @@ def _top_items(lines: list[str]) -> list[str]:
                 empty = found.group(3) is None
                 out += [] if empty else [line]
             open_items.append(md_fences.item_col(found))
-        blank = False
+        blank = bool(rule) and not line.lstrip().startswith(">")  # no text runs on from it
     return out
 
 
