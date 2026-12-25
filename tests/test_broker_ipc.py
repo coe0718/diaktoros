@@ -244,6 +244,26 @@ class BrokerIPCTests(BrokerIPCBase):
         self.assertEqual(got["F1"]["rounds"][-1]["text"], f"it prints\n{output}\nand leaks")
         self.assertEqual(got["F3"]["rounds"][-1]["text"], f": src/a.py:3: new\n{left}\n{output}")
 
+    def test_a_finding_between_blocks_after_a_list_and_a_heading_is_recorded(self):
+        """A heading, a break or a quote ends a list, so the indented fence after it is in none and
+        its flush-left line closes it (#3413)."""
+        from diaktoros import ci, findings, state as state_mod
+        files = [{"filename": "a.py", "patch": "@@ -1,1 +1,5 @@\n+x"}]
+        for number, ends in enumerate(("## More", "---", "> quoted"), 7):
+            with self.subTest(ends), mock.patch.object(findings, "changed_files", return_value={"a.py"}), \
+                    mock.patch.object(gh, "pr_files_read", return_value=(files, "")), \
+                    mock.patch.object(gh, "issue_comments_read", return_value=([], "")), \
+                    mock.patch.object(ci, "read", return_value=ci.CIState()):
+                body = (f"- F1: a.py:3: leak\n{ends}\n   ```\n   out\n```\nF2: a.py:4: second\n"
+                        "```\nout\n```\nF3: a.py:5: third\nNot verified: nothing\n")
+                self.assertEqual([fid for fid, _, _ in findings.parse(body)], ["F1", "F2", "F3"])
+                if number == 7:                    # the enforcing path, once
+                    sent = self.send(self.start(), {
+                        "operation": "review", "verdict": "REQUEST_CHANGES", "body": body})
+                    self.assertTrue(sent["ok"], sent)
+                    self.assertEqual(sorted(state_mod.state_for(self.loop).findings_get(7)["findings"]),
+                                     ["F1", "F2", "F3"])
+
     def test_a_restated_finding_that_was_answered_must_deal_with_the_answer_through_the_broker(self):
         # #703: the enforcing entry point. Removing the call in findings.check turns this red.
         import time

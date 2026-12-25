@@ -222,8 +222,9 @@ class Rescue(tfr.SweepQueuesIt):
                               "it ends", out["lines"][0])
                 self.assertEqual((out["code"], self.st.breach_get(7)), (1, {}))
                 self.st.inflight(f"fix:7:{fg.HEAD}", record=True)
-                self.assertIn("once the fixer turn at this head ends, the next armed watchdog sweep",
-                              self.explained()["next"]["action"])
+                action = self.explained()["next"]["action"]
+                self.assertIn("once the fixer turn at this head ends, the next armed watchdog sweep", action)
+                self.assertTrue(action.endswith("--pr 7` does"), action)        # not "now" (#3412)
                 self.st.inflight_clear(f"fix:7:{fg.HEAD}")
 
     def test_an_operators_pending_ask_hides_no_reason_at_the_cap(self):

@@ -38,6 +38,8 @@ _ATTR = r"""(?:\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?
 TAG = re.compile(rf"<!--|-->|<[A-Za-z][A-Za-z0-9-]*{_ATTR}*\s*/?>|</[A-Za-z][A-Za-z0-9-]*\s*>")
 
 ITEM = re.compile(r"^([ \t]*)([-*+]|\d{1,9}[.)])(?:([ \t]+)\S|[ \t]*$)")
+# What ends an open list though it is no block of its own here: a heading, a break, a quote (#3413).
+BREAK = re.compile(r"^[ \t]*(?:#{1,6}(?:[ \t]|$)|>|([-*_])[ \t]*(?:\1[ \t]*){2,}$)")
 FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
 _BLOCK_TAGS = ("address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|"
                "dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|"
@@ -237,7 +239,8 @@ def unfenced(lines: list[str], blocks: bool = False) -> list[str]:
             continue
         if item and para and not interrupts(item, at, cols, kinds):   # the paragraph's text
             item, line = None, " " * max(at, cols[-1] if cols else 0) + line.lstrip()
-        if item or found or opener or blank or ended:   # neither is a lazy continuation
+        rule = not deep and BREAK.match(line)
+        if item or found or opener or blank or ended or rule:   # none is a lazy continuation
             while cols and at < cols[-1]:
                 cols.pop()
                 kinds.pop()
