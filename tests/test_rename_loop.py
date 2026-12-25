@@ -383,6 +383,23 @@ class Rename(fg.Base):
                                                     admin_token="admin"))
         return rc, out.getvalue()
 
+    def test_no_uninstall_begins_while_the_rename_writes_the_loop(self):
+        # #3407: `migrate` holds the host's install lock, the one `uninstall` runs inside. A
+        # second process asks for it at the write of the renamed config, and again afterwards.
+        import test_set_if_config as lock
+        real, said = cli_common._write_config, []
+
+        def then_an_uninstall_tries(*args, **kwargs):
+            said.append(lock.other("pass").communicate(timeout=30)[0])
+            return real(*args, **kwargs)
+        with mock.patch.object(cli_common, "_write_config", side_effect=then_an_uninstall_tries):
+            rc, out = self.migrate()
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(said, "the rename wrote no config")
+        self.assertEqual(set(said), {"busy\n"}, "an uninstall began inside the migration's write")
+        self.assertTrue((config.config_dir() / "two.json").is_file())
+        self.assertEqual(lock.other("pass").communicate(timeout=30)[0], "held\n")
+
     def test_a_proven_rename_moves_everything_and_a_rerun_is_quiet(self):
         rc, out = self.migrate()
         self.assertEqual(rc, 0, out)

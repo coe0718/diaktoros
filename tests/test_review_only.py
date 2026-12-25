@@ -106,8 +106,8 @@ class DocsMatchTheCap(unittest.TestCase):
 
     # The code comments that state the same rule (#1464): where each starts, and the file.
     COMMENTS = (("scripts/gate_fixer.py", "the fixer never touches a review-only author's PR"),
-                ("scripts/gate_reviewer.py", "spends no fixer rounds and is never adjudicated"),
-                ("scripts/watchdog.py", "A review-only PR has no fixer and no adjudication"))
+                ("scripts/gate_reviewer.py", "spends no fixer rounds and gets no ruling at a cap"),
+                ("scripts/watchdog.py", "A review-only PR has no fixer and gets no ruling at a cap"))
 
     def test_review_only_code_comments_name_the_cap(self):
         root = pathlib.Path(__file__).resolve().parent.parent

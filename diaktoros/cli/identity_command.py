@@ -12,9 +12,11 @@ from .. import (
 )
 from . import as_seen
 from . import common as cli_common
+from . import host_lock
 from ..config import settings_form
 
 
+@host_lock.exclusive
 def cmd_fixer_push(args) -> int:
     """Change only this repository's unattended push permission by explicit operator action."""
     try:
@@ -195,6 +197,7 @@ def _no_such_identity(loop: dict, seat: str) -> bool:
     return False
 
 
+@host_lock.exclusive
 def cmd_identity(args) -> int:
     """Move one identity of a loop to a GitHub App, or back to a PAT (#1163 step 6).
 

@@ -13,6 +13,8 @@ hermes plugins install diaktoros
 GH_TOKEN=... hermes dk try --repo "<owner>/<repository>" --pr <number>
 ```
 
+Hermes scans a plugin before it installs it. For Diaktoros, expect the verdict `caution` and one question when you install from the Git URL, or from a catalog entry that has not been reviewed at this release yet; answer yes, or pass `--force`. The findings behind it are true and few: the plugin drives a sandbox, so its self-test tries to read protected host paths from inside to prove it cannot, and it prints the root command that turns user namespaces on. Each one is listed with its reason in [`catalog/scan-reviewed.json`](catalog/scan-reviewed.json), and CI checks that list against Hermes's scanner on every change.
+
 It runs the reviewer once, in the sandbox, on any open pull request the token can read, and prints the review it would post. Nothing is posted and nothing is installed. It spends one reviewer turn of the profile's model. A run on a fork's pull request, trimmed:
 
 ```text

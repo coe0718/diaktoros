@@ -16,6 +16,7 @@ from .. import (
 from ..gate import shims as gate_shims
 from ..doctor import hook_checks, seat_checks
 from . import common as cli_common
+from . import host_lock
 from . import route_sync
 from ..config import credentials, lists
 
@@ -165,6 +166,12 @@ def _install_route(updated: dict, name: str, path) -> bool:
     return True
 
 
+def _shows(args) -> bool:
+    """A ``triage`` run that changes nothing: a dry run, or no flag at all."""
+    return bool(args.dry_run) or not (args.enable or args.disable or _triage_change_flags(args))
+
+
+@host_lock.exclusive(reads=_shows)
 def cmd_triage(args) -> int:
     """Turn issue triage (#213) on or off for one loop, or show it.
 

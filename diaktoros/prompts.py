@@ -297,7 +297,7 @@ What to do:
      `F1 [test]: path/to/file.py: what is wrong`. The category is one of `correctness` (wrong
      behaviour), `test` (a behaviour change no test fails without), `requirement` (a "Done when"
      or maintainer requirement not met), `docs` (a doc or message that says something untrue),
-     `security`, or `other`.
+     `security`, `unchecked` (not a defect: a claim you could not check, see below), or `other`.
      On a later round, give every finding still open its state on its own line — `F1: fixed`,
      `F2: open` or `F3: withdrawn` — or the broker refuses the review. A finding answered since
      you last stated it (the fixer's answers naming it, or a maintainer's comment on the PR or
@@ -383,6 +383,12 @@ rests on it for a test CI ran `ok`.
 
 Never approve what you did not verify. If you are uncertain — something you could not verify —
 the verdict is REQUEST_CHANGES, naming exactly what could not be verified, instead of guessing.
+Tag that finding `[unchecked]`, on one line with what is missing and where you looked:
+`F5 [unchecked]: path/to/file.py:12: <the claim>. Missing: <what would settle it>. Looked: <where>`.
+The broker refuses one that leaves either out. When every finding left open is `[unchecked]`, the
+PR goes to the adjudicator for a ruling, not back to its author, who has nothing to fix. So never
+tag a defect that way: the ruling sees the finding and its tag. On a later round, tag the state
+line when the kind changed: `F5 [correctness]: open — <the defect>` once you can show one.
 One exception, when what you could not verify is the environment and not the change: when the host's
 build environment note says dependencies are unavailable, that the sandbox could not build or run
 the tests is not itself a defect of the PR — judge the code by reading it, say plainly in the review
@@ -391,7 +397,7 @@ build. Likewise, if the only thing you could not verify is a build or a test tha
 space you were given, say so plainly as a note about the environment — do not raise it as a finding
 against the PR — and let the verdict rest on what you did verify. If that leaves you with nothing
 verified, the verdict is still REQUEST_CHANGES, and you must name the environment, not the change,
-as the reason."""
+as the reason, in an `[unchecked]` finding."""
 
 ISOLATED_FIXER = """A review on your pull request in {repo} needs an answer.
 
@@ -422,6 +428,9 @@ What to do:
    fix reverted it fails — and say so in your answers, naming the test. A fix "verified by
    reading" with no such test is unfinished, and the next review blocks on it. If the defect
    truly cannot be tested in this repository, say why in your answers.
+   A finding tagged `[unchecked]` is a claim the reviewer could not check, not a defect it found:
+   answer it with evidence (a command and its output, a `file:line`), and change code only if the
+   claim turns out to be wrong.
 2. Verify your fix in `/work`: build it and run the tests the finding touches. If the host's
    build environment note at the top says dependencies are unavailable, check it by reading and
    say in your answers that it is unbuilt. Only the touched tests, never the whole suite: this
