@@ -173,6 +173,9 @@ class Gate(te.Base):
             with self.subTest(opened):
                 body = f"F1: a.py:3: dup\n{opened}\noutput\nF2: a.py:9: leak\n"
                 self.assertEqual([fid for fid, _, _ in findings.parse(body)], ["F1", "F2"])
+        for body in ("F1: a.py:3: prints <!-- a mark\nF2: a.py:9: leak\n\nNot verified: x\n",
+                     "F1: a.py:3: prints <b\nF2: a.py:9: x>\n\nNot verified: x\n"):     # nor within a line
+            self.assertEqual([fid for fid, _, _ in findings.parse(body)], ["F1", "F2"])
 
     def test_the_brief_has_what_a_second_review_of_a_head_says(self):
         rounds = (*TWICE, (HEAD, "F1: open — two modules alike\n"))

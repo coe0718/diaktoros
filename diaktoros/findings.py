@@ -48,7 +48,9 @@ def _shown(body: str) -> list[str]:
     """The body's lines as Markdown shows them (``md_fences.unfenced``: code is ""), or as they are
     when a fence or comment never closes: nothing then tells where the review's own text goes on."""
     lines = body.splitlines()
-    *shown, last = md_fences.unfenced([*lines, "."])
+    # Inside a line a ``<`` is text here: a tag or comment it opens could hide the lines after it.
+    *shown, last = md_fences.unfenced([*(line if line.lstrip().startswith("<") else line.replace("<", "‹")
+                                         for line in lines), "."])
     return shown if last else lines
 
 
