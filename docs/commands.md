@@ -206,6 +206,11 @@ It goes one step at a time, asks only what the step in front of it needs, and of
    finds no loop there that only reviews, it looks for one that has a fixer and lacks the part,
    shows it and asks. Yes goes straight to that part; no goes on with step 1.
 
+   A no to a part is remembered for that loop, and the part is not offered to it again. To be
+   asked again, give the part's flag (`--adjudicator-profile`, or any `--triage-` flag). The no
+   is kept in a file of Diaktoros's own under the Hermes home, not in the loop's config, and
+   `uninstall` removes it with the loop.
+
 The whole loop all at once, with webhooks, is [`setup`](#setup) itself. The wizard does not
 install it; webhooks are to follow as a further part of step 4.
 

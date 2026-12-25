@@ -24,7 +24,7 @@ import json
 import shlex
 
 from .. import config, seat_model, wizard_steps
-from . import as_seen, start_fix_paused, start_profile
+from . import as_seen, start_declined, start_fix_paused, start_profile
 from .start_review import _yes
 from .try_output import _line
 
@@ -179,7 +179,27 @@ def offer(args, repo: str, redact, interactive: bool, settings=None,
     if code:
         return code
     more = start_finish_triage.offer(args, repo, redact, interactive, settings, later)
+    if code is None and more is None and getattr(args, "dk_declined", False):
+        print("   Going on with one review, which changes nothing here.")
     return code if more is None else more
+
+
+def kept_no(args, loop: dict, part: str, asks, later: bool) -> bool:
+    """Whether ``part`` is left unoffered on this later run because of a no kept for this loop
+    (``start_declined``). One of the part's flags given is asking for it: it is offered, and
+    the kept no is dropped."""
+    if any(getattr(args, ask.key, "") for ask in asks):
+        start_declined.asked(loop, part)
+        return False
+    return later and start_declined.has(loop, part)
+
+
+def declined(args, loop: dict, part: str, what: str, ask) -> None:
+    """A no to a part on a later run: kept, and said with the way to be asked again."""
+    start_declined.said_no(loop, part)
+    args.dk_declined = True
+    print(f"   Kept: this loop is not offered {what} again. To be asked: `hermes dk start "
+          f"{ask.flag} PROFILE`.")
 
 
 def _adjudicator(args, repo: str, redact, interactive: bool, settings=None,
@@ -194,6 +214,8 @@ def _adjudicator(args, repo: str, redact, interactive: bool, settings=None,
     if not found:
         return None
     loop, seen = found
+    if kept_no(args, loop, "adjudicator", STEP.asks, later):
+        return None
     lid, name = loop["id"], _line(redact, loop["repo"])
     reviewer, fixer = config.seat_profile(loop, "reviewer"), config.seat_profile(loop, "fixer")
     print(f"\nThe next step is \"{STEP.title}\": {STEP.result}.\nIt needs {STEP.needs}.")
@@ -203,10 +225,8 @@ def _adjudicator(args, repo: str, redact, interactive: bool, settings=None,
           "this host's ledger; nothing is posted on the pull request unless you name an "
           f"account for that later (`hermes dk set --loop {lid} --adjudicator-login LOGIN`).")
     if not _yes("Add an adjudicator to it?" if later else "Continue?"):
-        if later:
-            print("   Going on with one review, which changes nothing here.")
-            return None
-        return _stop(lid)
+        return declined(args, loop, "adjudicator", "an adjudicator", _PROFILE) if later else (
+            start_declined.said_no(loop, "adjudicator") or _stop(lid))
     print(f"\nStep 4. {STEP.title}")
     profile = _profile(args, {reviewer: "the reviewer's", fixer: "the fixer's"}, settings, lid)
     if not profile:

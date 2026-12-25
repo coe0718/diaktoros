@@ -17,7 +17,7 @@ import test_gate_shims as tgs  # noqa: E402
 import test_start_finish as fin  # noqa: E402
 import commands_doc  # noqa: E402
 from diaktoros import config, wizard_finish, wizard_steps  # noqa: E402
-from diaktoros.cli import as_seen, start_finish, start_finish_triage  # noqa: E402
+from diaktoros.cli import as_seen, start_declined, start_finish, start_finish_triage  # noqa: E402
 
 FIXED, GO = fin.FIXED, fin.GO
 MORE, ON = "Label new issues too? [y/N]:", "Turn issue triage on? [y/N]:"
@@ -178,6 +178,36 @@ class Later(Triage):
         self.assertEqual((code, self.setups), (0, []), out)
         self.assertEqual(self.asked()[1:3], [fin.LATER, MORE])
         self.assertIn("== the review it would post:", out)
+        going = "Going on with one review, which changes nothing here."
+        self.assertEqual(out.count(going), 1)
+        self.assertLess(out.index("Another part of"), out.index(going))     # after both, not between
+        self.prompts.clear()                            # and neither is asked the next time
+        code, out = self.start(typed=["acme/widgets", fin.fix.TOKEN, "7", "n"])
+        self.assertEqual((code, self.setups), (0, []), out)
+        self.assertEqual(self.asked()[1], fin.fix.review.base.TOKEN_Q)
+        self.assertNotIn("Another part of", out)
+
+    def test_a_no_is_remembered_for_this_part_alone_and_a_flag_asks_again(self):
+        loop = self.found[0]
+        code, out = self.start(typed=["acme/widgets", "n", fin.fix.TOKEN, "7", "n"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("   Kept: this loop is not offered labels on new issues again. To be asked: "
+                      "`hermes dk start --triage-profile PROFILE`.\n", out)
+        self.assertEqual((start_declined.has(loop, "triage"), start_declined.has(loop, "adjudicator")),
+                         (True, False))
+        self.prompts.clear()
+        code, out = self.start("--triage-labels", "bug", typed=["acme/widgets", "y", "default", "owner", "y"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.setups, [self.turned_on(authors=("owner",), labels="bug")])
+        self.assertFalse(start_declined.has(loop, "triage"))
+
+    def test_a_no_on_the_steps_own_run_is_kept_too(self):
+        self.here, self.adjudicated = False, False
+        code, out = self.start(typed=[*FIXED, "n", "n"])
+        self.assertEqual(code, 0, out)
+        loop = self.found[0]
+        self.assertEqual((start_declined.has(loop, "adjudicator"), start_declined.has(loop, "triage")),
+                         (True, True))
 
 
 class Verb(Triage):

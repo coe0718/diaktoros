@@ -23,7 +23,7 @@ import json
 import shlex
 
 from .. import config, triage_sweep, wizard_finish, wizard_steps
-from . import as_seen, start_finish, start_fix_paused
+from . import as_seen, start_declined, start_finish, start_fix_paused
 from .start_review import _yes
 from .try_output import _line
 
@@ -115,6 +115,8 @@ def offer(args, repo: str, redact, interactive: bool, settings=None,
     if not found:
         return None
     loop, seen = found
+    if start_finish.kept_no(args, loop, "triage", STEP.asks, later):
+        return None
     lid, name = loop["id"], _line(redact, loop["repo"])
     reviewer, account = config.seat_profile(loop, "reviewer"), loop["seats"]["reviewer"]["login"]
     wait = int(triage_sweep.GRACE_S // 60)
@@ -127,7 +129,8 @@ def offer(args, repo: str, redact, interactive: bool, settings=None,
           f"so an issue is picked up by its sweep once it is about {wait} minutes old, not at "
           "once.")
     if not _yes("Label new issues too?"):
-        return None if later else _stop(lid)
+        return start_finish.declined(args, loop, "triage", "labels on new issues", _PROFILE) \
+            if later else (start_declined.said_no(loop, "triage") or _stop(lid))
     print(f"\n{STEP.title}")
     print(f"   The profile may be one the loop already uses, such as {reviewer}.")
     profile = start_finish._profile(args, {}, settings, lid, _PROFILE, "triage", _by_hand)
