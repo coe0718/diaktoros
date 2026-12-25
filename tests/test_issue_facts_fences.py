@@ -71,7 +71,7 @@ class Fences(Mocked):
         """Review of #3434: after any other quote the line is the item's own text."""
         shut = (">", "> # title", "> ---", "> text\n  >", "> text\n  > ===", "> ```\n  > code",
                 "> ```\n  > code\n  > ```", ">     code", "> -", "> - # title", "> > # title",
-                "> - ```\n  >   code")
+                "> - ```\n  >   code", "> [a]: /url", "> [a]:\n  > /url", "> [a]: /url\n  > 'title'", "> <?php\n  > code")
         for quote, own in (*((q, True) for q in shut), ("> text", False), ("> - text", False),
                            ("> > text", False), ("> # title\n  > text", False)):
             with self.subTest(quote):

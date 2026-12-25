@@ -287,16 +287,16 @@ def unfenced(lines: list[str], blocks: bool = False) -> list[str]:
 def runs_on(quote: list[str]) -> bool:
     """Whether a line of text after ``quote``, a block quote's lines, is lazily the quote's own
     (review of #3434): only when a paragraph is open there, so not after an empty line, a heading,
-    a break, code, HTML or an empty item. A doubtful one is not (lines of unlike depth, a deep
-    last line), so its reader counts the line."""
+    a break, code, HTML or an empty item. A doubtful one is not (a link's definition, ``[a]: /url``,
+    lines of unlike depth, a deep last line), so its reader counts the line."""
     marks = [re.match(r"[ \t]*(?:> {0,3}(?=>))*> ?", line).group() for line in quote]
-    if RAW in "".join(quote) or len({mark.count(">") for mark in marks}) > 1:
+    if RAW in "".join(quote) or "]:" in "".join(quote) or len({mark.count(">") for mark in marks}) > 1:
         return False
     inner = [line[len(mark):] for line, mark in zip(quote, marks, strict=True)]
     for last in (unfenced(inner)[-1], unfenced(inner, blocks=True)[-1]):   # a fence closed, or not
         while found := ITEM.match(last):
             last = last[found.end(2):]
-        if indent(last) > 3 or not last.strip(" \t=-") or BREAK.match(last) or fence_of(last) \
+        if RAW in last or indent(last) > 3 or not last.strip(" \t=-") or BREAK.match(last) or fence_of(last) \
                 or html_end(last.lstrip(), []):
             return False
     return True
