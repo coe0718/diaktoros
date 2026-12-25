@@ -180,8 +180,24 @@ It goes one step at a time, asks only what the step in front of it needs, and of
    installs over a loop that is there, and changes one only after showing it and a yes.
    It looks only when the repository has that one loop here: with two, what it says to run
    (after a no to Hermes's profile commands too) is `setup --add-fixer`, not the wizard again.
-4. **Install a loop.** The whole loop, with a fixer and webhooks, is `setup` itself. It is
-   not offered by the wizard.
+4. **Finish the loop.** Offered once step 3 has put the fixer in place, in the same run. It is
+   what the whole loop has that a loop from steps 2 and 3 does not, each part its own question
+   that you may decline. The first part, and the only one yet, is an adjudicator: when a pull
+   request spends its verdict cap, a third profile rules, and the ruling comes to you. It needs
+   no GitHub account; nothing is posted on the pull request unless you name an account for
+   that later (`set --adjudicator-login LOGIN`). So it asks one thing, a Hermes profile, which may
+   not be the reviewer's or the fixer's, and which Hermes makes and gives a model if it is not
+   there. It says what will change and asks; yes runs
+   [`set --adjudicator-profile`](#set), bound to the loop you were shown the same way step 3's
+   changes are (`--if-config`), and then reads the loop back. No is a normal ending: the loop
+   is complete without it.
+
+   On a later run it is offered again: once `hermes dk start` knows the repository, and finds
+   no loop there that only reviews, it looks for one that has a fixer and no adjudicator, shows
+   it and asks. Yes goes straight to this step; no goes on with step 1.
+
+The whole loop all at once, with webhooks, is [`setup`](#setup) itself. The wizard does not
+install it; triage and webhooks are to follow as further parts of step 4.
 
 <!-- flags:start -->
 | flag | value | default | what it does |
@@ -194,6 +210,7 @@ It goes one step at a time, asks only what the step in front of it needs, and of
 | `--review-only` | `REVIEW_ONLY` |  | asked with the first token's account as the answer to take: your own pull requests |
 | `--fixer-token` | `FIXER_TOKEN` |  | not the reader's or the reviewer's account. It needs write access to the repository, and the loop fixes the pull requests this account opens. As a flag it is a file holding the token, never the token itself |
 | `--fixer-profile` | `FIXER_PROFILE` |  | not the reviewer's: the two seats may not share one. One that is there, or a new name: Hermes is then asked to create it and choose its model |
+| `--adjudicator-profile` | `ADJUDICATOR_PROFILE` |  | not the reviewer's or the fixer's: it rules between them. One that is there, or a new name: Hermes is then asked to create it and choose its model |
 | `--yes` |  |  | ask nothing: take the flags as the answers, and stop after the review |
 <!-- /flags -->
 
@@ -1302,6 +1319,7 @@ accepts these combinations, and the handler applies flags in order (unmute wins 
 | flag | value | default | what it does |
 | --- | --- | --- | --- |
 | `--loop` | `LOOP` |  | loop id (its config file name; `list` shows them); required unless only --host-notice-* flags are given |
+| `--if-config` | `SHA256` |  | change the loop only if its config file is exactly the one with this SHA-256, else refuse. `hermes dk start` passes this |
 | `--concurrency` | `CONCURRENCY` |  | default PRs per seat at once (1 = serialized; above 1 needs a clone unless the isolated worker's runtime file exists, since each run gets its own) |
 | `--cap` | `CAP` |  | verdicts allowed before adjudication |
 | `--clone` | `CLONE` |  | local clone the runs isolate from |
