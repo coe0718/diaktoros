@@ -40,6 +40,8 @@ class Rescue(tfr.SweepQueuesIt):
         self.addCleanup(mock.patch.stopall)
 
     def configure(self, author="fixer", **more):
+        """``cap=2``: at the verdict cap, with an earlier verdict at another head before it."""
+        self.before = [{**asked(minutes=120), "id": 4, "commit_id": "b" * 40}] * (more.get("cap") == 2)
         path = config.config_dir() / "one.json"
         path.write_text(json.dumps({**json.loads(path.read_text()), "adjudicator":
                                     {"route": "one-breach"}, "review_only": ["opus"], **more}))
@@ -48,7 +50,7 @@ class Rescue(tfr.SweepQueuesIt):
 
     def swept(self, review, grace_s=None):
         with mock.patch.dict(fg.LIVE, self.live):
-            return self.sweep_fix([review], grace_s=grace_s)
+            return self.sweep_fix([*self.before, review], grace_s=grace_s)
 
     def assert_parked(self):
         marker = self.st.breach_get(7)
@@ -103,16 +105,21 @@ class Rescue(tfr.SweepQueuesIt):
                         (fg.REPO, tfr.OLD, time.time() - 60 * minutes))
 
     def test_a_verdict_already_ruled_on_is_not_sent_again_after_a_base_merge(self):
-        self.configure()
-        self.arm()
         self.ruling(minutes=30)                             # at the head before, on this verdict
-        self.swept(asked())
-        self.assertEqual((self.st.breach_get(7), self.queued), ({}, []))
+        for cap in (3, 2):                                  # below the verdict cap, and at it (F4)
+            for author in ("fixer", "Opus"):
+                with self.subTest(cap=cap, author=author):
+                    self.configure(author, cap=cap)
+                    self.arm()
+                    self.swept(asked())
+                    self.assertEqual((self.st.breach_get(7), self.queued), ({}, []))
+                    self.wake.assert_not_called()
+        self.configure()
         self.swept({**asked(minutes=10), "id": 6})          # a verdict after the ruling: its own
         self.assert_parked()
 
     def explained(self, review):
-        facts = {"pr": self.live, "reviews": [review], "armed": True, "read_at": time.time()}
+        facts = {"pr": self.live, "reviews": [*self.before, review], "armed": True, "read_at": time.time()}
         with mock.patch.object(merge_only, "lookup", side_effect=tfr.merged_from_old):
             return explain.explain(self.loop, self.st, 7, facts)
 
@@ -120,11 +127,11 @@ class Rescue(tfr.SweepQueuesIt):
         """After a base merge no marker holds the head, and neither a fix nor the author is owed
         a turn (#3401 F3)."""
         self.ruling(minutes=30)
-        for author in ("fixer", "Opus"):
+        for author, cap in (("fixer", 3), ("Opus", 3), ("fixer", 2), ("Opus", 2)):
             for review in (asked(), {**asked(), "commit_id": tfr.OLD}):     # or carried here
-                with self.subTest(author=author, at=review["commit_id"][:1]):
-                    self.configure(author)
-                    out = self.unstick([review], pr=self.live)
+                with self.subTest(author=author, cap=cap, at=review["commit_id"][:1]):
+                    self.configure(author, cap=cap)
+                    out = self.unstick([*self.before, review], pr=self.live)
                     self.assertEqual(out["code"], 1, out)
                     self.assertIn("the adjudicator ruled REJECT", out["lines"][0])
                     self.assertIn("a person's", out["lines"][0])
@@ -139,22 +146,32 @@ class Rescue(tfr.SweepQueuesIt):
         out = self.unstick([{**asked(minutes=10), "id": 6}], pr=self.live)      # a new verdict
         self.assertIn("parked for a ruling", out["lines"][0])
 
-    def test_the_gate_does_not_ask_again_either(self):
-        self.configure()
-        self.ruling(minutes=30)
+    def delivered(self, review):
+        """``review``'s event through the real fixer gate; what it said."""
         payload = {"action": "submitted", "repository": {"full_name": fg.REPO},
-                   "pull_request": self.live, "review": asked()}
+                   "pull_request": self.live, "review": review}
         with mock.patch.object(gate_fixer.sys, "stdin", io.StringIO(json.dumps(payload))), \
                 contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(io.StringIO()) as err, \
-                mock.patch.object(gate, "fetch_reviews", return_value=[asked()]), \
+                mock.patch.object(gate, "fetch_reviews", return_value=[*self.before, review]), \
                 mock.patch.object(gate, "drain_seat"), \
                 mock.patch.object(gate, "enqueue_isolated") as enqueue, \
                 self.assertRaises(SystemExit):
             gate_fixer.main()
         enqueue.assert_not_called()
-        self.assertIn("the decision is a person's", err.getvalue())
-        self.assertEqual(self.st.breach_get(7), {})
+        return err.getvalue()
+
+    def test_the_gate_does_not_ask_again_either(self):
+        self.ruling(minutes=30)
+        for author, cap in (("fixer", 3), ("Opus", 3), ("fixer", 2), ("Opus", 2)):
+            with self.subTest(author=author, cap=cap):
+                self.configure(author, cap=cap)
+                self.assertIn("the decision is a person's", self.delivered(asked()))
+                self.assertEqual(self.st.breach_get(7), {})
+        self.configure()
+        escalate_pending.record(self.st, 7, reason="again", head=fg.HEAD)    # an operator's ask
+        self.assertIn("pending escalation taken", self.delivered(asked()))
+        self.assertEqual(self.st.breach_get(7)["escalated"]["by"], "operator")
 
     def test_an_operators_pending_request_is_this_ruling(self):
         self.configure("Opus")

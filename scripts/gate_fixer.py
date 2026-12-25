@@ -112,12 +112,20 @@ def _unchecked_instead(loop: dict, st, number: int, pr_head: str, prior: int,
     decision on #3398, 2026-12-24). With no adjudicator the head is parked for a person, with
     the reason. Returns when a defect is open."""
     found = ruling_rescue.owed(loop, st, number, pr_head, review)
-    ruled = ruling_rescue.settled(loop, number, review) if found else None
+    if found:
+        _park(loop, st, number, pr_head, prior, *found)
+
+
+def _settled_already(loop: dict, st, number: int, pr_head: str, review: dict) -> None:
+    """Silence when a verdict that goes to a ruling has had it, at a head before a base merge: what
+    to do about it is a person's, at the verdict cap too (review of #3401, F3 and F4). An operator
+    who asked for another ruling (#1246) still gets it."""
+    if escalate_pending.get(st, number) or not ruling_rescue.owed(loop, st, number, pr_head, review):
+        return
+    ruled = ruling_rescue.settled(loop, number, review)
     if ruled:
         silence(f"#{number} @ {pr_head[:7]}: the adjudicator ruled {ruled['verdict']} on this "
                 f"verdict at head {ruled['head'][:7]} — the decision is a person's", "accepted")
-    if found:
-        _park(loop, st, number, pr_head, prior, *found)
 
 
 def _park(loop: dict, st, number: int, pr_head: str, prior: int, by: str, why: str) -> NoReturn:
@@ -506,6 +514,7 @@ def _decide(loop: dict, st, payload: dict) -> None:
         log(f"released reviewer seat for {key}")
     gate.drain_seat(loop, "reviewer")
 
+    _settled_already(loop, st, number, pr_head, review)
     if review_only:
         _unchecked_instead(loop, st, number, pr_head, prior, review)
         _return_to_author(loop, st, number, pr_head, prior, review, author)
