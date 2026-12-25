@@ -354,7 +354,7 @@ def _escalation(loop: dict, number: int, head: str, marker,
         owed = ruled_round.standing(loop, number, head) if ruled == "REJECT" else None
         if owed and owed[0] == "fixer":      # #2793: the round is the fixer's, not a person's
             return _ruled_ended(loop, number, head, owed[1]) or [(PENDING, _with_turn(
-                loop, number, head, "fixer", ruled_round.line(head, owed[1]["must"]) + link))]
+                loop, number, head, "fixer", ruled_round.line(head, owed[1]) + link))]
         return [(FAILURE, f"{RULED}{ruled} at head {head[:7]}; "
                           + (ruled_round.SPENT if owed else "") + "a person "
                           "decides (merge, close, or push a new head)" + link)]

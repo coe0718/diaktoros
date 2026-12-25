@@ -98,6 +98,7 @@ a field is absent/blank.
 | `host_notice_route` | Host notice route (refused configs) | str | blank | [`host.notice.route`](configuration.md#observer-configuration) |
 | `host_notice_deliver` | Host notice platform | str | blank | [`host.notice.deliver`](configuration.md#observer-configuration) |
 | `ci_fix_cap` | CI-fix turns per PR | str | blank | [`ci_fix_cap`](configuration.md#write-policy-and-attribution) |
+| `finding_fix_cap` | Fixes before a repeated finding gets a ruling | str | blank | [`finding_fix_cap`](configuration.md#write-policy-and-attribution) |
 | `kind_labels` | Label a pull request with its kind | bool | `false` | [`kind_labels`](configuration.md#write-policy-and-attribution) |
 | `review_only_daily` | Review-only daily cap (turns) | str | blank | [`review_only_daily`](configuration.md#write-policy-and-attribution) |
 | `review_only_update` | Merge the base into review-only PRs | bool | `false` | [`review_only_update`](configuration.md#write-policy-and-attribution) |

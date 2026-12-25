@@ -130,7 +130,7 @@ class Ruling(Base):
         self.assertIsNone(self.found())                              # no ruling
         at = self.rejected()
         self.assertEqual(self.found(), {"run": f"r{self.n}", "created": at, "must": MUST,
-                                        "body": "unfinished work"})
+                                        "body": "unfinished work", "early": False})
         self.assertIsNone(self.found(NEXT))                          # made at another head
         self.rejected(kind="disagreement")
         self.assertIsNone(self.found())                              # the newest is not unfinished
@@ -563,6 +563,25 @@ class CapSites(Base):
                     mock.patch.object(merge_only, "undecided", return_value=False):
                 self.assertEqual(watch_conflicts.fix_owed(self.loop, st, 7, NEXT), want)
 
+    def test_a_conflict_turn_does_not_wait_on_a_finding_a_ruling_answers(self):
+        """A finding open fix after fix is a ruling's to answer, with no marker at the head too;
+        after one that calls the work unfinished the fix is owed again (#3399)."""
+        from diaktoros import findings, merge_only, ruling_rescue, transition, watch_conflicts
+        waits = "its changes-requested verdict is not answered yet"
+        entry = findings.apply(findings.apply({}, "1" * 40, "F1: src/a.py:3: dup\n"), "2" * 40, "F1: open\n")
+        reviews = [{**r, "body": "F1: open\n"} for r in changes(3, NEXT)]
+        row = {"verdict": "REJECT", "head": NEXT}
+        for known, ruled, settled, want in ((entry, None, None, ""), (entry, row, row, ""),
+                                            (entry, row, None, waits), ({}, None, None, waits)):
+            st = SimpleNamespace(breach_get=lambda n: {}, findings_get=lambda n, known=known: known)
+            with self.subTest(known=bool(known), ruled=bool(ruled), settled=bool(settled)), self.capped(4), \
+                    mock.patch.object(ruling_rescue, "ruled", return_value=ruled), \
+                    mock.patch.object(ruling_rescue, "settled", return_value=settled), \
+                    mock.patch.object(gh, "reviews", return_value=reviews), \
+                    mock.patch.object(transition, "effective_reviews",
+                                      side_effect=lambda loop, st, n, h, r: r), \
+                    mock.patch.object(merge_only, "undecided", return_value=False):
+                self.assertEqual(watch_conflicts.fix_owed(self.loop, st, 7, NEXT), want)
     def test_a_conflict_turn_does_not_wait_for_a_fix_nobody_owes(self):
         """A verdict that leaves open only what could not be checked is a ruling's to answer, with
         no marker at the head too, below the cap and at it (#3398)."""

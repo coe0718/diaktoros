@@ -27,8 +27,8 @@ SEATS = ("reviewer", "fixer", "issue_fixer", "triage", "adjudicator")
 STATES = ("succeeded", "failed", "waiting", "cancelled", "uncertain")
 # Who a marker's ``escalated.by`` names besides the spent cap (a marker with no ``escalated``):
 # the fixer's dispute (#894), the shadow review (#1004), the cycle (#754) and the operator (#659).
-ESCALATION_KINDS = ("dispute", gate.SHADOW_ESCALATION, gate.CYCLE_ESCALATION,
-                    gate.UNCHECKED_ESCALATION, "operator")
+ESCALATION_KINDS = ("dispute", gate.REPEAT_ESCALATION, gate.SHADOW_ESCALATION,
+                    gate.CYCLE_ESCALATION, gate.UNCHECKED_ESCALATION, "operator")
 GITHUB_PAGES_MAX = 10
 _SINCE = re.compile(r"^(\d{1,4})([hd])$")
 

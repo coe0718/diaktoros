@@ -8,7 +8,8 @@
 // who waived each removed one, and are declared or waived through that same preview and
 // confirmation. The drawer shows its issue's rows from that cached read and never starts one.
 // Set up (#2967) is the first-run wizard's guide: it reads the steps and builds a command to run
-// in a terminal, takes no token and runs no step.
+// in a terminal, takes no token and runs no step. A Hermes profile the first step lacks can be made
+// there (#3372): the host runs Hermes's own commands, after a confirmation that lists them.
 // Re-review and drain are refused here: the core binds the confirmed head and queue, but the page's
 // controls for them are not wired yet.
 // Plain ESM, loaded uncompiled: jsx() calls, not JSX syntax, and only the three specifiers the
@@ -1360,6 +1361,34 @@ function validateCommand(data, step, asked) {
   return data
 }
 
+// The longest the host may take, by its own limits (diaktoros/profile_setup.py): two reads of
+// Hermes for a plan; three of Hermes's commands and a read to make the profile. The desktop's
+// own limit, 30 seconds, would give up on a create that is still running.
+const SETUP_PLAN_MS = 200000
+const SETUP_MAKE_MS = 660000
+const hermesLines = value => Array.isArray(value) && value.every(line => typeof line === 'string' && line.startsWith('hermes -p '))
+
+// The answer to POST /setup/profile/plan for this name and choice: something to confirm, or a
+// profile that is there already and nothing to run.
+function validateProfilePlan(data, name, provider) {
+  if (!settingsObject(data) || data.name !== name || typeof data.exists !== 'boolean' || !hermesLines(data.commands) ||
+      !['model', 'keys', 'terminal', 'confirmation'].every(key => typeof data[key] === 'string') ||
+      !Array.isArray(data.providers) || !data.providers.every(row => settingsObject(row) &&
+        typeof row.provider === 'string' && !!row.provider && typeof row.name === 'string' && Array.isArray(row.models) &&
+        row.models.length > 0 && row.models.every(model => typeof model === 'string' && !!model)) ||
+      data.commands.length !== (data.exists ? 0 : provider ? 3 : 1) ||
+      (data.exists ? data.confirmation !== '' : !/^[0-9a-f]{64}$/.test(data.confirmation))) throw invalidResponse('profile plan')
+  return data
+}
+
+// The answer to POST /setup/profile. "Ready" with commands left to run is no answer.
+function validateProfileMade(data, name) {
+  if (!settingsObject(data) || data.name !== name || !hermesLines(data.ran) || !hermesLines(data.left) ||
+      typeof data.ready !== 'boolean' || typeof data.detail !== 'string' || !data.detail ||
+      (data.ready && (data.left.length > 0 || !data.ran.length))) throw invalidResponse('profile')
+  return data
+}
+
 // A command to run in a terminal, with a button that copies exactly what is shown. `copied` is
 // the last attempt, { text, ok }: the answer is said beside the command it was for, and a copy
 // that failed says to select the command, which a click on it does.
@@ -1378,8 +1407,46 @@ function SetupProfile({ profile, copied, onCopy }) {
   if (profile.exists) return jsx(Muted, { text: 'Hermes has a profile named ' + name + '.' })
   if (!profile.valid) return jsx('span', { role: 'alert', children: 'Hermes has no profile named ' + name + ' and cannot make one with that name: a new profile’s name is lowercase letters, digits, - and _, starting with a letter or digit.' })
   return jsxs('div', { role: 'alert', className: 'flex min-w-0 flex-col gap-2', children: [
-    'Hermes has no profile named ' + name + ' yet. The terminal offers to make it; or run these, then Check again:',
+    'Hermes has no profile named ' + name + ' yet. The terminal offers to make it. You can also make it here, or run these and Check again:',
     ...profile.commands.map(line => jsx(SetupCommand, { text: line, copied, onCopy }, line))] })
+}
+
+// Making the profile a box names, here: ask Hermes what it can run on, choose, confirm. `making` is
+// what is known of it, { plan, provider, model, reading, error, result }, or null before a click.
+function SetupMake({ making, onPlan, onChoose, copied, onCopy }) {
+  const { plan, provider = '', model = '', reading, error, result } = making || {}
+  if (result) return jsxs('div', { role: result.ready ? 'status' : 'alert', className: 'flex min-w-0 flex-col gap-2', children: [
+    result.ready ? 'Made, and Hermes says it can review with ' + settingsText(result.detail) + '.'
+      : (result.ran.length ? 'Hermes made it, and it cannot review yet: ' : 'Not finished: ') + settingsText(result.detail),
+    result.left.length ? 'Not run:' : null,
+    ...result.left.map(line => jsx(SetupCommand, { text: line, copied, onCopy }, line)),
+    result.ran.length ? null : jsx('div', { children: jsx(Button, { size: 'xs', variant: 'ghost', onClick: () => onPlan(false), children: 'Try again' }) })] })
+  const failed = error ? jsx('span', { role: 'alert', children: settingsText(error) }) : null
+  if (!plan) return jsxs('div', { className: 'flex min-w-0 flex-col items-start gap-2', children: [
+    jsx(Button, { size: 'xs', variant: 'ghost', disabled: !!reading, onClick: () => onPlan(false), children: reading ? 'Asking Hermes…' : 'Make it here' }), failed] })
+  if (plan.terminal) return jsx('span', { role: 'status', children: settingsText(plan.terminal) })
+  const row = plan.providers.find(item => item.provider === provider)
+  const pick = (label, value, first, rows, onChange) => jsx('select', { 'aria-label': label, value, disabled: !!reading,
+    className: 'min-w-0 max-w-full rounded border border-(--ui-stroke-secondary) bg-(--ui-bg-editor) text-xs',
+    onChange: event => onChange(event.target.value),
+    children: [jsx('option', { value: '', children: first }, ''),
+      ...rows.map(([id, text]) => jsx('option', { value: id, children: settingsText(text) }, id))] })
+  return jsxs('div', { className: 'flex min-w-0 flex-col items-start gap-2', children: [
+    pick('Provider for the new profile', provider, 'The model of the default profile',
+      plan.providers.map(item => [item.provider, item.name || item.provider]), id => onChoose({ provider: id, model: '' })),
+    row ? pick('Model for the new profile', model, 'Choose a model', row.models.map(id => [id, id]), id => onChoose({ provider, model: id })) : null,
+    jsx(Button, { size: 'xs', variant: 'ghost', disabled: !!reading || (!!provider && !model), onClick: () => onPlan(true),
+      children: reading ? 'Asking Hermes…' : 'Make this profile…' }), failed] })
+}
+
+// Hermes was asked to make the profile and its answer never came, or could not be read. That it is
+// there now does not say the rest ran, so this stands beside what the re-check finds.
+function SetupLost({ name, exists, copied, onCopy, onDismiss }) {
+  return jsxs('div', { role: 'alert', className: 'flex min-w-0 flex-col items-start gap-2', children: [
+    exists ? 'The answer about making ' + name + ' could not be read. The profile is there, but it is not known whether its model was set or whether it can review. Hermes may still be working on it. To see or choose its model, run this in a terminal:'
+      : 'Whether the profile ' + name + ' was made is not known: the answer could not be read, and Hermes may still be working on it. Check again before trying again.',
+    exists ? jsx(SetupCommand, { text: 'hermes -p ' + name + ' model', copied, onCopy }) : null,
+    jsx(Button, { size: 'xs', variant: 'ghost', onClick: onDismiss, children: 'Dismiss' })] })
 }
 
 function Setup() {
@@ -1390,7 +1457,11 @@ function Setup() {
   const [built, setBuilt] = useState(null)
   const [hostCheck, setHostCheck] = useState(null)
   const [copied, setCopied] = useState(null)
+  const [making, setMaking] = useState(null)
+  const [lost, setLost] = useState({})       // by name: made or not, the answer never said
   const asking = useRef(0)
+  const makingTurn = useRef(0)
+  const makingBusy = useRef(false)
   const data = query.data
   const step = data ? data.steps.find(item => item.key === data.next && item.key === 'try') : null
   const asks = step ? step.asks.filter(ask => !ask.secret) : []
@@ -1423,6 +1494,49 @@ function Setup() {
     query.refetch()
     if (step && (shown || asks.some(ask => ask.key.endsWith('_profile') && given[ask.key]))) build()
   }
+  // Making a profile (#3372). Every question, choice and dismissal is a new turn: an answer, or a
+  // confirmation, of an earlier one does nothing. `confirm` asks for the commands to confirm.
+  const planProfile = (name, confirm) => {
+    if (makingBusy.current) return
+    const turn = ++makingTurn.current
+    const { plan: before = null, provider = '', model = '' } = making?.name === name ? making : {}
+    const known = { name, plan: before, provider, model }       // never an older result, error or offer
+    const answer = part => { if (makingTurn.current === turn) setMaking({ ...known, ...part }) }
+    setMaking({ ...known, reading: true })
+    call('/setup/profile/plan', { method: 'POST', body: { name, provider, model }, timeoutMs: SETUP_PLAN_MS })
+      .then(data => validateProfilePlan(data, name, provider))
+      .then(plan => {
+        if (plan.exists && makingTurn.current === turn) { setMaking(null); recheck() }      // made meanwhile, elsewhere
+        else answer({ plan, offer: confirm && !plan.terminal ? { turn, plan, provider, model } : null })
+      }, error => answer({ error: 'Hermes was not asked, or did not answer. ' + (retryFailure(error).detail || safeError(error)) }))
+  }
+  // The box, or everything here, was asked about anew: nothing said of making a profile still holds.
+  const forgetMaking = () => { if (!makingBusy.current) { makingTurn.current++; setMaking(null) } }
+  const chooseModel = choice => { makingTurn.current++; setMaking(old => ({ ...old, ...choice, error: '', offer: null })) }
+  const dismissMake = offer => { if (offer.turn === makingTurn.current && !makingBusy.current) { makingTurn.current++; setMaking(old => ({ ...old, offer: null })) } }
+  const makeProfile = async offer => {
+    if (makingBusy.current || offer.turn !== makingTurn.current) return
+    makingBusy.current = true
+    const { name, confirmation } = offer.plan
+    const keep = { name, plan: offer.plan, provider: offer.provider, model: offer.model }
+    try {
+      const result = validateProfileMade(await call('/setup/profile', { method: 'POST', timeoutMs: SETUP_MAKE_MS,
+        body: { name, provider: offer.provider, model: offer.model, confirmation } }), name)
+      setMaking({ name, result })
+      if (result.ran.length) setLost(old => ({ ...old, [name]: false }))     // this answer says what ran
+    } catch (error) {
+      // The host refuses (4xx) before it runs anything. Any other failure is an unknown outcome.
+      const failure = retryFailure(error)
+      const refused = failure.status >= 400 && failure.status < 500
+      setMaking({ ...keep, error: refused ? 'Nothing was run. ' + failure.detail : '' })
+      if (!refused) setLost(old => ({ ...old, [name]: true }))
+    } finally {
+      makingBusy.current = false
+      makingTurn.current++
+      recheck()
+    }
+  }
+  const checkAgain = () => { forgetMaking(); recheck() }
   const onCopy = text => {
     // Inside the promise, so a clipboard that is missing or throws is a copy that failed.
     Promise.resolve().then(() => globalThis.navigator.clipboard.writeText(text))
@@ -1444,9 +1558,9 @@ function Setup() {
     return query.isFetching ? { checking: true } : query.isError ? { failed: true } : { profile: data.profiles[key] }
   }
   return jsx(Section, { title: 'Set up', children: jsxs('div', { className: 'flex min-w-0 flex-col gap-4', children: [
-    jsx(Muted, { text: 'The first-run wizard, as hermes dk start runs it in a terminal. This page takes no GitHub token and runs no step: it shows where this host is and the command to run. The terminal asks for each token and shows it to no one.' }),
+    jsx(Muted, { text: 'The first-run wizard, as hermes dk start runs it in a terminal. This page takes no GitHub token and runs no step: it shows where this host is and the command to run, and it can have Hermes make a profile. The terminal asks for each token and shows it to no one.' }),
     // The status line's own retry re-checks the same way Check again does.
-    jsx(QueryStatus, { query: { ...query, refetch: recheck }, state, label: 'Set up' }),
+    jsx(QueryStatus, { query: { ...query, refetch: checkAgain }, state, label: 'Set up' }),
     !data ? null : jsxs('div', { className: 'flex min-w-0 flex-col gap-4', children: [
       jsx('ol', { className: 'm-0 flex list-none flex-col gap-2 p-0', children: data.steps.map(item =>
         jsxs('li', { className: 'min-w-0 rounded-md border border-(--ui-stroke-secondary) p-3', children: [
@@ -1459,7 +1573,7 @@ function Setup() {
         jsxs('div', { className: 'flex flex-wrap items-center gap-2', children: [
           jsx(Button, { size: 'xs', variant: 'ghost', disabled: !!hostCheck?.reading, onClick: checkHost,
             children: hostCheck?.reading ? 'Checking…' : 'Check this host' }),
-          jsx(Button, { size: 'xs', variant: 'ghost', disabled: query.isFetching, onClick: recheck,
+          jsx(Button, { size: 'xs', variant: 'ghost', disabled: query.isFetching, onClick: checkAgain,
             children: query.isFetching ? 'Reading…' : 'Check again' })] }),
         hostCheck?.error ? jsx('div', { role: 'alert', className: 'text-xs', children: 'Host check not read. ' + hostCheck.error }) : null,
         hostCheck?.result?.ready ? jsxs('div', { role: 'status', className: 'flex flex-col gap-1 text-xs', children: [
@@ -1480,10 +1594,17 @@ function Setup() {
         ...asks.map(ask => jsx('label', { className: 'flex min-w-0 max-w-lg flex-col gap-1 text-xs', children: jsxs('span', { className: 'flex flex-col gap-1', children: [
           settingsText(ask.question) + (ask.optional ? ' · optional' : ''),
           jsx(Input, { 'aria-label': ask.question, value: value(ask.key), maxLength: ask.key.endsWith('_profile') ? SETUP_PROFILE_MAX : SETUP_ANSWER_MAX, disabled: !!shown?.reading,
-            onChange: e => setAnswers(old => ({ ...old, [ask.key]: e.target.value })) }),
+            onChange: e => { if (ask.key.endsWith('_profile')) forgetMaking(); setAnswers(old => ({ ...old, [ask.key]: e.target.value })) } }),
           ask.why ? jsx(Muted, { text: settingsText(ask.why) }) : null,
           shown?.result?.problems?.[ask.key] ? jsx('span', { role: 'alert', children: settingsText(shown.result.problems[ask.key]) }) : null,
           profileOf(ask.key)?.profile ? jsx(SetupProfile, { profile: profileOf(ask.key).profile, copied, onCopy }) : null,
+          lost[given[ask.key]] ? jsx(SetupLost, { name: given[ask.key], exists: !!profileOf(ask.key)?.profile?.exists, copied, onCopy,
+            onDismiss: () => setLost(old => ({ ...old, [given[ask.key]]: false })) }) : null,
+          // What came of making it stays while the box still names it, whatever the re-check is doing.
+          given[ask.key] && (making?.name === given[ask.key] && making.result ||
+              profileOf(ask.key)?.profile?.valid && !profileOf(ask.key).profile.exists)
+            ? jsx(SetupMake, { making: making?.name === given[ask.key] ? making : null, onPlan: confirm => planProfile(given[ask.key], confirm),
+              onChoose: chooseModel, copied, onCopy }) : null,
           profileOf(ask.key)?.checking ? jsx('span', { role: 'status', children: 'Checking whether Hermes has this profile…' }) : null,
           profileOf(ask.key)?.failed ? jsx('span', { role: 'alert', children: 'Whether Hermes has this profile was not checked. Check again.' }) : null] }) }, ask.key)),
         ...step.asks.filter(ask => ask.secret).map(ask => jsx(Muted, { text: settingsText(ask.question) + ': asked in the terminal, never here.' }, ask.key)),
@@ -1493,7 +1614,14 @@ function Setup() {
         shown?.result?.command ? jsxs('div', { role: 'status', className: 'flex min-w-0 flex-col gap-2 text-xs', children: [
           'Run this in a terminal. It asks for anything left out, and for: ' +
             (shown.result.terminal.map(item => settingsText(item.question)).join('; ') || 'nothing more') + '.',
-          jsx(SetupCommand, { text: shown.result.command, copied, onCopy })] }) : null] })
+          jsx(SetupCommand, { text: shown.result.command, copied, onCopy })] }) : null] }),
+      making?.offer && asks.some(ask => given[ask.key] === making.name) ? jsx(ConfirmDialog, { open: true, title: 'Make the Hermes profile ' + settingsText(making.name) + '?',
+        description: 'This runs on the host, in this order:',
+        children: jsxs('div', { className: 'flex min-w-0 flex-col gap-2 text-xs', children: [
+          ...making.offer.plan.commands.map(line => jsx('code', { className: 'block min-w-0 break-all font-mono', children: settingsText(line) }, line)),
+          making.offer.plan.keys ? jsx(Muted, { text: settingsText(making.offer.plan.keys) + '.' }) : null] }),
+        confirmLabel: 'Make it', busyLabel: 'Hermes is making it…', cancelLabel: 'Cancel',
+        onClose: () => dismissMake(making.offer), onConfirm: () => makeProfile(making.offer) }) : null
     ] })
   ] }) })
 }

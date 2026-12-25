@@ -70,6 +70,7 @@ PUSHES = {
     "observer_weekly_report": "tue 08:00",
     "observer_events": "approved, escalation, shadow",
     "ci_fix_cap": "2",
+    "finding_fix_cap": "4",
     "review_only_daily": "7",
     "review_only_update": True,
     "required_checks": "tests (3.11), lint",

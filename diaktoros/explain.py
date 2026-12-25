@@ -72,6 +72,8 @@ _BELOW_CAP_HOLD = {
                                "both gates below the cap)"),
     gate.SHADOW_ESCALATION: ("nothing else fires for this PR (the shadow review's escalation "
                              "stops both gates below the cap)"),
+    gate.REPEAT_ESCALATION: ("nothing else fires for this PR (a finding is still open after several "
+                             "fixes, #3399: that escalation stops both gates at this head)"),
     "dispute": ("the fixer's dispute holds this head below the cap: the fixer gate starts no fix "
                 "turn, and the reviewer gate reviews it again only if a maintainer re-requests "
                 "the disputed review"),
@@ -627,7 +629,7 @@ def _verdicts_ruling(c) -> None:
     carried = ruling_rescue.settled(c.loop, c.number, c.latest) if owed else None
     if carried:
         c.parked, c.ruled, c.ruled_head = True, carried["verdict"], carried["head"]
-    elif owed:
+    elif owed and not ruling_rescue.ruled(c.loop, c.number, c.latest):
         c.owed_ruling = owed[1]
 
 
@@ -827,7 +829,7 @@ def _gate_blockers(c) -> None:
     if c.upheld_fix:                 # #2269: with the shadow hold off, the ruling's line holds it
         c.blockers.append("ruled: " + gate.shadows.upheld_fix_line(c.short, *c.shadow_turn[:2]))
     elif c.ruled_round and c.ruled_round[0] == "fixer":
-        c.blockers.append(ruled_round.line(c.head, c.ruled_round[1]["must"]))
+        c.blockers.append(ruled_round.line(c.head, c.ruled_round[1]))
     elif c.ruled:
         c.blockers.append(f"ruled: the adjudicator ruled {c.ruled} at head {c.ruled_head[:7]}; "
                           + (ruled_round.SPENT if c.ruled_round else "") + "the decision is yours")

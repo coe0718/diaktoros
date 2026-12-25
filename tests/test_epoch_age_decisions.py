@@ -128,7 +128,7 @@ class EveryAgeDecision(unittest.TestCase):
 
         def asked(at):
             with mock.patch.object(rescue, "owed", return_value=("kind", "why")), \
-                    mock.patch.object(rescue, "settled", return_value=None), \
+                    mock.patch.object(rescue, "ruled", return_value=False), \
                     mock.patch.object(rescue, "park", return_value="new") as park:
                 return self.stall_kind(at) + "asked" * park.call_count
         self.check_decision(asked, "asked", says_unreadable=False)

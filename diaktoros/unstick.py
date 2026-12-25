@@ -138,7 +138,7 @@ def _owed(loop: dict, st, number: int, head: str, pr: dict, reviews: list, lates
     if ruled:                                       # at the cap too (review of #3401, F4)
         return 1, (f"{at}: the adjudicator ruled {ruled['verdict']} on this change request at head "
                    f"{ruled['head'][:7]} — the decision is a person's")
-    if found:       # before the cap's (F5)
+    if found and not ruling_rescue.ruled(loop, number, latest):       # before the cap's (F5)
         live = _live_at(loop, number, head, "fixer")
         return (1, f"{at}: a fixer turn is already {live} here — the ruling is asked for once it "
                    "ends") if live else (RULING, (spent, *found))

@@ -102,15 +102,16 @@ def _escalate_instead(loop: dict, st, number: int, pr_head: str, prior: int, pr:
     _park(loop, st, number, pr_head, prior, gate.CYCLE_ESCALATION, why)
 
 
-def _unchecked_instead(loop: dict, st, number: int, pr_head: str, prior: int,
-                       review: dict) -> None:
+def _ruled_instead(loop: dict, st, number: int, pr_head: str, prior: int,
+                   review: dict) -> None:
     """A ruling for a verdict that leaves open only findings the reviewer could not check
-    (#3398): nobody has a defect to fix, and the next review has the same limits. On a
-    review-only author's PR too, whose other rulings are only on request (the maintainer's
-    decision on #3398, 2026-12-24). With no adjudicator the head is parked for a person, with
-    the reason. Returns when a defect is open."""
+    (#3398: nobody has a defect to fix, and the next review has the same limits), or keeps one
+    open after ``finding_fix_cap`` fixes (#3399: whether the case that is left matters is
+    nobody's fix). On a review-only author's PR too, whose other rulings are only on request
+    (the maintainer's decision on #3398, 2026-12-24). With no adjudicator the head is parked for
+    a person, with the reason. Returns when neither applies."""
     found = ruling_rescue.owed(loop, st, number, pr_head, review)
-    if found:
+    if found and not ruling_rescue.ruled(loop, number, review):     # ruled: unfinished work, to do
         _park(loop, st, number, pr_head, prior, *found)
 
 
@@ -126,9 +127,10 @@ def _settled_already(loop: dict, st, number: int, pr_head: str, review: dict) ->
                 f"verdict at head {ruled['head'][:7]} — the decision is a person's", "accepted")
 
 
-def _park(loop: dict, st, number: int, pr_head: str, prior: int, by: str, why: str) -> NoReturn:
+def _park(loop: dict, st, number: int, pr_head: str, prior: int, by: str, why: str,
+          parked=None) -> NoReturn:
     """Park this head for a ruling, of the kind ``by``, instead of a fix; always silences."""
-    outcome = ruling_rescue.park(loop, st, number, pr_head, prior + 1, by, why)
+    outcome = ruling_rescue.park(loop, st, number, pr_head, prior + 1, by, why, parked)
     if outcome not in PARKED:
         _unparked(f"#{number} @ {pr_head[:7]} {why}, but the breach was {outcome}: nothing "
                   "parked, no fix queued")
@@ -387,7 +389,7 @@ def _return_to_author(loop: dict, st, number: int, pr_head: str, prior: int, rev
 def _adjudicated_instead(loop: dict, st, number: int, pr_head: str, prior: int,
                          review: dict) -> None:
     """Silence when this head is already escalated, or when this verdict goes for a ruling: one
-    of its own (``_unchecked_instead``: before the cap, whose reason would hide why; review of
+    of its own (``_ruled_instead``: before the cap, whose reason would hide why; review of
     #3401, F5), or the cap's, instead of a fix. Returns only when none applies. An agreeing
     shadow escalation's hold, whose ruling has nothing to rule on, goes first (#2698)."""
     from diaktoros.gate import shadow_retired
@@ -396,7 +398,7 @@ def _adjudicated_instead(loop: dict, st, number: int, pr_head: str, prior: int,
         silence(f"#{number} @ {pr_head[:7]} is escalated to adjudication — no fix turn")
     spent = prior + 1 >= (cap := ruled_round.cap(loop, number, pr_head))    # #2954 review F4
     if spent or not escalate_pending.get(st, number):    # below it, an operator's ask is theirs (#1246)
-        _unchecked_instead(loop, st, number, pr_head, prior, review)
+        _ruled_instead(loop, st, number, pr_head, prior, review)
     if spent:
         outcome = gate.breach(loop, st, number, pr_head, prior + 1,
                               f"verdict {prior + 1} returned changes requested — loop exhausted "
@@ -519,7 +521,7 @@ def _decide(loop: dict, st, payload: dict) -> None:
 
     _settled_already(loop, st, number, pr_head, review)
     if review_only:
-        _unchecked_instead(loop, st, number, pr_head, prior, review)
+        _ruled_instead(loop, st, number, pr_head, prior, review)
         _return_to_author(loop, st, number, pr_head, prior, review, author)
     _adjudicated_instead(loop, st, number, pr_head, prior, review)
     _escalate_instead(loop, st, number, pr_head, prior, pr, review)

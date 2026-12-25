@@ -19,6 +19,10 @@ fixer's PR: ``gate.shadows.fixer_answers_upheld``, the condition ``queue_shadow_
   and goes to the adjudicator again; a second unfinished REJECT finds the round spent
   (``granted``) and is the operator's, as every REJECT was before.
 
+A finding still open after several fixes is ruled on before the cap too (``repeat_findings``,
+#3399). Its unfinished REJECT sends the PR back to the fixer the same way, but as an ordinary round:
+it raises no cap, scopes no review, and can happen again (``early``; ``granted`` never counts it).
+
 A ledger that cannot be read grants nothing: ``cap`` falls back to the loop's, so an unreadable
 ledger never buys a verdict, and the claim and the launch of a ruled turn wait for it rather
 than end the turn.
@@ -49,18 +53,29 @@ def _connect(db=None):
 def ruling(loop: dict, number: int, head: str, db=None) -> dict | None:
     """The ruling a ruled round answers at ``head``: the PR's newest ruling, made at this head on
     a spent cap (its turn ``breach:<verdicts>`` counted at least the loop's cap: an operator's
-    early escalation grants nothing, #2954 review F1), REJECT, ``unfinished``, and not a shadow
+    early escalation grants nothing, #2954 review F1) or, ``early``, on a finding still open after
+    several fixes (#3399), REJECT, ``unfinished``, and not a shadow
     escalation's (an upheld shadow review has its own fix, ``queue_shadow_fix``).
-    ``{"run", "created", "must", "body"}``, else None. A ledger that cannot be read raises
+    ``{"run", "created", "must", "body", "early"}``, else None. A ledger that cannot be read raises
     ``RetryableError`` (F2): the claim and the launch then wait, never take it for an overruled
     ruling."""
     from .run_supervisor import pr_facts
     row = _reject(loop, number, head, db)
-    if (row is None or "kind" not in row.keys() or row["kind"] != "unfinished"
-            or pr_facts.breach_rounds(row["turn_key"]) < loop["cap"]):
+    if row is None or "kind" not in row.keys() or row["kind"] != "unfinished":
+        return None
+    early = pr_facts.breach_rounds(row["turn_key"]) < loop["cap"]
+    if early and not _on_a_repeat(loop, number, head):
         return None
     return {"run": str(row["run_id"]), "created": float(row["created"]), "must": ruling_terms.loaded(row),
-            "body": str(row["body"] or "")}
+            "body": str(row["body"] or ""), "early": early}
+
+
+def _on_a_repeat(loop: dict, number: int, head: str) -> bool:
+    """Whether ``head`` was parked for a ruling on a finding still open after several fixes."""
+    from . import repeat_findings, state as state_mod
+    marker = state_mod.state_for(loop).breach_get(number)
+    return (marker.get("head") == head
+            and (marker.get("escalated") or {}).get("by") == repeat_findings.KIND)
 
 
 def _reject(loop: dict, number: int, head: str, db=None):
@@ -110,7 +125,7 @@ def stale(loop: dict, row, db=None) -> bool:
 
 def granted(loop: dict, number: int, db=None) -> dict | None:
     """The PR's ruled round, once granted: its fixer row (``head``, ``turn_key``, ``state``), the
-    first one queued. None when there is none; raises when the ledger cannot be read or opened
+    first one queued on a ruling at the cap (an ``early`` one is an ordinary round). None when there is none; raises when the ledger cannot be read or opened
     (never None then: that would read as no round yet, #2954 review F3)."""
     from .run_supervisor import RULED_KEY, RetryableError
     con = _connect(db)
@@ -118,9 +133,12 @@ def granted(loop: dict, number: int, db=None) -> dict | None:
         raise RetryableError("the run ledger is unreadable")
     try:
         row = con.execute("SELECT head, turn_key, state FROM runs WHERE repo=? AND pr=? AND "
-                          "seat='fixer' AND substr(COALESCE(turn_key, ''), 1, ?)=? "
-                          "ORDER BY created LIMIT 1",
-                          (loop["repo"], number, len(RULED_KEY), RULED_KEY)).fetchone()
+                          "seat='fixer' AND substr(COALESCE(turn_key, ''), 1, ?)=? AND NOT EXISTS "
+                          "(SELECT 1 FROM rulings WHERE ? || rulings.run_id=runs.turn_key AND "
+                          "CAST(substr(rulings.turn_key, 8) AS INTEGER) < ?) "
+                          "ORDER BY created LIMIT 1",       # 8: past ``breach:``
+                          (loop["repo"], number, len(RULED_KEY), RULED_KEY, RULED_KEY,
+                           loop["cap"])).fetchone()
     finally:
         con.close()
     return dict(row) if row is not None else None
@@ -249,12 +267,18 @@ def after(loop: dict, number: int, head: str, db=None) -> dict | None:
 SPENT = "this PR's ruled round is spent, so "
 
 
-def line(head: str, must: list[str]) -> str:
+def granted_words(found: dict) -> str:
+    """What the ruling ``found`` (``ruling``) granted: the PR's one extra round, or its next one."""
+    return "its next fix round" if found.get("early") else "one extra round, once for this PR,"
+
+
+def line(head: str, found: dict) -> str:
     """How ``explain`` and ``ready`` name a ruled round the fixer has at ``head``, items and all."""
+    must = found["must"]
     listed = "; ".join(f"{n}) {item}" for n, item in enumerate(must, 1))
     return (f"ruled round: the adjudicator ruled the work unfinished at head {head[:7]}, and the "
-            f"fixer does its {len(must)} must-do item{'' if len(must) == 1 else 's'} in one extra "
-            f"round, once for this PR: {listed}")
+            f"fixer does its {len(must)} must-do item{'' if len(must) == 1 else 's'} in "
+            f"{granted_words(found).rstrip(',')}: {listed}")
 
 
 def items(must: list[str]) -> str:

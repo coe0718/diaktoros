@@ -235,6 +235,7 @@ def enqueue_isolated(loop: dict, seat: str, number: int, head: str, *, turn_key:
 
 
 SHADOW_ESCALATION = "shadow"           # the breach marker's ``escalated.by`` for #1004
+REPEAT_ESCALATION = "repeat"           # ... and for a finding still open after several fixes (#3399)
 OPERATOR_ESCALATION = "operator"       # ... and for ``hermes dk escalate`` (#459, #1246)
 CYCLE_ESCALATION = "cycle"             # ... and for a finding that asks for the PR's own work (#754)
 UNCHECKED_ESCALATION = "unchecked"     # ... and for findings the reviewer could not check (#3398)
@@ -866,13 +867,13 @@ def wake_adjudicator(loop: dict, number: int, head: str, rounds: int, reason: st
 def breach_authors(loop: dict, escalated: dict | None, st=None, number=None) -> set[str]:
     """The PR authors ``breach`` parks for a ruling, given the marker's ``escalated`` record.
 
-    Shadow rulings, explicit operator requests and rulings on what the reviewer could not check
-    (#3398) may concern any reviewed PR, PR ``number``'s granted author included (#2607, read
-    from ``st``); automatic cap/dispute rulings remain fixer-only. Review-only authors are never
-    fixed here. The watchdog's retry of a pending
-    delivery calls this too, so the two cannot disagree."""
+    Shadow rulings, explicit operator requests, rulings on what the reviewer could not check
+    (#3398) and on a finding still open after several fixes (#3399) may concern any reviewed PR,
+    PR ``number``'s granted author included (#2607, read from ``st``); automatic cap/dispute
+    rulings remain fixer-only. Review-only authors are never fixed here. The watchdog's retry of
+    a pending delivery calls this too, so the two cannot disagree."""
     if (escalated or {}).get("by") not in {SHADOW_ESCALATION, OPERATOR_ESCALATION,
-                                           UNCHECKED_ESCALATION}:
+                                           UNCHECKED_ESCALATION, REPEAT_ESCALATION}:
         return set(loop["fixers"])
     from .. import review_grant
     granted = review_grant.entry(st, number).get("author") if st is not None else None
@@ -916,6 +917,8 @@ def breach(loop: dict, st: state_mod.LoopState, number: int, head: str, rounds: 
                     if by == "dispute" else
                     "the shadow review requested changes at an approved head"
                     if by == SHADOW_ESCALATION else
+                    str(marker["escalated"].get("reason") or marker["reason"])
+                    if by == REPEAT_ESCALATION else
                     f"a blocking finding asks for this PR's own work at {marker['rounds']}/"
                     f"{loop['cap']} verdicts" if by == CYCLE_ESCALATION else
                     str(marker["escalated"].get("reason") or marker["reason"])

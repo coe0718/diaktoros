@@ -209,7 +209,8 @@ These things differ from a webhook loop:
   a fixer, the sweep hands its gate the change request at a pull request's head, as the event
   GitHub would have sent, at the first sweep that sees the verdict. The gate decides
   everything it decides for a webhook: a fix turn, a ruling in its place (an operator's
-  pending escalation, a finding that names the pull request's own work, a verdict that leaves
+  pending escalation, a finding that names the pull request's own work or
+  [stays open fix after fix](concepts.md#when-a-finding-stays-open-fix-after-fix), a verdict that leaves
   open only what the reviewer [could not check](concepts.md#what-the-reviewer-could-not-check)), the cap, the hold
   while fixer pushes are off. The gateway taking the event is not the gate deciding it, so
   the delivery stays owed until the gate records that it decided, and every sweep delivers it
@@ -1165,8 +1166,18 @@ runs the terminal's host check. For the first step it takes the answers that are
 repository or a pull request's address, a reviewer profile), checks them by the terminal's own
 rules and shows the command to run in a terminal, with a **Copy** button. A profile you name
 that Hermes does not have yet is said, with Hermes's own two commands that make it; **Check
-again** asks the host again, about the boxes as they are too. It never takes a GitHub token and runs no step: the terminal asks for each
-token. A loop that only reviews is listed with the command that gives it a fixer.
+again** asks the host again, about the boxes as they are too. It never takes a GitHub token and
+runs no step: the terminal asks for each token.
+
+**Make it here** has Hermes make that profile. Choose one of the providers Hermes says are signed
+in and one of its models, or keep the default profile's. A confirmation lists the exact Hermes
+commands, which run on the host, and the page then says whether Hermes can review with the
+profile, or what is still wrong and which commands were not run. If that answer is lost, the page
+says so until you dismiss it, even once the profile is there: its model may not be set. The page never takes a model
+key: with no signed-in provider it gives the command to run in a terminal. A profile that is
+there already is never changed. The rules are in [security](security.md).
+
+A loop that only reviews is listed with the command that gives it a fixer.
 
 A passive **Diaktoros · Right now** pane initially docks below the conversation as a 200px strip
 (the normal Desktop pane chrome still lets you rearrange it). It mounts independently of the page,
