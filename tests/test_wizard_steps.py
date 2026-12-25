@@ -147,5 +147,32 @@ class Steps(unittest.TestCase):
             self.assertTrue(found["title"] and found["needs"] and found["result"])
 
 
+class Finish(unittest.TestCase):
+    """The rung after "fix" (#3378). It is not in ``STEPS`` until the desktop page has it too."""
+
+    def test_its_answers_are_flags_of_start_and_of_the_verb_that_does_it(self):
+        verbs = commands_doc.verbs(commands_doc.parser())
+        finish = wizard_steps.FINISH
+        self.assertEqual((finish.key, finish.verb), ("finish", "set"))
+        self.assertNotIn(finish, wizard_steps.STEPS)
+        for verb in ("start", "set"):
+            known = {flag for action in verbs[verb]._actions for flag in action.option_strings}
+            for ask in finish.asks:
+                self.assertIn(ask.flag, known, (verb, ask.key))
+        known = {flag for action in verbs["set"]._actions for flag in action.option_strings}
+        self.assertTrue(finish.covers)
+        self.assertEqual([flag for flag in finish.covers if flag not in known], [])
+        self.assertEqual(finish.covers, tuple(f for _p, flags in wizard_steps.FINISH_NEEDS for f in flags))
+
+    def test_no_answer_of_it_is_a_secret_and_each_may_be_declined(self):
+        for ask in wizard_steps.FINISH.asks:
+            self.assertFalse(ask.secret, ask.key)
+            self.assertTrue(ask.optional, ask.key)
+        self.assertEqual(wizard_steps.problem(wizard_steps.FINISH.asks[0], "arbiter"), "")
+        self.assertTrue(wizard_steps.problem(wizard_steps.FINISH.asks[0], "Bad Name"))
+        keys = [ask.key for step in wizard_steps.STEPS for ask in step.asks]
+        self.assertNotIn(wizard_steps.FINISH.asks[0].key, keys)
+
+
 if __name__ == "__main__":
     unittest.main()
