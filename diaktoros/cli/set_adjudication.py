@@ -204,7 +204,7 @@ def _write_on(plan: dict, path, seen: bytes | None) -> int:
         previous_routes = {name: routes.route(name)
                            for name in {route, *([old_route] if old_route else [])}}
         try:
-            cli_common._write_config_locked(updated)
+            written = cli_common._write_config_locked(updated).read_bytes()
             cli_common._install_routes(updated, roles=("adjudicator",))
             route_intent.record_live(updated, [route])
         except Exception as exc:
@@ -215,6 +215,26 @@ def _write_on(plan: dict, path, seen: bytes | None) -> int:
                 print(f"ROLLBACK FAILED: {rollback_exc} — inspect {path} and route {route}")
                 return 2
             print(f"adjudication install FAILED: {exc}; config and route restored")
+            return 2
+        # The locks hold off every writer that takes them. `uninstall` takes neither (#3391 F6):
+        # it can delete the config while the route is being written, and this would then report
+        # an adjudicator for a loop that is gone. So the file must still be the one written. If
+        # it is not, the route is taken back and the config is left as the other writer made
+        # it: putting the old file back would undo an uninstall.
+        try:
+            still = path.read_bytes()
+        except OSError:
+            still = None
+        if still != written:
+            try:
+                route_intent.forget(updated, [route])
+                routes.restore_entries(previous_routes)
+            except Exception as rollback_exc:
+                print(f"ROLLBACK FAILED: {rollback_exc} — inspect route {route}")
+                return 2
+            print(f"adjudication NOT turned on: [{updated['id']}] was "
+                  f"{'removed' if still is None else 'changed'} by something else while its route "
+                  "was being written. The route was taken back; the config is as that left it.")
             return 2
     return 0
 
