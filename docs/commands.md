@@ -182,7 +182,7 @@ It goes one step at a time, asks only what the step in front of it needs, and of
    (after a no to Hermes's profile commands too) is `setup --add-fixer`, not the wizard again.
 4. **Finish the loop.** Offered once step 3 has put the fixer in place, in the same run. It is
    what the whole loop has that a loop from steps 2 and 3 does not, each part its own question
-   that you may decline. The first part, and the only one yet, is an adjudicator: when a pull
+   that you may decline. The first part is an adjudicator: when a pull
    request spends its verdict cap, a third profile rules, and the ruling comes to you. It needs
    no GitHub account; nothing is posted on the pull request unless you name an account for
    that later (`set --adjudicator-login LOGIN`). So it asks one thing, a Hermes profile, which may
@@ -192,12 +192,22 @@ It goes one step at a time, asks only what the step in front of it needs, and of
    changes are (`--if-config`), and then reads the loop back. No is a normal ending: the loop
    is complete without it.
 
-   On a later run it is offered again: once `hermes dk start` knows the repository, and finds
-   no loop there that only reviews, it looks for one that has a fixer and no adjudicator, shows
-   it and asks. Yes goes straight to this step; no goes on with step 1.
+   The second part is labels on new issues, asked about whatever the first answer was. The
+   loop reads each new issue of the people you name and applies up to three of the labels you
+   name. It needs no new GitHub account and no token: it labels as the reviewer's account,
+   whose token must be allowed to write issues. It asks three things: a Hermes profile (one
+   the loop already uses will do), whose issues, and which labels. Yes runs
+   [`triage --enable`](#triage), bound to the loop you were shown (`--if-config`), and reads
+   the loop back. The wizard's loop has no webhook, so a new issue is picked up by its sweep
+   once it is about five minutes old, not at once. Handing an issue to the fixer with a label
+   is not asked here; it is `triage --fix-label LABEL --maintainer LOGIN` when you want it.
+
+   On a later run each part is offered again: once `hermes dk start` knows the repository, and
+   finds no loop there that only reviews, it looks for one that has a fixer and lacks the part,
+   shows it and asks. Yes goes straight to that part; no goes on with step 1.
 
 The whole loop all at once, with webhooks, is [`setup`](#setup) itself. The wizard does not
-install it; triage and webhooks are to follow as further parts of step 4.
+install it; webhooks are to follow as a further part of step 4.
 
 <!-- flags:start -->
 | flag | value | default | what it does |
@@ -211,6 +221,9 @@ install it; triage and webhooks are to follow as further parts of step 4.
 | `--fixer-token` | `FIXER_TOKEN` |  | not the reader's or the reviewer's account. It needs write access to the repository, and the loop fixes the pull requests this account opens. As a flag it is a file holding the token, never the token itself |
 | `--fixer-profile` | `FIXER_PROFILE` |  | not the reviewer's: the two seats may not share one. One that is there, or a new name: Hermes is then asked to create it and choose its model |
 | `--adjudicator-profile` | `ADJUDICATOR_PROFILE` |  | not the reviewer's or the fixer's: it rules between them. One that is there, or a new name: Hermes is then asked to create it and choose its model |
+| `--triage-profile` | `TRIAGE_PROFILE` |  | one the loop already uses will do, or another. A new name: Hermes is then asked to create it and choose its model |
+| `--triage-author` | `TRIAGE_AUTHOR` |  | commas between them. Anyone else's issues are ignored, before any model reads them |
+| `--triage-labels` | `TRIAGE_LABELS` |  | commas between them, as they are spelled on the repository, for example bug,feature,docs,question. It applies at most three to an issue |
 | `--yes` |  |  | ask nothing: take the flags as the answers, and stop after the review |
 <!-- /flags -->
 

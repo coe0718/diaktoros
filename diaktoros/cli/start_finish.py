@@ -1,5 +1,6 @@
 """The wizard's "finish" step at a terminal: the loop that reviews and fixes gets what the whole
-loop has and it does not (#3378). The first part, and the only one here yet, is an adjudicator.
+loop has and it does not (#3378). The first part, here, is an adjudicator; the second, labels
+on new issues, is ``start_finish_triage``, and ``offer`` asks about each in turn.
 
 Offered once the fix step has put the fixer in place, in the same run, and on a later run for a
 loop found here that has a fixer and no adjudicator. Each part is its own question, and a no is
@@ -31,10 +32,10 @@ STEP = wizard_steps.FINISH
 _PROFILE, = STEP.asks
 
 
-def unfinished(repo: str) -> tuple[dict, bytes] | None:
+def unfinished(repo: str, part: str = "adjudicator") -> tuple[dict, bytes] | None:
     """``(the loop, its config file as read)`` when this host has exactly one loop for ``repo``
-    and it is one this step can finish: it has a fixer and no adjudicator. ``None`` otherwise,
-    also for a loop that does not load.
+    and it is one this step can add ``part`` to: it has a fixer and no adjudicator (or, for
+    ``"triage"``, no triage). ``None`` otherwise, also for a loop that does not load.
 
     The loop is parsed from the very bytes that are returned, which are the bytes ``set`` is
     later bound to: what the person is shown, the profiles the question refuses, and what the
@@ -52,7 +53,7 @@ def unfinished(repo: str) -> tuple[dict, bytes] | None:
         return None
     if loop["id"] != mine[0] or loop["repo"].lower() != repo.lower():
         return None
-    if not config.has_fixer(loop) or (loop.get("adjudicator") or {}).get("route"):
+    if not config.has_fixer(loop) or (loop.get(part) or {}).get("route"):
         return None
     return loop, seen
 
@@ -62,43 +63,46 @@ def _by_hand(lid: str, profile: str = "PROFILE") -> str:
 
 
 def _stop(lid: str) -> int:
-    print("Stopping here is fine: the loop goes on as it is, with no adjudicator. When you want "
+    print("That is fine: the loop goes on as it is, with no adjudicator. When you want "
           f"one: `{_by_hand(lid)}`.")
     return 0
 
 
-def _has_model(name: str, settings) -> bool:
-    """Whether Hermes gives ``name`` a model to rule with; says why not."""
+def _has_model(name: str, settings, seat: str = "adjudicator") -> bool:
+    """Whether Hermes gives ``name`` a model to run ``seat`` with; says why not."""
     try:
-        seat_model.resolve_profile(name, "adjudicator", settings)
+        seat_model.resolve_profile(name, seat, settings)
     except seat_model.SeatModelError as exc:
-        print(f"   profile {name} cannot run the adjudicator yet: {exc}")
+        print(f"   profile {name} cannot run {'the adjudicator' if seat == 'adjudicator' else seat} "
+              f"yet: {exc}")
         return False
     return True
 
 
-def _profile(args, taken: dict, settings, lid: str) -> str:
-    """The adjudicator's profile: the flag's, else asked. One that is not there, or has no
-    model, is offered to Hermes to make. "" after saying what is wrong. ``taken``: each profile
-    a seat of the loop runs as, with whose it is."""
+def _profile(args, taken: dict, settings, lid: str, ask=_PROFILE, seat: str = "adjudicator",
+             by_hand=None) -> str:
+    """A part's profile (the adjudicator's unless ``ask``, ``seat`` and ``by_hand`` say whose):
+    the flag's, else asked. One that is not there, or has no model, is offered to Hermes to
+    make. "" after saying what is wrong. ``taken``: each profile this one may not be, with
+    whose it is."""
     from . import start_command
-    named = getattr(args, _PROFILE.key, "")
+    named, by_hand = getattr(args, ask.key, ""), by_hand or _by_hand
     for _attempt in range(1 if named else start_command.TRIES):
-        name = named or start_command._typed(_PROFILE)
+        name = named or start_command._typed(ask)
         if not name:
-            print(f"   {_PROFILE.question}: not given. ({_PROFILE.flag})")
+            print(f"   {ask.question}: not given. ({ask.flag})")
             return ""
-        wrong = wizard_steps.problem(_PROFILE, name)
+        wrong = wizard_steps.problem(ask, name)
         if wrong:
             print(f"   {wrong}.")
         elif name in taken:
             print(f"   {name} is {taken[name]} profile. The adjudicator rules between the "
                   "reviewer and the fixer, so it runs as neither's: a loop whose adjudicator "
                   "shares a seat's profile is refused.")
-        elif config.profile_exists(name) and _has_model(name, settings):
+        elif config.profile_exists(name) and _has_model(name, settings, seat):
             return name
-        elif (start_profile.set_up(name, lambda name=name: f"`{_by_hand(lid, name)}`")
-              and config.profile_exists(name) and _has_model(name, settings)):
+        elif (start_profile.set_up(name, lambda name=name: f"`{by_hand(lid, name)}`")
+              and config.profile_exists(name) and _has_model(name, settings, seat)):
             return name
     return ""
 
@@ -166,7 +170,21 @@ def _unfinished_set(code: int, has: str, differs: str, lid: str, name: str, prof
 
 def offer(args, repo: str, redact, interactive: bool, settings=None,
           later: bool = False) -> int | None:
-    """``None`` when there is no loop here this step can finish, or nobody to ask: the caller
+    """The step's parts in turn, each its own question: the adjudicator, then triage
+    (``start_finish_triage``), which is offered whatever the first answer was. A part that did
+    not end well ends the step with its status. ``None`` when no part had a loop to offer
+    itself for, or (``later``) every offer was declined: the caller goes on as it would have."""
+    from . import start_finish_triage
+    code = _adjudicator(args, repo, redact, interactive, settings, later)
+    if code:
+        return code
+    more = start_finish_triage.offer(args, repo, redact, interactive, settings, later)
+    return code if more is None else more
+
+
+def _adjudicator(args, repo: str, redact, interactive: bool, settings=None,
+                 later: bool = False) -> int | None:
+    """``None`` when there is no loop here this part can finish, or nobody to ask: the caller
     goes on as it would have. Else 0 when the person stops or the adjudicator is in place, 2
     when it could not start, 1 when the loop is not as asked, else ``set``'s own status.
 

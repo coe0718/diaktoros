@@ -32,11 +32,20 @@ class Finish(fix.Fix):
         self.found, self.has_finish, self.differs_finish = (LOOP, SEEN), "asked", ""
         # No loop is on disk (``setup`` is recorded), so this says what is: nothing to finish
         # until the fix step has added its fixer, unless a test puts one here from the start.
-        self.here = False
-        self.enterContext(mock.patch.object(start_finish, "unfinished", side_effect=lambda _repo: (
-            self.found if self.here or any("--add-fixer" in verb for verb in self.setups) else None)))
+        # ``triage``: whether the same loop is also offered the step's second part
+        # (tests/test_start_finish_triage.py); off here, so these are the adjudicator's alone.
+        self.here, self.triage = False, False
+        self.enterContext(mock.patch.object(start_finish, "unfinished", side_effect=self.unfinished))
         self.enterContext(mock.patch.object(
             start_finish, "_in_place", side_effect=lambda *_a: (self.has_finish, self.differs_finish)))
+
+    def unfinished(self, _repo, part="adjudicator"):
+        there = self.here or any("--add-fixer" in verb for verb in self.setups)
+        if part == "triage":
+            return self.found if there and self.triage else None
+        return self.found if there and not self.adjudicated else None
+
+    adjudicated = False                 # a test may say the loop has its adjudicator already
 
     def turned_on(self, profile="arbiter") -> tuple:
         return ("set", "--loop=widgets", f"--adjudicator-profile={profile}",
@@ -88,7 +97,7 @@ class Adds(Finish):
                 code, out = self.start(typed=[*FIXED, *typed])
                 self.assertEqual(code, 0, out)
                 self.assertEqual(self.after_fix(), [])
-                self.assertIn("Stopping here is fine: the loop goes on as it is, with no "
+                self.assertIn("That is fine: the loop goes on as it is, with no "
                               "adjudicator. When you want one: `hermes dk set --loop widgets "
                               "--adjudicator-profile PROFILE`.", out)
 

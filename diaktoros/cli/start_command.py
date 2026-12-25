@@ -16,7 +16,7 @@ import sys
 import tempfile
 import warnings
 
-from .. import wizard_steps
+from .. import wizard_finish, wizard_steps
 from . import start_finish, start_fix_later, start_profile, start_resume, start_review
 from . import start_target
 from . import try_command, try_runtimes
@@ -30,7 +30,7 @@ def add_start(sub) -> None:  # noqa: ANN001
     cmd = sub.add_parser("start", help="First run: check this host, see one review of a pull "
                                        "request with nothing posted, then choose whether to "
                                        "install a loop that reviews")
-    for step in (*wizard_steps.STEPS, wizard_steps.FINISH):
+    for step in (*wizard_steps.STEPS, wizard_steps.FINISH, *wizard_finish.PARTS):
         for ask in step.asks:
             cmd.add_argument(ask.flag, dest=ask.key, default="", help=ask.why)
     cmd.add_argument("--yes", action="store_true",
@@ -93,6 +93,8 @@ def _ladder() -> None:
     *rungs, whole = wizard_steps.STEPS
     for number, step in enumerate((*rungs, wizard_steps.FINISH)):
         print(f"  {number}. {step.title}: {step.result}.")
+    for part in wizard_finish.PARTS:
+        print(f"     Then, if you want it, {part.title.lower()}: {part.result}.")
     print(f"  Or all at once, with webhooks: {whole.title.lower()} with `hermes dk {whole.verb}`.")
 
 
