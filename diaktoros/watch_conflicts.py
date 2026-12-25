@@ -261,6 +261,9 @@ def fix_owed(loop: dict, st: state_mod.LoopState, number: int, head: str) -> str
     if gate.breach_holds(st.breach_get(number), head, len(gate.verdicts(reviews, loop)),
                          ruled_round.cap(loop, number, head)):
         return ""                         # the adjudicator's or the operator's, not the fixer's
+    from diaktoros import ruling_rescue
+    if ruling_rescue.answers(loop, st, number, head, latest):
+        return ""                         # so too with no marker here (#3398, #3399)
     return "its changes-requested verdict is not answered yet"
 
 

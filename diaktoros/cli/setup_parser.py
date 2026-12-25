@@ -94,6 +94,9 @@ def _setup_review_only_flags(first) -> None:  # noqa: ANN001
     first.add_argument("--ci-fix-cap", default=None, metavar="N",
                        help="CI-fix turns per PR before a red head waits for you, 1-10 "
                             "(default: the plugin setting, else 3)")
+    first.add_argument("--finding-fix-cap", default=None, metavar="N",
+                       help="fixes a finding may stay open through before the adjudicator rules on "
+                            "what is left, 0-20, 0 = off (default: the plugin setting, else 2)")
     first.add_argument("--change-proof-max", default=None, metavar="N",
                        help="changed tests the change proof runs per head, 1-50 (default: the plugin setting, else 20)")
     first.add_argument("--reply-settle-seconds", type=int, default=None, metavar="N",

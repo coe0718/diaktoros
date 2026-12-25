@@ -258,6 +258,13 @@ SETTINGS_SCHEMA: dict = {
                                   "required CI goes to the fixer first and spends no review "
                                   "verdict. With fix_ci off a fixer's PR is still reviewed red. "
                                   "Blank = not set here: the loop's own value, else 3"},
+    "finding_fix_cap": {"label": "Fixes before a repeated finding gets a ruling", "type": "str",
+                        "default": "",
+                        "description": "When a review keeps the same finding open after this many "
+                                       "fixes, the adjudicator says whether the case that is left "
+                                       "blocks, is filed as an issue or is dropped; with no "
+                                       "adjudicator a person does. A whole number 0-20, 0 = off. "
+                                       "Blank = not set here: the loop's own value, else 2"},
     "kind_labels": {"label": "Label a pull request with its kind", "type": "bool",
                     "default": False,
                     "description": "Off (default): a pull request has only the labels people give "
@@ -751,6 +758,7 @@ def _apply_switches(overlaid, d, settings) -> None:  # noqa: ANN001
                                        if name.strip()]
     for key, check in (("ci_fix_cap", lists.check_ci_fix_cap),
                        ("change_proof_max", lists.check_change_proof_max),
+                       ("finding_fix_cap", lists.check_finding_fix_cap),
                        ("provider_breaker_failures", lists.check_provider_breaker_failures)):
         if _form_value(settings, key) is not None:
             overlaid[key] = check(config.form_int(d[key].strip()), "settings")

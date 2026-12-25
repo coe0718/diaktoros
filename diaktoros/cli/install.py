@@ -289,6 +289,7 @@ def _init_limits(args, d: dict) -> dict:
     checks = (("ci_fix_cap", lists.check_ci_fix_cap),
               ("change_proof_max", lists.check_change_proof_max),
               ("provider_breaker_failures", lists.check_provider_breaker_failures),
+              ("finding_fix_cap", lists.check_finding_fix_cap),
               *((key, lambda value, where, key=key: lists._check_review_only_limit(value, key, where))
                 for key in ("review_only_cap", "review_only_daily")))
     limits = {}
@@ -1259,6 +1260,9 @@ def _init_review_only_flags(init) -> None:  # noqa: ANN001
     init.add_argument("--ci-fix-cap", default=None, metavar="N",
                       help="CI-fix turns per PR before a red head waits for you, 1-10 "
                            "(default: the plugin setting, else 3)")
+    init.add_argument("--finding-fix-cap", default=None, metavar="N",
+                      help="fixes a finding may stay open through before the adjudicator rules on "
+                           "what is left, 0-20, 0 = off (default: the plugin setting, else 2)")
     init.add_argument("--change-proof-max", default=None, metavar="N",
                       help="changed tests the change proof runs per head, 1-50 (default: the plugin setting, else 20)")
     init.add_argument("--provider-breaker-failures", default=None, metavar="N",

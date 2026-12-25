@@ -38,6 +38,7 @@ from diaktoros import (  # noqa: E402
     observer,
     review_grant,
     ruled_round,
+    ruling_rescue,
     transition,
     verdict_delivery,
 )
@@ -106,6 +107,37 @@ def _escalate_instead(loop: dict, st, number: int, pr_head: str, prior: int, pr:
     if outcome not in PARKED:
         _unparked(f"#{number} @ {pr_head[:7]} finding cites the PR's own work, but the breach "
                   f"was {outcome}: nothing parked, no fix queued")
+    silence(f"#{number} @ {pr_head[:7]} {why} — handed to adjudication instead of a fix",
+            "accepted")
+
+
+def _settled_already(loop: dict, st, number: int, pr_head: str, review: dict) -> None:
+    """Silence when a verdict that goes to a ruling has had it, at a head before a base merge: what
+    to do about it is a person's, at the verdict cap too (review of #3401, F3 and F4). An operator
+    who asked for another ruling (#1246) still gets it."""
+    if escalate_pending.get(st, number) or not ruling_rescue.owed(loop, st, number, pr_head, review):
+        return
+    ruled = ruling_rescue.settled(loop, number, review)
+    if ruled:
+        silence(f"#{number} @ {pr_head[:7]}: the adjudicator ruled {ruled['verdict']} on this "
+                f"verdict at head {ruled['head'][:7]} — the decision is a person's", "accepted")
+
+
+def _repeated_instead(loop: dict, st, number: int, pr_head: str, prior: int,
+                      review: dict) -> None:
+    """A ruling for a verdict that keeps a finding open after ``finding_fix_cap`` fixes (#3399),
+    on a review-only author's PR too: whether the case that is left matters is nobody's fix. With
+    no adjudicator the head is parked for a person, with the reason. Returns when none is due."""
+    found = ruling_rescue.owed(loop, st, number, pr_head, review)
+    if not found:
+        return
+    if ruling_rescue.ruled(loop, number, review):
+        return                       # unfinished work: the fixer's, or the author's, to do
+    why = found[1]
+    outcome = ruling_rescue.park(loop, st, number, pr_head, prior + 1, *found)
+    if outcome not in PARKED:
+        _unparked(f"#{number} @ {pr_head[:7]} {why}, but the breach was {outcome}: nothing "
+                  "parked, no fix queued")
     silence(f"#{number} @ {pr_head[:7]} {why} — handed to adjudication instead of a fix",
             "accepted")
 
@@ -358,15 +390,20 @@ def _return_to_author(loop: dict, st, number: int, pr_head: str, prior: int, rev
     silence(f"#{number} changes requested on a review-only author's PR — returned to {author}")
 
 
-def _adjudicated_instead(loop: dict, st, number: int, pr_head: str, prior: int) -> None:
-    """Silence when this head is already escalated, or when this verdict reaches the cap (the
-    PR is handed to adjudication instead of a fix). Returns only when neither applies. An
-    agreeing shadow escalation's hold, whose ruling has nothing to rule on, goes first (#2698)."""
+def _adjudicated_instead(loop: dict, st, number: int, pr_head: str, prior: int,
+                         review: dict) -> None:
+    """Silence when this head is already escalated, or when this verdict goes for a ruling: one
+    of its own (``_repeated_instead``: before the cap, whose reason would hide why; review of
+    #3401, F5), or the cap's, instead of a fix. Returns only when none applies. An agreeing
+    shadow escalation's hold, whose ruling has nothing to rule on, goes first (#2698)."""
     from diaktoros.gate import shadow_retired
     if gate.escalated(shadow_retired.reconcile(loop, st, number, pr_head, st.breach_get(number)),
                       pr_head):
         silence(f"#{number} @ {pr_head[:7]} is escalated to adjudication — no fix turn")
-    if prior + 1 >= (cap := ruled_round.cap(loop, number, pr_head)):    # #2954 review F4
+    spent = prior + 1 >= (cap := ruled_round.cap(loop, number, pr_head))    # #2954 review F4
+    if spent or not escalate_pending.get(st, number):    # below it, an operator's ask is theirs (#1246)
+        _repeated_instead(loop, st, number, pr_head, prior, review)
+    if spent:
         outcome = gate.breach(loop, st, number, pr_head, prior + 1,
                               f"verdict {prior + 1} returned changes requested — loop exhausted "
                               f"({cap} reviews / {cap - 1} fixes)")
@@ -486,9 +523,11 @@ def _decide(loop: dict, st, payload: dict) -> None:
         log(f"released reviewer seat for {key}")
     gate.drain_seat(loop, "reviewer")
 
+    _settled_already(loop, st, number, pr_head, review)
     if review_only:
+        _repeated_instead(loop, st, number, pr_head, prior, review)
         _return_to_author(loop, st, number, pr_head, prior, review, author)
-    _adjudicated_instead(loop, st, number, pr_head, prior)
+    _adjudicated_instead(loop, st, number, pr_head, prior, review)
     _escalate_instead(loop, st, number, pr_head, prior, pr, review)
     _queue_fixer(loop, st, number, pr_head, prior, review, drain_ack.claim_of(payload))
 

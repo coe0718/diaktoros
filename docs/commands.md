@@ -641,10 +641,11 @@ Escalations are counted apart from rulings. One escalation is one adjudicator tu
 spent cap or `escalate` started it, dated when it was committed; a redelivered breach is the same
 turn, and a re-breach at a new head is a new one. `ruled` means it has a ruling (at any time),
 `awaiting` that it has none yet. A breach with no adjudicator configured has no turn and counts
-from its marker. Who asked (`by cap`, `by dispute`, `by shadow`, `by cycle`, `by operator`) comes
+from its marker. Who asked (`by cap`, `by dispute`, `by repeat`, `by shadow`, `by cycle`, `by operator`) comes
 from the breach marker, which keeps only each PR's latest head: an older escalation, or one whose
 marker is gone, reads `unknown`. A marker with no `escalated` record is the spent cap; otherwise
-`escalated.by` names it: the fixer's dispute (`dispute`), the shadow review requesting changes at an
+`escalated.by` names it: the fixer's dispute (`dispute`), a finding still open after
+`finding_fix_cap` fixes (`repeat`), the shadow review requesting changes at an
 approved head (`shadow`), the fixer gate parking a PR whose blocking finding asks for the PR's own
 work (`cycle`) or `escalate` (`operator`, which is also what an unrecognised `by` reads).
 
@@ -1006,6 +1007,7 @@ requires a toolchain.
 | `--adjudicator-profile` | `ADJUDICATOR_PROFILE` |  | Hermes profile that rules when a PR's verdict cap is spent; turns adjudication on (blank: off) (default: the plugin setting) |
 | `--review-only-cap` | `N` |  | verdicts the reviewer gives one review-only PR before it waits for `review --another-round`, 1-1000 (default: the plugin setting, else the review cap) |
 | `--ci-fix-cap` | `N` |  | CI-fix turns per PR before a red head waits for you, 1-10 (default: the plugin setting, else 3) |
+| `--finding-fix-cap` | `N` |  | fixes a finding may stay open through before the adjudicator rules on what is left, 0-20, 0 = off (default: the plugin setting, else 2) |
 | `--change-proof-max` | `N` |  | changed tests the change proof runs per head, 1-50 (default: the plugin setting, else 20) |
 | `--reply-settle-seconds` | `N` |  | seconds a fix turn a maintainer's reply woke waits before it starts, 0-3600, 0 = at once (default: the plugin setting, else 120) |
 | `--provider-breaker-failures` | `N` |  | turns in a row killed by a provider error before the account waits, 0-20, 0 = off (default: the plugin setting, else 3) |
@@ -1231,6 +1233,7 @@ off.
 | `--attribution` | `on` \| `off` |  | sign what the loop posts with 'Automated by Diaktoros' (default on) |
 | `--review-only-cap` | `N` |  | verdicts the reviewer gives one review-only PR before it waits for `review --another-round`, 1-1000 (default: the plugin setting, else the review cap) |
 | `--ci-fix-cap` | `N` |  | CI-fix turns per PR before a red head waits for you, 1-10 (default: the plugin setting, else 3) |
+| `--finding-fix-cap` | `N` |  | fixes a finding may stay open through before the adjudicator rules on what is left, 0-20, 0 = off (default: the plugin setting, else 2) |
 | `--change-proof-max` | `N` |  | changed tests the change proof runs per head, 1-50 (default: the plugin setting, else 20) |
 | `--provider-breaker-failures` | `N` |  | turns in a row killed by a provider error before the account waits, 0-20, 0 = off (default: the plugin setting, else 3) |
 | `--review-only-daily` | `N` |  | reviewer turns a day on review-only PRs, 1-1000 (default: the plugin setting, else no cap) |
@@ -1351,6 +1354,7 @@ accepts these combinations, and the handler applies flags in order (unmute wins 
 | `--acknowledge-branch-push` |  |  | accept that the host pushes to a branch the loop does not own; required to turn --review-only-update on |
 | `--review-only-cap` | `N` |  | verdicts the reviewer gives one review-only PR before it waits for `review --another-round`, 1-1000; 0 = the review cap |
 | `--ci-fix-cap` | `N` |  | CI-fix turns per PR before a red head waits for you, 1-10; 0 = the default (3) |
+| `--finding-fix-cap` | `N` |  | fixes a finding may stay open through before the adjudicator rules on what is left, 0-20; 0 = off, '' = the default (2) |
 | `--change-proof-max` | `N` |  | changed tests the change proof runs per head, 1-50; 0 = the default (20) |
 | `--provider-breaker-failures` | `N` |  | turns in a row killed by a provider error before the account waits, 0-20; 0 = off, '' = the default (3) |
 | `--review-only-daily` | `N` |  | reviewer turns a day on review-only PRs, 1-1000; 0 = no cap |
@@ -2905,7 +2909,9 @@ It reads the PR live, then:
 
 - **Changes requested at the head** (its own, or one carried over a base merge): a fix turn at the
   head that ended is re-armed when `retry` would re-arm it; when it wouldn't, the line says why.
-  With no fix turn at the head, one is queued.
+  With no fix turn at the head, one is queued. When it keeps
+  [a finding open fix after fix](concepts.md#when-a-finding-stays-open-fix-after-fix), it goes for
+  a ruling instead.
 - **No verdict at the head**, and no review turn of any kind queued or running there: it finds
   the review turn the reviewer gate would queue (a fresh review, or the one a dismissal or a
   retarget asks for). If that turn ended, it is re-armed when `retry` would re-arm it, even after

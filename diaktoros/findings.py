@@ -18,6 +18,8 @@ import re
 import time
 import unicodedata
 
+from . import md_fences
+
 STATES = ("fixed", "open", "withdrawn", "deferred")
 # #2793: ``deferred`` closes a still-valid finding outside a ruled round's scope, as a follow-up
 # issue filed from the PR; the broker accepts it only there (``ruled_scope.deferred_refusal``).
@@ -42,13 +44,28 @@ _BARE_STATUS = re.compile(r"^[\s:*\-–—]*" + _TAG + rf"({_WORDS})" + r"(?:\*\
                           re.IGNORECASE)
 
 
+def _shown(body: str) -> list[str]:
+    """The body's lines as Markdown shows them (``md_fences.unfenced``: code is ""), but for a
+    fence or HTML block that never closes. Nothing tells where its code ends, so its first line is
+    text: the lines after it hide no finding, and every block that does close, before it or after
+    it, is still code (review of #3402, F5)."""
+    return md_fences.unfenced(body.splitlines(), blocks=True)
+
+
+def prose(body: str) -> list[str]:
+    """The body's lines, each line of code ``""``. Output a review shows may say ``F2: open``, and
+    states nothing: whoever looks for a finding looks here, so the broker's checks and the record
+    agree on what is one (review of #3402, F5). A line in other HTML is as it is."""
+    return [line if seen.strip() else "" for line, seen in zip(body.splitlines(), _shown(body), strict=True)]
+
+
 def parse(body: str, known=()) -> list[tuple[str, str, str]]:
     """``(id, kind, rest)`` per finding line; kind is a state word or ``new``.
 
     A line is a state when its id is in ``known``, or when the state word is the whole line
-    (plus an optional reason); otherwise it is a new finding."""
+    (plus an optional reason); otherwise it is a new finding. Code holds none (``prose``)."""
     out = []
-    for line in body.splitlines():
+    for line in prose(body):
         found = _LINE.match(line)
         if found:
             status = (_STATUS if found.group(1) in known else _BARE_STATUS).match(found.group(2))
@@ -297,29 +314,80 @@ def check_citations(loop: dict, number: int, verdict: str, body: str, failing=()
     return ""
 
 
+ROUNDS_MAX = 21            # heads kept per finding, for 20 fixes (``finding_fix_cap``'s most)
+
+
+# A line that ends the finding above it: a section of the review's own, however it is marked up,
+# or the verdict word. A finding's own sub-heading, list or code does not, nor a quoted line.
+_AFTER = re.compile(r"^[ \t*_#-]*(?:(?:Requirements|Issues filed|Issues to file|Maintainers'? points"
+                    r"|Interactions|Not verified|Kind|Ran in the sandbox|CI at this head|Not run "
+                    r"anywhere|Per-test results|Verdict)[*_]*\s*(?:[:(].*)?|APPROVE|REQUEST_CHANGES)"
+                    r"[*_.]*\s*$", re.IGNORECASE)
+
+
+def whole(body: str) -> list[str]:
+    """Each finding line's text (as ``parse`` splits them, in the same order) with the lines that
+    follow it, up to the next finding or section: a paragraph of evidence is the finding's too.
+    So is fenced code, whatever its lines look like: output that says ``Not verified:`` or ``F2:``
+    is no section, and no end of the finding that shows it (review of #3402, F3)."""
+    out, inside = [], False
+    for line, text, seen in zip(body.splitlines(), prose(body), _shown(body), strict=True):
+        found = _LINE.match(text)
+        if found:
+            out.append(found.group(2).strip())
+        inside = bool(found) or (inside and not _AFTER.match(seen))
+        if inside and not found:
+            out[-1] += "\n" + line.rstrip()
+    return [text.strip() for text in out]
+
+
+AGAIN = "A later review of this head: "
+
+
+def _rounds(item: dict, head: str, text: str) -> list[dict]:
+    """The finding's rounds with this one added (#3399): one ``{"head", "text"}`` per head it was
+    stated open at. A second review of one head adds its text there and no round. A finding
+    recorded before rounds were kept starts from the head it was raised at. The text is whole: a
+    ruling is on the case that is left (the broker's limit on a review body bounds it)."""
+    kept = item.get("rounds") or [{"head": item.get("head"), "text": item.get("text")}]
+    if head not in [entry.get("head") for entry in kept]:
+        return [*kept, {"head": head, "text": text}][-ROUNDS_MAX:]
+    return [{**entry, "text": f"{entry.get('text') or ''}\n{AGAIN}{text}".strip()}
+            if entry.get("head") == head and text not in str(entry.get("text") or "") else entry
+            for entry in kept]
+
+
 def apply(entry: dict, head: str, body: str, at: float | None = None, review=None) -> dict:
     """The entry after this review: new findings open, states updated, ``last_head`` moved. A
-    new finding keeps the id of the GitHub review that raised it (``review``), when known."""
+    new finding keeps the id of the GitHub review that raised it (``review``), when known. The
+    review recorded last, given again, changes nothing: the host and the broker both record one."""
+    if review is not None and entry.get("last_review") == review:
+        return entry
     entry = {**entry, "findings": {k: dict(v) for k, v in (entry.get("findings") or {}).items()}}
     later = bool(entry.get("last_head"))
     now = time.time() if at is None else at
-    for fid, kind, rest in parse(body, entry["findings"]):
+    for (fid, kind, rest), text in zip(parse(body, entry["findings"]), whole(body), strict=True):
         if kind == "new":
             entry["findings"][fid] = {
                 "state": "open", "text": rest[:300], "head": head, "category": category_of(rest),
                 "missed": later and MISSED in rest.lower(), "at": now,
-                "stated_at": now, "last_text": rest[:300]}
+                "stated_at": now, "last_text": rest[:300],
+                "rounds": [{"head": head, "text": text}]}
             if review is not None:
                 entry["findings"][fid]["review"] = review
         elif fid in entry["findings"]:
             item = entry["findings"][fid]
+            if kind == "open" and item.get("state") in CLOSED:      # raised again: a new count
+                item.update(rounds=[{"head": head, "text": state_reason(text)}], asked=[])
+            elif kind == "open":
+                item["rounds"] = _rounds(item, head, state_reason(text))
             item["state"] = kind
             # What the answers check (finding_answers) compares with: when this review stated
             # the finding, and the last text it carried (a bare restatement adds none).
             item["stated_at"] = now
             if kind == "open" and state_reason(rest):
                 item["last_text"] = state_reason(rest)[:300]
-    entry["last_head"] = head
+    entry["last_head"], entry["last_review"] = head, review
     return entry
 
 
@@ -333,6 +401,17 @@ def recorded_before(entry: dict, review) -> dict:
     found = found if isinstance(found, dict) else {}
     return {fid: item for fid, item in found.items() if review is None
             or not (isinstance(item, dict) and item.get("review") == review)}
+
+
+def including(entry: dict, review: dict | None, head: str) -> dict:
+    """``entry`` as it reads once the GitHub review ``review`` is in it. The broker records a
+    review after GitHub has it, and best effort, so a reader that acts on a review must not take
+    the record for complete (review of #3401, F2). The same whether it is recorded or not."""
+    if (not isinstance(review, dict) or not isinstance(review.get("body"), str)
+            or entry.get("last_review", 0) == review.get("id")):
+        return entry
+    known = {**entry, "findings": recorded_before(entry, review.get("id"))}
+    return apply(known, head, review["body"], review=review.get("id"))
 
 
 def record(loop: dict, number: int, head: str, body: str, review=None) -> None:

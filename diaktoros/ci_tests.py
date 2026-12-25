@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 
-from . import ci, ci_cache, gh, gh_text, unittest_log
+from . import ci, ci_cache, findings, gh, gh_text, unittest_log
 
 # Required jobs whose logs are read per review. This repository's own loop requires 12 (#850: the
 # unit suite sharded per Python, plus the harness and four other checks); one log read each.
@@ -156,7 +156,7 @@ def refusal(results: dict[str, str], verdict: str, body: str) -> str:
     head whose only ground is that the seat could not run it."""
     if verdict != "REQUEST_CHANGES" or not results:
         return ""
-    for fid, rest in _FINDING.findall(body or ""):
+    for fid, rest in _FINDING.findall("\n".join(findings.prose(body or ""))):
         if not _UNRUN.search(rest):
             continue
         for test, outcome in _named(results, rest).items():
