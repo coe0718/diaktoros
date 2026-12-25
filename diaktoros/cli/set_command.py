@@ -662,6 +662,18 @@ def cmd_set(args) -> int:
     above 1 without a ``clone`` (and without the isolated worker's runtime file) is refused here
     exactly as it is at init, because a parallel run that cannot be isolated would share a checkout.
     """
+    if (wrong := set_adjudication.unbound(args)):      # before anything is written (#3391 F2)
+        print(wrong)
+        return 2
+    if any(getattr(args, name, None) for name in set_adjudication.FLAGS):
+        # The host's install lock before the first write, the host notice's included: a
+        # refusal for a busy lock says nothing was written (#3391 F7).
+        return set_adjudication.host_held(lambda: _cmd_set(args))
+    return _cmd_set(args)
+
+
+def _cmd_set(args) -> int:
+    """``cmd_set`` once the bound flags are checked and any lock it needs is held."""
     try:
         if set_host_notice.given(args):
             if not args.loop and (stray := _loop_flags(args)):
@@ -697,6 +709,8 @@ def _refuse_fixer_flags(args, loop: dict) -> None:
 
 def _set(args) -> int:
     """``cmd_set``'s steps, in order; a step that refuses raises ``_Refused``."""
+    if getattr(args, "if_config", None) is not None:      # one change, under the locks (#3378)
+        return set_adjudication.bound(args, lambda loop: _refuse_busy_identity(args, loop))
     loop = _load_loop(args)
     _refuse_fixer_flags(args, loop)
     # #1293: moving the reader or the adjudicator waits for its runs, as `identity` does.
