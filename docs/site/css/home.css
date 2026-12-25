@@ -172,7 +172,7 @@ h1 em { color: var(--gold); font-style: normal; }
 .proof-points { display: grid; gap: 48px clamp(24px, 3.3vw, 48px); padding-top: 64px; }
 .proof-point { display: flex; flex-direction: column; gap: 14px; color: var(--muted); }
 .proof-point h3 { padding-bottom: 16px; border-bottom: 1px solid var(--strong-line); color: var(--text); }
-.release-points { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(400px, 100%), 1fr)); gap: 20px; }
+.release-points { display: grid; grid-template-columns: 1fr; gap: 20px; }
 .release-points .proof-point { padding: 32px; border: 1px solid var(--line); background: var(--surface); }
 .release-points h3 { padding: 0; border: 0; }
 
@@ -195,10 +195,12 @@ h1 em { color: var(--gold); font-style: normal; }
 
 /* Rows of three, five and four keep whole rows at every width: never three and a stray. */
 @media (min-width: 760px) {
+  .release-points:is([data-count="2"], [data-count="4"]) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .principles, .proof-points, .docs-map nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .flow-chain, .rules { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 }
 @media (min-width: 901px) {
+  .release-points[data-count="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .duo { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
   .seats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }

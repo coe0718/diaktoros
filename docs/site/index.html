@@ -143,13 +143,13 @@
       </div>
     </section>
 
-    <!-- `hermes dk try` is not in v0.7.0. When the release that has it ships, drop `hidden` here and
-         on #try-link below (tests/browser/test_site_design_browser.py keeps the two alike). The output is the
-         README's own run. -->
-    <section class="shell section duo" id="try" aria-labelledby="try-title" hidden>
+    <!-- `hermes dk try` is not in v0.7.0. What is marked data-launch stays hidden until the deploy
+         sees Hermes's catalog serve v0.8.0 (tools/site_launch.py). The output is the README's own run. -->
+    <section class="shell section duo" id="try" aria-labelledby="try-title" data-launch hidden>
       <div class="duo-copy">
         <h2 id="try-title">See the review before it&rsquo;s real.</h2>
         <p>One command runs the reviewer once, in the sandbox, on any open pull request your token can read, and prints the review it would post. It spends one reviewer turn of your model.</p>
+        <p class="fine">Needs v0.8.0 or later.</p>
         <p class="strip-note">Shown here: a real run on a fork&rsquo;s pull request, trimmed.</p>
       </div>
       <div class="terminal">
@@ -422,6 +422,7 @@ Nothing was posted to GitHub and nothing was installed.</pre>
     </section>
 
     <section class="shell section" id="release" aria-labelledby="release-title">
+      <!-- release:start: the deploy writes the latest release here (render-release.py) -->
       <div class="section-head">
         <div>
           <div class="section-index">05 / New in v0.7.0</div>
@@ -429,7 +430,7 @@ Nothing was posted to GitHub and nothing was installed.</pre>
         </div>
         <p class="section-intro">v0.7.0 brings an experimental native macOS backend, and reads every seat&rsquo;s secrets the way Hermes intends. <a href="https://github.com/coe0718/diaktoros/releases/tag/v0.7.0" target="_blank" rel="noopener noreferrer">Read the v0.7.0 notes</a></p>
       </div>
-      <div class="release-points">
+      <div class="release-points" data-count="2">
         <article class="proof-point">
           <h3>First light on Mac.</h3>
           <p>A native macOS backend, contributed by @vitaliy-blprnt, runs turns under Seatbelt on fixed-size APFS images with its own process supervision: no VM, and no unsandboxed fallback. It&rsquo;s a development opt-in, off unless the host sets <code>DIAKTOROS_NATIVE_MACOS=1</code>. The catalog install stays Linux-only until the backend meets its acceptance bar, and reports from Mac users help it get there.</p>
@@ -441,6 +442,7 @@ Nothing was posted to GitHub and nothing was installed.</pre>
           <p><a href="https://github.com/coe0718/diaktoros/issues/2374" target="_blank" rel="noopener noreferrer">See #2374</a></p>
         </article>
       </div>
+      <!-- release:end -->
     </section>
 
     <section class="band install" id="install" aria-labelledby="install-title">
@@ -462,7 +464,7 @@ Nothing was posted to GitHub and nothing was installed.</pre>
 hermes dk setup --repo "owner/repository"</code></pre>
             </div>
             <p class="install-note">Updates come through the catalog: <code>hermes plugins update diaktoros</code> moves to the release it has reviewed.</p>
-            <p class="install-note" id="try-link" hidden><a href="#try">Just want to see one review first?</a></p>
+            <p class="install-note" id="try-link" data-launch hidden><a href="#try">Just want to see one review first?</a></p>
           </div>
         </div>
         <ul class="answers">

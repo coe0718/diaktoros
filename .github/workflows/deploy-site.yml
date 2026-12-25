@@ -13,7 +13,7 @@ name: Deploy site to Pages
 # docs/site/render-stats.py then writes that snapshot into the page's HTML, so the deployed page
 # shows it, dated, before its script runs and without JavaScript; the checked-in page says its
 # figures are the checked-in ones. The browser makes no GitHub request (#3040). The "New in
-# v0.x" section is hand-written prose and stays manual.
+# v0.x" section comes from the latest release's notes (docs/site/render-release.py).
 
 on:
   push:
@@ -24,6 +24,11 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      launch:
+        description: Launch the redesigned page now, without waiting for Hermes's catalog
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -58,6 +63,8 @@ jobs:
     timeout-minutes: 15          # the refresh step has its own 5-minute bound
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0             # the stage step finds the page from before the redesign
       - id: pages
         uses: actions/configure-pages@v5
       # The refresh lands in the artifact only, so the checked-in data.json can be older than
@@ -89,12 +96,28 @@ jobs:
         with:
           path: ${{ runner.temp }}/site-data
           key: site-data-${{ github.run_id }}-${{ github.run_attempt }}
+      # Until Hermes's catalog serves the release docs/site/launch.json names, the page published
+      # is the one from before the redesign; then the new one, for good (tools/site_launch.py).
+      # This one may fail the build: when it cannot tell which page is live, the site stays as it is.
+      - name: Stage the page this deploy publishes
+        run: python3 tools/site_launch.py stage --published "$PAGES_URL/launch.json" ${NOW:+--now}
+        timeout-minutes: 5
+        env:
+          PAGES_URL: ${{ steps.pages.outputs.base_url }}
+          NOW: ${{ inputs.launch && 'yes' || '' }}
       # The figures and note in the HTML itself are the snapshot just kept, not the checked-in
       # ones. Never fatal: on any failure the page keeps its checked-in figures and says so.
       - name: Render the snapshot into the launch page
         run: python3 docs/site/render-stats.py
         timeout-minutes: 1
         continue-on-error: true
+      # "New in v0.x" from the latest release's notes. Never fatal: the section keeps its text.
+      - name: Render the latest release's notes into the launch page
+        run: python3 docs/site/render-release.py
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
       - uses: actions/jekyll-build-pages@v1
         with:
           source: ./

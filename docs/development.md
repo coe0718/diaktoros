@@ -253,8 +253,19 @@ tabs and copy buttons. The page must read whole without either, so a control tha
 starts `hidden` and its script shows it. The fonts are served from `docs/site/fonts/`, each beside
 its licence.
 
-The `hermes dk try` section and `#try-link` are in the page but `hidden`: the command is not in
-v0.7.0. Remove both `hidden` attributes with the release that ships it.
+The redesigned page launches with v0.8.0. Until Hermes's live catalog feed serves the version in
+`docs/site/launch.json`, `tools/site_launch.py` makes each deploy publish the page main had before
+the redesign was merged. `site-launch.yml` asks the feed every quarter of an hour and starts a
+deploy when it does. That deploy publishes the new page and shows what is marked `data-launch`
+(the `hermes dk try` section and the link to it), and every later one does too. Running
+`deploy-site.yml` with `launch` on does it by hand. An edit to the page before then is on main but
+not on the site. After the launch, remove those two workflow pieces, the script, `launch.json`,
+their test and the page's `data-launch hidden` marks.
+
+"New in v0.x" is `docs/site/render-release.py`'s: at each deploy it takes the latest release's name
+for the heading and the first four items under `## Highlights` in its notes for the cards, so
+label pull requests `release-highlight` or write the items there. Notes with no Highlights give
+their first two sections instead.
 
 ### The site in a browser (#3064)
 

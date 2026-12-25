@@ -12,7 +12,7 @@ import browser_site as harness  # noqa: E402
 
 # Phone, small tablet, a laptop's half window (where the seats once left two empty cells), wide.
 WIDTHS = (320, 390, 700, 768, 899, 960, 1119, 1280, 1440, 1920)
-GRIDS = (".principles", ".seats", ".flow-chain", ".rules", ".stats", ".proof-points", ".docs-map nav")
+GRIDS = (".principles", ".seats", ".flow-chain", ".rules", ".stats", ".proof-points", ".release-points", ".docs-map nav")
 CONTROLS = ("#theme-toggle", "#dial-bar", "#seat-tabs", "[data-copy=command-install]", "#share-bar")
 
 
