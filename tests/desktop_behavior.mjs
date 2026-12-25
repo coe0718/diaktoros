@@ -4584,6 +4584,31 @@ test('setup: a refusal says nothing was run, and an answer that never came or is
   }
 })
 
+test('setup: a choice Hermes no longer lists is refused, and the next click offers the list as it is now', async () => {
+  const gone = () => Promise.reject(new Error('400: {"detail":"that provider and model are not in the list"}'))
+  const now = ({ body }) => Promise.resolve(makePlan({ ...body, providers: [{ provider: 'anthropic', name: 'Anthropic', models: ['newer'] }] }))
+  const choose = h => {
+    makeSelect(h, 'Provider for the new profile').props.onChange({ target: { value: 'anthropic' } })
+    makeSelect(h, 'Model for the new profile').props.onChange({ target: { value: 'opus' } })
+  }
+  for (const at of [PLAN, MAKE]) {
+    const h = await makeHarness()
+    await makeOpen(h)
+    choose(h)
+    h.answer(at, gone)
+    await makeAsk(h)
+    if (at === MAKE) { await makeDialog(h).props.onConfirm(); await setupSettle() }
+    assert.match(h.text(h.tree()), /Nothing was run: that provider and model are not in the list\. Make it here asks for the list again\./)
+    assert.doesNotMatch(h.text(h.tree()), /Whether the profile rev1 was made/)
+    assert.equal(makeSelect(h, 'Provider for the new profile'), undefined, 'the list that was wrong is not offered again')
+    h.answer(PLAN, now)
+    await makeOpen(h)
+    assert.equal(makeSelect(h, 'Provider for the new profile').props.value, '')
+    makeSelect(h, 'Provider for the new profile').props.onChange({ target: { value: 'anthropic' } })
+    assert.deepEqual([...makeSelect(h, 'Model for the new profile').children].map(n => n.props.value), ['', 'newer'])
+  }
+})
+
 test('setup: an answer that was lost is still said when the profile turns out to be there, until it is dismissed', async () => {
   for (const answer of [() => Promise.reject(new Error('timed out')), () => Promise.reject(new Error('500: {"detail":"x"}')),
     () => Promise.resolve(makeMade({ detail: '' }))]) {

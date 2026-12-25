@@ -1440,6 +1440,11 @@ function SetupMake({ making, onPlan, onChoose, copied, onCopy }) {
       children: reading ? 'Asking Hermes…' : 'Make this profile…' }), failed] })
 }
 
+// The host refused the choice itself (400): Hermes's list has changed since it was shown, as it does
+// the first time Hermes fetches one. The list shown is let go, and the next click reads it again.
+const setupRelist = failure => ({ plan: null, provider: '', model: '',
+  error: 'Nothing was run: ' + (failure.detail || 'the choice was refused') + '. Make it here asks for the list again.' })
+
 // Hermes was asked to make the profile and its answer never came, or could not be read. That it is
 // there now does not say the rest ran, so this stands beside what the re-check finds.
 function SetupLost({ name, exists, copied, onCopy, onDismiss }) {
@@ -1509,7 +1514,10 @@ function Setup() {
       .then(plan => {
         if (plan.exists && makingTurn.current === turn) { setMaking(null); recheck() }      // made meanwhile, elsewhere
         else answer({ plan, offer: confirm && !plan.terminal ? { turn, plan, provider, model } : null })
-      }, error => answer({ error: 'Hermes was not asked, or did not answer. ' + (retryFailure(error).detail || safeError(error)) }))
+      }, error => {
+        const failure = retryFailure(error)
+        answer(failure.status === 400 ? setupRelist(failure) : { error: 'Hermes was not asked, or did not answer. ' + (failure.detail || safeError(error)) })
+      })
   }
   // The box, or everything here, was asked about anew: nothing said of making a profile still holds.
   const forgetMaking = () => { if (!makingBusy.current) { makingTurn.current++; setMaking(null) } }
@@ -1529,7 +1537,7 @@ function Setup() {
       // The host refuses (4xx) before it runs anything. Any other failure is an unknown outcome.
       const failure = retryFailure(error)
       const refused = failure.status >= 400 && failure.status < 500
-      setMaking({ ...keep, error: refused ? 'Nothing was run. ' + failure.detail : '' })
+      setMaking({ ...keep, ...(failure.status === 400 ? setupRelist(failure) : { error: refused ? 'Nothing was run. ' + failure.detail : '' }) })
       if (!refused) setLost(old => ({ ...old, [name]: true }))
     } finally {
       makingBusy.current = false
