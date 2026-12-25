@@ -727,7 +727,7 @@ def _stall_kind(c: _Sweep, pr: dict, number: int, head: str, author: str, review
     # A review-only PR has no fixer and gets no ruling at a cap: changes requested is back with its author (#191).
     # Its verdicts still have a cap (review_only_cap): at it, the next move is a maintainer's.
     review_only = review_grant.review_only(loop, st, number, author)       # #2607: or granted
-    review_capped = review_only and _review_capped(c, pr, number, head, len(changes))
+    review_capped = review_only and review_asks.at_cap(loop, st, pr, number, head, len(changes))
     if parked is not None:
         kind = parked
     elif not at_head and isinstance(st.human_hold(number, head), dict):
@@ -765,16 +765,6 @@ def _stall_kind(c: _Sweep, pr: dict, number: int, head: str, author: str, review
                               head_postdates_arming,
                               deliver=not merge_only.undecided(loop, reviews, head))
     return kind
-
-
-def _review_capped(c: _Sweep, pr: dict, number: int, head: str, rounds: int) -> bool:
-    """Whether a review-only PR is at its verdict cap (``review_only_cap``)."""
-    if rounds < config.review_only_cap(c.loop) or c.st.review_cap_granted(number, head, rounds):
-        return False
-    # #2620: a pending request makes a maintainer's re-request send nothing. Pushes and
-    # strangers' requests leave one the gate never sees, so every sweep reconciles it.
-    review_asks.clear_pending_request(c.loop, c.st, number, head, rounds, pr)
-    return True
 
 
 def _fixer_kind(c: _Sweep, number: int, head: str, latest: dict) -> str:
