@@ -29,14 +29,14 @@ class Finish(fix.Fix):
     def setUp(self):
         super().setUp()
         self.profiles |= {"arbiter"}
-        self.found, self.differs_finish = (LOOP, SEEN), ""
+        self.found, self.has_finish, self.differs_finish = (LOOP, SEEN), "asked", ""
         # No loop is on disk (``setup`` is recorded), so this says what is: nothing to finish
         # until the fix step has added its fixer, unless a test puts one here from the start.
         self.here = False
         self.enterContext(mock.patch.object(start_finish, "unfinished", side_effect=lambda _repo: (
             self.found if self.here or any("--add-fixer" in verb for verb in self.setups) else None)))
         self.enterContext(mock.patch.object(
-            start_finish, "_in_place", side_effect=lambda *_a: self.differs_finish))
+            start_finish, "_in_place", side_effect=lambda *_a: (self.has_finish, self.differs_finish)))
 
     def turned_on(self, profile="arbiter") -> tuple:
         return ("set", "--loop=widgets", f"--adjudicator-profile={profile}",
@@ -198,7 +198,7 @@ class Later(Finish):
 class Set(Finish):
     def test_a_set_that_fails_is_said_with_the_command_to_run_again(self):
         self.fails = "--adjudicator-profile=arbiter"
-        self.differs_finish = "its adjudicator runs as profile none, not arbiter"     # the loop has none
+        self.has_finish, self.differs_finish = "none", "its adjudicator runs as profile none, not arbiter"
         code, out = self.start(typed=[*FIXED, "y", "arbiter", "y"])
         self.assertEqual(code, 1, out)
         self.assertNotIn("The adjudicator was added", out)
@@ -215,13 +215,48 @@ class Set(Finish):
         code, out = self.start(typed=[*FIXED, "y", "arbiter", "y"])
         self.assertEqual(code, 1, out)
         self.assertIn("The adjudicator was added: the loop on acme/widgets has it, as profile arbiter. "
-                      "But `set` did not finish (exit 1), and what it said is above, with the command "
+                      "But `set` did not finish (exit 1), and what `set` said is above, with the command "
                       "that repairs it.", out)
         self.assertIn("Then check: `hermes dk doctor --loop widgets`.", out)
         self.assertIn("Do not run `set` again for this", out)
         self.assertNotIn("was not added", out)
         self.assertNotIn("Again: `hermes dk set", out)
         self.assertNotIn("The adjudicator is in place", out)
+
+    def test_a_failed_set_is_only_called_not_added_when_the_loop_has_no_adjudicator(self):
+        # Review F2, second round: any difference in the read-back was taken as "not added",
+        # so a change beside a committed adjudicator, or a loop that could not be read, still
+        # got the retry that finds it on and repairs nothing.
+        self.fails = "--adjudicator-profile=arbiter"
+        elsewhere = "something other than its adjudicator has changed since this step showed it to you"
+        for has, differs, said, unsaid in (
+                ("asked", elsewhere,
+                 ["The adjudicator was added: the loop on acme/widgets has it, as profile arbiter.",
+                  "The loop also differs from the one you were shown: " + elsewhere + "."],
+                 ["was not added", "Again: `hermes dk set"]),
+                ("none", elsewhere + ", its adjudicator runs as profile none, not arbiter",
+                 ["The adjudicator was not added; what `set` said is above. The loop does differ "
+                  "from the one you were shown:", "Again: `hermes dk set --loop widgets --adjudicator-profile arbiter`"],
+                 ["Nothing else was changed", "The adjudicator was added"]),
+                ("other", "its adjudicator runs as profile judge, not arbiter",
+                 ["`set` did not finish (exit 1), and the loop on acme/widgets has an adjudicator that is "
+                  "not the one this step asked for: its adjudicator runs as profile judge, not arbiter.",
+                  "look before doing anything else: `hermes dk status --loop widgets`."],
+                 ["was not added", "The adjudicator was added", "Again: `hermes dk set"]),
+                ("unknown", "it cannot be read (JSONDecodeError)",
+                 ["`set` did not finish (exit 1), and the loop cannot be read back (it cannot be read "
+                  "(JSONDecodeError)), so whether the adjudicator was added is not known.",
+                  "Look before running anything again: `hermes dk status --loop widgets`."],
+                 ["was not added", "The adjudicator was added", "Again: `hermes dk set", "Nothing else was changed"])):
+            with self.subTest(has):
+                self.setups.clear()
+                self.has_finish, self.differs_finish = has, differs
+                code, out = self.start(typed=[*FIXED, "y", "arbiter", "y"])
+                self.assertEqual(code, 1, out)
+                for text in said:
+                    self.assertIn(text, out)
+                for text in (*unsaid, "The adjudicator is in place"):
+                    self.assertNotIn(text, out)
 
     def test_a_loop_that_is_not_as_asked_after_set_is_said_and_not_called_done(self):
         self.differs_finish = "its adjudicator runs as profile other, not arbiter"

@@ -103,20 +103,28 @@ def _profile(args, taken: dict, settings, lid: str) -> str:
     return ""
 
 
-def _in_place(lid: str, before: bytes, profile: str) -> str:
-    """After ``set`` returned 0: how the loop differs from the one this step showed plus the
-    adjudicator it asked for, or "". ``set`` says "already on" and exits 0 for a loop that has
-    one, so its status alone does not say whose the loop has; and adjudication is the only
-    thing that may have changed."""
+def _in_place(lid: str, before: bytes, profile: str) -> tuple[str, str]:
+    """After ``set`` ran: ``(what the loop's adjudicator is, how the loop differs from the one
+    this step showed plus the adjudicator it asked for, or "")``.
+
+    The first is ``"asked"`` (it runs as ``profile`` and has a route), ``"none"`` (the loop has
+    no adjudicator), ``"other"`` (it has one that is not the one asked for) or ``"unknown"``
+    (the loop cannot be read). They are kept apart because they are different things to tell a
+    person: only ``"none"`` means the adjudicator was not added, and only then is running
+    ``set`` again the thing to do. ``set``'s exit status alone says none of this: it exits 0
+    with "already on" for a loop that has one, and nonzero after a change it committed."""
     try:
         was, now = json.loads(before), json.loads(as_seen.read(lid))
         block = dict(now.get("adjudicator") or {})
+        posts_as = (now["seats"].get("adjudicator") or {}).get("login")
         rest = {**now, "adjudicator": {},
                 "seats": {name: at for name, at in now["seats"].items() if name != "adjudicator"}}
         base = {**was, "adjudicator": {},
                 "seats": {name: at for name, at in was["seats"].items() if name != "adjudicator"}}
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
-        return f"it cannot be read ({type(exc).__name__})"
+        return "unknown", f"it cannot be read ({type(exc).__name__})"
+    has = ("none" if not block.get("profile") and not block.get("route") else
+           "asked" if block.get("profile") == profile and block.get("route") else "other")
     wrong = [what for what, bad in (
         ("something other than its adjudicator has changed since this step showed it to you",
          rest != base),
@@ -124,8 +132,36 @@ def _in_place(lid: str, before: bytes, profile: str) -> str:
          block.get("profile") != profile),
         ("its adjudicator has no route to be woken by", not block.get("route")),
         ("its rulings are posted on GitHub as an account this step did not name",
-         bool(((now["seats"].get("adjudicator") or {}).get("login"))))) if bad]
-    return ", ".join(wrong)
+         bool(posts_as))) if bad]
+    return has, ", ".join(wrong)
+
+
+def _unfinished_set(code: int, has: str, differs: str, lid: str, name: str, profile: str) -> None:
+    """Say what a ``set`` that exited nonzero left, from the loop as it now is. A retry is
+    offered only when the loop has no adjudicator: ``set`` writes the config and the route as
+    one change and installs the gate shims after it, so it can fail with the adjudicator on,
+    and run again it would say "already on" and repair nothing."""
+    said = "what `set` said is above"
+    look = f"`hermes dk status --loop {lid}`"
+    if has == "asked":
+        also = f" The loop also differs from the one you were shown: {differs}." if differs else ""
+        print(f"\nThe adjudicator was added: the loop on {name} has it, as profile {profile}. "
+              f"But `set` did not finish (exit {code}), and {said}, with the command that "
+              "repairs it. Until that is done the adjudicator may not be able to run. Then "
+              f"check: `hermes dk doctor --loop {lid}`. Do not run `set` again for this: it "
+              f"would find the adjudicator on and repair nothing.{also}")
+    elif has == "none":
+        also = f" The loop does differ from the one you were shown: {differs}; see {look}." \
+            if "something other" in differs else " Nothing else was changed."
+        print(f"\nThe adjudicator was not added; {said}.{also} Again: `{_by_hand(lid, profile)}`")
+    elif has == "other":
+        print(f"\n`set` did not finish (exit {code}), and the loop on {name} has an adjudicator "
+              f"that is not the one this step asked for: {differs}. {said.capitalize()}. Nothing "
+              f"more was changed here; look before doing anything else: {look}.")
+    else:
+        print(f"\n`set` did not finish (exit {code}), and the loop cannot be read back "
+              f"({differs}), so whether the adjudicator was added is not known. "
+              f"{said.capitalize()}. Look before running anything again: {look}.")
 
 
 def offer(args, repo: str, redact, interactive: bool, settings=None,
@@ -167,20 +203,9 @@ def offer(args, repo: str, redact, interactive: bool, settings=None,
     # command the person is shown: theirs is run on the loop as they then find it.
     code = setup_command._verb("set", f"--loop={lid}", f"--adjudicator-profile={profile}",
                                f"{as_seen.FLAG}={as_seen.digest(seen)}")
-    differs = _in_place(lid, seen, profile)
-    if code and not differs:
-        # `set` writes the config and the route as one change and installs the gate shims
-        # after it: a shim that fails leaves the adjudicator on and `set` exiting nonzero.
-        # Running `set` again would say "already on" and repair nothing.
-        print(f"\nThe adjudicator was added: the loop on {name} has it, as profile {profile}. "
-              f"But `set` did not finish (exit {code}), and what it said is above, with the "
-              "command that repairs it. Until that is done the adjudicator may not be able to "
-              f"run. Then check: `hermes dk doctor --loop {lid}`. Do not run `set` again for "
-              "this: it would find the adjudicator on and repair nothing.")
-        return code
+    has, differs = _in_place(lid, seen, profile)
     if code:
-        print("\nThe adjudicator was not added; what `set` said is above. Nothing else was "
-              f"changed. Again: `{_by_hand(lid, profile)}`")
+        _unfinished_set(code, has, differs, lid, name, profile)
         return code
     if differs:
         print(f"\nset finished, but the loop is not the one this step asked for: {differs}. "
