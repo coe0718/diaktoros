@@ -170,5 +170,46 @@ class IfConfig(tgs.Base):
         self.assertEqual(self.run_cli([*ON, "--if-config", self.digest])[0], 0)
 
 
+class Unbound(tgs.Base):
+    """Turning adjudication on with no ``--if-config`` holds the config lock too (review F5).
+    It is the lock every config write takes, held from the read of what a rollback restores to
+    the end of that rollback: without it another writer lands in between and the rollback puts
+    the older file back over its change."""
+
+    def test_a_failed_route_write_does_not_roll_back_over_another_writers_change(self):
+        import threading
+        self.install("acme/widgets")
+        file = config.config_dir() / "widgets.json"
+        before = json.loads(file.read_bytes())
+        theirs = {**config.load_id("widgets"), "cap": before["cap"] + 4}
+        landed_during, writer = [], threading.Thread(target=lambda: cli_common._write_config(theirs))
+
+        def fails_after_another_writer_tries(loop, roles):
+            writer.start()                       # a second `hermes dk` process, as far as the lock goes
+            writer.join(1.0)
+            landed_during.append(not writer.is_alive())
+            raise OSError("disk full")
+        with patch.object(cli_common, "_install_routes", side_effect=fails_after_another_writer_tries):
+            rc, out = self.run_cli(list(ON))        # no --if-config
+        writer.join(10)
+        self.assertFalse(writer.is_alive())
+        self.assertEqual(rc, 2, out)
+        self.assertIn("adjudication install FAILED", out)
+        self.assertIn("config and route restored", out)
+        self.assertEqual(landed_during, [False], "the other write landed inside the change")
+        after = json.loads(file.read_bytes())
+        self.assertEqual(after["cap"], before["cap"] + 4, "the rollback put the older file back over it")
+        self.assertFalse((after.get("adjudicator") or {}).get("route"))
+        self.assertNotIn("widgets-breach", self.loop_routes())
+
+    def test_it_still_turns_on_and_off_as_it_did(self):
+        self.install("acme/widgets")
+        rc, out = self.run_cli(list(ON))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(config.load_id("widgets")["adjudicator"]["profile"], "arbiter")
+        rc, out = self.run_cli(["set", "--loop", "widgets", "--adjudicator", "off"])
+        self.assertEqual(rc, 0, out)
+
+
 if __name__ == "__main__":
     unittest.main()
