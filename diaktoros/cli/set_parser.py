@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from .. import observer
-from . import seat_flags, setup_steps
+from . import as_seen, seat_flags, setup_steps
 from . import set_command
 from ..config.ingress import INGRESS_HELP
 from ..config import prices
@@ -16,6 +16,7 @@ def add_set(sub) -> None:  # noqa: ANN001
     change.add_argument("--loop", default=None,
                         help="loop id (its config file name; `list` shows them); required "
                              "unless only --host-notice-* flags are given")
+    as_seen.add(change)                      # with --adjudicator-profile, alone (#3378)
     _set_capacity_flags(change)
     _set_switch_flags(change)
     _set_review_only_flags(change)
@@ -26,7 +27,12 @@ def add_set(sub) -> None:  # noqa: ANN001
     _set_identity_flags(change)
     _set_observer_flags(change)
     _set_host_notice_flags(change)
-    change.set_defaults(func=set_command.cmd_set)
+    # --if-config: left out is None, so an empty value is seen for what it is; and every flag's
+    # default, so a bound `set` can tell what else it was given (set_adjudication.unbound).
+    change.set_defaults(if_config=None)
+    change.set_defaults(func=set_command.cmd_set, dk_set_defaults={
+        action.dest: change.get_default(action.dest) for action in change._actions
+        if action.dest != "help"})
 
 
 def _set_capacity_flags(change) -> None:  # noqa: ANN001
