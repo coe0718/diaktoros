@@ -49,7 +49,7 @@ hermes dk start
 
 Diaktoros is a Hermes plugin that keeps a repository moving while you're away. One agent reviews pull requests; another fixes what it finds. New issues are triaged and small ones fixed automatically, red CI goes to the fixer first, a watchdog reports stalls, disputes go to an adjudicator, and rounds are capped. **The loop never merges.**
 
-**Read next:** [What it does](docs/README.md#what-it-does) · [Project site](https://coe0718.github.io/diaktoros/) · [Documentation map](docs/README.md)
+**Read next:** [What it does](docs/README.md#what-it-does) · [Project site](https://diaktoros.patchhive.dev/) · [Documentation map](docs/README.md)
 
 ## Why it exists
 

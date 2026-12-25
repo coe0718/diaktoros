@@ -10,6 +10,9 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -20,9 +23,10 @@ import test_desktop_setup as setup  # noqa: E402
 from diaktoros import config, profile_setup, seat_model  # noqa: E402
 from diaktoros.desktop_api import BadRequest, Conflict  # noqa: E402
 
+ASK, RESOLVE = seat_model.run_resolver, seat_model.resolve_profile       # Base stands in for both
 KEY = "sk-or-v1-0123456789abcdef0123"
 HERMES = f"""#!{sys.executable}
-import json, os, pathlib, sys
+import json, os, pathlib, shutil, sys
 home = pathlib.Path(os.environ["HERMES_HOME"])
 args = sys.argv[1:]
 with open(home / "ran.jsonl", "a") as out:
@@ -40,6 +44,17 @@ if "create" in args:
     made = home / ("elsewhere" if (home / "lost").exists() else "profiles") / args[4]
     made.mkdir(parents=True)
     (made / "config.yaml").write_text("model: {{}}\\n")
+elif "set" in args:
+    config, late = home / "profiles" / args[1] / "config.yaml", home / "late"
+    late = late.exists() and late.read_text().split()
+    if late and late[0] in args:            # someone else replaces it once this has started
+        shutil.rmtree(config.parent)
+        config.parent.mkdir()
+        config.write_text("x: 1\\n")
+    with open(config, "a") as out:
+        out.write(args[4] + ": " + args[5] + "\\n")
+    if late and late[0] in args:
+        sys.exit(int(late[1]))
 """
 INVENTORY = """
 import os
@@ -169,8 +184,8 @@ class Plan(Base):
 class Perform(Base):
     def test_it_runs_exactly_what_was_shown_with_no_terminal_and_no_key_of_this_process(self):
         got = self.make()
-        self.assertEqual(got, {"name": "seat1", "ran": [CREATE, PROVIDER, MODEL], "left": [],
-                               "ready": True, "detail": "anthropic · opus"})
+        self.assertEqual(got, {"name": "seat1", "ran": [CREATE, PROVIDER, MODEL], "stopped": "", "left": [],
+                               "ready": True, "ours": True, "detail": "anthropic · opus"})
         ran = self.ran()
         self.assertEqual(["hermes " + " ".join(run["args"]) for run in ran], [CREATE, PROVIDER, MODEL])
         for run in ran:
@@ -210,7 +225,9 @@ class Perform(Base):
     def test_a_profile_someone_else_makes_while_it_runs_keeps_their_model(self):
         (self.home / "meanwhile").write_text("seat1")
         got = self.make()
-        self.assertEqual((got["ready"], got["ran"], got["left"]), (False, [], [CREATE, PROVIDER, MODEL]))
+        self.assertEqual((got["ready"], got["ran"], got["stopped"], got["left"], got["ours"]),
+                         (False, [], CREATE, [PROVIDER, MODEL], False))
+        self.assertNotIn("no longer leads", got["detail"], "it was never the one made here")
         self.assertEqual(len(self.ran()), 1, "Hermes refused the name, and nothing followed")
         self.assertEqual((self.home / "profiles/seat1/config.yaml").read_text(), "model: theirs\n")
 
@@ -223,7 +240,9 @@ class Perform(Base):
     def test_a_command_that_fails_stops_the_rest_and_says_what_is_left(self):
         (self.home / "fail").write_text("model.provider")
         got = self.make()
-        self.assertEqual((got["ready"], got["ran"], got["left"]), (False, [CREATE], [PROVIDER, MODEL]))
+        self.assertEqual((got["ready"], got["ran"], got["stopped"], got["left"], got["ours"]),
+                         (False, [CREATE], PROVIDER, [MODEL], True), "started is not never run")
+        self.assertNotIn("no longer leads", got["detail"])
         self.assertIn("exited with status 3: Error: no ", got["detail"])
         self.assertNotIn(KEY, got["detail"])
         self.resolve.assert_not_called()
@@ -231,9 +250,27 @@ class Perform(Base):
     def test_a_profile_made_where_it_is_not_read_gets_nothing_more(self):
         (self.home / "lost").write_text("")
         got = self.make()
-        self.assertEqual((got["ran"], got["left"]), ([CREATE], [PROVIDER, MODEL]))
-        self.assertIn("not where Diaktoros looks", got["detail"])
+        self.assertEqual((got["ran"], got["left"], got["ours"]), ([CREATE], [PROVIDER, MODEL], False))
+        self.assertIn("could not open it (FileNotFoundError)", got["detail"])
         self.assertEqual(len(self.ran()), 1)
+
+    def test_a_profile_that_could_not_be_opened_is_not_called_ours_whoever_has_the_name_now(self):
+        seat = self.home / "profiles/seat1"
+        for raised in (PermissionError(13, "no"), OSError(24, "too many open files")):
+            def cannot(path, *args, real=os.open, raised=raised, **how):
+                if path != seat:
+                    return real(path, *args, **how)
+                seat.rename(self.home / type(raised).__name__)      # and another has the name now
+                self.profile()
+                raise raised
+            with self.subTest(raised=raised), mock.patch.object(profile_setup.os, "open", cannot):
+                got = self.make()
+                self.assertEqual((got["ready"], got["ran"], got["stopped"], got["left"], got["ours"]),
+                                 (False, [CREATE], "", [PROVIDER, MODEL], False))
+                self.assertIn(f"could not open it ({type(raised).__name__})", got["detail"])
+                self.assertIn("is not known", got["detail"])
+                self.assertEqual((seat / "config.yaml").read_text(), "x: 1\n")
+            shutil.rmtree(seat)
 
     def test_one_at_a_time_and_the_next_one_may_run_after_a_refusal(self):
         shown = profile_setup.plan_view("seat1")["confirmation"]
@@ -250,6 +287,104 @@ class Perform(Base):
             profile_setup.perform_view("seat1", "", "", shown)
         with mock.patch.object(profile_setup, "RUN_TIMEOUT", 0.001):
             self.assertIn("did not finish", profile_setup.perform_view("seat1", "", "", shown)["detail"])
+
+
+class Replaced(Base):
+    """#3405: someone else's profile takes the name of the one made here."""
+
+    def replace(self, ran):
+        """Let someone else delete the profile and make their own once ``ran`` commands are done."""
+        def same(held, name, real=profile_setup._is):
+            if len(self.ran()) == ran:
+                shutil.rmtree(self.home / "profiles/seat1")
+                self.profile()
+            return real(held, name)
+        return mock.patch.object(profile_setup, "_is", same)
+
+    def test_one_that_replaces_it_before_a_setting_gets_none_of_them(self):
+        for ran in ([CREATE], [CREATE, PROVIDER]):
+            with self.subTest(ran=ran), self.replace(len(ran)):
+                got = self.make()
+            self.assertEqual((self.home / "profiles/seat1/config.yaml").read_text(), "x: 1\n")
+            self.assertEqual((got["ready"], got["ran"], got["stopped"], got["left"], got["ours"]),
+                             (False, ran, "", [CREATE, PROVIDER, MODEL][len(ran):], False))
+            self.assertIn("seat1 no longer leads to the profile made here", got["detail"])
+            shutil.rmtree(self.home / "profiles/seat1")
+            (self.home / "ran.jsonl").unlink()
+        self.resolve.assert_not_called()
+
+    def test_one_that_replaces_it_as_a_setting_starts_is_said_whether_the_command_fails_or_not(self):
+        """The moment that cannot be closed (#3405, still open): the other profile was changed."""
+        for setting, status, ran, stopped, left in (
+                ("model.provider", 0, [CREATE, PROVIDER], "", [MODEL]),
+                ("model.provider", 3, [CREATE], PROVIDER, [MODEL]),
+                ("model.default", 3, [CREATE, PROVIDER], MODEL, [])):
+            with self.subTest(setting=setting, status=status):
+                (self.home / "late").write_text(f"{setting} {status}")
+                got = self.make()
+                self.assertIn(setting, (self.home / "profiles/seat1/config.yaml").read_text())
+                self.assertEqual((got["ready"], got["ran"], got["stopped"], got["left"], got["ours"]),
+                                 (False, ran, stopped, left, False))
+                self.assertIn("may have changed the other one", got["detail"])
+                self.assertEqual("exited with status 3" in got["detail"], bool(status))
+                shutil.rmtree(self.home / "profiles/seat1")
+        self.resolve.assert_not_called()
+
+    def test_one_that_replaces_it_at_the_end_is_not_called_ready(self):
+        with self.replace(3):
+            got = self.make()
+        self.assertEqual((got["ready"], got["left"], got["ours"]), (False, [], False))
+        self.assertIn("no longer leads to the profile made here", got["detail"])
+
+    def test_a_profile_that_is_gone_is_not_ready_and_nothing_stays_open(self):
+        opened = []
+
+        def held(path, flags, *mode, real=os.open, **how):
+            opened.append(real(path, flags, *mode, **how))
+            return opened[-1]
+        self.resolve.side_effect = lambda *a: shutil.rmtree(self.home / "profiles/seat1") or mock.Mock()
+        real = profile_setup._make
+
+        def make(*args):                            # only what _make itself opens is counted
+            with mock.patch.object(profile_setup.os, "open", held):
+                return real(*args)
+        with mock.patch.object(profile_setup, "_make", make):
+            got = self.make()
+        self.assertFalse(got["ready"])
+        self.assertIn("removed or replaced it", got["detail"])
+        self.assertTrue(opened)
+        for fd in opened:
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+
+
+class Budget(Base):
+    """#3408: the page waits longer than every child the host may wait for, one after the other."""
+
+    def waits(self, call) -> tuple[float, dict]:
+        limits = []
+
+        def run(*args, real=subprocess.run, **how):
+            limits.append(how["timeout"])
+            return real(*args, **how)
+        with mock.patch.object(subprocess, "run", run), \
+                mock.patch.object(seat_model, "run_resolver", ASK), \
+                mock.patch.object(seat_model, "resolve_profile", RESOLVE):
+            got = call()
+        return sum(limits), got
+
+    def test_the_page_outwaits_the_hosts_own_limits(self):
+        page = (pathlib.Path(__file__).resolve().parents[1] / "desktop/plugin.js").read_text()
+        plan_ms, make_ms = (int(re.search(rf"^const SETUP_{name}_MS = (\d+)$", page, re.M)[1])
+                            for name in ("PLAN", "MAKE"))
+        waited, shown = self.waits(lambda: profile_setup.plan_view("seat1", "anthropic", "opus"))
+        self.assertEqual(waited, seat_model.RESOLVE_TIMEOUT)
+        self.assertGreaterEqual(plan_ms, (waited + 60) * 1000)
+        waited, got = self.waits(lambda: profile_setup.perform_view(
+            "seat1", "anthropic", "opus", shown["confirmation"]))
+        self.assertEqual(got["ran"], [CREATE, PROVIDER, MODEL])
+        self.assertEqual(waited, 2 * seat_model.RESOLVE_TIMEOUT + 3 * profile_setup.RUN_TIMEOUT)
+        self.assertGreaterEqual(make_ms, (waited + 60) * 1000)
 
 
 class Routes(Base):

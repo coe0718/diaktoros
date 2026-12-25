@@ -155,8 +155,14 @@ models by name, and the exact Hermes commands that would run. `POST /setup/profi
 only with the confirmation this server gave for those commands, one profile at a time, and only to
 make a new profile. A profile that is there when Hermes creates it is never changed: Hermes refuses
 the name, and no later command is run. The commands that set the model name the profile, as
-Hermes's do. So if another program run by the same user deletes the new profile and makes its own
-with that name before they finish, they set the model on that one. The provider and model must be in Hermes's own list.
+Hermes's do. If another program run by the same user deletes the new profile and makes its own with
+that name before they finish, the host sees that the name leads to another directory: it runs
+nothing more, and says so instead of calling the profile ready, also when the command it was running
+failed. Unless the host saw that the name leads to the profile it made, the page shows the commands
+that are left without offering them to copy, also when it could not open the new profile. Two moments
+are left (#3405), because Hermes has no command that makes a profile with its model: one replaced
+before the host first looks at it is taken for the new one, and one replaced just as a command
+starts may be set by it. The provider and model must be in Hermes's own list.
 The commands get no terminal and none of the server's environment. Neither route takes, reads or
 returns a model key; Hermes itself may copy the default profile's keys into a profile it creates,
 and the plan says so. Whether the profile is ready is Hermes's own resolution of it, which reads
