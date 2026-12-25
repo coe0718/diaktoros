@@ -1361,11 +1361,12 @@ function validateCommand(data, step, asked) {
   return data
 }
 
-// The longest the host may take, by its own limits (diaktoros/profile_setup.py): two reads of
-// Hermes for a plan; three of Hermes's commands and a read to make the profile. The desktop's
-// own limit, 30 seconds, would give up on a create that is still running.
+// Longer than the host may take by its own limits (diaktoros/profile_setup.py; a test there adds
+// them up): a read of Hermes for a plan; to make the profile, that read again, three of Hermes's
+// commands and a last read, 720 seconds. The desktop's own limit, 30 seconds, would give up on a
+// create that is still running.
 const SETUP_PLAN_MS = 200000
-const SETUP_MAKE_MS = 660000
+const SETUP_MAKE_MS = 780000
 const hermesLines = value => Array.isArray(value) && value.every(line => typeof line === 'string' && line.startsWith('hermes -p '))
 
 // The answer to POST /setup/profile/plan for this name and choice: something to confirm, or a
@@ -1381,11 +1382,14 @@ function validateProfilePlan(data, name, provider) {
   return data
 }
 
-// The answer to POST /setup/profile. "Ready" with commands left to run is no answer.
+// The answer to POST /setup/profile: the commands that finished (`ran`), the one that was started
+// and failed (`stopped`), those never started (`left`), and whether the profile by that name is
+// surely the one made (`ours`). "Ready" without that, or with a command unfinished, is no answer.
 function validateProfileMade(data, name) {
   if (!settingsObject(data) || data.name !== name || !hermesLines(data.ran) || !hermesLines(data.left) ||
+      (data.stopped !== '' && !hermesLines([data.stopped])) || typeof data.ours !== 'boolean' || (data.ours && !data.ran.length) ||
       typeof data.ready !== 'boolean' || typeof data.detail !== 'string' || !data.detail ||
-      (data.ready && (data.left.length > 0 || !data.ran.length))) throw invalidResponse('profile')
+      (data.ready && (data.left.length > 0 || !data.ours || data.stopped))) throw invalidResponse('profile')
   return data
 }
 
@@ -1411,16 +1415,28 @@ function SetupProfile({ profile, copied, onCopy }) {
     ...profile.commands.map(line => jsx(SetupCommand, { text: line, copied, onCopy }, line))] })
 }
 
+// What came of making the profile: the host's answer (validateProfileMade).
+function SetupMade({ result, onPlan, copied, onCopy }) {
+  // The commands find a profile by its name. Unless the host saw that it is the one made here,
+  // they are shown and not offered to copy: they could change someone else's.
+  const ours = result.ours
+  const line = text => ours ? jsx(SetupCommand, { text, copied, onCopy }, text)
+    : jsx('code', { className: 'block min-w-0 break-all font-mono text-xs', children: settingsText(text) }, text)
+  return jsxs('div', { role: result.ready ? 'status' : 'alert', className: 'flex min-w-0 flex-col gap-2', children: [
+    result.ready ? 'Made, and Hermes says it can review with ' + settingsText(result.detail) + '.'
+      : (ours ? 'Hermes made it, and it cannot review yet: ' : 'Not finished: ') + settingsText(result.detail),
+    result.stopped ? 'Started and failed, and it may have changed something first:' : null,
+    result.stopped ? line(result.stopped) : null,
+    result.left.length ? 'Not run:' : null,
+    ...result.left.map(line),
+    result.ran.length ? null : jsx('div', { children: jsx(Button, { size: 'xs', variant: 'ghost', onClick: () => onPlan(false), children: 'Try again' }) })] })
+}
+
 // Making the profile a box names, here: ask Hermes what it can run on, choose, confirm. `making` is
 // what is known of it, { plan, provider, model, reading, error, result }, or null before a click.
 function SetupMake({ making, onPlan, onChoose, copied, onCopy }) {
   const { plan, provider = '', model = '', reading, error, result } = making || {}
-  if (result) return jsxs('div', { role: result.ready ? 'status' : 'alert', className: 'flex min-w-0 flex-col gap-2', children: [
-    result.ready ? 'Made, and Hermes says it can review with ' + settingsText(result.detail) + '.'
-      : (result.ran.length ? 'Hermes made it, and it cannot review yet: ' : 'Not finished: ') + settingsText(result.detail),
-    result.left.length ? 'Not run:' : null,
-    ...result.left.map(line => jsx(SetupCommand, { text: line, copied, onCopy }, line)),
-    result.ran.length ? null : jsx('div', { children: jsx(Button, { size: 'xs', variant: 'ghost', onClick: () => onPlan(false), children: 'Try again' }) })] })
+  if (result) return jsx(SetupMade, { result, onPlan, copied, onCopy })
   const failed = error ? jsx('span', { role: 'alert', children: settingsText(error) }) : null
   if (!plan) return jsxs('div', { className: 'flex min-w-0 flex-col items-start gap-2', children: [
     jsx(Button, { size: 'xs', variant: 'ghost', disabled: !!reading, onClick: () => onPlan(false), children: reading ? 'Asking Hermes…' : 'Make it here' }), failed] })
@@ -1438,6 +1454,11 @@ function SetupMake({ making, onPlan, onChoose, copied, onCopy }) {
     jsx(Button, { size: 'xs', variant: 'ghost', disabled: !!reading || (!!provider && !model), onClick: () => onPlan(true),
       children: reading ? 'Asking Hermes…' : 'Make this profile…' }), failed] })
 }
+
+// The host refused the choice itself (400): Hermes's list has changed since it was shown, as it does
+// the first time Hermes fetches one. The list shown is let go, and the next click reads it again.
+const setupRelist = failure => ({ plan: null, provider: '', model: '',
+  error: 'Nothing was run: ' + (failure.detail || 'the choice was refused') + '. Make it here asks for the list again.' })
 
 // Hermes was asked to make the profile and its answer never came, or could not be read. That it is
 // there now does not say the rest ran, so this stands beside what the re-check finds.
@@ -1508,7 +1529,10 @@ function Setup() {
       .then(plan => {
         if (plan.exists && makingTurn.current === turn) { setMaking(null); recheck() }      // made meanwhile, elsewhere
         else answer({ plan, offer: confirm && !plan.terminal ? { turn, plan, provider, model } : null })
-      }, error => answer({ error: 'Hermes was not asked, or did not answer. ' + (retryFailure(error).detail || safeError(error)) }))
+      }, error => {
+        const failure = retryFailure(error)
+        answer(failure.status === 400 ? setupRelist(failure) : { error: 'Hermes was not asked, or did not answer. ' + (failure.detail || safeError(error)) })
+      })
   }
   // The box, or everything here, was asked about anew: nothing said of making a profile still holds.
   const forgetMaking = () => { if (!makingBusy.current) { makingTurn.current++; setMaking(null) } }
@@ -1528,7 +1552,7 @@ function Setup() {
       // The host refuses (4xx) before it runs anything. Any other failure is an unknown outcome.
       const failure = retryFailure(error)
       const refused = failure.status >= 400 && failure.status < 500
-      setMaking({ ...keep, error: refused ? 'Nothing was run. ' + failure.detail : '' })
+      setMaking({ ...keep, ...(failure.status === 400 ? setupRelist(failure) : { error: refused ? 'Nothing was run. ' + failure.detail : '' }) })
       if (!refused) setLost(old => ({ ...old, [name]: true }))
     } finally {
       makingBusy.current = false

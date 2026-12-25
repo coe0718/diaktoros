@@ -23,8 +23,13 @@ the resolution after.
 A profile that is there already is never changed, with a model or without one. Nothing here could
 promise to keep a model someone else is setting on it: ``hermes config set`` takes no lock. A
 create can: Hermes puts the finished profile in place with one rename and refuses a name that is
-taken, and after a refusal nothing more is run. The limit: ``config set`` finds a profile by its
-name, so one that is deleted and made again by someone else in between is the one that is set.
+taken, and after a refusal nothing more is run. ``config set`` finds a profile by its name, so one
+that someone else deletes and makes again in between would be the one that is set: the directory
+the create made is held open, and nothing more is run, or called ready, once the name leads to
+another (#3405). The limits: one replaced before the host opens it is taken for the one made, and
+one replaced while a ``config set`` is starting may be set, and is then said to be another, also
+when that command failed. #3405 stays open for them: Hermes has no command that makes a profile
+with its model, which would end both.
 """
 from __future__ import annotations
 
@@ -48,6 +53,12 @@ SIGN_IN = ("Hermes has no signed-in provider a seat can use here. In a terminal,
            "`hermes -p default model`: a key typed there goes to Hermes alone")
 NO_MODEL = ("the profile {name} is there and has no model. This page changes no profile that is "
             "there already: in a terminal, run `hermes -p {name} model`")
+REPLACED = ("{name} no longer leads to the profile made here, or that cannot be checked: something "
+            "else may have removed or replaced it, and a command that ran after that may have "
+            "changed the other one. Look at it in a terminal before anything more is run on it")
+UNSEEN = ("Hermes said it made the profile, and Diaktoros could not open it ({why}), so whether a "
+          "profile named {name} is the one made here is not known. Look at it in a terminal before "
+          "anything more is run on it")
 _SECRET = secrets.token_bytes(32)      # of this process: a confirmation is one it gave, or none
 _BUSY = threading.Lock()        # one change at a time in this process; Hermes refuses a second create
 
@@ -180,6 +191,49 @@ def _run(hermes: str, step: list[str]) -> str:
         f": {seat_model._redact(said[-1])}" if said else "")
 
 
+def _is(held: int, name: str) -> bool:
+    """Whether ``name`` still leads to the directory open as ``held``: while it is open, no new
+    directory can have its number."""
+    try:
+        return os.path.samestat(os.fstat(held), os.stat(config.profile_dir(name)))
+    except OSError:
+        return False
+
+
+def _make(hermes: str, name: str, steps: list[list[str]], commands: list[str]) -> dict:
+    """Run the confirmed ``steps`` (the create first), then ask Hermes about the profile. A command
+    that failed is said apart from those never run: it may have changed something first, and that
+    may have been another's profile (#3427)."""
+    ran, held = [], None
+    try:
+        for step, said in zip(steps, commands, strict=True):
+            if held is not None and not _is(held, name):
+                return _answer(name, ran, commands[len(ran):], REPLACED.format(name=name))
+            if why := _run(hermes, step):
+                ours = held is not None and _is(held, name)
+                return _answer(name, ran, commands[len(ran) + 1:], f"`{said}` {why}" + (
+                    f". {REPLACED.format(name=name)}" if held is not None and not ours else ""),
+                               stopped=said, ours=ours)
+            ran.append(said)
+            if held is None:
+                try:
+                    held = os.open(config.profile_dir(name), os.O_RDONLY | os.O_DIRECTORY)
+                except OSError as exc:
+                    return _answer(name, ran, commands[len(ran):],
+                                   UNSEEN.format(name=name, why=type(exc).__name__))
+        try:
+            seat = seat_model.resolve_profile(name, "reviewer", _settings())
+            detail, ready = f"{seat.provider} · {seat.model}", True
+        except seat_model.SeatModelError as exc:
+            detail, ready = str(exc), False
+        if not _is(held, name):
+            return _answer(name, ran, [], REPLACED.format(name=name))
+        return _answer(name, ran, [], detail, ready, ours=True)
+    finally:
+        if held is not None:
+            os.close(held)
+
+
 def perform_view(name: object, provider: object, model: object, confirmation: object) -> dict:
     """Run the commands ``confirmation`` was given for, then ask Hermes whether the profile can
     review. ``ready`` is that answer; ``detail`` is the model, or what is still wrong."""
@@ -195,22 +249,15 @@ def perform_view(name: object, provider: object, model: object, confirmation: ob
         hermes = cli_common._hermes_bin()
         if hermes is None:
             raise Conflict("there is no `hermes` on PATH here to run that with")
-        name, ran = view["name"], []
-        for step, said in zip(steps, view["commands"], strict=True):
-            if why := _run(hermes, step):
-                return _answer(name, ran, view["commands"][len(ran):], f"`{said}` {why}")
-            ran.append(said)
-            if "create" in step and not config.profile_exists(name):
-                return _answer(name, ran, view["commands"][len(ran):],
-                               "Hermes made the profile, but not where Diaktoros looks for it")
-        try:
-            seat = seat_model.resolve_profile(name, "reviewer", _settings())
-        except seat_model.SeatModelError as exc:
-            return _answer(name, ran, [], str(exc))
-        return _answer(name, ran, [], f"{seat.provider} · {seat.model}", ready=True)
+        return _make(hermes, view["name"], steps, view["commands"])
     finally:
         _BUSY.release()
 
 
-def _answer(name: str, ran: list[str], left: list[str], detail: str, ready: bool = False) -> dict:
-    return {"name": name, "ran": ran, "left": left, "ready": ready, "detail": detail}
+def _answer(name: str, ran: list[str], left: list[str], detail: str, ready: bool = False, *,
+            stopped: str = "", ours: bool = False) -> dict:
+    """``ran`` finished, ``stopped`` was started and failed, ``left`` was never started. ``ours``:
+    the host saw that the name still leads to the profile it made. Without that, whatever the
+    reason, the page offers no command to copy: it would find a profile by that name only."""
+    return {"name": name, "ran": ran, "stopped": stopped, "left": left, "ready": ready,
+            "ours": ours, "detail": detail}
