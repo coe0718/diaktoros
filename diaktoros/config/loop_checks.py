@@ -142,6 +142,7 @@ def _check_limits(loop: dict, where: str) -> None:
     loop["ci_fix_cap"] = lists.check_ci_fix_cap(loop.get("ci_fix_cap"), where)
     loop["change_proof_max"] = lists.check_change_proof_max(loop.get("change_proof_max"), where)
     for key, check in (("provider_breaker_failures", lists.check_provider_breaker_failures),
+                       ("finding_fix_cap", lists.check_finding_fix_cap),
                        ("reply_settle_seconds", lists.check_reply_settle_seconds)):   # #2248
         loop[key] = check(loop.get(key), where)
     for key in ("cooldown_h", "marker_grace_min"):

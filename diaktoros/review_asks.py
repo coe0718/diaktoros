@@ -119,6 +119,16 @@ def clear_pending_request(loop, st, number: int, head: str, rounds: int, pr) -> 
         return _remove_request(loop, number, head, live)
 
 
+def at_cap(loop, st, pr, number: int, head: str, rounds: int) -> bool:
+    """Whether the sweep finds a review-only PR at its verdict cap. #2620: a pending request makes
+    a maintainer's re-request send nothing there. Pushes and strangers' requests leave one the
+    gate never sees, so every sweep reconciles it."""
+    if rounds < config.review_only_cap(loop) or st.review_cap_granted(number, head, rounds):
+        return False
+    clear_pending_request(loop, st, number, head, rounds, pr)
+    return True
+
+
 def _still_ours(loop, st, live, number: int, head: str) -> bool:
     """Whether the live PR is still the one the cap was judged on: readable, open, not a draft,
     at ``head``, on the loop's base and by a review-only author, as the gate re-checks before it

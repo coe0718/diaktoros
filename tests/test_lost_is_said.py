@@ -13,6 +13,7 @@ from __future__ import annotations
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import pathlib
 import sys
+import time
 import types
 import unittest
 from unittest import mock
@@ -228,7 +229,7 @@ class Turns(Said):
             run_id="run-1", owner="o", observed={}, loop={"id": "one"}, rc=1, error="exit 1",
             row={"seat": "fixer", "pr": 7, "head": HEAD, "repo": "acme/widgets"}, stopped=False,
             retry=False, paced_until=None, cancel=None, breach=breach, claim=("the claim",),
-            launched=False)
+            launched=False, began=time.time())     # no login was refused during it, whatever ran before
         with mock.patch("diaktoros.fix_retry.settle"), mock.patch("diaktoros.provider_refusal.settle"), \
                 mock.patch.object(turns.waits, "note"), \
                 mock.patch.object(turns.claims, "release_seat",

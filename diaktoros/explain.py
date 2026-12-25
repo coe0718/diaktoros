@@ -13,7 +13,7 @@ from .gate import decisions as gate_decisions
 from .gate import failures as gate_failures
 from . import run_supervisor
 from . import drain, explain_next, explain_red_ci, explain_ruling, situation, transition
-from . import review_grant
+from . import review_grant, ruling_rescue
 from . import state as state_mod
 from .util import iso_at
 
@@ -72,6 +72,8 @@ _BELOW_CAP_HOLD = {
                                "both gates below the cap)"),
     gate.SHADOW_ESCALATION: ("nothing else fires for this PR (the shadow review's escalation "
                              "stops both gates below the cap)"),
+    gate.REPEAT_ESCALATION: ("nothing else fires for this PR (a finding is still open after several "
+                             "fixes, #3399: that escalation stops both gates at this head)"),
     "dispute": ("the fixer's dispute holds this head below the cap: the fixer gate starts no fix "
                 "turn, and the reviewer gate reviews it again only if a maintainer re-requests "
                 "the disputed review"),
@@ -614,6 +616,20 @@ def _budget(c) -> None:
         c.budget += f" · CI fixes {c.used}/{config.ci_fix_cap(c.loop)}"
 
 
+def _verdicts_ruling(c) -> None:
+    """The ruling the verdict at this head is owed (``ruling_rescue``, #3398) when no marker holds
+    the head for one: given before a base merge carried the verdict here, or not asked for yet."""
+    c.ruled_head, c.owed_ruling = c.head, ""
+    if c.parked or not c.at_head or c.latest is None:
+        return
+    owed = ruling_rescue.owed(c.loop, c.st, c.number, c.head, c.latest)
+    carried = ruling_rescue.settled(c.loop, c.number, c.latest) if owed else None
+    if carried:
+        c.parked, c.ruled, c.ruled_head = True, carried["verdict"], carried["head"]
+    elif owed and not ruling_rescue.ruled(c.loop, c.number, c.latest):
+        c.owed_ruling = owed[1]
+
+
 def _local_state(c) -> None:
     """The loop's own files: holders, queue (and stacked wait), escalation and ruling."""
     # -- local state: who holds it, what waits, what is marked -------------------------------
@@ -644,6 +660,7 @@ def _local_state(c) -> None:
     c.parked = c.local["parked"] and (c.cap_spent or gate.escalated(c.marker, c.head))
     # A ruling at this head ends adjudication: the marker stays, and the decision is a person's.
     c.ruled = _ruled(c.loop, c.number, c.head, c.marker) if c.parked else None
+    _verdicts_ruling(c)
     if c.parked and c.ruled == "ACCEPT" and (((c.marker or {}).get("escalated") or {}).get(
             "by") == gate.SHADOW_ESCALATION or gate.is_ruled_approval(getattr(c, "latest", None),
                                                                      c.loop)):
@@ -702,7 +719,7 @@ def _seat_needs(c) -> None:
                   and views.disputed(db, c.repo, c.number, c.head, c.latest) is not None)
     # Parked for a ruling (or its delivery pending), both gates stop on purpose: no "gate did not
     # start one" line, which would read as something stuck while the ruling is the next event.
-    c.ruling = c.parked or c.pending_delivery
+    c.ruling = c.parked or c.pending_delivery or bool(c.owed_ruling)
     # A review-only author's PR (#191) never needs the fixer and spends no fixer rounds: a verdict
     # at the head is the author's to answer. Its verdicts still have a cap (review_only_cap,
     # default `cap`); past it the loop waits for a maintainer's --another-round (below).
@@ -809,9 +826,9 @@ def _gate_blockers(c) -> None:
     if c.upheld_fix:                 # #2269: with the shadow hold off, the ruling's line holds it
         c.blockers.append("ruled: " + gate.shadows.upheld_fix_line(c.short, *c.shadow_turn[:2]))
     elif c.ruled_round and c.ruled_round[0] == "fixer":
-        c.blockers.append(ruled_round.line(c.head, c.ruled_round[1]["must"]))
+        c.blockers.append(ruled_round.line(c.head, c.ruled_round[1]))
     elif c.ruled:
-        c.blockers.append(f"ruled: the adjudicator ruled {c.ruled} at head {c.short}; "
+        c.blockers.append(f"ruled: the adjudicator ruled {c.ruled} at head {c.ruled_head[:7]}; "
                           + (ruled_round.SPENT if c.ruled_round else "") + "the decision is yours")
     elif c.parked:
         c.blockers.append(f"escalated: the PR is parked awaiting adjudication at head "
@@ -820,6 +837,9 @@ def _gate_blockers(c) -> None:
     elif c.pending_delivery:
         c.blockers.append(f"adjudicator delivery pending at head {c.short} — no ruling is "
                           "promised until the route acknowledges delivery")
+    elif c.owed_ruling:
+        c.blockers.append(f"a ruling is owed at head {c.short} and not asked for yet: "
+                          f"{c.owed_ruling}")
     elif c.cap_spent and not c.review_only:
         c.blockers.append(f"{c.spent}/{c.cap} verdicts spent with no approval and no escalation "
                           f"marker — the cap may not have fired (the watchdog reports this "

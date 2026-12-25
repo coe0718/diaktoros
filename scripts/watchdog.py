@@ -59,6 +59,7 @@ from diaktoros import review_grant  # noqa: E402
 from diaktoros import ruled_round  # noqa: E402
 from diaktoros import ruling_issues  # noqa: E402
 from diaktoros import ruling_reconcile  # noqa: E402
+from diaktoros import ruling_rescue  # noqa: E402
 from diaktoros import pr_reply  # noqa: E402
 from diaktoros import shadow_issues  # noqa: E402
 from diaktoros import shadow_notice  # noqa: E402
@@ -726,16 +727,14 @@ def _stall_kind(c: _Sweep, pr: dict, number: int, head: str, author: str, review
     # A review-only PR has no fixer and no adjudication: changes requested is back with its author (#191).
     # Its verdicts still have a cap (review_only_cap): at it, the next move is a maintainer's.
     review_only = review_grant.review_only(loop, st, number, author)       # #2607: or granted
-    review_capped = (review_only and len(changes) >= config.review_only_cap(loop)
-                     and not st.review_cap_granted(number, head, len(changes)))
-    if review_capped:
-        # #2620: a pending request makes a maintainer's re-request send nothing. Pushes and
-        # strangers' requests leave one the gate never sees, so every sweep reconciles it.
-        review_asks.clear_pending_request(loop, st, number, head, len(changes), pr)
+    review_capped = review_only and review_asks.at_cap(loop, st, pr, number, head, len(changes))
     if parked is not None:
         kind = parked
     elif not at_head and isinstance(st.human_hold(number, head), dict):
         pass                                  # human_paths: a person's approval (#478)
+    elif at_head and (asked := ruling_rescue.swept(c, number, head, len(changes), latest,
+                                                   KICK_AFTER_MIN)) is not None:
+        kind = asked                          # #3398, #3399: a ruling's, not the fixer's or author's
     elif review_only and at_head:
         pass                                  # the author's move, not a stall
     elif review_capped:
