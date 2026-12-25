@@ -3,10 +3,11 @@
     python3 tools/site_artifact.py SITE_DIR
 
 SITE_DIR is what the deploy uploads: the Jekyll build with docs/site/ laid over it. This serves it
-under /diaktoros/, as coe0718.github.io/diaktoros does, reads the launch page, resolves the
-poster's src against /diaktoros/ the way a browser does and fetches it. It fails unless that
-answers 200 image/webp with the pinned bytes, and unless nothing on the page or in the artifact
-still serves poster.js. Stdlib only; prints what it checked.
+under /diaktoros/, a subpath on purpose: the site is published at the root of
+diaktoros.patchhive.dev, and relative links that work under a subpath work there too. It reads the
+launch page, resolves the poster's src against /diaktoros/ the way a browser does and fetches it.
+It fails unless that answers 200 image/webp with the pinned bytes, and unless nothing on the page or
+in the artifact still serves poster.js. Stdlib only; prints what it checked.
 """
 from __future__ import annotations
 
