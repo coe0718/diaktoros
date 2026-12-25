@@ -37,7 +37,7 @@ class CIState:
     missing: list[str] = field(default_factory=list)   # required, never reported at this head
     ids: dict = field(default_factory=dict)    # check run id by name (an Actions job id) (#306)
     urls: dict = field(default_factory=dict)   # where GitHub shows each run (#306)
-    unproven: dict = field(default_factory=dict)   # in `passed`, but `skipped`/`neutral`: by name
+    unproven: dict = field(default_factory=dict)   # in `passed` with no `success`: what it said, by name
 
     @property
     def green(self) -> bool:
@@ -125,7 +125,7 @@ def read(loop: dict, head: str) -> CIState | None:
         else:
             state.passed.append(name)
             if run.get("conclusion") != "success":
-                state.unproven[name] = str(run.get("conclusion"))[:32]
+                state.unproven[name] = _said(run.get("conclusion"))
     for entry in statuses:
         name = _name(entry.get("context"))
         if name == MERGE_CHECK:
@@ -133,7 +133,14 @@ def read(loop: dict, head: str) -> CIState | None:
         value = entry.get("state")
         (state.failed if value in FAILED_STATUSES else
          state.pending if value == "pending" else state.passed).append(name)
+        if value not in (*FAILED_STATUSES, "pending", "success"):
+            state.unproven[name] = _said(value)
     return state
+
+
+def _said(value) -> str:
+    """What a check that reported no `success` said instead, for ``CIState.unproven``."""
+    return value[:32] if isinstance(value, str) and value else "no result reported"
 
 
 def _read_statuses(loop: dict, head: str) -> list[dict] | None:

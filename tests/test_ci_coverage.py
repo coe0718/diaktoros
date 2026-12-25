@@ -111,6 +111,25 @@ class View(unittest.TestCase):
         self.assertIn("skipped, so it proves nothing", other["skipped"])
         self.assertIn("neutral, so it proves nothing", other["neutral"])
 
+    def test_a_commit_status_covers_only_when_it_says_success(self):
+        """A state GitHub left out, or one the host doesn't know, is no proof (#3400 F1)."""
+        said = {"good": "success", "none": None, "odd": "bogus", "red": "failure", "slow": "pending"}
+        statuses = [{"context": name, "state": state} for name, state in said.items()]
+        statuses.append({"context": "bare"})
+
+        def api(_loop, path, *_args, **_kwargs):
+            return ({"check_runs": [], "total_count": 0} if "/check-runs" in path
+                    else {"statuses": statuses, "total_count": len(statuses)})
+        with mock.patch.object(gh, "api", side_effect=api):
+            state = ci.read({"repo": "o/r"}, "h")
+        for required in ([], ["good"]):
+            green, other = ci.coverage_view(state, required, {e["context"]: "x" for e in statuses})
+            self.assertEqual(set(green), {"good"})
+            self.assertEqual(other, {"none": "no result reported, so it proves nothing",
+                                     "bare": "no result reported, so it proves nothing",
+                                     "odd": "bogus, so it proves nothing",
+                                     "red": "failed", "slow": "still running"})
+
     def test_no_map_is_no_section(self):
         self.assertEqual(ci.coverage_section(ci.CIState(passed=["a"]), [], {}), "")
         self.assertEqual(ci.coverage_section(ci.CIState(passed=["a"]), [], None), "")
