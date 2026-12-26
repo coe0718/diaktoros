@@ -9,8 +9,9 @@ whose token must be allowed to write issues. It asks three things: a Hermes prof
 loop already uses will do), whose issues, and which labels.
 
 The loop the wizard makes has no webhook, so nothing tells it at once that an issue was opened:
-the sweep that finds its pull requests finds new issues too, at its first pass after one is a
-few minutes old (and none that is days old: ``triage_sweep``).
+the sweep that finds its pull requests finds new issues too, a few at a time (``triage_sweep``).
+A loop found on a later run may have webhooks. The sweep finds its new issues as well; what
+tells it at once is set up apart from this part, and is only named here (``_when``).
 
 What turns triage on is ``hermes dk triage --enable``; this collects the answers and adds no
 second way to do it. It changes a loop only after showing the change and a yes, and the change
@@ -24,7 +25,7 @@ import json
 import shlex
 
 from .. import config, triage_sweep, wizard_finish, wizard_steps
-from . import as_seen, start_declined, start_finish, start_fix_paused
+from . import as_seen, start_declined, start_finish, start_fix_paused, triage_command
 from .start_review import _yes
 from .try_output import _line
 
@@ -38,11 +39,13 @@ def _by_hand(lid: str, profile: str = "PROFILE", authors=("LOGIN",), labels=("LA
             f"{shlex.quote(profile)} {who} --labels {shlex.quote(','.join(labels))}")
 
 
-def _when(wait: int) -> str:
-    """When a swept loop triages an issue, said as what it is: no promise of a time."""
-    return (f"the loop's sweep takes it up at its first pass after the issue is {wait} minutes "
-            f"old, so later when the sweep is late, and not at all once the issue is over "
-            f"{int(triage_sweep.HORIZON_S // 86400)} days old")
+def _when(loop: dict) -> str:
+    """How the loop hears of a new issue, by where its events arrive (#3444)."""
+    how = triage_command.at_once(loop)
+    return ("The loop has no webhook, so an issue is not labelled at once: " if not how else
+            "The loop hears of an issue at once only through a webhook for issues, which this part "
+            f"does not set up. For that, once triage is on: {how}. Without it, "
+            ) + triage_sweep.rule()
 
 
 def _stop(lid: str) -> int:
@@ -138,14 +141,12 @@ def offer(args, repo: str, redact, interactive: bool, settings=None,
         return None
     lid, name = loop["id"], _line(redact, loop["repo"])
     reviewer, account = config.seat_profile(loop, "reviewer"), loop["seats"]["reviewer"]["login"]
-    wait = int(triage_sweep.GRACE_S // 60)
     print(f"\nAnother part of \"{start_finish.STEP.title}\", if you want it: {STEP.title.lower()}."
           f"\nIt needs {STEP.needs}.")
     print(f"   The loop on {name} ([{lid}]) can read each new issue of the people you name and "
           f"apply up to three of the labels you name. It needs no new GitHub account: it labels "
           f"as {_line(redact, account)}, the reviewer's account, whose token must be allowed to "
-          "write issues (a fine-grained token: Issues, read and write). The loop has no webhook, "
-          f"so an issue is not labelled at once: {_when(wait)}.")
+          f"write issues (a fine-grained token: Issues, read and write). {_when(loop)}.")
     if not _yes("Label new issues too?"):
         return start_finish.declined(args, loop, "triage", "labels on new issues", _PROFILE) \
             if later else (start_declined.said_no(loop, "triage") or _stop(lid))
@@ -180,8 +181,8 @@ def offer(args, repo: str, redact, interactive: bool, settings=None,
               f"--loop {lid}`.")
         return 1
     held = start_fix_paused.unless_armed(lid, "labels")
-    print(f"\nIssue triage is on for new issues from {', '.join(authors)}: {_when(wait)}. To "
-          f"turn it off: `hermes dk triage --loop {lid} "
+    print(f"\nIssue triage is on for new issues from {', '.join(authors)}; what `triage` "
+          f"said above is how the loop hears of them. To turn it off: `hermes dk triage --loop {lid} "
           "--disable`. To let a label hand an issue to the fixer: `hermes dk triage --loop "
           f"{lid} --fix-label LABEL --maintainer LOGIN`." + (f" {held}" if held else ""))
     return 0

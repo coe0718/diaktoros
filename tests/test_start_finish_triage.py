@@ -25,10 +25,12 @@ MORE, ON = "Label new issues too? [y/N]:", "Turn issue triage on? [y/N]:"
 PROFILE_Q, WHO_Q, LABELS_Q = ("Hermes profile that reads new issues:",
                               "GitHub logins whose new issues get labels:", "Labels it may apply:")
 YES = ["y", "default", "Owner, @second", "bug, good first issue", "y"]
-# Review P2: said as what it is. An issue becomes eligible then; the sweep can be late, and one
-# that is days old is not taken up.
-WHEN = ("the loop's sweep takes it up at its first pass after the issue is 5 minutes old, so later "
-        "when the sweep is late, and not at all once the issue is over 3 days old")
+# Said as what it is (#3445): which issues a sweep takes and how many, not that the first one does.
+RULE = ("each watchdog sweep queues at most 10 issues, oldest first, and the rest wait for a later "
+        "one. It takes an open issue by an allowed author that has no triage or fix label and was not "
+        "queued before, once it is 5 minutes old and until it is 3 days old. A sweep that fails to "
+        "read or queue leaves the issue to the next one")
+WHEN = f"The loop has no webhook, so an issue is not labelled at once: {RULE}"
 BY_HAND = ("hermes dk triage --loop widgets --enable --triage-profile PROFILE --author LOGIN "
            "--labels LABELS")
 
@@ -55,8 +57,8 @@ class Adds(Triage):
         self.assertEqual(self.said_to_finish(), [GO, MORE, PROFILE_Q, WHO_Q, LABELS_Q, ON])
         self.assertEqual(self.after_fix(), [self.turned_on()])
         self.assertIn("That is fine: the loop goes on as it is, with no adjudicator.", out)
-        self.assertIn(f"Issue triage is on for new issues from Owner, second: {WHEN}. To turn it "
-                      "off: `hermes dk triage --loop widgets --disable`.", out)
+        self.assertIn("Issue triage is on for new issues from Owner, second; what `triage` said above "
+                      "is how the loop hears of them. To turn it off: `hermes dk triage --loop widgets --disable`.", out)
         self.assertIn("`hermes dk triage --loop widgets --fix-label LABEL --maintainer LOGIN`", out)
         self.assertEqual(self.made, [])                 # the reviewer's profile: Hermes not run
         self.assertIn(("profile", "default", "triage"), self.c.asked)
@@ -75,7 +77,7 @@ class Adds(Triage):
                      "It needs no new GitHub account: it labels as rev-bot, the reviewer's account, "
                      "whose token must be allowed to write issues (a fine-grained token: Issues, "
                      "read and write).",
-                     f"The loop has no webhook, so an issue is not labelled at once: {WHEN}."):
+                     f" {WHEN}."):
             self.assertIn(said, out)
             self.assertLess(told, out.index(said))
             self.assertLess(out.index(said), out.index("The profile may be one the loop already"))
@@ -217,6 +219,22 @@ class Later(Triage):
         loop = self.found[0]
         self.assertEqual((start_declined.has(loop, "adjudicator"), start_declined.has(loop, "triage")),
                          (True, True))
+
+    def test_a_loop_with_webhooks_is_not_said_to_have_none(self):
+        # #3444: this part takes a loop by any ingress, and called every one of them swept.
+        for ingress, how in (
+                ({"ingress": "repo-hooks"}, "hermes dk apply --loop widgets --hooks --admin-token "
+                 "LOGIN creates the issues hook (paused), then `arm`"),
+                ({"ingress": "app-webhook", "ingress_app": "read[bot]"}, "subscribe read[bot]'s webhook "
+                 "to issues in the App's settings (Permissions & events), unless it already is")):
+            with self.subTest(ingress):
+                self.found = ({**fin.LOOP, **ingress}, fin.SEEN)
+                code, out = self.start(typed=["acme/widgets", *YES])
+                self.assertEqual(code, 0, out)
+                self.assertNotIn("The loop has no webhook", out)
+                self.assertIn("The loop hears of an issue at once only through a webhook for issues, "
+                              "which this part does not set up. For that, once triage is on: "
+                              f"{how}. Without it, {RULE}.", out)
 
 
 class Verb(Triage):
@@ -363,9 +381,10 @@ class Loop(tgs.Base):
         self.assertIn("next: hermes dk apply --loop widgets --hooks --admin-token LOGIN",
                       triage_command._no_hook(loop))
         said = triage_command._no_hook({**loop, "ingress": "sweep"})
-        self.assertIn("no repo hook is needed: this loop is swept", said)
-        self.assertIn("at its first pass after the issue is 5 minutes old (not once it is over 3 "
-                      "days old)", said)
+        self.assertIn(f"no repo hook is needed: this loop is swept, and {RULE}", said)
+        self.assertNotIn("--hooks", said)
+        said = triage_command._no_hook({**loop, "ingress": "app-webhook", "ingress_app": "read[bot]"})
+        self.assertIn("next: subscribe read[bot]'s webhook to issues", said)
         self.assertNotIn("--hooks", said)
 
 

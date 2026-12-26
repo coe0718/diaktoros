@@ -183,14 +183,22 @@ def _install_route(updated: dict, name: str, path, held: bool = False) -> bool |
     return True if held else cli_common._install_shims(updated)
 
 
+def at_once(loop: dict) -> str:
+    """What tells this loop of a new issue at once, once triage is on; "" for a swept loop."""
+    if config.sweep_ingress(loop):    # nothing to make: this loop has no repo hooks on purpose
+        return ""
+    if config.app_ingress(loop):      # nor has this one: `apply --hooks` would make none
+        return (f"subscribe {loop['ingress_app']}'s webhook to issues in the App's settings "
+                "(Permissions & events), unless it already is")
+    return (f"hermes dk apply --loop {loop['id']} --hooks --admin-token LOGIN "
+            "creates the issues hook (paused), then `arm`")
+
+
 def _no_hook(loop: dict) -> str:
     """What to say after triage is turned on with no ``--admin-token``, so with no hook made."""
-    if config.sweep_ingress(loop):    # nothing to make: this loop has no repo hooks on purpose
-        return ("  no repo hook is needed: this loop is swept, and its sweep takes a new issue "
-                f"up at its first pass after the issue is {int(triage_sweep.GRACE_S // 60)} "
-                f"minutes old (not once it is over {int(triage_sweep.HORIZON_S // 86400)} days old)")
-    return (f"  next: hermes dk apply --loop {loop['id']} --hooks --admin-token LOGIN "
-            "creates the issues hook (paused), then `arm`")
+    how = at_once(loop)
+    return f"  next: {how}" if how else ("  no repo hook is needed: this loop is swept, and "
+                                         f"{triage_sweep.rule()}")
 
 
 def _loaded(args) -> dict | None:
