@@ -84,12 +84,20 @@ class Site(unittest.TestCase):
     def test_a_tag_to_end_at_is_the_version(self):
         self.h.pull(1, "a", labels=HIGH)
         self.h.releases["v1.1.0"] = {"published_at": "2026-12-10T00:00:00Z"}
+        self.h.tags |= {"v1.2.0", "v1.2.0-rc1"}
         page = f"https://github.com/{REPO}/releases/tag/"
         for ref, version, released in (("v1.1.0", "v1.1.0", "2026-12-10"), ("v1.2.0", "v1.2.0", None),
-                                       ("v1.2.0-rc1", None, None), ("main", None, None)):
+                                       ("v1.2.0-rc1", None, None), ("main", None, None),
+                                       ("v1.3.0", None, None)):        # a branch of that name (#3450)
             data = self.site("--to", ref)
             self.assertEqual((data["version"], data["released"], data["url"]),
                              (version, released, page + ref if version else None), ref)
+
+    def test_a_target_that_could_not_be_asked_about_is_a_gap(self):
+        self.h.fail = {"/git/ref/tags/v1.2.0": "HTTP 502"}
+        data = self.site("--to", "v1.2.0")
+        self.assertEqual((data["version"], data["gaps"]),
+                         (None, ["whether v1.2.0 is a tag could not be read (HTTP 502)"]))
 
     def test_no_highlight_is_an_empty_list_and_no_gap(self):
         self.h.pull(1, "a", body="Release note: x")
@@ -120,7 +128,8 @@ class Site(unittest.TestCase):
                      "a `span`\n   Release note: One line.\n```\nx\n```", "> q\n\nRelease note: One line."):
             with self.subTest(body=body):
                 self.assertEqual(self.note(body), ("One line.", []))
-        for body in ("", "Nothing here.", "See the release note: it is long.", "Release note:\n\nx"):
+        for body in ("", "Nothing here.", "See the release note: it is long.", "- the release note: x",
+                     "1. Release note:", "The release note is long.", "Release note:\n\nx"):
             with self.subTest(body=body):
                 self.assertEqual(self.note(body), (None, []))
 
@@ -128,6 +137,9 @@ class Site(unittest.TestCase):
         for body in ("> Release note: x", "> quoted\nRelease note: x", "```\nRelease note: x\n```",
                      "~~~\ncode\n~~~\nRelease note: x", "    Release note: x", "\tRelease note: x",
                      "<!--\nRelease note: x\n-->", "a `span\nRelease note: x`", "- Release note: x",
+                     "1. Release note: x", "12) Release note: x", "- [x] Release note: x",
+                     "a. Release note: x", "> 1. Release note: x", "**Release note**: x",
+                     "<b>Release note:</b> x", "<p class=note>Release note: x", "Release notes: x",
                      "<details>\nRelease note: x\n</details>"):
             with self.subTest(body=body):
                 note, gaps = self.note(body)
@@ -140,9 +152,11 @@ class Site(unittest.TestCase):
         exact = (word * 60)[:NOTE_MAX - 1].rstrip()
         self.assertEqual(self.note(f"Release note: {exact}")[1], [])
         note, gaps = self.note("Release note: " + word * 60)
-        self.assertLessEqual(len(note), NOTE_MAX + 1)
+        self.assertLessEqual(len(note), NOTE_MAX)
         self.assertTrue(note.endswith(" word\u2026"))
         self.assertIn("over 280 characters and was cut", gaps[0])
+        note, gaps = self.note("Release note: " + "x" * 400)         # nowhere to cut (#3451)
+        self.assertEqual((len(note), note[-2:], len(gaps)), (NOTE_MAX, "x\u2026", 1))
         note, gaps = self.note("Release note: it goes\non below.")
         self.assertEqual(note, "it goes")
         self.assertIn("may go on below", gaps[0])

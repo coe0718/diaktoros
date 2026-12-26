@@ -50,7 +50,7 @@ class Facts(ts.Ledger):
         self.assertEqual(data["gaps"], [])
         # The merge's second parent (the PR's own commit) is in the range and is not an entry.
         self.assertEqual(len(self.h.side), 1)
-        self.assertEqual(data["to"], {"ref": "main", "sha": direct, "release": None})
+        self.assertEqual(data["to"], {"ref": "main", "sha": direct, "tag": False, "release": None})
         self.assertEqual([(c["names"], c["checked"]) for c in data["direct"]], [(None, True)])
         self.assertEqual([e["url"] for e in data["pulls"]],
                          [f"https://github.com/{REPO}/pull/102", f"https://github.com/{REPO}/pull/101"])

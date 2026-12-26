@@ -25,8 +25,9 @@ def site(data: dict, cards: int = CARDS) -> dict:
     kinds = Counter(entry["kind"] for entry in changes)
     picked = sorted((e for e in changes if e["highlight"]), key=lambda e: e["number"])
     to, repo = data["to"], f"https://github.com/{data['repo']}"
-    # A branch or a commit is not a version, and the next one is not guessed: null, to fill in.
-    version = to["ref"] if _VERSION.match(to["ref"]) else None
+    # A branch or a commit is not a version, whatever it is named (#3450), and the next one is not
+    # guessed: null, to fill in.
+    version = to["ref"] if to["tag"] and _VERSION.match(to["ref"]) else None
     release = to["release"] or {}
     out = {"version": version, "headline": "", "since": data["since"]["tag"],
            "released": (str(release.get("published_at") or "")[:10] or None
@@ -50,7 +51,7 @@ def _note_gap(entry: dict) -> str:
         return (f"#{entry['number']}'s `Release note:` may go on below its first line, which is "
                 "all that is read: put it on one line")
     if entry["note_state"] == "unread":
-        return (f"#{entry['number']} has a `Release note:` line that was not read: it is in a quote "
-                "or a list, indented, or after something that may open a code block, a comment or HTML. "
+        return (f"#{entry['number']} has a `Release note:` line that was not read: it does not begin "
+                "its line (a list, a quote, an indent), or comes after something that may open a code block, a comment or HTML. "
                 "Move it up in the description, or write the note in the file")
     return ""
