@@ -30,7 +30,7 @@ def add_start(sub) -> None:  # noqa: ANN001
     cmd = sub.add_parser("start", help="First run: check this host, see one review of a pull "
                                        "request with nothing posted, then choose whether to "
                                        "install a loop that reviews")
-    for step in (*wizard_steps.STEPS, wizard_steps.FINISH, *wizard_finish.PARTS):
+    for step in (*wizard_steps.STEPS, *wizard_finish.PARTS):
         for ask in step.asks:
             cmd.add_argument(ask.flag, dest=ask.key, default="", help=ask.why)
     cmd.add_argument("--yes", action="store_true",
@@ -91,7 +91,7 @@ def _ladder() -> None:
     print("hermes dk start: from nothing to a real review, one step at a time. Each step asks "
           "only what it needs, and the next is offered only when it worked.")
     *rungs, whole = wizard_steps.STEPS
-    for number, step in enumerate((*rungs, wizard_steps.FINISH)):
+    for number, step in enumerate(rungs):
         print(f"  {number}. {step.title}: {step.result}.")
     for part in wizard_finish.PARTS:
         print(f"     Then, if you want it, {part.title.lower()}: {part.result}.")

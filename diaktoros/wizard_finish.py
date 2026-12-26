@@ -3,8 +3,8 @@
 The finish step is one step with optional parts, each its own question that a person may
 decline. The adjudicator is ``wizard_steps.FINISH`` and is turned on with ``set``. A part that
 another verb turns on is a ``Step`` of its own here, so its questions are flags like every
-other answer and a test can check that the verb has the flags it is handed. Neither is in
-``wizard_steps.STEPS`` yet: the terminal offers them (``cli/start_finish.py``).
+other answer and a test can check that the verb has the flags it is handed. A part is not in
+``wizard_steps.STEPS``: both faces show it as part of the finish step, which is.
 """
 from __future__ import annotations
 

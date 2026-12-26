@@ -1,0 +1,142 @@
+/* What every page of the site shares: fonts, colours, type, buttons, the header and the footer.
+   A new page (the Chamber, the dashboards of #3387) links this file first, then its own. */
+@font-face { font-family: Marcellus; src: url("../fonts/marcellus.woff2") format("woff2"); font-display: swap; }
+@font-face { font-family: "Hanken Grotesk"; src: url("../fonts/hanken-grotesk.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url("../fonts/jetbrains-mono.woff2") format("woff2"); font-weight: 100 800; font-display: swap; }
+
+/* Light first, dark second. The system's setting picks one; theme.js may set data-theme. */
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#eef1f4, #071018);
+  --surface: light-dark(#fbfcfd, #0c1823);
+  --surface-2: light-dark(#e1e7ec, #12222f);
+  --text: light-dark(#0c1820, #eaf0f3);
+  --muted: light-dark(#4a5862, #a3b1bc);
+  --line: light-dark(#cbd4db, #20323f);
+  --strong-line: light-dark(#8796a2, #4b6071);
+  --blue: light-dark(#0a5fae, #56b0ff);
+  --gold: light-dark(#8a5300, #f3b04a);
+  --gold-art: light-dark(#d9860f, #f3b04a);
+  --violet: light-dark(#6a3ba6, #bd93ee);
+  --red: light-dark(#ad2b2d, #ff827a);
+  --green: light-dark(#13694c, #5fd0a6);
+  --metal: light-dark(#3a454d, #d9dfe3);
+  --metal-2: light-dark(#141c22, #8b979f);
+  --ink: #04090d;
+  --ink-line: #20323f;
+  --ink-muted: #a3b1bc;
+  --paper: #eaf0f3;
+  --serif: Marcellus, "Palatino Linotype", Palatino, serif;
+  --sans: "Hanken Grotesk", "Segoe UI", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+  /* One colour a seat, everywhere: the poster's. */
+  --triage: var(--violet);
+  --fixer: var(--blue);
+  --reviewer: var(--gold);
+  --adjudicator: var(--red);
+  --human: var(--green);
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { scroll-behavior: smooth; scroll-padding-top: 88px; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 17px/1.55 var(--sans);
+  overflow-x: clip;
+}
+img, svg { display: block; max-width: 100%; }
+h1, h2, h3 { margin: 0; font-family: var(--serif); font-weight: 400; text-wrap: balance; }
+h1 { font-size: clamp(42px, 5.1vw, 74px); line-height: 1.02; letter-spacing: -.02em; }
+h2 { font-size: clamp(35px, 4.1vw, 58px); line-height: 1.06; letter-spacing: -.015em; }
+h3 { font-size: 27px; line-height: 1.2; }
+p { margin: 0; text-wrap: pretty; }
+a { color: var(--text); text-decoration-color: var(--strong-line); text-underline-offset: 4px; }
+a:hover { color: var(--gold); text-decoration-color: var(--gold); }
+:is(a, button, select, summary):focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }
+code {
+  padding: 2px 6px;
+  background: var(--surface-2);
+  font: .86em var(--mono);
+  font-variant-ligatures: none;                         /* == and -- as typed */
+  overflow-wrap: anywhere;
+}
+table { width: 100%; border-collapse: collapse; font-size: 15px; }
+th, td { padding: 14px 18px 14px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+
+.shell { width: min(1240px, calc(100% - clamp(40px, 8vw, 128px))); margin: 0 auto; }
+.muted { color: var(--muted); }
+.fine, .section-index, .stats-freshness, .poster-caption { font: 13px/1.55 var(--mono); }
+.section { padding: 96px 0 0; }
+.section-head {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(460px, 100%), 1fr));
+  gap: 20px 72px;
+  align-items: end;
+  margin-bottom: 52px;
+}
+.section-index { margin-bottom: 14px; color: var(--gold); }
+.section-intro { color: var(--muted); font-size: 20px; }
+.band { border-block: 1px solid var(--line); background: var(--surface); }
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  padding: 0 20px;
+  border: 1px solid var(--strong-line);
+  background: transparent;
+  color: var(--text);
+  font: 600 15px var(--sans);
+  text-decoration: none;
+  cursor: pointer;
+}
+.button:hover { border-color: var(--gold); }
+.button.primary { border-color: #f3b04a; background: #f3b04a; color: #071018; }
+.button.primary:hover { border-color: #ffc768; background: #ffc768; }
+.button.quiet { border-color: transparent; padding: 0 14px; font-size: 14px; }
+
+.site-head { position: sticky; top: 0; z-index: 5; border-bottom: 1px solid var(--line); background: var(--bg); }
+.site-head .shell { display: flex; flex-wrap: wrap; align-items: center; column-gap: 32px; min-height: 72px; }
+.mast-logo-link { margin-right: auto; }
+.mast-logo { width: clamp(138px, 13vw, 176px); height: auto; }
+.site-nav { display: flex; gap: 26px; }
+.site-nav a { padding: 12px 0; font-size: 15px; text-decoration: none; white-space: nowrap; }
+.site-tools { display: flex; gap: 10px; padding: 12px 0; }
+.theme-toggle { width: 48px; padding: 0; }
+
+.closing { background: var(--ink); color: var(--paper); }
+.closing-inner {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr));
+  gap: 48px 72px;
+  align-items: center;
+  padding: 96px 0 72px;
+}
+.closing h2 span { color: #f3b04a; }
+.closing p { max-width: 560px; margin: 24px 0; color: var(--ink-muted); font-size: 19px; }
+.closing img { width: min(440px, 100%); height: auto; margin: 0 auto; }
+.site-foot { background: var(--ink); color: var(--ink-muted); font: 13px var(--mono); }
+.site-foot .shell {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 24px;
+  padding: 24px 0 calc(24px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--ink-line);
+}
+
+@media (max-width: 900px) {
+  .site-nav { order: 3; width: 100%; gap: 22px; overflow-x: auto; scrollbar-width: none; }
+  .site-tools .optional { display: none; }
+  html { scroll-padding-top: 136px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { transition-duration: .01ms !important; }
+}

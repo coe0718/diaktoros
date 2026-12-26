@@ -46,6 +46,15 @@ HORIZON_S = 3 * 86400.0
 PER_SWEEP = 10
 
 
+def rule() -> str:
+    """Which issues a sweep takes up, for the operator: no promise that any sweep takes one."""
+    return (f"each watchdog sweep that runs queues at most {PER_SWEEP} issues, oldest first: open, by "
+            "an allowed author, with no triage or fix label, not queued before, and between "
+            f"{int(GRACE_S // 60)} minutes and {int(HORIZON_S // 86400)} days old. One it leaves, for "
+            "that limit or an error, is queued by a later sweep only if one runs while all of "
+            "that still holds, and otherwise never")
+
+
 def candidates(loop: dict, issues: list, queued: set[int], now: float) -> list[int]:
     """The issue numbers, oldest first, whose triage was missed (pure: no GitHub, no ledger)."""
     fix_label = str((loop.get("triage") or {}).get("fix_label") or "").casefold()

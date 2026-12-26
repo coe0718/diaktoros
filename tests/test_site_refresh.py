@@ -542,8 +542,9 @@ class SiteRefreshTests(unittest.TestCase):
         for note in notes:
             self.assertRegex(note, r'<span class="stats-freshness-text">[^<]+</span>')
             self.assertIn('<a href="https://github.com/coe0718/diaktoros">', note)
+        css = (SITE / "css" / "home.css").read_text()
         for rule in (".stat-num", ".strip-num"):
-            body = re.search(re.escape(rule) + r" \{([^}]*)\}", html)[1]
+            body = re.search(re.escape(rule) + r" \{([^}]*)\}", css)[1]
             self.assertIn("font-variant-numeric: tabular-nums;", body)
 
     def test_the_freshness_note_is_written_by_the_script(self):

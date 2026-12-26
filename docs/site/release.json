@@ -1,0 +1,25 @@
+{
+  "version": "v0.7.0",
+  "headline": "First light on Mac. Secrets in their place.",
+  "since": "v0.6.1",
+  "released": "2026-11-24",
+  "counts": {},
+  "highlights": [
+    {
+      "number": 2502,
+      "url": "https://github.com/coe0718/diaktoros/pull/2502",
+      "title": "First light on Mac.",
+      "note": "A native macOS backend, contributed by @vitaliy-blprnt, runs turns under Seatbelt on fixed-size APFS images with its own process supervision: no VM, and no unsandboxed fallback. It’s a development opt-in, off unless the host sets DIAKTOROS_NATIVE_MACOS=1. The catalog install stays Linux-only until the backend meets its acceptance bar, and reports from Mac users help it get there.",
+      "more": {
+        "text": "Read the macOS guide",
+        "url": "https://github.com/coe0718/diaktoros/blob/main/docs/native-macos.md"
+      }
+    },
+    {
+      "number": 2374,
+      "url": "https://github.com/coe0718/diaktoros/issues/2374",
+      "title": "Secrets in their place.",
+      "note": "As the Hermes catalog review recommended, Diaktoros reads profile secrets through Hermes’s agent.secret_scope instead of loading a profile’s .env into the environment, so under a multiplexing gateway one profile’s keys never reach another’s turns. It does so when Hermes provides both the scope and its profile-source hydration; otherwise it keeps the old .env load. The loop also makes fewer GitHub calls."
+    }
+  ]
+}
