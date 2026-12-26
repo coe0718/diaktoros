@@ -37,6 +37,8 @@ PAGE = "docs/site/index.html"
 # What the redesign changed that the old page also uses. Its new files are only reached from the
 # new page, and data the site publishes (history/, stats.json) stays main's.
 OLD_FILES = (PAGE, "docs/site/history.js")
+# What tells the two pages apart where they are published: each has its own mark and not the other's.
+NEW_MARK, OLD_MARK = b" data-launch", b'id="panel-triage"'
 NAME, REPO = "diaktoros", "https://github.com/coe0718/diaktoros"
 ENTRY = "https://raw.githubusercontent.com/NousResearch/hermes-agent/main/plugin-catalog/diaktoros.yaml"
 FEEDS = ("https://hermes-assets.nousresearch.com/api/plugin-catalog.json",
@@ -82,7 +84,8 @@ def reached(version, wanted: str) -> bool:
 def published(url: str) -> bool:
     """Whether the site has launched, from its own launch.json and, when that does not say so, its
     page. The file is absent before the first deploy, and could be lost or stale after a launch;
-    only the new page has parts marked ``data-launch``, and only a launch publishes it."""
+    only a launch publishes the new page. A page that is neither (an error page answered with
+    200) says nothing, so nothing is concluded from it."""
     body = fetch(url)
     if body is not None:
         try:
@@ -95,9 +98,10 @@ def published(url: str) -> bool:
             return True
     site = url.rsplit("/", 1)[0] + "/"
     page = fetch(site)
-    if page is None:
-        raise Unknown(f"{site} has no page")
-    return b" data-launch" in page
+    new, old = NEW_MARK in (page or b""), OLD_MARK in (page or b"")
+    if new == old:
+        raise Unknown(f"{site} is neither the page from before the redesign nor the new one")
+    return new
 
 
 def merged(wanted: str) -> bool:
@@ -137,6 +141,9 @@ def before_redesign(root: Path) -> str:
 def hold(root: Path) -> None:
     commit = before_redesign(root)
     subprocess.run(["git", "checkout", "--quiet", commit, "--", *OLD_FILES], cwd=root, check=True)
+    page = (root / PAGE).read_bytes()
+    if OLD_MARK not in page or NEW_MARK in page:       # the next deploy could not tell it either
+        raise SystemExit(f"{PAGE} at {commit[:12]} is not the page from before the redesign")
     print(f"held: the page is {commit[:12]}'s")
 
 

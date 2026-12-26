@@ -20,6 +20,7 @@ import site_launch as sl  # noqa: E402
 
 LIVE, SITE = "https://site.test/launch.json", "https://site.test/"
 STATE = {"version": "0.8.0", "launched": False}
+OLD = '<article id="panel-triage"></article>'
 NEW = ('<section id="try" data-launch hidden></section><p id="try-link" data-launch hidden>x</p>'
        '<div id="history-viewer" hidden></div>')
 
@@ -35,7 +36,7 @@ class Case(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (self.root / "docs/site").mkdir(parents=True)
         self.asked = []
-        self.answers = {LIVE: None, SITE: b"old", sl.ENTRY: b'version: "0.7.0"\n', sl.FEEDS[0]: feed("0.7.0"),
+        self.answers = {LIVE: None, SITE: OLD.encode(), sl.ENTRY: b'version: "0.7.0"\n', sl.FEEDS[0]: feed("0.7.0"),
                         sl.FEEDS[1]: feed("0.7.0")}
         self.enterContext(mock.patch.object(sl, "fetch", self.fetch))
 
@@ -59,14 +60,14 @@ class Case(unittest.TestCase):
     def history(self, merge=True):
         """main with the old page, then the redesign as a merge commit (or a squash), then more."""
         self.git("init", "-q", "-b", "main")
-        self.put("old", index_html="old", history_js="old", stats_js="v1")
+        self.put("old", index_html=OLD, history_js="old", stats_js="v1")
         if merge:
             self.git("checkout", "-q", "-b", "redesign")
         self.put("new", index_html="half", history_js="new")
         self.put("new, done", index_html=NEW, launch_json=json.dumps(STATE), home_js="new")
         if merge:
             self.git("checkout", "-q", "main")
-            self.put("meanwhile", index_html="old, fixed")
+            self.put("meanwhile", index_html=OLD + "fixed")
             self.git("merge", "-q", "--no-ff", "-X", "theirs", "redesign", "-m", "merge")
         self.put("later", stats_js="v2")
 
@@ -86,7 +87,7 @@ class Stage(Case):
     def test_held_it_publishes_the_page_main_had_just_before_the_merge(self):
         self.history()
         self.stage()
-        self.assertEqual(self.page(), "old, fixed")
+        self.assertEqual(self.page(), OLD + "fixed")
         self.assertEqual((self.root / "docs/site/history.js").read_text(), "old")
         self.assertEqual((self.root / "docs/site/stats.js").read_text(), "v2")   # not rolled back
         self.assertFalse(self.launched())
@@ -119,11 +120,13 @@ class Stage(Case):
         self.history()
         self.answers[sl.FEEDS[0]] = self.answers[sl.FEEDS[1]] = sl.Unknown("down")
         self.assertIn("::warning::", self.stage())
-        self.assertEqual(self.page(), "old, fixed")
+        self.assertEqual(self.page(), OLD + "fixed")
         broken = (sl.Unknown("503"), b"<html>", b"{}", b"[]", b'{"launched": null}',
                   b'{"launched": "true"}', b'{"launched": 1}', b'{"launched": 0}')
-        for state, live in [(answer, b"old") for answer in broken] + [
-                (None, None), (None, sl.Unknown("503")), (json.dumps(STATE).encode(), None)]:
+        for state, live in [(answer, OLD.encode()) for answer in broken] + [
+                (state, live) for state in (None, json.dumps(STATE).encode())
+                for live in (None, sl.Unknown("503"), b"", b"<h1>Down for maintenance</h1>",
+                             (OLD + NEW).encode())]:
             self.answers.update({LIVE: state, SITE: live})
             (self.root / sl.PAGE).write_text(NEW)
             with self.assertRaises(sl.Unknown):
@@ -145,16 +148,25 @@ class Stage(Case):
                 self.assertEqual(self.page().encode(), live)
                 self.assertIn("launched already", sl.watch(STATE, LIVE))
 
+    def test_a_page_it_could_not_recognize_next_time_is_not_held(self):
+        self.git("init", "-q", "-b", "main")
+        self.put("no mark", index_html="something else", history_js="old")
+        self.put("redesign", index_html=NEW, history_js="new", launch_json=json.dumps(STATE))
+        with self.assertRaisesRegex(SystemExit, "not the page from before the redesign"):
+            self.stage()
+
     def test_a_squash_merge_holds_too(self):
         self.git("init", "-q", "-b", "main")
-        self.put("old", index_html="old", history_js="old")
+        self.put("old", index_html=OLD, history_js="old")
         self.put("redesign", index_html=NEW, history_js="new", launch_json=json.dumps(STATE))
         self.stage()
-        self.assertEqual(self.page(), "old")
+        self.assertEqual(self.page(), OLD)
 
     def test_the_repositorys_own_page_has_both_marked_parts(self):
         (self.root / sl.PAGE).write_text((ROOT / sl.PAGE).read_text())
         self.assertIn("launched: 2 parts", self.stage(now=True))
+        self.assertIn(sl.NEW_MARK, self.page().encode())           # launched, it is told by its mark
+        self.assertNotIn(sl.OLD_MARK, self.page().encode())
         for part in ("try", "try-link"):
             self.assertRegex(self.page(), rf'id="{part}"[^>]* data-launch>')
         self.assertEqual(json.loads((ROOT / sl.STATE).read_text())["launched"], False)
