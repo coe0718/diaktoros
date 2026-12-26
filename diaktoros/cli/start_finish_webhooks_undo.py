@@ -18,11 +18,12 @@ from . import as_seen, host_lock
 from . import common as cli_common
 
 
-def state(lid: str, before: bytes, host: str) -> str:
+def state(lid: str, before: bytes, host: str, now: bytes | None = None) -> str:
     """Where the loop is against the one the part showed: ``"moved"`` (that loop, on webhooks
-    at ``host``, nothing else different), ``"as it was"``, ``"other"`` or ``"unknown"``."""
+    at ``host``, nothing else different), ``"as it was"``, ``"other"`` or ``"unknown"``.
+    ``now``: the loop's bytes already read, for a caller that then binds a change to them."""
     try:
-        was, now = json.loads(before), json.loads(as_seen.read(lid))
+        was, now = json.loads(before), json.loads(as_seen.read(lid) if now is None else now)
     except (ValueError, TypeError, OSError, config.ConfigError):
         return "unknown"
     if now == was:
@@ -75,14 +76,19 @@ def undo(lid: str, seen: bytes, host: str, made: list, admin: str, verb) -> list
     left = _hooks({**was, "host": host, "ingress": "repo-hooks"}, made, admin)
     by_hand = (f"`hermes dk set --loop {lid} " + (f"--host {shlex.quote(old)} " if old else "")
                + "--ingress sweep`")
-    if state(lid, seen, host) != "moved":
-        if state(lid, seen, host) != "as it was":
+    try:        # one read: the bytes checked as moved are the bytes the `set` is bound to
+        now = as_seen.read(lid)
+    except (OSError, config.ConfigError):
+        now = b""
+    at = state(lid, seen, host, now)
+    if at != "moved":
+        if at != "as it was":
             left.append("the loop is no longer as this part left it, so it was not set back "
                         f"onto the sweep. Look first (`hermes dk status --loop {lid}`), then: "
                         f"{by_hand}")
         return left
     if verb("set", f"--loop={lid}", *([f"--host={old}"] if old else []), "--ingress=sweep",
-            f"{as_seen.FLAG}={as_seen.digest(as_seen.read(lid))}"):
+            f"{as_seen.FLAG}={as_seen.digest(now)}"):
         return [*left, f"the loop was not set back onto the sweep: {by_hand}"]
     if not old and not _unhost(lid, seen, host):
         left.append(f"the loop is back on the sweep, but the address {host} is still recorded "

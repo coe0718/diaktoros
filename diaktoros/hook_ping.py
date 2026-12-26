@@ -110,10 +110,11 @@ def answered(loop: dict, hook_id: int, login: str | None, before: set, *,
     while True:
         items, _ = _deliveries(loop, hook_id, login)
         pings = [item for item in items or [] if item.get("event") == "ping"
-                 and item.get("id") not in before and isinstance(item.get("status_code"), int)]
-        if pings:
+                 and item.get("id") not in before]
+        if pings:           # the newest decides, answered or not: an earlier 200 does not
             newest = max(pings, key=lambda item: str(item.get("delivered_at") or ""))
-            if 200 <= newest["status_code"] < 300:
+            code = newest.get("status_code")
+            if type(code) is int and 200 <= code < 300:
                 return True
         if clock() >= deadline:
             return False

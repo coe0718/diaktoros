@@ -18,8 +18,8 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import test_gate_shims as tgs  # noqa: E402
-from diaktoros import config, desktop_finish, hook_ping, wizard_finish  # noqa: E402
-from diaktoros.cli import setup_command, start_declined, start_finish  # noqa: E402
+from diaktoros import config, desktop_finish, gh, hook_ping, wizard_finish  # noqa: E402
+from diaktoros.cli import as_seen, setup_command, start_declined, start_finish  # noqa: E402
 from diaktoros.cli import start_finish_webhooks as hooks  # noqa: E402
 from diaktoros.cli import start_finish_webhooks_undo as undo  # noqa: E402
 
@@ -322,6 +322,81 @@ class Found(Loop):
         self.as_it_was()
 
 
+class Second(Loop):
+    """What the second review found (#3487)."""
+
+    def racing_post(self, outcome):
+        """``gh.api`` whose second hook POST never reaches GitHub, while someone else makes a
+        hook at that very address. ``outcome``: a status GitHub answered with, ``None`` for no
+        answer, or ``KeyboardInterrupt``."""
+        real, posts = gh.api, []
+
+        def api(loop, path, method="GET", body=None, login=None):
+            if method == "POST" and path.endswith("/hooks"):
+                posts.append(body["config"]["url"])
+                if len(posts) == 2:
+                    self.theirs = {"id": 55, "active": True, "name": "web", "events": body["events"],
+                                   "config": {"url": posts[-1], "content_type": "json"}}
+                    self.set_world(hooks=[*self.on_github(), self.theirs])
+                    if outcome is KeyboardInterrupt:
+                        raise KeyboardInterrupt
+                    gh._LAST.status, gh._LAST.error = outcome, "POST failed"
+                    return None
+            return real(loop, path, method, body, login)
+        return mock.patch.object(gh, "api", api)
+
+    def deleted(self) -> list:
+        return [call[1].rsplit("/", 1)[1] for call in self.on_github("calls") if call[0] == "DELETE"]
+
+    def test_a_hook_someone_made_at_this_address_during_a_failed_create_is_left_and_named(self):
+        for outcome in (None, 502, 422, KeyboardInterrupt):         # F3
+            with self.subTest(outcome):
+                self.set_world(hooks=[], calls=[], deliveries={})
+                with self.racing_post(outcome):
+                    code, out = self.move()
+                self.assertEqual(code, "interrupted" if outcome is KeyboardInterrupt else 1, out)
+                self.assertEqual(self.on_github(), [self.theirs], "theirs is there, ours is not")
+                self.assertEqual(self.deleted(), ["101"], "only the one GitHub confirmed to us")
+                self.assertIn("webhook 55 posts to this loop's address and is not one this part "
+                              "created, so it was left.", out)
+                self.assertNotIn("It was undone", out)
+                if outcome != 422:          # unanswered: the create itself says it cannot tell
+                    self.assertIn("hook 55 appeared while a hook's creation went unanswered. It "
+                                  "may be that hook or someone else's, so it was left: `gh api -X "
+                                  "DELETE repos/acme/widgets/hooks/55`", out)
+                self.as_it_was()
+
+    def test_a_create_github_refused_guesses_nothing_for_any_caller(self):
+        for argv in (["set", "--loop", "widgets", "--host", THERE, "--ingress", "repo-hooks"],):
+            self.assertEqual(self.run_cli(argv)[0], 0)
+        with self.racing_post(422):                                 # no recording: plain apply
+            rc, out = self.run_cli(["apply", "--loop", "widgets", "--hooks"])
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("created hooks removed", out)
+        self.assertEqual((self.on_github(), self.deleted()), ([self.theirs], ["101"]))
+
+    def test_a_change_between_the_undos_look_and_its_set_is_not_overwritten(self):   # F5
+        code, out = self.move()
+        self.assertEqual(code, 0, out)
+        real, reads = as_seen.read, []
+
+        def read(lid):
+            found = real(lid)
+            reads.append(lid)
+            if len(reads) == 1:             # someone else's change, right after the undo looked
+                with mock.patch.object(as_seen, "read", real):
+                    rc, said = self.run_cli(["set", "--loop", "widgets", "--host",
+                                             "https://concurrent.example"])
+                self.assertEqual(rc, 0, said)
+            return found
+        with mock.patch.object(as_seen, "read", read):
+            left = undo.undo("widgets", self.shown, THERE, [101, 102], self.reader, self.verb)
+        now = json.loads(self.file.read_bytes())
+        self.assertEqual((now["host"], now["ingress"]), ("https://concurrent.example", "repo-hooks"))
+        self.assertEqual(len(left), 1, left)
+        self.assertIn("the loop was not set back onto the sweep", left[0])
+
+
 class Answered(unittest.TestCase):
     LOOP = {"id": "widgets", "repo": "acme/widgets", "read_token": "owner"}
 
@@ -349,6 +424,10 @@ class Answered(unittest.TestCase):
             with self.subTest(none):
                 self.assertFalse(self.ask(none))
         self.assertFalse(self.ask([ping], before={1}), "a delivery that was already there")
+        pending = {**late, "status_code": None}                     # second review: newer, unanswered
+        self.assertFalse(self.ask([ping, pending]), "an earlier 200 does not answer a newer ping")
+        self.assertFalse(self.ask([pending, ping]))
+        self.assertTrue(self.ask([ping, pending], before={2}))
         self.assertFalse(self.ask(None, error="HTTP 404"))
 
 
