@@ -144,19 +144,23 @@ def _registry_lock(path: pathlib.Path):
     The plugin's lock is kept so an older plugin still running beside this one is excluded too.
     """
     hostdirs.ensure(path.parent)
-    with _flocked(path.with_name(path.name + ".lock")), _flocked(path.with_name(CORE_LOCK)):
+    with _flocked(path.with_name(path.name + ".lock")) as held, \
+            _flocked(path.with_name(CORE_LOCK), held):
         yield
 
 
 @contextmanager
-def _flocked(lock: pathlib.Path):
-    """Hold ``flock`` on a persistent, private lock file."""
+def _flocked(lock: pathlib.Path, held: int | None = None):
+    """Hold ``flock`` on a persistent, private lock file; yields its descriptor. ``held``: a lock this
+    writer already has. When both names are one file (``DIAKTOROS_SUBS`` naming a registry
+    ``.webhook_subscriptions``), a second ``flock`` would wait on ourselves for ever, so none is taken."""
     flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(lock, flags, 0o600)
     try:
         os.fchmod(fd, 0o600)
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
+        if held is None or not os.path.samestat(os.fstat(fd), os.fstat(held)):
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield fd
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)

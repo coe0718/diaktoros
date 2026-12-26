@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -340,6 +341,36 @@ with open(subs.with_name(".webhook_subscriptions.lock"), "a+b") as lock:
         self.assertTrue(waited, "the plugin wrote while Hermes held its registry lock")
         self.assertEqual(set(self.live()),
                          {"other-plugin", "hermes-new", "widgets-review", "widgets-fix"})
+
+    def test_a_registry_whose_own_lock_is_hermes_lock_file_does_not_wait_on_itself(self):
+        """Review of #3482, F1: ``DIAKTOROS_SUBS`` naming ``.webhook_subscriptions`` makes both locks one
+        file. A child does the write, so a lock taken twice is a timeout here and not a hung suite.
+        The one lock is still held: the child waits while this test has it."""
+        subs = self.subs.with_name(".webhook_subscriptions")
+        self.assertEqual(subs.name + ".lock", routes.CORE_LOCK)
+        subs.write_text("{}")
+        lock = os.open(subs.with_name(routes.CORE_LOCK), os.O_CREAT | os.O_RDWR, 0o600)
+        self.addCleanup(os.close, lock)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        child = subprocess.Popen([sys.executable, "-c", """
+import pathlib, sys
+from diaktoros import routes
+def edit(data):
+    data["added"] = {}
+    return True, None
+print("ready", flush=True)
+routes._transact(pathlib.Path(sys.argv[1]), edit)
+""", str(subs)], cwd=pathlib.Path(routes.__file__).resolve().parents[1], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(child.stdout.close)
+        self.addCleanup(child.wait, 10)
+        self.addCleanup(child.kill)
+        self.assertEqual(child.stdout.readline().strip(), "ready")
+        with self.assertRaises(subprocess.TimeoutExpired):
+            child.wait(0.5)
+        self.assertEqual(subs.read_text(), "{}")
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        self.assertEqual(child.wait(20), 0)
+        self.assertEqual(set(json.loads(subs.read_text())), {"added"})
 
     def test_heal_racing_a_native_write_keeps_both(self):
         before = self.install()
