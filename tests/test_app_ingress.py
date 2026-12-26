@@ -606,6 +606,67 @@ class Switch(app_cli.Base):
         self.assertIn("app-webhook --loop widgets --set", out)
         self.assertIn("the gates now drop what they deliver", out)
 
+    def bounded(self, argv, seconds=20):
+        """``run_cli(argv)`` in a thread: its result, or a failure when it does not come back."""
+        import threading
+        got = []
+        run = threading.Thread(target=lambda: got.append(self.run_cli(argv)), daemon=True)
+        run.start()
+        run.join(seconds)
+        self.assertFalse(run.is_alive(), f"`{' '.join(argv[:6])} ...` did not come back in {seconds}s")
+        return got[0]
+
+    def lock_is_free(self):
+        import threading
+        took = []
+
+        def take():
+            with config.push_policy_lock():
+                took.append(True)
+        other = threading.Thread(target=take, daemon=True)
+        other.start()
+        other.join(10)
+        self.assertEqual(took, [True], "the config lock was left held")
+
+    def test_a_bound_move_onto_the_apps_webhook_is_refused_and_would_not_hang(self):
+        # #3485 F1/F2, on the case that deadlocked: an App mapped and `ingress_app` set in
+        # advance, so nothing but the move itself is asked for and the App's route would be
+        # installed. The bound run holds the config lock; that install's own write took it again.
+        from diaktoros.cli import as_seen, set_adjudication
+        rc, out = self.run_cli(self.app_argv(
+            reader=READ_APP, tokens=[(tfs.FIX, self.pats["fix"])],
+            apps=[(app_cli.BOT_REV, 5416187, self.key("rev")), (READ_APP, 5416115, self.key("read"))]))
+        self.assertEqual(rc, 0, out)
+        self.addCleanup(lambda: routes.restore_entries({"dk-app-acme-reader": None}))
+        rc, out = self.run_cli(["set", "--loop", "widgets", "--ingress-app", READ_APP])
+        self.assertEqual(rc, 0, out)
+        file = config.config_dir() / "widgets.json"
+        before = file.read_bytes()
+        self.assertEqual(json.loads(before)["ingress_app"], READ_APP)
+        move = ["set", "--loop", "widgets", "--ingress", "app-webhook",
+                "--if-config", as_seen.digest(before)]
+        rc, out = self.bounded(move)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("--if-config binds a move between the sweep and repo hooks. Moving onto a "
+                      "GitHub App's webhook installs the App's route as well", out)
+        self.assertEqual(file.read_bytes(), before)
+        self.assertIsNone(routes.route("dk-app-acme-reader"))
+        self.lock_is_free()
+        # The path itself, with the refusal taken away: it reaches the route install under the
+        # held lock. That is an error at once now, not a wait, and still nothing is written.
+        real = set_adjudication.unbound
+        with mock.patch.object(set_adjudication, "unbound",
+                               side_effect=lambda args: "" if "binds a move between" in real(args) else real(args)):
+            rc, out = self.bounded(move)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("the config lock is already held by this command", out)
+        self.assertEqual(file.read_bytes(), before)
+        self.assertIsNone(routes.route("dk-app-acme-reader"))
+        self.lock_is_free()
+        rc, out = self.run_cli(move[:-2])               # and without the flag it is the move it was
+        self.assertEqual(rc, 0, out)
+        self.assertIn("route written: dk-app-acme-reader", out)
+
     def test_set_refuses_the_apps_route_when_a_sharing_loop_has_no_host(self):
         # #1298: another loop on the same App's route with an empty host is a host mismatch.
         rc, out = self.run_cli(self.app_argv(

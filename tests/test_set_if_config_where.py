@@ -166,18 +166,32 @@ class Refused(Fixture):
         def waits_its_turn():
             with config.push_policy_lock():
                 took.append("other")
-        with config.push_policy_lock():
-            with self.assertRaises(config.ConfigError) as twice:
-                with config.push_policy_lock():
-                    took.append("twice")
-            self.assertIn("already held by this command", str(twice.exception))
-            with self.assertRaises(config.ConfigError):
-                cli_common._write_config(config.load_id("widgets"))     # the unlocked writer, under it
-            other = threading.Thread(target=waits_its_turn, daemon=True)
-            other.start()
-            other.join(0.5)
-            self.assertEqual(took, [], "another thread took the lock while it was held")
-        other.join(10)
+        said = []
+
+        def holds_and_takes_again():            # in a thread, so a wait is a failure in 10s
+            with config.push_policy_lock():
+                for again in (config.push_policy_lock().__enter__,
+                              lambda: cli_common._write_config(config.load_id("widgets"))):
+                    try:
+                        again()
+                        said.append("took it twice")
+                    except config.ConfigError as exc:
+                        said.append(str(exc))
+                other = threading.Thread(target=waits_its_turn, daemon=True)
+                other.start()
+                other.join(0.5)
+                said.append(list(took))         # another thread: still waiting, as a process would
+                held.append(other)
+        held = []
+        holder = threading.Thread(target=holds_and_takes_again, daemon=True)
+        holder.start()
+        holder.join(10)
+        self.assertFalse(holder.is_alive(), "a second take of the config lock waited for itself")
+        self.assertEqual(len(said), 3, said)
+        for refusal in said[:2]:                # the lock itself, then the unlocked writer under it
+            self.assertIn("already held by this command", refusal)
+        self.assertEqual(said[2], [], "another thread took the lock while it was held")
+        held[0].join(10)
         self.assertEqual(took, ["other"])
         self.assertEqual(self.file.read_bytes(), self.shown)
 
