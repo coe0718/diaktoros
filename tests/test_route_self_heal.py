@@ -372,6 +372,25 @@ routes._transact(pathlib.Path(sys.argv[1]), edit)
         self.assertEqual(child.wait(20), 0)
         self.assertEqual(set(json.loads(subs.read_text())), {"added"})
 
+    def test_a_registry_that_is_hermes_lock_file_is_refused_and_left_as_it_was(self):
+        """Review of #3482, F2: locking would make it an empty registry, and publishing would replace
+        the file the lock is held on. Both writers refuse, with and without a file there."""
+        for name in (routes.CORE_LOCK, routes.CORE_LOCK.upper()):
+            subs = self.subs.with_name(name)
+            with mock.patch.dict(os.environ, {"DIAKTOROS_SUBS": str(subs)}):
+                for body in (None, b'{"kept": {}}'):
+                    if body:
+                        subs.write_bytes(body)
+                    before = {p.name: p.stat().st_ino for p in subs.parent.iterdir()}
+                    for write in (lambda: routes.new_route("x", profile="default", prompt="p", events=["push"],
+                                                           script="s", deliver="log"),
+                                  lambda: routes.remove_route("kept")):
+                        with self.subTest(name=name, body=body), \
+                                self.assertRaisesRegex(ValueError, "Hermes locks.*DIAKTOROS_SUBS"):
+                            write()
+                    self.assertEqual({p.name: p.stat().st_ino for p in subs.parent.iterdir()}, before)
+                self.assertEqual(subs.read_bytes(), b'{"kept": {}}')
+
     def test_heal_racing_a_native_write_keeps_both(self):
         before = self.install()
         self.native(lambda d: d.pop("widgets-fix"))

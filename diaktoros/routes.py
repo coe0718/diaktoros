@@ -142,7 +142,14 @@ def _registry_lock(path: pathlib.Path):
     """Serialize registry writers: the plugin's own lock, then Hermes's, always in that order.
 
     The plugin's lock is kept so an older plugin still running beside this one is excluded too.
+
+    A registry that is Hermes's lock file is refused before any file is made: taking the lock would
+    create it as an empty registry, and publishing it would replace the file the lock is held on, so
+    another writer could lock the new one. Any case: a filesystem may not tell them apart.
     """
+    if path.name.casefold() == CORE_LOCK:
+        raise ValueError(f"route registry {path} is the file Hermes locks its registry with; "
+                         f"point {envnames.name('SUBS')} at another file")
     hostdirs.ensure(path.parent)
     with _flocked(path.with_name(path.name + ".lock")) as held, \
             _flocked(path.with_name(CORE_LOCK), held):
