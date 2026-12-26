@@ -4071,6 +4071,7 @@ test('setup: a loop with a fixer is told what it can still have, with the wizard
   assert.deepEqual(setupCode(h), ['hermes dk start --repo=acme/gadgets', 'hermes dk start --repo=acme/tools'])
   assert.match(text, /g · acme\/gadgets: This loop can also have an adjudicator and labels on new issues\. To be asked about it, run in a terminal:/)
   assert.match(text, /t · acme\/tools: This loop can also have labels on new issues\. To be asked/)
+  assert.doesNotMatch(text, /does not ask about that/)      // nothing was told no for these
   assert.match(text, /d · acme\/double: This loop can also have an adjudicator\. The wizard cannot tell this loop from another loop of its repository/)
   assert.doesNotMatch(text, /acme\/no:|acme\/whole:/)       // told no, or whole: no line with a bare command
   h.queries.setup = h.good(setupFixture({ next: '', loops: loops.slice(3), finish: 'declined' }))
@@ -4160,6 +4161,20 @@ test('setup: a loop told no is said to be, and a profile named in its box is wha
   assert.match(text, /Hermes has no profile named arbiter yet\./)
   assert.ok(setupButton(h, 'Make it here'))
   assert.deepEqual(setupCode(h), [...made, 'hermes dk start --repo=acme/no --adjudicator-profile=arbiter'])
+})
+
+test('setup: a part told no is not promised by the loop\u2019s command, and is said with how to be asked again', async () => {
+  // #3459: one of two missing parts was declined. The terminal skips it, so the line that
+  // carries the command names only what it will ask about, and says the rest apart.
+  const h = await harness()
+  const half = { ...finishLoops()[0], finish_declined: ['adjudicator'] }
+  h.queries.setup = h.good(setupFixture({ next: 'finish', loops: [half] }))
+  const text = h.text(h.render('page'))
+  assert.match(text, /g · acme\/gadgets: This loop can also have labels on new issues\. You said no to an adjudicator for this loop, so the command below does not ask about that; to be asked again, name its profile in the boxes\. To be asked about it, run in a terminal:/)
+  assert.doesNotMatch(text, /can also have an adjudicator/)
+  // The boxes are for both: the declined one's box is the way back, and the note says so.
+  assert.deepEqual(finishInputs(h), [ADJ, ...TRIAGE_BOXES])
+  assert.match(text, /You said no to an adjudicator for this loop, so the wizard does not ask about it again by itself\. Name its profile here and the command will ask\./)
 })
 
 test('setup: a finish command that is not for the loop asked about is not shown', async () => {

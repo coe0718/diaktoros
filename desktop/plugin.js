@@ -1649,8 +1649,15 @@ function Setup() {
         settingsText(loop.id) + (loop.repo ? ' · ' + settingsText(loop.repo) : '') + ': ' + SETUP_FIXER[loop.fixer_way],
         jsx(SetupCommand, { text: loop.fixer_command, copied, onCopy })] }, loop.id)),
       data.loops.filter(loop => Object.hasOwn(SETUP_FINISH, loop.finish_way)).map(loop => jsxs('div', { className: 'flex min-w-0 flex-col gap-2 text-xs', children: [
+        // #3459: only what the terminal will ask about is promised. A part told no is named
+        // apart, with how it is asked for again; the command alone does not ask about it.
         settingsText(loop.id) + (loop.repo ? ' · ' + settingsText(loop.repo) : '') + ': This loop can also have ' +
-          loop.finish_lacks.map(part => SETUP_PARTS[part]).join(' and ') + '. ' + SETUP_FINISH[loop.finish_way],
+          loop.finish_lacks.filter(part => loop.finish_way !== 'start' || !loop.finish_declined.includes(part))
+            .map(part => SETUP_PARTS[part]).join(' and ') + '. ' +
+          (loop.finish_way === 'start' && loop.finish_declined.length ? 'You said no to ' +
+            loop.finish_declined.map(part => SETUP_PARTS[part]).join(' and ') +
+            ' for this loop, so the command below does not ask about that; to be asked again, name its profile in the boxes. ' : '') +
+          SETUP_FINISH[loop.finish_way],
         loop.finish_way === 'start' ? jsx(SetupCommand, { text: loop.finish_command, copied, onCopy }) : null] }, 'finish:' + loop.id)),
       !step ? null : jsxs('div', { className: 'flex min-w-0 flex-col gap-3', children: [
         jsx('h3', { className: 'text-sm font-medium', children: loop
