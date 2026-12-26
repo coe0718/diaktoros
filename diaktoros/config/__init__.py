@@ -49,8 +49,6 @@ is dropped with its reason kept under ``misconfigured`` for ``status`` to report
 
 from __future__ import annotations
 
-import contextlib
-
 import ipaddress
 import json
 import math
@@ -1136,21 +1134,7 @@ def config_dir() -> pathlib.Path:
     return guard_real_home(pathlib.Path(override).expanduser()) if override else host_path("config_dir")
 
 
-@contextlib.contextmanager
-def push_policy_lock():
-    """Serialize host CLI policy writes and a broker's final push attempt.
-
-    Manual config edits outside this lock are not an authorization mechanism.
-    """
-    import fcntl
-    from .. import hostdirs
-    directory = hostdirs.ensure(config_dir())
-    with (directory / '.fixer-push-policy.lock').open('a+b') as stream:
-        fcntl.flock(stream, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(stream, fcntl.LOCK_UN)
+from .policy_lock import push_policy_lock  # noqa: E402,F401  re-exported: its size, not its place
 
 
 def expand_path(value: str) -> pathlib.Path:

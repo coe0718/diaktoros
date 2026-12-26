@@ -121,7 +121,7 @@ class Refused(Fixture):
                 (("--host", THERE, "--clone", "/tmp/x"), "--clone was given beside it"),
                 (("--ingress", "sweep", "--host-notice-off"), "--host-notice-off was given beside it"),
                 (("--ingress", "sweep", "--adjudicator", "off"), "--adjudicator was given beside it"),
-                (("--ingress", "app-webhook", "--ingress-app", "bot[bot]"), "--ingress-app was given beside it")):
+                (("--ingress", "sweep", "--ingress-app", "bot[bot]"), "--ingress-app was given beside it")):
             with self.subTest(flags=flags):
                 rc, out = self.bound(*flags)
                 self.assertEqual(rc, 2, out)
@@ -134,6 +134,51 @@ class Refused(Fixture):
         rc, out = self.bound("--cap", "7")
         self.assertEqual(rc, 2, out)
         self.assertIn("or with --host and --ingress", out)
+        self.assertEqual(self.file.read_bytes(), self.shown)
+
+    def test_a_move_onto_an_apps_webhook_is_not_a_bound_one(self):
+        # Review F1: that move installs the App's route with a write of its own, which took the
+        # config lock the bound run already held and waited for itself for ever, holding the
+        # install and rebind locks. It is refused before any lock is taken. Run in a thread
+        # with a bound on the wait, so a hang is a failure and not a stuck suite.
+        for flags in (("--ingress", "app-webhook"), ("--host", THERE, "--ingress", "app-webhook")):
+            with self.subTest(flags=flags):
+                got = []
+                run = threading.Thread(target=lambda got=got, flags=flags: got.append(self.bound(*flags)),
+                                       daemon=True)
+                run.start()
+                run.join(20)
+                self.assertFalse(run.is_alive(), "the bound move hung")
+                rc, out = got[0]
+                self.assertEqual(rc, 2, out)
+                self.assertIn("--if-config binds a move between the sweep and repo hooks. Moving onto "
+                              "a GitHub App's webhook installs the App's route as well", out)
+                self.assertIn("nothing written", out)
+                self.assertEqual(self.file.read_bytes(), self.shown)
+        with config.push_policy_lock():         # and no lock was left held behind the refusal
+            pass
+
+    def test_the_config_lock_taken_twice_by_one_command_is_an_error_at_once_not_a_wait(self):
+        # The defect under F1, whatever reaches it next: a second take by the holder is refused
+        # as the bug it is. Another thread, like another process, still waits its turn.
+        took = []
+
+        def waits_its_turn():
+            with config.push_policy_lock():
+                took.append("other")
+        with config.push_policy_lock():
+            with self.assertRaises(config.ConfigError) as twice:
+                with config.push_policy_lock():
+                    took.append("twice")
+            self.assertIn("already held by this command", str(twice.exception))
+            with self.assertRaises(config.ConfigError):
+                cli_common._write_config(config.load_id("widgets"))     # the unlocked writer, under it
+            other = threading.Thread(target=waits_its_turn, daemon=True)
+            other.start()
+            other.join(0.5)
+            self.assertEqual(took, [], "another thread took the lock while it was held")
+        other.join(10)
+        self.assertEqual(took, ["other"])
         self.assertEqual(self.file.read_bytes(), self.shown)
 
     def test_an_empty_or_malformed_digest_is_not_the_flag_left_out(self):

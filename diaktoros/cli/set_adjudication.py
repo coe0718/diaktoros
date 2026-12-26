@@ -48,6 +48,12 @@ def unbound(args) -> str:
                 "arrive, to the loop that was shown, and no other change; nothing written")
     allowed, what = (BOUND, "turning adjudication on") if on else (
         WHERE, "moving where the loop's events arrive (--host, --ingress)")
+    if not on and getattr(args, "ingress", None) == "app-webhook":
+        # Onto an App's webhook is more than a config write: its route is installed, with its
+        # own write and rollback (set_routes.app_route), which is not done under these locks.
+        return (f"refused: {as_seen.FLAG} binds a move between the sweep and repo hooks. Moving "
+                "onto a GitHub App's webhook installs the App's route as well: run that `set` "
+                "without it; nothing written")
     defaults = getattr(args, "dk_set_defaults", None)
     if not defaults:              # not through `set`'s parser: what else was given is unknown
         return (f"refused: {as_seen.FLAG} was given to a `set` that cannot tell what else it "
