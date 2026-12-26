@@ -356,6 +356,21 @@ with open(subs.with_name(".webhook_subscriptions.lock"), "a+b") as lock:
                     self.assertTrue(routes.remove_route("widgets-fix"))
                 self.assertEqual((lock.stat().st_ino, lock.read_text()), (inode, "{}"))
 
+    def test_a_heal_moves_routes_saved_in_hermes_lock_file_to_the_registry(self):
+        """#3484: an install from before the fix has its routes in the lock file. The next heal puts
+        the recorded ones, secrets and all, in the registry beside it, and leaves the lock file."""
+        before = self.install()
+        lock = self.subs.with_name(routes.CORE_LOCK)
+        self.subs.rename(lock)
+        was = (lock.stat().st_ino, lock.read_bytes())
+        self.subs.write_text(json.dumps({"hermes-own": {"secret": "h"}}))
+        with mock.patch.dict(os.environ, {"DIAKTOROS_SUBS": str(lock)}):
+            self.assertIn("restored 2 route", "\n".join(route_intent.heal(self.loop)))
+            self.assertEqual(route_intent.heal(self.loop), [])
+        self.assertEqual(self.live(), {"hermes-own": {"secret": "h"},
+                                       **{name: before[name] for name in ("widgets-review", "widgets-fix")}})
+        self.assertEqual((lock.stat().st_ino, lock.read_bytes()), was)
+
     def test_hermes_lock_is_taken_only_for_the_registry_hermes_writes(self):
         """Review of #3482, F1-F3: ``DIAKTOROS_SUBS`` can name a registry whose own lock is Hermes's
         lock file. Hermes writes no such registry, so its lock is not taken, and install and
