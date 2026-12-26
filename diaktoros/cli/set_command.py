@@ -18,7 +18,8 @@ from .. import (
 from . import common as cli_common
 from . import host_lock
 from . import identity_command, merge_check_off
-from . import set_adjudication, set_routes, setup_steps, shown_loop
+from . import set_adjudication, set_routes, setup_steps
+from . import shown_loop
 from . import triage_command
 from ..config import credentials
 from ..config import lists
