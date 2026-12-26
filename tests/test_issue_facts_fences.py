@@ -73,7 +73,9 @@ class Fences(Mocked):
                 "> ```\n  > code\n  > ```", ">     code", "> -", "> - # title", "> > # title",
                 "> - ```\n  >   code", "> [a]: /url", "> [a]:\n  > /url",
                 "> [a]: /url\n  > 'title'", "> <?php\n  > code",
-                "> # title\n  > [a]: /url", "> [a]:", "> [a]: /url 'its", "> [a\n  > b]: /url")
+                "> # title\n  > [a]: /url", "> [a]:", "> [a]: /url 'its", "> [a\n  > b]: /url",
+                *(f"> [a\\]]: {link}" for link in (r"/url (a \) title)", r"/url 'a \' b'", r'/url "a \" b"',
+                                                  r"<u\>v>", "/url\u00a0b")))        # review of #3447
         for quote, own in (*((q, True) for q in shut), ("> text", False), ("> - text", False),
                            ("> > text", False), ("> # title\n  > text", False),
                            ("> text\n  > [a]: /url", False), ("> see [a]: text", False),       # #3443

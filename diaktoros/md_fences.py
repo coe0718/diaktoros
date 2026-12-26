@@ -42,8 +42,10 @@ ITEM = re.compile(r"^([ \t]*)([-*+]|\d{1,9}[.)])(?:([ \t]+)\S|[ \t]*$)")
 # paragraph before it (#3413), and the first two are a whole block, so no text runs on from them.
 BREAK = re.compile(r"^[ \t]*(?:#{1,6}(?:[ \t]|$)|>|([-*_])[ \t]*(?:\1[ \t]*){2,}$)")
 # A link's definition, ``[a]: /url 'title'``, or the start of one that the next line may finish.
-DEFINITION = re.compile(r"""\s*\[(?:[^\[\]\\]|\\.)+(?:\Z|\]:\s*(?:\Z|(?:<[^<>\n]*>|[^\s<]\S*)"""
-                        r"""(?:\s+(?:"[^"]*(?:"|\Z)|'[^']*(?:'|\Z)|\([^()]*(?:\)|\Z)))?[ \t]*(?:\n|\Z)))""")
+DEFINITION = re.compile(r"""\s*\[(?:[^\[\]\\]|\\(?:.|\Z))+(?:\Z|\]:\s*(?:\Z
+    |(?:<(?:[^<>\n\\]|\\.)*>|(?!<)(?:[^\s\\]|\\(?:[^ \n]|(?=[ \n]|\Z)))+)                       # /url
+    (?:\s+(?:"(?:[^"\\]|\\(?:.|\Z))*(?:"|\Z)|'(?:[^'\\]|\\(?:.|\Z))*(?:'|\Z)                  # 'title'
+             |\((?:[^)\\]|\\(?:.|\Z))*(?:\)|\Z)))?[ \t]*(?:\n|\Z)))""", re.ASCII | re.DOTALL | re.VERBOSE)
 FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
 _BLOCK_TAGS = ("address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|"
                "dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|"
