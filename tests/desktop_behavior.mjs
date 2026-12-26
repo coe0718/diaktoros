@@ -4104,7 +4104,11 @@ test('setup: the finish step has boxes for exactly what the chosen loop lacks, a
   let text = h.text(h.render('page'))
   assert.match(text, /Finish the loop: g · acme\/gadgets/)
   assert.deepEqual(finishInputs(h), [ADJ, ...TRIAGE_BOXES])
-  assert.match(text, /Every box is optional: the terminal asks for what is left out, and before it changes the loop\. It asks for no token\./)
+  // #3475: the step asks for no token, the command can: declined, it goes on to one review.
+  const after = /If you say no to everything it offers, the wizard goes on to one review, which asks for a GitHub token and a pull request: Ctrl-C stops it there, and nothing is changed\./
+  assert.match(text, /Every box is optional: the terminal asks for what is left out, and before it changes the loop\. This step asks for no token\. If you say no to everything/)
+  assert.match(text, after)
+  assert.doesNotMatch(text, /It asks for no token\./)
   assert.doesNotMatch(text, /asked in the terminal, never here|You said no/)
   // The loops the terminal can reach, one told no among them; not the one it cannot, nor the whole one.
   assert.deepEqual(finishPicker(h).children.map(option => option.props.value), ['g', 't', 'n'])
@@ -4121,7 +4125,8 @@ test('setup: the finish step has boxes for exactly what the chosen loop lacks, a
     answers: { adjudicator_profile: 'arbiter', triage_labels: 'bug, good first issue' }, loop: 'g' } }]))
   text = h.text(h.tree())
   assert.ok(setupCode(h).includes(command))
-  assert.match(text, /Run this in a terminal\. It asks for anything left out, and for: nothing more\./)
+  assert.match(text, /Run this in a terminal\. It asks for anything left out, and before it changes the loop\. If you say no to everything it offers, the wizard goes on to one review, which asks for a GitHub token/)
+  assert.doesNotMatch(text, /nothing more/)
   assert.match(text, /Hermes has a profile named arbiter\./)
   // A list box takes more than one answer's 200 characters; a profile box its own bound.
   const max = label => h.flatten(h.tree()).find(n => n.type === 'Input' && n.props['aria-label'] === label).props.maxLength

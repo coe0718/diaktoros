@@ -182,6 +182,9 @@ class Later(Triage):
         self.assertEqual((code, self.setups), (0, []), out)
         self.assertNotIn("labels no issues. When you want it", out)    # that is the part's own stop
         self.assertIn("== the review it would post:", out)
+        # What the desktop page says of its finish command rests on this (#3475): after the
+        # no, the next thing asked is the token, then the pull request.
+        self.assertEqual(self.asked()[1:4], [MORE, fin.fix.review.base.TOKEN_Q, fin.fix.review.base.PR_Q])
 
     def test_with_no_adjudicator_either_both_are_asked_and_two_noes_go_on(self):
         self.adjudicated = False

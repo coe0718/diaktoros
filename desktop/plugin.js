@@ -1300,6 +1300,7 @@ const SETUP_FIXER = {
 // The finish step (#3378): what a loop with a fixer may still be given, each part optional.
 // Which parts a loop lacks and whether the terminal would offer one are the host's answers.
 const SETUP_PARTS = { adjudicator: 'an adjudicator', triage: 'labels on new issues' }
+const SETUP_FINISH_AFTER = 'If you say no to everything it offers, the wizard goes on to one review, which asks for a GitHub token and a pull request: Ctrl-C stops it there, and nothing is changed.'
 const SETUP_FINISH = {
   start: 'To be asked about it, run in a terminal:',
   hand: 'The wizard cannot tell this loop from another loop of its repository, so it does not offer it here. hermes dk set and hermes dk triage add them by the loop\u2019s id.' }
@@ -1669,7 +1670,9 @@ function Setup() {
           onChange: event => { forgetMaking(); setAnswers({}); setPicked(event.target.value) },
           children: finishLoops.map(item => jsx('option', { value: item.id,
             children: settingsText(item.id) + (item.repo ? ' · ' + settingsText(item.repo) : '') }, item.id)) }) : null,
-        loop ? jsx(Muted, { text: 'Every box is optional: the terminal asks for what is left out, and before it changes the loop. It asks for no token.' }) : null,
+        // #3475: the step asks for no token; the command can. Say no to everything it offers
+        // and the wizard goes on to one review, which asks for a token and a pull request.
+        loop ? jsx(Muted, { text: 'Every box is optional: the terminal asks for what is left out, and before it changes the loop. This step asks for no token. ' + SETUP_FINISH_AFTER }) : null,
         loop && loop.finish_declined.length ? jsx('div', { role: 'status', className: 'max-w-lg text-xs', children:
           'You said no to ' + loop.finish_declined.map(part => SETUP_PARTS[part]).join(' and ') +
           ' for this loop, so the wizard does not ask about it again by itself. Name its profile here and the command will ask.' }) : null,
@@ -1697,8 +1700,10 @@ function Setup() {
           children: shown?.reading ? 'Checking…' : 'Show the command' }) }),
         shown?.error ? jsx('div', { role: 'alert', className: 'text-xs', children: 'Command not built. ' + shown.error }) : null,
         shown?.result?.command ? jsxs('div', { role: 'status', className: 'flex min-w-0 flex-col gap-2 text-xs', children: [
-          'Run this in a terminal. It asks for anything left out, and for: ' +
-            (shown.result.terminal.map(item => settingsText(item.question)).join('; ') || 'nothing more') + '.',
+          // A finish command never says "nothing more": declined, it goes on to a review (#3475).
+          loop ? 'Run this in a terminal. It asks for anything left out, and before it changes the loop. ' + SETUP_FINISH_AFTER
+            : 'Run this in a terminal. It asks for anything left out, and for: ' +
+              (shown.result.terminal.map(item => settingsText(item.question)).join('; ') || 'nothing more') + '.',
           jsx(SetupCommand, { text: shown.result.command, copied, onCopy })] }) : null] }),
       making?.offer && asks.some(ask => given[ask.key] === making.name) ? jsx(ConfirmDialog, { open: true, title: 'Make the Hermes profile ' + settingsText(making.name) + '?',
         description: 'This runs on the host, in this order:',
