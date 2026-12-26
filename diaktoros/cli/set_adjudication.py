@@ -20,7 +20,8 @@ from ..config import credentials
 from ..config import settings_form
 
 
-BOUND = ("loop", "if_config", "adjudicator_profile")     # all a bound ``set`` may be given
+BOUND = ("loop", "if_config", "adjudicator_profile")     # all a bound ``set`` may be given,
+WHERE = ("loop", "if_config", "host", "ingress")          # or these: where its events arrive
 
 
 def unbound(args) -> str:
@@ -39,17 +40,22 @@ def unbound(args) -> str:
         return (f"refused: {as_seen.FLAG} takes the SHA-256 of the loop's config file, 64 hex "
                 "digits, and was given something else (an empty value is not the flag left "
                 "out); nothing written")
-    if not getattr(args, "adjudicator_profile", None):
-        return (f"refused: {as_seen.FLAG} goes with --adjudicator-profile: it binds turning "
-                "adjudication on to the loop that was shown, and no other change; nothing written")
+    on = bool(getattr(args, "adjudicator_profile", None))
+    where = any(getattr(args, dest, None) for dest in WHERE[2:])
+    if not on and not where:
+        return (f"refused: {as_seen.FLAG} goes with --adjudicator-profile, or with --host and "
+                "--ingress: it binds turning adjudication on, or moving where the loop's events "
+                "arrive, to the loop that was shown, and no other change; nothing written")
+    allowed, what = (BOUND, "turning adjudication on") if on else (
+        WHERE, "moving where the loop's events arrive (--host, --ingress)")
     defaults = getattr(args, "dk_set_defaults", None)
     if not defaults:              # not through `set`'s parser: what else was given is unknown
         return (f"refused: {as_seen.FLAG} was given to a `set` that cannot tell what else it "
                 "was given; nothing written")
     beside = sorted("--" + dest.replace("_", "-") for dest, default in defaults.items()
-                    if dest not in BOUND and getattr(args, dest, default) != default)
+                    if dest not in allowed and getattr(args, dest, default) != default)
     if beside:
-        return (f"refused: {as_seen.FLAG} binds turning adjudication on, alone, and "
+        return (f"refused: {as_seen.FLAG} binds {what}, alone, and "
                 f"{', '.join(beside)} {'was' if len(beside) == 1 else 'were'} given beside it: "
                 "make other changes in a second `set`; nothing written")
     return ""

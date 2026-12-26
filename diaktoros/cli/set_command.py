@@ -18,7 +18,7 @@ from .. import (
 from . import common as cli_common
 from . import host_lock
 from . import identity_command, merge_check_off
-from . import set_adjudication, set_routes, setup_steps
+from . import set_adjudication, set_routes, setup_steps, shown_loop
 from . import triage_command
 from ..config import credentials
 from ..config import lists
@@ -702,9 +702,11 @@ def _refuse_fixer_flags(args, loop: dict) -> None:
 
 def _set(args) -> int:
     """``cmd_set``'s steps, in order; a step that refuses raises ``_Refused``."""
-    if getattr(args, "if_config", None) is not None:      # one change, under the locks (#3378)
-        return set_adjudication.bound(args, lambda loop: _refuse_busy_identity(args, loop))
-    loop = _load_loop(args)
+    if getattr(args, "if_config", None) is not None and not shown_loop.held(args):
+        if getattr(args, "adjudicator_profile", None):    # one change, under the locks (#3378)
+            return set_adjudication.bound(args, lambda loop: _refuse_busy_identity(args, loop))
+        return shown_loop.run(args, _set)       # or where its events arrive: this, on that loop
+    loop = shown_loop.of(args) or _load_loop(args)
     _refuse_fixer_flags(args, loop)
     # #1293: moving the reader or the adjudicator waits for its runs, as `identity` does.
     _refuse_busy_identity(args, loop)
@@ -757,7 +759,8 @@ def _set(args) -> int:
         if adj:     # #2212
             print("  but the adjudication change above stays written")
         raise
-    path = cli_common._write_config(updated)
+    path = (cli_common._write_config_locked(updated) if shown_loop.held(args)   # its lock is held
+            else cli_common._write_config(updated))
     set_routes.retire_routes(updated, before, after, destination_changed)
     _print_summary(loop, updated, path, changes, seat_changes, budget_changes, read_before,
                    read_after, adj_before, adj_after, app_route, shim_lines)

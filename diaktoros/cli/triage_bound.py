@@ -16,11 +16,9 @@ neither is an empty ``--admin-token``.
 from __future__ import annotations
 
 import functools
-import json
 import re
 
-from .. import config, route_rebind
-from . import as_seen, host_lock
+from . import as_seen, host_lock, shown_loop
 
 SHA256 = re.compile(r"[0-9a-f]{64}")
 APART = (("disable", "--disable"), ("dry_run", "--dry-run"), ("admin_token", "--admin-token"))
@@ -51,15 +49,7 @@ def wrong(args) -> str:
     return ""
 
 
-def shown(args) -> dict | None:
-    """The loop a bound run is made on: the one parsed from the bytes that were compared.
-    ``None`` on a run that is not bound, which loads the loop itself."""
-    return getattr(args, "dk_shown_loop", None)
-
-
-def held(args) -> bool:
-    """Whether this run is a bound one, which holds the config lock around ``cmd_triage``."""
-    return hasattr(args, "dk_shown_loop")
+shown, held = shown_loop.of, shown_loop.held     # as ``cmd_triage`` asks them
 
 
 def bound(command):
@@ -71,26 +61,7 @@ def bound(command):
         if (why := wrong(args)):
             print(why)
             return 2
-        path = config.config_dir() / f"{args.loop}.json"
-        with route_rebind.rebinding({"id": args.loop}), config.push_policy_lock():
-            try:
-                config.load_id(args.loop)         # the loader's own refusals, said as it says them
-                seen = path.read_bytes()
-                changed = as_seen.changed(args, seen)
-                loop = None if changed else config.normalize(json.loads(seen), path)
-                if loop is not None and loop["id"] != args.loop:
-                    raise config.ConfigError(f"{path}: loop ID does not match filename")
-            except (OSError, ValueError, config.ConfigError) as exc:
-                print(f"refused: no such loop: {exc}; nothing written")
-                return 2
-            if changed:
-                print(f"refused: {changed}; nothing written")
-                return 2
-            args.dk_shown_loop = loop
-            try:
-                return command(args)
-            finally:
-                del args.dk_shown_loop
+        return shown_loop.run(args, command)
     # Not ``functools.wraps``: ``__wrapped__`` is how ``cli`` knows a verb is already behind
     # the named-launch refusal (#2944), and this one is not.
     functools.update_wrapper(run, command)
