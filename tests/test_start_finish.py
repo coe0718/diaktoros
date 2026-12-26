@@ -197,11 +197,20 @@ class Later(Finish):
             self.assertNotIn(unsaid, out)
         self.assertNotIn(fix.review.base.TOKEN_Q, self.asked())
 
-    def test_a_run_that_named_a_pull_request_asked_for_the_review_and_is_not_asked_again(self):
+    def test_only_a_run_that_named_no_pull_request_is_asked_before_the_review(self):
+        # Review F1: the two runs side by side, so the test is about the condition and fails
+        # where nothing is asked at all. The same declined offer; only `--pr` differs.
+        code, out = self.start(typed=["acme/widgets", "n", "y", fix.TOKEN, "7", "n"])
+        self.assertEqual((code, self.setups), (0, []), out)
+        self.assertEqual(self.asked()[1:4], [LATER, REVIEW_Q, fix.review.base.TOKEN_Q])
+        self.assertIn("== the review it would post:", out)
+        start_declined.asked(self.found[0], "adjudicator")      # the no above is not this test's
+        self.prompts.clear()
         code, out = self.start("--pr", "7", typed=["acme/widgets", "n", fix.TOKEN, "n"])
         self.assertEqual((code, self.setups), (0, []), out)
-        self.assertEqual(self.asked()[1:3], [LATER, fix.review.base.TOKEN_Q])
+        self.assertEqual(self.asked()[1:3], [LATER, fix.review.base.TOKEN_Q])    # that run asked for it
         self.assertNotIn(REVIEW_Q, self.asked())
+        self.assertNotIn(fix.review.base.PR_Q, self.asked())
         self.assertIn("== the review it would post:", out)
 
     def test_a_no_then_a_yes_goes_on_with_the_one_review_and_changes_nothing(self):
