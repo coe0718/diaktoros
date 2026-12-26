@@ -342,11 +342,40 @@ with open(subs.with_name(".webhook_subscriptions.lock"), "a+b") as lock:
         self.assertEqual(set(self.live()),
                          {"other-plugin", "hermes-new", "widgets-review", "widgets-fix"})
 
+    def test_an_override_naming_hermes_lock_file_never_replaces_it(self):
+        """#3484: a route saved in the lock file replaced it, so the next writer locked a new file
+        while Hermes still held the old one. The write goes to the registry beside it, and waits."""
+        for name in (routes.CORE_LOCK, routes.CORE_LOCK.upper()):
+            with self.subTest(name=name):
+                lock = self.subs.with_name(name)
+                lock.write_text("{}")
+                inode = lock.stat().st_ino
+                with mock.patch.dict(os.environ, {"DIAKTOROS_SUBS": str(lock)}):
+                    self.assertEqual(routes.subs_path(), self.subs)
+                    self.test_a_plugin_write_waits_for_hermes_own_registry_lock()
+                    self.assertTrue(routes.remove_route("widgets-fix"))
+                self.assertEqual((lock.stat().st_ino, lock.read_text()), (inode, "{}"))
+
+    def test_a_heal_moves_routes_saved_in_hermes_lock_file_to_the_registry(self):
+        """#3484: an install from before the fix has its routes in the lock file. The next heal puts
+        the recorded ones, secrets and all, in the registry beside it, and leaves the lock file."""
+        before = self.install()
+        lock = self.subs.with_name(routes.CORE_LOCK)
+        self.subs.rename(lock)
+        was = (lock.stat().st_ino, lock.read_bytes())
+        self.subs.write_text(json.dumps({"hermes-own": {"secret": "h"}}))
+        with mock.patch.dict(os.environ, {"DIAKTOROS_SUBS": str(lock)}):
+            self.assertIn("restored 2 route", "\n".join(route_intent.heal(self.loop)))
+            self.assertEqual(route_intent.heal(self.loop), [])
+        self.assertEqual(self.live(), {"hermes-own": {"secret": "h"},
+                                       **{name: before[name] for name in ("widgets-review", "widgets-fix")}})
+        self.assertEqual((lock.stat().st_ino, lock.read_bytes()), was)
+
     def test_hermes_lock_is_taken_only_for_the_registry_hermes_writes(self):
         """Review of #3482, F1-F3: ``DIAKTOROS_SUBS`` can name a registry whose own lock is Hermes's
-        lock file, or that lock file itself. Hermes writes neither, so its lock is not taken, and
-        install and uninstall work. A child does the work: a lock taken twice is a timeout here."""
-        for name in (".webhook_subscriptions", routes.CORE_LOCK, "other.json"):
+        lock file. Hermes writes no such registry, so its lock is not taken, and install and
+        uninstall work. A child does the work: a lock taken twice is a timeout here."""
+        for name in (".webhook_subscriptions", "other.json"):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
                 subs = pathlib.Path(folder) / name
                 child = subprocess.run([sys.executable, "-c", """
