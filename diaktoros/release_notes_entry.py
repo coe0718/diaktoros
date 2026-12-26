@@ -45,6 +45,13 @@ _NAMED = (re.compile(r"Merge pull request #(\d+) "), re.compile(r"\(#(\d+)\)\s*\
 # never a pairing (#3190). A breaking change is marked by a label or by `!:` in the title, never by the body.
 _FIRST_REVERTS = re.compile(r"Reverts (?:([\w.-]+/[\w.-]+))?#(\d+)\.?\s*\Z")
 _FIRST_BACKPORT = re.compile(r"[Bb]ackport(?:s| of) (?:([\w.-]+/[\w.-]+))?#(\d+)\.?\s*\Z")
+# The one other line read (#3438): what a highlighted PR's card on the website says. A misread
+# costs a card's text, which a person reads before it is live, so it is read where a revert hint
+# is: ``bare_lines``, which leaves a line out rather than take one from an example.
+NOTE_MAX = 280
+_NOTE = re.compile(r"(\*\*)?release note:(?(1)\*\*)[ \t]*(\S.*)", re.I)
+_LIST_ITEM = re.compile(r"[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]|\Z)")
+_MARK = re.compile(r"release notes?[*_` ]{0,4}:", re.I)
 _AREA = re.compile(r"([A-Za-z][\w ./-]{0,30}?)(!?):\s")
 
 
@@ -135,6 +142,7 @@ def entry(repo: str, pr: dict, sha: str, redact=str) -> dict:
              for line in bare_lines(str(pr.get("body") or ""))} - {None}
     backport = "backport" in labels or bool(re.search(r"\bbackport\b", raw, re.I))
     user = pr.get("user") or {}
+    note, note_state = _note(str(pr.get("body") or ""), redact)
     return {"number": int(pr["number"]), "title": title, "sha": sha,
             "url": f"https://github.com/{repo}/pull/{int(pr['number'])}",
             "author": str(user.get("login") or ""), "bot": user.get("type") == "Bot",
@@ -147,9 +155,39 @@ def entry(repo: str, pr: dict, sha: str, redact=str) -> dict:
             # For ``pair_reverts`` alone, which removes it: the title as GitHub has it. Two
             # titles that differ only in a secret are one title once redacted (review F5).
             "raw_title": raw, "reverts_hint": sorted(hints),
-            "backport": backport,
+            "note": note, "note_state": note_state, "backport": backport,
             "backport_of": _ref(repo, _FIRST_BACKPORT.match(first))[0] if backport else None,
             "reverted_by": None, "restored": [], "cancels": False}
+
+
+def _seems_noted(line: str) -> bool:
+    """Whether a line looks like a ``Release note:`` somewhere it is not read: only marks stand
+    before it, whatever they are (a list's ``-``, ``1.`` or ``[x]``, a quote, a tag), never a word."""
+    before, mark, after = _MARK.sub("\0", re.sub(r"<[^<>]*>", " ", line), count=1).partition("\0")
+    return bool(mark and re.search(r"\w", after)) and not re.search(r"[^\W\d_]{2}", before)
+
+
+def _note(body: str, redact) -> tuple[str | None, str]:
+    """A description's first ``Release note:`` line as plain text, and what is to be said of it:
+    ``cut`` when it was over ``NOTE_MAX``, ``wrapped`` when it seems to go on below, ``unread``
+    when the only one there is may be quoted. Redacted before it is cut: the front half of a
+    secret is not one the redactor knows."""
+    bare = bare_lines(body)
+    at, listed = None, False
+    for n, line in enumerate(bare):
+        # A line under a list item with no blank line between is the item's, indented or not
+        # (#3470). After a blank line only an indented one can be, and ``_NOTE`` takes none.
+        listed = bool(_LIST_ITEM.match(line)) or (listed and bool(line.strip(" \t")))
+        if not listed and _NOTE.match(line):
+            at = n
+            break
+    if at is None:
+        return None, "unread" if any(map(_seems_noted, _LINE_END.split(body))) else ""
+    text = " ".join(redact(_NOTE.match(bare[at]).group(2)).split())
+    if len(text) > NOTE_MAX:
+        return text[:NOTE_MAX - 1].rsplit(" ", 1)[0].rstrip(" ,;:.") + "\u2026", "cut"
+    goes_on = text[-1] not in ".!?" and "".join(bare[at + 1:at + 2]).strip()
+    return text, "wrapped" if goes_on else ""
 
 
 def pair_reverts(entries: list, gaps: list) -> None:
