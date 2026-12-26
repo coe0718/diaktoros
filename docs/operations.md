@@ -1177,7 +1177,7 @@ command** returns the full `hermes dk start` command. A loop you said no for is 
 naming a profile in its box is how to be asked again. A loop that shares its repository with
 another gets no boxes: `hermes dk start` cannot tell them apart, so the page names the two
 commands that add the parts by the loop's id. This step asks for no token; if you decline
-everything the command offers, the wizard goes on to one review, which does.
+everything the command offers, the wizard asks before it goes on to one review, which does.
 
 **Make it here** has Hermes make that profile. Choose one of the providers Hermes says are signed
 in and one of its models, or keep the default profile's. A confirmation lists the exact Hermes
