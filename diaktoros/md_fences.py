@@ -41,6 +41,11 @@ ITEM = re.compile(r"^([ \t]*)([-*+]|\d{1,9}[.)])(?:([ \t]+)\S|[ \t]*$)")
 # A heading, a thematic break (``- - -`` too: no list item) or a quote: each ends the list and the
 # paragraph before it (#3413), and the first two are a whole block, so no text runs on from them.
 BREAK = re.compile(r"^[ \t]*(?:#{1,6}(?:[ \t]|$)|>|([-*_])[ \t]*(?:\1[ \t]*){2,}$)")
+# A link's definition, ``[a]: /url 'title'``, or the start of one that the next line may finish.
+DEFINITION = re.compile(r"""\s*\[(?:[^\[\]\\]|\\(?:.|\Z))+(?:\Z|\]:\s*(?:\Z
+    |(?:<(?:[^<>\n\\]|\\.)*>|(?!<)(?:[^\s\\]|\\(?:[^ \n]|(?=[ \n]|\Z)))+)                       # /url
+    (?:\s+(?:"(?:[^"\\]|\\(?:.|\Z))*(?:"|\Z)|'(?:[^'\\]|\\(?:.|\Z))*(?:'|\Z)                  # 'title'
+             |\((?:[^)\\]|\\(?:.|\Z))*(?:\)|\Z)))?[ \t]*(?:\n|\Z)))""", re.ASCII | re.DOTALL | re.VERBOSE)
 FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
 _BLOCK_TAGS = ("address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|"
                "dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|"
@@ -287,15 +292,26 @@ def unfenced(lines: list[str], blocks: bool = False) -> list[str]:
 def runs_on(quote: list[str]) -> bool:
     """Whether a line of text after ``quote``, a block quote's lines, is lazily the quote's own
     (review of #3434): only when a paragraph is open there, so not after an empty line, a heading,
-    a break, code, HTML or an empty item. A doubtful one is not (a link's definition, ``[a]: /url``,
-    lines of unlike depth, a deep last line), so its reader counts the line."""
+    a break, code, HTML, an empty item or a link's definition (#3443: one that starts its paragraph).
+    A doubtful one is not (lines of unlike depth, a deep last line), so its reader counts the line."""
     marks = [re.match(r"[ \t]*(?:> {0,3}(?=>))*> ?", line).group() for line in quote]
-    if RAW in "".join(quote) or "]:" in "".join(quote) or len({mark.count(">") for mark in marks}) > 1:
+    if RAW in "".join(quote) or len({mark.count(">") for mark in marks}) > 1:
         return False
     inner = [line[len(mark):] for line, mark in zip(quote, marks, strict=True)]
-    for last in (unfenced(inner)[-1], unfenced(inner, blocks=True)[-1]):   # a fence closed, or not
-        while found := ITEM.match(last):
-            last = last[found.end(2):]
+    for left in (unfenced(inner), unfenced(inner, blocks=True)):   # a fence closed, or not
+        para: list[str] = []                       # the last paragraph, its item's marker off
+        for line in left:
+            if para and (RAW in para[-1] or indent(para[-1]) > 3 or not para[-1].strip(" \t=-")
+                         or BREAK.match(para[-1])):
+                para = []                          # that line was a block of its own, or may be
+            while found := ITEM.match(line):
+                para, line = [], line[found.end(2):]
+            para.append(line)
+        last, text = para[-1], "\n".join(para)
+        while found := DEFINITION.match(text):
+            text = text[found.end():]
+        if not text.strip() or "]:" in text.split("[", 1)[0]:   # or a definition's second half
+            return False
         if RAW in last or indent(last) > 3 or not last.strip(" \t=-") or BREAK.match(last) or fence_of(last) \
                 or html_end(last.lstrip(), []):
             return False
