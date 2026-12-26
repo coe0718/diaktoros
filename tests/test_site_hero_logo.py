@@ -1,4 +1,4 @@
-"""The site hero shows the logo with no black box, in a variant for each colour scheme.
+"""The site header shows the logo with no black box, in a variant for each colour scheme.
 
 The hero once used the logo on its own black background, which showed as a dark rounded
 rectangle on the navy page. These checks read the shipped HTML and the image headers without
@@ -187,7 +187,11 @@ class SiteHeroLogoTests(unittest.TestCase):
         self.assertEqual(self.hero.imgs[0].get("alt"), "Diaktoros")
 
     def test_the_switch_matches_the_pages_own_dark_colours(self):
-        self.assertIn(f"@media {DARK}", self.html)
+        # The colours follow the system through light-dark(), and theme.js moves the marked source
+        # with them when the reader picks a theme (tests/browser checks the picked logo).
+        css = (PAGE.parent / "css" / "base.css").read_text(encoding="utf-8")
+        self.assertRegex(css, r":root \{\s*color-scheme: light dark;\s*--bg: light-dark\(")
+        self.assertIn("data-dark", next(s for s in self.hero.sources if s.get("media") == DARK))
 
     def test_both_variants_exist_with_real_alpha_and_match_the_size_hints(self):
         img = self.hero.imgs[0]
@@ -212,9 +216,9 @@ class SiteHeroLogoTests(unittest.TestCase):
             self.assertGreater(clear, 0.5, f"{src} is only {clear:.0%} transparent: a box would show")
             self.assertEqual(corners, [0, 0, 0, 0], f"{src} has opaque corners")
 
-    def test_logo_spans_the_hero_and_is_centred(self):
-        self.assertRegex(self.html, r"\.mast-logo-wrap\s*\{[^}]*grid-column:\s*1\s*/\s*-1")
-        self.assertRegex(self.html, r"\.mast-logo\s*\{[^}]*margin:\s*0 auto")
+    def test_logo_heads_the_page_and_links_to_its_top(self):
+        header = re.search(r'<header class="site-head" id="top">(.*?)</header>', self.html, re.S)[1]
+        self.assertRegex(header, r'<a href="#top"[^>]*>\s*<picture class="mast-logo-wrap">')
 
 
 if __name__ == "__main__":

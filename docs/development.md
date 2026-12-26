@@ -242,6 +242,34 @@ Some sandbox tests skip without usable bubblewrap/user namespaces; real-Hermes t
 
 The test guards in `tests/_home_guard.py`, `tests/_ledger_guard.py` and `tests/leakguard.py` isolate HOME/state, refuse the real ledger and detect resource leaks. Preserve their bootstrap ordering when adding tests. Fake network/token seams belong in tests; they must not become a production bypass.
 
+### The site's files
+
+The launch page is `docs/site/index.html`, with no build step. Its styles are in `docs/site/css/`:
+`base.css` (fonts, colours, buttons, header and footer) is for every page, `record.css` is the
+timelines, run viewer and second-opinion counts, and `home.css` is the launch page's own. A new
+page links `base.css`, adds `record.css` if it shows the record, and brings its own file.
+`theme.js` is the light/dark button, for every page; `home.js` is the launch page's compasses, seat
+tabs and copy buttons. The page must read whole without either, so a control that needs script
+starts `hidden` and its script shows it. The fonts are served from `docs/site/fonts/`, each beside
+its licence.
+
+The redesigned page launches with v0.8.0. Until Hermes's live catalog feed serves the version in
+`docs/site/launch.json`, `tools/site_launch.py` makes each deploy publish the page main had before
+the redesign was merged. `site-launch.yml` asks the feed every quarter of an hour and starts a
+deploy when it does. That deploy publishes the new page and shows what is marked `data-launch`
+(the `hermes dk try` section and the link to it), and every later one does too. Running
+`deploy-site.yml` with `launch` on does it by hand. An edit to the page before then is on main but
+not on the site. After the launch, remove those two workflow pieces, the script, `launch.json`,
+their test and the page's `data-launch hidden` marks.
+
+"New in v0.x" is `docs/site/release.json` (#3438), committed in the release pull request: the
+version, a headline a person wrote, and the highlights in the order to show them. The first four
+with a `note` are cards (a `more` link beside the pull request's is optional), the next six are named on one line, and the rest are a number and a link
+to the notes. All of it is shown as text, so Markdown and HTML come out as typed. After editing the
+file run `python3 docs/site/render-release.py --check-in`, which writes the section into the page.
+A deploy hides the section, and the header's link to it, when the file is missing, broken or about
+another version than the latest release.
+
 ### The site in a browser (#3064)
 
 `tests/browser/` checks `docs/site` in a real browser: layout at desktop (1280 px) and mobile
