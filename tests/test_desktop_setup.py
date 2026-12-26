@@ -15,7 +15,8 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from diaktoros import config, desktop_api, desktop_setup, wizard_finish, wizard_steps  # noqa: E402
+from diaktoros import (config, desktop_api, desktop_finish, desktop_setup, wizard_finish,  # noqa: E402
+                       wizard_steps)
 from diaktoros.cli import (start_command, start_declined, start_finish, start_fix_later,  # noqa: E402
                            start_profile, start_resume,
                            try_command, try_runtimes)
@@ -179,7 +180,17 @@ class Where(unittest.TestCase):
         finish = next(step for step in told if step["key"] == "finish")
         self.assertEqual(finish["needs"], wizard_steps.FINISH.needs + "; for label new issues: "
                          + wizard_finish.TRIAGE.needs)          # both parts, in one step
-        self.assertEqual([dict(step, needs=wizard_steps.step(step["key"]).needs) for step in told],
+        # The finish step is sent every part's asks, each saying whose it is (for the boxes).
+        self.assertEqual([(ask["key"], ask["part"]) for ask in finish["asks"]],
+                         [("adjudicator_profile", "adjudicator"), ("triage_profile", "triage"),
+                          ("triage_author", "triage"), ("triage_labels", "triage")])
+        for ask in finish["asks"]:
+            self.assertFalse(ask["secret"])
+            self.assertTrue(ask["optional"])
+        mine = wizard_steps.describe()[4]["asks"]
+        self.assertEqual([{k: v for k, v in ask.items() if k != "part"} for ask in finish["asks"][:1]], mine)
+        self.assertEqual([dict(step, needs=wizard_steps.step(step["key"]).needs,
+                               asks=mine if step["key"] == "finish" else step["asks"]) for step in told],
                          wizard_steps.describe())
         self.assertEqual(none["profiles"], {})
         self.assertEqual((none["next"], none["loops"], none["kept"], self.states(none)),
@@ -192,7 +203,8 @@ class Where(unittest.TestCase):
         self.assertEqual(one["loops"], [{"id": "w", "repo": "acme/widgets", "fixer": False,
                                          "fixer_way": "start",
                                          "fixer_command": "hermes dk start --repo=acme/widgets",
-                                         "finish_lacks": [], "finish_way": "", "finish_command": ""}])
+                                         "finish_lacks": [], "finish_declined": [],
+                                         "finish_way": "", "finish_command": ""}])
         both = self.view([self.FIXES])
         self.assertEqual((both["next"], self.states(both)["try"], self.states(both)["fix"],
                           both["loops"][0]["fixer"], both["loops"][0]["fixer_command"]),
@@ -254,6 +266,97 @@ class Where(unittest.TestCase):
         odd = dict(self.FIXES, repo="acme/it's $(odd)")
         command = self.finish([odd], finishable=(("acme/it's $(odd)", "triage"),))[2][0][2]
         self.assertEqual(shlex.split(command), ["hermes", "dk", "start", "--repo=acme/it's $(odd)"])
+
+    SEATS = {"reviewer": {"profile": "critic"}, "fixer": {"profile": "coder"}}
+
+    def boxes(self, given, loop=None, lid="g", **how) -> dict:
+        """The finish step's command for the loop ``lid`` among FIXES (or ``loop``)."""
+        loops = [dict(loop or self.FIXES, seats=self.SEATS)]
+        pairs = how.pop("finishable", (("acme/gadgets", "adjudicator"), ("acme/gadgets", "triage")))
+
+        def unfinished(repo, part="adjudicator"):
+            return (loops[0], b"") if (repo, part) in pairs else None
+        with mock.patch.object(config, "readable_loops", return_value=(loops, [])), \
+                mock.patch.object(start_finish, "unfinished", side_effect=unfinished), \
+                mock.patch.object(start_declined, "has",
+                                  side_effect=lambda loop, part: part in how.get("no", ())), \
+                mock.patch.object(config, "profile_exists", return_value=True):
+            return desktop_setup.command_view("finish", given, lid)
+
+    def test_the_finish_boxes_become_the_command_the_terminal_parses_for_that_loop(self):
+        # #3378 part 4b. Every answer is optional; the repository is the loop's, never typed.
+        self.assertEqual(self.boxes({})["command"], "hermes dk start --repo=acme/gadgets")
+        got = self.boxes({"adjudicator_profile": "arbiter", "triage_profile": "critic",
+                          "triage_author": "Owner, @second", "triage_labels": "bug, good first issue"})
+        self.assertEqual((got["problems"], got["step"], got["loop"], got["terminal"]), ({}, "finish", "g", []))
+        self.assertEqual(parsed(got["command"]), {
+            "repo": "acme/gadgets", "adjudicator_profile": "arbiter", "triage_profile": "critic",
+            "triage_author": "Owner, @second", "triage_labels": "bug, good first issue"})
+        self.assertEqual(sorted(got["profiles"]), ["adjudicator_profile", "triage_profile"])
+        odd = self.boxes({"triage_labels": "it's $(odd), -dash"}, loop=dict(self.FIXES, repo="a/it's"),
+                         finishable=(("a/it's", "triage"),))
+        self.assertEqual(parsed(odd["command"]), {"repo": "a/it's", "triage_labels": "it's $(odd), -dash"})
+        long = ",".join(f"label-{n}" for n in range(90))            # longer than one answer's 200
+        self.assertGreater(len(long), desktop_setup.ANSWER_MAX)
+        self.assertEqual(parsed(self.boxes({"triage_labels": long})["command"])["triage_labels"], long)
+        self.assertIn("triage_labels", self.boxes({"triage_labels": "x," * 1001})["problems"])
+
+    def test_only_what_the_loop_lacks_is_an_answer_and_each_is_checked_as_the_terminal_checks(self):
+        half = dict(self.FIXES, adjudicator={"route": "g-breach"})
+        with self.assertRaises(desktop_api.BadRequest):             # it has its adjudicator
+            self.boxes({"adjudicator_profile": "arbiter"}, loop=half)
+        self.assertEqual(parsed(self.boxes({"triage_labels": "bug"}, loop=half)["command"]),
+                         {"repo": "acme/gadgets", "triage_labels": "bug"})
+        for given, key, said in (
+                ({"adjudicator_profile": "Bad Name"}, "adjudicator_profile", "lowercase letters"),
+                ({"triage_author": "a_b"}, "triage_author", "a_b: "),
+                ({"triage_labels": "bug,BUG"}, "triage_labels", "a label is there twice"),
+                ({"triage_labels": "a`b"}, "triage_labels", "no braces, backticks"),
+                ({"triage_profile": "ghp_" + "a" * 36}, "triage_profile", "looks like a token"),
+                ({"triage_labels": "sk-" + "a" * 20}, "triage_labels", "looks like a token")):
+            with self.subTest(given=given):
+                got = self.boxes(given)
+                self.assertEqual((got["command"], list(got["problems"])), ("", [key]))
+                self.assertIn(said, got["problems"][key])
+                self.assertNotIn("ghp_", json.dumps({**got, "problems": {}}))
+        for body in ({"repo": "acme/other"}, {"token": "ghp_X"}, {"reviewer_profile": "critic"}, []):
+            with self.subTest(body=body), self.assertRaises(desktop_api.BadRequest):
+                self.boxes(body)
+
+    def test_the_adjudicator_may_not_be_a_seats_profile_as_the_terminal_says(self):
+        for name, whose in (("critic", "the reviewer's"), ("coder", "the fixer's")):
+            got = self.boxes({"adjudicator_profile": name, "triage_profile": name})
+            self.assertEqual(got["command"], "")
+            self.assertEqual(got["problems"], {"adjudicator_profile": desktop_finish.TAKEN.format(
+                name=name, whose=whose)})                           # triage may share one
+            self.assertEqual(list(got["profiles"]), ["triage_profile"])
+        self.assertIn("so it runs as neither's", desktop_finish.TAKEN)
+
+    def test_a_loop_told_no_gets_a_command_only_when_a_declined_part_is_named(self):
+        no = ("adjudicator", "triage")
+        got = self.boxes({}, no=no)
+        self.assertEqual((got["command"], got["problems"]),
+                         ("", {"adjudicator_profile": desktop_finish.DECLINED}))
+        for given in ({"adjudicator_profile": "arbiter"}, {"triage_labels": "bug"}):
+            got = self.boxes(given, no=no)
+            self.assertEqual(got["problems"], {})
+            self.assertEqual(parsed(got["command"]), {"repo": "acme/gadgets", **given})
+        one = self.boxes({}, no=("adjudicator",))                   # triage is still offered
+        self.assertEqual((one["command"], one["problems"]), ("hermes dk start --repo=acme/gadgets", {}))
+        wrong = self.boxes({"triage_labels": "bug,BUG"}, no=no)     # a wrong answer is its own problem
+        self.assertEqual(list(wrong["problems"]), ["triage_labels"])
+
+    def test_no_command_for_a_loop_the_terminal_cannot_reach_or_that_is_not_here(self):
+        for how in ({"loop": self.REVIEWS, "lid": "w"}, {"finishable": ()},
+                    {"loop": dict(self.FIXES, adjudicator={"route": "r"}, triage={"route": "t"})}):
+            with self.subTest(how=sorted(how)), self.assertRaises(desktop_api.BadRequest) as refused:
+                self.boxes({}, **how)
+            self.assertEqual(str(refused.exception), desktop_finish.UNREACHED)
+        for lid in ("nobody", "", None, ["g"], {"id": "g"}):
+            with self.subTest(lid=lid), self.assertRaises(desktop_api.NotFound):
+                self.boxes({}, lid=lid)
+        with self.assertRaises(desktop_api.BadRequest):
+            desktop_setup.command_view("try", {}, "g")              # no other step is for a loop
 
     def test_the_terminal_is_asked_with_its_own_rule(self):
         with mock.patch.object(config, "readable_loops", return_value=([self.REVIEWS], [])), \
@@ -361,11 +464,14 @@ class Routes(unittest.TestCase):
 
     def test_the_command_route_takes_only_its_body_and_maps_each_refusal(self):
         command = self.routes["post", "/setup/command"]
+        body_is = "body must be {step, answers}, and {loop} for the finish step alone"
         for body in (None, [], "x", {"step": "try", "answers": {}, "token": "ghp_THESECRETVALUE"},
-                     {"step": "try", "loop": "w"}):
-            self.assertEqual(self.refused(command, body), (400, "body must be {step, answers}"))
-        self.assertEqual(self.refused(command), (400, "body must be {step, answers}"),
-                         "no body at all is the same refusal")
+                     {"step": "try", "loop": "w"}, {"step": "finish", "answers": {}},
+                     {"step": "fix", "answers": {}, "loop": "w"}):
+            self.assertEqual(self.refused(command, body), (400, body_is))
+        self.assertEqual(self.refused(command), (400, body_is), "no body at all is the same refusal")
+        self.assertEqual(self.refused(command, {"step": "finish", "answers": {}, "loop": "nobody"})[0], 404)
+        self.assertEqual(self.refused(command, {"step": "finish", "answers": {}, "loop": ["w"]})[0], 404)
         self.assertEqual(self.refused(command, {"step": "try", "answers": {"token": "ghp_X"}}),
                          (400, desktop_setup.SECRET))
         self.assertEqual(self.refused(command, {"step": "try", "answers": {"nope": "1"}})[0], 400)

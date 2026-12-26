@@ -15,17 +15,19 @@ import re
 import shlex
 import tempfile
 
-from . import config, wizard_finish, wizard_steps
+from . import config, desktop_finish, wizard_finish, wizard_steps
 from .desktop_api import BadRequest, NotFound, _bounded
 
 ANSWER_MAX = 200            # characters of one answer: longer is no repository or number
 PROFILE_MAX = 255           # a profile is a directory: the terminal's bound (start_resume.NAME_MAX)
+LIST_MAX = 2000             # a list of logins or of labels, which one answer's bound would cut
 
 
 def _longest(key: str) -> int:
     """The most characters the answer ``key`` may have. An answer is never cut to fit: a
     shortened profile name is another profile's name."""
-    return PROFILE_MAX if key.endswith("_profile") else ANSWER_MAX
+    return (PROFILE_MAX if key.endswith("_profile") else
+            LIST_MAX if key in ("triage_author", "triage_labels") else ANSWER_MAX)
 _LADDER = ("try", "review", "fix")      # the steps one `hermes dk start` walks, in order
 SECRET = "a token is never given to this page: the terminal asks for it, and shows it to no one"
 # What a token or a key pasted into the wrong box looks like, also cut short: a known prefix,
@@ -52,36 +54,6 @@ CREDENTIAL_NAME = (CREDENTIAL + ". If it is the name of a profile, run `hermes d
 _FIXER_WAY = {"start": "hermes dk start --repo={repo}",
               "setup": "hermes dk setup --add-fixer --id={id}",
               "sweep": "hermes dk set --loop={id} --ingress=sweep"}
-
-
-def _finish(loop: dict) -> dict:
-    """Where ``loop`` stands on the finish step (#3378), by the terminal's own answers: the
-    parts it lacks, and whether ``hermes dk start`` would offer it one (``start``), was told no
-    to all of them (``declined``), or cannot reach it, as with two loops of one repository
-    (``hand``). A loop with no fixer is not at this step yet, and lacks nothing here."""
-    from .cli import start_declined, start_finish
-    lacks = [part for part in start_declined.PARTS
-             if config.has_fixer(loop) and not (loop.get(part) or {}).get("route")]
-    kept = [part for part in lacks if start_declined.has(loop, part)]
-
-    # ``unfinished`` answers only for the one loop of a repository, so its answer is this loop's.
-    offered = [part for part in lacks
-               if part not in kept and start_finish.unfinished(loop["repo"], part)]
-    way = ("" if not lacks else "start" if offered else
-           "declined" if kept == lacks else "hand")
-    return {"finish_lacks": lacks, "finish_way": way, "finish_command":
-            f"hermes dk start --repo={shlex.quote(loop['repo'])}" if way == "start" else ""}
-
-
-def _finish_state(loops: list, earlier_next: bool) -> str:
-    """The finish step's badge: next only where the terminal would offer a part and no earlier
-    step is next; "declined" when parts are missing only where the person said no."""
-    ways = {loop["finish_way"] for loop in loops if loop["fixer"]}
-    if not any(loop["fixer"] for loop in loops):
-        return "later"
-    if "start" in ways:
-        return "later" if earlier_next else "next"
-    return "blocked" if "hand" in ways else "declined" if "declined" in ways else "done"
 
 
 def _asks(step_key: str) -> tuple:
@@ -132,7 +104,7 @@ def setup_view() -> dict:
         loops.append({"id": loop["id"], "repo": loop["repo"], "fixer": not way, "fixer_way": way,
                       "fixer_command": _FIXER_WAY[way].format(
                           id=shlex.quote(loop["id"]), repo=shlex.quote(loop["repo"])) if way else "",
-                      **_finish(loop)})
+                      **desktop_finish.where(loop)})
     kept = start_resume.peek() or {}       # read only: the terminal's `load` removes a stale file
     ways = {loop["fixer_way"] for loop in loops}
     # The fixer rung is next only where `hermes dk start` reaches it. A loop it cannot reach
@@ -141,13 +113,15 @@ def setup_view() -> dict:
              "try": "done" if loops else "next", "review": "done" if loops else "later",
              "fix": "next" if "start" in ways else "blocked" if ways - {""} else
                     "done" if loops else "later"}
-    state["finish"] = _finish_state(loops, "next" in state.values())
+    state["finish"] = desktop_finish.state(loops, "next" in state.values())
     shown, withheld = _kept(kept)
     # The finish step's parts after the adjudicator are steps of their own (``wizard_finish``);
     # on the page they are what that one step needs.
     more = "".join(f"; for {part.title.lower()}: {part.needs}" for part in wizard_finish.PARTS)
-    steps = [dict(step, state=state[step["key"]], needs=step["needs"] + (
-        more if step["key"] == "finish" else "")) for step in wizard_steps.describe()]
+    steps = [dict(step, state=state[step["key"]]) for step in wizard_steps.describe()]
+    for step in steps:
+        if step["key"] == "finish":
+            step.update(needs=step["needs"] + more, asks=desktop_finish.asks())
     return {"steps": steps,
             "next": next((key for key in (*_LADDER, "finish") if state[key] == "next"), ""),
             "loops": loops,
@@ -181,14 +155,9 @@ def preflight_view() -> dict:
                         for name, detail, fix in failed]}
 
 
-def command_view(step_key: object, given: object) -> dict:
-    """``given`` checked as answers up to ``step_key``, and the command that runs the wizard
-    with them. ``problems`` says what is wrong with each; the command is "" while any is.
-    An answer left out is no problem: the terminal asks for whatever its flags do not give.
-    ``terminal`` is what the command will still ask for there: the tokens, which this page
-    never takes. ``profiles`` says of each profile named whether Hermes has it, and how it is
-    made when not."""
-    asks = _asks(str(step_key or ""))
+def checked(asks: tuple, given: object) -> tuple[dict, dict]:
+    """``given`` as answers to ``asks``: (the answers that are fine, what is wrong with each
+    other). A key that is no ask of these, or a secret, is a refusal and not a problem."""
     if not isinstance(given, dict):
         raise BadRequest("answers must be an object of the step's own keys")
     by_key = {ask.key: ask for ask in asks}
@@ -213,6 +182,22 @@ def command_view(step_key: object, given: object) -> dict:
             problems[ask.key] = wrong
         else:
             answers.update(found)
+    return answers, problems
+
+
+def command_view(step_key: object, given: object, loop: object = None) -> dict:
+    """``given`` checked as answers up to ``step_key``, and the command that runs the wizard
+    with them. ``problems`` says what is wrong with each; the command is "" while any is.
+    An answer left out is no problem: the terminal asks for whatever its flags do not give.
+    ``terminal`` is what the command will still ask for there: the tokens, which this page
+    never takes. ``profiles`` says of each profile named whether Hermes has it, and how it is
+    made when not."""
+    if step_key == "finish":            # for one loop that is here: desktop_finish
+        return desktop_finish.command_view(loop, given)
+    if loop is not None:
+        raise BadRequest("only the finish step is for a loop")
+    asks = _asks(str(step_key or ""))
+    answers, problems = checked(asks, given)
     # Any target flag stops the terminal offering what it kept (start_resume.FLAGS), a pull
     # request alone included: the repository is then asked for there, and the kept reviewer
     # profile is never offered. Only another repository, or a reviewer named here, is a new start.

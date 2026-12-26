@@ -1306,6 +1306,9 @@ const SETUP_FINISH = {
 // The host's bounds: a profile's name may be as long as a directory's, and is never cut to fit.
 const SETUP_ANSWER_MAX = 200
 const SETUP_PROFILE_MAX = 255
+const SETUP_LIST_MAX = 2000       // a list of logins or of labels
+const setupMax = key => key.endsWith('_profile') ? SETUP_PROFILE_MAX
+  : ['triage_author', 'triage_labels'].includes(key) ? SETUP_LIST_MAX : SETUP_ANSWER_MAX
 
 // Whether Hermes has each profile named, and Hermes's own commands that make one it lacks
 // (the host's, from the terminal's own list). A profile that exists has no command.
@@ -1332,7 +1335,10 @@ function validateSetup(data) {
     if (!object(step) || !filled(step.key) || keys.has(step.key) || !filled(step.title) || !text(step.needs) ||
         !Object.hasOwn(SETUP_STATES, step.state) || !Array.isArray(step.asks) ||
         !step.asks.every(ask => object(ask) && filled(ask.key) && filled(ask.question) && text(ask.why) &&
-          typeof ask.secret === 'boolean' && typeof ask.optional === 'boolean')) throw invalidResponse('setup')
+          typeof ask.secret === 'boolean' && typeof ask.optional === 'boolean') ||
+        // The finish step's asks say which part each is for, and none is a secret: its boxes are
+        // shown by what a loop lacks, and a box is never where a token goes.
+        (step.key === 'finish' && !step.asks.every(ask => Object.hasOwn(SETUP_PARTS, ask.part) && !ask.secret))) throw invalidResponse('setup')
     keys.add(step.key)
   }
   // "Next" is said of exactly the step the host names, and of no step when it names none.
@@ -1346,8 +1352,13 @@ function validateSetup(data) {
     // The finish step: only a loop with a fixer lacks a part, a part is named once, and the
     // only command is the wizard's own, for the loop the terminal would offer it to.
     const lacks = loop.finish_lacks
+    const no = loop.finish_declined
     if (!Array.isArray(lacks) || !lacks.every(part => Object.hasOwn(SETUP_PARTS, part)) ||
         new Set(lacks).size !== lacks.length || (lacks.length > 0 && !loop.fixer) ||
+        // What was told no is among what is lacked; "declined" is every lacked part told no,
+        // and a loop the terminal would offer a part has one that was not.
+        !Array.isArray(no) || new Set(no).size !== no.length || !no.every(part => lacks.includes(part)) ||
+        (loop.finish_way === 'declined') !== (lacks.length > 0 && no.length === lacks.length) ||
         !(lacks.length === 0 ? loop.finish_way === ''
           : ['start', 'hand', 'declined'].includes(loop.finish_way)) ||
         !(loop.finish_way === 'start' ? filled(loop.finish_command) &&
@@ -1368,7 +1379,10 @@ function validatePreflight(data) {
 
 // The answer to POST /setup/command for `step`: a command and no problems, or problems and no
 // command. Anything else is not shown: a command beside a problem would be run by mistake.
-function validateCommand(data, step, asked) {
+function validateCommand(data, step, asked, loop = null) {
+  // The finish step's command is for the loop that was asked about, by its repository.
+  if (loop && (!settingsObject(data) || data.loop !== loop || (data.command !== '' &&
+      !data.command.startsWith('hermes dk start --repo=')))) throw invalidResponse('command')
   if (!settingsObject(data) || data.step !== step || typeof data.command !== 'string' ||
       !settingsObject(data.problems) || !Array.isArray(data.terminal) || !validProfiles(data.profiles, asked) ||
       !Object.entries(data.problems).every(([key, why]) => asked.includes(key) && typeof why === 'string' && !!why) ||
@@ -1500,14 +1514,22 @@ function Setup() {
   const makingTurn = useRef(0)
   const makingBusy = useRef(false)
   const data = query.data
-  const step = data ? data.steps.find(item => item.key === data.next && item.key === 'try') : null
-  const asks = step ? step.asks.filter(ask => !ask.secret) : []
+  const first = data ? data.steps.find(item => item.key === data.next && item.key === 'try') : null
+  // The finish step's boxes (#3378), when no first review is the next thing: for one loop the
+  // terminal can reach, and only for the parts that loop lacks. A loop told no is among them:
+  // a profile named in its box is what asks again.
+  const [picked, setPicked] = useState('')
+  const finish = data && !first ? data.steps.find(item => item.key === 'finish') : null
+  const finishLoops = finish ? data.loops.filter(item => ['start', 'declined'].includes(item.finish_way)) : []
+  const loop = finishLoops.find(item => item.id === picked) || finishLoops[0] || null
+  const step = first || (loop ? finish : null)
+  const asks = step ? step.asks.filter(ask => !ask.secret && (!loop || loop.finish_lacks.includes(ask.part))) : []
   // What the terminal kept from a run that stopped is the starting answer, until one is typed.
   const value = key => answers[key] ?? data?.kept?.[key] ?? ''
   const given = Object.fromEntries(asks.map(ask => [ask.key, value(ask.key).trim()]).filter(([, text]) => text))
   // An answer from the host is shown only for the answers it was asked about: a box that
   // changes, by typing or by a fresh read of what the terminal kept, takes it off the page.
-  const asked = JSON.stringify([step?.key, given])
+  const asked = JSON.stringify([step?.key, loop?.id, given])
   const shown = built?.asked === asked ? built : null
   const checkHost = () => {
     setHostCheck({ reading: true })
@@ -1520,8 +1542,8 @@ function Setup() {
     const mine = ++asking.current
     const newest = set => value => { if (asking.current === mine) setBuilt(set(value)) }
     setBuilt({ asked, reading: true })
-    call('/setup/command', { method: 'POST', body: { step: step.key, answers: given } })
-      .then(result => validateCommand(result, step.key, asks.map(ask => ask.key)))
+    call('/setup/command', { method: 'POST', body: { step: step.key, answers: given, ...(loop ? { loop: loop.id } : {}) } })
+      .then(result => validateCommand(result, step.key, asks.map(ask => ask.key), loop ? loop.id : null))
       .then(newest(result => ({ asked, result })), newest(error => ({ asked, error: safeError(error) })))
   }
   // Check again re-reads everything this section shows. What the host said about the boxes
@@ -1631,13 +1653,25 @@ function Setup() {
           loop.finish_lacks.map(part => SETUP_PARTS[part]).join(' and ') + '. ' + SETUP_FINISH[loop.finish_way],
         loop.finish_way === 'start' ? jsx(SetupCommand, { text: loop.finish_command, copied, onCopy }) : null] }, 'finish:' + loop.id)),
       !step ? null : jsxs('div', { className: 'flex min-w-0 flex-col gap-3', children: [
-        jsx('h3', { className: 'text-sm font-medium', children: 'Next: ' + settingsText(step.title) }),
+        jsx('h3', { className: 'text-sm font-medium', children: loop
+          ? settingsText(step.title) + ': ' + settingsText(loop.id) + (loop.repo ? ' · ' + settingsText(loop.repo) : '')
+          : 'Next: ' + settingsText(step.title) }),
+        // Another loop's boxes are another question: what was typed and said for this one goes.
+        loop && finishLoops.length > 1 ? jsx('select', { 'aria-label': 'Loop to finish', value: loop.id,
+          className: 'min-w-0 max-w-lg rounded border border-(--ui-stroke-secondary) bg-(--ui-bg-editor) text-xs',
+          onChange: event => { forgetMaking(); setAnswers({}); setPicked(event.target.value) },
+          children: finishLoops.map(item => jsx('option', { value: item.id,
+            children: settingsText(item.id) + (item.repo ? ' · ' + settingsText(item.repo) : '') }, item.id)) }) : null,
+        loop ? jsx(Muted, { text: 'Every box is optional: the terminal asks for what is left out, and before it changes the loop. It asks for no token.' }) : null,
+        loop && loop.finish_declined.length ? jsx('div', { role: 'status', className: 'max-w-lg text-xs', children:
+          'You said no to ' + loop.finish_declined.map(part => SETUP_PARTS[part]).join(' and ') +
+          ' for this loop, so the wizard does not ask about it again by itself. Name its profile here and the command will ask.' }) : null,
         // Kept answers are shown together or not at all: some of them would build a command that
         // starts the kept review again without the rest.
-        data.withheld ? jsx('div', { role: 'status', className: 'max-w-lg text-xs', children: 'The terminal kept answers from a run that stopped, and they are not shown here: one of them has the shape of a key, which this page never shows. Run hermes dk start with no flags in a terminal; it offers what it kept.' }) : null,
+        data.withheld && !loop ? jsx('div', { role: 'status', className: 'max-w-lg text-xs', children: 'The terminal kept answers from a run that stopped, and they are not shown here: one of them has the shape of a key, which this page never shows. Run hermes dk start with no flags in a terminal; it offers what it kept.' }) : null,
         ...asks.map(ask => jsx('label', { className: 'flex min-w-0 max-w-lg flex-col gap-1 text-xs', children: jsxs('span', { className: 'flex flex-col gap-1', children: [
           settingsText(ask.question) + (ask.optional ? ' · optional' : ''),
-          jsx(Input, { 'aria-label': ask.question, value: value(ask.key), maxLength: ask.key.endsWith('_profile') ? SETUP_PROFILE_MAX : SETUP_ANSWER_MAX, disabled: !!shown?.reading,
+          jsx(Input, { 'aria-label': ask.question, value: value(ask.key), maxLength: setupMax(ask.key), disabled: !!shown?.reading,
             onChange: e => { if (ask.key.endsWith('_profile')) forgetMaking(); setAnswers(old => ({ ...old, [ask.key]: e.target.value })) } }),
           ask.why ? jsx(Muted, { text: settingsText(ask.why) }) : null,
           shown?.result?.problems?.[ask.key] ? jsx('span', { role: 'alert', children: settingsText(shown.result.problems[ask.key]) }) : null,
