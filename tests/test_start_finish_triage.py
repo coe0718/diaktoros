@@ -402,6 +402,26 @@ class Loop(tgs.Base):
         self.assertEqual(rc, 0, out)
         self.assertEqual(page(), ("", "done", [], "", ""))
 
+    def test_a_loop_told_no_that_the_terminal_cannot_reach_gets_no_boxes_and_no_command(self):
+        # #3452 F1, with the terminal's real check and real kept noes: a second loop of the
+        # repository, and every part declined, was still handed a command.
+        from diaktoros import desktop_api, desktop_finish, desktop_setup
+        loop = config.load_id("widgets")
+        for part in start_declined.PARTS:
+            start_declined.said_no(loop, part)
+        self.addCleanup(start_declined.gone, "widgets")
+        reached = desktop_setup.command_view("finish", {"adjudicator_profile": "arbiter"}, "widgets")
+        self.assertEqual(reached["command"],
+                         "hermes dk start --repo=acme/widgets --adjudicator-profile=arbiter")
+        with mock.patch.object(config, "loop_ids_for_repo", return_value=["widgets", "other"]):
+            self.assertIsNone(start_finish.unfinished("acme/widgets"))
+            mine = next(one for one in desktop_setup.setup_view()["loops"] if one["id"] == "widgets")
+            self.assertEqual((mine["finish_way"], mine["finish_command"], mine["finish_declined"]),
+                             ("hand", "", []))
+            with self.assertRaises(desktop_api.BadRequest) as refused:
+                desktop_setup.command_view("finish", {"adjudicator_profile": "arbiter"}, "widgets")
+            self.assertEqual(str(refused.exception), desktop_finish.UNREACHED)
+
     def test_a_swept_loop_is_not_told_to_make_a_hook(self):
         from diaktoros.cli import triage_command
         loop = json.loads(self.shown)

@@ -128,9 +128,13 @@ def setup_preflight():
 @router.post("/setup/command")
 def setup_command(payload: Any = Body(None)):
     # A POST that writes nothing: what a person typed goes in a body, never in an address.
-    if not isinstance(payload, dict) or set(payload) - {"step", "answers"}:
-        raise HTTPException(status_code=400, detail="body must be {step, answers}")
-    return _answer(desktop_setup.command_view, payload.get("step"), payload.get("answers", {}))
+    # The finish step is for one loop, named beside its answers (#3378); no other step takes one.
+    if (not isinstance(payload, dict) or set(payload) - {"step", "answers", "loop"}
+            or ("loop" in payload) != (payload.get("step") == "finish")):
+        raise HTTPException(status_code=400, detail="body must be {step, answers}, and {loop} "
+                                                    "for the finish step alone")
+    return _answer(desktop_setup.command_view, payload.get("step"), payload.get("answers", {}),
+                   payload.get("loop"))
 
 
 @router.post("/setup/profile/plan")
