@@ -5,6 +5,7 @@ from __future__ import annotations
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import argparse
 import contextlib
+import importlib.util
 import io
 import json
 import pathlib
@@ -94,10 +95,23 @@ class Site(unittest.TestCase):
                              (version, released, page + ref if version else None), ref)
 
     def test_a_target_that_could_not_be_asked_about_is_a_gap(self):
-        self.h.fail = {"/git/ref/tags/v1.2.0": "HTTP 502"}
+        self.h.fail = {"/git/ref/tags/v1.2.0": f"HTTP 502 {TOKEN}"}
         data = self.site("--to", "v1.2.0")
         self.assertEqual((data["version"], data["gaps"]),
-                         (None, ["whether v1.2.0 is a tag could not be read (HTTP 502)"]))
+                         (None, ["whether v1.2.0 is a tag could not be read (HTTP 502 [REDACTED])"]))
+
+    def test_no_other_format_asks_whether_the_target_is_a_tag(self):
+        # Review of #3439, F2: that read failing put a gap in the Markdown draft.
+        for flags in (("--format", "markdown"), ("--format", "release"), ("--format", "json"),
+                      ("--format", "markdown", "--announce")):
+            self.h.fail, self.h.asked = {}, []
+            sound = self.run_cli("--to", "v1.2.0", *flags)
+            self.assertNotIn(f"/repos/{REPO}/git/ref/tags/v1.2.0", self.h.asked)
+            self.h.fail = {"/git/ref/tags/v1.2.0": "HTTP 502"}
+            self.assertEqual(self.run_cli("--to", "v1.2.0", *flags), sound, flags)
+        self.h.fail, self.h.asked = {}, []
+        self.site("--to", "main")                            # nor for a name like no version
+        self.assertNotIn(f"/repos/{REPO}/git/ref/tags/main", self.h.asked)
 
     def test_no_highlight_is_an_empty_list_and_no_gap(self):
         self.h.pull(1, "a", body="Release note: x")
@@ -122,10 +136,26 @@ class Site(unittest.TestCase):
         self.assertEqual(([e["number"] for e in data["highlights"]], data["counts"], data["gaps"]),
                          (list(range(1, 13)), {"fix": 250}, []))
 
+    def test_the_launch_page_renders_the_file(self):
+        path = pathlib.Path(__file__).resolve().parents[1] / "docs/site/render-release.py"
+        spec = importlib.util.spec_from_file_location("render_release_for_site", path)
+        page = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(page)
+        for n in range(1, 13):
+            self.h.pull(n, f"fix: {n}", labels=["bug", "release-highlight"], body="Release note: <b>why</b>.")
+        self.h.tags.add("v1.1.0")
+        with mock.patch.object(page, "REPO_URL", f"https://github.com/{REPO}"):
+            html = page.section(self.site("--to", "v1.1.0"))
+        self.assertEqual((html.count("<article"), html.count("&lt;b&gt;why&lt;/b&gt;.")), (4, 4))
+        self.assertIn("New in v1.1.0", html)
+        self.assertIn("12 fixes.", html)
+        self.assertIn(">and 2 more</a>", html)
+
     def test_where_a_note_is_read(self):
         for body in ("Release note: One  line.", "Closes #9.\n\nRelease note:One line.\nMore.",
                      "**Release note:** One line.", "release note: One line.\n\nRelease note: two.",
-                     "a `span`\n   Release note: One line.\n```\nx\n```", "> q\n\nRelease note: One line."):
+                     "a `span`\nRelease note: One line.\n```\nx\n```", "> q\n\nRelease note: One line.",
+                     "- a\n- b\n\nRelease note: One line.", "-not a list\nRelease note: One line."):
             with self.subTest(body=body):
                 self.assertEqual(self.note(body), ("One line.", []))
         for body in ("", "Nothing here.", "See the release note: it is long.", "- the release note: x",
@@ -137,7 +167,8 @@ class Site(unittest.TestCase):
         for body in ("> Release note: x", "> quoted\nRelease note: x", "```\nRelease note: x\n```",
                      "~~~\ncode\n~~~\nRelease note: x", "    Release note: x", "\tRelease note: x",
                      "<!--\nRelease note: x\n-->", "a `span\nRelease note: x`", "- Release note: x",
-                     "1. Release note: x", "12) Release note: x", "- [x] Release note: x",
+                     "- item\n  Release note: x", "1. item\nmore\nRelease note: x",
+                     "- item\n\n  Release note: x", " Release note: x", "1. Release note: x", "12) Release note: x", "- [x] Release note: x",
                      "a. Release note: x", "> 1. Release note: x", "**Release note**: x",
                      "<b>Release note:</b> x", "<p class=note>Release note: x", "Release notes: x",
                      "<details>\nRelease note: x\n</details>"):

@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 
+from .gh import status_of
 from .release_notes_entry import KINDS, NOTE_MAX
 from .release_notes_text import split
 
@@ -20,14 +21,28 @@ CARDS = 4
 _VERSION = re.compile(r"v\d+\.\d+\.\d+\Z")
 
 
-def site(data: dict, cards: int = CARDS) -> dict:
+def _version(repo: str, ref: str, get, gaps: list) -> str | None:
+    """``ref`` when it is a version GitHub has a tag for, else null: a branch or a commit is not
+    one, whatever it is named (#3450), and the next one is not guessed. Asked here and only for
+    a name like a version, so no other format reads or says anything for it."""
+    if not _VERSION.match(ref):
+        return None
+    found, error = get(f"/repos/{repo}/git/ref/tags/{ref}")
+    if isinstance(found, dict):
+        return ref
+    if status_of(error) != 404:
+        gaps.append(f"whether {ref} is a tag could not be read" + (f" ({error})" if error else ""))
+    return None
+
+
+def site(data: dict, get, cards: int = CARDS) -> dict:
+    """The file's data. ``get(path)`` is one GitHub GET, its error already redacted."""
     changes, _undone = split(data)
     kinds = Counter(entry["kind"] for entry in changes)
     picked = sorted((e for e in changes if e["highlight"]), key=lambda e: e["number"])
     to, repo = data["to"], f"https://github.com/{data['repo']}"
-    # A branch or a commit is not a version, whatever it is named (#3450), and the next one is not
-    # guessed: null, to fill in.
-    version = to["ref"] if to["tag"] and _VERSION.match(to["ref"]) else None
+    gaps = list(data["gaps"])
+    version = _version(data["repo"], to["ref"], get, gaps)
     release = to["release"] or {}
     out = {"version": version, "headline": "", "since": data["since"]["tag"],
            "released": (str(release.get("published_at") or "")[:10] or None
@@ -39,7 +54,7 @@ def site(data: dict, cards: int = CARDS) -> dict:
            "highlights": [{"number": e["number"], "url": e["url"], "title": e["title"],
                            "note": e["note"], "by": {"login": e["author"], "who": e["who"],
                                                      "why": e["why"]}} for e in picked]}
-    return {**out, "gaps": data["gaps"] + [gap for e in picked if (gap := _note_gap(e))]}
+    return {**out, "gaps": gaps + [gap for e in picked if (gap := _note_gap(e))]}
 
 
 def _note_gap(entry: dict) -> str:
@@ -52,6 +67,6 @@ def _note_gap(entry: dict) -> str:
                 "all that is read: put it on one line")
     if entry["note_state"] == "unread":
         return (f"#{entry['number']} has a `Release note:` line that was not read: it does not begin "
-                "its line (a list, a quote, an indent), or comes after something that may open a code block, a comment or HTML. "
+                "its line, is in a list or a quote, or comes after something that may open a code block, a comment or HTML. "
                 "Move it up in the description, or write the note in the file")
     return ""

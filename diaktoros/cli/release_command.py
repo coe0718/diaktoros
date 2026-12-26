@@ -35,7 +35,10 @@ def cmd_release(args) -> int:
     elif args.announce:
         print(release_notes_text.announce(data), end="")
     elif args.format == "site":
-        print(json.dumps(release_notes_site.site(data, args.site_cards), indent=2,
+        def read(path: str):
+            found, error = get(path)
+            return found, redact(error)
+        print(json.dumps(release_notes_site.site(data, read, args.site_cards), indent=2,
                          ensure_ascii=False))
     elif args.format == "release":
         print(release_notes_public.release(data), end="")

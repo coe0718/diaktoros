@@ -49,7 +49,8 @@ _FIRST_BACKPORT = re.compile(r"[Bb]ackport(?:s| of) (?:([\w.-]+/[\w.-]+))?#(\d+)
 # costs a card's text, which a person reads before it is live, so it is read where a revert hint
 # is: ``bare_lines``, which leaves a line out rather than take one from an example.
 NOTE_MAX = 280
-_NOTE = re.compile(r" {0,3}(\*\*)?release note:(?(1)\*\*)[ \t]*(\S.*)", re.I)
+_NOTE = re.compile(r"(\*\*)?release note:(?(1)\*\*)[ \t]*(\S.*)", re.I)
+_LIST_ITEM = re.compile(r"[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]|\Z)")
 _MARK = re.compile(r"release notes?[*_` ]{0,4}:", re.I)
 _AREA = re.compile(r"([A-Za-z][\w ./-]{0,30}?)(!?):\s")
 
@@ -172,7 +173,14 @@ def _note(body: str, redact) -> tuple[str | None, str]:
     when the only one there is may be quoted. Redacted before it is cut: the front half of a
     secret is not one the redactor knows."""
     bare = bare_lines(body)
-    at = next((n for n, line in enumerate(bare) if _NOTE.match(line)), None)
+    at, listed = None, False
+    for n, line in enumerate(bare):
+        # A line under a list item with no blank line between is the item's, indented or not
+        # (#3470). After a blank line only an indented one can be, and ``_NOTE`` takes none.
+        listed = bool(_LIST_ITEM.match(line)) or (listed and bool(line.strip(" \t")))
+        if not listed and _NOTE.match(line):
+            at = n
+            break
     if at is None:
         return None, "unread" if any(map(_seems_noted, _LINE_END.split(body))) else ""
     text = " ".join(redact(_NOTE.match(bare[at]).group(2)).split())

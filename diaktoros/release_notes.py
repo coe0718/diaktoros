@@ -70,7 +70,6 @@ def collect(loop: dict, db, since: str, to: str | None, get, redact=str) -> dict
     # The target's own commit: read, or the tag's commit when the range is whole and empty.
     # Never a commit that only happens to be the last one read ("" when it is not known, #3181).
     target = {"ref": ref, "sha": tip if tip is not None else "",
-              "tag": _is_tag(repo, to, get, gaps) if to else False,
               "release": _release(repo, to, get, gaps) if to else None}
     return redacted({"repo": repo, "since": base, "to": target, "pulls": entries,
                      "direct": directs, "gaps": list(dict.fromkeys(gaps))}, redact)
@@ -94,14 +93,6 @@ def _tag(repo: str, tag: str, get, gaps: list) -> dict:
         raise UnknownTag(f"no tag {tag!r} in {repo}" + (f" ({error})" if error else ""))
     return {"tag": tag, "sha": str((ref.get("object") or {}).get("sha") or ""),
             "release": _release(repo, tag, get, gaps)}
-
-
-def _is_tag(repo: str, ref: str, get, gaps: list) -> bool:
-    """Whether the target is a tag, and not a branch or a commit (#3450)."""
-    data, error = get(f"/repos/{repo}/git/ref/tags/{ref}")
-    if not isinstance(data, dict) and status_of(error) != 404:
-        gaps.append(f"whether {ref} is a tag could not be read" + (f" ({error})" if error else ""))
-    return isinstance(data, dict)
 
 
 def _release(repo: str, tag: str, get, gaps: list) -> dict | None:
