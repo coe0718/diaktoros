@@ -40,6 +40,8 @@ WRITERS = {
     "setup_add_fixer.py": "host_lock.held(lambda: _commit(loop, updated, seen))",
     "lifecycle.py": ("cmd_migrate",),                 # `restore` takes it itself, below
     "install.py": "with install_marker.held(make_dir=True):",
+    # The wizard's webhooks undo takes an address back off a loop that had none (#3487).
+    "start_finish_webhooks_undo.py": "host_lock.held(change)",
     "common.py": "def _write_config(",                # the writers themselves
 }
 VERBS = ("set", "apply", "triage", "identity", "fixer-push", "migrate")

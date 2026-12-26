@@ -48,7 +48,7 @@ class Declined(unittest.TestCase):
         for text in ("", "{", "[]", json.dumps({"version": 2, "declined": [entry]}),
                      json.dumps({"version": 1, "declined": [entry], "more": 1}),
                      json.dumps({"version": 1, "declined": [entry, entry[:2]]}),
-                     json.dumps({"version": 1, "declined": [entry, [*entry[:2], "webhooks"]]}),
+                     json.dumps({"version": 1, "declined": [entry, [*entry[:2], "no such part"]]}),
                      json.dumps({"version": 1, "declined": [entry, ["widgets", 7, "triage"]]}),
                      json.dumps({"version": 1, "declined": {"widgets": "triage"}}),
                      json.dumps({"version": 1, "declined": [entry] * (start_declined.MOST + 1)}),

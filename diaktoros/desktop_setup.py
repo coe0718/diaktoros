@@ -117,7 +117,8 @@ def setup_view() -> dict:
     shown, withheld = _kept(kept)
     # The finish step's parts after the adjudicator are steps of their own (``wizard_finish``);
     # on the page they are what that one step needs.
-    more = "".join(f"; for {part.title.lower()}: {part.needs}" for part in wizard_finish.PARTS)
+    more = "".join(f"; for {part.title.lower()}: {part.needs}" for part in wizard_finish.PARTS
+                   if part.key in desktop_finish.PARTS)     # webhooks: the terminal's alone yet
     steps = [dict(step, state=state[step["key"]]) for step in wizard_steps.describe()]
     for step in steps:
         if step["key"] == "finish":

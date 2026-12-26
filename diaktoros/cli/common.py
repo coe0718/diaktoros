@@ -27,7 +27,7 @@ from .. import (
 from ..gate import shims as gate_shims
 from ..doctor import hook_checks
 from ..config import host_guards
-from . import hook_rollback
+from . import hook_rollback, hooks_made
 
 
 # The Hermes plugin context register_cli was given: `migrate` writes settings through it (#425).
@@ -465,9 +465,10 @@ def _install_hooks(loop: dict, token_login: str | None, active: bool = False,
 
 def _create_hooks(loop: dict, token_login: str | None, active: bool, hooks: list) -> list[str]:
     """POST each of ``hooks`` (``(events, url, secret)``); any failure, or Ctrl-C, takes back
-    the ones created (``hook_rollback``)."""
+    the ones created (``hook_rollback``). ``unsure``: the URL of a POST GitHub has not answered,
+    the only one whose hook may exist unconfirmed; a POST GitHub refused (4xx) made none."""
     baseline = _hook_listing(loop, token_login, require_active=False)
-    created = []
+    created, unsure = [], set()
     try:
         for events, url, secret in hooks:
             # Created paused unless the operator asked for --arm: a loop goes live with `arm`,
@@ -475,18 +476,24 @@ def _create_hooks(loop: dict, token_login: str | None, active: bool, hooks: list
             body = {"name": "web", "active": active, "events": events,
                     "config": {"url": url, "content_type": "json", "secret": secret,
                                "insecure_ssl": "0"}}
+            unsure = {url}
             result = gh.api(loop, f"/repos/{loop['repo']}/hooks", method="POST", body=body,
                             login=token_login or loop.get("read_token"))
             if not isinstance(result, dict) or not isinstance(result.get("id"), int):
+                if result is None and 400 <= (gh.last_status() or 0) < 500:
+                    unsure = set()
                 raise config.ConfigError(f"hook creation not confirmed for {url}: "
                                          f"{hook_write_need(loop, token_login)}")
+            unsure = set()
             created.append(result["id"])
+            hooks_made.note(result["id"])
         state = "armed" if active else "paused"
         return [f"hook {id} → {url} ({state})" for id, (_, url, _) in zip(created, hooks, strict=True)]
     except (Exception, KeyboardInterrupt) as exc:   # Ctrl-C too (#2920); SystemExit keeps its meaning
         failures = hook_rollback.take_back(
-            loop, token_login or loop.get("read_token"), baseline, {url for _, url, _ in hooks},
-            created, lambda: _hook_listing(loop, token_login, require_active=False))
+            loop, token_login or loop.get("read_token"), baseline, unsure, created,
+            lambda: _hook_listing(loop, token_login, require_active=False),
+            guess=not hooks_made.tracked())
         if isinstance(exc, KeyboardInterrupt):
             print("interrupted while creating hooks: " + (
                 "ROLLBACK FAILED: " + "; ".join(failures) if failures

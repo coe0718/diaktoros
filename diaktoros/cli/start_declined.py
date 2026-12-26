@@ -1,7 +1,7 @@
 """A no to one of the finish step's parts, remembered (#3378).
 
 ``hermes dk start`` offers a loop the parts it lacks each time it is run. A person who said no
-to an adjudicator, or to labels on issues, meant it for more than that run, so the no is kept
+to an adjudicator, to labels on issues or to webhooks meant it for more than that run, so the no is kept
 and that part is not offered for that loop again.
 
 What is kept is the loop's ID, its repository and the part's name, and nothing else. It is a
@@ -22,7 +22,7 @@ import stat
 
 from .. import config, util
 
-PARTS = ("adjudicator", "triage")
+PARTS = ("adjudicator", "triage", "webhooks")
 BYTES = 64 * 1024
 MOST = 200                        # noes kept; the oldest go first
 

@@ -41,7 +41,8 @@ def where(loop: dict) -> dict:
     no boxes whatever was declined (#3452 F1). ``finish_declined`` is told only for a loop it
     can reach, where naming the part's profile is the way to be asked again."""
     from .cli import start_declined, start_finish
-    lacks = [part for part in start_declined.PARTS
+    # The page's own parts: webhooks is the terminal's alone until the page shows it (#3378).
+    lacks = [part for part in PARTS
              if config.has_fixer(loop) and not (loop.get(part) or {}).get("route")]
     # ``unfinished`` answers only for the one loop of a repository, so its answer is this loop's.
     reached = all(start_finish.unfinished(loop["repo"], part) for part in lacks)
