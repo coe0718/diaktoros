@@ -242,8 +242,10 @@ class Where(unittest.TestCase):
         pairs = (("acme/gadgets", "adjudicator"), ("acme/gadgets", "triage"))
         self.assertEqual(self.finish([self.FIXES], finishable=pairs),
                          ("finish", "next", [(both, "start", start)]))
-        self.assertEqual(self.finish([self.FIXES], finishable=pairs[1:]),       # one part offered
-                         ("finish", "next", [(both, "start", start)]))
+        # The terminal reaches a loop for every part it lacks or for none: a fixture where it
+        # answers for one part only is a loop it cannot reach.
+        self.assertEqual(self.finish([self.FIXES], finishable=pairs[1:]),
+                         ("", "blocked", [(both, "hand", "")]))
         # An earlier rung is next for another loop: one "next" only, and this loop keeps its line.
         self.assertEqual(self.finish([self.FIXES, self.REVIEWS], finishable=pairs),
                          ("fix", "later", [(both, "start", start), ([], "", "")]))
@@ -257,6 +259,13 @@ class Where(unittest.TestCase):
         twin = dict(self.FIXES, id="g2")
         self.assertEqual(self.finish([self.FIXES, twin], finishable=pairs),
                          ("", "blocked", [(both, "hand", ""), (both, "hand", "")]))
+        # #3452 F1: and no more reachable for having been told no, to one part or to both.
+        for told in (no, no[:1], (("g", "adjudicator"), ("g2", "triage"))):
+            with self.subTest(told=told):
+                view = self.view([self.FIXES, twin], finishable=pairs, no=told)
+                self.assertEqual((view["next"], self.states(view)["finish"]), ("", "blocked"))
+                self.assertEqual([(loop["finish_way"], loop["finish_command"], loop["finish_declined"])
+                                  for loop in view["loops"]], [("hand", "", []), ("hand", "", [])])
         whole = dict(self.FIXES, adjudicator={"route": "g-breach"}, triage={"route": "g-triage"})
         self.assertEqual(self.finish([whole]), ("", "done", [([], "", "")]))
         half = dict(self.FIXES, adjudicator={"route": "g-breach"})
@@ -264,7 +273,8 @@ class Where(unittest.TestCase):
                          ("finish", "next", [(["triage"], "start", start)]))
         self.assertEqual(self.finish([self.REVIEWS]), ("fix", "later", [([], "", "")]))
         odd = dict(self.FIXES, repo="acme/it's $(odd)")
-        command = self.finish([odd], finishable=(("acme/it's $(odd)", "triage"),))[2][0][2]
+        command = self.finish([odd], finishable=(("acme/it's $(odd)", "adjudicator"),
+                                                 ("acme/it's $(odd)", "triage")))[2][0][2]
         self.assertEqual(shlex.split(command), ["hermes", "dk", "start", "--repo=acme/it's $(odd)"])
 
     SEATS = {"reviewer": {"profile": "critic"}, "fixer": {"profile": "coder"}}
@@ -294,7 +304,7 @@ class Where(unittest.TestCase):
             "triage_author": "Owner, @second", "triage_labels": "bug, good first issue"})
         self.assertEqual(sorted(got["profiles"]), ["adjudicator_profile", "triage_profile"])
         odd = self.boxes({"triage_labels": "it's $(odd), -dash"}, loop=dict(self.FIXES, repo="a/it's"),
-                         finishable=(("a/it's", "triage"),))
+                         finishable=(("a/it's", "adjudicator"), ("a/it's", "triage")))
         self.assertEqual(parsed(odd["command"]), {"repo": "a/it's", "triage_labels": "it's $(odd), -dash"})
         long = ",".join(f"label-{n}" for n in range(90))            # longer than one answer's 200
         self.assertGreater(len(long), desktop_setup.ANSWER_MAX)
@@ -351,6 +361,12 @@ class Where(unittest.TestCase):
                     {"loop": dict(self.FIXES, adjudicator={"route": "r"}, triage={"route": "t"})}):
             with self.subTest(how=sorted(how)), self.assertRaises(desktop_api.BadRequest) as refused:
                 self.boxes({}, **how)
+            self.assertEqual(str(refused.exception), desktop_finish.UNREACHED)
+        # #3452 F1: a loop told no to every part is no exception when the terminal cannot reach
+        # it. One it can reach, told no, has its command (the test above this one).
+        for given in ({}, {"adjudicator_profile": "arbiter"}, {"triage_labels": "bug"}):
+            with self.subTest(given=given), self.assertRaises(desktop_api.BadRequest) as refused:
+                self.boxes(given, finishable=(), no=("adjudicator", "triage"))
             self.assertEqual(str(refused.exception), desktop_finish.UNREACHED)
         for lid in ("nobody", "", None, ["g"], {"id": "g"}):
             with self.subTest(lid=lid), self.assertRaises(desktop_api.NotFound):

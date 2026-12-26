@@ -34,17 +34,20 @@ def where(loop: dict) -> dict:
     """Where ``loop`` stands on the finish step (#3378), by the terminal's own answers: the
     parts it lacks, and whether ``hermes dk start`` would offer it one (``start``), was told no
     to all of them (``declined``), or cannot reach it, as with two loops of one repository
-    (``hand``). A loop with no fixer is not at this step yet, and lacks nothing here."""
+    (``hand``). A loop with no fixer is not at this step yet, and lacks nothing here.
+
+    Whether the terminal can reach the loop is asked first and of every part, a part told no
+    included: a kept no says nothing about that, and a loop it cannot reach has no command and
+    no boxes whatever was declined (#3452 F1). ``finish_declined`` is told only for a loop it
+    can reach, where naming the part's profile is the way to be asked again."""
     from .cli import start_declined, start_finish
     lacks = [part for part in start_declined.PARTS
              if config.has_fixer(loop) and not (loop.get(part) or {}).get("route")]
-    kept = [part for part in lacks if start_declined.has(loop, part)]
-
     # ``unfinished`` answers only for the one loop of a repository, so its answer is this loop's.
-    offered = [part for part in lacks
-               if part not in kept and start_finish.unfinished(loop["repo"], part)]
-    way = ("" if not lacks else "start" if offered else
-           "declined" if kept == lacks else "hand")
+    reached = all(start_finish.unfinished(loop["repo"], part) for part in lacks)
+    kept = [part for part in lacks if reached and start_declined.has(loop, part)]
+    way = ("" if not lacks else "hand" if not reached else
+           "declined" if kept == lacks else "start")
     return {"finish_lacks": lacks, "finish_declined": kept, "finish_way": way, "finish_command":
             f"hermes dk start --repo={shlex.quote(loop['repo'])}" if way == "start" else ""}
 
