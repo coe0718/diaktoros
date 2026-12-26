@@ -18,6 +18,7 @@ from diaktoros.cli import as_seen, start_declined, start_finish  # noqa: E402
 GO, FIX, REVIEWED = fix.GO, fix.FIX, fix.REVIEWED
 FIXED = [*REVIEWED, "y", FIX, "fixer", "y", ""]         # the fix step, said yes to; pushes left off
 PROFILE_Q, ADD = "Hermes profile the adjudicator runs as:", "Add the adjudicator? [y/N]:"
+REVIEW_Q = "See one review of a pull request now? It asks for a GitHub token. [y/N]:"
 LATER = "Add an adjudicator to it? [y/N]:"
 SEEN = b'{"the loop": "as it was shown"}'
 LOOP = {"id": "widgets", "repo": "acme/widgets", "ingress": "sweep", "adjudicator": {},
@@ -184,16 +185,35 @@ class Later(Finish):
         self.assertIn("The adjudicator is in place", out)
         self.assertNotIn("== the review it would post:", out)      # no review run, no token asked
 
-    def test_a_no_goes_on_with_the_one_review_and_changes_nothing(self):
-        code, out = self.start(typed=["acme/widgets", "n", fix.TOKEN, "7", "n"])
+    def test_a_no_is_asked_before_a_review_and_a_no_to_that_ends_with_nothing_changed(self):
+        # #3475: the same command finishes a loop and shows a review, and the review asks for
+        # a token. After a declined part it is asked about; it is not walked into.
+        code, out = self.start(typed=["acme/widgets", "n", "n"])
+        self.assertEqual((code, self.setups), (0, []), out)
+        self.assertEqual(self.asked()[1:], [LATER, REVIEW_Q])
+        self.assertIn("   Stopping here; nothing was changed. For one review: `hermes dk start "
+                      "--repo=acme/widgets --pr=NUMBER`.\n", out)
+        for unsaid in ("Going on with one review", "== the review it would post:"):
+            self.assertNotIn(unsaid, out)
+        self.assertNotIn(fix.review.base.TOKEN_Q, self.asked())
+
+    def test_a_run_that_named_a_pull_request_asked_for_the_review_and_is_not_asked_again(self):
+        code, out = self.start("--pr", "7", typed=["acme/widgets", "n", fix.TOKEN, "n"])
         self.assertEqual((code, self.setups), (0, []), out)
         self.assertEqual(self.asked()[1:3], [LATER, fix.review.base.TOKEN_Q])
+        self.assertNotIn(REVIEW_Q, self.asked())
+        self.assertIn("== the review it would post:", out)
+
+    def test_a_no_then_a_yes_goes_on_with_the_one_review_and_changes_nothing(self):
+        code, out = self.start(typed=["acme/widgets", "n", "y", fix.TOKEN, "7", "n"])
+        self.assertEqual((code, self.setups), (0, []), out)
+        self.assertEqual(self.asked()[1:4], [LATER, REVIEW_Q, fix.review.base.TOKEN_Q])
         self.assertIn("Going on with one review, which changes nothing here.", out)
         self.assertNotIn("with no adjudicator. When you want one", out)   # that is the step's own stop
         self.assertIn("== the review it would post:", out)
 
     def test_a_no_is_remembered_and_the_part_is_not_offered_to_that_loop_again(self):
-        code, out = self.start(typed=["acme/widgets", "n", fix.TOKEN, "7", "n"])
+        code, out = self.start(typed=["acme/widgets", "n", "n"])
         self.assertEqual(code, 0, out)
         self.assertIn("   Kept: this loop is not offered an adjudicator again. To be asked: "
                       "`hermes dk start --adjudicator-profile PROFILE`.\n", out)

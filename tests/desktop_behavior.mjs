@@ -4105,7 +4105,7 @@ test('setup: the finish step has boxes for exactly what the chosen loop lacks, a
   assert.match(text, /Finish the loop: g · acme\/gadgets/)
   assert.deepEqual(finishInputs(h), [ADJ, ...TRIAGE_BOXES])
   // #3475: the step asks for no token, the command can: declined, it goes on to one review.
-  const after = /If you say no to everything it offers, the wizard goes on to one review, which asks for a GitHub token and a pull request: Ctrl-C stops it there, and nothing is changed\./
+  const after = /If you say no to everything it offers, the wizard asks before it goes on to one review, which needs a GitHub token and a pull request; a no there ends it with nothing changed\./
   assert.match(text, /Every box is optional: the terminal asks for what is left out, and before it changes the loop\. This step asks for no token\. If you say no to everything/)
   assert.match(text, after)
   assert.doesNotMatch(text, /It asks for no token\./)
@@ -4125,7 +4125,7 @@ test('setup: the finish step has boxes for exactly what the chosen loop lacks, a
     answers: { adjudicator_profile: 'arbiter', triage_labels: 'bug, good first issue' }, loop: 'g' } }]))
   text = h.text(h.tree())
   assert.ok(setupCode(h).includes(command))
-  assert.match(text, /Run this in a terminal\. It asks for anything left out, and before it changes the loop\. If you say no to everything it offers, the wizard goes on to one review, which asks for a GitHub token/)
+  assert.match(text, /Run this in a terminal\. It asks for anything left out, and before it changes the loop\. If you say no to everything it offers, the wizard asks before it goes on to one review, which needs a GitHub token/)
   assert.doesNotMatch(text, /nothing more/)
   assert.match(text, /Hermes has a profile named arbiter\./)
   // A list box takes more than one answer's 200 characters; a profile box its own bound.
