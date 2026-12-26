@@ -130,7 +130,7 @@ NOT_LOGS = {
     "diaktoros/gate/failures.py::Ledger._locked": "the gate-failure ledger's flock file, empty",
     "diaktoros/seat_model.py::profile_lock": "a per-profile flock file in diaktoros-seat-locks/",
     "diaktoros/app_tokens.py::held": "an App token file's flock file, empty",
-    "diaktoros/config/__init__.py::push_policy_lock": ".fixer-push-policy.lock: a flock file, empty",
+    "diaktoros/config/policy_lock.py::push_policy_lock": ".fixer-push-policy.lock: a flock file, empty",
     "diaktoros/onboarding.py::_locked": ".onboarding.lock: a flock file, empty",
     "diaktoros/pacing.py::_locked": "the pacing file's flock file, empty",
     "diaktoros/config_refused.py::_locked": "the config-refusal record's flock file, empty",
