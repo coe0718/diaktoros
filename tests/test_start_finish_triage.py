@@ -26,10 +26,10 @@ PROFILE_Q, WHO_Q, LABELS_Q = ("Hermes profile that reads new issues:",
                               "GitHub logins whose new issues get labels:", "Labels it may apply:")
 YES = ["y", "default", "Owner, @second", "bug, good first issue", "y"]
 # Said as what it is (#3445): which issues a sweep takes and how many, not that the first one does.
-RULE = ("each watchdog sweep queues at most 10 issues, oldest first, and the rest wait for a later "
-        "one. It takes an open issue by an allowed author that has no triage or fix label and was not "
-        "queued before, once it is 5 minutes old and until it is 3 days old. A sweep that fails to "
-        "read or queue leaves the issue to the next one")
+RULE = ("each watchdog sweep that runs queues at most 10 issues, oldest first: open, by an allowed "
+        "author, with no triage or fix label, not queued before, and between 5 minutes and 3 days old. "
+        "One it leaves, for that limit or an error, is queued by a later sweep only if one runs "
+        "while all of that still holds, and otherwise never")
 WHEN = f"The loop has no webhook, so an issue is not labelled at once: {RULE}"
 BY_HAND = ("hermes dk triage --loop widgets --enable --triage-profile PROFILE --author LOGIN "
            "--labels LABELS")

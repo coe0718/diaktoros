@@ -171,6 +171,15 @@ class Links(unittest.TestCase):
         self.assertEqual(site_links.rewrite(site, SOURCES), (
             0, ["docs/page.html links commands.html, which the site does not have"]))
 
+    def test_a_base_with_a_backslash_is_refused(self):
+        # Vex, PR #3448 r1 F2: a browser asks dk.example for missing.html; it passed as another site's.
+        site = self.site()
+        for base in (r"https://dk.example\@elsewhere.example/docs/", r"nested\\"):
+            with self.subTest(base):
+                (site / "docs" / "page.html").write_text(f'<base href="{base}"><a href="missing.html">t</a>')
+                self.assertEqual(site_links.rewrite(site, SOURCES), (
+                    0, [f"docs/page.html has the base {base}, which has a backslash"]))
+
     def test_text_that_is_not_a_link_stays(self):
         site = self.site()
         page = site / "docs" / "page.html"

@@ -47,12 +47,12 @@ PER_SWEEP = 10
 
 
 def rule() -> str:
-    """Which issues a sweep takes up, for the operator: no promise that the first one does."""
-    return (f"each watchdog sweep queues at most {PER_SWEEP} issues, oldest first, and the rest wait "
-            "for a later one. It takes an open issue by an allowed author that has no triage or fix "
-            f"label and was not queued before, once it is {int(GRACE_S // 60)} minutes old and until "
-            f"it is {int(HORIZON_S // 86400)} days old. A sweep that fails to read or queue leaves "
-            "the issue to the next one")
+    """Which issues a sweep takes up, for the operator: no promise that any sweep takes one."""
+    return (f"each watchdog sweep that runs queues at most {PER_SWEEP} issues, oldest first: open, by "
+            "an allowed author, with no triage or fix label, not queued before, and between "
+            f"{int(GRACE_S // 60)} minutes and {int(HORIZON_S // 86400)} days old. One it leaves, for "
+            "that limit or an error, is queued by a later sweep only if one runs while all of "
+            "that still holds, and otherwise never")
 
 
 def candidates(loop: dict, issues: list, queued: set[int], now: float) -> list[int]:

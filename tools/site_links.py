@@ -6,8 +6,8 @@ SITE_DIR is what the deploy uploads: the Jekyll build with docs/site/ laid over 
 links source as ``../diaktoros/cli/common.py``, which is right on GitHub. On the site that is a
 download, or a 404 where the build leaves the file out. So a link on any page under docs/ to a
 tracked file or folder outside docs/ is rewritten, in the artifact only, to that path on GitHub.
-Every other link to the site's own host must lead to something in the artifact. A link with a
-backslash is refused, whatever its host: a browser reads it as a slash (#3446). Anchors
+Every other link to the site's own host must lead to something in the artifact. A link or base
+with a backslash is refused, whatever its host: a browser reads it as a slash (#3446). Anchors
 (``#section``) are not checked.
 """
 from __future__ import annotations
@@ -106,6 +106,9 @@ def rewrite(site: Path, sources: set[str]) -> tuple[int, list[str]]:
         text = page.read_bytes().decode()
         out, done = [], 0
         tags = _Tags(text)
+        if "\\" in tags.base:                       # every relative link would be read through it
+            problems.append(f"{name} has the base {tags.base}, which has a backslash")
+            continue
         for start, end, href in tags.links:
             if "\\" in href:
                 problems.append(f"{name} links {href}, which has a backslash")
