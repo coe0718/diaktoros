@@ -16,6 +16,7 @@ import pathlib
 import shlex
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import run_tests as t  # noqa: E402
@@ -109,6 +110,20 @@ class RoundTripTest(Base):
         self.assertEqual(len(hooks), 2)
         self.assertFalse(first & {hook["id"] for hook in hooks})
         self.assertTrue(all(hook["active"] is False for hook in hooks))
+
+    def test_uninstall_finishes_when_the_routes_were_saved_in_hermes_lock_file(self):
+        """#3484: an install from before the fix, with ``DIAKTOROS_SUBS`` naming that file."""
+        self.fresh_install()
+        lock = t.SUBS.with_name(routes.CORE_LOCK)
+        self.addCleanup(lock.unlink)
+        t.SUBS.rename(lock)
+        before = (lock.stat().st_ino, lock.read_bytes())
+        with mock.patch.dict(os.environ, {"DIAKTOROS_SUBS": str(lock)}):
+            rc, out = self.cli("uninstall", "--loop", "widgets")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.hooks(), [])
+        self.assertFalse(LOOP_FILE.exists())
+        self.assertEqual((lock.stat().st_ino, lock.read_bytes()), before)
 
     def test_init_refuses_hooks_left_by_a_previous_install(self):
         self.fresh_install()

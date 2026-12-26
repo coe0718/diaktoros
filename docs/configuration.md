@@ -766,7 +766,7 @@ Set production limits in the environment of the process launching the supervisor
 |---|---|---|
 | `HERMES_HOME` | `~/.hermes` | Host loop/runtime/state home; `~` expands. |
 | `DIAKTOROS_CONFIG_DIR` | `$HERMES_HOME/diaktoros.d` | Alternative loop-file directory; `~` expands. |
-| `DIAKTOROS_SUBS` | Default gateway subscriptions location | Alternative subscription/route registry path; useful only when the serving gateway reads the same registry. |
+| `DIAKTOROS_SUBS` | Default gateway subscriptions location | Alternative subscription/route registry path; useful only when the serving gateway reads the same registry. Hermes's lock file, `.webhook_subscriptions.lock`, is never used as one: the `webhook_subscriptions.json` beside it is. |
 | `DIAKTOROS_HERMES` | `hermes` found on `PATH` | Hermes executable used when composing scheduler commands. |
 | `HERMES_REAL_HOME` | Current home | Operator-home hint used by runtime detection when a gateway profile has redirected `HOME`. |
 | `RUSTUP_HOME` | Operator home's `.rustup` | Toolchain discovery input to runtime detection. |

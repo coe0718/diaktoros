@@ -32,9 +32,19 @@ from . import envnames
 
 
 def subs_path() -> pathlib.Path:
+    """The route registry: ``DIAKTOROS_SUBS``, else the one in the Hermes home.
+
+    An override naming Hermes's lock file means the registry that file locks, beside it. A write
+    replaces the registry, and a replaced lock file no longer excludes anyone (#3484). It is not
+    refused: a refusal can stop an uninstall halfway (review of #3482, F3).
+    """
     override = envnames.get("SUBS")
-    return (host_guards.guard_real_home(pathlib.Path(override).expanduser()) if override
-            else config.home() / "webhook_subscriptions.json")
+    if not override:
+        return config.home() / CORE_REGISTRY
+    path = pathlib.Path(override).expanduser()
+    if path.name.casefold() == CORE_LOCK:       # any case: a filesystem may not tell them apart
+        path = path.with_name(CORE_REGISTRY)
+    return host_guards.guard_real_home(path)
 
 
 def all_routes() -> dict:
@@ -151,7 +161,7 @@ def _registry_lock(path: pathlib.Path, wait: float | None = None):
 
     The plugin's lock is kept so an older plugin still running beside this one is excluded too.
     Hermes's is taken only for the one file Hermes writes: a registry of any other name has no
-    Hermes writer to wait for, and its own name could be the lock file's (review of #3482).
+    Hermes writer to wait for, and its own lock could be Hermes's lock file (review of #3482).
     ``wait``: seconds to wait for both before ``RegistryBusyError``; None waits for ever.
     """
     hostdirs.ensure(path.parent)
