@@ -126,6 +126,21 @@ class Sweep(SweepBase):
         self.sweep(many)
         self.assertEqual(self.enqueued, [])
 
+    def test_an_issue_a_sweep_left_is_not_promised_to_a_later_one(self):
+        # Vex, PR #3448 r1 F1: the operator was told that the rest wait for the next sweep.
+        full = [issue(n, age=7200.0) for n in range(1, triage_sweep.PER_SWEEP + 1)]
+        left = [issue(n, age=3600.0) for n in range(50, 53)]
+        self.sweep(full + left)
+        self.assertFalse({50, 51, 52} & {e[1] for e in self.enqueued})
+        self.enqueued.clear()
+        self.sweep([issue(50, age=triage_sweep.HORIZON_S + 60), {**left[1], "state": "closed"},
+                    issue(52, labels=["bug"])])       # the next sweep comes too late for each
+        self.assertEqual(self.enqueued, [])
+        guide = (pathlib.Path(__file__).resolve().parents[1] / "docs" / "commands.md").read_text()
+        for said in (triage_sweep.rule(), " ".join(guide.split())):
+            self.assertRegex(said, r"queued by a later sweep only if one runs while [^.]* still "
+                                   r"[^.]*, and otherwise never")
+
     def saturated_sweep(self, exactly=False, probe=None, **kwargs):
         """The real ``gh.open_issues_read`` over five full stubbed pages; returns (lines, paths).
 

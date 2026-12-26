@@ -6,6 +6,7 @@ pages laid out by hand, with the link forms that build writes and those raw HTML
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import contextlib
 import functools
+import html
 import http.server
 import io
 import subprocess
@@ -127,6 +128,19 @@ class Links(unittest.TestCase):
         self.assertEqual(self.run_on(*others), (others, 0, []))
         self.refused("https://dk.example:port/docs/")
 
+    def test_a_backslash_is_refused_whatever_the_host(self):
+        # #3446: a browser reads it as "/", so the first asks dk.example for a page it doesn't have.
+        for href in (r"https://dk.example\@elsewhere.example/docs/missing.html",
+                     r"https:\\dk.example\docs\missing.html", r"https://elsewhere.example\page.html",
+                     r"..\ruff.toml", "https://elsewhere.example/&#92;page.html"):
+            with self.subTest(href):
+                after, moved, problems = self.run_on(href)
+                self.assertEqual((after, moved, len(problems)), ([html.unescape(href)], 0, 1), problems)
+                self.assertIn("which has a backslash", problems[0])
+        plain = ["https://elsewhere.example/docs/missing.html", "https://elsewhere.example/a%5cb"]
+        self.assertEqual(self.run_on(*plain), (plain, 0, []))
+        self.assertIn("does not have", self.run_on("a%5cb")[2][0])      # looked up as any other name
+
     def test_a_path_is_decoded_and_resolved_before_it_is_looked_up(self):
         # Vex, PR #3432 r2 F6: encoded dots reached a file beside the site.
         site = self.site()
@@ -156,6 +170,15 @@ class Links(unittest.TestCase):
                                                  '<a href="commands.html">t</a>')
         self.assertEqual(site_links.rewrite(site, SOURCES), (
             0, ["docs/page.html links commands.html, which the site does not have"]))
+
+    def test_a_base_with_a_backslash_is_refused(self):
+        # Vex, PR #3448 r1 F2: a browser asks dk.example for missing.html; it passed as another site's.
+        site = self.site()
+        for base in (r"https://dk.example\@elsewhere.example/docs/", r"nested\\"):
+            with self.subTest(base):
+                (site / "docs" / "page.html").write_text(f'<base href="{base}"><a href="missing.html">t</a>')
+                self.assertEqual(site_links.rewrite(site, SOURCES), (
+                    0, [f"docs/page.html has the base {base}, which has a backslash"]))
 
     def test_text_that_is_not_a_link_stays(self):
         site = self.site()

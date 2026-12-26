@@ -20,7 +20,7 @@ FIXED = [*REVIEWED, "y", FIX, "fixer", "y", ""]         # the fix step, said yes
 PROFILE_Q, ADD = "Hermes profile the adjudicator runs as:", "Add the adjudicator? [y/N]:"
 LATER = "Add an adjudicator to it? [y/N]:"
 SEEN = b'{"the loop": "as it was shown"}'
-LOOP = {"id": "widgets", "repo": "acme/widgets", "adjudicator": {},
+LOOP = {"id": "widgets", "repo": "acme/widgets", "ingress": "sweep", "adjudicator": {},
         "seats": {"reviewer": {"profile": "default", "login": "rev-bot"},
                   "fixer": {"profile": "fixer", "login": "fix-bot"}}}
 
